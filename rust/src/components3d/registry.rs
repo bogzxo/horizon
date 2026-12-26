@@ -379,9 +379,24 @@ fn particles() -> ComponentType<ParticleEmitter3D> {
 }
 
 fn environment() -> ComponentType<Environment3D> {
-    let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering");
+    let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering").property(
+        "time_of_day",
+        PropertyKind::MaybeFloat,
+        |c| c.time_of_day.map_or(Value::Null, number_value),
+        |c, v| match v {
+            Value::Number(hours) => c.time_of_day == Some(*hours as f32),
+            _ => *v == Value::Null && c.time_of_day.is_none(),
+        },
+        // Whoever adds an hour to it goes past midnight.
+        |c, v| {
+            let hours = if *v == Value::Null { None } else { Some(read_float(v)?) };
+            c.time_of_day = hours.map(|hours| if hours == 24.0 { hours } else { hours.rem_euclid(24.0) });
+            Ok(())
+        },
+    );
+    let world = fields!(world; float: day_length;);
     let world = choice!(world, sky.mode: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
-    let world = group!(world, sky; color: color; float: intensity;);
+    let world = group!(world, sky; color: color; float: intensity; color: sun_color; float: sun_intensity;);
     let world = choice!(world, gi.mode: Gi3D { "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes });
     let world = group!(world, gi; float: intensity; color: ambient_color; float: ambient_intensity;);
     let world = group!(world, fog; float: density, height, falloff, anisotropy; color: color;);

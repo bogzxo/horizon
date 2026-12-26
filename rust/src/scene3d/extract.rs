@@ -17,7 +17,7 @@ use crate::components3d::{
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
-    collider_made_of, jumps, made_of_painted,
+    collider_made_of, day, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -707,6 +707,9 @@ impl Extractor3D {
         }
         self.visits.listed = listed;
         environment.probe_count = self.probes.len() as u32;
+        if let Some((look, hours)) = look.and_then(|look| Some((look, look.time_of_day?))) {
+            shine(hours, look, &mut environment);
+        }
 
         let own = self.own_camera(world, interpolation);
         self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
@@ -1908,6 +1911,18 @@ pub fn instance_of(model: &ReadyMesh3D, materials: &[GpuMaterial], wind: WindKin
 fn turn(matrix: &Affine3) -> u32 {
     let axis = matrix.matrix3.x_axis;
     (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
+}
+
+/// Puts the sun or the moon of a time of day into the sky, in place of the scene's own sun.
+fn shine(hours: f32, look: &Environment3D, environment: &mut GpuEnvironment) {
+    let lamp = day::lamp(hours, &look.sky);
+    environment.sun_direction = (-lamp.to).into();
+    environment.sun_cos_radius = (lamp.size * 0.5).to_radians().cos();
+    environment.sun_color = lamp.light;
+    environment.stars = day::stars(hours).into();
+    environment.flags &= !SUN_SHADOWS;
+    environment.flags |= if lamp.light == [0.0; 3] { 0 } else { SUN_SHADOWS };
+    environment.flags |= if lamp.is_moon { SUN_IS_MOON } else { 0 };
 }
 
 fn sky_flags(from: &Environment3D) -> u32 {

@@ -101,7 +101,36 @@ fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], 
     (fields, [there.wetness, there.puddles, there.snow_depth])
 }
 
+/// The part of the day in the environment that counts, which is `known` as long as that is switched on. None without a time of day.
+fn phase_now(world: &World, known: Option<EntityId>) -> Option<DayPhase> {
+    let own = |id: EntityId| world.entity(id)?.enabled_components::<Environment3D>().next();
+    let there = known.and_then(own).or_else(|| world.iter().find_map(|(id, _)| own(id)));
+    there?.time_of_day.map(DayPhase::at)
+}
+
 impl GameplayHost {
+    /// Shows the scripts what part of the day it is, `environment.day_phase`.
+    pub(super) fn show_day(&mut self, world: &World) -> Result<(), Trap> {
+        let Some(view) = self.globals.environment.filter(|_| self.named.space.environment) else { return Ok(()) };
+        let now = phase_now(world, self.space.environment).map(DayPhase::name);
+        let heap = self.vm.heap_mut();
+        let is_there = match heap.object(view)?.get("day_phase") {
+            Some(Value::Text(text)) => now.is_some_and(|now| text.as_str() == now),
+            _ => now.is_none(),
+        };
+        if !is_there {
+            heap.set_field(view, "day_phase", now.map_or(Value::Null, |now| Value::Text(now.into())))?;
+        }
+        Ok(())
+    }
+
+    /// The part of the day that has just begun. The one that a scene begins in is no news.
+    pub(super) fn next_phase(&mut self, world: &World) -> Option<DayPhase> {
+        let now = phase_now(world, self.space.environment)?;
+        let before = self.space.day_phase.replace(now)?;
+        (before != now).then_some(now)
+    }
+
     /// Shows the scripts the weather as it is now.
     pub(super) fn show_weather(&mut self, world: &World) -> Result<(), Trap> {
         let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(()) };

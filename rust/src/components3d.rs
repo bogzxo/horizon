@@ -32,6 +32,7 @@ mod animator;
 mod attachment;
 mod breaking;
 mod camera;
+pub(crate) mod day;
 mod environment;
 mod ground;
 mod help;
@@ -59,6 +60,7 @@ pub use animator::{
 pub use environment::{
     Environment3D, EnvironmentBloom3D, EnvironmentExposure3D, EnvironmentFog3D, EnvironmentGi3D, EnvironmentGrading3D, EnvironmentSky3D,
 };
+pub use day::{DayPhase, sun_height};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
@@ -915,7 +917,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
+    Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
     LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 

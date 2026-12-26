@@ -210,7 +210,9 @@ func make_nav_mesh_view3d(): NavMeshView3D => NavMeshView3D();
 func make_particles_view3d(): ParticlesView3D => ParticlesView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
 // The scene's Environment3D. The host fills it and its groups, and makes an environment for a scene that has none.
-class EnvironmentView3D { public: }
+class EnvironmentView3D { public:
+    var day_phase: dynamic = null;
+}
 var environment = EnvironmentView3D();
 // How a frame is rendered.
 class Pipeline3DView { public:

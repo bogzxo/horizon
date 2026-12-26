@@ -7,8 +7,9 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, Exposure3D, Gi3D, Quality3D, Sky3D, Switch3D, ToneMap3D};
+use super::{AssetPath, Exposure3D, Gi3D, Quality3D, Sky3D, Switch3D, ToneMap3D, place};
 use crate::core::Color;
+use crate::scene::{Component, Context};
 
 /// The sky, and with it the light that it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +20,10 @@ pub struct EnvironmentSky3D {
     pub color: Color,
     /// Makes the sky brighter or darker, and with it the light it gives.
     pub intensity: f32,
+    /// The color of the sun that shines when the scene has a `time_of_day`. The air makes it red by itself when it is low.
+    pub sun_color: Color,
+    /// How bright that sun is, in lux. At noon it has 90,000, and an overcast day a few thousand.
+    pub sun_intensity: f32,
 }
 
 /// Indirect light.
@@ -102,6 +107,12 @@ pub struct EnvironmentGrading3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Environment3D {
+    /// Hours after midnight, from 0 to 24. It puts the sun, the moon and the stars in their places. The sun comes up in the east,
+    /// `+x`, after five, and goes down in the west before seven. Without a number the sun is the
+    /// `DirectionalLight3D` of the scene, if it has one. With a number that one doesn't shine.
+    pub time_of_day: Option<f32>,
+    /// Seconds that a day takes from midnight to midnight. With 0 the time stands still.
+    pub day_length: f32,
     pub sky: EnvironmentSky3D,
     pub gi: EnvironmentGi3D,
     pub fog: EnvironmentFog3D,
@@ -138,7 +149,7 @@ pub struct Environment3D {
 
 impl Default for EnvironmentSky3D {
     fn default() -> Self {
-        Self { mode: Sky3D::Atmosphere, color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 }, intensity: 1.0 }
+        Self { mode: Sky3D::Atmosphere, color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 }, intensity: 1.0, sun_color: Color::WHITE, sun_intensity: 90_000.0 }
     }
 }
 
@@ -187,6 +198,8 @@ impl Default for EnvironmentGrading3D {
 impl Default for Environment3D {
     fn default() -> Self {
         Self {
+            time_of_day: None,
+            day_length: 0.0,
             sky: Default::default(),
             gi: Default::default(),
             fog: Default::default(),
@@ -205,5 +218,17 @@ impl Default for Environment3D {
             antialiasing: true,
             reflections: Switch3D::Auto,
         }
+    }
+}
+
+impl Component for Environment3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
+    fn fixed_update(&mut self, _: &mut Context<'_>, dt: f32) {
+        self.pass(dt);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        !self.runs()
     }
 }

@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Breakable3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
+use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Breakable3D, DayPhase, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{Break3D, CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -829,6 +829,8 @@ struct Space {
     hands: Hands,
     /// The entity whose environment is the root `environment`, as last seen.
     environment: Option<EntityId>,
+    /// The part of the day that behaviours were told of last, or that there was when the scene began.
+    day_phase: Option<DayPhase>,
     /// What the scripts asked of the engine and it has not taken yet.
     capture_mouse: Option<bool>,
     cut: bool,
@@ -863,6 +865,8 @@ impl Named {
 #[derive(Clone, Copy, Default)]
 struct Named3D {
     environment: bool,
+    /// `on_day_phase` of a behaviour.
+    day_phase: bool,
     weather: bool,
     /// `total_mass` of a body.
     total_mass: bool,
@@ -874,7 +878,13 @@ impl Named3D {
     fn of(sources: &[ScriptSource]) -> Self {
         let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         let named = |name| sources.iter().any(|source| source.text.contains(name));
-        Self { environment: used("environment"), weather: used("weather"), total_mass: named("total_mass"), surface: named("surface") }
+        Self {
+            environment: used("environment"),
+            day_phase: named("on_day_phase"),
+            weather: used("weather"),
+            total_mass: named("total_mass"),
+            surface: named("surface"),
+        }
     }
 }
 
@@ -2656,7 +2666,7 @@ impl GameplayHost {
         let shown = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
         let result = shown.and_then(|()| self.show_nodes(world));
         #[cfg(feature = "nanite")]
-        let result = result.and_then(|()| self.show_weather(world));
+        let result = result.and_then(|()| self.show_weather(world)).and_then(|()| self.show_day(world));
         self.changes.ids = changed;
         #[cfg(debug_assertions)]
         if result.is_ok() {
@@ -4147,7 +4157,7 @@ impl GameplayHost {
     /// Tells the behaviours whose animation came past an event or reached its end in the last step, in their `on_animation_event`
     /// and `on_finished`, and those whose figure
     /// fell or got up, in their `on_ragdoll`, stands, moves or stumbles now, in their `on_locomotion`, or began to move, stopped
-    /// or got stuck, in their `on_navigation`.
+    /// or got stuck, in their `on_navigation`. All of them are told of another part of the day, in their `on_day_phase`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -4175,6 +4185,13 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<NavigationChanges3D>() {
             figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_navigation", state.name().to_owned())));
+        }
+        #[cfg(feature = "nanite")]
+        if self.named.space.day_phase && let Some(phase) = self.next_phase(world) {
+            let mut told: Vec<_> = self.state.instances.iter().filter(|it| self.hears(it, "on_day_phase").is_some()).map(|it| it.entity).collect();
+            told.sort_unstable();
+            told.dedup();
+            figures.extend(told.into_iter().map(|id| (id, "on_day_phase", phase.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)

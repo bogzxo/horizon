@@ -116,7 +116,15 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             outer_angle: 22.0,
         },
         Environment3D {
-            sky: EnvironmentSky3D { mode: Sky3D::Color, color: color(0.5), intensity: 0.6 },
+            time_of_day: Some(18.5),
+            day_length: 1_200.0,
+            sky: EnvironmentSky3D {
+                mode: Sky3D::Color,
+                color: color(0.5),
+                intensity: 0.6,
+                sun_color: color(0.8),
+                sun_intensity: 80_000.0,
+            },
             gi: EnvironmentGi3D { mode: Gi3D::Sky, intensity: 0.9, ambient_color: color(0.6), ambient_intensity: 2_500.0 },
             fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7) },
             exposure: EnvironmentExposure3D {
