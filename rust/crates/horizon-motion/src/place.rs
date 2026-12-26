@@ -116,7 +116,10 @@ impl<'a> Bones<'a> {
         let near = MIRRORED * self.height;
         let mirror = |a: usize, b: usize| {
             let (a, b) = (self.at[a], self.at[b]);
-            (a.x + b.x - 2.0 * self.middle).abs() < 2.0 * near && (a.y - b.y).abs() < near && (a.z - b.z).abs() < near && (a.x - b.x).abs() > near
+            // Each has a side of its own. A joint of the back lies in the middle and mirrors nothing beside it.
+            let apart = (a.x - b.x).abs();
+            let is_even = (a.x + b.x - 2.0 * self.middle).abs() < (2.0 * near).min(0.5 * apart);
+            is_even && (a.y - b.y).abs() < near && (a.z - b.z).abs() < near && apart > near
         };
         let beside = |joint: usize| self.joints[joint].parent.map(|parent| parent as usize);
         let counts = |joint: &usize| !carries_nothing(&self.joints[*joint].name);
