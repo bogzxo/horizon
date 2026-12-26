@@ -529,7 +529,7 @@ impl One {
 fn turn(from: Vec2, to: Vec2, most: f32) -> Quat {
     let (Some(from), Some(to)) = (from.try_normalize(), to.try_normalize()) else { return Quat::IDENTITY };
     let (along, side) = (from.dot(to).clamp(-1.0, 1.0), from.y * to.x - from.x * to.y);
-    let half = (most * 0.5).clamp(0.0, 1.5);
+    let half = (most * 0.5).clamp(0.0, std::f32::consts::FRAC_PI_2);
     let square = half * half;
     let farthest = (half * (1.0 - square / 6.0 * (1.0 - square / 20.0 * (1.0 - square / 42.0)))).min(1.0);
     // The sine of half the angle, from its cosine.
