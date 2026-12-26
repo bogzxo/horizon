@@ -15,12 +15,16 @@
 //! - Soft wrap is not a document concern in Rust; see `horizon-ui/tests/reference_editor.rs`.
 
 use horizon_text::{
-    EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextMatch, TextPosition,
+    BoxCorner, EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextMatch, TextPosition,
     TextSelection,
 };
 
 fn pos(line: usize, column: usize) -> TextPosition {
     TextPosition::new(line, column)
+}
+
+fn corner(line: usize, column: usize) -> BoxCorner {
+    BoxCorner { line, column }
 }
 
 /// C# `Doc(text, line, column)`.
@@ -447,7 +451,7 @@ fn a_selection_split_into_line_ends_and_a_column_each_type_on_every_line() {
     type_text(&mut d, ";");
     assert_eq!(d.text(), "a;\nbb;\nccc;");
 
-    d.select_column(pos(0, 0), pos(2, 1));
+    d.select_box(corner(0, 0), corner(2, 1), 4);
     type_text(&mut d, "#");
     assert_eq!(d.text(), "#;\n#b;\n#cc;");
 }
@@ -799,11 +803,56 @@ fn vertical_moves_and_box_selections_preserve_valid_carets() {
     d.move_vertically(1, false);
     // Two graphemes in: 'a' (1 byte) and 👍🏽 (8 bytes).
     assert_eq!(d.caret(), pos(1, 9));
-    d.select_column(pos(0, 1), pos(1, 3));
+    d.select_box(corner(0, 1), corner(1, 3), 4);
     assert_eq!(d.selected_text(), "👍🏽");
     assert_eq!(d.extra_carets().len(), 1);
     d.backspace();
     assert_eq!(d.text(), "a\naz");
+}
+
+#[test]
+fn a_box_takes_the_columns_that_are_seen() {
+    // With tabs of four, every `=` is seen at the ninth column, and each is at another byte.
+    let mut d = TextDocument::from_text("name\t\t= 1\ngrößen\t= 2\nx\t\t= 3\n漢字漢\t= 4");
+    d.select_box(corner(0, 8), corner(3, 9), 4);
+    assert_eq!(d.selected_text_of_every(), "=\n=\n=\n=");
+    type_text(&mut d, ":");
+    assert_eq!(d.text(), "name\t\t: 1\ngrößen\t: 2\nx\t\t: 3\n漢字漢\t: 4");
+}
+
+#[test]
+fn a_line_that_ends_before_the_box_is_left_out_of_it() {
+    let mut d = TextDocument::from_text("longer\nno\nlonger");
+    d.select_box(corner(0, 4), corner(2, 9), 4);
+    assert_eq!((d.caret_count(), d.caret()), (2, pos(2, 6)));
+    d.backspace();
+    assert_eq!(d.text(), "long\nno\nlong");
+    // Where no line reaches the box, each has a caret at its end.
+    d.select_box(corner(0, 9), corner(2, 9), 4);
+    type_text(&mut d, ";");
+    assert_eq!(d.text(), "long;\nno;\nlong;");
+}
+
+#[test]
+fn a_box_grows_with_the_keys_and_keeps_its_column_over_short_lines() {
+    let mut d = doc("abcdef\n\nabcdef\nabcdef", 0, 2);
+    d.extend_box(0, 2, 4);
+    assert_eq!(d.selected_text(), "cd");
+    d.extend_box(1, 0, 4);
+    d.extend_box(1, 0, 4);
+    assert_eq!((d.caret_count(), d.caret()), (2, pos(2, 4)), "the empty line has none");
+    d.extend_box(0, -1, 4);
+    assert_eq!(d.selected_text_of_every(), "c\nc");
+    d.extend_box(-2, 0, 4);
+    assert_eq!((d.caret_count(), d.selected_text().as_str()), (1, "c"));
+    // It goes no further than the longest line, so the way back starts at once.
+    d.extend_box(0, 40, 4);
+    d.extend_box(0, -1, 4);
+    assert_eq!(d.selected_text(), "cde");
+    // After another move the box starts anew.
+    d.move_to(pos(3, 1), false);
+    d.extend_box(-1, 1, 4);
+    assert_eq!(d.selected_text_of_every(), "b\nb");
 }
 
 #[test]

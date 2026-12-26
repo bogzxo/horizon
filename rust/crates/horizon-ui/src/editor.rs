@@ -48,7 +48,7 @@ use horizon_syntax::{
     BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
     SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
 };
-use horizon_text::{PairRules, TextDocument, TextPosition};
+use horizon_text::{BoxCorner, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
@@ -243,6 +243,8 @@ pub struct CodeEditor {
     /// Where the pointer was last while text is chosen with it, and the keys held then.
     drag_at: Option<(Vec2, horizon_input::Modifiers)>,
     drag_anchor: Option<TextPosition>,
+    /// Where a box starts that is drawn with this drag, which can be to the right of a line's end.
+    drag_corner: Option<BoxCorner>,
     text_drag: Option<text_drag::TextDrag>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
@@ -280,6 +282,7 @@ pub struct CodeEditor {
     split_ligatures_at_caret: bool,
     indent_guides: bool,
     bracket_scope_guides: bool,
+    column_selection: bool,
     highlight_todos: bool,
     lenses: Vec<CodeLensItem>,
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
@@ -532,6 +535,7 @@ impl CodeEditor {
             dragging: false,
             drag_at: None,
             drag_anchor: None,
+            drag_corner: None,
             text_drag: None,
             drag_word: None,
             minimap_dragging: false,
@@ -563,6 +567,7 @@ impl CodeEditor {
             split_ligatures_at_caret: true,
             indent_guides: true,
             bracket_scope_guides: true,
+            column_selection: false,
             highlight_todos: true,
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
@@ -979,18 +984,19 @@ impl CodeEditor {
         self.services.semantic_context_version = Some(self.doc.version());
         &mut self.services
     }
-    pub fn insert_snippet(&mut self, snippet: &str) {
-        self.insert_snippet_with_context(snippet, None);
+    /// What the variables of a snippet can say of the file and the world, also for those that are suggested.
+    pub fn set_snippet_context(&mut self, context: crate::snippets::SnippetContext) {
+        self.services.snippet_context = context;
     }
-    pub fn insert_snippet_with_context(
-        &mut self,
-        snippet: &str,
-        context: Option<&crate::snippets::SnippetContext>,
-    ) {
+    pub fn snippet_context(&self) -> &crate::snippets::SnippetContext {
+        &self.services.snippet_context
+    }
+    pub fn insert_snippet(&mut self, snippet: &str) {
         self.prepare_inlays();
         if self.read_only {
             return;
         }
+        let context = &self.services.snippet_context;
         let session = crate::snippets::SnippetSession::start(&mut self.doc, snippet, context);
         self.snippet = if session.is_active() {
             Some(session)
@@ -1112,6 +1118,13 @@ impl CodeEditor {
     }
     pub fn set_indent_guides(&mut self, enabled: bool) {
         self.indent_guides = enabled;
+    }
+    /// Whether a drag, and Shift with an arrow key, selects a box of text without another key.
+    pub fn column_selection(&self) -> bool {
+        self.column_selection
+    }
+    pub fn set_column_selection(&mut self, enabled: bool) {
+        self.column_selection = enabled;
     }
     pub fn bracket_scope_guides(&self) -> bool {
         self.bracket_scope_guides
@@ -2748,12 +2761,31 @@ impl CodeEditor {
                 TextPosition::new(a_line, 0),
                 TextPosition::new(b_line, self.doc.line_at(b_line).len()),
             );
-        } else if mods.alt && mods.shift {
-            self.doc.select_column(anchor, pos);
+        } else if self.selects_box(mods) {
+            let from = self.drag_corner.unwrap_or_else(|| self.doc.corner_of(anchor, self.tab_size));
+            let to = self.corner_at(bounds, font, pos_px, pos);
+            self.doc.select_box(from, to, self.tab_size);
         } else {
             self.doc.select(anchor, pos);
         }
         self.ensure_caret_column_visible(bounds, font);
+    }
+
+    /// Whether a drag selects the same columns of every line and not the text between two places.
+    fn selects_box(&self, mods: horizon_input::Modifiers) -> bool {
+        self.column_selection || mods.alt && mods.shift
+    }
+
+    /// The corner of a box at `at`, where `pos` is the nearest place in the text. It can be to the right of the line.
+    fn corner_at(&self, bounds: Rect, font: &Font, at: Vec2, pos: TextPosition) -> BoxCorner {
+        let mut corner = self.doc.corner_of(pos, self.tab_size);
+        if pos.column == self.doc.line_at(pos.line).len()
+            && let Some(end) = self.position_screen_pos(bounds, font, pos)
+        {
+            let beyond = (at.x - end.x) / self.mono_advance(&self.editor_font(font));
+            corner.column += beyond.round().max(0.) as usize;
+        }
+        corner
     }
 
     /// The headers that stay over the top of the text, as many as there are rows under them.
@@ -4846,10 +4878,14 @@ impl Widget for CodeEditor {
                                 self.drag_anchor = Some(TextPosition::new(line, 0));
                             }
                             _ => {
-                                if mods.alt && mods.shift {
+                                let corner = self.corner_at(bounds, font, p.position, pos);
+                                self.drag_corner = Some(corner);
+                                if mods.shift && self.selects_box(mods) {
                                     let anchor = self.doc.anchor();
-                                    self.doc.select_column(anchor, pos);
+                                    let (from, _) = self.doc.selected_box(self.tab_size);
+                                    self.doc.select_box(from, corner, self.tab_size);
                                     self.drag_anchor = Some(anchor);
+                                    self.drag_corner = Some(from);
                                 } else if !mods.shift
                                     && !mods.control
                                     && p.button == MouseButton::Left
@@ -4857,6 +4893,9 @@ impl Widget for CodeEditor {
                                 {
                                     self.drag_anchor = None;
                                 } else {
+                                    if mods.shift {
+                                        self.drag_corner = None;
+                                    }
                                     self.doc.move_to(pos, mods.shift);
                                     self.drag_anchor =
                                         Some(if mods.shift { self.doc.anchor() } else { pos });
@@ -5239,6 +5278,30 @@ impl Widget for CodeEditor {
                     }
                 }
 
+                let grows_box = ctrl && mods.alt && mods.shift
+                    || self.column_selection && mods.shift && !ctrl && !mods.alt;
+                if grows_box {
+                    let page = ((bounds.height / self.effective_line_height(font)) as isize).max(1);
+                    let by = match key {
+                        Key::Up => Some((-1, 0)),
+                        Key::Down => Some((1, 0)),
+                        Key::Left => Some((0, -1)),
+                        Key::Right => Some((0, 1)),
+                        Key::PageUp => Some((-page, 0)),
+                        Key::PageDown => Some((page, 0)),
+                        _ => None,
+                    };
+                    if let Some((down, across)) = by {
+                        self.doc.extend_box(down, across, self.tab_size);
+                        self.check_snippet_caret_bounds();
+                        self.reveal_caret_if_folded();
+                        self.ensure_caret_visible(bounds, font);
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                        return;
+                    }
+                }
                 if ctrl && mods.alt && matches!(*key, Key::Up | Key::Down) {
                     self.add_caret_visual(bounds, font, if *key == Key::Up { -1 } else { 1 });
                     self.ensure_caret_visible(bounds, font);

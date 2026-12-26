@@ -356,7 +356,7 @@ pub struct TextOptions {
     pub direction: TextDirection,
     /// Multiplier of the natural line height, the extra space is split above and below.
     pub line_spacing: f32,
-    /// Width of a tab in space characters of the primary font.
+    /// How far apart the tab stops are, in space characters of the primary font. A tab reaches to the next one.
     pub tab_width: f32,
 }
 impl Default for TextOptions {
@@ -1642,12 +1642,22 @@ impl<'f> Shaper<'f> {
                 Some(&info.levels)
             };
         let atoms = self.atoms(para_text, levels);
-        let tab = options.tab_width * self.space;
+        let tab = f64::from(options.tab_width * self.space);
+        // How far the text reaches that is summed up, and how many units that are.
+        let (mut reached, mut summed) = (0f64, 0);
         let mut i = 0;
         while i < atoms.len() {
             let first = &atoms[i];
             if first.kind != AtomKind::Text {
-                let advance = if first.kind == AtomKind::Tab { tab } else { 0. };
+                let advance = if first.kind == AtomKind::Tab && tab > 0. {
+                    reached += para.units[summed..].iter().map(|unit| f64::from(unit.advance)).sum::<f64>();
+                    summed = para.units.len();
+                    // Text that ends at a stop can come out a hair before it.
+                    let next = (reached / tab + 0.01).floor() + 1.;
+                    (next * tab - reached) as f32
+                } else {
+                    0.
+                };
                 let at = para.glyphs.len();
                 para.units.push(Unit {
                     range: range.start + first.range.start..range.start + first.range.end,

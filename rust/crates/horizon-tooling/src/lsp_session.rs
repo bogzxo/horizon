@@ -250,6 +250,7 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
             }
         },
         "definition": { "dynamicRegistration": false, "linkSupport": true },
+        "declaration": { "dynamicRegistration": false, "linkSupport": true },
         "typeDefinition": { "dynamicRegistration": false, "linkSupport": true },
         "implementation": { "dynamicRegistration": false, "linkSupport": true },
         "selectionRange": off(),
