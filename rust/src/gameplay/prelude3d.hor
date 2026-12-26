@@ -236,7 +236,7 @@ class EnvironmentView3D { public:
     var lod_distance: dynamic = null;
     // The last one first.
     var _blends: dynamic = null;
-    func blend_to(preset: dynamic, time: dynamic): dynamic {
+    func blend_to(preset: dynamic, time: dynamic = null): dynamic {
         let task = all();
         this._blends = new { preset: preset, time: time, task: task, before: this._blends };
         return task;
