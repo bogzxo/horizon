@@ -15,8 +15,10 @@ const TICK: f32 = 1.0 / 60.0;
 const BONE: f32 = 0.4101;
 const KNEE: f32 = 0.0244;
 
-/// A clip in which feet that stand go backwards below the hips as fast as somebody goes ahead. The left foot goes up first.
-fn steps(rig: &Rig, name: &str, ahead: f32, seconds: f32) -> Clip {
+/// A clip in which feet that stand go backwards below the hips as fast as somebody goes ahead. The left foot goes up first, and
+/// each is in the air for the share `air` of a round. That is more than half of it in a run, or its steps would be longer than
+/// the legs are and end above the ground.
+fn steps(rig: &Rig, name: &str, ahead: f32, (seconds, air): (f32, f32)) -> Clip {
     const KEYS: usize = 40;
     let joint = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap() as u32;
     let times: Vec<f32> = (0..=KEYS).map(|key| seconds * key as f32 / KEYS as f32).collect();
@@ -24,17 +26,17 @@ fn steps(rig: &Rig, name: &str, ahead: f32, seconds: f32) -> Clip {
     let low = Vec3::new(0.0, 87.0, 0.0);
     let hips = Keys { between: Between::Linear, times: times.clone(), values: vec![low; KEYS + 1] };
     tracks.push((joint("Hips"), Track::Translation(hips)));
-    let far = ahead * seconds * 0.25;
+    let far = ahead * seconds * (1.0 - air) * 0.5;
     for (side, begins) in [("Left", 0.0), ("Right", 0.5)] {
         let mut turns = [vec![], vec![], vec![]];
         for key in 0..=KEYS {
-            let round = (key as f32 / KEYS as f32 + begins).fract();
-            // In the air for the first half.
-            let (front, up) = if round < 0.5 {
-                let share = round * 2.0;
+            // The left one is highest after a quarter.
+            let round = (key as f32 / KEYS as f32 + begins + air * 0.5 - 0.25).fract();
+            let (front, up) = if round < air {
+                let share = round / air;
                 (far * -(share * std::f32::consts::PI).cos(), 0.12 * (share * std::f32::consts::PI).sin())
             } else {
-                (far * (1.0 - (round - 0.5) * 4.0), 0.0)
+                (far * (1.0 - (round - air) / (1.0 - air) * 2.0), 0.0)
             };
             let (front, up) = if ahead == 0.0 { (0.0, 0.0) } else { (front, up) };
             let down = 0.87 - 0.05 - 0.08 - up;
@@ -54,7 +56,8 @@ fn steps(rig: &Rig, name: &str, ahead: f32, seconds: f32) -> Clip {
 
 fn rig() -> Arc<Rig> {
     let mut rig = (*somebody_for_tests()).clone();
-    let clips = [("Idle", 0.0, 1.0), ("Walk", 1.4, 1.0), ("Run", 3.6, 0.6)].map(|(name, ahead, long)| steps(&rig, name, ahead, long));
+    let clips = [("Idle", 0.0, (1.0, 0.5)), ("Walk", 1.4, (1.0, 0.5)), ("Run", 3.6, (0.6, 0.6))];
+    let clips = clips.map(|(name, ahead, long)| steps(&rig, name, ahead, long));
     rig.clips.extend(clips);
     assert!(rig.is_sound());
     Arc::new(rig)
@@ -133,7 +136,7 @@ fn clips_say_how_fast_they_go() {
     assert_eq!((stands.idle.as_str(), stands.ways[0].len()), ("Idle", 2), "{stands:?}");
     for (gait, speed) in stands.ways[0].iter().zip([1.4, 3.6]) {
         assert!((gait.velocity - Vec2::new(0.0, speed)).length() < speed * 0.06, "{gait:?}");
-        // The left foot is highest in the middle of the first half.
+        // The left foot is highest after a quarter.
         assert!((gait.from - 0.25).abs() < 0.05, "{gait:?}");
     }
     assert_eq!(crouches, stands, "without clips for it they walk upright");
@@ -641,7 +644,8 @@ fn somebody_goes_down_stairs_without_falling_or_flying() {
         own(&mut world, hero).run_speed = speed;
         own(&mut world, hero).run_to(Vec3::NEG_Z * 40.0, None, None);
         let mut flew = 0;
-        for _ in 0..(6.5 / speed / TICK) as usize {
+        // From 2.5 m before the edge to well behind the last step, which ends at 3.25 m, and some more to get going.
+        for _ in 0..(7.5 / speed / TICK) as usize {
             world.fixed_update(TICK);
             flew += usize::from(own(&mut world, hero).now.aloft > 0.07);
             let state = own(&mut world, hero).state();
