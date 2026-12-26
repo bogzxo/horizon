@@ -22,6 +22,10 @@ const TURN_1 = vec2<f32>(0.7986, 0.6018);
 const TURN_2 = vec2<f32>(-0.3289, 0.9444);
 /// Metres of water over which foam at a shore goes out, and the share of light that foam sends back.
 const FOAM_DEPTH = 0.3;
+/// Metres that foam reaches from something steep, such as a post or a leg, in water without waves. Waves carry it further, by twice
+/// their height and by `FOAM_WASHED` at most.
+const FOAM_REACH = 0.08;
+const FOAM_WASHED = 0.2;
 const FOAM_WHITE = 0.7;
 /// Light patterns get lost further down.
 const PATTERN_DEPTH = 5.0;
@@ -197,6 +201,34 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
     return under;
 }
 
+/// How flat the thing in a texel is, 1 for level ground and 0 for a wall. Of the texels on both sides the nearer one counts, as the
+/// other may show something else. They are some texels away, so that a buckle on a boot or a joint in a wall is no ground.
+fn flatness(texel: vec2<u32>) -> f32 {
+    let at = place_of(vec2<f32>(texel) + 0.5, max(textureLoad(depth, texel, 0), 1.0e-9));
+    let last = vec2<i32>(textureDimensions(depth)) - 1;
+    var ways = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+    for (var i = 0; i < 4; i++) {
+        let side = select(-4, 4, (i & 1) == 1);
+        let other = vec2<i32>(texel) + select(vec2<i32>(side, 0), vec2<i32>(0, side), i >= 2);
+        if any(other < vec2<i32>(0)) || any(other > last) { continue; }
+        let way = (place_of(vec2<f32>(other) + 0.5, max(textureLoad(depth, other, 0), 1.0e-9)) - at) * f32(side);
+        let known = ways[i >> 1u];
+        if dot(known, known) == 0.0 || dot(way, way) < dot(known, known) { ways[i >> 1u] = way; }
+    }
+    let across = cross(ways[0], ways[1]);
+    return abs(across.y) / max(length(across), 1.0e-12);
+}
+
+/// How close below the water at `p` something is, from 0 to 1 at the surface. Over flat ground its depth counts. Beside a wall or a leg
+/// it is how far the water is from it, since one sees far down on such a thing where the water isn't shallow at all.
+fn closeness(w: Water, p: vec3<f32>, texel: vec2<u32>, at: vec3<f32>) -> f32 {
+    let down = max(p.y - at.y, 0.0);
+    if down >= FOAM_DEPTH { return 0.0; }
+    let reach = FOAM_REACH + min(2.0 * w.highest, FOAM_WASHED);
+    let beside = 1.0 - clamp(distance(p.xz, at.xz) / reach, 0.0, 1.0);
+    return mix(beside, 1.0 - down / FOAM_DEPTH, smoothstep(0.35, 0.7, flatness(texel)));
+}
+
 /// How much brighter or darker the ground is where the waves above it gather the light of the sun. A crest does it like a lens.
 fn pattern_at(w: Water, under: Under, p: vec3<f32>, wide: f32) -> f32 {
     let sun = refract(environment.sun_direction, vec3<f32>(0.0, 1.0, 0.0), 1.0 / INDEX);
@@ -342,9 +374,10 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         under.light *= sun_below(w, under, p, wide, on_water);
         seen = under.light * share_behind;
         sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
-        // Foam where the ground or something that swims lies close below, torn by the same waves.
-        let ground = place_of(vec2<f32>(pixel) + 0.5, max(z_behind, 1.0e-9));
-        let close = 1.0 - clamp(min(under.down, max(p.y - ground.y, 0.0)) / FOAM_DEPTH, 0.0, 1.0);
+        // Foam where the ground or something that swims lies close below, torn by the same waves. What the pixel would show without
+        // water doesn't count, as it is seen elsewhere.
+        var close = 0.0;
+        if under.is_ground { close = closeness(w, p, under.texel, under.place); }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
         foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.35, 0.85, close + torn * step(1.0e-3, close)) * 0.9;
     }
