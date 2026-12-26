@@ -1,4 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
+use std::ffi::{OsStr, OsString};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -285,6 +291,35 @@ impl<T> BoundedQueue<T> {
     }
 }
 
+/// Where a shell looks for programs: in the folders that this program has from whoever started it, such as an
+/// environment of Python that is active, then in those that were installed since, and last beside this program, so that
+/// what comes with it can be called by its name.
+#[cfg(not(target_arch = "wasm32"))]
+fn search_path(
+    own: Option<&OsStr>,
+    installed: Option<&OsStr>,
+    beside: Option<&Path>,
+) -> Option<OsString> {
+    let name = |folder: &Path| {
+        let name = folder.to_string_lossy();
+        let name = name.trim_end_matches(std::path::is_separator);
+        if cfg!(windows) {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut known = HashSet::new();
+    let folders = own
+        .into_iter()
+        .chain(installed)
+        .flat_map(std::env::split_paths)
+        .chain(beside.map(Path::to_path_buf));
+    let folders =
+        folders.filter(|folder| !folder.as_os_str().is_empty() && known.insert(name(folder)));
+    std::env::join_paths(folders.collect::<Vec<_>>()).ok()
+}
+
 /// Native PTY-backed terminal process. Spawn is explicit; no shell is launched by this module.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PtyTerminalProcess {
@@ -313,6 +348,15 @@ impl PtyTerminalProcess {
         cmd.args(&config.args);
         if let Some(cwd) = &config.cwd {
             cmd.cwd(cwd);
+        }
+        let own = std::env::var_os("PATH");
+        let program = std::env::current_exe().ok();
+        if let Some(path) = search_path(
+            own.as_deref(),
+            cmd.get_env("PATH"),
+            program.as_deref().and_then(Path::parent),
+        ) {
+            cmd.env("PATH", path);
         }
         for (k, v) in &config.env {
             match v {
@@ -590,4 +634,62 @@ fn read_loop(
         }
     }
     reading.done.store(true, Ordering::Relaxed);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_finds_what_whoever_started_this_program_finds() {
+        let join = |folders: &[&str]| std::env::join_paths(folders).expect("folders");
+        let own = join(&["/active/bin", "/usr/bin", "/tools/"]);
+        let installed = join(&["/usr/bin", "/tools", "/new/bin"]);
+        let path =
+            search_path(Some(&own), Some(&installed), Some(Path::new("/hex"))).expect("a path");
+        assert_eq!(
+            path,
+            join(&["/active/bin", "/usr/bin", "/tools/", "/new/bin", "/hex"])
+        );
+        // Nothing stands twice, also when this program is found already.
+        assert_eq!(
+            search_path(Some(&own), None, Some(Path::new("/tools"))).expect("a path"),
+            own
+        );
+        assert_eq!(
+            search_path(None, None, Some(Path::new("/hex"))).expect("a path"),
+            "/hex"
+        );
+    }
+
+    #[test]
+    fn a_program_beside_this_one_is_called_by_its_name() {
+        let program = std::env::current_exe().expect("this program");
+        let name = program.file_name().expect("a name").to_string_lossy();
+        let (shell, switch, line) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                "/c",
+                format!("where /q {name} && echo it is there"),
+            )
+        } else {
+            (
+                "/bin/sh",
+                "-c",
+                format!("command -v {name} > /dev/null && echo it is there"),
+            )
+        };
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: shell.to_owned(),
+            args: vec![switch.to_owned(), line],
+            ..Default::default()
+        })
+        .expect("a shell");
+        let (mut said, end) = (Vec::new(), Instant::now() + Duration::from_secs(20));
+        while !String::from_utf8_lossy(&said).contains("it is there") {
+            assert!(Instant::now() < end, "{}", String::from_utf8_lossy(&said));
+            said.extend(process.bridge().drain_output().concat());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
