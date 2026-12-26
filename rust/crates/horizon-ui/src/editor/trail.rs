@@ -3,7 +3,7 @@
 use super::overlays::is_non_code_span_at;
 use super::CodeEditor;
 use horizon_syntax::{SyntaxKind, SyntaxSpan};
-use horizon_text::{TextDocument, TextPosition, TextSelection};
+use horizon_text::{TextDocument, TextEdit, TextPosition, TextSelection};
 
 /// How many moves of the carets are kept.
 const MOST_MOVES: usize = 200;
@@ -125,6 +125,34 @@ impl CodeEditor {
         };
         self.doc.select(open, TextPosition::new(close.line, close.column + 1));
         true
+    }
+
+    /// Takes the brackets around every caret away and leaves what is between them, as one step to undo. A caret that
+    /// touches a bracket means that one.
+    pub fn remove_brackets(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let carets = self.doc.selections();
+        let mut places = Vec::new();
+        for at in &carets {
+            // What a bracket's partner is can only be asked for the caret of the document.
+            put(&mut self.doc, &[TextSelection::new(at.caret, at.caret)]);
+            let pair = super::compute_bracket_pair(&self.doc, |line| self.line_spans(line), usize::MAX);
+            places.extend(pair.or_else(|| self.brackets_around((at.caret, at.caret))).into_iter().flat_map(|(a, b)| [a, b]));
+        }
+        put(&mut self.doc, &carets);
+        places.sort_unstable();
+        places.dedup();
+        let edits: Vec<_> = places
+            .into_iter()
+            .map(|at| TextEdit { start: at, end: TextPosition::new(at.line, at.column + 1), text: String::new() })
+            .collect();
+        let removed = !edits.is_empty() && self.doc.apply_edits(&edits);
+        if removed {
+            self.after_edit();
+        }
+        removed
     }
 
     /// The smallest piece of the text that has more in it than `at`.
@@ -445,5 +473,32 @@ mod tests {
         let mut editor = editor("a(b, [c])", Language::Rust, (0, 3));
         assert!(editor.select_to_bracket());
         assert_eq!(editor.document().selected_text(), "(b, [c])");
+    }
+
+    #[test]
+    fn the_brackets_around_every_caret_are_removed() {
+        let text = "a(b, [c])\nf(\"(\" + g)\nnone";
+        let mut editor = editor(text, Language::Rust, (0, 3));
+        assert!(editor.remove_brackets());
+        assert_eq!(editor.document().line_at(0), "ab, [c]");
+        assert_eq!(editor.document().caret(), TextPosition::new(0, 2));
+        editor.document_mut().undo();
+        assert_eq!(editor.document().text(), text);
+
+        // Two carets in one pair, and one that touches another line's. The bracket in the text between quotes is none.
+        let at = |line, column| TextSelection::new(TextPosition::new(line, column), TextPosition::new(line, column));
+        editor.document_mut().set_selections(at(1, 1), [at(0, 6), at(0, 7)]);
+        assert!(editor.remove_brackets());
+        assert_eq!(editor.document().text(), "a(b, c)\nf\"(\" + g\nnone");
+        assert_eq!(editor.document().caret_count(), 3);
+        editor.document_mut().undo();
+        assert_eq!(editor.document().text(), text, "one step");
+
+        editor.document_mut().move_to(TextPosition::new(2, 2), false);
+        assert!(!editor.remove_brackets());
+        editor.document_mut().move_to(TextPosition::new(0, 3), false);
+        editor.read_only = true;
+        assert!(!editor.remove_brackets());
+        assert_eq!(editor.document().text(), text);
     }
 }
