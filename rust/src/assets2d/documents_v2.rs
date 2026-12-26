@@ -488,7 +488,6 @@ impl Resolved {
     }
 
     fn into_value(self, in_3d: bool) -> Value {
-        let own_pose = if in_3d { "Transform3D" } else { "Transform2D" };
         let mut entity = vec![("name".into(), Value::String(self.name))];
         let mut transform = Fields::new();
         let mut properties = Fields::new();
@@ -507,18 +506,12 @@ impl Resolved {
         for (instance, kind, fields) in self.components {
             let quoted = self.quoted.iter().filter(|(component, ..)| *component == instance);
             let quoted: Fields = quoted.map(|(_, field, error)| (field.clone(), Value::String(error.clone()))).collect();
-            if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
-                for (key, value) in fields {
-                    put(&mut transform, key, value);
-                }
-            } else {
-                components.push(Value::Object(vec![
-                    ("type".into(), Value::String(kind)),
-                    ("name".into(), Value::String(instance)),
-                    ("properties".into(), Value::Object(fields)),
-                    ("quoted".into(), Value::Object(quoted)),
-                ]));
-            }
+            components.push(Value::Object(vec![
+                ("type".into(), Value::String(kind)),
+                ("name".into(), Value::String(instance)),
+                ("properties".into(), Value::Object(fields)),
+                ("quoted".into(), Value::Object(quoted)),
+            ]));
         }
         // Every entity of a 3D document is in 3D, also where it leaves its pose out.
         let nowhere = entity.iter().any(|(key, value)| key == "spatial" && value.as_str() == Some("none"));
@@ -902,7 +895,7 @@ mod tests {
             ("look.blend_mode: \"multiply\"", "1:24: One of the known names"),
             ("look.BlendMode: multiply", "1:24: 'BlendMode' is called"),
             ("Arm.tags: [\"hero\"]", "1:24: One of the known names"),
-            ("Arm.position: (1, 1)", "1:24: 'position' is called 'at'"),
+            ("Arm.at: (1, 1)", "1:24: 'at' is called 'position'"),
         ] {
             let document = if body.contains("Arm.") || body.starts_with("look.") {
                 format!("scene 2d entity a: b {{ {body} }}")
@@ -963,8 +956,8 @@ mod tests {
             ("position: (0, 0); size: (1, 1)", "1:31: "),
             ("Sprite2D a { visible: true tint: 0 }", "1:47: Expected ','"),
             ("entity b {} entity c {}", "1:32: Expected ','"),
-            ("at: vec(0, 0)", "1:25: "),
-            ("position: (0, 0)", "1:21: 'position' is called 'at'"),
+            ("position: vec(0, 0)", "1:31: "),
+            ("at: (0, 0)", "1:21: 'at' is called 'position'"),
             ("tags: [hero]", ""),
             ("tags: [hero], Sprite2D a { visible: true, }, entity b {},", ""),
         ] {
@@ -1223,10 +1216,10 @@ entity Character {
             // A value that can't be is found where it is written, and a name that isn't there in the entity.
             assert!((error.starts_with("1:") || error.contains("'Box'")) && error.contains(says), "{error}");
         }
-        let spec = read("Transform3D pose { position: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
+        let spec = read("position: (1, 2, 3), scale: (2, 2, 2)").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
-        assert!(read("position: (1, 2, 3)").unwrap_err().contains("called 'at'"));
+        assert!(read("at: (1, 2, 3)").unwrap_err().contains("called 'position'"));
         assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

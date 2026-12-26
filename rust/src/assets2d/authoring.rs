@@ -60,29 +60,6 @@ fn shape_fields<T: Component>(
 
 pub(super) fn register(registry: &mut Registry) {
     registry
-        .component("Horizon.Engine.Transform2D", |world, id, fields| {
-            let entity = world.entity(id).ok_or("missing transform owner")?;
-            if entity.transform3d().is_some() {
-                return Err("a 3D entity has no Transform2D".into());
-            }
-            let mut transform = *entity.transform();
-            for (key, value) in fields {
-                match key.to_ascii_lowercase().as_str() {
-                    "position" => transform.position = props::read_vec2(value)?,
-                    "rotation" => transform.rotation = props::read_angle(value)?,
-                    "scale" => transform.scale = props::read_vec2(value)?,
-                    "size" => transform.size = props::read_vec2(value)?,
-                    "z_offset" => transform.z_offset = props::read_float(value)?,
-                    "inherit_parent" => {
-                        transform.inherit_parent = props::read_bool(value)?
-                    }
-                    _ => return Err(format!("unknown transform property '{key}'")),
-                }
-            }
-            transform.snap();
-            world.set_spatial(id, horizon_scene::Spatial::D2(transform));
-            Ok(())
-        })
         .register(shape_fields(
             ComponentType::new("Horizon.Gameplay.Hitbox2D", Hitbox2D::default)
                 .category("Gameplay")
