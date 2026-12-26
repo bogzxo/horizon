@@ -705,7 +705,8 @@ fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
 #[test]
 fn the_table_and_the_registry_have_the_same_components() {
     let registry = Registry::standard();
-    let mut listed: Vec<_> = D3.components.iter().map(|c| c.name.to_owned()).collect();
+    // Those that the table marks as not in the engine yet have to be missing. Whoever builds one takes its mark away.
+    let mut listed: Vec<_> = D3.usable().map(|c| c.name.to_owned()).collect();
     let mut registered = registered();
     listed.sort();
     registered.sort();
@@ -713,7 +714,7 @@ fn the_table_and_the_registry_have_the_same_components() {
 
     let fields = |c: &'static Component| c.members.iter().filter(|m| m.kind == MemberKind::Field && !m.default.is_empty());
     let mut count = 0;
-    for component in D3.components {
+    for component in D3.usable() {
         let name = component.name;
         let known = registry.properties(name).unwrap();
         let names = |list: &mut dyn Iterator<Item = &'static str>| {
@@ -753,7 +754,7 @@ fn the_table_and_the_registry_have_the_same_components() {
         assert_eq!(read(&plain), read(&full), "{name}");
     }
     // Later work adds fields. It may not take any away, or old scenes would lose them.
-    assert!(D3.components.len() >= 15 && count >= 126, "{} components, {count} fields", D3.components.len());
+    assert!(listed.len() >= 15 && count >= 126, "{} components, {count} fields", listed.len());
 }
 
 // ---- what scripts ask for -------------------------------------------------------------------
