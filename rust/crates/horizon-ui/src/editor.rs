@@ -150,6 +150,17 @@ struct EditorCache {
     painted_view: Option<(Rect, Font)>,
 }
 
+/// A caret that a jump brought into view.
+#[derive(Clone, Copy)]
+struct Revealed {
+    caret: TextPosition,
+    scroll: Vec2,
+    view: Vec2,
+    margin: f32,
+    /// Rows came in or went since, perhaps above it.
+    has_moved: bool,
+}
+
 /// The range the wheel zooms the text of an editor within.
 /// A place in the text and how far it is from the top of the view, as long as nothing else scrolls.
 #[derive(Clone, Copy)]
@@ -214,8 +225,10 @@ pub struct CodeEditor {
     reveal_pending: bool,
     /// How many pixels at the top of the view something lies over for the pending jump.
     reveal_below: f32,
-    /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
-    revealed: Option<(TextPosition, Vec2, Vec2)>,
+    /// Which part of the view at its top and at its bottom isn't good enough for the pending jump.
+    reveal_margin: f32,
+    /// What the last jump left, so that the caret stays in view when a panel opens or rows come in above it.
+    revealed: Option<Revealed>,
     scroll_dirty: bool,
     previous_scroll: std::cell::Cell<Vec2>,
     /// What the next paint puts back to its place in the view, after the size of the text changed.
@@ -504,6 +517,7 @@ impl CodeEditor {
             scroll: Default::default(),
             reveal_pending: false,
             reveal_below: 0.,
+            reveal_margin: 0.,
             revealed: None,
             scroll_ease_y: crate::motion::SmoothScroll::with_omega(
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
@@ -1124,6 +1138,9 @@ impl CodeEditor {
         &self.lenses
     }
     pub fn set_lenses(&mut self, lenses: Vec<CodeLensItem>) {
+        if let Some(revealed) = self.revealed.as_mut().filter(|_| self.lenses != lenses) {
+            revealed.has_moved = true;
+        }
         self.lenses = lenses;
         self.hovered_lens = None;
     }
@@ -2455,8 +2472,8 @@ impl CodeEditor {
     }
 
     /// Brings the caret into view after a jump, in the middle when it was out of sight, so that what is
-    /// around it can be read too.
-    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font) {
+    /// around it can be read too. It is out of sight in the upper and lower `margin` of the view as well.
+    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font, margin: f32) {
         self.sync_inlays();
         self.reveal_caret_if_folded();
         let before = self.scroll.get().y;
@@ -2466,8 +2483,11 @@ impl CodeEditor {
         let covered = self
             .reveal_below
             .clamp(0., (bounds.height - row_h * 3.).max(0.));
-        let hidden = covered > 0. && top - self.scroll.get().y < covered;
-        if self.scroll.get().y != before || hidden {
+        let y = top - self.scroll.get().y;
+        let hidden = covered > 0. && y < covered;
+        let free = margin * bounds.height;
+        let at_an_edge = y < free || y + row_h > bounds.height - free;
+        if self.scroll.get().y != before || hidden || at_an_edge && margin > 0. {
             let max = self.max_scroll(bounds, font).y;
             let middle = (covered + bounds.height) * 0.5;
             self.scroll.get_mut().y = (top + row_h * 0.5 - middle).clamp(0., max);
@@ -2834,7 +2854,7 @@ impl CodeEditor {
                         .find_from(self.find.query.text(), self.find.options(), origin, true)
                     {
                         self.found_selection();
-                        self.show_place(bounds, font);
+                        self.show_place(bounds, font, 0.);
                     }
                     self.find.error = self.doc.find_error().map(|s| s.to_owned());
                 } else {
@@ -2843,15 +2863,15 @@ impl CodeEditor {
             }
             FindAction::Find(fwd) => {
                 self.perform_find(fwd);
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::ReplaceOne => {
                 self.perform_replace();
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::ReplaceAll => {
                 self.perform_replace_all();
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::Close => self.close_find(),
         }

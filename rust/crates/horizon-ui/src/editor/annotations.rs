@@ -116,8 +116,16 @@ impl CodeEditor {
         self.annotations.redraw = true;
     }
 
-    /// Runs a pending [`reveal_caret`](Self::reveal_caret), and keeps the caret of the last one in view
-    /// while the view is resized (a panel opening as a debugger stops), until the caret or scroll moves.
+    /// [`reveal_caret`](Self::reveal_caret) for a line that is to be read with what is around it, such as the one a
+    /// debugger stopped at. It goes to the middle unless it is in the middle half already, so the text stands still for
+    /// steps from line to line.
+    pub fn reveal_caret_in_the_middle(&mut self) {
+        self.reveal_margin = 0.25;
+        self.reveal_caret();
+    }
+
+    /// Runs a pending [`reveal_caret`](Self::reveal_caret), and keeps the caret of the last one in view while the view
+    /// is resized (a panel opening as a debugger stops) or code lenses come in above it, until the caret or scroll moves.
     pub(super) fn tick_reveal(&mut self, ctx: &mut EventCtx) {
         let bounds = ctx.bounds;
         if bounds.height <= 0. || bounds.width <= 0. {
@@ -125,28 +133,27 @@ impl CodeEditor {
         }
         let size = Vec2::new(bounds.width, bounds.height);
         let jumped = std::mem::take(&mut self.reveal_pending);
+        let mut margin = std::mem::take(&mut self.reveal_margin);
         if !jumped {
             match self.revealed {
-                Some((caret, scroll, _))
-                    if caret != self.doc.caret() || scroll != self.scroll.get() =>
-                {
+                Some(last) if last.caret != self.doc.caret() || last.scroll != self.scroll.get() => {
                     self.revealed = None;
                     return;
                 }
-                Some((_, _, seen)) if seen != size => {}
+                Some(last) if last.view != size || last.has_moved => margin = last.margin,
                 _ => return,
             }
         }
         let font = self.editor_font(&ctx.font);
         let caret = self.doc.caret();
         let before = self.scroll.get();
-        self.show_place(bounds, &font);
+        self.show_place(bounds, &font, margin);
         self.reveal_below = 0.;
         let max = self.max_scroll(bounds, &font);
         let scroll = self.scroll.get();
         // Also stops a wheel spring that would carry the view away from the caret.
         self.scroll_ease_y.set_offset(scroll.y, max.y);
-        self.revealed = Some((caret, scroll, size));
+        self.revealed = Some(Revealed { caret, scroll, view: size, margin, has_moved: false });
         if jumped {
             self.caret_visible = true;
             self.blink = 0.;
