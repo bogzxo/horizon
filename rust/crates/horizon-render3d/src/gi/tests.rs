@@ -257,30 +257,41 @@ fn picture(name: &str, [width, height]: [u32; 2], lux: &[Vec3]) {
     std::fs::write(format!("{folder}/{name}.ppm"), bytes).unwrap();
 }
 
+/// What arrives at each of these places, worked out by a few threads. Each place has random numbers of its own, so it doesn't matter
+/// which of the threads takes it.
+fn on_paper(paper: &Paper, places: &[(usize, Vec3, Vec3)], paths: usize) -> Vec<Vec3> {
+    let light = |(pixel, p, n): &(usize, Vec3, Vec3)| {
+        let mut random = Random((*pixel as u64 + 77).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        paper.indirect(*p, *n, paths, &mut random)
+    };
+    std::thread::scope(|scope| {
+        let parts = places.chunks(places.len().div_ceil(4).max(1));
+        let threads: Vec<_> = parts.map(|part| scope.spawn(move || part.iter().map(light).collect::<Vec<_>>())).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    })
+}
+
 /// Compares some of the pixels with the paper. Gives the mean error as a part of the mean light.
 fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) -> f32 {
     let found = lux(rig, stage, name);
     let (size, camera) = (stage.targets.size, stage.world.views[0].camera);
-    let mut random = Random(77);
     let (mut off, mut total, mut bias) = (0.0, Vec3::ZERO, Vec3::ZERO);
     let mut each = vec![];
     let mut image = vec![Vec3::ZERO; found.len()];
-    for y in (2..size[1]).step_by(9) {
-        for x in (2..size[0]).step_by(9) {
-            let pixel = (y * size[0] + x) as usize;
-            let Some((_, n, _, p)) = paper.seen(&camera, size, pixel) else { continue };
-            let expected = paper.indirect(p, n, paths, &mut random);
-            for (dy, dx) in (0..81).map(|i| (i / 9, i % 9)) {
-                if let Some(texel) = image.get_mut(pixel + (dy * size[0] + dx) as usize) {
-                    *texel = expected;
-                }
+    let pixels = (2..size[1]).step_by(9).flat_map(|y| (2..size[0]).step_by(9).map(move |x| (y * size[0] + x) as usize));
+    let places: Vec<_> = pixels.filter_map(|pixel| paper.seen(&camera, size, pixel).map(|(_, n, _, p)| (pixel, p, n))).collect();
+    for ((pixel, ..), expected) in places.iter().zip(on_paper(paper, &places, paths)) {
+        let pixel = *pixel;
+        for (dy, dx) in (0..81).map(|i| (i / 9, i % 9)) {
+            if let Some(texel) = image.get_mut(pixel + (dy * size[0] + dx) as usize) {
+                *texel = expected;
             }
-            let difference = (found[pixel] - expected).abs().dot(LUMA);
-            off += difference;
-            total += expected;
-            bias += found[pixel] - expected;
-            each.push(difference / expected.dot(LUMA).max(1.0e-6));
         }
+        let difference = (found[pixel] - expected).abs().dot(LUMA);
+        off += difference;
+        total += expected;
+        bias += found[pixel] - expected;
+        each.push(difference / expected.dot(LUMA).max(1.0e-6));
     }
     picture(&format!("{name}_paper"), size, &image);
     each.sort_by(f32::total_cmp);
