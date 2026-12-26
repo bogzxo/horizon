@@ -2,6 +2,47 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 15, 26 December 2026
+
+### What a game has to change
+
+- **A layout says `if` where it said `when`.** A game whose layouts have a `when` is refused until they are changed. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) shows the new form and all the words that are new for scripts.
+- **All models are cooked again once,** and with them every texture with holes, such as leaves and fences. It happens at the first start of each 3D project and takes several minutes where there are many trees. The loading screen says that models are being prepared.
+- **A material with `unlit: true` has the colour that it says, by day and at night.** It was exposed like a lit one before, so it was nearly black in the sun. Whoever made such a colour much brighter to see it by day takes that back.
+- **`bloom` of an `Environment3D` no longer makes the whole image brighter.** The light around what glows is taken from what glows.
+- **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
+- For programs in Rust: a program that runs its own loop asks `host.is_skipping()` after each tick. As long as it is true, a cutscene is being skipped, and the ticks follow each other without being drawn.
+
+### New
+
+- **Things break.** A block or a model with a `Breakable3D` comes apart where it is hit, and what nothing holds any more falls a moment later. Stone breaks into lumps, wood into splinters and glass into shards, with dust that rolls along the ground. The chunks lie in the same world as the rain, the water and the wind. `physics3d.explode` is an explosion.
+- **Figures walk by themselves.** A `Locomotion3D` picks the clips that go with how fast and where the body really moves, whatever the model calls them. A figure that is pushed sways, catches itself with a few steps or falls, and the limb that was hit gives way. It carries out orders such as `walk_to`, `turn_to` and `look_at`.
+- **Figures find their path in 3D.** A `NavMesh3D` makes the ground out of what stands still, with stairs, slopes and water that is too deep. When a wall breaks or a door opens, only the part around it is made again. Whoever has a `NavMeshAgent3D` goes there and makes way for others.
+- **Cutscenes.** The view goes softly from one camera to another in 2D and in 3D, a camera can follow somebody with its look, and bars lie above and below. A player who skips a cutscene sees a short black, and the game stands where the cutscene would have left it.
+- **A camera has a lens:** focal length, depth of field with an aperture, motion blur, vignette, chromatic aberration and dirt that catches what glows. **A scene has its colours:** lift, gamma, gain, saturation, contrast and a LUT from a `.cube` file. How fast the exposure follows can be set, and `tonemap` has `reinhard` too. A scene that asks for none of it looks as before.
+- **A clip has events.** They stand with a name and a time in the list beside the model, and scripts hear of each.
+- **Scripts have `async func`, `once`, `when` and `on change`.** What a paused task began stands still with it, and going back in time leads into the middle of all of them.
+- **The player runs a test in a scene** without a window and as fast as the computer can. `hidl test` starts it.
+- Fonts without an italic face get one with sharp outlines.
+
+### Better
+
+- **Far trees keep their thin twigs,** and their crowns are no longer thicker than the leaves are. Leaves and fences no longer get thinner with the distance.
+- **Somebody who is pushed over no longer falls like a board.** Knees and hips give way, the hips slide down from the knees, and legs grip again once somebody lies. `buckle_strength` of a `Ragdoll3D` says how much. Hands and feet stay above the ground when somebody gets up.
+- Toes stay where they are while the heel goes up, also with clips that were made for a longer or shorter foot.
+- A film with a fixed frame time waits for its scene in real time, so it no longer begins with models missing.
+- Very long lines with tabs end where they should in text fields.
+- In a `code_editor`, code folds by indentation, headings, tables and regions, a search can go over the end of a line, and Up and Down bring back earlier searches.
+
+### Known faults
+
+- At the very first start of a scene with light probes a room can be too dark for 20 to 40 seconds, until its light has been found. From the second start on it is right from the first frame.
+- At the very first start of a 3D scene the window can stand still for a few seconds at a time, longer when the computer is busy with something else.
+- In a closed room with thin walls a bright line can show below the ceiling when it is bright outside.
+- A large level whose cliffs have colliders with `shape: mesh` in many sizes can take a minute and many gigabytes of memory to load.
+- A figure that falls forwards doesn't catch itself with its arms, and light crates don't move when a figure bumps into them.
+- A figure that sprints doesn't trip over a kerb reliably yet, although the reference says so about `can_trip`. That comes with release 16.
+
 ## Release 14.2, 26 December 2026
 
 - Code with an arrow, three dots in one character, a no-break space or another character of several bytes no longer ends the program that colours it. A game can have such code in a `code_editor` or in the code block of a label with `markdown: true`.
