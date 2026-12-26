@@ -281,41 +281,45 @@ fn both_take_a_right_game() {
     assert_eq!(project.refused(), []);
 }
 
-/// Every word of two right documents is left out, written twice, put behind the next one, and written as something else.
 #[test]
-fn the_check_tells_what_the_game_refuses_wherever_a_word_is_wrong() {
+fn the_check_tells_what_the_game_refuses_wherever_a_word_of_a_scene_is_wrong() {
+    with_a_wrong_word(DOCUMENTS[0]);
+}
+
+#[test]
+fn the_check_tells_what_the_game_refuses_wherever_a_word_of_a_prefab_is_wrong() {
+    with_a_wrong_word(DOCUMENTS[1]);
+}
+
+/// Every word of a right document is left out, written twice, put behind the next one, and written as something else.
+fn with_a_wrong_word(path: &str) {
     let mut project = right();
     let mut wrong = vec![];
-    let mut tried = 0;
-    for path in DOCUMENTS {
-        let text = text_of(&project, path);
-        let words: Vec<_> = hidl_syntax::lex(&text, Default::default()).tokens;
-        let words: Vec<_> = words.iter().map(|word| word.span).filter(|span| span.end > span.start).collect();
-        let mut broken = BTreeSet::new();
-        for (at, span) in words.iter().enumerate() {
-            let (before, word, behind) = (&text[..span.start], &text[span.start..span.end], &text[span.end..]);
-            broken.insert(format!("{before}{behind}"));
-            broken.insert(format!("{before}{word} {word}{behind}"));
-            for other in ["7", "-2.5", "\"x\"", "x", "null", "()", "[]", "{}", ",", "45deg", "remove", "entity"] {
-                broken.insert(format!("{before}{other}{behind}"));
-            }
-            if let Some(next) = words.get(at + 1) {
-                let (between, next_word) = (&text[span.end..next.start], &text[next.start..next.end]);
-                broken.insert(format!("{before}{next_word}{between}{word}{}", &text[next.end..]));
-            }
+    let text = text_of(&project, path);
+    let words: Vec<_> = hidl_syntax::lex(&text, Default::default()).tokens;
+    let words: Vec<_> = words.iter().map(|word| word.span).filter(|span| span.end > span.start).collect();
+    let mut broken = BTreeSet::new();
+    for (at, span) in words.iter().enumerate() {
+        let (before, word, behind) = (&text[..span.start], &text[span.start..span.end], &text[span.end..]);
+        broken.insert(format!("{before}{behind}"));
+        broken.insert(format!("{before}{word} {word}{behind}"));
+        for other in ["7", "-2.5", "\"x\"", "x", "null", "()", "[]", "{}", ",", "45deg", "remove", "entity"] {
+            broken.insert(format!("{before}{other}{behind}"));
         }
-        for broken in broken {
-            tried += 1;
-            project.set(path, &broken);
-            if !is_told(&project) {
-                let said = project.refused();
-                wrong.extend(said.first().map(|(_, why)| format!("{why}\n    {}", broken.replace('\n', "\n    "))));
-            }
+        if let Some(next) = words.get(at + 1) {
+            let (between, next_word) = (&text[span.end..next.start], &text[next.start..next.end]);
+            broken.insert(format!("{before}{next_word}{between}{word}{}", &text[next.end..]));
         }
-        project.set(path, &text);
     }
-    println!("{tried} documents");
-    assert!(tried > 1000);
+    println!("{} documents", broken.len());
+    assert!(broken.len() > 500);
+    for broken in broken {
+        project.set(path, &broken);
+        if !is_told(&project) {
+            let said = project.refused();
+            wrong.extend(said.first().map(|(_, why)| format!("{why}\n    {}", broken.replace('\n', "\n    "))));
+        }
+    }
     is_fine(wrong);
 }
 
