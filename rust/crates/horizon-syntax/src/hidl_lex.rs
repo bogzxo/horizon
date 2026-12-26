@@ -721,6 +721,15 @@ fn contextual_word(word: &str, prev: Prev, call: bool, key: bool) -> SyntaxKind 
     }
 }
 
+/// Whether `once` stands in front of a function or of a condition here, where it isn't a name.
+fn begins_once(following: &str) -> bool {
+    let next: String = following.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    match next.as_str() {
+        "" => following.starts_with(['!', '"']) || following.starts_with('(') && following.trim_end().ends_with(['{', '}']),
+        next => !matches!(next, "in" | "is" | "as" | "with" | "within"),
+    }
+}
+
 fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKind, Prev) {
     let following = line[after..].trim_start();
     let key = following.starts_with(':');
@@ -728,6 +737,12 @@ fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKin
         // A name everywhere else, such as one of a variable.
         if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
             return (SyntaxKind::Keyword, Prev::None);
+        }
+        if word == "once" && begins_once(following) {
+            return (SyntaxKind::Control, Prev::None);
+        }
+        if word == "when" && following.starts_with(['=', '.', ';', ',', ')']) {
+            return (SyntaxKind::Name, Prev::None);
         }
         if let Some(token) = keyword(word) {
             return token;

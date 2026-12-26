@@ -72,6 +72,35 @@ fn a_function_that_begins_as_a_task_has_the_colour_of_a_keyword_in_front() {
     }
 }
 
+/// So do `once` and `when`, which begin a statement, and `once` stands in front of a function as well.
+#[test]
+fn once_and_when_have_their_colour_only_where_they_are_no_names() {
+    let registry = LanguageRegistry::new();
+    let mut highlight = registry.textmate_for_file("a.hor", None).unwrap();
+    let source = [
+        "once async func cross() {",
+        "    once this.steps > 3 { go(); }",
+        "    when (near || far) && lit { go(); }",
+        "    let once = 1;",
+        "    once = when + 1;",
+        "    once(3);",
+        "}",
+    ];
+    let spans = highlight.read_lines(&source);
+    for (line, word, kind) in [
+        (0, "once", SyntaxKind::Control),
+        (0, "async", SyntaxKind::Keyword),
+        (0, "cross", SyntaxKind::Declaration),
+        (1, "once", SyntaxKind::Control),
+        (2, "when", SyntaxKind::Control),
+        (3, "once", SyntaxKind::Declaration),
+        (4, "once", SyntaxKind::Name),
+        (5, "once", SyntaxKind::Call),
+    ] {
+        assert_eq!(kind_at(&spans[line], source[line], word), kind, "line {line} {word}");
+    }
+}
+
 #[test]
 fn packaged_hidl_incremental_matches_fresh_after_edit_inside_interpolation() {
     let registry = LanguageRegistry::new();
