@@ -2,6 +2,11 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 14.2, 26 December 2026
+
+- Code with an arrow, three dots in one character, a no-break space or another character of several bytes no longer ends the program that colours it. A game can have such code in a `code_editor` or in the code block of a label with `markdown: true`.
+- The completion at the prompt of a terminal no longer ends the program when a variable such as `$café` is typed.
+
 ## Release 14.1, 26 December 2026
 
 - A paste into a terminal no longer carries control characters. A game has nothing to change.
