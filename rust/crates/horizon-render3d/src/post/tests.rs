@@ -1491,7 +1491,8 @@ fn a_bolt_in_the_dark_has_no_black_edge() {
         let (size, exposure) = ([640u32, 360], 1.0 / 100.0);
         let camera = looking(Vec3::new(0.0, 20.0, 0.0), Vec3::new(0.0, 320.0, -1_000.0));
         let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
-        stage.world.environment = GpuEnvironment { flags: SKY_NONE, tone_map: TONE_AGX, ..Default::default() };
+        // A black sky. Without one nothing is drawn behind the scene, and no bolt either.
+        stage.world.environment = GpuEnvironment { flags: SKY_COLOR, tone_map: TONE_AGX, ..Default::default() };
         expose(&mut stage, exposure);
         stage.world.views[0].settings.bloom = false;
         stage.settle(&rig);
