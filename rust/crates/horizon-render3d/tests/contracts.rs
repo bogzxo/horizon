@@ -515,6 +515,9 @@ fn crates_build_for_wasm32() {
     let mut cargo = std::process::Command::new(env!("CARGO"));
     cargo.args(["check", "--quiet", "--target", "wasm32-unknown-unknown", "--manifest-path", manifest]);
     cargo.args(crates.iter().flat_map(|name| ["-p", name]));
+    // The compiler beside this cargo. `rustc` alone may be the one of rustup, which takes an old version for a crate that names one, unless
+    // the tests were started through rustup as well.
+    cargo.env("RUSTC", std::path::Path::new(env!("CARGO")).with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX)));
     let output = cargo.output().expect("cargo starts");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
