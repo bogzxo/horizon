@@ -1,9 +1,8 @@
 //! A program in the pane, fed what keys send and read back off the screen of the real emulator, and the pane's rule
 //! that a cursor which blinks to no purpose (not focused, or steady) asks for nothing to be painted again.
 //!
-//! The program is a [`LineProgram`] over a small host, which is the line editor the HIDL REPL runs on, so what is
-//! proven of the keys, the prompt and the completion holds for it. The REPL itself needs `horizon-terminal`'s `hidl`
-//! feature, which this crate does not turn on, and is proven in that crate (`hidl::repl`).
+//! The program is a [`LineProgram`] over a small host, so what is proven of the keys, the prompt and the completion
+//! holds for every prompt made of it.
 use super::*;
 use horizon_terminal::program::{LineHost, LineProgram, LineWriter};
 use std::cell::RefCell;

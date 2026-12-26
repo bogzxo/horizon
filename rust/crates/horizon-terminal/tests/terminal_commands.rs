@@ -498,9 +498,10 @@ mod keys_files {
             problems[1],
             "none.hor didn't read, it has to declare an object called 'keys'"
         );
-        assert_eq!(
-            problems[2],
-            "list.hor didn't read, it has to declare an object called 'keys'"
+        assert!(
+            problems[2].starts_with("list.hor didn't read, ") && problems[2].ends_with("(line 1, column 12)"),
+            "{}",
+            problems[2]
         );
         assert_eq!(problems[3], "last.hor: no key called Ctrl+Nonsense for b");
         // A key said for a command that comes later is still waiting for it, and so is one that isn't a key
@@ -521,8 +522,31 @@ mod keys_files {
         assert_eq!(commands.key_of("a"), "F3");
         commands.load_keys_texts([("k.hor", Some("let keys = { a: \"F4\" }; host_call();"))]);
         assert_eq!(commands.take_problems().len(), 1);
-        // The C# runtime throws away a file that failed whole, whatever it had declared before the mistake
+        // Nothing of a file with a mistake is taken, whatever stands in front of the mistake
         assert_eq!(commands.key_of("a"), "F3");
+    }
+
+    #[test]
+    fn a_keys_file_is_data_and_what_would_have_to_run_is_named_with_its_line() {
+        let mut commands = pc();
+        commands.register("a", "", || {}, "F1", None);
+        commands.register("b", "", || {}, "F2", None);
+        for (text, place) in [
+            ("#define dusk\nlet keys = {\n    a: \"F5\",\n    b: key(6),\n};", "(line 4, column 8)"),
+            ("let keys = {\n    a: \"F5\",\n    b: \"F\" + \"6\",\n};", "(line 3, column 8)"),
+            ("let keys = { a: \"F5\" };\nif (true) { keys.b = \"F6\"; }", "(line 2, column 1)"),
+        ] {
+            commands.load_keys_texts([("k.hor", Some(text))]);
+            let problems = commands.take_problems();
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].starts_with("k.hor didn't read, ") && problems[0].ends_with(place), "{problems:?}");
+            assert_eq!(commands.key_of("a"), "F1", "{text}");
+            assert_eq!(commands.key_of("b"), "F2", "{text}");
+        }
+        // Names that nobody knows are passed over, files of users may still have those of a plugin
+        commands.load_keys_texts([("k.hor", Some("let keys = { tui_git: \"F7\", a: \"F5\" };"))]);
+        assert_eq!(commands.take_problems(), Vec::<String>::new());
+        assert_eq!(commands.key_of("a"), "F5");
     }
 
     #[test]

@@ -1009,13 +1009,17 @@ mod tests {
     }
 }
 
+/// A number of a document has 53 bits.
+#[cfg(feature = "gameplay")]
+const MOST_SEED: u64 = (1 << 53) - 1;
+
 #[cfg(feature = "gameplay")]
 fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::ParticleEmitter> {
     use crate::components2d::{ParticleEmitter, ParticleSpace};
     ComponentType::new(name, || ParticleEmitter::new(1024))
         .category("Particles")
         .accepts("Maximum", PropertyKind::Int)
-        .accepts("Seed", PropertyKind::Text)
+        .accepts("Seed", PropertyKind::Int)
         .accepts("Asset", PropertyKind::Text)
         .float(
             "Rate",
@@ -1104,10 +1108,8 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
                 return Err("Maximum must be between 1 and 1048576 particles".into());
             }
             let seed = match props::find(p, "Seed") {
-                Some(Value::String(text)) => {
-                    text.parse::<u64>().map_err(|_| "invalid particle seed")?
-                }
-                Some(value) => u64::from(props::read_uint(value)?),
+                Some(Value::Number(n)) if n.fract() == 0. && (0. ..=MOST_SEED as f64).contains(n) => *n as u64,
+                Some(_) => return Err(format!("a seed is a whole number from 0 to {MOST_SEED}")),
                 None => s.seed(),
             };
             if seed != s.seed() || capacity != s.simulator().maximum() {
@@ -1133,7 +1135,7 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
                 "Maximum".into(),
                 Value::Number(s.simulator().maximum() as f64),
             ));
-            out.push(("Seed".into(), Value::String(s.seed().to_string())));
+            out.push(("Seed".into(), Value::Number((s.seed() & MOST_SEED) as f64)));
             if !s.texture_path.is_empty() {
                 out.push(("Asset".into(), Value::String(s.texture_path.clone())));
             }
@@ -1155,7 +1157,7 @@ mod emitter_tests {
             namespace Smoke;
             entity sparks {
                 ParticleRenderer2D particles {
-                    maximum: 32, seed: "18446744073709551615", rate: 60, speed: 50, direction: (1, 0),
+                    maximum: 32, seed: 9007199254740991, rate: 60, speed: 50, direction: (1, 0),
                     gravity: (0, -12), lifetime: 2, space: local, start_color: (1, 0.5, 0),
                     end_color: (0, 0, 1, 0), start_emissive_strength: 0.5, end_emissive_strength: 0,
                     blend_mode: additive, sorting_layer: 7,

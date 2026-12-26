@@ -113,7 +113,9 @@ fn what_a_script_prints_before_a_fault_is_shown() {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("scenes")).unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
-        fs::write(root.join("project.hor"), "project { name: \"Fault\" }").unwrap();
+        // On one line, as it may stand there too.
+        let project = "project { name: \"Fault\", entry_scene: \"scenes/fault.scene.hor\" }";
+        fs::write(root.join("project.hor"), project).unwrap();
         fs::write(root.join("scenes/fault.scene.hor"), "scene 2d\nentity One { Faulty faulty {} }\n").unwrap();
         let script = format!(
             r#"
@@ -135,12 +137,14 @@ behaviour Faulty {{
         let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
             .arg("--project")
             .arg(&root)
-            .args(["--scene", "scenes/fault.scene.hor", "--headless-ticks", "10"])
+            .args(["--headless-ticks", "10"])
             .output()
             .unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(stderr.contains("script fault: tick 3"), "{hook}: {stdout}\n{stderr}");
         assert!(stdout.contains("tick 1\ntick 2\ntick 3\njust before\n"), "{hook}: {stdout}\n{stderr}");
+        // A server that builds a game sees by the number that something went wrong.
+        assert_eq!(output.status.code(), Some(1), "{hook}: {stdout}\n{stderr}");
         let _ = fs::remove_dir_all(root);
     }
 }
@@ -268,4 +272,130 @@ fn a_missing_picture_in_the_first_scene_does_not_end_the_game() {
     // It is a sentence and not what Rust prints of its own values.
     assert!(!stderr.contains("SpawnReport") && !stderr.contains("scene application failed"), "{stderr}");
     let _ = fs::remove_dir_all(root);
+}
+
+/// A game that runs with `--watch`, and what it says.
+#[cfg(feature = "scripting")]
+struct Watched {
+    game: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    said: Vec<String>,
+}
+
+#[cfg(feature = "scripting")]
+impl Watched {
+    fn start(root: &std::path::Path) -> Self {
+        use std::{io::{BufRead, BufReader, Read}, process::Stdio, sync::mpsc::channel};
+        let mut game = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+            .arg("--project")
+            .arg(root)
+            .args(["--headless-ticks", "4000000000", "--watch"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (told, lines) = channel();
+        let (out, err) = (game.stdout.take().unwrap(), game.stderr.take().unwrap());
+        for stream in [Box::new(out) as Box<dyn Read + Send>, Box::new(err)] {
+            let told = told.clone();
+            std::thread::spawn(move || {
+                BufReader::new(stream).lines().map_while(Result::ok).for_each(|line| drop(told.send(line)));
+            });
+        }
+        Self { game, lines, said: vec![] }
+    }
+
+    /// Waits for a line with `text` in it.
+    fn says(&mut self, text: &str) -> String {
+        loop {
+            let Ok(line) = self.lines.recv_timeout(std::time::Duration::from_secs(60)) else {
+                panic!("nobody said {text:?}, but\n{}", self.said.join("\n"));
+            };
+            self.said.push(line.clone());
+            if line.contains(text) {
+                return line;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "scripting")]
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let _ = self.game.kill();
+        let _ = self.game.wait();
+    }
+}
+
+/// `hidl run` promises it: what is saved while a game runs changes that game, and what can't is said.
+#[cfg(feature = "scripting")]
+#[test]
+fn saved_files_come_into_a_game_that_runs() {
+    let root = project("watch");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    let project = "project { name: \"Watched\", namespace: Watched, version: 0.1.0, entry_scene: \"scenes/watch.scene.hor\" }";
+    fs::write(root.join("project.hor"), project).unwrap();
+    fs::write(root.join("scenes/watch.scene.hor"), "scene 2d\nentity One { Counter counter {} }\n").unwrap();
+    let save = |file: &str, text: &str| fs::write(root.join(file), text).unwrap();
+    // `told` has the number of the script that spoke last, so that each speaks once.
+    let script = |number: u32, says: &str| {
+        format!(
+            "namespace Watched;\n\nbehaviour Counter {{\n    var ticks: int = 0;\n    var told: int = 0;\n    on fixed_tick(dt) {{\n        \
+             this.ticks += 1;\n        if this.told < {number} {{\n            this.told = {number};\n            {says}\n        }}\n    }}\n}}\n"
+        )
+    };
+    save("scripts/Counter.hor", &script(1, "println(\"the first\");"));
+    let mut game = Watched::start(&root);
+    game.says("the first");
+
+    // A mistake changes nothing, and is told with its line.
+    save("scripts/Counter.hor", &script(2, "println(word(this.ticks));"));
+    game.says("Not reloaded, scripts did not compile:");
+    assert!(game.says("scripts/Counter.hor:10").contains("word"));
+    game.says("The game goes on with the scripts it has");
+
+    // A new file makes it right, and what the game has reached stays.
+    save("scripts/Words.hor", "namespace Watched;\n\nfunc word(ticks: int): text {\n    return ticks > 1 ? \"kept\" : \"lost\";\n}\n");
+    game.says("Reloaded scripts/Words.hor");
+    game.says("kept");
+
+    // The same line may fail before and after, and both are told.
+    let fails = "let one = [1]; println($\"{one[7]}\");";
+    for number in [3, 4] {
+        save("scripts/Counter.hor", &script(number, fails));
+        game.says("Reloaded scripts/Counter.hor");
+        game.says("scripts/Counter.hor:10");
+    }
+
+    // An editor may write a new file and give it the name of the old one.
+    save("scripts/Counter.tmp", &script(5, "println(\"renamed\");"));
+    fs::rename(root.join("scripts/Counter.tmp"), root.join("scripts/Counter.hor")).unwrap();
+    game.says("renamed");
+
+    // What the game can't take is said too.
+    save("scenes/watch.scene.hor", "scene 2d\nentity One { Counter counter {} }\nentity Two {}\n");
+    game.says("scenes/watch.scene.hor is shown when the game goes to this scene again");
+    save("project.hor", &project.replace("0.1.0", "0.2.0"));
+    game.says("project.hor counts from the next start");
+
+    save("scripts/Counter.hor", &script(6, "quit();"));
+    game.says("ran ");
+    assert!(game.game.wait().unwrap().success(), "{}", game.said.join("\n"));
+    drop(game);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Hex and a debugger save files themselves.
+#[cfg(feature = "scripting")]
+#[test]
+fn only_a_project_without_an_editor_is_watched() {
+    for more in [&["--dap"][..], &["--bridge", "nothing"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+            .args(["--project", ".", "--watch"])
+            .args(more)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--watch requires --project"), "{output:?}");
+    }
 }

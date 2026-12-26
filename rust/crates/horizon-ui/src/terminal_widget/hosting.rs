@@ -154,7 +154,7 @@ impl TerminalWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_terminal::profiles::ProfileSet;
+    use horizon_terminal::profiles::{ProfileKind, ProfileSet};
     use horizon_terminal::sessions::{PanePlan, Session, SplitPlan};
     use horizon_terminal::split_tree::SplitOrientation;
 
@@ -162,7 +162,7 @@ mod tests {
     fn restore_split_panes_without_starting_profiles_and_capture_live_cwd() {
         let mut profiles = ProfileSet::new();
         profiles.add(TerminalProfile::new("Shell", "unused").with_working_directory("/home"));
-        profiles.ensure_hidl();
+        profiles.add(TerminalProfile::new("Notes", "").with_kind(ProfileKind::Embedded));
         let plan = SplitPlan::Split {
             orientation: SplitOrientation::Horizontal,
             ratio: 0.65,
@@ -172,7 +172,7 @@ mod tests {
                 folder: None,
             })),
             second: Box::new(SplitPlan::Pane(PanePlan {
-                profile: Some("hidl".into()),
+                profile: Some("notes".into()),
                 name: None,
                 folder: Some("/workspace".into()),
             })),
@@ -207,7 +207,7 @@ mod tests {
         let SplitPlan::Pane(right) = second.as_ref() else {
             panic!()
         };
-        assert_eq!(right.profile.as_deref(), Some("hidl"));
+        assert_eq!(right.profile.as_deref(), Some("notes"));
         tab.active_pane_mut()
             .unwrap()
             .feed(b"\x1b]7;file:///changed\x07");

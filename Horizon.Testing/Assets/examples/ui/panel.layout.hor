@@ -1,0 +1,18 @@
+// The panel on the left of the first UI example, the same thing the one on the right is in code. The game finds the
+// parts by their names, and hears what somebody does with them by the names behind `on_`.
+layout
+stack panel {
+    color: 0x1a1f2beb,
+    radius: 10,
+    padding: 24,
+    spacing: 16,
+    label heading { text: "Out of a layout file", text_scale: 0.45 },
+    progress_bar charge { size: (360, 30), progress: 0.5 },
+    stack row {
+        direction: horizontal,
+        button less { label: "Less", on_pressed: "less" },
+        button more { label: "More", on_pressed: "more" },
+    },
+    slider level { size: (360, 28), value: 0.5, on_changed: "level" },
+    toggle numbers { anchor: left, label: "Show the number", state, on_changed: "numbers" },
+}

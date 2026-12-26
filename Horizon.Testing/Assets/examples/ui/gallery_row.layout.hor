@@ -1,0 +1,3 @@
+// One row of the scroll panel in gallery.layout.hor
+layout
+button row { style: "button_flat", size: (230, 32), lbl_scale: 0.2 }

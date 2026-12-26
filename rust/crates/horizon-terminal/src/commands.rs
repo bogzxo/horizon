@@ -3,8 +3,8 @@
 //!
 //! A command is something the application can do by name (`new_tab`), with a title for the palette and the menus,
 //! what it does, the key it is on as a keys file writes it (`Ctrl+Shift+T`, empty for none) and whoever registered it
-//! (a plugin, or nobody for the application's own). The name is the command's stable id: it is how a keys file,
-//! a palette and a plugin refer to it, and it is compared without regard to ASCII case.
+//! (an extension, or nobody for the application's own). The name is the command's stable id: it is how a keys file,
+//! a palette and an extension refer to it, and it is compared without regard to ASCII case.
 //!
 //! Keys files are HIDL (`let keys = { new_tab: "Ctrl+Shift+T" };`), read one over the other (the ones that come with
 //! the program, then the user's), and they win over the key a command asks for when it is registered, so a key
@@ -23,7 +23,7 @@
 //!   global, so it can be tested for either platform; it starts as the platform the program was built for.
 //! - Problems are queued for [`TerminalCommands::take_problems`] as well as given to a callback, and the change
 //!   callback only fires when something changed (an owner with no commands left nothing to announce).
-//! - A command's action is a closure that need not be `Send`: plugin functions live in a single-threaded runtime.
+//! - A command's action is a closure that need not be `Send`: what it runs may live on one thread only.
 
 use std::fmt;
 
@@ -367,7 +367,7 @@ impl fmt::Display for Shortcut {
 
 // ----- Commands --------------------------------------------------------------------------------------------------------
 
-/// Whoever registered a command (a plugin), by an identity the registrar makes up and keeps, the C# owner object.
+/// Whoever registered a command (an extension), by an identity the registrar makes up and keeps, the C# owner object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CommandOwner(pub u64);
 
@@ -637,7 +637,7 @@ impl TerminalCommands {
         &self.commands[self.commands.len() - 1]
     }
 
-    /// Takes out every command an owner registered, a plugin switched off or gone wrong.
+    /// Takes out every command an owner registered, an extension switched off or gone wrong.
     pub fn unregister(&mut self, owner: CommandOwner) {
         let before = self.commands.len();
         self.commands.retain(|command| command.owner != Some(owner));
@@ -801,22 +801,23 @@ impl TerminalCommands {
     }
 
     /// What a keys file says, a command name and its key in the order written, nothing for a value that is not a
-    /// text. An error when the text is not a HIDL program or declares no object called `keys`.
+    /// text.
     ///
-    /// The file is run as the C# runtime runs it (so it may carry `#define dusk`), with nothing of the host in
-    /// reach.
+    /// The file is data, `let keys = { … };`, and nothing in it runs. It may begin with `#define dusk`, as the files do
+    /// that Hex wrote.
+    ///
+    /// # Errors
+    /// The first thing in it that isn't data, with its line, or that it declares no object called `keys`.
     #[cfg(feature = "hidl")]
     pub fn read_keys_text(text: &str) -> Result<Vec<(String, String)>, KeysError> {
-        use horizon_hidl::{Runtime, Value};
+        use horizon_hidl::{Value, read_declarations};
 
-        let mut runtime = Runtime::new();
-        let (success, message) = runtime.evaluate(text, |name, _| {
-            Err(format!("a keys file can't call {name}"))
-        });
-        if !success {
-            return Err(KeysError(message));
-        }
-        let Some(Value::Object(keys)) = runtime.get("keys") else {
+        let declared = read_declarations("keys", text).map_err(|wrong| {
+            KeysError(format!("{} (line {}, column {})", wrong.message, wrong.line, wrong.column))
+        })?;
+        let Some(Value::Object(keys)) =
+            declared.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value)
+        else {
             return Err(KeysError(
                 "it has to declare an object called 'keys'".to_owned(),
             ));

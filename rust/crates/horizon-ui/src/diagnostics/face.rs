@@ -1,12 +1,12 @@
 //! The performance overlay as two layouts made in Hex and the code that writes numbers into them: the Rust port of
 //! `Horizon.UI/Diagnostics/PerformanceFace.cs`.
 //!
-//! The faces are the C# files, byte for byte (`Horizon/Assets/uix/diagnostics/performance_pill.hor` for the minimal
-//! overlay, `performance_card.hor` for the lot and `performance_pass.hor`, one copy for every line of a GPU pass).
-//! They are included from there, so the C# engine and this one draw the same parts. [`PerformanceFace`] finds the
-//! parts by their names and writes what the overlay last read off the engine into them. Where things are, how big and
-//! what colour is the layouts' business. What the numbers are, and what colour trouble is, is this file's. A part that
-//! is taken out of a layout is listed by [`PerformanceFace::missing`] and its number is not shown, nothing else breaks.
+//! The faces are layouts (`Horizon/Assets/uix/diagnostics/performance_pill.layout.hor` for the minimal overlay,
+//! `performance_card.layout.hor` for the lot and `performance_pass.layout.hor`, one copy for every line of a GPU
+//! pass). They are included from there. [`PerformanceFace`] finds the parts by their names and writes what the overlay
+//! last read off the engine into them. Where things are, how big and what colour is the layouts' business. What the
+//! numbers are, and what colour trouble is, is this file's. A part that is taken out of a layout is listed by
+//! [`PerformanceFace::missing`] and its number is not shown, nothing else breaks.
 //!
 //! Everything that changes is a [`Readout`] whose characters are rewritten in place, the graphs are handed their bars
 //! as numbers, and what has to be words (what a rate is counted out of) is made only when it changes.
@@ -43,15 +43,15 @@ use crate::layout_script::UiLayout;
 use crate::panels::{Divider, Orientation, Panel};
 use crate::{Ui, Widget, WidgetId};
 
-/// The minimal overlay, the pill. The C# file `performance_pill.hor`.
+/// The minimal overlay, the pill. `performance_pill.layout.hor`.
 pub const PILL_SOURCE: &str =
-    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_pill.hor");
-/// The overlay with everything in it, the card. The C# file `performance_card.hor`.
+    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_pill.layout.hor");
+/// The overlay with everything in it, the card. `performance_card.layout.hor`.
 pub const CARD_SOURCE: &str =
-    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_card.hor");
-/// One line of a GPU pass, made once for every line the card has room for. `performance_pass.hor`.
+    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_card.layout.hor");
+/// One line of a GPU pass, made once for every line the card has room for. `performance_pass.layout.hor`.
 pub const PASS_SOURCE: &str =
-    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_pass.hor");
+    include_str!("../../../../../Horizon/Assets/uix/diagnostics/performance_pass.layout.hor");
 
 /// How many times what is usual the top of a graph is. One frame of three hundred milliseconds while a scene loads
 /// and twelve seconds of graph are a flat line with a pole in it if the top is the worst there is.
@@ -244,14 +244,14 @@ pub struct PerformanceFace {
 }
 
 impl PerformanceFace {
-    /// Makes the pill from `performance_pill.hor`. The card is made the first time it is shown, as in C#.
+    /// Makes the pill from `performance_pill.layout.hor`. The card is made the first time it is shown, as in C#.
     pub fn load(ui: &mut Ui) -> Result<Self, String> {
-        let layout = UiLayout::load(ui, PILL_SOURCE, "performance_pill.hor")
-            .map_err(|error| format!("performance_pill.hor: {error}"))?;
+        let layout = UiLayout::load(ui, PILL_SOURCE, "performance_pill.layout.hor")
+            .map_err(|error| format!("performance_pill.layout.hor: {error}"))?;
         let mut missing = Vec::new();
         let mut find = Finder {
             layout: &layout,
-            file: "performance_pill.hor",
+            file: "performance_pill.layout.hor",
             missing: &mut missing,
         };
         let pill = Pill {
@@ -316,21 +316,21 @@ impl PerformanceFace {
         }
     }
 
-    /// Makes the card from `performance_card.hor` if it is not made yet.
+    /// Makes the card from `performance_card.layout.hor` if it is not made yet.
     fn ensure_card(&mut self, ui: &mut Ui) -> Result<(), String> {
         if self.card.is_some() {
             return Ok(());
         }
-        let layout = UiLayout::load(ui, CARD_SOURCE, "performance_card.hor")
-            .map_err(|error| format!("performance_card.hor: {error}"))?;
+        let layout = UiLayout::load(ui, CARD_SOURCE, "performance_card.layout.hor")
+            .map_err(|error| format!("performance_card.layout.hor: {error}"))?;
         let mut find = Finder {
             layout: &layout,
-            file: "performance_card.hor",
+            file: "performance_card.layout.hor",
             missing: &mut self.missing,
         };
         let root = layout
             .get("card")
-            .ok_or_else(|| "performance_card.hor has no part named `card`".to_owned())?;
+            .ok_or_else(|| "performance_card.layout.hor has no part named `card`".to_owned())?;
         let thread = |find: &mut Finder<'_>, name: &str| ThreadRow {
             row: find.part(&format!("{name}_row")),
             dot: find.part(&format!("{name}_dot")),
@@ -410,12 +410,12 @@ impl PerformanceFace {
         if let Some(rows) = layout.get("gpu_rows") {
             let lines = layout
                 .populate(ui, rows, PASS_SOURCE, MAX_ROWS, None)
-                .map_err(|error| format!("performance_pass.hor: {error}"))?;
+                .map_err(|error| format!("performance_pass.layout.hor: {error}"))?;
             let mut pass_missing = Vec::new();
             for line in &lines {
                 let mut find = Finder {
                     layout: line,
-                    file: "performance_pass.hor",
+                    file: "performance_pass.layout.hor",
                     missing: &mut pass_missing,
                 };
                 card.passes.push(PassRow {

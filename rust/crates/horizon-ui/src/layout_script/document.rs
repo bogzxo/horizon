@@ -11,7 +11,10 @@ use std::sync::Arc;
 
 use hidl_syntax::layouts::{self, Part, Property};
 use hidl_syntax::{Ast, NodeId, NodeKind as N, ParseOptions, Span, TokenKind as K};
+use horizon_core::{Rect, Vec2};
 use horizon_hidl::Value;
+
+use crate::compositor::UiFit;
 
 /// Deepest nesting of parts, of includes and of an expression.
 const MAX_DEPTH: usize = 64;
@@ -116,8 +119,33 @@ impl TreePart {
     }
 }
 
+/// The screen a layout is made for, `@design { size: (1600, 900), fit: stretch }`. On another one it is scaled as a whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Design {
+    pub size: Vec2,
+    pub fit: UiFit,
+}
+
+impl Design {
+    /// How big a unit of the layout is on `screen`, and the room it has there, in its own units.
+    pub fn on(&self, screen: Rect) -> (f32, Rect) {
+        if screen.is_empty() {
+            return (1.0, screen);
+        }
+        let scale = (screen.width / self.size.x).min(screen.height / self.size.y).max(0.01);
+        let seen = Rect::from_corners(screen.min() / scale, screen.max() / scale);
+        let room = match self.fit {
+            UiFit::Contain => Rect::from_min_size(seen.center() - self.size * 0.5, self.size),
+            UiFit::Stretch => seen,
+        };
+        (scale, room)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutTree {
+    /// Without one the layout has as much room as the screen has points.
+    pub design: Option<Design>,
     pub root: TreePart,
     /// What could not be read, each with its line.
     pub problems: Vec<String>,
@@ -148,6 +176,7 @@ pub struct LayoutDocument {
     root: NodeId,
     styles: HashMap<String, NodeId>,
     samples: HashMap<String, Reading>,
+    design: Option<Design>,
 }
 
 /// Whether a text is a layout in this form. Scripts of tools that make widgets with `compositor` calls are not.
@@ -175,16 +204,16 @@ impl LayoutDocument {
             return Err(format!("{}: {}", place(source, error.span.start), error.message));
         }
         let ast = parsed.ast;
-        let (mut root, mut styles, mut previews) = (None, HashMap::new(), vec![]);
+        let (mut root, mut styles, mut annotations) = (None, HashMap::new(), vec![]);
         for &id in &ast.nodes[ast.root].children {
             let node = &ast.nodes[id];
             match node.kind {
                 N::Header | N::Namespace => {}
-                N::Annotation => previews.push(id),
+                N::Annotation => annotations.push(id),
                 N::Layout => {
                     for &child in &node.children {
                         match ast.nodes[child].kind {
-                            N::Annotation => previews.push(child),
+                            N::Annotation => annotations.push(child),
                             N::Construction => root = Some(child),
                             _ => {}
                         }
@@ -197,7 +226,7 @@ impl LayoutDocument {
                 }
                 _ => {
                     let at = place(source, node.span.start);
-                    return Err(format!("{at}: Only styles, '@preview' and one part belong at the top of a layout"));
+                    return Err(format!("{at}: Only styles, '@preview', '@design' and one part belong at the top of a layout"));
                 }
             }
         }
@@ -207,11 +236,21 @@ impl LayoutDocument {
         if let Some(mistake) = layouts::check(&ast).first() {
             return Err(format!("{}: {}", place(source, mistake.span.start), mistake.message));
         }
-        let mut document = Self { ast, root, styles, samples: HashMap::new() };
-        for id in previews {
-            let read = document.read_samples(id);
-            let samples = read.map_err(|stop| document.say(&stop))?;
-            document.samples.extend(samples);
+        let mut document = Self { ast, root, styles, samples: HashMap::new(), design: None };
+        for id in annotations {
+            let node = &document.ast.nodes[id];
+            let name = node.name.and_then(|name| name.text(source)).unwrap_or_default();
+            let entries = match node.children.last() {
+                Some(&body) if name == "preview" => document.written(body, None),
+                Some(&body) if name == "design" => document.written(body, Some(layouts::design())),
+                _ => wrong(node.span, format!("A layout has no '@{name}', only '@preview' and '@design'")),
+            };
+            let entries = entries.map_err(|stop| document.say(&stop))?;
+            if name == "design" {
+                document.design = Some(design(&entries).map_err(|error| format!("{}: {error}", place(source, node.span.start)))?);
+            } else {
+                document.samples.extend(entries);
+            }
         }
         Ok(document)
     }
@@ -220,7 +259,7 @@ impl LayoutDocument {
     pub fn evaluate(&self, scope: &dyn LayoutScope) -> Result<LayoutTree, String> {
         let mut problems = vec![];
         let root = self.root_part(scope, String::new(), &mut problems, 0, "")?;
-        Ok(LayoutTree { root, problems })
+        Ok(LayoutTree { design: self.design, root, problems })
     }
 
     /// The layout as an editor shows it without a game.
@@ -254,19 +293,33 @@ impl LayoutDocument {
         format!("{}: {message}", place(self.ast.source(), at.start))
     }
 
-    fn read_samples(&self, annotation: NodeId) -> Out<Vec<(String, Reading)>> {
-        let node = &self.ast.nodes[annotation];
-        let name = node.name.and_then(|name| name.text(self.ast.source())).unwrap_or_default();
-        let Some(&body) = node.children.last().filter(|_| name == "preview") else {
-            return wrong(node.span, format!("A layout has no '@{name}', only '@preview {{ }}'"));
-        };
+    /// The entries between the braces of an annotation, which nothing of the game is in.
+    fn written(&self, body: NodeId, of: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let nothing = |_: &str| Err(String::new());
         let scope = Preview { document: self, files: &nothing };
         let mut problems = vec![];
         let mut eval =
             Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
-        eval.entries(body)
+        eval.entries(body, of)
     }
+}
+
+fn design(entries: &[(String, Reading)]) -> Result<Design, String> {
+    let entry = |name: &str| entries.iter().find(|(own, _)| own == name).map(|(_, value)| value);
+    let size = match entry("size") {
+        Some(Reading::Vector(size)) if size.len() == 2 => Vec2::new(size[0], size[1]),
+        _ => return Err(layouts::NO_DESIGN.into()),
+    };
+    if !size.is_finite() || size.min_element() <= 0.0 {
+        return Err("The screen a layout is made for is bigger than 0 both ways".into());
+    }
+    let fit = match entry("fit") {
+        None => UiFit::Contain,
+        Some(Reading::Word(fit) | Reading::Text(fit)) if fit == "contain" => UiFit::Contain,
+        Some(Reading::Word(fit) | Reading::Text(fit)) if fit == "stretch" => UiFit::Stretch,
+        Some(_) => return Err("'fit' is contain or stretch".into()),
+    };
+    Ok(Design { size, fit })
 }
 
 /// `line:column`, both 1-based.
@@ -601,7 +654,8 @@ impl<'a> Eval<'a> {
         })
     }
 
-    fn entries(&mut self, body: NodeId) -> Out<Vec<(String, Reading)>> {
+    /// `of` is what the entries are properties of, which decides what a plain name in them means.
+    fn entries(&mut self, body: NodeId, of: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let doc = self.doc;
         let mut entries = vec![];
         for &id in &doc.ast.nodes[body].children {
@@ -609,7 +663,7 @@ impl<'a> Eval<'a> {
             match (node.kind, node.children.last()) {
                 (N::Property, Some(&value)) => {
                     let name = self.entry_name(id);
-                    let value = self.eval(value, None)?;
+                    let value = self.eval(value, of.and_then(|part| part.property(&name)))?;
                     entries.push((name, value));
                 }
                 (N::Flag, _) => entries.push((self.name(id).to_owned(), Reading::Bool(true))),
@@ -735,7 +789,7 @@ impl<'a> Eval<'a> {
                 Ok(Reading::Vector(lanes))
             }
             N::List => Ok(Reading::List(children.iter().map(|&child| self.eval(child, property)).collect::<Out<_>>()?)),
-            N::Object => Ok(Reading::Object(self.entries(*children.last().unwrap_or(&id))?)),
+            N::Object => Ok(Reading::Object(self.entries(*children.last().unwrap_or(&id), None)?)),
             N::Call => self.call(id),
             _ => wrong(at, format!("A layout can't work out '{}'", self.text(id))),
         }

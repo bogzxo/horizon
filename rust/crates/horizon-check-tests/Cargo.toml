@@ -1,0 +1,17 @@
+[package]
+name = "horizon-check-tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "What HIDL's check says about a game, compared with what the engine does with it"
+
+# On their own, because the services of the editor bring the whole standard library of HIDL along, and the other tests
+# of the engine run with the part that a game has.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+horizon = { path = "../..", features = ["scripting", "nanite", "assets"] }
+hidl-compiler = { workspace = true }
+hidl-services = { path = "../../../../hidl/rust/crates/hidl-services" }
+hidl-syntax = { path = "../../../../hidl/rust/crates/hidl-syntax" }
+
+[lints]
+workspace = true

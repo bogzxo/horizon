@@ -256,6 +256,8 @@ impl GameplayHost {
     pub(super) fn runs_newest(&mut self) {
         self.reloads.newest = Some(self.vm.shared_program().clone());
         self.reloads.is_behind = false;
+        // A line that failed may be right now, and is told again if it isn't.
+        self.said.clear();
     }
 
     /// After going back: finds out whether these are the scripts that were saved last.

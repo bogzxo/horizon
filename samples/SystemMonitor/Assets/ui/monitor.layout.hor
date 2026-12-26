@@ -1,0 +1,169 @@
+// Pulse System Monitor layout — open directly in Hex's visual layout designer.
+layout
+group page {
+    fill: both,
+    title_bar title_bar {
+        title: "Pulse System Monitor",
+        icon: "pulse",
+        anchor: top,
+        fill: horizontal,
+        height: 38,
+        spacing: 6,
+        menu_bar menu_bar { text_scale: 0.14 },
+    },
+    stack body {
+        anchor: center,
+        fill: both,
+        padding: (14, 44, 14, 34),
+        spacing: 12,
+        stretch,
+        // Top control strip
+        panel toolbar_card {
+            padding: (12, 8),
+            radius: 6,
+            stack toolbar {
+                direction: horizontal,
+                spacing: 10,
+                button btn_acrylic { label: "Acrylic", icon: "sparkle" },
+                button btn_clean { label: "Clean Acrylic", icon: "mirror" },
+                button btn_mica { label: "Mica", icon: "layers" },
+                button btn_solid { label: "Solid", icon: "stop" },
+                spacer theme_gap { size: (14, 0) },
+                label theme_lbl { text: "Theme:", dim, text_scale: 0.13 },
+                selector theme_sel {
+                    size: (170, 30),
+                    options: ["aero_utility", "horizon", "graphite", "light"],
+                    value: "aero_utility",
+                },
+                button gc_btn { label: "GC Collect", icon: "trash" },
+            },
+        },
+        // Main horizontal split: Subsystem Tree + Live Telemetry
+        stack main_row {
+            direction: horizontal,
+            spacing: 12,
+            fill: both,
+            panel tree_card {
+                size: (280, 620),
+                padding: 12,
+                radius: 8,
+                stack tree_stack {
+                    spacing: 8,
+                    stretch,
+                    fill: both,
+                    label tree_title { text: "Subsystems", bold, text_scale: 0.16 },
+                    tree_view sub_tree { size: (256, 560), fill: both },
+                },
+            },
+            stack telemetry_col {
+                spacing: 12,
+                stretch,
+                fill: both,
+                // 3 Live Telemetry KPI cards
+                stack metrics_row {
+                    direction: horizontal,
+                    spacing: 12,
+                    panel heap_card {
+                        size: (278, 96),
+                        padding: 12,
+                        radius: 8,
+                        stack heap_stack {
+                            spacing: 6,
+                            stretch,
+                            label heap_lbl { text: "Managed GC Heap", dim, text_scale: 0.13 },
+                            readout heap_val { },
+                        },
+                    },
+                    panel ws_card {
+                        size: (278, 96),
+                        padding: 12,
+                        radius: 8,
+                        stack ws_stack {
+                            spacing: 6,
+                            stretch,
+                            label ws_lbl { text: "Process Working Set", dim, text_scale: 0.13 },
+                            readout ws_val { },
+                        },
+                    },
+                    panel th_card {
+                        size: (278, 96),
+                        padding: 12,
+                        radius: 8,
+                        stack th_stack {
+                            spacing: 6,
+                            stretch,
+                            label th_lbl {
+                                text: "ThreadPool / Logical CPUs",
+                                dim,
+                                text_scale: 0.13,
+                            },
+                            readout th_val { },
+                            badge th_badge { },
+                        },
+                    },
+                },
+                // Rolling Load Graph & Memory Breakdown
+                panel chart_card {
+                    size: (860, 236),
+                    padding: 14,
+                    radius: 8,
+                    stack chart_stack {
+                        spacing: 8,
+                        stretch,
+                        label chart_title {
+                            text: "Live Process Memory & Load History (2 Hz event-driven)",
+                            bold,
+                            text_scale: 0.15,
+                        },
+                        graph load_graph { size: (830, 112) },
+                        label mem_seg_lbl {
+                            text: "Managed Heap vs Native Working Set",
+                            dim,
+                            text_scale: 0.12,
+                        },
+                        segments mem_seg { size: (830, 16) },
+                        progress_bar cpu_prog { size: (830, 22), progress: 0.34 },
+                    },
+                },
+                // Collapsible Diagnostics Cards
+                collapsible env_section {
+                    padding: 12,
+                    spacing: 6,
+                    radius: 8,
+                    label env_info_1 {
+                        anchor: left,
+                        align: left,
+                        text: "Runtime: .NET 11",
+                        text_scale: 0.13,
+                    },
+                    label env_info_2 {
+                        anchor: left,
+                        align: left,
+                        text: "GC Collections: Gen0=0  Gen1=0  Gen2=0",
+                        dim,
+                        text_scale: 0.13,
+                    },
+                },
+                collapsible backdrop_section {
+                    padding: 12,
+                    spacing: 6,
+                    radius: 8,
+                    label backdrop_info_1 {
+                        anchor: left,
+                        align: left,
+                        text: "WindowsBackdrop.State: ...",
+                        text_scale: 0.13,
+                    },
+                    label backdrop_info_2 {
+                        anchor: left,
+                        align: left,
+                        text: "Active / Desired / WantsAlpha: ...",
+                        dim,
+                        text_scale: 0.13,
+                    },
+                },
+            },
+        },
+    },
+    status_bar status_bar { anchor: bottom, fill: horizontal },
+}

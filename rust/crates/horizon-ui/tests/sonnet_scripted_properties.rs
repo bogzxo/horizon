@@ -253,11 +253,11 @@ let b = compositor.drawing({ view_size: vec(1, 1) });
 #[test]
 fn shipped_layouts_load_with_their_live_properties() {
     for source in [
-        asset!("samples/AcrylicBank/Assets/ui/bank.hor"),
-        asset!("samples/SalesDashboard/Assets/ui/dashboard.hor"),
-        asset!("samples/SystemMonitor/Assets/ui/monitor.hor"),
-        asset!("Horizon.Testing/Assets/examples/ui/gallery.hor"),
-        asset!("Horizon.Testing/Assets/examples/ui/settings.hor"),
+        asset!("samples/AcrylicBank/Assets/ui/bank.layout.hor"),
+        asset!("samples/SalesDashboard/Assets/ui/dashboard.layout.hor"),
+        asset!("samples/SystemMonitor/Assets/ui/monitor.layout.hor"),
+        asset!("Horizon.Testing/Assets/examples/ui/gallery.layout.hor"),
+        asset!("Horizon.Testing/Assets/examples/ui/settings.layout.hor"),
     ] {
         let mut ui = Ui::new();
         let layout = UiLayout::load(&mut ui, source, "shipped").unwrap_or_else(|e| panic!("{e}"));

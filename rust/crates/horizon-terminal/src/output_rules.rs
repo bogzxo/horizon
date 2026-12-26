@@ -40,7 +40,7 @@ pub enum OutputColour {
 }
 
 impl OutputColour {
-    /// A colour by the name a plugin uses, red, green, yellow, blue, magenta, cyan or dim (and error, success,
+    /// A colour by its name, red, green, yellow, blue, magenta, cyan or dim (and error, success,
     /// warning, link and purple for the first four and the fifth), `None` for one it isn't.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
@@ -98,7 +98,7 @@ pub fn code_letter(code: u8) -> char {
     }
 }
 
-/// A rule of the output's colours, what to look for and the colour of what is found, a plugin can add its own.
+/// A rule of the output's colours, what to look for and the colour of what is found, an application can add its own.
 #[derive(Clone, Debug)]
 pub struct OutputRule {
     pub name: String,
@@ -207,7 +207,7 @@ impl OutputHighlighter {
         self.version
     }
 
-    /// A rule added, a plugin's. One of the same name is replaced and the new one goes last.
+    /// A rule added. One of the same name is replaced and the new one goes last.
     pub fn add(&mut self, rule: OutputRule) {
         self.rules.retain(|existing| existing.name != rule.name);
         self.rules.push(rule);
