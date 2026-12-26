@@ -808,6 +808,43 @@ fn caret_from_top(ed: &CodeEditor) -> f32 {
     row as f32 * ed.effective_line_height(&font) - ed.scroll_pixels()
 }
 
+/// The server's answer comes a while after a file is opened. The text jumped under the eyes then.
+#[test]
+fn code_lenses_that_come_in_leave_the_text_where_it_is() {
+    let lenses = |lines: &[usize]| {
+        let lens = |&line| CodeLensItem { line, title: "1 reference".into(), above: true, command: String::new() };
+        lines.iter().map(lens).collect::<Vec<_>>()
+    };
+    let mut ed = CodeEditor::new("some words\n".repeat(300));
+    ed.document_mut().move_to(TextPosition::new(150, 2), false);
+    paint(&ed, view());
+    let row = ed.effective_line_height(&ed.painted().expect("a painted editor").1);
+    ed.set_scroll_pixels(146. * row);
+    paint(&ed, view());
+    let before = caret_from_top(&ed);
+    // They come in above the view and in it, and go again.
+    for lines in [&[3, 40, 90, 148][..], &[3, 148, 151], &[]] {
+        ed.set_lenses(lenses(lines));
+        paint(&ed, view());
+        assert!((caret_from_top(&ed) - before).abs() < 1., "{lines:?}");
+    }
+
+    // With the caret somewhere else, the line at the top stays there.
+    ed.set_scroll_pixels(60. * row);
+    paint(&ed, view());
+    ed.set_lenses(lenses(&[3, 40]));
+    paint(&ed, view());
+    assert_eq!(ed.first_visible_line(), 60);
+
+    // At the start of the file the first one is seen.
+    ed.set_lenses(Vec::new());
+    ed.set_scroll_pixels(0.);
+    paint(&ed, view());
+    ed.set_lenses(lenses(&[0, 7]));
+    paint(&ed, view());
+    assert_eq!(ed.scroll_pixels(), 0.);
+}
+
 #[test]
 fn another_size_of_the_text_leaves_the_caret_where_it_is() {
     let line = "some words that go on for a while ".repeat(9);

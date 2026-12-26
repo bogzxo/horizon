@@ -161,7 +161,6 @@ struct Revealed {
     has_moved: bool,
 }
 
-/// The range the wheel zooms the text of an editor within.
 /// A place in the text and how far it is from the top of the view, as long as nothing else scrolls.
 #[derive(Clone, Copy)]
 struct KeptPlace {
@@ -170,6 +169,7 @@ struct KeptPlace {
     scroll: Vec2,
 }
 
+/// The range the wheel zooms the text of an editor within.
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -623,15 +623,20 @@ impl CodeEditor {
         if px == self.font_px {
             return;
         }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.font_px = px;
+    }
+
+    /// The next paint puts the text back to where it is in the view now, whatever comes in above it.
+    fn keep_place(&self) {
         let kept = self.kept_place.get();
         if kept.is_none_or(|kept| kept.scroll != self.scroll.get())
             && let Some((bounds, font)) = self.painted()
         {
             self.kept_place.set(Some(self.place_to_keep(bounds, &font)));
         }
-        let y = self.scroll.get().y;
-        self.scroll_ease_y.set_offset(y, y);
-        self.font_px = px;
     }
 
     fn place_to_keep(&self, bounds: Rect, font: &Font) -> KeptPlace {
@@ -1140,13 +1145,20 @@ impl CodeEditor {
     pub fn lenses(&self) -> &[CodeLensItem] {
         &self.lenses
     }
+    /// The text stays where it is in the view while rows come in or go above it. At the start of a file it makes room for them.
     pub fn set_lenses(&mut self, lenses: Vec<CodeLensItem>) {
-        if let Some(revealed) = self.revealed.as_mut().filter(|_| self.lenses != lenses) {
-            revealed.has_moved = true;
+        let mut under: Vec<usize> = lenses.iter().filter(|lens| lens.above).map(|lens| lens.line).collect();
+        under.sort_unstable();
+        under.dedup();
+        if under != self.lines_under_lenses {
+            let (caret, scroll) = (self.doc.caret(), self.scroll.get());
+            match self.revealed.as_mut().filter(|last| last.caret == caret && last.scroll == scroll) {
+                Some(revealed) => revealed.has_moved = true,
+                None if scroll.y > 0. => self.keep_place(),
+                None => {}
+            }
         }
-        self.lines_under_lenses = lenses.iter().filter(|lens| lens.above).map(|lens| lens.line).collect();
-        self.lines_under_lenses.sort_unstable();
-        self.lines_under_lenses.dedup();
+        self.lines_under_lenses = under;
         self.lenses = lenses;
         self.hovered_lens = None;
     }
