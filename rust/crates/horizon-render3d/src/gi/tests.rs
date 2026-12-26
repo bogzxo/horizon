@@ -837,7 +837,7 @@ fn room_with_a_board(rig: &Rig) -> (Paper, Stage, usize) {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_stood_at_a_wall_leaves_no_patch() {
-    use crate::trial::{DOUBT_MIDDLE, PROBE_FIRST};
+    use crate::trial::PROBE_FIRST;
     const FRAMES: [usize; 10] = [1, 2, 3, 5, 10, 20, 30, 60, 120, 300];
     Rig::each(module_path!(), "what_stood_at_a_wall_leaves_no_patch", |rig| {
         let few = Settings3D::default().light_probe_faces;
@@ -851,9 +851,8 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             };
             places.iter().filter(is_off).count() as f32 * 100.0 / places.len() as f32
         };
-        let after = |first: f32, middle: f32| {
+        let after = |first: f32| {
             PROBE_FIRST.set(first);
-            DOUBT_MIDDLE.set(middle);
             let (mut paper, mut stage, board) = room_with_a_board(&rig);
             let height = stage.world.instances[board].world[1][3];
             stage.settle(&rig);
@@ -878,7 +877,7 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             let each = FRAMES.map(|frame| {
                 run(&rig, &mut stage, frame - frames);
                 frames = frame;
-                let name = format!("patch_{first}_{middle}_{frame}");
+                let name = format!("patch_{first}_{frame}");
                 if frame == 1 {
                     say_who_lights(&rig, &stage, Vec3::new(-3.0, 0.0, -4.0));
                 }
@@ -887,15 +886,14 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             // What is left would take minutes with so few.
             stage.world.views[0].settings.light_probe_faces = 384;
             bake(&rig, &mut stage);
-            let end = far_off(&stage, &places, &wanted, 1.5, &format!("patch_{first}_{middle}_end"));
-            println!("{:6} first {first} middle {middle}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
+            let end = far_off(&stage, &places, &wanted, 1.5, &format!("patch_{first}_end"));
+            println!("{:6} first {first}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
             (each, end)
         };
-        // As it was before, with one of the two, with both, and as it is usual.
-        let old = after(0.0, 0.0);
-        let [_, _, (each, end)] = [after(0.0, 1.0), after(PROBE_FIRST.usual, 1.0), after(PROBE_FIRST.usual, DOUBT_MIDDLE.usual)];
+        // As it was before, and as it is usual.
+        let old = after(0.0);
+        let (each, end) = after(PROBE_FIRST.usual);
         PROBE_FIRST.set(PROBE_FIRST.usual);
-        DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
         assert!(old.0[6][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
         // At 60 frames a second the first one has faces for three probes only, and more of them light the wall. All at once would be a jolt.
         let [[_, first], rest @ ..] = &each;
@@ -2454,49 +2452,47 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
 }
 
 /// A closed hall as people build them, seen from its end at the size of a game, with all light there. What the sun sends past an edge
-/// for good shows here, and in no test that holds pictures of the same hall against each other. Walls of 10 cm are only printed.
+/// for good shows here, and in no test that holds pictures of the same hall against each other.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_finished_hall_is_dark() {
     Rig::each(module_path!(), "a_finished_hall_is_dark", |rig| {
         let size = [1280, 720];
         let mut leaks = vec![];
-        for thick in [0.2, 0.1] {
-            // High beside the hall, low beside it, and low along it onto the far wall.
-            for [height, turn] in [[50.0, 30.0], [20.0, 0.0], [20.0, 90.0], [20.0, 270.0]] {
-                let mut paper = noon();
-                paper.sun = Some((-Vec3::from(sun_from(height, turn)), Vec3::splat(NOON)));
-                let (low, high) = (Vec3::new(-20.0, 0.0, -2.5), Vec3::new(20.0, 3.0, 2.5));
-                paper.blocks = walls(low, high, thick);
-                paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
-                paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
-                let camera = looking(Vec3::new(-19.0, 1.7, 0.0), Vec3::new(20.0, 1.5, 0.0));
-                let mut stage = paper.stage_of(&rig, camera, size);
-                let settings = &mut stage.world.views[0].settings;
-                (settings.taa, settings.auto_exposure) = (false, false);
-                stage.settle(&rig);
-                bake(&rig, &mut stage);
-                let seen = texels(&rig, &stage.targets.hdr.view);
-                let name = format!("hall_{:.0}_{height}_{turn}", thick * 100.0);
-                picture(&format!("{name}_{}", rig.name), size, &seen);
-                // Beside white walls that see nothing but the sky.
-                let by_day = paper.sky.x * WHITE.x;
-                let share = |pixel: usize| seen[pixel].dot(LUMA) / by_day;
-                let bright: Vec<_> = (0..seen.len()).filter(|pixel| share(*pixel) > HARDLY_LIT).collect();
-                let away = |pixel: usize| paper.seen(&camera, size, pixel).map_or(f32::INFINITY, |(t, ..)| t);
-                let worst = (0..seen.len()).max_by(|a, b| share(*a).total_cmp(&share(*b))).unwrap();
-                println!(
-                    "{:6} {name}: {:.2} % of a day at most, at {:?} and {:.1} m away. {} pixels are too bright, from {:.1} m on",
-                    rig.name,
-                    share(worst) * 100.0,
-                    [worst % size[0] as usize, worst / size[0] as usize],
-                    away(worst),
-                    bright.len(),
-                    bright.iter().map(|pixel| away(*pixel)).fold(f32::INFINITY, f32::min)
-                );
-                if thick > 0.15 && !bright.is_empty() {
-                    leaks.push(name);
-                }
+        // High beside the hall, low beside it, and low along it onto the far wall.
+        for [height, turn] in [[50.0, 30.0], [20.0, 0.0], [20.0, 90.0], [20.0, 270.0]] {
+            let mut paper = noon();
+            paper.sun = Some((-Vec3::from(sun_from(height, turn)), Vec3::splat(NOON)));
+            let (low, high) = (Vec3::new(-20.0, 0.0, -2.5), Vec3::new(20.0, 3.0, 2.5));
+            paper.blocks = walls(low, high, 0.2);
+            paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+            paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
+            let camera = looking(Vec3::new(-19.0, 1.7, 0.0), Vec3::new(20.0, 1.5, 0.0));
+            let mut stage = paper.stage_of(&rig, camera, size);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.taa, settings.auto_exposure) = (false, false);
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let seen = texels(&rig, &stage.targets.hdr.view);
+            let name = format!("hall_{height}_{turn}");
+            picture(&format!("{name}_{}", rig.name), size, &seen);
+            // Beside white walls that see nothing but the sky.
+            let by_day = paper.sky.x * WHITE.x;
+            let share = |pixel: usize| seen[pixel].dot(LUMA) / by_day;
+            let bright: Vec<_> = (0..seen.len()).filter(|pixel| share(*pixel) > HARDLY_LIT).collect();
+            let away = |pixel: usize| paper.seen(&camera, size, pixel).map_or(f32::INFINITY, |(t, ..)| t);
+            let worst = (0..seen.len()).max_by(|a, b| share(*a).total_cmp(&share(*b))).unwrap();
+            println!(
+                "{:6} {name}: {:.2} % of a day at most, at {:?} and {:.1} m away. {} pixels are too bright, from {:.1} m on",
+                rig.name,
+                share(worst) * 100.0,
+                [worst % size[0] as usize, worst / size[0] as usize],
+                away(worst),
+                bright.len(),
+                bright.iter().map(|pixel| away(*pixel)).fold(f32::INFINITY, f32::min)
+            );
+            if !bright.is_empty() {
+                leaks.push(name);
             }
         }
         assert!(leaks.is_empty(), "{leaks:?}");
