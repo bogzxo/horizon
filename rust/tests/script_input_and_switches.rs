@@ -321,7 +321,7 @@ behaviour Probe {
         let (mut host, mut world, report) = boot_with(script, &scene);
         if !report.is_clean() {
             // A map is nothing without its file, and there is none here.
-            assert!(name == "TileMap", "{name}: {report:?}");
+            assert!(name == "Tilemap2D", "{name}: {report:?}");
             continue;
         }
         for _ in 0..2 {

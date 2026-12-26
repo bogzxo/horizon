@@ -258,6 +258,7 @@ fn a_new_field_that_fails_is_told() {
 const COUNTED: &str = r#"var made: int = 0;
 func next(): int { made += 1; return made; }
 class Purse {
+public:
     var gold: int = 5;
 }
 component Health {
@@ -353,7 +354,7 @@ fn a_start_value_that_failed_is_made_when_it_is_corrected() {
     };
     game.save(&[("Game.hor", &with("60 / (this.gold - 5)"))]).unwrap();
     let said = game.host.take_output();
-    assert!(said.contains("Game.hor:14"), "{said}");
+    assert!(said.contains("Game.hor:15"), "{said}");
     game.steps(1);
     game.save(&[("Game.hor", &with("60 / (this.gold - 3)"))]).unwrap();
     assert_eq!(game.host.take_output(), "");
