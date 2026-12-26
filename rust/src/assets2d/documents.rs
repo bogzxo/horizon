@@ -43,6 +43,7 @@ pub struct TransformSpec {
     pub z_offset: f32,
     pub scale: Option<Vec2>,
     pub origin: Option<Origin>,
+    pub inherit_parent: Option<bool>,
 }
 
 impl Default for TransformSpec {
@@ -54,6 +55,7 @@ impl Default for TransformSpec {
             z_offset: 0.0,
             scale: None,
             origin: None,
+            inherit_parent: None,
         }
     }
 }
@@ -69,6 +71,9 @@ impl TransformSpec {
         }
         if let Some(origin) = self.origin {
             transform.origin = origin;
+        }
+        if let Some(inherit_parent) = self.inherit_parent {
+            transform.inherit_parent = inherit_parent;
         }
         transform.snap();
     }
@@ -147,7 +152,7 @@ pub(crate) fn set_pose(pose: Spatial, component: &str, fields: &[(String, Value)
 
 #[cfg(feature = "tools")]
 fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
-    use super::props::{read_angle, read_float, read_vec2};
+    use super::props::{read_angle, read_bool, read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
             "at" => pose.position = read_vec2(value)?,
@@ -155,6 +160,7 @@ fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(),
             "scale" => pose.scale = read_vec2(value)?,
             "size" => pose.size = read_vec2(value)?,
             "z_offset" => pose.z_offset = read_float(value)?,
+            "inherit_parent" => pose.inherit_parent = read_bool(value)?,
             _ => return Err(format!("unknown property Transform2D.{name}")),
         }
     }
@@ -303,7 +309,7 @@ fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
 }
 
 fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> {
-    use super::props::{read_angle, read_float, read_text, read_vec2};
+    use super::props::{read_angle, read_bool, read_float, read_text, read_vec2};
     let mut spec = TransformSpec::default();
     for (name, value) in object {
         let read = match name.as_str() {
@@ -312,6 +318,7 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
             "size" => read_vec2(value).map(|v| spec.size = v),
             "z_offset" => read_float(value).map(|v| spec.z_offset = v),
             "scale" => read_vec2(value).map(|v| spec.scale = Some(v)),
+            "inherit_parent" => read_bool(value).map(|v| spec.inherit_parent = Some(v)),
             "origin" => read_text(value).and_then(|text| {
                 let known = ORIGINS.iter().find(|(name, _)| *name == text);
                 spec.origin = Some(known.ok_or_else(|| format!("there is no '{text}'"))?.1);
@@ -326,7 +333,7 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
 
 /// Whether `value` can be a part of the pose of an entity, for whoever knows where it is written.
 pub(super) fn check_pose(name: &str, value: &Value, in_3d: bool) -> Result<(), String> {
-    if !matches!(name, "at" | "rotation" | "size" | "scale" | "origin" | "z_offset") {
+    if !matches!(name, "at" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent") {
         return Ok(());
     }
     let own = [(if name == "at" { "pos" } else { name }.to_owned(), value.clone())];

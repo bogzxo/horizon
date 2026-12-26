@@ -40,7 +40,7 @@ fn origin_name(origin: Origin) -> &'static str {
 }
 
 impl TransformSpec {
-    /// The block that reproduces `transform` (scale and origin only when they are not the
+    /// The block that reproduces `transform` (scale, origin and `inherit_parent` only when they are not the
     /// defaults).
     pub fn capture(transform: &Transform2D) -> Self {
         Self {
@@ -50,6 +50,7 @@ impl TransformSpec {
             z_offset: transform.z_offset,
             scale: (transform.scale != Vec2::ONE).then_some(transform.scale),
             origin: (transform.origin != Transform2D::default().origin).then_some(transform.origin),
+            inherit_parent: (!transform.inherit_parent).then_some(false),
         }
     }
 
@@ -64,6 +65,9 @@ impl TransformSpec {
         }
         if let Some(origin) = self.origin {
             object = object.add("origin", origin_name(origin));
+        }
+        if let Some(inherit_parent) = self.inherit_parent {
+            object = object.add("inherit_parent", inherit_parent);
         }
         object
     }
