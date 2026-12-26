@@ -814,7 +814,7 @@ impl State {
     ) -> Option<(SharedShape, Option<Built>)> {
         let size = scale.abs();
         let mut registered = |key, hull| {
-            let built = Built { key, scale, hull, carried, piece: None };
+            let built = Built { key, scale, hull, carried, of_body: kind != Kind::Static, piece: None };
             if let Some(shape) = self.built.get(&built.order()) {
                 return Some((shape.clone(), Some(built)));
             }

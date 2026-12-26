@@ -10,7 +10,7 @@ use rapier3d::dynamics::{
 };
 use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
 use rapier3d::math::Pose;
-use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::shape::SharedShape;
 use rapier3d::pipeline::{PhysicsPipeline, QueryFilter, QueryPipeline};
 
@@ -18,6 +18,7 @@ use crate::character::Character;
 use crate::contacts::{Collector, Contacts};
 use crate::convert::{pose, vec3, vector};
 use crate::pose::{Pose3D, set_world_pose};
+use crate::scaled::Shapes;
 use crate::shapes::{Built, Order};
 use crate::{
     BlockCollider3D, CharacterBody3D, CharacterState3D, Collider3D, Contact3D, RigidBody3D, SpringArm3D, TerrainCollider3D,
@@ -25,7 +26,6 @@ use crate::{
 };
 
 /// Everything of rapier's that a step reads and writes.
-#[derive(Default)]
 pub struct Sim {
     pub params: IntegrationParameters,
     pub islands: IslandManager,
@@ -41,9 +41,27 @@ pub struct Sim {
     pub pipeline: PhysicsPipeline,
 }
 
+impl Default for Sim {
+    fn default() -> Self {
+        Self {
+            narrow: NarrowPhase::with_query_dispatcher(Shapes),
+            params: Default::default(),
+            islands: Default::default(),
+            broad: Default::default(),
+            bodies: Default::default(),
+            colliders: Default::default(),
+            joints: Default::default(),
+            multibodies: Default::default(),
+            soft: Default::default(),
+            ccd: Default::default(),
+            pipeline: Default::default(),
+        }
+    }
+}
+
 impl Sim {
     pub fn queries<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
-        self.broad.as_query_pipeline(&DefaultQueryDispatcher, &self.bodies, &self.colliders, filter)
+        self.broad.as_query_pipeline(&Shapes, &self.bodies, &self.colliders, filter)
     }
 
     /// Tells the queries where a collider is now, instead of at the next step.

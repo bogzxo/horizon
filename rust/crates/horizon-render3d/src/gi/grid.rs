@@ -29,6 +29,16 @@ pub struct GpuVolume {
     pad: [f32; 3],
 }
 
+/// The red and the blue share of a colour in 16 bits each, for `thought_tint` in gi.wgsl. 0 stands for no colour.
+pub fn tint_of(color: Vec3) -> u32 {
+    let sum = color.element_sum();
+    if !(sum.is_finite() && sum > 0.0) {
+        return 0;
+    }
+    let [red, _, blue] = (color / sum * 65535.0).round().to_array().map(|share| share as u32);
+    (red | blue << 16).max(1)
+}
+
 /// `ProbeVolumes` in gi.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -46,7 +56,8 @@ pub struct GpuVolumes {
     /// The most lux that a place without light is thought to have, and how much that is known, from 0 to 1.
     pub most: [f32; 2],
     jumps: u32,
-    pad: u32,
+    /// Of the light that is only thought to be there, see [`tint_of`]. 0 is white.
+    pub tint: u32,
     volumes: [GpuVolume; MOST_VOLUMES],
     /// The low and the high corner of each.
     jump_boxes: [[[f32; 4]; 2]; MOST_JUMPS],

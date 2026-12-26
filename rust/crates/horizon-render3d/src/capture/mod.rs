@@ -7,6 +7,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
+use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView, VIEW_OF_PROBE};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
@@ -55,6 +56,7 @@ pub const FACE: PassDesc = PassDesc {
             filtering(4, C),
             uniform::<GpuFace>(5, C),
             texture_depth(6, C),
+            texture_load(7, C),
         ],
         &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
         &[storage(0, C), storage(1, C), storage_mut(2, C)],
@@ -402,6 +404,7 @@ impl Capture {
     /// Hands the faces to the card. What was written to the queue until now is there before the first of them.
     pub fn submit(&mut self, gpu: &Gpu) {
         let Some(encoder) = self.encoder.take() else { return };
+        let _slow = SlowRender::scope("faces of light probes", "submit");
         if let Some(belt) = &mut self.targets.belt {
             belt.finish_and_recall_on_submit(&encoder);
         }
@@ -442,6 +445,7 @@ fn groups_of(
                 (4, Sampler(&scene.sky.sampler)),
                 (5, face.as_entire_binding()),
                 (6, TextureView(panes)),
+                (7, TextureView(&targets.gb_color.view)),
             ],
         ),
         make(1, &geometry),

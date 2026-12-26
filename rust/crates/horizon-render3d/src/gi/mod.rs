@@ -270,6 +270,8 @@ struct Field {
     guesses: bool,
     /// See `GpuVolumes::most`.
     most: [f32; 2],
+    /// See `GpuVolumes::tint`. The colour comes in over some frames as `most` does.
+    tint: glam::Vec3,
     /// Where the light of this frame isn't that of the frames before.
     jumps: Jumps,
     /// How far each probe was moved, and 1 for one that counts. See `probe_places` in gi.wgsl.
@@ -323,6 +325,7 @@ impl Field {
             behind: Behind::default(),
             guesses: false,
             most: [0.0; 2],
+            tint: glam::Vec3::ZERO,
             jumps: Jumps::default(),
             places,
             sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
@@ -650,6 +653,7 @@ impl Gi {
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
         volumes.most = field.most;
+        volumes.tint = grid::tint_of(field.tint);
         volumes.tell(&field.jumps, ctx.view.camera.position);
         if let Some(turns) = &mut view.turns {
             let camera = ctx.view.camera;

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::core::diagnostics::{FrameHook, FrameReport, FrameStage};
 use crate::graphics::made::{self, Made};
+use crate::graphics::pipeline_store::compiled;
 
 /// What the host knows of a frame besides its times.
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,6 +19,8 @@ pub(crate) struct Happened {
     /// Steps of the physics.
     pub(crate) ticks: usize,
     pub(crate) made: Made,
+    /// Compiled since the frame before, on any thread. One that the frame waits for can take seconds.
+    pub(crate) pipelines: u32,
     pub(crate) pages_resident: u32,
     pub(crate) pages_missing: u32,
     /// Shadows may still get finer or appear.
@@ -34,6 +37,7 @@ const ROOM: usize = 100_000;
 pub(crate) struct FrameLog {
     path: Option<PathBuf>,
     before: Made,
+    compiled: u32,
     watches: bool,
     rows: Arc<Rows>,
 }
@@ -50,7 +54,7 @@ impl FrameHook for Rows {
 
 impl FrameLog {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        Self { path, before: Made::default(), watches: false, rows: Arc::default() }
+        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default() }
     }
 
     /// The other half of it, for the profiler, if there is a table to write.
@@ -65,7 +69,7 @@ impl FrameLog {
         let on = self.path.is_some() || slow_ms > 0.0;
         if std::mem::replace(&mut self.watches, on) != on {
             made::watch(on);
-            self.before = made::so_far();
+            (self.before, self.compiled) = (made::so_far(), compiled());
         }
         on
     }
@@ -74,6 +78,8 @@ impl FrameLog {
     pub(crate) fn note(&mut self, mut happened: Happened) -> String {
         let now = made::so_far();
         happened.made = now.since(std::mem::replace(&mut self.before, now));
+        let now = compiled();
+        happened.pipelines = now.wrapping_sub(std::mem::replace(&mut self.compiled, now));
         if self.path.is_some() {
             self.rows.0.lock().unwrap_or_else(PoisonError::into_inner).0 = happened;
         }
@@ -93,7 +99,7 @@ impl FrameLog {
 
 fn words(happened: &Happened) -> String {
     let mut text = String::new();
-    let Happened { step, later, ticks, made, pages_missing, probe_faces, card_ms, .. } = happened;
+    let Happened { step, later, ticks, made, pipelines, pages_missing, probe_faces, card_ms, .. } = happened;
     let _ = write!(text, "The game went on by {:.1} ms in {ticks} ticks", step * 1e3);
     if *later != 0.0 {
         let _ = write!(text, ", the picture by {:+.1} more", later * 1e3);
@@ -109,6 +115,9 @@ fn words(happened: &Happened) -> String {
             made.heaps,
             made.nanos as f64 / 1e6
         );
+    }
+    if *pipelines > 0 {
+        let _ = write!(text, " {pipelines} pipelines were compiled.");
     }
     if *pages_missing > 0 {
         let _ = write!(text, " {pages_missing} pages of meshes are missing.");
@@ -127,7 +136,7 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
     for stage in FrameStage::ALL {
         let _ = write!(text, ",{}_ms", stage.name());
     }
-    text.push_str(",step_ms,later_ms,ticks,buffers,buffer_kib,textures,heaps,making_ms");
+    text.push_str(",step_ms,later_ms,ticks,buffers,buffer_kib,textures,heaps,making_ms,pipelines");
     text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms\n");
     for (report, happened) in rows {
         let FrameReport { frame, since_last_ms, interval_ms, total_ms, cpu_ms, wait_ms, .. } = report;
@@ -135,10 +144,10 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
         for stage in FrameStage::ALL {
             let _ = write!(text, ",{:.3}", report.stage(stage));
         }
-        let Happened { step, later, ticks, made, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms } = happened;
+        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms } = happened;
         let shadows_waiting = u8::from(*shadows_waiting);
         let _ = write!(text, ",{:.3},{:.3},{ticks},{},{}", step * 1e3, later * 1e3, made.buffers, made.buffer_bytes >> 10);
-        let _ = write!(text, ",{},{},{:.3}", made.textures, made.heaps, made.nanos as f64 / 1e6);
+        let _ = write!(text, ",{},{},{:.3},{pipelines}", made.textures, made.heaps, made.nanos as f64 / 1e6);
         let _ = writeln!(text, ",{pages_resident},{pages_missing},{shadows_waiting},{triangles},{probe_faces},{card_ms:.3}");
     }
     text
@@ -159,10 +168,11 @@ mod tests {
     #[test]
     fn a_frame_says_what_was_special() {
         let made = Made { buffers: 40, buffer_bytes: 3 << 20, heaps: 2, nanos: 1_500_000, ..Default::default() };
-        let text = words(&Happened { step: 0.0061, ticks: 1, made, ..Default::default() });
+        let text = words(&Happened { step: 0.0061, ticks: 1, made, pipelines: 3, ..Default::default() });
         assert_eq!(
             text,
-            "The game went on by 6.1 ms in 1 ticks. 40 buffers with 3.0 MiB, 0 textures and 2 heaps were made in 1.5 ms."
+            "The game went on by 6.1 ms in 1 ticks. 40 buffers with 3.0 MiB, 0 textures and 2 heaps were made in 1.5 ms. \
+             3 pipelines were compiled."
         );
     }
 }

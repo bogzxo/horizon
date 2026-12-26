@@ -319,6 +319,11 @@ struct Everything {
 
 impl Everything {
     fn new() -> Self {
+        Self::with_ramp(1.0)
+    }
+
+    /// The ramp has triangles, and at another scale than one they are shared.
+    fn with_ramp(scale: f32) -> Self {
         let mut scene = Scene::default();
         scene.ground();
         scene.block(BlockShape::LinearStairs { steps: 10, open: false }, Vec3::new(2.0, 1.7, 2.8), Vec3::new(0.0, 0.0, -2.6));
@@ -328,7 +333,7 @@ impl Everything {
             indices: [[0, 2, 1], [0, 3, 2]].into(),
         };
         let geometry = Some(scene.key(mesh));
-        let ramp = scene.entity("ramp", at(Vec3::new(-6.0, 0.0, 0.0)));
+        let ramp = scene.entity("ramp", Pose3D { scale: Vec3::splat(scale), ..at(Vec3::new(-6.0, 0.0, 0.0)) });
         scene.world.add(ramp, Collider3D { shape: ColliderShape3D::Mesh, geometry, ..Default::default() });
         for i in 0..12 {
             let place = Vec3::new(-6.0 + 0.3 * i as f32, 2.0 + 1.1 * i as f32, 0.2 * (i % 3) as f32);
@@ -362,7 +367,16 @@ impl Everything {
 
 #[test]
 fn restore_at_300_then_600_ticks_is_bit_identical() {
-    let mut all = Everything::new();
+    restored_at_300(Everything::new());
+}
+
+/// Parry can't read a mesh that is shared, so a restore puts it back by itself. Nothing may wake up from that.
+#[test]
+fn a_restored_shared_mesh_changes_nothing() {
+    restored_at_300(Everything::with_ramp(1.5));
+}
+
+fn restored_at_300(mut all: Everything) {
     (0..300).for_each(|tick| all.tick(tick));
     let mut saved = Vec::new();
     all.scene.physics.encode(&mut saved);
@@ -2693,4 +2707,42 @@ fn muscles_hold_the_pose_and_give_way() {
     };
     let (tense, loose) = (bent(1.0, 12), bent(0.0, 12));
     assert!(tense < loose * 0.5, "tense {tense}, loose {loose}");
+}
+
+/// A cliff at forty scales, with something on each. All of them have the same triangles, before a restore and after it.
+#[test]
+fn a_mesh_at_many_scales_is_there_once() {
+    let mut scene = Scene::default();
+    let hill = horizon_mesh3d::primitives::cylinder(1.0, 2.0, 96);
+    let geometry = scene.key(ShapeData::Mesh {
+        positions: hill.positions.iter().map(|p| p.to_array()).collect(),
+        indices: hill.indices.clone().into(),
+    });
+    let scales: Vec<f32> = (0..40).map(|i| 0.5 + 0.05 * i as f32).collect();
+    let mut crates = vec![];
+    for (i, scale) in scales.iter().enumerate() {
+        let place = Vec3::new(8.0 * i as f32, 0.0, 0.0);
+        let id = scene.entity("hill", Pose3D { scale: Vec3::splat(*scale), ..at(place) });
+        scene.world.add(id, Collider3D { shape: ColliderShape3D::Mesh, geometry: Some(geometry), ..Default::default() });
+        crates.push(scene.crate_at(place + Vec3::Y * (scale + 0.6), 20.0));
+    }
+    let shared = |physics: &Physics3D| {
+        let colliders = &physics.state().sim.colliders;
+        let meshes: Vec<_> = colliders.iter().filter_map(|(_, c)| c.shape().as_shape::<crate::scaled::Scaled>()).collect();
+        let first = std::sync::Arc::as_ptr(meshes[0].parts().0);
+        assert!(meshes.iter().all(|mesh| std::sync::Arc::as_ptr(mesh.parts().0) == first));
+        meshes.len()
+    };
+    (0..90).for_each(|_| scene.step());
+    // One of them has the scale one, and its shape is the mesh itself.
+    assert_eq!(shared(&scene.physics), 39);
+    for (id, scale) in crates.iter().zip(&scales) {
+        let height = scene.position(*id).y;
+        assert!((height - scale - 0.5).abs() < 0.05, "the crate on the hill of {scale} is at {height}");
+    }
+    let mut saved = Vec::new();
+    scene.physics.encode(&mut saved);
+    let mut fresh = Physics3D::new();
+    fresh.decode(&saved, scene.physics.shapes()).expect("it decodes");
+    assert_eq!(shared(&fresh), 39);
 }

@@ -13,6 +13,7 @@ use rapier3d::parry::shape::{Shape, TypedShape};
 use rapier3d::pipeline::QueryFilter;
 
 use crate::convert::{vec3, vector};
+use crate::scaled::Scaled;
 use crate::solver::{Kind, State, rapier};
 use crate::{ALL_LAYERS, Hit3D, Physics3D};
 
@@ -300,17 +301,18 @@ const SIDES: u32 = 16;
 const LAYERS: f32 = 256.0;
 
 fn triangles(shape: &dyn Shape, at: &Pose, wanted: &Aabb, spacing: f32, each: &mut impl FnMut([Vector; 3])) {
-    let (corners, indices) = match shape.as_typed_shape() {
-        TypedShape::TriMesh(mesh) => {
-            let near = wanted.transform_by(&at.inverse());
-            let mut near: Vec<_> = mesh.bvh().intersect_aabb(&near).collect();
-            near.sort_unstable();
-            for index in near {
-                let triangle = mesh.triangle(index);
-                each([triangle.a, triangle.b, triangle.c].map(|corner| at * corner));
-            }
-            return;
+    let shared = shape.as_shape::<Scaled>().map(|shared| (&**shared.parts().0, shared.parts().1));
+    if let Some((mesh, scale)) = shared.or_else(|| Some((shape.as_trimesh()?, 1.0))) {
+        let near = wanted.transform_by(&at.inverse()).scaled(Vector::splat(1.0 / scale));
+        let mut near: Vec<_> = mesh.bvh().intersect_aabb(&near).collect();
+        near.sort_unstable();
+        for index in near {
+            let triangle = mesh.triangle(index);
+            each([triangle.a, triangle.b, triangle.c].map(|corner| at * (corner * scale)));
         }
+        return;
+    }
+    let (corners, indices) = match shape.as_typed_shape() {
         TypedShape::Compound(parts) => {
             for (place, part) in parts.shapes() {
                 let at = at * place;

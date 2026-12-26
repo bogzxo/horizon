@@ -1257,6 +1257,31 @@ fn a_menu_above_a_scene_in_3d_does_not_hold_the_game() {
     assert!(!goes_on(&mut engine, frame));
 }
 
+/// A graphics card that is busy with something else can take ten seconds for one frame. The scene stays covered, as nothing could come
+/// in that time, and for the light of the probes it stays as long as the renderer says.
+#[test]
+fn one_frame_that_takes_ten_seconds_does_not_show_half_a_scene() {
+    let start = || {
+        let mut engine = engine_with(Hall { in_3d: true });
+        engine.resources.insert(StartWithRenderer3D::default());
+        (engine, FakeRenderer::default())
+    };
+    // Whether the game is still held after a frame that took so long and lacked something, only light or more.
+    let holds = |(engine, renderer): &mut (GameEngine, FakeRenderer), seconds: f32, only_light: bool| {
+        if let Some(world) = &engine.tick(seconds).world3d {
+            renderer.draw(world);
+            world.link.drew(true);
+            world.link.lacks_only_light(only_light);
+        }
+        engine.resources.contains::<StartWithRenderer3D>()
+    };
+    let mut game = start();
+    assert!(holds(&mut game, 0.1, false) && (0..4).all(|_| holds(&mut game, 12.0, false)));
+    assert!((0..8).any(|_| !holds(&mut game, 0.9, false)), "but not for ever");
+    let mut game = start();
+    assert!(holds(&mut game, 0.1, true) && (0..25).all(|_| holds(&mut game, 1.5, true)), "the renderer has its own limit for the light");
+}
+
 /// A floor with grass on it.
 struct Lawn;
 

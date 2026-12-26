@@ -4,7 +4,8 @@
 //! every static shape. They would be most of a snapshot, and each world that takes one has them already.
 //! So [`Writer`] writes what `bincode` would, but leaves two things out and notes where they were:
 //!
-//! - Shapes from the registry. Their keys are kept, and [`decode`] builds them again.
+//! - Shapes from the registry. Their keys are kept, and [`decode`] builds them again. Among them are the meshes that share their
+//!   triangles with other scales, which Rapier could neither write nor read.
 //! - The number of the world in entity ids. It differs between two runs of one process, which must have
 //!   equal digests.
 //!
@@ -18,7 +19,8 @@ use horizon_scene::{EntityId, SnapshotError};
 use rapier3d::dynamics::{
     ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
 };
-use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
+use rapier3d::geometry::{BroadPhaseBvh, ColliderBuilder, ColliderHandle, ColliderSet, NarrowPhase, SharedShape};
+use rapier3d::pipeline::CollisionPipeline;
 use serde::ser::{self, Serialize};
 use bincode::Options;
 use serde::de::DeserializeOwned;
@@ -26,13 +28,14 @@ use serde::de::DeserializeOwned;
 use crate::contacts::{Contacts, Pair};
 use crate::floats::Afloat;
 use crate::ground::GroundLog;
+use crate::scaled::{Scaled, Shapes};
 use crate::shapes::{Built, ShapeKey, ShapeRegistry};
 use crate::solver::{Kind, Record, Sim, State};
 use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x0c";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x0d";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -107,15 +110,71 @@ struct Holes {
     worlds: Vec<u64>,
 }
 
+/// The colliders whose shape is in the registry.
+fn registered(
+    records: &BTreeMap<EntityId, Record>,
+    breakables: &BTreeMap<EntityId, crate::pieces::Breakable>,
+) -> BTreeMap<(u32, u32), Built> {
+    let own = records.values().flat_map(|r| &r.colliders).filter_map(|c| Some((c.handle?, c.built?)));
+    let pieces = breakables.values().flat_map(|thing| thing.colliders());
+    own.chain(pieces).map(|(handle, built)| (handle.into_raw_parts(), built)).collect()
+}
+
+/// Gives these colliders their shapes back. Parry can't read a [`Scaled`] mesh, so there is something else in its place.
+///
+/// A collider that gets another shape says so to the next step, which then wakes whatever lies on it and forgets where they touched.
+/// But nothing has changed. So it is a copy that gets the shape, and the copy goes through a step in which there is nothing else. After
+/// that it has nothing to say any more, and it takes the place of the collider. None of them belongs to a body.
+fn put_back(colliders: &mut ColliderSet, shapes: Vec<(ColliderHandle, SharedShape)>) {
+    if shapes.is_empty() {
+        return;
+    }
+    // What moved in the last step is still to be told to the next one, in the same order.
+    let untold = colliders.take_modified();
+    let mut beside = ColliderSet::new();
+    let silent = beside.insert(ColliderBuilder::ball(1.0));
+    let mut copies = vec![];
+    for (handle, shape) in shapes {
+        if untold.contains(&handle) {
+            if let Some(collider) = colliders.get_mut(handle) {
+                collider.set_shape(shape);
+            }
+        } else if let Some(mut copy) = colliders.get(handle).cloned() {
+            copy.set_shape(shape);
+            copies.push((handle, beside.insert(copy)));
+        }
+    }
+    CollisionPipeline::new().step(
+        0.0,
+        &mut IslandManager::new(),
+        &mut BroadPhaseBvh::new(),
+        &mut NarrowPhase::with_query_dispatcher(Shapes),
+        &mut RigidBodySet::new(),
+        &mut beside,
+        &(),
+        &(),
+    );
+    for (handle, copy) in copies {
+        if let (Some(collider), Some(copy)) = (colliders.get_mut(handle), beside.get(copy)) {
+            *collider = copy.clone();
+        }
+    }
+    // Whoever asks for a collider to change it puts it on the list, unless the collider says that it is there already. So those that
+    // belong there are silent for a moment, and all others are off it.
+    colliders.take_modified();
+    for handle in untold.iter() {
+        let was = colliders.get(*handle).cloned();
+        if let (Some(collider), Some(silent)) = (colliders.get_mut(*handle), beside.get(silent)) {
+            *collider = silent.clone();
+        }
+        if let (Some(collider), Some(was)) = (colliders.get_mut(*handle), was) {
+            *collider = was;
+        }
+    }
+}
+
 pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
-    let registered: BTreeMap<_, _> = state
-        .records
-        .values()
-        .flat_map(|r| &r.colliders)
-        .filter_map(|c| Some((c.handle?, c.built?)))
-        .chain(state.breakables.values().flat_map(|thing| thing.colliders()))
-        .map(|(handle, built)| (handle.into_raw_parts(), built))
-        .collect();
+    let registered = registered(&state.records, &state.breakables);
     let shapes = state.sim.colliders.iter().map(|(h, _)| registered.get(&h.into_raw_parts()).copied()).collect();
     let mut writer = Writer { shapes, ..Default::default() };
     let change = |c: &Contact3D| (c.phase == ContactPhase3D::Began, c.a, c.b, c.sensor, c.point, c.normal);
@@ -182,6 +241,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     }
     let mut full = Vec::with_capacity(content.len());
     let mut built: BTreeMap<_, Vec<u8>> = BTreeMap::new();
+    let mut shared: BTreeMap<_, SharedShape> = BTreeMap::new();
     let mut from = 0;
     for (at, shape) in &holes.shapes {
         let at = *at as usize;
@@ -189,7 +249,10 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         from = at;
         let key = shape.order();
         if let std::collections::btree_map::Entry::Vacant(entry) = built.entry(key) {
-            let solid = shape.build(shapes).ok_or_else(|| missing(shape.key))?;
+            let mut solid = shape.build(shapes).ok_or_else(|| missing(shape.key))?;
+            if solid.as_shape::<Scaled>().is_some() {
+                shared.insert(key, std::mem::replace(&mut solid, SharedShape::ball(1.0)));
+            }
             entry.insert(bincode::serialize(&solid).map_err(|e| corrupt(&e.to_string()))?);
         }
         full.extend_from_slice(&built[&key]);
@@ -197,10 +260,15 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     full.extend_from_slice(&content[from..]);
 
     let mut rest = &full[..];
-    let read: In = read(&mut rest)?;
+    let mut read: In = read(&mut rest)?;
     if !rest.is_empty() {
         return Err(corrupt("there is more than one state in it"));
     }
+    read.narrow.set_query_dispatcher(Shapes);
+    let shape_of = |((index, generation), built): ((u32, u32), Built)| {
+        Some((ColliderHandle::from_raw_parts(index, generation), shared.get(&built.order())?.clone()))
+    };
+    put_back(&mut read.colliders, registered(&read.records, &read.breakables).into_iter().filter_map(shape_of).collect());
     let change = |(began, a, b, sensor, point, normal): Change| Contact3D {
         phase: if began { ContactPhase3D::Began } else { ContactPhase3D::Ended },
         a,
@@ -295,6 +363,8 @@ struct Writer {
     depth: usize,
     /// Set between the start of an entity id and its number of the world.
     id: bool,
+    /// Set between the start of a collider and its shape. Our own records have fields of that name too.
+    collider: bool,
 }
 
 impl Writer {
@@ -378,14 +448,7 @@ impl ser::Serializer for &mut Writer {
     ) -> Result<(), bincode::Error> {
         // Parry writes every shape as this enum.
         let shape = name == "TypedShape";
-        if shape && self.depth == 0 {
-            let built = self.shapes.get(self.next).copied().flatten();
-            self.next += 1;
-            if let Some(built) = built {
-                self.holes.shapes.push((self.bytes.len() as u64, built));
-                return Ok(());
-            }
-        }
+        self.next += usize::from(shape && self.depth == 0);
         self.variant(index);
         self.depth += usize::from(shape);
         v.serialize(&mut *self)?;
@@ -417,7 +480,7 @@ impl ser::Serializer for &mut Writer {
         Ok(self)
     }
     fn serialize_struct(self, name: &'static str, _: usize) -> Result<Self, bincode::Error> {
-        self.id = name == "EntityId";
+        (self.id, self.collider) = (name == "EntityId", name == "Collider");
         Ok(self)
     }
     fn serialize_struct_variant(
@@ -472,6 +535,12 @@ impl ser::SerializeStruct for &mut Writer {
     type Ok = ();
     type Error = bincode::Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, v: &T) -> Result<(), bincode::Error> {
+        // The shape of a collider. Parry can't even begin to write a [`Scaled`] mesh, so it isn't asked.
+        if name == "shape" && std::mem::take(&mut self.collider) && let Some(built) = self.shapes.get(self.next).copied().flatten() {
+            self.next += 1;
+            self.holes.shapes.push((self.bytes.len() as u64, built));
+            return Ok(());
+        }
         let world = std::mem::take(&mut self.id) && name == "world";
         let at = self.bytes.len();
         v.serialize(&mut **self)?;

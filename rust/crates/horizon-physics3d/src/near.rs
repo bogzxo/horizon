@@ -12,12 +12,13 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::details::closest_points_segment_segment;
 use rapier3d::parry::query::{
-    ClosestPoints, Contact, DefaultQueryDispatcher, QueryDispatcher, RayCast, ShapeCastHit, ShapeCastOptions,
+    ClosestPoints, Contact, QueryDispatcher, RayCast, ShapeCastHit, ShapeCastOptions,
 };
 use rapier3d::parry::shape::{Capsule, Shape};
 use rapier3d::pipeline::QueryPipeline;
 
 use crate::round::Round;
+use crate::scaled::Shapes;
 use crate::solver::{Sim, rapier};
 
 /// How much nearer than its plane something may be. It covers what a sweep and a plane are off by rounding.
@@ -83,7 +84,7 @@ impl Thing {
         let segment = &core.segment;
         let nearest = match shape.as_capsule() {
             Some(capsule) => closest_points_segment_segment(&between, &capsule.segment, segment, f32::MAX),
-            None => match DefaultQueryDispatcher.closest_points(&between, shape, segment, f32::MAX) {
+            None => match Shapes.closest_points(&between, shape, segment, f32::MAX) {
                 Ok(nearest) => nearest,
                 Err(_) => return,
             },
@@ -203,7 +204,7 @@ impl Near {
                 continue;
             };
             let (between, along) = (place.inv_mul(&at), place.rotation.inverse() * way);
-            let hit = rapier(|| DefaultQueryDispatcher.cast_shapes(&between, along, other, shape, options));
+            let hit = rapier(|| Shapes.cast_shapes(&between, along, other, shape, options));
             let Some(hit) = hit.ok().flatten().map(|hit| hit.transform1_by(&place)) else {
                 continue;
             };
@@ -251,7 +252,7 @@ impl Near {
         }
         let (place, shape) = shape_of(sim, thing.handle)?;
         let between = Pose::from_translation(from).inv_mul(&place);
-        rapier(|| DefaultQueryDispatcher.contact(&between, core, shape, 0.0)).ok().flatten()
+        rapier(|| Shapes.contact(&between, core, shape, 0.0)).ok().flatten()
     }
 
     pub fn meets(&self, index: usize, around: &Aabb) -> bool {

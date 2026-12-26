@@ -2,7 +2,7 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
-## Release 16, not out yet
+## Release 16
 
 ### What a game has to change
 
@@ -47,14 +47,14 @@ What a game or a program has to change when it takes a new version of the engine
 - **Far trees keep their thin twigs,** and their crowns are no longer thicker than the leaves are. Leaves and fences no longer get thinner with the distance.
 - **Somebody who is pushed over no longer falls like a board.** Knees and hips give way, the hips slide down from the knees, and legs grip again once somebody lies. `buckle_strength` of a `Ragdoll3D` says how much. Hands and feet stay above the ground when somebody gets up.
 - Toes stay where they are while the heel goes up, also with clips that were made for a longer or shorter foot.
-- In a small room with light probes, the far wall no longer turns nearly black for up to half a minute after the first start.
 - A film with a fixed frame time waits for its scene in real time, so it no longer begins with models missing.
 - Very long lines with tabs end where they should in text fields.
 - In a `code_editor`, code folds by indentation, headings, tables and regions, a search can go over the end of a line, and Up and Down bring back earlier searches.
 
 ### Known faults
 
-- In a small room with light probes, the far wall can still be dark for some seconds at the very first start.
+- At the very first start of a scene with light probes a room can be too dark for 20 to 40 seconds, until its light has been found. From the second start on it is right from the first frame.
+- At the very first start of a 3D scene the window can stand still for a few seconds at a time, longer when the computer is busy with something else.
 - In a closed room with thin walls a bright line can show below the ceiling when it is bright outside.
 - A large level whose cliffs have colliders with `shape: mesh` in many sizes can take a minute and many gigabytes of memory to load.
 - A figure that falls forwards doesn't catch itself with its arms, and light crates don't move when a figure bumps into them.

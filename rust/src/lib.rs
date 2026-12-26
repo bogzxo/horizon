@@ -132,7 +132,7 @@ pub use engine::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform::DeviceRecovery;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-pub use platform::prepare_graphics;
+pub use platform::{RenderJob, Rendered, prepare_graphics};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use platform::prepare_3d;
 #[cfg(all(target_os = "macos", feature = "tools"))]

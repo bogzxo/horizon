@@ -51,7 +51,7 @@ pub struct Progress {
     pub at: [f32; 3],
     /// Its yes and no, a bit for each.
     pub is: u32,
-    /// `waited`, `left` and `moves`.
+    /// `waited`, `left` and `moves`, and `white` in 255 steps.
     pub times: [u8; 4],
     /// What it is thought to get as long as it has no light, below 0 if nobody has told it anything.
     pub guess: f32,

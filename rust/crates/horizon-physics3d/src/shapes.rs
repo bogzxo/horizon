@@ -11,6 +11,7 @@ use rapier3d::parry::shape::{
 use rapier3d::parry::utils::Array2;
 
 use crate::convert::{pose, vector};
+use crate::scaled::Scaled;
 
 /// The content hash of a static shape. Equal shapes share one key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -177,7 +178,8 @@ pub struct SharedData {
 }
 
 /// What was worked out from the triangles of a shape at their own size. Things that stand around are of all sizes, and
-/// working it out for each took seconds in a level with a few hundred boulders. Worlds that share a shape share this too.
+/// working it out for each took seconds in a level with a few hundred boulders, and 60 MB for each size of a large cliff. Worlds that
+/// share a shape share this too.
 #[derive(Default)]
 struct WorkedOut {
     mesh: OnceLock<Option<Arc<TriMesh>>>,
@@ -285,7 +287,10 @@ impl SharedData {
         if scale == Vec3::ONE {
             return Some(SharedShape(whole.clone()));
         }
-        Some(SharedShape::new(TriMesh::clone(whole).scaled(vector(scale))))
+        Some(match Scaled::new(whole.clone(), scale.x) {
+            Some(shared) => SharedShape::new(shared),
+            None => SharedShape::new(TriMesh::clone(whole).scaled(vector(scale))),
+        })
     }
 }
 
@@ -350,11 +355,13 @@ pub(crate) struct Built {
     pub hull: bool,
     /// Whether it goes along with a body or a character, and so moves in every tick.
     pub carried: bool,
+    /// Whether it belongs to a body. Triangles that do have a mesh of their own at every scale, see `put_back` in snapshot.rs.
+    pub of_body: bool,
     /// One piece of something that breaks.
     pub piece: Option<u16>,
 }
 
-pub(crate) type Order = (ShapeKey, [u32; 3], [bool; 2], Option<u16>);
+pub(crate) type Order = (ShapeKey, [u32; 3], [bool; 3], Option<u16>);
 
 /// From this many corners on, a hull that is carried gets a list around it.
 const MANY: usize = 32;
@@ -362,7 +369,7 @@ const MANY: usize = 32;
 impl Built {
     /// The same with a total order.
     pub fn order(&self) -> Order {
-        (self.key, self.scale.to_array().map(f32::to_bits), [self.hull, self.carried], self.piece)
+        (self.key, self.scale.to_array().map(f32::to_bits), [self.hull, self.carried, self.of_body], self.piece)
     }
 
     /// `None` when the registry lacks the shape or it has no volume and no triangles.
@@ -370,7 +377,11 @@ impl Built {
         let shape = registry.shapes.get(&self.key)?;
         match (&*shape.data, self.hull) {
             (ShapeData::Mesh { .. }, hull) => {
-                shape.take_ahead(self.scale, hull).unwrap_or_else(|| shape.triangles(self.scale, hull))
+                let built = shape.take_ahead(self.scale, hull).unwrap_or_else(|| shape.triangles(self.scale, hull))?;
+                match built.as_shape::<Scaled>() {
+                    Some(shared) if self.of_body => Some(SharedShape::new(shared.alone())),
+                    _ => Some(built),
+                }
             }
             (ShapeData::Pieces(pieces), false) => {
                 let mut parts: Vec<_> = pieces.iter().filter_map(|piece| part(piece, self.scale)).collect();
@@ -482,9 +493,10 @@ mod tests {
         registry.insert_shared(ShapeKey([9; 32]), shape.clone());
         for (left, (scale, hull)) in wanted.into_iter().enumerate().map(|(at, wanted)| (2 - at, wanted)) {
             for carried in [false, true] {
-                let built = Built { key: ShapeKey([9; 32]), scale, hull, carried, piece: None }.build(&registry).unwrap();
+                let built = Built { key: ShapeKey([9; 32]), scale, hull, carried, of_body: carried, piece: None }.build(&registry).unwrap();
                 assert!((built.compute_local_aabb().maxs.x - scale.x).abs() < 0.05, "{scale}");
-                assert_eq!(built.as_trimesh().is_none(), hull);
+                assert_eq!(built.as_convex_polyhedron().is_some(), hull);
+                assert_eq!(built.as_shape::<Scaled>().is_some(), !hull && !carried && scale != Vec3::ONE);
                 assert_eq!(shape.ahead().len(), left);
             }
         }
@@ -529,7 +541,7 @@ mod tests {
                 }
             }
             // Whoever goes by the way the triangles turn finds the outside where it is.
-            let whole = built(false);
+            let whole = Built { key, scale, of_body: true, ..Default::default() }.build(&registry).unwrap();
             for triangle in whole.as_trimesh().unwrap().triangles().step_by(7) {
                 if let Some(normal) = triangle.normal() {
                     assert!(normal.dot(triangle.center()) > 0.0, "{scale}: {triangle:?} shows its inside");
