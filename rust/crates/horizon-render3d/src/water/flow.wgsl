@@ -55,19 +55,31 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     return s;
 }
 
+/// A shape in the river that stands still, `metres` large. Its parts are about from -1 to 1 and mostly small.
+fn eddies_at(w: Water, r: Reach, metres: f32, wide: f32) -> vec2<f32> {
+    let place = vec2<f32>(r.gone * 0.6, r.aside) / metres;
+    return textureSampleLevel(wave_tables, around_and_around, place, w.table, log2(max(wide * POINTS / metres, 1.0))).yx / max(w.highest, 1.0e-3);
+}
+
+/// How much a river washes against its bank and against stones, from 0 to 1. A calm one does nowhere, and others here and there.
+fn washes_at(w: Water, r: Reach, wide: f32) -> f32 {
+    return mix(1.0, smoothstep(1.1, 2.2, abs(r.fast) + 0.9 * eddies_at(w, r, 4.3, wide).x), r.own);
+}
+
 /// How white the water is that comes from upstream, where it has met something that stands out of it. Four looks at the depth of
-/// the frame, in each frame at other places, and the antialiasing takes the mean. What isn't in view leaves no foam.
-fn wake_at(r: Reach, p: vec3<f32>, noise: vec2<f32>) -> f32 {
+/// the frame, which eddies move to and fro, so that the foam frays out. What isn't in view leaves none.
+fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     let fast = abs(r.fast);
     if fast < 0.25 { return 0.0; }
     let way = vec3<f32>(r.along.x, r.slope, r.along.y) * sign(r.fast);
     let aside = vec3<f32>(-r.along.y, 0.0, r.along.x);
     let step = 0.3 * clamp(fast, 0.5, 2.5);
+    let eddies = eddies_at(w, r, 1.3, wide);
     var most = 0.0;
     for (var i = 0u; i < 4u; i++) {
         // The first look goes a little the other way, where the water heaps up before the thing.
-        let far = (f32(i) + noise.x) * step - 0.12;
-        let at = p - way * far + aside * (noise.y - 0.5) * (0.1 + 0.45 * abs(far));
+        let far = (f32(i) + 0.5 + 0.8 * eddies.x) * step - 0.12;
+        let at = p - way * far + aside * eddies.y * (0.05 + 0.3 * abs(far));
         let clip = view.view_proj * vec4<f32>(at, 1.0);
         if clip.w <= view.near { continue; }
         let there = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
@@ -84,8 +96,8 @@ fn wake_at(r: Reach, p: vec3<f32>, noise: vec2<f32>) -> f32 {
 }
 
 /// How much of the river is white here, from 0 to 1. Foam lies in streaks that go with the water.
-fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32, noise: vec2<f32>) -> f32 {
-    let white = max(r.white, 0.8 * wake_at(r, p, noise));
+fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
+    let white = max(r.white, 0.8 * wake_at(w, r, p, wide));
     if white <= 0.02 { return 0.0; }
     var streaks = 0.0;
     var evens = 0.0;
@@ -100,5 +112,5 @@ fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32, noise: vec2<f32>) -> f3
         evens += share * share;
     }
     streaks = streaks / (max(w.highest, 1.0e-3) * sqrt(evens));
-    return smoothstep(0.35, 0.9, white * 1.15 + streaks * 0.55 * smoothstep(0.0, 0.3, white));
+    return smoothstep(0.35, 0.9, white + streaks * 0.55 * smoothstep(0.0, 0.3, white));
 }

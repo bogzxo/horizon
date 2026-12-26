@@ -508,7 +508,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide);
     } else {
         slope = leans_at(w, cut, p, wide);
-        streaks = white_at(w, reach, p, wide, noise);
+        streaks = white_at(w, reach, p, wide);
         let other = waters.all[lake];
         if reach.own < 1.0 && (other.flags & IS_RIVER) == 0u {
             // It becomes the lake that it flows into, before its surface ends there.
@@ -572,6 +572,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         // water doesn't count, as it is seen elsewhere.
         var close = 0.0;
         if under.is_ground { close = closeness(w, p, under.texel, under.place); }
+        if close > 0.0 && cut != NO_CUT { close *= washes_at(w, reach, wide); }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
         foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.2, 1.0, close + torn * smoothstep(0.0, 0.3, close)) * 0.85;
         foam = max(foam, clamp(w.foam, 0.0, 1.0) * streaks * 0.95);

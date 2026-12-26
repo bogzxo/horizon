@@ -723,6 +723,27 @@ fn a_river_flows_and_is_white_where_it_is_steep() {
     });
 }
 
+/// Over ground that lies just below, as at a bank, fast water is white here and there, and calm water isn't.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_calm_river_has_no_foam_at_its_bank() {
+    Rig::each(module_path!(), "a_calm_river_has_no_foam_at_its_bank", |rig| {
+        let shots = [0.3, 3.0].map(|speed| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 9.0, 5.0), Vec3::ZERO), 0.05, 0.008);
+            stage.world.waters.push(stream(-5.0, 11, speed, |_| 0.0));
+            stage.settle(&rig);
+            let (hdr, depth) = (stage.shoot(&rig).hdr, surface(&rig, &stage));
+            let mut all: Vec<_> = hdr.iter().zip(&depth).filter(|(_, depth)| **depth > 0.0).map(|(light, _)| light.y).collect();
+            all.sort_by(f32::total_cmp);
+            [all[all.len() / 2], all[all.len() * 95 / 100]]
+        });
+        let [[calm, calm_top], [_, fast_top]] = shots;
+        println!("{}: calm {calm:.3} and {calm_top:.3} at most, fast {fast_top:.3} at most", rig.name);
+        assert!(calm_top < 1.3 * calm, "{}: foam on calm water", rig.name);
+        assert!(fast_top > 2.0 * calm, "{}: no foam on fast water", rig.name);
+    });
+}
+
 /// Where a river has become the lake that it flows into, nobody sees where it ends.
 #[test]
 #[ignore = "needs a GPU"]
