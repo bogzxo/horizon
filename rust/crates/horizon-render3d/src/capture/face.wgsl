@@ -3,7 +3,7 @@
 //
 // `faces` holds the distance of every pixel of the six faces, below 0 where the back of a surface is seen, and then
 // for each block of 4 x 4 pixels its light, the share of the sky, its direction times its solid angle, and the solid angle
-// in which backs are seen. Behind the blocks comes the distance of the nearest window pane in every pixel, as light goes through
+// times the part of all light that is sent back there. Behind the blocks comes the distance of the nearest window pane in every pixel, as light goes through
 // it but a probe in the street must not look into a room.
 //
 // The light of a block is that of the first part, see gi/shares.rs. The face is lit once more for each of the others, and theirs
@@ -17,6 +17,7 @@ struct Face { number: u32, part: u32, whole: u32, pad: u32 }
 @group(0) @binding(4) var linear: sampler;
 @group(0) @binding(5) var<uniform> face: Face;
 @group(0) @binding(6) var panes: texture_depth_2d;     // one texel in a world without glass
+@group(0) @binding(7) var gb_color: texture_2d<f32>;   // see shade.wgsl
 @group(2) @binding(2) var<storage, read_write> faces: array<f32>;
 
 const SIDE = 64u;
@@ -42,7 +43,7 @@ fn cs_face(
     let solid = 4.0 / f32(SIDE * SIDE) / (long * sqrt(long));
     let visible = textureLoad(visibility, id.xy, 0).xy;
     var light = vec4<f32>(0.0);
-    var back = 0.0;
+    var white = 0.0;
     var distance = NOWHERE;
     if visible.x == 0u {
         light.a = 1.0;
@@ -56,10 +57,12 @@ fn cs_face(
         let material = material_of(h.instance, h.material_slot);
         distance = length(h.world * h.lambda.value);
         if dot(front, way) > 0.0 && (materials[material].flags & MATERIAL_TWO_SIDED) == 0u {
-            back = 1.0;
             distance = -distance;
         } else {
             light = vec4<f32>(textureLoad(hdr, id.xy, 0).rgb, 0.0);
+            // Metal only mirrors, and what it mirrors is no light that goes to and fro in a room.
+            let roots = textureLoad(gb_color, id.xy, 0);
+            white = dot(roots.rgb * roots.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * (1.0 - roots.a);
         }
     }
     if face.part == 0u {
@@ -74,7 +77,7 @@ fn cs_face(
         faces[PANES + pixel] = pane;
     }
     lights[local] = light * solid;
-    ways[local] = vec4<f32>(way, back) * solid;
+    ways[local] = vec4<f32>(way, white) * solid;
     workgroupBarrier();
     if local >= 4u { return; }
     var sum = vec4<f32>(0.0);

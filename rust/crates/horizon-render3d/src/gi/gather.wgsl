@@ -9,7 +9,8 @@ struct Gather {                       // 112 bytes, uniform
 }
 struct Answer {                       // 160 bytes
     // Share of directions with backs; distance of the nearest back and front.
-    // Red, green and blue are the colour of all light, as if what shines were white. Its strength means nothing.
+    // Red, green and blue are the colour of all light, as if what shines were white. The largest of them is the part of the light
+    // that is sent back by what it sees, the sky among it.
     backs: f32, back: f32, front: f32, red: f32,
     to_back: vec3<f32>, green: f32,
     to_front: vec3<f32>, blue: f32,
@@ -230,6 +231,7 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     var color = vec3<f32>(0.0);
     let counts_now = unpack4x8unorm(gather.counts_now);
     var all = 0.0;
+    var white = 0.0;
     for (var block = 0u; block < 1536u; block++) {
         let at = BLOCKS + block * 8u;
         let share = length(vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]));
@@ -244,6 +246,7 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
             }
         }
         light += bright * share;
+        white += faces[at + 7u];
         all += share;
     }
     let slot = gather.slot;
@@ -251,7 +254,8 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     answers[slot].back = mine.y;
     answers[slot].front = mine.z;
     answers[slot].light = light / all;
-    color /= max(max(color.r, max(color.g, color.b)), 1.0e-9);
+    let strongest = max(color.r, max(color.g, color.b));
+    color = select(vec3<f32>(1.0), color / max(strongest, 1.0e-9), strongest > 1.0e-9) * (white / all);
     answers[slot].red = color.r;
     answers[slot].green = color.g;
     answers[slot].blue = color.b;

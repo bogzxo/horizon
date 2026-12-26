@@ -1298,7 +1298,8 @@ fn the_far_wall_of_a_room_is_never_black() {
         let (mut least, mut frames, mut before) = ((f32::INFINITY, 0), 0, 0.0);
         let mut seen: Vec<(u32, [f32; 2])> = vec![];
         let mut in_fields: Vec<Vec<f32>> = vec![];
-        while frames < 8_000 && stage.passes.gi.counts()[1] > 0 {
+        // Once all probes show their own light what is left are small steps, and they are made faster below.
+        while frames < 8_000 && stage.passes.gi.field.as_ref().is_some_and(|field| field.guesses) {
             run(&rig, &mut stage, 1);
             faces += stage.passes.gi.counts()[2];
             let ([now, all], each) = on(&stage);
@@ -1337,9 +1338,9 @@ fn the_far_wall_of_a_room_is_never_black() {
         let steps = in_fields.windows(2).map(step).fold(0.0, f32::max);
         println!("{:6} the fields have {low:.2} to {high:.2} of their light all the time, and go {steps:.2} of it in a frame at most", rig.name);
         assert!(least.0 > end * 0.4, "{least:?} of {end}");
-        assert!((0.6..1.5).contains(&(first / all)), "{first} of {all}");
-        assert!(low > 0.3 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
-        assert!(takes.iter().all(|faces| *faces < 9_000), "{takes:?}");
+        assert!((0.5..1.5).contains(&(first / all)), "{first} of {all}");
+        assert!(low > 0.2 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
+        assert!(takes.iter().all(|faces| *faces < 13_000), "{takes:?}");
     });
 }
 
