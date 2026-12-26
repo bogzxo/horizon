@@ -1126,6 +1126,22 @@ fn grass_has_grown_before_a_game_that_starts_with_its_renderer_goes_on() {
     assert_eq!(engine.total_time, 0.0);
 }
 
+/// A film says how long each of its frames is, while meshes and shaders take as long as they take. Hundreds of frames a second were
+/// a minute of film after a few seconds, and the film began without half of its scene.
+#[test]
+fn a_film_waits_for_its_scene_in_real_time() {
+    let options = crate::CaptureOptions { frame_time: Some(0.25), ..Default::default() };
+    let mut engine = engine_with(Hall { in_3d: true }).with_capture(options);
+    engine.resources.insert(StartWithRenderer3D::default());
+    for _ in 0..300 {
+        engine.tick(0.01);
+    }
+    assert!(engine.resources.contains::<StartWithRenderer3D>(), "three seconds have gone by");
+    engine.tick(StartWithRenderer3D::LONGEST);
+    assert!(!engine.resources.contains::<StartWithRenderer3D>());
+    assert_eq!(engine.total_time, 0.25, "from then on each frame is as long as it says");
+}
+
 #[test]
 fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
     let mut engine = engine_with(Hall { in_3d: true });

@@ -2246,11 +2246,8 @@ impl GameEngine {
         self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
-        let elapsed = match self.capture.options().frame_time {
-            Some(fixed) => fixed as f32,
-            None if elapsed.is_finite() => elapsed.max(0.),
-            None => 0.,
-        };
+        let real = if elapsed.is_finite() { elapsed.max(0.) } else { 0. };
+        let elapsed = self.capture.options().frame_time.map_or(real, |fixed| fixed as f32);
         self.runtime += elapsed as f64;
         let dt = elapsed.min(self.config.max_delta.max(0.));
         let _gesture = haptics::Scope::enter(false);
@@ -2280,7 +2277,8 @@ impl GameEngine {
         self.tell_sounds();
         let single = std::mem::take(&mut self.scenes.single_step);
         #[cfg(feature = "nanite")]
-        let waits = !single && self.waits_for_3d(elapsed);
+        // Shaders and meshes take their time however long a film says that a frame is.
+        let waits = !single && self.waits_for_3d(real);
         #[cfg(not(feature = "nanite"))]
         let waits = false;
         let paused = self.scenes.paused || waits;
