@@ -2,6 +2,8 @@ use super::{GalleryScene, Rng};
 use horizon::input::Phase;
 #[cfg(not(target_arch = "wasm32"))]
 use horizon::terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
+#[cfg(target_arch = "wasm32")]
+use horizon::terminal::program::{LineHost, LineProgram, LineWriter};
 use horizon::ui::terminal_widget::TerminalWidget;
 use horizon::ui::{
     dialogs::Dialog,
@@ -887,6 +889,27 @@ impl GalleryScene for Panel {
     }
 }
 
+/// What the terminal of the page runs: it says back what it is given.
+#[cfg(target_arch = "wasm32")]
+struct Prompt;
+
+#[cfg(target_arch = "wasm32")]
+impl LineHost for Prompt {
+    fn greeting(&self) -> String {
+        "There is no shell in a browser. What you type is said back.\n".to_owned()
+    }
+
+    fn prompt(&self) -> String {
+        "\u{1b}[36m>\u{1b}[0m ".to_owned()
+    }
+
+    fn line(&mut self, given: &str, out: &mut LineWriter) {
+        if !given.trim().is_empty() {
+            out.write(&format!("{given}\n"));
+        }
+    }
+}
+
 pub struct Shell {
     ui: Ui,
     id: WidgetId,
@@ -898,8 +921,8 @@ impl Shell {
         let mut term = TerminalWidget::new(80, 24);
         #[cfg(target_arch = "wasm32")]
         let status = {
-            term.attach_program(Box::new(horizon::terminal::hidl::hidl_repl()));
-            "HIDL REPL".to_owned()
+            term.attach_program(Box::new(LineProgram::new(Prompt)));
+            "A prompt in the page, since a browser starts no shell".to_owned()
         };
         #[cfg(not(target_arch = "wasm32"))]
         let status = {

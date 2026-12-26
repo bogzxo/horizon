@@ -617,6 +617,59 @@ mod reveal_and_middle_click {
     }
 
     #[test]
+    fn a_line_shown_by_a_jump_stays_in_view_when_code_lenses_come_in_above_it() {
+        let (mut ui, id) = mounted(9000);
+        // The last line that is whole in the view, so the view stays where it is.
+        let row = caret_y_of(&mut ui, id, 1) - caret_y_of(&mut ui, id, 0);
+        let last = (VIEW.height / row) as usize - 1;
+        jump(&mut ui, id, last);
+        ui.update(&InputState::default(), VIEW, 0.016);
+        assert_eq!(ui.get::<CodeEditor>(id).unwrap().scroll_offset(), Vec2::ZERO);
+
+        let lens = |line| horizon_ui::editor::CodeLensItem { line, title: "1 reference".into(), above: true, command: String::new() };
+        ui.get_mut::<CodeEditor>(id).unwrap().set_lenses(vec![lens(2), lens(5)]);
+        ui.update(&InputState::default(), VIEW, 0.016);
+        let y = caret_y(&ui, id, VIEW);
+        assert!((100.0..300.0).contains(&y), "in the middle, at {y}");
+
+        // Whoever scrolled away meanwhile isn't brought back.
+        ui.get_mut::<CodeEditor>(id).unwrap().set_scroll_offset(Vec2::ZERO);
+        ui.get_mut::<CodeEditor>(id).unwrap().set_lenses(vec![lens(2)]);
+        ui.update(&InputState::default(), VIEW, 0.016);
+        assert_eq!(ui.get::<CodeEditor>(id).unwrap().scroll_offset(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_line_a_program_stopped_at_goes_to_the_middle_and_steps_leave_the_text_where_it_is() {
+        let (mut ui, id) = mounted(9000);
+        let mut stop = |line: usize| {
+            let editor = ui.get_mut::<CodeEditor>(id).unwrap();
+            editor.document_mut().move_to(P::new(line, 0), false);
+            // Opening the file at the line asks for it too, before or after.
+            editor.reveal_caret();
+            editor.reveal_caret_in_the_middle();
+            editor.reveal_caret();
+            ui.update(&InputState::default(), VIEW, 0.016);
+            (caret_y(&ui, id, VIEW), ui.get::<CodeEditor>(id).unwrap().scroll_offset())
+        };
+        let row = stop(1).0 - stop(0).0;
+        // In view, but at its lower edge.
+        let low = (VIEW.height / row) as usize - 2;
+        let (y, first) = stop(low);
+        assert!((150.0..250.0).contains(&y), "in the middle, at {y}");
+        for next in [low + 1, low + 2, low + 1] {
+            assert_eq!(stop(next).1, first, "a step to line {next}");
+        }
+        let (y, _) = stop(low + 12);
+        assert!((150.0..250.0).contains(&y), "in the middle again, at {y}");
+    }
+
+    fn caret_y_of(ui: &mut Ui, id: WidgetId, line: usize) -> f32 {
+        ui.get_mut::<CodeEditor>(id).unwrap().document_mut().move_to(P::new(line, 0), false);
+        caret_y(ui, id, VIEW)
+    }
+
+    #[test]
     fn a_jump_under_a_list_shows_the_place_beneath_it() {
         let (mut ui, id) = mounted(9000);
         let mut jump = |line: usize, covered: f32| {

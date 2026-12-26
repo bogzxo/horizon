@@ -50,7 +50,7 @@ web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "
 horizon-syntax = { workspace = true, features = ["bundled-grammars"] }
 
 [features]
-# The host of the terminal plugins over the terminal panes (`terminal_widget::plugin_host`), which needs the terminal's HIDL parts.
+# The terminal's settings, keys and sessions read from and written as HIDL files.
 terminal-hidl = ["horizon-terminal/hidl"]
 
 [lints]

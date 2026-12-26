@@ -83,6 +83,12 @@ impl SettingsPage {
         self.last_font = Some(ctx.font.clone());
         self.sync(ctx);
         self.tick_panels(ctx, dt);
+        if ctx.focused
+            && (self.editor.is_some() || self.focus == Focus::Search)
+            && let Some(caret) = self.caret_at.get()
+        {
+            ctx.set_ime_area(caret);
+        }
         if let Some((index, left)) = self.flash {
             let left = left - dt;
             self.flash = (left > 0.0).then_some((index, left));

@@ -5,7 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+# The reader of files of data. The rest of this crate has a parser of its own.
+hidl-syntax = { path = "../../../../hidl/rust/crates/hidl-syntax" }
 
 [lints]
 workspace = true

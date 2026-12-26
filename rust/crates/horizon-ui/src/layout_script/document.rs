@@ -195,6 +195,11 @@ pub fn is_layout_document(source: &str) -> bool {
 }
 
 impl LayoutDocument {
+    /// The screen the layout says it is made for.
+    pub fn design(&self) -> Option<Design> {
+        self.design
+    }
+
     pub fn parse(source: &str) -> Result<Self, String> {
         if !is_layout_document(source) {
             return Err(format!("1:1: {}", layouts::NO_HEADER));

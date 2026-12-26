@@ -2082,6 +2082,9 @@ dependencies = [
 [[package]]
 name = "horizon-hidl"
 version = "0.1.0"
+dependencies = [
+ "hidl-syntax",
+]
 
 [[package]]
 name = "horizon-input"
@@ -2266,7 +2269,6 @@ dependencies = [
  "glam 0.34.3",
  "horizon-core",
  "horizon-hidl",
- "horizon-syntax",
  "horizon-tooling",
  "portable-pty",
 ]

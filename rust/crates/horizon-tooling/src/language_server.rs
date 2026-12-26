@@ -34,7 +34,7 @@ use crate::lsp_client::{Answer, ClientState, LanguageClient, RequestId};
 use crate::lsp_features::CompletionTrigger;
 use crate::lsp_navigation::{CodeLens, HierarchyItem, WorkspaceSymbol};
 use crate::lsp_session::{
-    ClientOptions, EditRequest, FileChange, PublishedDiagnostics, Question, Refresh, Said,
+    ClientOptions, EditRequest, FileChange, Progress, PublishedDiagnostics, Question, Refresh, Said,
 };
 
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
@@ -487,6 +487,11 @@ impl LanguageServer {
     pub fn take_said(&self) -> Option<Said> {
         self.shared
             .with(|client, _| client.session_mut().take_said())
+    }
+
+    /// What the server is at work on and how far it is.
+    pub fn progress(&self) -> Option<Progress> {
+        self.shared.client().session().progress().cloned()
     }
 
     /// Takes the next question the server asked.

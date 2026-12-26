@@ -2,7 +2,7 @@
 //! (`SettingsSections`, `FileSectionSource`), in memory (`MemorySource`) and where a preference file is
 //! (`PreferenceFile`). Port of `ISettingsSource`, `SettingsSections`, `FileSectionSource` and `UIPreferenceFile`.
 use super::model::{UiSetting, values_same};
-use horizon_hidl::{Value, run_with_host};
+use horizon_hidl::{DataError, Value, read_declarations, read_some_declarations};
 use std::{
     collections::HashMap,
     io,
@@ -260,17 +260,56 @@ impl SettingsSections {
         }
     }
 
-    fn run(text: &str) -> Result<Vec<(String, Value)>, horizon_hidl::Error> {
-        run_with_host(text, |name, _| {
-            Err(format!("a settings file can't call {name}"))
-        })
+    /// What can be read of the settings object a file declares, and what is wrong with the file. Nothing and no mistake
+    /// for a file that isn't there. A program starts with it, and doesn't write such a file, see [`OnMalformed`].
+    pub fn try_read_some(storage: &dyn SettingsStorage, path: &Path) -> (Option<Properties>, Option<SettingsReadError>) {
+        match storage.read(path) {
+            Ok(text) => {
+                let (settings, wrong) = Self::read_some_text(&text);
+                (Some(settings), wrong)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
+            Err(error) => (None, Some(SettingsReadError { message: error.to_string(), line: 0, column: 0 })),
+        }
+    }
+
+    /// [`Self::read_text`] for a file that may have a mistake: what can be read of it, and the first mistake. One entry
+    /// that isn't right costs no other one.
+    pub fn read_some_text(text: &str) -> (Properties, Option<SettingsReadError>) {
+        let whole = match Self::read_text(text) {
+            Ok(settings) => return (settings, None),
+            Err(wrong) => wrong,
+        };
+        let (globals, _) = read_some_declarations("settings", text);
+        let has_object = globals.iter().any(|(name, value)| name == "settings" && matches!(value, Value::Object(_)));
+        if has_object || Self::is_sectioned(&globals) {
+            let settings = globals.iter().find_map(|(name, value)| match value {
+                Value::Object(settings) if name == "settings" => Some(settings.clone()),
+                _ => None,
+            });
+            return (settings.unwrap_or(globals), Some(whole));
+        }
+        // Only the inside of the object, with its lines one further down
+        let (globals, wrong) = read_some_declarations("settings", &format!("let settings = {{\n{text}\n}};"));
+        match (globals.into_iter().next(), wrong) {
+            (Some((_, Value::Object(settings))), Some(wrong)) if Self::is_sectioned(&settings) => {
+                let line = wrong.line.saturating_sub(1).max(1);
+                (settings, Some(SettingsReadError { message: wrong.message, line, column: wrong.column }))
+            }
+            _ => (Vec::new(), Some(whole)),
+        }
+    }
+
+    // The file is data, and nothing in it runs
+    fn declared(text: &str) -> Result<Properties, DataError> {
+        read_declarations("settings", text)
     }
 
     /// The settings object of a file's text. A file without the `settings` object round it is read too, one that
     /// declares `let editor = { ... };` (or terminal, or extensions) at the top, or that is only the inside of the
     /// object. It's written back with the object round it.
     pub fn read_text(text: &str) -> Result<Properties, SettingsReadError> {
-        let globals = match Self::run(text) {
+        let globals = match Self::declared(text) {
             Ok(globals) => globals,
             // What it says is about the file as it is, not the one with the object put round it
             Err(error) => {
@@ -308,7 +347,7 @@ impl SettingsSections {
 
     // The text read as the inside of the settings object, None when that doesn't read either or has none of the sections
     fn unwrapped(text: &str) -> Option<Properties> {
-        let globals = Self::run(&format!("let settings = {{\n{text}\n}};")).ok()?;
+        let globals = Self::declared(&format!("let settings = {{\n{text}\n}};")).ok()?;
         match globals.into_iter().find(|(name, _)| name == "settings") {
             Some((_, Value::Object(settings))) if Self::is_sectioned(&settings) => Some(settings),
             _ => None,

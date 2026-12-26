@@ -1,4 +1,4 @@
-//! What programs write coloured by rules: the shipped ones, a plugin's, and the colouring of the rows on screen laid
+//! What programs write coloured by rules: the shipped ones, an application's, and the colouring of the rows on screen laid
 //! over plain cells only. These are the C# `TerminalOutputTests` and what they leave to the view of the C# terminal.
 
 use horizon_terminal::output_rules::{
@@ -61,7 +61,7 @@ fn a_json_key_is_coloured() {
 }
 
 #[test]
-fn a_plugins_rule_goes_over_the_shipped_ones() {
+fn an_added_rule_goes_over_the_shipped_ones() {
     let mut h = shipped();
     let version = h.version();
     h.add(OutputRule::new("ticket", r"\bDUSK-\d+\b", OutputColour::Yellow, true, false).unwrap());
@@ -94,7 +94,7 @@ fn a_later_rule_goes_over_an_earlier_one() {
 }
 
 #[test]
-fn the_names_a_plugin_uses_for_a_colour() {
+fn the_names_of_the_colours() {
     for (name, colour) in [
         ("red", OutputColour::Red),
         ("error", OutputColour::Red),
