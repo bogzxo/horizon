@@ -3,7 +3,7 @@
 //!
 //! A script sees the world through plain heap objects the host keeps in step with it. `me` is
 //! the owner's entity view, `nodes` its named descendants, `scene` every named entity. A view
-//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tag`, and a field for
+//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tags`, and a field for
 //! each sibling component, by instance name. Before the hooks of a tick the host copies what the
 //! world changed into the views, after them it copies what the scripts changed back. Everything
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
@@ -92,7 +92,9 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
+mod kinds;
 use names::Names;
+use kinds::Kinds;
 #[cfg(feature = "nanite")]
 mod weather;
 #[cfg(feature = "nanite")]
@@ -250,7 +252,7 @@ struct Shadow {
     rotation: f32,
     scale: Vec2,
     enabled: bool,
-    tag: String,
+    tags: Vec<String>,
 }
 
 /// What the host knows of a mirrored component type, worked out the first time one is viewed.
@@ -333,7 +335,7 @@ struct Slots {
     rotation: usize,
     scale: usize,
     enabled: usize,
-    tag: usize,
+    tags: usize,
     pose_position: usize,
     pose_rotation: usize,
     pose_scale: usize,
@@ -417,10 +419,16 @@ impl View {
     }
 }
 
-/// Whether one of the first fields of a view is a list, as a vector may be written.
+/// Whether one of the first fields of a view is a list, as a vector may be written. The tags are one that nobody can
+/// change.
 fn holds_list(heap: &Heap, object: Handle<Object>) -> bool {
     let is_list = |value: &Value| matches!(value, Value::List(_) | Value::Tuple(_));
-    heap.object(object).is_ok_and(|fields| fields.iter().any(|(_, value)| is_list(value)))
+    heap.object(object).is_ok_and(|fields| fields.iter().any(|(name, value)| is_list(value) && name.as_str() != "tags"))
+}
+
+/// The tags of an entity as a script sees them, a list that it can't change.
+fn shown_tags(heap: &mut Heap, tags: &[String]) -> Result<Value, Trap> {
+    Ok(Value::Tuple(heap.list_from(tags.iter().map(|tag| Value::Text(tag.as_str().into())).collect())?))
 }
 
 /// Asks for the lines that these values are in, a few hundred bytes at most.
@@ -724,6 +732,7 @@ pub struct GameplayHost {
     above: Above,
     changes: Changes,
     names: Names,
+    kinds: Kinds,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -1126,7 +1135,7 @@ fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Progra
     let enums = program.enums();
     let takes_names = |ty: &Option<String>| {
         let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
-        matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+        matches!(ty, "tag" | "tags" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
     };
     let behaviours = catalog.behaviours.iter().map(|behaviour| {
         let fields = &behaviour.def.parameters;
@@ -1490,6 +1499,7 @@ impl GameplayHost {
             above: Above::default(),
             changes: Changes::default(),
             names: Names::default(),
+            kinds: Kinds::default(),
             everything: false,
             other_entities: true,
             sounds,
@@ -1559,9 +1569,11 @@ impl GameplayHost {
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
-        // The tag index is a real map whatever its declared element type compiles to.
-        let by_tag = heap.alloc_map()?;
-        heap.set_field(world_view, "by_tag", Value::Map(by_tag))?;
+        // The indices are real maps whatever their declared element types compile to.
+        for index in ["by_tag", "by_kind"] {
+            let map = heap.alloc_map()?;
+            heap.set_field(world_view, index, Value::Map(map))?;
+        }
         let scene = heap.alloc_object()?;
         close(heap, scene, "scene")?;
         heap.set_field(anchor, "scene", Value::Object(scene))?;
@@ -2140,6 +2152,7 @@ impl GameplayHost {
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
             heap.push(alive, Value::Null)?;
         }
+        let mut untagged: Option<Value> = None;
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
@@ -2152,7 +2165,12 @@ impl GameplayHost {
             let name = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
             heap.set_field(handle, "name", Value::Text(name.as_str().into()))?;
             heap.set_field(handle, "enabled", Value::Bool(true))?;
-            heap.set_field(handle, "tag", Value::Text("".into()))?;
+            // Most have none, and those that come together share the list that says so.
+            let none = match &untagged {
+                Some(none) => none.clone(),
+                None => untagged.insert(shown_tags(heap, &[])?).clone(),
+            };
+            heap.set_field(handle, "tags", none)?;
             heap.set_field(handle, "pose", Value::Object(pose))?;
             close(heap, handle, if self.is_3d { "Entity" } else { "me" })?;
             close(heap, pose, if self.is_3d { "Pose3D" } else { "Pose" })?;
@@ -2380,7 +2398,7 @@ impl GameplayHost {
         Some(ty)
     }
 
-    /// Puts the entities that came, went or have another name or tag now where scripts look for them.
+    /// Puts the entities that came, went or have another name or other tags now where scripts look for them.
     fn show_names(&mut self) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
         let Some(Value::Object(scene)) = heap.object(self.globals.anchor)?.get("scene").cloned() else {
@@ -2394,7 +2412,8 @@ impl GameplayHost {
             Value::Object(object) => Some(object.to_bits()),
             _ => None,
         });
-        self.names.show(heap, &self.state.views, scene, by_tag, scripts)
+        self.names.show(heap, &self.state.views, scene, by_tag, scripts)?;
+        self.show_kinds()
     }
 
     /// Brings the `nodes` of those instances up to date below whose entity something came, went or was renamed.
@@ -2575,12 +2594,15 @@ impl GameplayHost {
                     shadow.scale = local.scale;
                 }
             }
-            debug_assert!(!same || shadow.tag == entity.tag);
-            if shadow.enabled != enabled || !same && shadow.tag != entity.tag {
+            if shadow.enabled != enabled {
                 put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(enabled))?;
-                put(heap, handle, &mut slots.tag, "tag", Value::Text(entity.tag.as_str().into()))?;
                 shadow.enabled = enabled;
-                shadow.tag.clone_from(&entity.tag);
+            }
+            debug_assert!(!same || shadow.tags == entity.tags);
+            if !same && shadow.tags != entity.tags {
+                let tags = shown_tags(heap, &entity.tags)?;
+                put(heap, handle, &mut slots.tags, "tags", tags)?;
+                shadow.tags.clone_from(&entity.tags);
             }
             if known {
                 // It had no list in it, and the host wrote none.
@@ -3059,10 +3081,10 @@ impl GameplayHost {
             comp.set_shadow(props);
         }
         if all_shown && let Some(entity) = world.entity(id) {
-            // Whoever changed the world while the scripts were stopped may have given it another name or tag, and
+            // Whoever changed the world while the scripts were stopped may have given it another name or other tags, and
             // nobody looks at those again once this is known.
             self.names.note(id, entity);
-            if shadow.tag == entity.tag {
+            if shadow.tags == entity.tags {
                 *known = world.changed(id);
             }
         }
@@ -3289,6 +3311,8 @@ impl GameplayHost {
         for (id, fields) in given {
             self.take_given(id, &fields);
         }
+        // The components first, so that every `on ready` finds all of them.
+        pending.sort_by_key(|(_, name, ..)| self.catalog.behaviours.iter().any(|behaviour| behaviour.name == *name));
         let pending = pending.into_iter().map(|(entity, name, authored, _)| (entity, name, authored));
         self.bind_all(world, pending.collect())
     }
@@ -3377,6 +3401,10 @@ impl GameplayHost {
             .get::<ComponentNames>(entity)
             .and_then(|names| names.name_of(type_name).map(str::to_owned))
             .unwrap_or_else(|| crate::assets2d::snake(type_name));
+        if self.catalog.behaviours.iter().any(|behaviour| behaviour.name == type_name) {
+            let shown = self.show_kinds();
+            self.trap(shown, "host", None)?;
+        }
         self.state.next_instance += 1;
         let id = self.state.next_instance;
         if let Some(binding) = world
@@ -3418,6 +3446,9 @@ impl GameplayHost {
         })();
         self.trap(set, "host", Some(&instance))?;
         let entity = instance.entity;
+        if instance.kind == Kind::Component {
+            self.kinds.changed(&instance.type_name);
+        }
         self.state.instances.push(instance);
         let index = self.state.instances.len() - 1;
         if self.state.instances[index].kind == Kind::Behaviour {
@@ -3456,6 +3487,12 @@ impl GameplayHost {
             let mutable = heap.alloc_object()?;
             for (k, v) in fields {
                 heap.set_field(mutable, &k, v)?;
+            }
+            // `world.all(SpawnPoint)` gives components alone, and most scripts want to know where one is.
+            if heap.object(mutable)?.get("entity").is_none()
+                && let Some(view) = self.state.views.get(&instance.entity)
+            {
+                heap.set_field(mutable, "entity", Value::Object(view.handle))?;
             }
             close(heap, mutable, "")?;
             Ok(Value::Object(mutable))
@@ -4340,7 +4377,14 @@ impl GameplayHost {
             let _ = heap.remove_field(anchor, &format!("i{id}"));
             let _ = heap.remove_field(anchor, &format!("n{id}"));
         }
-        self.state.instances.retain(|i| !ids.contains(&i.id));
+        let kinds = &mut self.kinds;
+        self.state.instances.retain(|instance| {
+            let stays = !ids.contains(&instance.id);
+            if !stays && instance.kind == Kind::Component {
+                kinds.changed(&instance.type_name);
+            }
+            stays
+        });
         Ok(())
     }
 

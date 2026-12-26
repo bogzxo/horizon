@@ -13,8 +13,8 @@ use horizon::{
     scene::World,
 };
 
-const SLIME: &str = "prefab 2d\nnamespace slime;\nentity Slime {\n tag: enemy,\n RigidBody2D body { kind: dynamic, mass: 2.0 },\n Collider2D box { size: (16, 16) },\n Hurtbox2D hurt { size: (16, 16), layer: 2, mask: 1 },\n entity Fill { position: (0, 4), Text2D label { text: \"slime\" } },\n}\n";
-const BOSS: &str = "prefab 2d\nentity Boss : prefabs.slime {\n tag: boss,\n body.mass: 8.0,\n Fill.label.text: \"BOSS\",\n Hitbox2D claw { size: (20, 10), layer: 1, mask: 2, damage: 5, knockback: (50, 10) },\n}\n";
+const SLIME: &str = "prefab 2d\nnamespace slime;\nentity Slime {\n tags: [enemy],\n RigidBody2D body { kind: dynamic, mass: 2.0 },\n Collider2D box { size: (16, 16) },\n Hurtbox2D hurt { size: (16, 16), layer: 2, mask: 1 },\n entity Fill { position: (0, 4), Text2D label { text: \"slime\" } },\n}\n";
+const BOSS: &str = "prefab 2d\nentity Boss : prefabs.slime {\n tags: [boss],\n body.mass: 8.0,\n Fill.label.text: \"BOSS\",\n Hitbox2D claw { size: (20, 10), layer: 1, mask: 2, damage: 5, knockback: (50, 10) },\n}\n";
 const ARENA: &str = "// arena\nscene 2d\nnamespace arena;\nsettings { gravity: (0, -980), clear: 0x14131b, tick_rate: 60 }\nentity Ground { at: (0, -100), RigidBody2D body { kind: static }, Collider2D box { size: (800, 20) } }\nentity BossSlime : prefabs.boss { at: (0, 60), Fill.label.text: \"Big Boss\", remove hurt }\nentity Minion : prefabs.slime { at: (30, 80), body.mass: 1.0 }\nentity Hud { CanvasLayer hud { layout: \"\", order: 3, visible: true } }\nentity Cam { Camera2D cam {} }\n";
 
 fn project(test: &str) -> PathBuf {
@@ -195,6 +195,37 @@ fn a_headless_game_waits_for_the_ground_to_stand_on() {
     assert!(output.status.success(), "{said}\n{errors}");
     assert!(format!("{said}{errors}").contains("stands: true"), "{said}\n{errors}");
     assert!(said.contains("ran 200 headless ticks"), "{said}");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// `--from` puts whoever plays at a marker, also one inside another entity, and before the first tick of a script.
+#[cfg(feature = "scripting")]
+#[test]
+fn a_game_begins_from_a_marker() {
+    let root = project("from");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"From\", namespace: From, version: 0.1.0, typing: loose, tags: [player, late] }").unwrap();
+    let scene = "scene 2d\nentity Hero { tags: [late, player], position: (1, 2), Says says {} }\nentity Yard { position: (100, 0), entity North { position: (20, 5) } }\n";
+    fs::write(root.join("scenes/from.scene.hor"), scene).unwrap();
+    let script = "behaviour Says { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; if (this.ticks == 1) println($\"at {me.position.x} {me.position.y}\"); } }";
+    fs::write(root.join("scripts/Says.hor"), script).unwrap();
+    let play = |from: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+            .arg("--project")
+            .arg(&root)
+            .args(["--scene", "scenes/from.scene.hor", "--headless-ticks", "5"])
+            .args(from)
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).concat();
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    assert!(play(&[]).contains("at 1 2"));
+    let said = play(&["--from", "Yard.North"]);
+    assert!(said.contains("at 120 5"), "{said}");
+    let said = play(&["--from", "Yard.South"]);
+    assert!(said.contains("at 1 2") && said.contains("nothing called 'Yard.South'"), "{said}");
     let _ = fs::remove_dir_all(root);
 }
 

@@ -52,7 +52,7 @@ fn named(entity: &Entity) -> Option<SurfaceType> {
         let path = mesh.asset.as_str();
         SurfaceType::of_name(path.rsplit(['/', '\\']).next()?.split('.').next()?)
     };
-    SurfaceType::of_name(&entity.tag)
+    (entity.tags.iter().find_map(|tag| SurfaceType::of_name(tag)))
         .or_else(|| SurfaceType::of_name(&entity.name))
         .or_else(|| entity.enabled_components::<PrototypeBlock3D>().find_map(|block| SurfaceType::of_name(&block.material)))
         .or_else(|| entity.enabled_components::<Material3D>().find_map(|material| SurfaceType::of_name(&material.slot)))

@@ -135,7 +135,7 @@ fn only_the_game_refuses(project: &mut Project, header: &str, lines: &[String]) 
 const VALUES: &[&str] = &[
     "true", "0", "7", "-1", "1.5", "300", "5_000_000_000", "0xff8800", "0xff8800ff", "\"\"", "\"some words\"",
     "\"assets/nope.png\"", "nope", "up", "\"up\"", "world", "all", "guest", "prefabs.coin", "Way.up", "(1, 2)", "(1, 2, 3)",
-    "(1, 2, 3, 4)", "[]", "[1, 2]", "[1, 2.5]", "[1, \"a\"]", "[\"a\", \"b\"]", "[up, nope]", "[world, 2]",
+    "(1, 2, 3, 4)", "[]", "[1, 2]", "[1, 2.5]", "[1, \"a\"]", "[\"a\", \"b\"]", "[up, nope]", "[world, 2]", "[guest]",
     "[(1, 2), (3, 4)]", "[[1], [2]]", "{}", "{ a: 1 }", "{ a: 1.5 }", "{ a: up }", "{ a: \"x\" }", "{ a: { b: 1 } }",
     "{ a: [1] }", "null", "45deg", "500ms", "2s", "4fr", "8px", "50%", "[45deg]", "[2s]",
 ];
@@ -170,7 +170,7 @@ fn is_fine(wrong: Vec<String>) {
 
 #[test]
 fn the_check_tells_every_value_that_a_component_of_the_2d_engine_refuses() {
-    let keys = ["at", "rotation", "scale", "size", "origin", "z_offset", "inherit_parent", "tag", "layer", "enabled", "spatial", "locked"];
+    let keys = ["position", "rotation", "scale", "size", "origin", "z_offset", "inherit_parent", "tags", "layer", "enabled", "spatial", "locked"];
     let mut project = Project::new(&[COIN_2D, MAP]);
     project.analysis.set_asset_file(MAP.0, true).unwrap();
     is_fine(only_the_game_refuses(&mut project, "scene 2d", &of_the_engine(&[&D2], &keys)));
@@ -178,7 +178,7 @@ fn the_check_tells_every_value_that_a_component_of_the_2d_engine_refuses() {
 
 #[test]
 fn the_check_tells_every_value_that_a_component_of_the_3d_engine_refuses() {
-    let keys = ["at", "rotation", "scale", "tag", "layer", "enabled", "spatial", "locked"];
+    let keys = ["position", "rotation", "scale", "tags", "layer", "enabled", "spatial", "locked"];
     let mut project = Project::new(&[COIN_3D]);
     is_fine(only_the_game_refuses(&mut project, "scene 3d", &of_the_engine(&[&D3], &keys)));
 }
@@ -243,7 +243,7 @@ fn right() -> Project {
             on ready { println($\"{me.name} {me.purse.coins} {this.stops.length}\"); }
         }";
     let hero = "prefab 2d\nnamespace Agree;\nentity Hero {
-    tag: guest, layer: actors, size: (16, 24),
+    tags: [guest], layer: actors, size: (16, 24),
     RigidBody2D body { mass: 2, mask: [world, actors] },
     Purse purse { coins: 2, seen: [\"a\", \"b\"] },
     Guest mind { speed: 4.5, way: nope, stops: [(1, 2), (3, 4)], prices: { bread: 2, wine: 3.5 } },
@@ -410,7 +410,7 @@ fn the_game_reads_the_documents_of_the_tests_and_the_samples() {
 
 #[test]
 fn a_document_says_whether_it_is_flat() {
-    let body = "entity A { position: (0, 1, 0), tag: x, B b { shape: box, size: (1, 2, 1) } }";
+    let body = "entity A { position: (0, 1, 0), tags: [x], B b { shape: box, size: (1, 2, 1) } }";
     assert!(DocumentV2::parse(&format!("prefab 3d\n{body}")).unwrap().is_3d());
     let flat = format!("prefab 2d\n{}", body.replace("(0, 1, 0)", "(0, 1)"));
     assert!(!DocumentV2::parse(&flat).unwrap().is_3d());

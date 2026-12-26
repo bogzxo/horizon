@@ -184,13 +184,26 @@ fn number(n: f64, ty: Option<&str>) -> Vm {
 /// A script value as a document value. Handles that no longer resolve, closures and awaitables
 /// come out as `Null`.
 pub(crate) fn from_vm(heap: &Heap, value: &Vm) -> Doc {
-    from_vm_at(heap, value, 0)
+    from_vm_at(heap, value, &mut vec![])
 }
 
-fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
-    if depth > MAX_DEPTH {
+/// `inside` are the objects around the value. A component knows its entity, and nobody wants that one all over again.
+fn from_vm_at(heap: &Heap, value: &Vm, inside: &mut Vec<Option<(u64, u32)>>) -> Doc {
+    let object = match value {
+        Vm::Object(h) => Some(h.to_bits()),
+        Vm::List(_) | Vm::Tuple(_) | Vm::Map(_) => None,
+        _ => return from_vm_inside(heap, value, inside),
+    };
+    if inside.len() > MAX_DEPTH || object.is_some() && inside.contains(&object) {
         return Doc::Null;
     }
+    inside.push(object);
+    let doc = from_vm_inside(heap, value, inside);
+    inside.pop();
+    doc
+}
+
+fn from_vm_inside(heap: &Heap, value: &Vm, inside: &mut Vec<Option<(u64, u32)>>) -> Doc {
     match value {
         Vm::Bool(b) => Doc::Bool(*b),
         Vm::Int(n) => Doc::Number(*n as f64),
@@ -210,7 +223,7 @@ fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
         Vm::Vec4(v) => Doc::Vector(v.to_vec()),
         Vm::List(h) | Vm::Tuple(h) => Doc::Array(
             heap.list(*h)
-                .map(|items| items.iter().map(|v| from_vm_at(heap, v, depth + 1)).collect())
+                .map(|items| items.iter().map(|v| from_vm_at(heap, v, inside)).collect())
                 .unwrap_or_default(),
         ),
         Vm::Object(h) => Doc::Object(
@@ -218,7 +231,7 @@ fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
                 .map(|fields| {
                     fields
                         .iter()
-                        .map(|(k, v)| (k.as_str().to_owned(), from_vm_at(heap, v, depth + 1)))
+                        .map(|(k, v)| (k.as_str().to_owned(), from_vm_at(heap, v, inside)))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -228,7 +241,7 @@ fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
                 .map(|fields| {
                     fields
                         .iter()
-                        .map(|(k, v)| (k.as_str().to_owned(), from_vm_at(heap, v, depth + 1)))
+                        .map(|(k, v)| (k.as_str().to_owned(), from_vm_at(heap, v, inside)))
                         .collect()
                 })
                 .unwrap_or_default(),

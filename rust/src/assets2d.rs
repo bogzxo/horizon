@@ -76,7 +76,7 @@ pub use documents::{
     Transform3DSpec, TransformSpec,
 };
 pub use error::{AssetError, AssetKind};
-pub use layers::project_layers;
+pub use layers::{project_layers, project_tags};
 pub use names::ComponentNames;
 pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};

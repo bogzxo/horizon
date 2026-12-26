@@ -227,6 +227,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("bool", _) => "true".into(),
         ("layer", _) => "world".into(),
         ("tag", _) => "player".into(),
+        ("component", _) => "Mark".into(),
         ("angle", _) => "30deg".into(),
         other => panic!("what is a {other:?}"),
     }
@@ -320,14 +321,15 @@ fn whole_table() -> Files {
         use_members(&mut body, on, shape.members, shape.name);
     }
     let mut scene = String::from("entity Floor { layer: world, PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
-    let _ = writeln!(scene, "entity Probe {{ position: (0, 6, 0), tag: player, Probe probe {{}}, entity Child {{ tag: crate }} }}");
+    let _ = writeln!(scene, "entity Probe {{ position: (0, 6, 0), tags: [player], Probe probe {{}}, entity Child {{ tags: [crate] }} }}");
     for component in D3.components {
         let name = component.name;
-        let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), tag: crate, {name} part {{}} }}");
+        let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), tags: [crate], {name} part {{}} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
     let script = format!(
-        r#"behaviour Probe {{
+        r#"component Mark {{ }}
+behaviour Probe {{
     var missing: text = "not run";
     var names: text = "";
     on fixed_tick(dt) {{
@@ -390,7 +392,7 @@ fn host_binds_every_schema_entry_of_2d() {
     }
     let mut scene = String::from(
         "entity Floor { position: (0, -20), layer: world, RigidBody2D body { kind: static }, Collider2D box { size: (400, 8) } }
-        entity Probe { tag: player, Probe probe {}, entity Child {} }\n",
+        entity Probe { tags: [player], Probe probe {}, entity Child {} }\n",
     );
     for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
         let name = component.name;
@@ -402,7 +404,8 @@ fn host_binds_every_schema_entry_of_2d() {
         let _ = writeln!(scene, "entity Has{name} {{ position: (900, 0), {name} part {{ {given} }} }}");
     }
     let script = format!(
-        "behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{
+        "component Mark {{ }}
+        behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{
         var missing = \"\";
         let hit = physics2d.raycast(vec2(0.0, 0.0), vec2(0.0, -1.0), 50.0);
         if (hit == null) {{ this.missing = \"the floor\"; return; }}
@@ -564,24 +567,24 @@ fn the_table_of_the_2d_components_is_what_scripts_find() {
 fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
     let flat = "scene 2d
         entity Probe { Probe probe {}, Purse purse {} }
-        entity A { tag: crate, Sprite2D look {} }";
+        entity A { tags: [crate], Sprite2D look {} }";
     let deep = "scene 3d
         entity Probe { Probe probe {}, Purse purse {} }
-        entity A { tag: crate, OmniLight3D look {}, Collider3D hull {} }";
+        entity A { tags: [crate], OmniLight3D look {}, Collider3D hull {} }";
     let at = "has no 'at', it is called 'position'.";
     for (scene, line, why) in [
         (flat, "it.look.order = 3;", "Sprite2D has no member 'order'. Did you mean 'order_in_layer'?"),
         (flat, "this.seen = it.look.tnit;", "Sprite2D has no member 'tnit'. Did you mean 'tint'?"),
-        (flat, "it.at = vec2(1, 1);", &format!("'A' {at}")),
-        (flat, "it.pose.at = vec2(1, 1);", &format!("Pose {at}")),
+        (flat, "it.position = vec2(1, 1);", &format!("'A' {at}")),
+        (flat, "it.pose.position = vec2(1, 1);", &format!("Pose {at}")),
         (flat, "it.score = 1;", "'A' has no member 'score'."),
         (flat, "scene.score = 1;", "scene has no member 'score'."),
         (flat, "nodes.score = 1;", "nodes has no member 'score'."),
         (flat, "var pad = input; pad.jump = true;", "input has no member 'jump'."),
         (flat, "var all = world; all.score = 1;", "world has no member 'score'."),
         (flat, "scene.Probe.purse.coisn = 1;", "Purse has no member 'coisn'. Did you mean 'coins'?"),
-        (deep, "it.transform.at = vec3(3, 1, 0);", &format!("Transform3D {at}")),
-        (deep, "this.seen = it.transform.at;", &format!("Transform3D {at}")),
+        (deep, "it.transform.position = vec3(3, 1, 0);", &format!("Transform3D {at}")),
+        (deep, "this.seen = it.transform.position;", &format!("Transform3D {at}")),
         (deep, "it.world_positon = vec3(3, 1, 0);", "'A' has no member 'world_positon'. Did you mean 'world_position'?"),
         (deep, "it.transform.forward = vec3(1, 0, 0);", "V004 'forward' can only be read."),
         (deep, "it.id = 3;", "V004 'id' can only be read."),
@@ -648,18 +651,18 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
     let flat = "scene 2d entity Probe { Probe probe {} }";
     let at = "has no 'at', it is called 'position'.";
     let cases: [(&str, &str, &str); 13] = [
-        (deep, "me.transform.at = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
-        (deep, "this.seen = me.transform.at;", &format!("P007 'me.transform' {at}")),
-        (deep, "let pose = me.transform; pose.at = vec3(3, 1, 0);", &format!("P007 'pose' {at}")),
-        (deep, "me.at = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
-        (deep, "scene.Probe.at = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
+        (deep, "me.transform.position = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
+        (deep, "this.seen = me.transform.position;", &format!("P007 'me.transform' {at}")),
+        (deep, "let pose = me.transform; pose.position = vec3(3, 1, 0);", &format!("P007 'pose' {at}")),
+        (deep, "me.position = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
+        (deep, "scene.Probe.position = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
         (deep, "me.transform.scael = vec3(1, 1, 1);", "T019 'me.transform' has no member 'scael'. Did you mean 'scale'?"),
         (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
         (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
-        (flat, "me.at = vec2(3, 1);", &format!("P007 'me' {at}")),
-        (flat, "me.pose.at = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
+        (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
+        (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
         (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
     ];
     for (scene, line, why) in cases {
@@ -761,7 +764,7 @@ fn queries_take_layers_by_name_and_leave_the_asker_out() {
     const SCENE: &str = "
         entity Probe { position: (0, 1, 0), layer: actors, Probe probe {}, Collider3D hull { layer: actors } }
         entity Shelf { position: (0, 5, 0), Collider3D hull { layer: camera_blockers, size: (4, 1, 4) } }
-        entity Crate { position: (6, 1, 0), tag: crate, Collider3D hull { layer: [actors, camera_blockers] } }";
+        entity Crate { position: (6, 1, 0), tags: [crate], Collider3D hull { layer: [actors, camera_blockers] } }";
     let mut game = Game::new(
         r#"behaviour Probe {
     var down: text = "";
@@ -2103,6 +2106,33 @@ fn walks_the_course(run: &[(Vec3, String)]) {
     }
 }
 
+/// The camera of the character is on an arm of its own. If the whole character is turned, as by a place to start, before
+/// the game begins or while it runs, the camera looks the way of that place, and forwards is there too.
+#[test]
+fn the_character_looks_and_goes_the_way_it_is_put_down() {
+    use horizon::glam::{Affine3, Quat};
+    for tick in [0, 5] {
+        let mut game = boot(&Files::course(), COURSE, on_the_vm);
+        (0..tick).for_each(|_| game.step());
+        let hero = game.entity("Hero");
+        let place = Affine3::from_rotation_translation(Quat::from_rotation_y(90f32.to_radians()), Vec3::new(0.0, 0.05, 6.0));
+        assert!(game.world.set_world_matrix(hero, place));
+        game.step();
+        let ahead = |game: &Game, name: &str| -> Vec3 {
+            (game.world.world_matrix(game.entity(name)).unwrap().matrix3 * -Vec3::Z).normalize()
+        };
+        for name in ["Pivot", "Mannequin"] {
+            let ahead = ahead(&game, name);
+            assert!(ahead.x < -0.95, "{name} looks to {ahead} after {tick} ticks");
+        }
+        let from = game.at("Hero");
+        let forwards = TickInput::default().with("move_y", 1.0, true, false);
+        (0..40).for_each(|_| game.step_with(&forwards));
+        let way = game.at("Hero") - from;
+        assert!(way.x < -1.5 && way.z.abs() < 0.05, "it goes {way} after {tick} ticks");
+    }
+}
+
 #[test]
 fn time_travel_3d_replays_to_the_same_digest() {
     let mut game = boot(&Files::course(), COURSE, on_the_vm);
@@ -2207,14 +2237,14 @@ impl Busy {
         let mut files = Files::scene(
             Self::SCRIPT,
             "entity Probe { Probe probe {} }
-            entity Eye { tag: busy, Camera3D eye { fov: 40deg } }
-            entity Still { tag: busy, position: (3, 2, 1), Collider3D hull { shape: box } }
-            entity Tower { tag: busy, position: (0, 1, 0), entity Top { tag: busy, position: (0, 2, 0), rotation: (0, 30, 0),
-                entity Flag { tag: busy, position: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
-            entity Crate { tag: busy, position: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
+            entity Eye { tags: [busy], Camera3D eye { fov: 40deg } }
+            entity Still { tags: [busy], position: (3, 2, 1), Collider3D hull { shape: box } }
+            entity Tower { tags: [busy], position: (0, 1, 0), entity Top { tags: [busy], position: (0, 2, 0), rotation: (0, 30, 0),
+                entity Flag { tags: [busy], position: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
+            entity Crate { tags: [busy], position: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
         );
         files.0.insert("scripts/Shot.hor".into(), Self::SHOT.into());
-        let shot = "prefab 3d\nentity Shot { tag: busy, Camera3D eye { fov: 33deg }, Shot shot {} }";
+        let shot = "prefab 3d\nentity Shot { tags: [busy], Camera3D eye { fov: 33deg }, Shot shot {} }";
         files.0.insert("prefabs/shot.prefab.hor".into(), shot.into());
         if !in_space {
             for text in files.0.values_mut() {
@@ -2370,11 +2400,11 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
 }"#;
     let things: String = (0..12)
         .map(|i| {
-            format!("entity T{i} {{ tag: thing, position: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tag: thing, Collider3D hull {{}} }} }}\n")
+            format!("entity T{i} {{ tags: [thing], position: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tags: [thing], Collider3D hull {{}} }} }}\n")
         })
         .collect();
     let mut files = Files::scene(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }}\n{things}"));
-    let thing = "prefab 3d\nentity New { tag: thing, Collider3D hull {} }";
+    let thing = "prefab 3d\nentity New { tags: [thing], Collider3D hull {} }";
     files.0.insert("prefabs/thing.prefab.hor".into(), thing.into());
     let mut runs = [true, false].map(|everything| {
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
@@ -2408,7 +2438,10 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                     3 => drop(world.set_entity_enabled(id, n > 1)),
                     // Without anybody being told.
                     4 => world.entity_mut(id).unwrap().enabled ^= true,
-                    5 => world.entity_mut(id).unwrap().tag = ["thing", ""][n % 2].into(),
+                    5 => {
+                        let tags = [&["thing"][..], &[], &["other", "thing"]][n % 3];
+                        world.entity_mut(id).unwrap().tags = tags.iter().map(|&tag| tag.into()).collect();
+                    }
                     6 => {
                         if let Some(hull) = world.get_mut::<Collider3D>(id) {
                             (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);
@@ -2438,6 +2471,110 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
     assert!(thorough.iter().any(|seen| seen.contains("New")));
     for (thorough, quick) in thorough.iter().zip(quick) {
         assert_eq!(thorough, quick);
+    }
+}
+
+/// `world.all(SpawnPoint)` follows what comes, goes and is switched off, and is what it was after going back. An entity is
+/// found by each of its tags.
+/// Hex writes a behaviour beside each of its four ready kinds of markers, and `Markers.hor` here is what it writes. A test
+/// of Hex holds the two the same.
+#[test]
+fn the_ready_markers_of_hex_work_without_a_script_of_ones_own() {
+    let files = Files::from_disk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/markers3d_fixture"));
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        // Whoever starts goes to the left, as the marker looks, past two checkpoints and into the pit.
+        let mut heard = 0;
+        let mut walk = |game: &mut Game, ticks: usize| -> Vec<Vec3> {
+            let step = |_| {
+                game.step();
+                assert_eq!(game.host.take_output(), "");
+                let sounds = game.host.take_sounds();
+                heard += sounds.iter().filter(|sound| matches!(sound, SoundRequest::Once { at: Some(at), .. } if at.y == 3.0)).count();
+                game.world.find("Walker").map_or(Vec3::ZERO, |walker| game.world.world_matrix(walker).unwrap().translation.into())
+            };
+            (0..ticks).map(step).collect()
+        };
+        let way = walk(&mut game, 420);
+        assert_eq!(game.world.entities_with_tag("player").count(), 1, "the place without a prefab is left to a script");
+        assert!(way.iter().skip(5).all(|at| (at.z - 2.0).abs() < 0.1), "it goes the way that the marker looks");
+        // Where they fall in, and where they are a tick later.
+        let back = |way: &[Vec3]| {
+            let at = way.windows(2).position(|two| two[1].x > two[0].x + 3.0).expect("nobody came back from the pit");
+            (way[at].x, way[at + 1].x)
+        };
+        let (from, to) = back(&way);
+        assert!(from < -21.0, "{from} is before the pit");
+        assert!((to + 10.0).abs() < 0.5, "{to} is not the second checkpoint, which counts more than the first behind it");
+        // One that is switched off doesn't count, and without any it is the place where they began.
+        for (gone, wanted) in [("Second", -16.0), ("First", 0.0)] {
+            let gone = game.entity(gone);
+            assert!(game.world.set_entity_enabled(gone, false));
+            let to = back(&walk(&mut game, 420)).1;
+            assert!((to - wanted).abs() < 0.5, "{to} is not at {wanted}");
+        }
+        assert!((6..=16).contains(&heard), "{heard} times in 21 seconds");
+    }
+}
+
+#[test]
+fn a_script_asks_for_every_component_of_a_kind_and_for_a_tag_of_several() {
+    const SCRIPT: &str = r#"enum Team { red, blue }
+
+/// Where a team begins.
+@marker(picture: person, color: 0x5AA9E6, shape: figure) @needs(each: team)
+component SpawnPoint { team: Team = red, tint: color = 0xF2A33A, @range(0, 10) wait: int = 2 }
+component Unused { }
+
+behaviour Probe {
+    var seen: text = "";
+    var tagged: text = "";
+    var none: int = -1;
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if (this.tick == 3) { destroy(world.all(SpawnPoint)[0].entity); }
+        if (this.tick == 5) { spawn(prefabs.start, at: vec3(0.0, 0.0, 4.0)); }
+        if (this.tick == 7) { world.all(SpawnPoint).pop(); }
+        this.seen = "";
+        for (point in world.all(SpawnPoint)) {
+            this.seen += $"{point.entity.name}{point.team == blue ? "+" : ""}{point.wait} ";
+        }
+        this.none = world.all(Unused).length;
+        this.tagged = "";
+        for (one in world.query(player)) { this.tagged += $"{one.name}{crate in one.tags ? "+" : ""} "; }
+    }
+}"#;
+    let scene = "entity Probe { Probe probe {} }
+        entity North { tags: [player, crate], SpawnPoint point { team: blue } }
+        entity Yard { entity South { tags: [player], SpawnPoint point { wait: 7 } } }
+        entity Box { tags: [crate] }";
+    let mut files = Files::scene(SCRIPT, scene);
+    files.0.insert("prefabs/start.prefab.hor".into(), b"prefab 3d\nentity Start { SpawnPoint point { wait: 4 } }".to_vec());
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        game.host.record_history(60);
+        let run = |game: &mut Game| {
+            let step = |_| {
+                game.step();
+                assert_eq!((game.number("none"), game.host.take_output().as_str()), (0.0, ""));
+                game.text("seen")
+            };
+            (0..7).map(step).collect::<Vec<_>>()
+        };
+        game.step();
+        let seen = run(&mut game);
+        assert_eq!(game.text("tagged"), "South ");
+        assert_eq!(seen[0], "North+2 South7 ");
+        assert_eq!(seen[2], "South7 ", "after one is destroyed");
+        assert_eq!(seen[4], "South7 Start4 ", "after one is spawned");
+        assert_eq!(seen[6], "South7 Start4 ", "after a script took one out of its list");
+        game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+        assert_eq!(run(&mut game), seen, "after going back");
     }
 }
 

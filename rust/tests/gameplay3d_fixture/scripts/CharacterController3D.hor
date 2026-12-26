@@ -41,7 +41,7 @@ behaviour CharacterController3D(
 
     on ready {
         this.first_person = this.camera_mode == CameraMode.first_person;
-        this.yaw = me.transform.rotation.y;
+        this.take_turn();
         input.capture_mouse(true);
         this.show_view();
     }
@@ -90,7 +90,18 @@ behaviour CharacterController3D(
         this.turn(wish, asked, dt);
     }
 
+    // Whoever puts the character somewhere may turn the whole of it, as a place to start does. The camera and the figure
+    // take that over, since both turn on their own.
+    func take_turn() {
+        let turned = me.transform.rotation.y;
+        if (turned == 0.0) return;
+        this.yaw = turned;
+        nodes.Mannequin.transform.orientation = me.transform.orientation;
+        me.transform.rotation = vec3(0.0, 0.0, 0.0);
+    }
+
     func look() {
+        this.take_turn();
         if (input.pressed(toggle_view)) {
             this.first_person = !this.first_person;
             this.show_view();

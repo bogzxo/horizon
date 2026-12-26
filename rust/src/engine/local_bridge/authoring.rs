@@ -35,7 +35,7 @@ pub struct AddedToScene(pub BTreeMap<EntityId, String>);
 struct Seen {
     name: String,
     enabled: bool,
-    tag: String,
+    tags: Vec<String>,
     parent: Option<EntityId>,
     spatial: Spatial,
     #[cfg(feature = "assets")]
@@ -108,7 +108,10 @@ fn set_entity(
     for (key, value) in fields {
         match (key.as_str(), value) {
             ("enabled" | "visible", Hidl::Bool(on)) => _ = world.set_entity_enabled(id, *on),
-            ("tag", Hidl::String(tag)) => world.entity_mut(id).ok_or("unknown entity")?.tag.clone_from(tag),
+            ("tags", Hidl::Array(tags)) => {
+                let tags = tags.iter().map(|tag| tag.as_str().map(str::to_owned)).collect::<Option<_>>();
+                world.entity_mut(id).ok_or("unknown entity")?.tags = tags.ok_or("a tag is a name")?;
+            }
             ("layer", layer) => {
                 let layer = match layer {
                     Hidl::Number(number) => *number as i32,
@@ -242,7 +245,7 @@ impl Authoring {
         Seen {
             name: entity.name.clone(),
             enabled: entity.enabled,
-            tag: entity.tag.clone(),
+            tags: entity.tags.clone(),
             parent: entity.parent(),
             spatial: entity.spatial(),
             #[cfg(feature = "assets")]
@@ -302,8 +305,8 @@ impl Authoring {
         if was.is_none_or(|was| was.enabled != entity.enabled) {
             set("enabled", json!(entity.enabled));
         }
-        if was.is_none_or(|was| was.tag != entity.tag) {
-            set("tag", json!(entity.tag));
+        if was.is_none_or(|was| was.tags != entity.tags) {
+            set("tags", json!(entity.tags));
         }
         if was.is_none_or(|was| was.parent != entity.parent()) {
             set("parent", json!(entity.parent().map(wire_id)));
@@ -468,7 +471,7 @@ impl Authoring {
                     if component == "Entity"
                         && let Some(entity) = world.entity(id)
                     {
-                        (was.enabled, was.tag) = (entity.enabled, entity.tag.clone());
+                        (was.enabled, was.tags) = (entity.enabled, entity.tags.clone());
                     }
                 }
                 None

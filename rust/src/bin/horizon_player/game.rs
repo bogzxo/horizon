@@ -80,6 +80,9 @@ pub struct Game {
     /// Who plays a game that nobody hears.
     #[cfg(feature = "scripting")]
     pub made_up: Option<MadeUp>,
+    /// The entity that whoever plays begins at.
+    #[cfg(feature = "scripting")]
+    pub from: Option<String>,
 }
 
 /// Gives the input of each tick.
@@ -134,6 +137,8 @@ impl Game {
             is_3d,
             #[cfg(feature = "scripting")]
             made_up: None,
+            #[cfg(feature = "scripting")]
+            from: None,
         })
     }
 
@@ -165,7 +170,7 @@ impl Game {
             #[cfg(feature = "scripting")]
             mid_tick: false,
             #[cfg(feature = "scripting")]
-            way: Way { name: self.name, config: self.config.clone(), hears, made_up: self.made_up, ..Way::default() },
+            way: Way { name: self.name, config: self.config.clone(), hears, made_up: self.made_up, from: self.from, ..Way::default() },
             result: progress.result.clone(),
             leave: progress.leave.clone(),
             fixed_ticks: progress.ticks.clone(),
@@ -448,6 +453,13 @@ impl Scene2DApp for Player {
             if host.awaits_debugger() {
                 return ctx.commands.hold_step();
             }
+            if let Some(place) = self.way.from.take() {
+                match horizon::gameplay::begin_from(ctx.world, &place) {
+                    Ok(true) => {}
+                    Ok(false) => self.way.from = Some(place),
+                    Err(problem) => complain(&problem),
+                }
+            }
             if host.is_stopped() {
                 if !self.go_on(&mut host, ctx) {
                     return;
@@ -557,6 +569,8 @@ struct Way {
     /// Whether somebody plays. Otherwise a scene is read at once, so that every run has the same ticks.
     hears: bool,
     made_up: Option<MadeUp>,
+    /// The entity that whoever plays begins at, until they are there.
+    from: Option<String>,
     /// Whether there was a scene before this one.
     followed: bool,
     /// Whether that one had the mouse locked, and this one hasn't said yet what it wants.
