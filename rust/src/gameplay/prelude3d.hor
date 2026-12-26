@@ -70,6 +70,35 @@ class LocomotionView3D { public:
         order_locomotion(this._entity, "apply_impulse", impulse, at, null);
     }
 }
+// What the scripts asked of agents and nav meshes, the last one first. The tasks have no parts, as the one of `tween`.
+var navigation_wanted: dynamic = null;
+class NavMeshAgentView3D { public:
+    var _entity: dynamic = null;
+    var state: text = "standing";
+    var goal: dynamic = null;
+    func move_to(position: dynamic, within: dynamic = null): dynamic {
+        let task = all();
+        navigation_wanted = new { does: "move", entity: this._entity, place: position, within: within, task: task, before: navigation_wanted };
+        return task;
+    }
+    func follow(path: dynamic, repeat: dynamic = false): dynamic {
+        let task = all();
+        navigation_wanted = new { does: "follow", entity: this._entity, path: if path == null { null } else { path._entity }, repeat: repeat, task: task, before: navigation_wanted };
+        return task;
+    }
+    func stop() {
+        navigation_wanted = new { does: "stop", entity: this._entity, before: navigation_wanted };
+    }
+}
+class NavMeshView3D { public:
+    var _entity: dynamic = null;
+    func path(from: dynamic, to: dynamic): dynamic {
+        let task = all();
+        navigation_wanted = new { does: "path", path: __nav_mesh_path(this._entity, from, to), task: task, before: navigation_wanted };
+        return task;
+    }
+    func nearest(position: dynamic, within: dynamic): dynamic => __nav_mesh_nearest(this._entity, position, within);
+}
 class AudioView3D { public:
     var _sound: dynamic = null;
     func play() {
@@ -146,6 +175,8 @@ func make_character_view3d(): CharacterView3D => CharacterView3D();
 func make_rigid_view3d(): RigidView3D => RigidView3D();
 func make_ragdoll_view3d(): RagdollView3D => RagdollView3D();
 func make_locomotion_view3d(): LocomotionView3D => LocomotionView3D();
+func make_nav_mesh_agent_view3d(): NavMeshAgentView3D => NavMeshAgentView3D();
+func make_nav_mesh_view3d(): NavMeshView3D => NavMeshView3D();
 func make_particles_view3d(): ParticlesView3D => ParticlesView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
 // The scene's Environment3D, and how a frame is rendered.

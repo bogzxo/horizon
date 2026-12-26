@@ -433,6 +433,14 @@ pub(super) fn made(mut from: Dressed, of: Option<SurfaceType>) -> Dressed {
     from
 }
 
+/// A surface that so much of no rain has reached yet, as it was inside something a moment ago.
+pub(super) fn dry_until(mut from: Dressed, dry: f32) -> Dressed {
+    if dry > 0.0 {
+        from.material = from.material.keeping_dry(dry);
+    }
+    from
+}
+
 /// Which rasteriser an instance with these materials needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a
 /// slot whether its clusters were cooked for the one for alpha-tested and two-sided materials, and `outlined` whether its triangles end
 /// where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the surface that a slot
@@ -500,7 +508,7 @@ pub fn material_of(from: &ImportedMaterial) -> GpuMaterial {
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
         shader_class: class,
-        flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
+        flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 } | if from.unlit { MATERIAL_SHOWN } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
         // Glass has something else there.
@@ -541,7 +549,7 @@ fn material(from: &Material3D) -> GpuMaterial {
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
         shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
-        flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED),
+        flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED) | flag(from.unlit, MATERIAL_SHOWN),
         opacity: from.opacity,
         ior: from.ior,
         reserved: [translucency, 0.0, 0.0, 0.0],
@@ -690,6 +698,8 @@ mod tests {
         assert!((gpu.emissive[0] - 0.42808).abs() < 1e-4, "the strength comes after the conversion");
         let class = |from: Material3D| material(&from).shader_class;
         assert_eq!(class(Material3D { unlit: true, opacity: 0.5, ..Default::default() }), CLASS_UNLIT);
+        let shown = |unlit: bool| material(&Material3D { unlit, ..Default::default() }).flags & MATERIAL_SHOWN != 0;
+        assert_eq!([true, false].map(shown), [true, false], "at any exposure");
         assert_eq!(class(Material3D { opacity: 0.5, ..Default::default() }), CLASS_GLASS);
         assert_eq!(class(Material3D { clearcoat: 1.0, ..Default::default() }), CLASS_CLEARCOAT);
         assert_eq!(class(Material3D { translucency: 0.5, ..Default::default() }), CLASS_FOLIAGE);

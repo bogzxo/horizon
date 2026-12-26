@@ -879,10 +879,11 @@ fn a_tab_reaches_to_the_next_stop() {
         let width = font.measure(text, 16.0).x;
         assert!((width - cells * space).abs() < 0.05, "{text:?} is {width} wide and not {cells} times {space}");
     }
-    // Far to the right the stops are still where they were.
-    let long = "abcdefg\t".repeat(4000);
-    let width = font.measure(&format!("{long}|"), 16.0).x;
-    assert!((width - 32_001.0 * space).abs() < 1.0, "{width}");
+    // Far to the right the stops are still where they were, for the width of the line and for what stands there.
+    let long = format!("{}|", "abcdefg\t".repeat(4000));
+    let layout = font.layout(&long, 16.0);
+    let (width, last) = (font.measure(&long, 16.0).x, layout.glyphs.last().unwrap().baseline.x);
+    assert!((width - 32_001.0 * space).abs() < 1.0 && (last - 32_000.0 * space).abs() < 1.0, "{width}, the last letter at {last}");
     let tabbed = font.measure("a\tb", 16.0).x;
     let none = TextOptions {
         tab_width: 0.0,

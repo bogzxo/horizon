@@ -372,7 +372,9 @@ fn closeness(w: Water, p: vec3<f32>, texel: vec2<u32>, at: vec3<f32>) -> f32 {
     if down >= FOAM_DEPTH { return 0.0; }
     let reach = FOAM_REACH + min(2.0 * w.highest, FOAM_WASHED);
     let beside = 1.0 - clamp(distance(p.xz, at.xz) / reach, 0.0, 1.0);
-    return mix(beside, 1.0 - down / FOAM_DEPTH, smoothstep(0.35, 0.7, flatness(texel)));
+    // Small waves only wash over what lies just below them, so debris on a pond isn't white all over.
+    let washed = clamp(w.highest * 0.5, 0.02, FOAM_DEPTH);
+    return mix(beside, 1.0 - min(down / washed, 1.0), smoothstep(0.35, 0.7, flatness(texel)));
 }
 
 /// How much brighter or darker the ground is where the waves above it gather the light of the sun. A crest does it like a lens.
@@ -525,7 +527,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         var close = 0.0;
         if under.is_ground { close = closeness(w, p, under.texel, under.place); }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
-        foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.35, 0.85, close + torn * step(1.0e-3, close)) * 0.9;
+        foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.2, 1.0, close + torn * smoothstep(0.0, 0.3, close)) * 0.85;
     }
 
     // What it mirrors. Each frame takes another one of the slopes that lie within the pixel, and the antialiasing their mean.

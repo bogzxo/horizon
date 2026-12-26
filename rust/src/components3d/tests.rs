@@ -34,6 +34,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             wind: WindKind3D::Bush,
             sway: 1.5,
         },
+        Breakable3D { chunks: 48, strength: 2.5, seed: 7, interior: AssetPath::new("assets/brick.png"), broken: None },
         PrototypeBlock3D {
             shape: BlockKind3D::CurvedStairs,
             size: Vec3::new(3.0, 2.4, 3.1),
@@ -130,9 +131,19 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             exposure: Exposure3D::Manual,
             exposure_ev100: 7.5,
             exposure_bias: -0.5,
+            exposure_to_bright: 4.0,
+            exposure_to_dark: 0.5,
+            exposure_ignores: 2.0,
             white_temperature: 4_200.0,
             white_tint: 0.15,
             tonemap: ToneMap3D::Agx,
+            lift: Vec3::new(0.01, 0.0, -0.02),
+            gamma: Vec3::new(1.1, 1.0, 0.9),
+            gain: Vec3::new(1.2, 1.0, 0.8),
+            saturation: 0.75,
+            contrast: 1.25,
+            lut: AssetPath::new("warm.cube"),
+            lut_amount: 0.5,
             bloom: false,
             bloom_intensity: 0.4,
             bloom_threshold: 1.2,
@@ -241,7 +252,22 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             max_particles: 2048,
             seed: 7,
         },
-        Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
+        Camera3D {
+            fov: 55.0,
+            near: 0.1,
+            active: false,
+            projection: CameraProjection3D::Orthographic,
+            height: 12.0,
+            focal_length: 85.0,
+            aperture: 1.4,
+            focus_distance: 3.5,
+            aperture_blades: 7,
+            motion_blur: 0.5,
+            vignette: 0.3,
+            chromatic_aberration: 0.2,
+            lens_dirt: 0.4,
+            lens_dirt_mask: AssetPath::new("dust.png"),
+        },
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0 },
         {
             let mut animator = Animator3D::new("walk");
@@ -351,6 +377,21 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (walks.turn_speed, walks.balance, walks.can_trip, walks.crouching) = (270.0, 0.7, true, true);
             walks
         },
+        NavMesh3D {
+            size: Vec3::new(30.0, 8.0, 20.0),
+            radius: 0.6,
+            height: 2.1,
+            step_height: 0.2,
+            slope_limit: 38.0,
+            wade_depth: 0.4,
+            layer: 0b101,
+        },
+        {
+            let mut walker = NavMeshAgent3D::default();
+            (walker.speed, walker.acceleration, walker.turn_speed) = (2.5, 6.0, 360.0);
+            walker.avoidance = false;
+            walker
+        },
         Water3D {
             size: Vec3::new(30.0, 4.0, 20.0),
             shape: WaterShape3D::Disc,
@@ -391,7 +432,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
     out
 }

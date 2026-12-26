@@ -379,6 +379,11 @@ impl Probe {
         }
         self.told && self.lit && !self.twice && self.left > 0
     }
+    /// The light that it tells the others of, which is what the views see of it. As long as it holds its first light back that is what it
+    /// was told itself. Its own has nothing in it yet that comes back from the walls, and they take the least that they hear.
+    fn says(&self, light: f32) -> f32 {
+        if self.holds_back() { light.max(self.guess / (std::f32::consts::PI * GUESS)) } else { light }
+    }
     /// Whether it has no light and will get some.
     fn is_dark(&self) -> bool {
         !self.lit && (self.looks || self.counts)
@@ -1762,7 +1767,7 @@ impl Work {
             let grid = &field.grids[probe.grid as usize];
             let place = grid.home(index) + probe.at;
             let far = &self.far[index as usize];
-            let light = self.seen.factors.sum(&probe.light);
+            let light = probe.says(self.seen.factors.sum(&probe.light));
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
                 let least = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.map(|heard| heard.before(drawn)));
@@ -2566,6 +2571,9 @@ mod tests {
         assert_eq!(again(&first), format!("{first:?}"));
         let held = [first, Probe { twice: true, ..first }, Probe { told: false, ..first }, Probe { left: 0, ..first }].map(|probe| probe.holds_back());
         assert_eq!(held, [true, false, false, false]);
+        // Until then it tells the others what it was told, or each of them would hear of less than the one before it.
+        let told = Probe { guess: guess_of(100.0), ..first };
+        assert!((told.says(20.0) - 100.0).abs() < 0.001 && told.says(120.0) == 120.0 && Probe { twice: true, ..told }.says(20.0) == 20.0);
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
         assert_eq!(again(&waits), format!("{:?}", Probe { asked: false, ..waits }));

@@ -15,6 +15,7 @@ pub(super) fn rig(bones: usize) -> Rig {
         joints: vec![joint("hip", None), joint("hand", Some(0))],
         bones: (0..bones).map(bone).collect(),
         clips: vec![Clip { name: "reach".into(), seconds: 4.0, tracks: vec![(1, Track::Translation(keys))] }],
+        ..Default::default()
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::TryLockError;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use glam::Vec3;
@@ -14,9 +14,11 @@ use web_time::Instant;
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 #[cfg(not(target_arch = "wasm32"))]
 use super::spent;
-use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
+use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig_with, provide_shape};
+use crate::components3d::{
+    GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, provide_rig_with, provide_shape,
+};
 use crate::components3d::{shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, SharedData};
@@ -59,6 +61,11 @@ pub struct CookService {
     /// Masks of ground as the game asks about them, by the file. They stay as long as the service.
     masks: Desk<Arc<GroundPaint>>,
     mask_tickets: BTreeMap<AssetPath, CookTicket>,
+    /// Tables of colours and masks for the lens, in the same way.
+    looks: Desk<LookFile>,
+    look_tickets: BTreeMap<(LookKind, AssetPath), CookTicket>,
+    /// What the worlds have that can break, by where it lies in memory. It goes when no world has it any more.
+    pieces: HashMap<usize, (Weak<PiecesOf>, CookTicket)>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
     /// The workers it was given.
@@ -164,6 +171,9 @@ impl CookService {
             textures: Desk::default(),
             masks: Desk::default(),
             mask_tickets: BTreeMap::new(),
+            looks: Desk::default(),
+            look_tickets: BTreeMap::new(),
+            pieces: HashMap::new(),
             queue: Arc::new(Queue::new(work)),
             kitchen,
         }
@@ -268,6 +278,7 @@ impl CookService {
             MeshSource::File(path) => path.as_str().to_owned(),
             MeshSource::Block(_) => "a block".into(),
             MeshSource::Cut(_) => "a cut block".into(),
+            MeshSource::Pieces(pieces) => pieces.title(),
         };
         self.collected = None;
         let source_file = match &source {
@@ -356,6 +367,7 @@ impl CookService {
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
         self.masks.changed(path, &self.queue);
+        self.looks.changed(path, &self.queue);
     }
 
     /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
@@ -390,12 +402,91 @@ impl CookService {
         }
     }
 
+    /// Reads the tables of colours and the masks for the lens that `world` names, also after a file has changed.
+    fn provide_looks(&mut self, world: &mut World) {
+        let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
+        let mut is_new = false;
+        for (key, file) in files.wanted(world) {
+            let ticket = match self.look_tickets.get(key) {
+                Some(ticket) => *ticket,
+                None => {
+                    let (kitchen, (kind, from)) = (self.kitchen.clone(), key.clone());
+                    let title = from.as_str().to_owned();
+                    let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.look(&from, kind, live);
+                    let order = Order { run: Arc::new(run), shelf: None, whole: false };
+                    self.tickets += 1;
+                    let ticket = self.looks.request(self.tickets, format!("{key:?}"), title, order, &self.queue);
+                    self.look_tickets.insert(key.clone(), ticket);
+                    ticket
+                }
+            };
+            if let Some(CookState::Ready(read)) = self.looks.state(ticket)
+                && file.as_ref().is_none_or(|file| !file.is(&read))
+            {
+                *file = Some(read);
+                is_new = true;
+            }
+        }
+        world.resources.insert(files);
+        if is_new {
+            world.note_given();
+        }
+    }
+
+    /// Has everything in `world` cut that can break, and lets physics know the pieces.
+    fn provide_pieces(&mut self, world: &mut World) {
+        let Some(all) = world.resources.get_mut::<Pieces3D>() else { return };
+        let mut all = std::mem::take(all);
+        // Read first, so that a job that ends in the meantime is seen the next time.
+        let ended = self.queue.ended.load(Ordering::Acquire);
+        for made in all.wanted(world) {
+            if made.asked == Some(ended) {
+                continue;
+            }
+            let place = Arc::as_ptr(&made.pieces) as usize;
+            let ticket = match self.pieces.get(&place) {
+                Some((_, ticket)) => *ticket,
+                None => {
+                    let ticket = self.request(MeshSource::Pieces(made.pieces.clone()), CookOptions::default());
+                    self.pieces.insert(place, (Arc::downgrade(&made.pieces), ticket));
+                    ticket
+                }
+            };
+            match self.state(ticket) {
+                Some(CookState::Ready(cooked)) => made.answer(Ok(cooked.mesh.rig())),
+                Some(CookState::Failed(why)) => made.answer(Err(why.to_string())),
+                _ => {}
+            }
+            made.asked = Some(ended);
+        }
+        let mut gone = vec![];
+        self.pieces.retain(|_, (pieces, ticket)| {
+            let stays = pieces.strong_count() > 0;
+            if !stays {
+                gone.push(*ticket);
+            }
+            stays
+        });
+        gone.into_iter().for_each(|ticket| self.release(ticket));
+        for (pieces, scale) in all.tell(world) {
+            // The first blow would have to wait for them otherwise.
+            let make = move |_: WorkContext| {
+                pieces.work_out(scale);
+                Ok(())
+            };
+            self.queue.work.start(job_key(), "Shapes of what can break", make, None, false);
+        }
+        world.resources.insert(all);
+    }
+
     /// Lets the colliders in `world` that take their shape from a [`Mesh3D`](crate::components3d::Mesh3D)
     /// use what is cooked, also after a recook, and lets the animators know how long their clips are. Call it before
     /// each tick, for every world. It allocates nothing while there is nothing new. If a model was requested with
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         self.provide_masks(world);
+        self.provide_looks(world);
+        self.provide_pieces(world);
         self.collect();
         for (asset, collision) in &mut self.collisions {
             let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
@@ -474,18 +565,27 @@ impl CookService {
 
 /// The options with what a trial changes in them.
 fn as_tried(options: CookOptions) -> CookOptions {
-    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, MIXED_BRICKS, PACKED_MESHES};
+    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, LAST_TRIANGLES, MIXED_BRICKS, PACKED_MESHES};
     crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
     let cut_leaves = options.cut_leaves || CUT_LEAVES.on();
     let last_bricks = options.last_bricks || LAST_BRICKS.on();
-    CookOptions { packed: options.packed || PACKED_MESHES.on(), mixed_bricks, cut_leaves, last_bricks, ..options }
+    let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
+    CookOptions {
+        packed: options.packed || PACKED_MESHES.on(),
+        mixed_bricks,
+        cut_leaves,
+        last_bricks,
+        last_triangles,
+        ..options
+    }
 }
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks } = options;
-    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed, mixed_bricks, cut_leaves, last_bricks);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles } = options;
+    let tried = (packed, mixed_bricks, cut_leaves, last_bricks, last_triangles);
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {
@@ -494,6 +594,7 @@ fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String
             key => format!("{key:?}"),
         },
         MeshSource::Cut(tree) => format!("{tree:?}"),
+        MeshSource::Pieces(pieces) => format!("{pieces:?}"),
     };
     format!("{source} {options:?} {keep:?}")
 }

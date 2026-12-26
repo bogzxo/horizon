@@ -319,7 +319,11 @@ impl GameplayHost {
                     *value = Some(given.clone());
                     host.start_calls(given).map(drop)
                 }
-                Todo::Started => host.deliver_started(),
+                Todo::Started => {
+                    // What stopped went on by now and may have ended others.
+                    host.forget_ended();
+                    host.deliver_started()
+                }
                 Todo::Timers(ready) => host.resume_timers(world, &ready),
                 Todo::EnableChanges(from) => host.run_enable_changes(world, from),
                 Todo::Hooks(hook, from, dt) => host.run_hook_all(world, hook, from, dt),

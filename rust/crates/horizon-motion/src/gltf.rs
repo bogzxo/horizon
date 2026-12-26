@@ -27,7 +27,7 @@ pub fn of_model(mut model: ImportedModel, by_hand: &ByHand) -> Motion {
     let rest = at_rest(&joints);
     let stance = by_skin(&model, &joints, &rest).unwrap_or(rest);
     let has_mesh = model.nodes.iter().any(|node| node.mesh.is_some());
-    let rig = Rig { joints, bones: vec![], clips: model.clips };
+    let rig = Rig { joints, bones: vec![], clips: model.clips, beside: Default::default() };
     Motion { rig, stance, has_mesh, warnings: model.warnings }
 }
 

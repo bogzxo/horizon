@@ -50,6 +50,7 @@ horizon-motion = { path = "crates/horizon-motion" }
 horizon-nanite = { path = "crates/horizon-nanite" }
 horizon-render3d = { path = "crates/horizon-render3d" }
 horizon-physics3d = { path = "crates/horizon-physics3d" }
+horizon-walk = { path = "crates/horizon-walk" }
 horizon-blockout3d = { path = "crates/horizon-blockout3d" }
 gltf = { version = "1.4.1", features = ["extensions", "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_unlit", "KHR_texture_transform"] }
 # Exact, because replays and snapshots hold its results.
@@ -149,7 +150,7 @@ editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -204,6 +205,7 @@ horizon-scene.workspace = true
 horizon-bridge = { workspace = true, optional = true }
 horizon-render3d = { workspace = true, optional = true }
 horizon-physics3d = { workspace = true, optional = true }
+horizon-walk = { workspace = true, optional = true }
 horizon-blockout3d = { workspace = true, optional = true }
 horizon-motion = { workspace = true, optional = true }
 

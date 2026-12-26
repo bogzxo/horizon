@@ -1,0 +1,19 @@
+[package]
+name = "horizon-walk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+horizon-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+# Recast and Detour in Rust. Exact, because replays and snapshots hold its results. `libm` gives the same last bit on every
+# system. Nothing but this crate knows it.
+navmesh-rs = { version = "=0.2.6", default-features = false, features = ["libm", "recast", "detour", "crowd", "polyref64"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

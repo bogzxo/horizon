@@ -28,6 +28,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
         "locomotion-3d": Locomotion3D,
+        "breakable-3d": Breakable3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
@@ -52,6 +53,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
         "step-sound-3d": FootstepSound3D,
+        "nav-mesh-3d": NavMesh3D,
+        "nav-mesh-agent-3d": NavMeshAgent3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
@@ -72,7 +75,14 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     )?;
     // Empty between two ticks, but for what the models say, which is always the same.
     codecs.host_resource::<Locomotions3D>();
+    codecs.resource("horizon.nav-meshes-3d/1", encode_snapshot_state::<NavMeshes3D>, decode_snapshot_state::<NavMeshes3D>)?;
+    codecs.resource(
+        "horizon.navigation-changes-3d/1",
+        encode_snapshot_state::<NavigationChanges3D>,
+        decode_snapshot_state::<NavigationChanges3D>,
+    )?;
     // Empty between two ticks.
+    codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
@@ -80,6 +90,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::LookFiles3D>();
+    // Worked out from the scene. What is broken is in the components and in physics.
+    codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
     // The engine carries them out with the next frame.

@@ -1,5 +1,8 @@
 //! The post chain against references from many samples, in 64 bits, or by its own definition done the slow way.
 
+mod camera;
+mod shown;
+
 use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
@@ -65,11 +68,13 @@ fn read(rig: &Rig, texture: &wgpu::Texture, words: u32) -> Vec<u32> {
     let encoder = rig.device.encoder("read back");
     rig.read(encoder, &[(texture, wgpu::TextureAspect::All, words)]).remove(0)
 }
-/// What TAA has left, or the HDR image without it.
+/// What the tone map reads: the image that TAA or the lens has left, or the HDR image without them.
 fn resolved(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
     let view = &stage.passes.post.views[0];
     let texture = match Post::picture(view, stage.frame) {
         HDR => &stage.targets.hdr.texture,
+        FOCUSED => &view.lens.focus.as_ref().unwrap().whole.texture,
+        BLURRED => &view.lens.blur.as_ref().unwrap().whole.texture,
         at => &view.images.as_ref().unwrap().history.as_ref().unwrap()[at].texture,
     };
     halves(&read(rig, texture, 2))
@@ -553,7 +558,12 @@ fn tone_map_matches_cpu_and_dithers() {
         (settings.taa, settings.bloom) = (false, false);
         stage.settle(&rig);
         let mut wrong = vec![];
-        for (number, kind) in [(TONE_NONE, ToneMap::None), (TONE_ACES, ToneMap::Aces), (TONE_AGX, ToneMap::Agx)] {
+        for (number, kind) in [
+            (TONE_NONE, ToneMap::None),
+            (TONE_REINHARD, ToneMap::Reinhard),
+            (TONE_ACES, ToneMap::Aces),
+            (TONE_AGX, ToneMap::Agx),
+        ] {
             stage.world.environment.tone_map = number;
             film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
             let exposure = counted(&rig, &stage).exposure;
@@ -577,7 +587,7 @@ fn tone_map_matches_cpu_and_dithers() {
             assert!((deviation - 0.5).abs() < 0.02);
             assert!(most < 1.55);
         }
-        assert_eq!(wrong, [false; 3], "the dither shifts nothing");
+        assert_eq!(wrong, [false; 4], "the dither shifts nothing");
         // Black and white are left alone.
         stage.world.views[0].settings.auto_exposure = false;
         stage.world.environment = GpuEnvironment { exposure_bias: 0.0, ..Default::default() };

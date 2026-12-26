@@ -81,7 +81,7 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
     let clip = frames(&mut words, &joints, &moved)?;
     let sized = moved.iter().any(|moved| moved.channels.contains(&Channel::Size));
     let warnings = if sized { vec!["It changes the size of joints, which is left out.".into()] } else { vec![] };
-    Ok(Motion { rig: Rig { joints, bones: vec![], clips: vec![clip] }, stance, has_mesh: false, warnings })
+    Ok(Motion { rig: Rig { joints, bones: vec![], clips: vec![clip], beside: Default::default() }, stance, has_mesh: false, warnings })
 }
 
 /// The joints up to the word MOTION, which is read as well.

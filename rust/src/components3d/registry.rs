@@ -131,6 +131,9 @@ pub fn register(registry: &mut Registry) {
         .register(feet())
         .register(ragdoll())
         .register(locomotion())
+        .register(breakable())
+        .register(nav_mesh())
+        .register(nav_mesh_agent())
         .register(block())
         .register(material())
         .register(ground())
@@ -377,12 +380,14 @@ fn environment() -> ComponentType<Environment3D> {
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
-    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx });
+    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx, "reinhard" = Reinhard });
+    let world = texts!(world; Asset: lut = AssetPath::new);
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            foliage_amount;
+            exposure_ev100, exposure_bias, exposure_to_bright, exposure_to_dark, exposure_ignores, white_temperature, white_tint,
+            saturation, contrast, lut_amount, bloom_intensity, bloom_threshold, foliage_amount;
+        vec3: lift, gamma, gain;
         bool: bloom, antialiasing;
     )
     .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)
@@ -400,7 +405,13 @@ fn camera() -> ComponentType<Camera3D> {
     let camera = choice!(component::<Camera3D>("Rendering", "Camera3D", "Rendering"), projection: CameraProjection3D {
         "perspective" = Perspective, "orthographic" = Orthographic,
     });
-    fields!(camera; angle: fov; float: near, height; bool: active;)
+    let camera = texts!(camera; Asset: lens_dirt_mask = AssetPath::new);
+    fields!(camera;
+        angle: fov;
+        float: near, height, focal_length, aperture, focus_distance, motion_blur, vignette, chromatic_aberration, lens_dirt;
+        uint: aperture_blades;
+        bool: active;
+    )
 }
 
 fn rigid_body() -> ComponentType<RigidBody3D> {
@@ -434,6 +445,28 @@ fn locomotion() -> ComponentType<Locomotion3D> {
         crouch_clip = str::to_owned, crouch_walk_clip = str::to_owned, jump_clip = str::to_owned, fall_clip = str::to_owned
     );
     fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: can_trip, crouching;)
+}
+
+fn breakable() -> ComponentType<Breakable3D> {
+    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: interior = AssetPath::new);
+    fields!(breakable; uint: chunks, seed; float: strength;)
+}
+
+fn nav_mesh() -> ComponentType<NavMesh3D> {
+    let area = fields!(component::<NavMesh3D>("Physics", "NavMesh3D", "Physics");
+        vec3: size;
+        float: radius, height, step_height, wade_depth;
+        angle: slope_limit;
+    );
+    layers(area, "layer", |c| c.layer, |c, v| c.layer = v)
+}
+
+fn nav_mesh_agent() -> ComponentType<NavMeshAgent3D> {
+    fields!(component::<NavMeshAgent3D>("Physics", "NavMeshAgent3D", "Physics");
+        float: speed, acceleration;
+        angle: turn_speed;
+        bool: avoidance;
+    )
 }
 
 fn joint() -> ComponentType<Joint3D> {

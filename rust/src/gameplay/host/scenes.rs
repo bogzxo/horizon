@@ -54,8 +54,10 @@ pub(super) struct Asked {
     pub buttons: Global,
     pub button_wanted: Global,
     pub button_heard: Global,
-    /// Only 3D has figures that walk by themselves.
+    /// Only in 3D.
     pub locomotion: Option<Global>,
+    #[cfg(feature = "nanite")]
+    pub navigation: Option<Global>,
 }
 
 impl Asked {
@@ -76,6 +78,8 @@ impl Asked {
             button_wanted: find("button_wanted")?,
             button_heard: find("button_heard")?,
             locomotion: find("locomotion_wanted"),
+            #[cfg(feature = "nanite")]
+            navigation: find("navigation_wanted"),
         })
     }
 }
@@ -301,6 +305,7 @@ impl GameplayHost {
         {
             self.give_up_weather()?;
             self.give_up_orders()?;
+            self.give_up_navigation()?;
         }
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);

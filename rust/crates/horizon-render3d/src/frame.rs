@@ -61,6 +61,8 @@ pub enum Step {
     Reflections,
     Lighting,
     Sky,
+    /// The light of materials that look the same by day and at night. Only in a world that has some.
+    Unlit,
     Fog,
     /// Lakes and pools, over the picture with everything opaque.
     Water,
@@ -68,6 +70,10 @@ pub enum Step {
     /// Moves them as well, in the first view.
     Particles,
     Taa,
+    /// Depth of field, over what TAA has made calm. Only in views whose lens has it.
+    Focus,
+    /// The same for what moves.
+    MotionBlur,
     Bloom,
     Exposure,
     ToneMap,
@@ -116,11 +122,14 @@ pub const FRAME: &[Step] = &[
     Reflections,
     Lighting,
     Sky,
+    Unlit,
     Fog,
     Water,
     Glass,
     Particles,
     Taa,
+    Focus,
+    MotionBlur,
     Bloom,
     Exposure,
     ToneMap,
@@ -165,11 +174,14 @@ impl Step {
             Reflections => "reflections",
             Lighting => "lighting",
             Sky => "sky",
+            Unlit => "unlit colours",
             Fog => "fog",
             Water => "water",
             Glass => "glass",
             Particles => "particles",
             Taa => "taa",
+            Focus => "depth of field",
+            MotionBlur => "motion blur",
             Bloom => "bloom",
             Exposure => "exposure",
             ToneMap => "tone map",
@@ -337,7 +349,7 @@ impl Passes {
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let ground = || join(|| self.tracks.make(gpu, world, all), || self.material.make(gpu, world));
         let six = || join(|| self.particles.make(gpu, &sampler, world, all), ground);
-        let seven = || cull.make_captures(gpu, captures);
+        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, world, view));
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
@@ -393,6 +405,7 @@ impl Passes {
             || self.grass.is_making()
             || self.tracks.is_making()
             || self.particles.is_making()
+            || self.post.is_making()
             || self.gi.is_making()
             || self.cull.is_making()
             || self.raster.hardware.is_making()
@@ -430,6 +443,7 @@ impl Passes {
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
+            Unlit => self.post.shown(ctx),
             Fog => self.fog.record(ctx, &self.gi),
             Water => {
                 if self.water.surface(ctx) {
@@ -445,6 +459,7 @@ impl Passes {
                 }
             }
             Glass => {
+                self.post.exposure_without_shown(ctx);
                 // Smoke behind a pane has to be in the picture that the pane is laid over, and then it takes its colour.
                 let both = crate::trial::SMOKE_BEHIND.on() && ctx.world.materials.iter().any(glass::is_glass);
                 let flies = both && self.particles.prepare(ctx, &self.gi);
@@ -460,6 +475,8 @@ impl Passes {
                 self.particles.record(ctx, &self.gi, nearest);
             },
             Taa => self.post.taa(ctx),
+            Focus => self.post.focus(ctx),
+            MotionBlur => self.post.motion_blur(ctx),
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
             ToneMap => self.post.tone_map(ctx),
@@ -553,7 +570,9 @@ mod tests {
             [Grass, Gtao, Gi, Reflections, Lighting],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],
-            [Taa, Bloom, Exposure, ToneMap, ReadBack],
+            [Lighting, Unlit, Fog, Glass, Exposure],
+            [MotionBlur, Bloom, Exposure, ToneMap, ReadBack],
+            [Taa, Focus, MotionBlur, Bloom, Exposure],
         ] {
             assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{order:?}");
         }

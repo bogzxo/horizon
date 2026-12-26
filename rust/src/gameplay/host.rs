@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D};
+use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -101,6 +101,8 @@ mod locomotion;
 mod weather;
 #[cfg(feature = "nanite")]
 pub(super) use weather::has_weather;
+#[cfg(feature = "nanite")]
+mod navigation;
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -565,6 +567,8 @@ pub(crate) struct State {
     /// The orders for figures whose tasks go on.
     #[cfg(feature = "nanite")]
     orders: Vec<locomotion::Ordered>,
+    #[cfg(feature = "nanite")]
+    navigation: navigation::Navigation,
     order: Vec<EntityId>,
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
@@ -1826,6 +1830,7 @@ impl GameplayHost {
         {
             self.run_weather(world);
             self.run_orders(world);
+            self.run_navigation(world);
         }
         self.refresh_views(world)?;
         let moved = self.run_tweens(world, dt);
@@ -1876,7 +1881,7 @@ impl GameplayHost {
         }
     }
 
-    /// Carries out what the scripts asked of the weather, and of figures that walk by themselves.
+    /// Carries out what the scripts asked of the weather, of the agents and of figures that walk by themselves.
     fn end_weather(&mut self, _world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
@@ -1884,6 +1889,8 @@ impl GameplayHost {
             self.trap(done, "weather", None)?;
             let done = self.carry_out_orders(_world);
             self.trap(done, "locomotion", None)?;
+            let done = self.carry_out_navigation(_world);
+            self.trap(done, "navigation", None)?;
         }
         Ok(())
     }
@@ -2338,7 +2345,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         #[cfg(feature = "nanite")]
-        let asks = matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::Locomotion));
+        let asks = ty.kind3d.is_some_and(Kind3D::asks);
         #[cfg(not(feature = "nanite"))]
         let asks = false;
         if asks || ty.kind2d == Some(Kind2D::Camera) {
@@ -2665,6 +2672,13 @@ impl GameplayHost {
                 {
                     restless = true;
                     physics3d::show_locomotion(heap, comp.handle, walks)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::NavMeshAgent)
+                    && let Some(agent) = world.get::<NavMeshAgent3D>(id)
+                {
+                    physics3d::show_nav_mesh_agent(heap, comp.handle, agent)?;
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d && comp.ty.kind3d == Some(Kind3D::Path) {
@@ -3984,8 +3998,9 @@ impl GameplayHost {
         self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
-    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, those whose figure fell or
-    /// got up, in their `on_ragdoll`, and those whose figure stands, moves or stumbles now, in their `on_locomotion`.
+    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
+    /// fell or got up, in their `on_ragdoll`, stands, moves or stumbles now, in their `on_locomotion`, or began to move, stopped
+    /// or got stuck, in their `on_navigation`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -4004,6 +4019,10 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<LocomotionChanges3D>() {
             figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_locomotion", state.name().to_owned())));
+        }
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(changes) = world.resources.get::<NavigationChanges3D>() {
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_navigation", state.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)
@@ -4057,10 +4076,8 @@ impl GameplayHost {
         self.trap(begun, "tween", None)?;
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather();
-            self.trap(held, "weather", None)?;
-            let held = self.hold_orders();
-            self.trap(held, "locomotion", None)?;
+            let held = self.hold_weather().and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            self.trap(held, "requests", None)?;
         }
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
@@ -4077,11 +4094,15 @@ impl GameplayHost {
         while self.vm.deliver_started() {
             let ran = self.resume_tasks();
             self.or_later(ran, || Todo::Started)?;
-            // Those that lost or were late wait for nothing more.
-            let vm = &self.vm;
-            self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
+            self.forget_ended();
         }
         Ok(())
+    }
+
+    /// Takes out what waits for nothing more, as it lost in a `race` or was late.
+    pub(super) fn forget_ended(&mut self) {
+        let vm = &self.vm;
+        self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
     }
 
     /// Resumes what waited for the tasks that were delivered, in the order of the tasks.
@@ -4384,10 +4405,8 @@ impl GameplayHost {
         // A change of the weather doesn't end with who asked for it, also when that was their last hook.
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather();
-            self.trap(held, "weather", None)?;
-            let held = self.hold_orders();
-            self.trap(held, "locomotion", None)?;
+            let held = self.hold_weather().and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            self.trap(held, "requests", None)?;
         }
         let mut cancelled = Vec::new();
         self.state.suspended.retain(|(handle, owner)| {

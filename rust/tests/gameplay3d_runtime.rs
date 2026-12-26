@@ -1829,6 +1829,127 @@ fn a_burst_that_is_far_too_large_has_a_limit() {
     assert_eq!(thrown, 200_000);
 }
 
+/// A floor with a wall across most of it, and somebody who walks.
+const WALLED: &str = "
+entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (24, 1, 24) } }
+entity Wall { position: (0, 1.5, 2), PrototypeBlock3D block { size: (1, 3, 20) } }
+entity Ground { position: (0, 2, 0), NavMesh3D nav_mesh { size: (24, 8, 24) } }
+entity Wolf {
+    position: (-4, 0, 4),
+    CharacterBody3D body {},
+    Collider3D hull { shape: capsule, radius: 0.35, height: 1.8, offset: (0, 0.9, 0) },
+    NavMeshAgent3D agent {},
+    Probe probe {},
+}";
+
+#[test]
+fn a_script_sends_a_figure_somewhere_and_waits_for_it() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var states: text = "";
+    on ready {
+        let there = await me.agent.move_to(vec3(4.0, 0.0, 4.0), within: 0.5);
+        this.log += $"{there} {me.agent.state == "standing"} {me.agent.goal == null} ";
+        // The second one takes over, and who waited for the first one goes on.
+        this.first();
+        let second = await me.agent.move_to(vec3(4.0, 0.0, 8.0));
+        this.log += $"{second} ";
+        let up = await me.agent.move_to(vec3(4.0, 0.0, 90.0));
+        this.log += $"{up} {me.agent.state == "stuck"} ";
+        let last = me.agent.move_to(vec3(-4.0, 0.0, 4.0));
+        await 500ms;
+        last.cancel();
+        await 500ms;
+        this.log += $"{me.agent.state == "standing"} {me.agent.goal == null}";
+    }
+    func first() { this.log += $"first {await me.agent.move_to(vec3(9.0, 0.0, 9.0))} "; }
+    func on_navigation(state: text) { this.states += $"{state} "; }
+}"#,
+        WALLED,
+    );
+    for _ in 0..1500 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "true true true first false true false true true true");
+    assert_eq!(game.text("states"), "moving standing moving standing stuck moving standing ");
+}
+
+#[test]
+fn a_script_sends_a_figure_along_a_path() {
+    let round = "entity Round { position: (-8, 0, 0), Path3D path { points: [(0, 0, 4), (0, 0, -4), (4, 0, -4)] } }";
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready {
+        let there = await me.agent.follow(scene.Round.path);
+        let last = me.position;
+        this.log += $"{there} {abs(last.x + 4.0) < 0.5 && abs(last.z + 4.0) < 0.5} ";
+        let round = me.agent.follow(scene.Round.path, repeat: true);
+        await 8s;
+        this.log += $"{me.agent.state == "moving"} ";
+        me.agent.stop();
+        this.log += $"{await round}";
+    }
+}"#,
+        &format!("{WALLED}\n{round}"),
+    );
+    for _ in 0..1200 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "true true true false");
+}
+
+#[test]
+fn a_script_asks_a_nav_mesh_for_a_path_and_a_place() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready {
+        // The ground is there after the first tick.
+        await 100ms;
+        let ground = scene.Ground.nav_mesh;
+        let path = await ground.path(me.position, to: vec3(4.0, 0.0, 4.0));
+        let last = path[^1];
+        this.log += $"{path.length > 1} {path.any(place => place.z < -7.0)} {abs(last.x - 4.0) < 0.3 && abs(last.z - 4.0) < 0.3} ";
+        this.log += $"{await ground.path(me.position, to: vec3(90.0, 0.0, 0.0)) == null} ";
+        let near = ground.nearest(vec3(-0.4, 0.0, 4.0), within: 2.0);
+        this.log += $"{near.x < -0.7} {ground.nearest(vec3(90.0, 0.0, 0.0), within: 2.0) == null}";
+    }
+}"#,
+        WALLED,
+    );
+    for _ in 0..60 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "true true true true true true");
+}
+
+#[test]
+fn a_walk_goes_on_the_same_way_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var there: text = "";
+    on ready { this.there = $"{await me.agent.move_to(vec3(4.0, 0.0, 4.0))}"; }
+}"#,
+        WALLED,
+    );
+    game.host.record_history(800);
+    let mut places = Vec::new();
+    for _ in 0..700 {
+        game.step();
+        places.push(game.at("Wolf").to_array().map(f32::to_bits));
+    }
+    assert_eq!(game.text("there"), "true");
+    game.host.rewind_to_tick(&mut game.world, 200).unwrap();
+    assert_eq!(game.text("there"), "");
+    for (tick, place) in places.iter().enumerate().skip(200) {
+        game.step();
+        assert_eq!(game.at("Wolf").to_array().map(f32::to_bits), *place, "tick {tick}");
+    }
+    assert_eq!(game.text("there"), "true");
+}
+
 /// A body, a neck and a head, with something to see around each.
 fn doll() -> Rig {
     let mut rig = Rig::default();

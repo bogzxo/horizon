@@ -346,6 +346,7 @@ behaviour Walker(stride: int = 1) {
     }
 }
 behaviour Patrol(pace: int = 3) { on ready { } }
+behaviour Racer(pace: int = 2) { on ready { } }
 "#;
     for in_space in [false, true] {
         let mut game = Game::of(in_space, SOURCE);
@@ -868,7 +869,7 @@ fn a_game_stops_where_the_place_of_one_entity_changes() {
         let locals = game.ask("scopes", json!({"frameId":frame}))["scopes"][0]["variablesReference"].clone();
         let all = game.ask("variables", json!({"variablesReference":locals}));
         let me = all["variables"].as_array().unwrap().iter().find(|v| v["name"] == "me").expect("me").clone();
-        let of = json!({"variablesReference":me["variablesReference"],"name":"at"});
+        let of = json!({"variablesReference":me["variablesReference"],"name":"position"});
         let data = game.ask("dataBreakpointInfo", of)["dataId"].clone();
         let set = game.ask("setDataBreakpoints", json!({"breakpoints":[{"dataId":data,"accessType":"write"}]}));
         assert_eq!(set["breakpoints"][0]["verified"], true);

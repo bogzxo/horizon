@@ -18,6 +18,11 @@ pub(crate) fn shipped_mask(path: &AssetPath) -> String {
     format!("mask-{}.png", Key::new("mask").part(path.as_str().as_bytes()).finish())
 }
 
+/// What a table of colours or a mask for the lens is called there, which are read as they are too.
+pub(crate) fn shipped_look(path: &AssetPath) -> String {
+    format!("look-{}", Key::new("look").part(path.as_str().as_bytes()).finish())
+}
+
 /// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
 pub struct Key(blake3::Hasher);
 
@@ -39,7 +44,7 @@ impl Key {
     /// The cooked file cannot tell with which options it was made, so its name has to.
     pub fn cooker(self, options: &CookOptions) -> Self {
         // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice.
-        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks } = options;
+        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles } = options;
         let key = self.number(BUILDER_VERSION)
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())
@@ -48,7 +53,8 @@ impl Key {
         let key = if *packed { key.number(1) } else { key };
         let key = if *mixed_bricks { key.number(2) } else { key };
         let key = if *cut_leaves { key.number(3) } else { key };
-        if *last_bricks { key.number(4) } else { key }
+        let key = if *last_bricks { key.number(4) } else { key };
+        if *last_triangles { key.number(5) } else { key }
     }
 
     pub fn finish(self) -> CookId {

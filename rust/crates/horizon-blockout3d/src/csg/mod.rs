@@ -16,7 +16,7 @@ use crate::BlockSpec;
 use crate::shape::{self, ShapeError};
 
 /// Steps of the grid in a metre.
-const GRID: f64 = 16_384.0;
+pub(crate) const GRID: f64 = 16_384.0;
 /// A slot is a byte in a triangle.
 const MOST_SLOTS: usize = 256;
 
@@ -169,6 +169,55 @@ pub fn combine(base: &TriMesh, operands: &[CsgOperand]) -> Result<TriMesh, CsgEr
 type Problem = fn(&str) -> CsgError;
 
 type Solid = Manifold<Corner>;
+
+/// A closed mesh from which many parts are taken, each by itself.
+pub(crate) struct Stock {
+    solid: Solid,
+    slots: Vec<MaterialSlot>,
+    colors: bool,
+    low: DVec3,
+    high: DVec3,
+}
+
+impl Stock {
+    pub fn new(mesh: &TriMesh, place: &Affine3A) -> Result<Self, CsgError> {
+        let mut slots = Vec::new();
+        let part = Part::new(mesh, place, false, &mut slots).map_err(|problem| problem("the model"))?;
+        let solid = part.solid().ok_or_else(|| CsgError::Open { operand: "the model".into() })?;
+        Ok(Self { solid, slots, colors: part.colors, low: part.low, high: part.high })
+    }
+
+    /// The slots of the mesh. Those of what is cut out come after them.
+    pub fn slots(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Lowest and highest corner.
+    pub fn bounds(&self) -> (DVec3, DVec3) {
+        (self.low, self.high)
+    }
+
+    /// What of it lies inside of `body`, `None` if nothing does. Faces where `body` cuts through it have the slot, the
+    /// normals and the UVs of `body`.
+    pub fn inside(&self, body: &TriMesh) -> Result<Option<TriMesh>, CsgError> {
+        let operand = || String::from("the model");
+        let mut slots = self.slots.clone();
+        let part = Part::new(body, &Affine3A::IDENTITY, false, &mut slots).map_err(|problem| problem("the piece"))?;
+        if self.high.cmplt(part.low).any() || part.high.cmplt(self.low).any() {
+            return Ok(None);
+        }
+        let other = part.solid().ok_or_else(|| CsgError::Open { operand: "the piece".into() })?;
+        let run = || compute_boolean(&self.solid, &other, OpType::Intersect);
+        match catch_unwind(AssertUnwindSafe(run)) {
+            Ok(Ok(solid)) => {
+                let mesh = finish(&solid, &slots, self.colors).ok_or_else(|| CsgError::NotClosed { operand: operand() })?;
+                Ok((!mesh.is_empty()).then_some(mesh))
+            }
+            Ok(Err(message)) if message == "empty pos matrix" => Ok(None),
+            _ => Err(CsgError::NotClosed { operand: operand() }),
+        }
+    }
+}
 
 fn apply(solid: &Solid, step: &[(&CsgOperand, Part)]) -> Result<Solid, CsgError> {
     let operand = || step[0].0.name.clone();

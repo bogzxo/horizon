@@ -475,8 +475,8 @@ impl Component for Locomotion3D {
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
         LocomotionChanges3D::forget(ctx.resources, ctx.entity);
         ctx.resources.get_or_default::<Locomotions3D>().asked.push(ctx.entity);
-        // After the scripts of this tick, and then once more when physics has moved everybody.
-        ctx.commands.every_fixed::<Locomotions3D>((turns::WATERS + turns::PHYSICS) / 2, |world, dt| {
+        // After the scripts of this tick and the agents, which both steer the body, and then once more when physics has moved everybody.
+        ctx.commands.every_fixed::<Locomotions3D>(turns::PHYSICS - 25, |world, dt| {
             // Scripts have read by now what ended in the last tick.
             if let Some(ends) = world.resources.get_mut::<LocomotionEnds3D>() {
                 ends.0.clear();
