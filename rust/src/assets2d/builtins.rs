@@ -23,20 +23,19 @@ use super::registry::{ComponentType, Props, Registry, SpawnContext, filter_for};
 use super::spawn_point::SpawnPoint2D;
 use crate::components2d::{Animator2D, SpriteAnimator, SpriteFrame, SpriteRenderer, SpriteSize, Text2D};
 
-pub const CAMERA_CONTROLLER: &str = "Horizon.Engine.Camera2DController";
+pub const CAMERA_CONTROLLER: &str = "Horizon.Engine.Camera2D";
 pub const AUDIO_SOURCE: &str = "Horizon.Audio.AudioSource2D";
 pub const AUDIO_LISTENER: &str = "Horizon.Audio.AudioListener2D";
-pub const TILE_MAP: &str = "Horizon.Rendering.Tiling.TileMap";
+pub const TILE_MAP: &str = "Horizon.Rendering.Tilemap2D";
 pub const SPAWN_POINT: &str = "Horizon.Engine.SpawnPoint2D";
 /// How the scene is rendered, see [`PipelineSettings2D`](crate::components2d::PipelineSettings2D).
 pub const RENDER_PIPELINE: &str = "Horizon.Rendering.RenderPipeline2D";
-pub const SPRITE_RENDERER: &str = "Horizon.Rendering.Spriting.Components.SpriteRendererComponent";
+pub const SPRITE_RENDERER: &str = "Horizon.Rendering.Sprite2D";
 pub const ANIMATOR_2D: &str = "Horizon.Rendering.Animator2D";
 pub const SPRITE_ANIMATOR: &str = "Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent";
-pub const TEXT_2D: &str = "Horizon.Rendering.Text.Text2DComponent";
-pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.Particles.ParticleEmitter";
-pub const PARTICLE_RENDERER: &str = "Horizon.Rendering.Particles.ParticleRenderer2D";
-pub const PHYSICS_BODY: &str = "Horizon.Physics.PhysicsBodyComponent2D";
+pub const TEXT_2D: &str = "Horizon.Rendering.Text2D";
+pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.ParticleEmitter2D";
+pub const PHYSICS_BODY: &str = "Horizon.Physics.RigidBody2D";
 
 /// The size, in the text's own units, one unit of C# `Text2DComponent.Scale` stands for.
 const TEXT_BASE_SIZE: f32 = 16.0;
@@ -149,14 +148,6 @@ pub fn register(registry: &mut Registry) {
     #[cfg(feature = "nanite")]
     crate::components3d::register(registry);
     registry
-        .component_alias("Sprite2D", SPRITE_RENDERER)
-        .component_alias("Animator2D", ANIMATOR_2D)
-        .component_alias("Text2D", TEXT_2D)
-        .component_alias("Camera2D", CAMERA_CONTROLLER)
-        .component_alias("Tilemap2D", TILE_MAP)
-        .component_alias("RigidBody2D", PHYSICS_BODY)
-        .component_alias("ParticleEmitter2D", PARTICLE_EMITTER);
-    registry
         .register(spawn_point())
         .register(sprite_renderer())
         .register(animator())
@@ -176,8 +167,7 @@ pub fn register(registry: &mut Registry) {
     #[cfg(feature = "gameplay")]
     registry
         .register(physics_body())
-        .register(particle_emitter(PARTICLE_EMITTER))
-        .register(particle_emitter(PARTICLE_RENDERER));
+        .register(particle_emitter());
 }
 
 fn spawn_point() -> ComponentType<SpawnPoint2D> {
@@ -1011,9 +1001,9 @@ mod tests {
 const MOST_SEED: u64 = (1 << 53) - 1;
 
 #[cfg(feature = "gameplay")]
-fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::ParticleEmitter> {
+fn particle_emitter() -> ComponentType<crate::components2d::ParticleEmitter> {
     use crate::components2d::{ParticleEmitter, ParticleSpace};
-    ComponentType::new(name, || ParticleEmitter::new(1024))
+    ComponentType::new(PARTICLE_EMITTER, || ParticleEmitter::new(1024))
         .category("Particles")
         .accepts("MaxParticles", PropertyKind::Int)
         .accepts("Seed", PropertyKind::Int)

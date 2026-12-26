@@ -123,7 +123,7 @@ pub(super) fn register(registry: &mut Registry) {
                     .text("Tag", |c| &c.tag, |c, v| c.tag = v.to_owned()),
             )
             .register(
-                ComponentType::new("Horizon.Physics.CharacterControllerComponent2D", || {
+                ComponentType::new("Horizon.Physics.CharacterBody2D", || {
                     CharacterControllerComponent2D::new(glam::Vec2::ONE, false)
                 })
                 .category("Physics")
@@ -151,10 +151,6 @@ pub(super) fn register(registry: &mut Registry) {
                         c.short_hop_gravity = v;
                     },
                 ),
-            )
-            .component_alias(
-                "CharacterBody2D",
-                "Horizon.Physics.CharacterControllerComponent2D",
             );
     }
     #[cfg(feature = "effects")]
@@ -202,10 +198,7 @@ pub(super) fn register(registry: &mut Registry) {
                     },
                 ),
         );
-        registry
-            .register(render_pipeline())
-            .component_alias("LightingSettings2D", super::RENDER_PIPELINE)
-            .component_alias("Pipeline2D", super::RENDER_PIPELINE);
+        registry.register(render_pipeline());
     }
 }
 

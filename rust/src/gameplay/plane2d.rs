@@ -39,7 +39,7 @@ impl Kind2D {
             crate::assets2d::ANIMATOR_2D => Self::Animator,
             crate::assets2d::CAMERA_CONTROLLER => Self::Camera,
             crate::assets2d::PHYSICS_BODY => Self::Rigid,
-            crate::assets2d::PARTICLE_EMITTER | crate::assets2d::PARTICLE_RENDERER => Self::Particles,
+            crate::assets2d::PARTICLE_EMITTER => Self::Particles,
             _ => return None,
         })
     }

@@ -5161,7 +5161,7 @@ fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
 const CONSTRUCT: &str = "construct";
 
 /// The component behind `me.body`.
-const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
+const BODY: &str = "Horizon.Physics.CharacterBody2D";
 
 impl CompView {
     /// Takes new property values. The names nearly always stay the same, and then so do the
