@@ -278,7 +278,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 137] = [
+    const LOOPS: [&str; 139] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -344,6 +344,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 64u; i++) {",
         "for (var i = 1u; i < 64u; i++) {",
         "for (var word = 0u; word < 24u; word++) {",
+        "for (var word = 0u; word < 12u; word++) {",
+        "for (var number = local; number < AROUND * AROUND * AROUND; number += 64u) {",
         // Taps, neighbours, layers and digits, in a fixed number.
         "for (var i = 0; i < 4; i++) {",
         "for (var i = 0u; i < 4u && z <= 0.0; i++) {",
