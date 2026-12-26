@@ -108,6 +108,52 @@ fn it_stays_dry_under_a_roof() {
     assert_eq!(after[2], 1.0, "the roof is still there");
 }
 
+/// Rain that falls on a lake stays on its surface. The bed below gets no film of water, no puddles and no rings of drops, and the
+/// map follows a lake that rises, moves or goes.
+#[test]
+fn rain_does_not_reach_the_bed_of_a_lake() {
+    use crate::nature::{Water3D, Weather};
+    use crate::physics3d::Collider3D;
+    let mut stage = Stage::new();
+    let ground = place(&mut stage.world, Vec3::NEG_Y * 3.5);
+    stage.world.add(ground, Collider3D { size: Vec3::new(200.0, 1.0, 200.0), ..Default::default() });
+    // A jetty that lies over the water, so that whoever is higher counts.
+    let jetty = place(&mut stage.world, Vec3::new(0.0, 1.0, 6.0));
+    stage.world.add(jetty, Collider3D { size: Vec3::new(4.0, 0.2, 3.0), ..Default::default() });
+    let lake = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(lake, Water3D { size: Vec3::new(16.0, 3.0, 16.0), ..Default::default() });
+    let sky = stage.world.spawn("Sky");
+    stage.world.add(sky, Weather { clouds: 1.0, rain: 1.0, ..Default::default() });
+    let open = |stage: &mut Stage, frames: usize, places: [Vec3; 5]| {
+        for _ in 0..frames {
+            stage.world.fixed_update(1.0 / 60.0);
+            stage.frame();
+        }
+        let frame = stage.frame();
+        let cover = frame.weather.as_ref().unwrap().cover.clone().unwrap();
+        places.map(|place| cover.open(place))
+    };
+    let bed = Vec3::NEG_Y * 3.0;
+    let places = [bed, Vec3::ZERO, Vec3::X * 12.0 + bed, Vec3::Z * 6.0, Vec3::new(0.0, 1.1, 6.0)];
+    // Until all of the map is known.
+    let first = open(&mut stage, 400, places);
+    assert_eq!(first, [0.0, 1.0, 1.0, 0.0, 1.0], "the bed, the surface, the ground beside it, under the jetty and on it");
+    // It rises by less at once than anybody would ask again for, and in the end by a metre.
+    for _ in 0..100 {
+        let at = stage.world.entity(lake).unwrap().transform3d().unwrap().position;
+        stage.move_to(lake, at + Vec3::Y * 0.01);
+        open(&mut stage, 1, places);
+    }
+    let risen = open(&mut stage, 60, places);
+    assert_eq!(risen, [0.0, 0.0, 1.0, 0.0, 1.0], "what was the surface is below it now");
+    stage.move_to(lake, Vec3::X * 16.0);
+    let moved = open(&mut stage, 60, places);
+    assert_eq!(moved, [1.0, 1.0, 0.0, 0.0, 1.0], "the lake lies elsewhere");
+    stage.world.destroy(lake);
+    let gone = open(&mut stage, 60, places);
+    assert_eq!(gone, [1.0, 1.0, 1.0, 0.0, 1.0], "nothing is left of it");
+}
+
 fn x_of(rows: [[f32; 4]; 3]) -> f32 {
     rows[0][3]
 }
