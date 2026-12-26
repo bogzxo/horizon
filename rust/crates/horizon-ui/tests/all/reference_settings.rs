@@ -25,7 +25,6 @@
 //!
 //! Nothing here opens a window, asks for a GPU or starts a process, and nothing reads or writes the settings of the
 //! person who runs it: files are in memory or in a folder of the test's own in the temporary files.
-#[path = "reference_settings/fixtures.rs"]
 mod fixtures;
 
 use fixtures::{

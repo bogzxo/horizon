@@ -6,7 +6,7 @@ use horizon_ui::{Action, Ui};
 
 macro_rules! asset {
     ($path:literal) => {
-        include_str!(concat!("../../../../", $path))
+        include_str!(concat!("../../../../../", $path))
     };
 }
 
