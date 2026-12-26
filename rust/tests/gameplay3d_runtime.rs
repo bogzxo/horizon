@@ -713,7 +713,7 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("float?", PropertyKind::MaybeFloat) | ("int?", PropertyKind::MaybeInt) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
-                ("layers" | "list<vec3>", PropertyKind::Array) => true,
+                ("layers" | "list<vec3>" | "list<float>", PropertyKind::Array) => true,
                 _ => false,
             };
             assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);
