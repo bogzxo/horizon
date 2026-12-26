@@ -213,7 +213,7 @@ pub struct State {
     pub splashes: Vec<horizon_nature::Happening>,
     pub wet: crate::floats::Scratch,
     pub walk: crate::character::Scratch,
-    /// What the last step has broken.
+    /// What the last step has broken. The scripts hear of it in the next tick, so a snapshot keeps it.
     pub breaks: Vec<crate::Break3D>,
     pub dust: Vec<crate::Dust3D>,
     pub explosions: Vec<crate::Explosion3D>,
