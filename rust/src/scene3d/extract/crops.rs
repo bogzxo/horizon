@@ -107,7 +107,7 @@ impl Room {
     /// below [`NEAR`] until that doesn't help any longer.
     fn reach(self, kind: &PlantKind3D, need: f32) -> f32 {
         let part = |steps: u32| (steps as f32 * -0.125).exp2();
-        if !kind.thins_out {
+        if !kind.scales_with_quality {
             return if self.fewer == 0 { f32::MAX } else { Self::FAR * part(self.fewer - 1) };
         }
         // A sixteenth of any reach is next to nothing.
@@ -132,7 +132,7 @@ fn steps(before: u32, anew: bool, most: u32, room: f32, count: impl Fn(u32) -> f
 /// How many plants of a kind are drawn with this much room, of those in `blocks`, whose nearest and farthest places are so far away,
 /// and how many places in the list of instances these blocks take.
 fn drawn(kind: &PlantKind3D, amount: f32, blocks: &[([f32; 2], &Block)], room: Room) -> [f32; 2] {
-    let amount = if kind.thins_out { amount } else { 1.0 };
+    let amount = if kind.scales_with_quality { amount } else { 1.0 };
     let reach: [f32; Block::PARTS] = std::array::from_fn(|part| room.reach(kind, part as f32 * Block::PART));
     let (mut sum, mut places) = (0.0, 0.0);
     for ([near, far], block) in blocks {
@@ -232,7 +232,7 @@ impl Extractor3D {
     }
 
     /// Brings the plants of every kind up to date, after the walk. `own` is the camera of a view that has none.
-    pub(super) fn plant_crops(&mut self, world: &World, views: &[ViewRequest3D], own: Option<Camera>, look: Option<&WorldEnvironment3D>) {
+    pub(super) fn plant_crops(&mut self, world: &World, views: &[ViewRequest3D], own: Option<Camera>, look: Option<&Environment3D>) {
         if self.crops.is_empty() {
             return;
         }
@@ -294,8 +294,8 @@ impl Extractor3D {
                 sown.blocks.iter().map(|block| (away(block.low, block.high), block)).filter(|(away, _)| away[0] <= far).collect()
             })
             .collect();
-        let count = |thins_out: bool, room: Room| -> [f32; 2] {
-            let of = kinds.iter().zip(&around).filter(|((_, kind, _), _)| kind.thins_out == thins_out);
+        let count = |scales_with_quality: bool, room: Room| -> [f32; 2] {
+            let of = kinds.iter().zip(&around).filter(|((_, kind, _), _)| kind.scales_with_quality == scales_with_quality);
             of.map(|((_, kind, _), blocks)| drawn(kind, self.foliage, blocks, room)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
         };
         // Those that hide somebody have their room first.
@@ -309,7 +309,7 @@ impl Extractor3D {
         if room.fewer > 0 && !*told {
             *told = true;
             let many = |(_, sown): &(&PlantKind3D, &Arc<Sown>)| sown.places.len();
-            let staying = kinds.iter().filter(|(_, kind, _)| !kind.thins_out).map(|(_, kind, sown)| (*kind, *sown));
+            let staying = kinds.iter().filter(|(_, kind, _)| !kind.scales_with_quality).map(|(_, kind, sown)| (*kind, *sown));
             if let Some((kind, sown)) = staying.max_by_key(many) {
                 crate::core::log_warning!(
                     "There are {} plants of {} that never thin out, and with the others of that sort that is more than there is room for. Those farther away than {:.0} m aren't drawn. A larger `spacing`, or for few plants a smaller `share` with a higher `density`, keeps all of them.",
@@ -326,7 +326,7 @@ impl Extractor3D {
     fn clear_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Arc<Sown>, room: Room) {
         let Some(mut crop) = self.slots[at].as_mut().and_then(|slot| slot.crop.take()) else { return };
         // One that never goes is the same in every quality.
-        let amount = if kind.thins_out { self.foliage } else { 1.0 };
+        let amount = if kind.scales_with_quality { self.foliage } else { 1.0 };
         let reach = room.reach(kind, 0.0);
         let now = Shown { sown: sown.clone(), amount, reach: [reach, room.reach(kind, MOST_AMOUNT)] };
         let same = !crop.is_stale && crop.shown.as_ref() == Some(&now);
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn plants_make_room_from_afar_first() {
-        let kind = PlantKind3D { reach: 60.0, ..PlantKind3D::default() };
+        let kind = PlantKind3D { draw_distance: 60.0, ..PlantKind3D::default() };
         let blocks = meadow(60.0);
         let around = seen_from(&blocks, Vec3::ZERO);
         let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 })[0];
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn bushes_that_never_thin_out_leave_room_for_everything_else() {
-        let kind = PlantKind3D { thins_out: false, ..PlantKind3D::default() };
+        let kind = PlantKind3D { scales_with_quality: false, ..PlantKind3D::default() };
         let mut blocks = meadow(20.0);
         blocks.iter_mut().for_each(|block| block.needs = std::array::from_fn(|part| if part == 0 { 500 } else { 0 }));
         let around = seen_from(&blocks, Vec3::ZERO);
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn few_plants_in_many_blocks_leave_places_for_what_comes_later() {
-        let kind = PlantKind3D { thins_out: false, ..PlantKind3D::default() };
+        let kind = PlantKind3D { scales_with_quality: false, ..PlantKind3D::default() };
         // Four in each of 25,600 blocks, so all of them would fit, but not the groups that they are in.
         let mut blocks = meadow(1.0);
         blocks.iter_mut().for_each(|block| block.needs = std::array::from_fn(|part| if part == 0 { 4 } else { 0 }));
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn the_last_plants_do_not_come_and_go_while_somebody_walks() {
-        let kind = PlantKind3D { reach: 60.0, ..PlantKind3D::default() };
+        let kind = PlantKind3D { draw_distance: 60.0, ..PlantKind3D::default() };
         let blocks = meadow(60.0);
         let (mut now, mut changes) = (0, 0);
         for step in 0..200 {

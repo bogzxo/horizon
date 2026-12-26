@@ -39,7 +39,7 @@ impl Kind2D {
             crate::assets2d::ANIMATOR_2D => Self::Animator,
             crate::assets2d::CAMERA_CONTROLLER => Self::Camera,
             crate::assets2d::PHYSICS_BODY => Self::Rigid,
-            crate::assets2d::PARTICLE_EMITTER | crate::assets2d::PARTICLE_RENDERER => Self::Particles,
+            crate::assets2d::PARTICLE_EMITTER => Self::Particles,
             _ => return None,
         })
     }
@@ -205,7 +205,7 @@ pub(super) const QUERIES: [&str; 4] = [
 pub(super) fn asks(sources: &[ScriptSource]) -> bool {
     sources.iter().any(|source| {
         let text = &source.text;
-        text.contains(".place(") || text.contains(".project(") || mentions(text, "physics2d", '.')
+        text.contains(".screen_to_world(") || text.contains(".world_to_screen(") || mentions(text, "physics2d", '.')
     })
 }
 

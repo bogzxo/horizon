@@ -2,11 +2,12 @@
 //! no hand and no foot slides, and the character goes along below their hips.
 
 use glam::{Affine3A, Quat, Vec3};
-use horizon_motion::{Body, Role, Side};
+use horizon_motion::{Role, Side};
 use serde::{Deserialize, Serialize};
 
 use super::{Lying, Ragdoll3D, carrier_of};
-use crate::components3d::{Animator3D, NaniteMesh3D, Rigs3D};
+use crate::components3d::limbs::Bends;
+use crate::components3d::{Anatomy, Animator3D, Mesh3D, Rigs3D};
 use crate::physics3d::Physics3D;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig, turn_of};
 use crate::scene::{EntityId, World};
@@ -34,8 +35,16 @@ pub(in crate::components3d) struct Up {
     pub fade: f32,
     /// Somebody said in the last tick that it goes on.
     pub holds: bool,
-    /// The joints of each hand, the wrist first.
-    pub hands: [Vec<u32>; 2],
+    pub hands: [Palm; 2],
+}
+
+/// A hand of somebody who gets up. Empty where there is none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(in crate::components3d) struct Palm {
+    /// The wrist first.
+    pub joints: Vec<u32>,
+    /// The arm that it is on.
+    pub arm: Option<Bends>,
 }
 
 impl Up {
@@ -87,18 +96,19 @@ fn flat(way: Vec3) -> Vec3 {
     Vec3::new(way.x, 0.0, way.z)
 }
 
-/// The joints of the left and of the right hand, the wrist first. Nothing for one that isn't there.
-pub(super) fn hands_of(rig: &Rig) -> [Vec<u32>; 2] {
-    let body = Body::of(rig);
+/// The left and the right hand.
+pub(super) fn hands_of(rig: &Rig, anatomy: &Anatomy) -> [Palm; 2] {
+    let joints = &anatomy.body.joints;
     [Side::Left, Side::Right].map(|side| {
-        let Some(wrist) = body.joints.get(&Role::Hand(side)) else { return vec![] };
-        let fingers = body.joints.iter().filter(|(role, _)| matches!(role, Role::Finger(whose, ..) if *whose == side));
-        std::iter::once(*wrist).chain(fingers.map(|(_, joint)| *joint)).collect()
+        let Some(wrist) = joints.get(&Role::Hand(side)) else { return Palm::default() };
+        let fingers = joints.iter().filter(|(role, _)| matches!(role, Role::Finger(whose, ..) if *whose == side));
+        let joints = std::iter::once(*wrist).chain(fingers.map(|(_, joint)| *joint)).collect();
+        Palm { joints, arm: Bends::of(rig, anatomy, *wrist as usize) }
     })
 }
 
 fn rig_and_clip<'a>(world: &'a World, id: EntityId, clip: &str) -> Option<(&'a Rig, &'a Clip)> {
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<Mesh3D>(id)?.asset)?;
     Some((rig, rig.clip(clip).filter(|clip| clip.seconds > 0.0)?))
 }
 
@@ -118,7 +128,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let [lies, wanted] = [&fall.pose[0], &first].map(|pose| {
         rig.joints_of(pose).into_iter().map(|place| matrix * place).collect::<Vec<Affine3A>>()
     });
-    let hands = hands_of(rig);
+    let hands = hands_of(rig, world.resources.get::<Rigs3D>()?.anatomy(&world.get::<Mesh3D>(id)?.asset)?);
     let hips = *lying.joints.first()?;
     let points = |places: &[Affine3A]| {
         let hips = &places[hips as usize];

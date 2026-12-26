@@ -100,9 +100,9 @@ fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D 
             instance.flags |= INSTANCE_LEAVES;
         }
     }
-    let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
+    let lod_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
     let coarser_leaves = random.below(4) == 0;
-    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, coarser_leaves, ..Default::default() }
+    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), lod_distance, coarser_leaves, ..Default::default() }
 }
 
 /// The five sets of pages of the fixture that streaming can leave behind.
@@ -363,7 +363,7 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
                 let mut placed = instance(0, Vec3::NEG_Z * away - middle, Quat::IDENTITY, Vec3::ONE);
                 placed.flags |= INSTANCE_NO_CONE;
                 rig.world.instances = vec![placed];
-                let settings = Settings3D { threshold_px: 0.5, detail_distance: 0.0, ..Default::default() };
+                let settings = Settings3D { threshold_px: 0.5, lod_distance: 0.0, ..Default::default() };
                 let mut near_ones: Option<Vec<u32>> = None;
                 for (case, (adjust, asked)) in cases.into_iter().enumerate() {
                     rig.adjust = Some(adjust);

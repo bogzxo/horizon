@@ -248,9 +248,9 @@ pub struct RigidBody2D {
     pub restitution: f32,
     pub friction: f32,
     pub linear_drag: f32,
-    pub stops_flush: bool,
+    pub character_contacts: bool,
     pub continuous_collision: bool,
-    pub passes_one_way: bool,
+    pub ignore_one_way: bool,
     pub filter: CollisionFilter,
     pending_colliders: Vec<PendingCollider>,
     registered_colliders: Vec<ColliderHandle>,
@@ -295,9 +295,9 @@ impl RigidBody2D {
             restitution: 0.3,
             friction: 0.0,
             linear_drag: 0.0,
-            stops_flush: false,
+            character_contacts: false,
             continuous_collision: false,
-            passes_one_way: false,
+            ignore_one_way: false,
             filter: CollisionFilter::default(),
             pending_colliders: Vec::new(),
             registered_colliders: Vec::new(),
@@ -354,12 +354,12 @@ impl RigidBody2D {
     }
 
     pub fn with_stops_flush(mut self, enabled: bool) -> Self {
-        self.stops_flush = enabled;
+        self.character_contacts = enabled;
         self
     }
 
     pub fn with_passes_one_way(mut self, enabled: bool) -> Self {
-        self.passes_one_way = enabled;
+        self.ignore_one_way = enabled;
         self
     }
 
@@ -513,9 +513,9 @@ impl RigidBody2D {
                 linear_drag: self.linear_drag,
             });
             b.set_filter(self.filter);
-            b.set_stops_flush(self.stops_flush);
+            b.set_character_contacts(self.character_contacts);
             b.set_continuous_collision(self.continuous_collision);
-            b.set_passes_one_way(self.passes_one_way);
+            b.set_ignore_one_way(self.ignore_one_way);
         }
     }
 }

@@ -56,6 +56,10 @@ pub(super) enum Todo {
     Water(usize, usize),
     Figures(usize, usize),
     Tasks,
+    /// Calls to start, before whoever made the call that came back goes on with what it gave.
+    Starts(Value),
+    /// The round of the started calls that are through.
+    Started,
     Timers(Vec<Waiting>),
     EnableChanges(usize),
     Hooks(Lifecycle, usize, f32),
@@ -240,14 +244,31 @@ impl GameplayHost {
     fn returned(&mut self, result: Result<Value, Trap>, call: &Call) -> Result<Value, Halt> {
         let index = call.owner.and_then(|(id, _)| self.state.instance_index(id));
         let returned = self.after_call(result, call.hook, index);
-        Ok(returned.map_err(|mut fault| {
+        let returned = returned.map_err(|mut fault| {
             // One that is being made is not among the instances.
             if let Some(Todo::Place(instance)) = self.stops.todo.front() {
                 fault.entity = Some(instance.entity);
                 fault.type_name = instance.type_name.to_string();
             }
             fault
-        })?)
+        })?;
+        // What stops in there is noted before the rest of the tick.
+        let later = std::mem::take(&mut self.stops.todo);
+        let started = self.start_calls(returned);
+        self.stops.todo.extend(later);
+        started
+    }
+
+    /// Starts the calls that stand in a `race`, an `all` or before a `within` of what ran just now, each for the entity it
+    /// belongs to, and gives `value` back. What comes of them is for their tasks.
+    fn start_calls(&mut self, value: Value) -> Result<Value, Halt> {
+        while let Some((task, owner)) = self.vm.next_start() {
+            let index = owner.and_then(|id| self.state.instance_index(u32::try_from(id).ok()?));
+            let owner = index.map(|index| (self.state.instances[index].id, self.state.instances[index].entity));
+            let ran = self.enter_once("await", owner, |vm| vm.start_task(task));
+            self.or_later(ran, || Todo::Starts(value.clone()))?;
+        }
+        Ok(value)
     }
 
     fn do_the_rest(&mut self, world: &mut World, value: Value) -> Result<(), Halt> {
@@ -294,6 +315,11 @@ impl GameplayHost {
                 Todo::Water(at, from) => host.tell_water(world, at, from),
                 Todo::Figures(at, from) => host.tell_figures(world, at, from),
                 Todo::Tasks => host.resume_tasks(),
+                Todo::Starts(given) => {
+                    *value = Some(given.clone());
+                    host.start_calls(given).map(drop)
+                }
+                Todo::Started => host.deliver_started(),
                 Todo::Timers(ready) => host.resume_timers(world, &ready),
                 Todo::EnableChanges(from) => host.run_enable_changes(world, from),
                 Todo::Hooks(hook, from, dt) => host.run_hook_all(world, hook, from, dt),
@@ -304,8 +330,19 @@ impl GameplayHost {
         ran
     }
 
-    /// Calls the machine for `owner`, under the eyes of the debugger if there is one.
+    /// Calls the machine for `owner`, under the eyes of the debugger if there is one, and starts what the call left to be
+    /// started.
     pub(super) fn enter(
+        &mut self,
+        hook: &'static str,
+        owner: Option<(u32, EntityId)>,
+        run: impl FnOnce(&mut Vm) -> Result<Value, Trap>,
+    ) -> Result<Value, Halt> {
+        let value = self.enter_once(hook, owner, run)?;
+        self.start_calls(value)
+    }
+
+    fn enter_once(
         &mut self,
         hook: &'static str,
         owner: Option<(u32, EntityId)>,
@@ -345,7 +382,8 @@ impl GameplayHost {
             self.stops.call = Some(Call { hook, owner: Some((instance.id, instance.entity)) });
             return Err(Halt::Stopped);
         };
-        Ok(self.after_call(result, hook, Some(index))?)
+        let value = self.after_call(result, hook, Some(index))?;
+        self.start_calls(value)
     }
 
     /// Notes what is left to do if `ran` stopped.

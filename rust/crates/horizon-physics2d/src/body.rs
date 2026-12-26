@@ -81,9 +81,9 @@ pub struct PhysicsBody {
     pub(crate) mass: f32,
     pub(crate) gravity_scale: f32,
     pub(crate) max_fall_speed: f32,
-    pub(crate) stops_flush: bool,
+    pub(crate) character_contacts: bool,
     pub(crate) continuous_collision: bool,
-    pub(crate) passes_one_way: bool,
+    pub(crate) ignore_one_way: bool,
     pub(crate) material: BodyMaterial,
     pub(crate) filter: CollisionFilter,
     pub(crate) colliders: Vec<ColliderHandle>,
@@ -139,7 +139,7 @@ impl PhysicsBody {
     /// A dynamic body that the world moves itself and rapier doesn't: one that stops flush, as characters do, and
     /// one without a mass, which nothing can push.
     pub(crate) fn walks(&self) -> bool {
-        self.kind == BodyKind::Dynamic && (self.stops_flush || self.mass <= 0.0)
+        self.kind == BodyKind::Dynamic && (self.character_contacts || self.mass <= 0.0)
     }
     /// Whether the body rests and is left out of the step until something wakes it.
     pub fn is_sleeping(&self) -> bool {
@@ -155,14 +155,14 @@ impl PhysicsBody {
     pub fn max_fall_speed(&self) -> f32 {
         self.max_fall_speed
     }
-    pub fn stops_flush(&self) -> bool {
-        self.stops_flush
+    pub fn character_contacts(&self) -> bool {
+        self.character_contacts
     }
     pub fn continuous_collision(&self) -> bool {
         self.continuous_collision
     }
-    pub fn passes_one_way(&self) -> bool {
-        self.passes_one_way
+    pub fn ignore_one_way(&self) -> bool {
+        self.ignore_one_way
     }
 
     pub fn set_position(&mut self, position: Vec2) {
@@ -186,8 +186,8 @@ impl PhysicsBody {
     pub fn set_max_fall_speed(&mut self, speed: f32) {
         self.max_fall_speed = speed.max(0.0);
     }
-    pub fn set_stops_flush(&mut self, value: bool) {
-        self.stops_flush = value;
+    pub fn set_character_contacts(&mut self, value: bool) {
+        self.character_contacts = value;
     }
     /// Has other bodies that stop flush stop this one as a wall does. Without it, two that meet keep the distance
     /// they had before the step.
@@ -197,8 +197,8 @@ impl PhysicsBody {
     pub fn set_continuous_collision(&mut self, value: bool) {
         self.continuous_collision = value;
     }
-    pub fn set_passes_one_way(&mut self, value: bool) {
-        self.passes_one_way = value;
+    pub fn set_ignore_one_way(&mut self, value: bool) {
+        self.ignore_one_way = value;
     }
 
     pub fn apply_force(&mut self, force: Vec2) {

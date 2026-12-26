@@ -166,7 +166,7 @@ impl Stage {
         let sun = spawn(&mut world, "sun", turned(Vec3::new(-0.55, -1.0, -0.35)));
         world.add(sun, DirectionalLight3D::default());
         let sky = spawn(&mut world, "sky", Transform3D::default());
-        world.add(sky, WorldEnvironment3D::default());
+        world.add(sky, Environment3D::default());
         let block = |world: &mut World, at: Vec3, size: Vec3, material: &str| {
             let id = spawn(world, "block", Transform3D::at(at));
             world.add(id, PrototypeBlock3D { size, material: material.into(), ..Default::default() });
@@ -183,7 +183,7 @@ impl Stage {
             );
         }
         let actor = spawn(&mut world, "actor", options.actor(Vec3::ZERO));
-        world.add(actor, NaniteMesh3D { asset: model.clone(), ..Default::default() });
+        world.add(actor, Mesh3D { asset: model.clone(), ..Default::default() });
         world.add(actor, Animator3D::default());
 
         let service = CookService::new(PathBuf::from(project), WorkScheduler::new(4));

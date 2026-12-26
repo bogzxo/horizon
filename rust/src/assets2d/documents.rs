@@ -7,11 +7,11 @@
 use std::{borrow::Cow, collections::HashMap, hash::{BuildHasher, RandomState}};
 
 use glam::{Vec2, Vec3};
-use horizon_core::Origin;
+use horizon_core::{Color, Origin};
 use horizon_hidl::Value;
 use horizon_scene::{Component, EntityId, Spatial, Transform2D, Transform3D, World};
 
-use super::props::read_vec3;
+use super::props::{read_color, read_vec3};
 use super::registry::{Registry, SpawnContext};
 use super::scope::SceneAssets;
 
@@ -43,6 +43,7 @@ pub struct TransformSpec {
     pub z_offset: f32,
     pub scale: Option<Vec2>,
     pub origin: Option<Origin>,
+    pub inherit_parent: Option<bool>,
 }
 
 impl Default for TransformSpec {
@@ -54,6 +55,7 @@ impl Default for TransformSpec {
             z_offset: 0.0,
             scale: None,
             origin: None,
+            inherit_parent: None,
         }
     }
 }
@@ -69,6 +71,9 @@ impl TransformSpec {
         }
         if let Some(origin) = self.origin {
             transform.origin = origin;
+        }
+        if let Some(inherit_parent) = self.inherit_parent {
+            transform.inherit_parent = inherit_parent;
         }
         transform.snap();
     }
@@ -88,16 +93,15 @@ impl Transform3DSpec {
         let mut spec = Self::default();
         for (name, value) in fields {
             let field = match name.as_str() {
-                "at" | "pos" => &mut spec.position,
+                "position" => &mut spec.position,
                 "rotation" => &mut spec.rotation,
                 "scale" => &mut spec.scale,
                 "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
                 _ => return Err(format!("a 3D entity has no '{name}'")),
             };
-            let shown = if name == "pos" { "at" } else { name };
-            let numbers = read_vec3(value).map_err(|error| format!("'{shown}': {error}"))?;
+            let numbers = read_vec3(value).map_err(|error| format!("'{name}': {error}"))?;
             if !numbers.is_finite() {
-                return Err(format!("'{shown}' is not finite"));
+                return Err(format!("'{name}' is not finite"));
             }
             *field = Some(numbers);
         }
@@ -147,14 +151,15 @@ pub(crate) fn set_pose(pose: Spatial, component: &str, fields: &[(String, Value)
 
 #[cfg(feature = "tools")]
 fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
-    use super::props::{read_angle, read_float, read_vec2};
+    use super::props::{read_angle, read_bool, read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
-            "at" => pose.position = read_vec2(value)?,
+            "position" => pose.position = read_vec2(value)?,
             "rotation" => pose.rotation = read_angle(value)?,
             "scale" => pose.scale = read_vec2(value)?,
             "size" => pose.size = read_vec2(value)?,
             "z_offset" => pose.z_offset = read_float(value)?,
+            "inherit_parent" => pose.inherit_parent = read_bool(value)?,
             _ => return Err(format!("unknown property Transform2D.{name}")),
         }
     }
@@ -205,7 +210,7 @@ impl ComponentSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntitySpec {
     pub name: String,
-    pub tag: String,
+    pub tags: Vec<String>,
     /// The C# entity `layer`. Kept on the Rust entity as an [`EntityLayer`] component (when not
     /// zero), and the starting sorting layer of its renderers.
     pub layer: i32,
@@ -277,6 +282,25 @@ fn text(object: &[(String, Value)], key: &str) -> String {
         .to_owned()
 }
 
+/// The names in a list, each once.
+fn names(object: &[(String, Value)], key: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("entity '{}': {key} are names of the project in a list, such as [player, night]", text(object, "name"));
+    let mut names = vec![];
+    match field(object, key) {
+        None => {}
+        Some(Value::Array(given)) => {
+            for name in given {
+                let name = name.as_str().ok_or_else(wrong)?;
+                if !names.iter().any(|known| known == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        Some(_) => return Err(wrong()),
+    }
+    Ok(names)
+}
+
 fn number(object: &[(String, Value)], key: &str, default: f32) -> f32 {
     field(object, key)
         .and_then(Value::as_f64)
@@ -303,15 +327,16 @@ fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
 }
 
 fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> {
-    use super::props::{read_angle, read_float, read_text, read_vec2};
+    use super::props::{read_angle, read_bool, read_float, read_text, read_vec2};
     let mut spec = TransformSpec::default();
     for (name, value) in object {
         let read = match name.as_str() {
-            "pos" => read_vec2(value).map(|v| spec.position = v),
+            "position" => read_vec2(value).map(|v| spec.position = v),
             "rotation" => read_angle(value).map(|v| spec.rotation = v),
             "size" => read_vec2(value).map(|v| spec.size = v),
             "z_offset" => read_float(value).map(|v| spec.z_offset = v),
             "scale" => read_vec2(value).map(|v| spec.scale = Some(v)),
+            "inherit_parent" => read_bool(value).map(|v| spec.inherit_parent = Some(v)),
             "origin" => read_text(value).and_then(|text| {
                 let known = ORIGINS.iter().find(|(name, _)| *name == text);
                 spec.origin = Some(known.ok_or_else(|| format!("there is no '{text}'"))?.1);
@@ -319,17 +344,17 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
             }),
             _ => return Err(format!("a 2D entity has no '{name}'")),
         };
-        read.map_err(|error| format!("'{}': {error}", if name == "pos" { "at" } else { name }))?;
+        read.map_err(|error| format!("'{name}': {error}"))?;
     }
     Ok(spec)
 }
 
 /// Whether `value` can be a part of the pose of an entity, for whoever knows where it is written.
 pub(super) fn check_pose(name: &str, value: &Value, in_3d: bool) -> Result<(), String> {
-    if !matches!(name, "at" | "rotation" | "size" | "scale" | "origin" | "z_offset") {
+    if !matches!(name, "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent") {
         return Ok(());
     }
-    let own = [(if name == "at" { "pos" } else { name }.to_owned(), value.clone())];
+    let own = [(name.to_owned(), value.clone())];
     if in_3d { Transform3DSpec::parse(&own).map(drop) } else { parse_transform(&own).map(drop) }
 }
 
@@ -357,7 +382,7 @@ impl EntitySpec {
         };
         let mut spec = Self {
             name: text(object, "name"),
-            tag: text(object, "tag"),
+            tags: names(object, "tags")?,
             layer,
             layer_name,
             enabled: field(object, "enabled")
@@ -414,6 +439,12 @@ impl SceneSpec {
 
     pub fn entity_count(&self) -> usize {
         self.entities.iter().map(EntitySpec::count).sum()
+    }
+
+    /// The colour behind everything, `clear` in the scene's `settings`, which is written like every other colour.
+    pub fn clear_color(&self) -> Result<Option<Color>, String> {
+        let clear = self.properties.iter().find(|(name, _)| name == "clear");
+        clear.map(|(_, value)| read_color(value).map_err(|error| format!("clear: {error}"))).transpose()
     }
 
     /// Applies the scene to `world`: an entity named like one already at that level is updated
@@ -684,8 +715,8 @@ fn spawn(
     };
     if let Some(entity) = world.entity_mut(id) {
         entity.enabled = spec.enabled;
-        if !spec.tag.is_empty() {
-            entity.tag.clone_from(&spec.tag);
+        if !spec.tags.is_empty() {
+            entity.tags.clone_from(&spec.tags);
         }
         if let Some(transform) = &spec.transform {
             transform.apply(entity.transform_mut());
@@ -751,7 +782,7 @@ mod tests {
     fn a_scene_with_many_side_by_side_updates_them_by_name() {
         let registry = Registry::standard();
         let scene = |at: u32| {
-            let line = |i| format!("entity E{i} {{ at: ({at}, 0), entity Part {{ at: ({i}, 0) }} }}\n");
+            let line = |i| format!("entity E{i} {{ position: ({at}, 0), entity Part {{ position: ({i}, 0) }} }}\n");
             SceneSpec::parse(&format!("scene 2d\n{}", (0..50).map(line).collect::<String>())).unwrap()
         };
         let mut world = World::new();

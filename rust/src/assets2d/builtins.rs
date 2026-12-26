@@ -8,7 +8,7 @@
 //! | `Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent` | [`SpriteAnimator`] | `Speed`, `Playing` |
 //! | `Horizon.Rendering.Animator2D` | [`Animator2D`] | `Clip`, `Speed`, `Loop`, `Playing` |
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
-//! | `Horizon.Rendering.NaniteMesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
+//! | `Horizon.Rendering.Mesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
 //! | `Horizon.Physics.PhysicsBodyComponent2D` | `RigidBody2D` (feature `gameplay`) | `SimulationType`, `Mass`, `Restitution`, `LinearDrag`, `GravityScale`, `MaxFallSpeed`, `StopsFlush`, `Friction`, `ContinuousCollision`, `PassesOneWay`, `CollisionGroup`, `CollisionLayer`, `CollisionMask` |
 
 use glam::Vec2;
@@ -23,20 +23,19 @@ use super::registry::{ComponentType, Props, Registry, SpawnContext, filter_for};
 use super::spawn_point::SpawnPoint2D;
 use crate::components2d::{Animator2D, SpriteAnimator, SpriteFrame, SpriteRenderer, SpriteSize, Text2D};
 
-pub const CAMERA_CONTROLLER: &str = "Horizon.Engine.Camera2DController";
+pub const CAMERA_CONTROLLER: &str = "Horizon.Engine.Camera2D";
 pub const AUDIO_SOURCE: &str = "Horizon.Audio.AudioSource2D";
 pub const AUDIO_LISTENER: &str = "Horizon.Audio.AudioListener2D";
-pub const TILE_MAP: &str = "Horizon.Rendering.Tiling.TileMap";
+pub const TILE_MAP: &str = "Horizon.Rendering.Tilemap2D";
 pub const SPAWN_POINT: &str = "Horizon.Engine.SpawnPoint2D";
 /// How the scene is rendered, see [`PipelineSettings2D`](crate::components2d::PipelineSettings2D).
 pub const RENDER_PIPELINE: &str = "Horizon.Rendering.RenderPipeline2D";
-pub const SPRITE_RENDERER: &str = "Horizon.Rendering.Spriting.Components.SpriteRendererComponent";
+pub const SPRITE_RENDERER: &str = "Horizon.Rendering.Sprite2D";
 pub const ANIMATOR_2D: &str = "Horizon.Rendering.Animator2D";
 pub const SPRITE_ANIMATOR: &str = "Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent";
-pub const TEXT_2D: &str = "Horizon.Rendering.Text.Text2DComponent";
-pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.Particles.ParticleEmitter";
-pub const PARTICLE_RENDERER: &str = "Horizon.Rendering.Particles.ParticleRenderer2D";
-pub const PHYSICS_BODY: &str = "Horizon.Physics.PhysicsBodyComponent2D";
+pub const TEXT_2D: &str = "Horizon.Rendering.Text2D";
+pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.ParticleEmitter2D";
+pub const PHYSICS_BODY: &str = "Horizon.Physics.RigidBody2D";
 
 /// The size, in the text's own units, one unit of C# `Text2DComponent.Scale` stands for.
 const TEXT_BASE_SIZE: f32 = 16.0;
@@ -149,14 +148,6 @@ pub fn register(registry: &mut Registry) {
     #[cfg(feature = "nanite")]
     crate::components3d::register(registry);
     registry
-        .component_alias("Sprite2D", SPRITE_RENDERER)
-        .component_alias("Animator2D", ANIMATOR_2D)
-        .component_alias("Text2D", TEXT_2D)
-        .component_alias("Camera2D", CAMERA_CONTROLLER)
-        .component_alias("Tilemap2D", TILE_MAP)
-        .component_alias("RigidBody2D", PHYSICS_BODY)
-        .component_alias("ParticleEmitter2D", PARTICLE_EMITTER);
-    registry
         .register(spawn_point())
         .register(sprite_renderer())
         .register(animator())
@@ -176,8 +167,7 @@ pub fn register(registry: &mut Registry) {
     #[cfg(feature = "gameplay")]
     registry
         .register(physics_body())
-        .register(particle_emitter(PARTICLE_EMITTER))
-        .register(particle_emitter(PARTICLE_RENDERER));
+        .register(particle_emitter());
 }
 
 fn spawn_point() -> ComponentType<SpawnPoint2D> {
@@ -560,7 +550,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b| b.max_fall_speed,
             |b, v| b.max_fall_speed = v,
         )
-        .bool("StopsFlush", |b| b.stops_flush, |b, v| b.stops_flush = v)
+        .bool("CharacterContacts", |b| b.character_contacts, |b, v| b.character_contacts = v)
         .float("Friction", |b| b.friction, |b, v| b.friction = v)
         .bool(
             "Continuous",
@@ -568,9 +558,9 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b, v| b.continuous_collision = v,
         )
         .bool(
-            "PassesOneWay",
-            |b| b.passes_one_way,
-            |b, v| b.passes_one_way = v,
+            "IgnoreOneWay",
+            |b| b.ignore_one_way,
+            |b, v| b.ignore_one_way = v,
         )
         .int(
             "CollisionGroup",
@@ -752,6 +742,7 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
             |s| s.foreground_layer,
             |s, v| s.foreground_layer = v,
         )
+        .layered("ForegroundLayer", LayerUse::Number)
         .bool("Collision", |s| s.collision, |s, v| s.collision = v)
         .bool("CastShadows", |s| s.cast_shadows, |s, v| s.cast_shadows = v)
         .bool(
@@ -817,24 +808,20 @@ mod tests {
     fn canonical_v2_component_names_resolve() {
         let registry = Registry::standard();
         let mut names = vec![
-            "Transform2D", "Sprite2D", "Animator2D", "Text2D", "Camera2D", "Tilemap2D",
+            "Sprite2D", "Animator2D", "Text2D", "Camera2D", "Tilemap2D",
             "Collider2D", "Light2D", "AudioSource2D", "AudioListener2D", "SpawnPoint2D",
             "Hitbox2D", "Hurtbox2D", "CanvasLayer",
         ];
         names.extend(["RigidBody2D", "CharacterBody2D", "ParticleEmitter2D"]);
         for name in names {
-            // Transform2D is the entity's own spatial slot, not a registry component.
-            if name == "Transform2D" {
-                continue;
-            }
             assert!(registry.is_registered(name), "{name} does not resolve");
         }
         #[cfg(feature = "nanite")]
         for name in [
-            "NaniteMesh3D", "Animator3D", "BoneAttachment3D", "PrototypeBlock3D", "Material3D", "Ground3D", "GroundLayer3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
-            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
+            "Mesh3D", "Animator3D", "BoneAttachment3D", "PrototypeBlock3D", "Material3D", "Terrain3D", "TerrainLayer3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
+            "Environment3D", "ReflectionProbe3D", "LightProbeVolume3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
             "Joint3D",
-            "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D", "Footsteps3D", "StepSound3D", "Ragdoll3D", "Water3D", "Path3D", "River3D", "Weather",
+            "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D", "Footsteps3D", "FootstepSound3D", "Ragdoll3D", "Water3D", "Path3D", "River3D", "Weather",
         ] {
             assert!(registry.is_registered(name), "{name} does not resolve");
         }
@@ -1009,13 +996,17 @@ mod tests {
     }
 }
 
+/// A number of a document has 53 bits.
 #[cfg(feature = "gameplay")]
-fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::ParticleEmitter> {
+const MOST_SEED: u64 = (1 << 53) - 1;
+
+#[cfg(feature = "gameplay")]
+fn particle_emitter() -> ComponentType<crate::components2d::ParticleEmitter> {
     use crate::components2d::{ParticleEmitter, ParticleSpace};
-    ComponentType::new(name, || ParticleEmitter::new(1024))
+    ComponentType::new(PARTICLE_EMITTER, || ParticleEmitter::new(1024))
         .category("Particles")
-        .accepts("Maximum", PropertyKind::Int)
-        .accepts("Seed", PropertyKind::Text)
+        .accepts("MaxParticles", PropertyKind::Int)
+        .accepts("Seed", PropertyKind::Int)
         .accepts("Asset", PropertyKind::Text)
         .float(
             "Rate",
@@ -1096,18 +1087,16 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             |s, v| s.blend = blend_from(v),
         )
         .finish(|s, ctx, p| {
-            let capacity = props::find(p, "Maximum")
+            let capacity = props::find(p, "MaxParticles")
                 .map(props::read_uint)
                 .transpose()?
                 .unwrap_or(1024) as usize;
             if !(1..=1_048_576).contains(&capacity) {
-                return Err("Maximum must be between 1 and 1048576 particles".into());
+                return Err("'max_particles' must be between 1 and 1048576 particles".into());
             }
             let seed = match props::find(p, "Seed") {
-                Some(Value::String(text)) => {
-                    text.parse::<u64>().map_err(|_| "invalid particle seed")?
-                }
-                Some(value) => u64::from(props::read_uint(value)?),
+                Some(Value::Number(n)) if n.fract() == 0. && (0. ..=MOST_SEED as f64).contains(n) => *n as u64,
+                Some(_) => return Err(format!("a seed is a whole number from 0 to {MOST_SEED}")),
                 None => s.seed(),
             };
             if seed != s.seed() || capacity != s.simulator().maximum() {
@@ -1130,10 +1119,10 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
         })
         .extra(|_, _, s, out| {
             out.push((
-                "Maximum".into(),
+                "MaxParticles".into(),
                 Value::Number(s.simulator().maximum() as f64),
             ));
-            out.push(("Seed".into(), Value::String(s.seed().to_string())));
+            out.push(("Seed".into(), Value::Number((s.seed() & MOST_SEED) as f64)));
             if !s.texture_path.is_empty() {
                 out.push(("Asset".into(), Value::String(s.texture_path.clone())));
             }
@@ -1154,8 +1143,8 @@ mod emitter_tests {
             r#"scene 2d
             namespace Smoke;
             entity sparks {
-                ParticleRenderer2D particles {
-                    maximum: 32, seed: "18446744073709551615", rate: 60, speed: 50, direction: (1, 0),
+                ParticleEmitter2D particles {
+                    max_particles: 32, seed: 9007199254740991, rate: 60, speed: 50, direction: (1, 0),
                     gravity: (0, -12), lifetime: 2, space: local, start_color: (1, 0.5, 0),
                     end_color: (0, 0, 1, 0), start_emissive_strength: 0.5, end_emissive_strength: 0,
                     blend_mode: additive, sorting_layer: 7,
@@ -1184,7 +1173,7 @@ mod emitter_tests {
         assert!(report.is_clean(), "{report:?}");
         let emitter = copy.get::<ParticleEmitter>(copy.roots()[0]).unwrap();
         assert_eq!(emitter.count(), 0);
-        assert_eq!(emitter.seed(), u64::MAX);
+        assert_eq!(emitter.seed(), MOST_SEED);
         assert_eq!(emitter.simulator().maximum(), 32);
         assert_eq!(emitter.simulator().gravity(), Vec2::new(0., -12.));
         assert_eq!(

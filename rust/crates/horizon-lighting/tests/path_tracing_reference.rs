@@ -160,7 +160,7 @@ fn the_light_of_a_lamp_comes_off_a_red_wall_as_often_as_it_is_told_to() {
         lighting.add_occluder(Rect::new(0., 0., 16., 128.));
         lighting.add_light(Light2D {
             position: Vec2::new(80., 64.),
-            radius: 40.,
+            range: 40.,
             intensity: 2.0,
             ..Light2D::default()
         });
@@ -209,7 +209,7 @@ fn metal_shines_chalk_does_not_and_the_maps_say_where() {
         let mut lighting = dark(LightingMode::Direct);
         lighting.add_light(Light2D {
             position: Vec2::new(64., 64.),
-            radius: 120.,
+            range: 120.,
             intensity: 0.5,
             ..Light2D::default()
         });

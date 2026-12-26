@@ -242,7 +242,7 @@ fn a_game_has_what_its_conditions_ask_for() {
     const FAIR: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false } }";
     // Those who make it may cheat, and those who test it have what is for looking into it.
     const BOTH: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false },
-        run: { options: { cheats: true }, history: 60s }, build: { debug: true, states: true } }";
+        run: { options: { cheats: true }, history: 60s }, build: { debug: true, snapshots: true } }";
     let plays = [(CHEATS, false, true, true), (FAIR, true, false, false), (BOTH, false, true, true), (BOTH, true, false, true)];
     for (manifest, published, cheats, debug) in plays {
         let mut project = ScriptProject::scan(&files(manifest, SWITCHED));
@@ -254,7 +254,7 @@ fn a_game_has_what_its_conditions_ask_for() {
             (true, _) => 60,
             _ => 30,
         };
-        assert_eq!((own.history.as_secs(), own.states), (seconds, debug));
+        assert_eq!((own.history.as_secs(), own.snapshots), (seconds, debug));
         let mut hosts = vec![GameplayHost::for_project(project.clone(), None).unwrap()];
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         {

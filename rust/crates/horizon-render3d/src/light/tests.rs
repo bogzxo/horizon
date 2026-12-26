@@ -1373,7 +1373,7 @@ fn far_ground_does_not_shade_itself() {
             FAR_OFFSET.set(grows);
             let mut stage = Stage::new(&rig, gi_view([640, 360], camera, GiMode::Off));
             let settings = &mut stage.world.views[0].settings;
-            (settings.taa, settings.gtao, settings.detail_distance) = (false, false, 30.0);
+            (settings.taa, settings.gtao, settings.lod_distance) = (false, false, 30.0);
             let hill = stage.cook(&primitives::sphere(1.0, 192));
             let grey = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
             stage.place(hill, Vec3::new(0.0, -60.0, -400.0), Quat::IDENTITY, Vec3::splat(160.0), grey);

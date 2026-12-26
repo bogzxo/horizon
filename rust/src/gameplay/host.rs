@@ -3,7 +3,7 @@
 //!
 //! A script sees the world through plain heap objects the host keeps in step with it. `me` is
 //! the owner's entity view, `nodes` its named descendants, `scene` every named entity. A view
-//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tag`, and a field for
+//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tags`, and a field for
 //! each sibling component, by instance name. Before the hooks of a tick the host copies what the
 //! world changed into the views, after them it copies what the scripts changed back. Everything
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
@@ -38,7 +38,7 @@ use horizon_ui::layout_script::Said;
 
 use super::{
     binding::{ScriptBinding, register_script_types},
-    convert::{from_vm, has_unit_of, shortest, to_vm},
+    convert::{from_vm, has_unit_of, shortest, to_typed, to_vm},
     native::{self, NativeImage, ScriptTier, fetch},
     plane2d::{self, Kind2D},
     project::ScriptProject,
@@ -92,7 +92,9 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
+mod kinds;
 use names::Names;
+use kinds::Kinds;
 #[cfg(feature = "nanite")]
 mod weather;
 #[cfg(feature = "nanite")]
@@ -250,7 +252,7 @@ struct Shadow {
     rotation: f32,
     scale: Vec2,
     enabled: bool,
-    tag: String,
+    tags: Vec<String>,
 }
 
 /// What the host knows of a mirrored component type, worked out the first time one is viewed.
@@ -333,8 +335,8 @@ struct Slots {
     rotation: usize,
     scale: usize,
     enabled: usize,
-    tag: usize,
-    at: usize,
+    tags: usize,
+    pose_position: usize,
     pose_rotation: usize,
     pose_scale: usize,
 }
@@ -417,10 +419,16 @@ impl View {
     }
 }
 
-/// Whether one of the first fields of a view is a list, as a vector may be written.
+/// Whether one of the first fields of a view is a list, as a vector may be written. The tags are one that nobody can
+/// change.
 fn holds_list(heap: &Heap, object: Handle<Object>) -> bool {
     let is_list = |value: &Value| matches!(value, Value::List(_) | Value::Tuple(_));
-    heap.object(object).is_ok_and(|fields| fields.iter().any(|(_, value)| is_list(value)))
+    heap.object(object).is_ok_and(|fields| fields.iter().any(|(name, value)| is_list(value) && name.as_str() != "tags"))
+}
+
+/// The tags of an entity as a script sees them, a list that it can't change.
+fn shown_tags(heap: &mut Heap, tags: &[String]) -> Result<Value, Trap> {
+    Ok(Value::Tuple(heap.list_from(tags.iter().map(|tag| Value::Text(tag.as_str().into())).collect())?))
 }
 
 /// Asks for the lines that these values are in, a few hundred bytes at most.
@@ -639,7 +647,7 @@ struct Globals {
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
     pipeline: Handle<Object>,
-    /// `pipeline3d`, the view of the scene's `WorldEnvironment3D`, in a 3D project.
+    /// `pipeline3d`, the view of the scene's `Environment3D`, in a 3D project.
     #[cfg(feature = "nanite")]
     pipeline3d: Option<Handle<Object>>,
     /// `weather`, the weather of the scene as it is now, in a 3D project.
@@ -724,6 +732,7 @@ pub struct GameplayHost {
     above: Above,
     changes: Changes,
     names: Names,
+    kinds: Kinds,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -789,9 +798,9 @@ impl Named {
 struct Named3D {
     pipeline: bool,
     weather: bool,
-    /// The weight of a body.
-    weight: bool,
-    made_of: bool,
+    /// `total_mass` of a body.
+    total_mass: bool,
+    surface: bool,
 }
 
 #[cfg(feature = "nanite")]
@@ -799,7 +808,7 @@ impl Named3D {
     fn of(sources: &[ScriptSource]) -> Self {
         let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         let named = |name| sources.iter().any(|source| source.text.contains(name));
-        Self { pipeline: used("pipeline3d"), weather: used("weather"), weight: named("weight"), made_of: named("made_of") }
+        Self { pipeline: used("pipeline3d"), weather: used("weather"), total_mass: named("total_mass"), surface: named("surface") }
     }
 }
 
@@ -1126,7 +1135,7 @@ fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Progra
     let enums = program.enums();
     let takes_names = |ty: &Option<String>| {
         let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
-        matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+        matches!(ty, "tag" | "tags" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
     };
     let behaviours = catalog.behaviours.iter().map(|behaviour| {
         let fields = &behaviour.def.parameters;
@@ -1415,7 +1424,7 @@ impl GameplayHost {
         let space = Space::default();
         #[cfg(feature = "nanite")]
         if is_3d {
-            space.hands.borrow_mut().tells_kinds = named.space.made_of;
+            space.hands.borrow_mut().tells_kinds = named.space.surface;
             space.hands.borrow_mut().set_layers(layers.as_slice().into());
             physics3d::install(&mut vm)?;
         }
@@ -1490,6 +1499,7 @@ impl GameplayHost {
             above: Above::default(),
             changes: Changes::default(),
             names: Names::default(),
+            kinds: Kinds::default(),
             everything: false,
             other_entities: true,
             sounds,
@@ -1559,9 +1569,11 @@ impl GameplayHost {
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
-        // The tag index is a real map whatever its declared element type compiles to.
-        let by_tag = heap.alloc_map()?;
-        heap.set_field(world_view, "by_tag", Value::Map(by_tag))?;
+        // The indices are real maps whatever their declared element types compile to.
+        for index in ["by_tag", "by_kind"] {
+            let map = heap.alloc_map()?;
+            heap.set_field(world_view, index, Value::Map(map))?;
+        }
         let scene = heap.alloc_object()?;
         close(heap, scene, "scene")?;
         heap.set_field(anchor, "scene", Value::Object(scene))?;
@@ -1845,7 +1857,11 @@ impl GameplayHost {
             }
             3 => self.deliver_figures(world),
             4 => self.deliver_tasks(world),
-            5 => self.resume_ready(world),
+            5 => {
+                let ready = self.resume_ready(world);
+                // A stop among the timers still leaves the started calls to do.
+                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
+            }
             6 => self.run_enable_changes(world, 0),
             7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
             _ => Ok(()),
@@ -2045,6 +2061,8 @@ impl GameplayHost {
                 }
                 Ok(Value::Null)
             }
+            // A mistake in a started call is one of its task. Whoever waits for it hears of it.
+            Err(_) if self.vm.fail_started() => Ok(Value::Null),
             Err(trap) => {
                 let mut fault = self.fault_of(hook, owner.map(|i| &self.state.instances[i]));
                 if self.vm.fault().is_none() {
@@ -2134,6 +2152,7 @@ impl GameplayHost {
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
             heap.push(alive, Value::Null)?;
         }
+        let mut untagged: Option<Value> = None;
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
@@ -2146,7 +2165,12 @@ impl GameplayHost {
             let name = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
             heap.set_field(handle, "name", Value::Text(name.as_str().into()))?;
             heap.set_field(handle, "enabled", Value::Bool(true))?;
-            heap.set_field(handle, "tag", Value::Text("".into()))?;
+            // Most have none, and those that come together share the list that says so.
+            let none = match &untagged {
+                Some(none) => none.clone(),
+                None => untagged.insert(shown_tags(heap, &[])?).clone(),
+            };
+            heap.set_field(handle, "tags", none)?;
             heap.set_field(handle, "pose", Value::Object(pose))?;
             close(heap, handle, if self.is_3d { "Entity" } else { "me" })?;
             close(heap, pose, if self.is_3d { "Pose3D" } else { "Pose" })?;
@@ -2231,7 +2255,7 @@ impl GameplayHost {
             && let Some(view) = self.state.views.get(&id)
             && !view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Environment))
         {
-            self.add_component_view(world, id, "environment", "Horizon.Rendering.WorldEnvironment3D")?;
+            self.add_component_view(world, id, "environment", "Horizon.Rendering.Environment3D")?;
         }
         Ok(())
     }
@@ -2374,7 +2398,7 @@ impl GameplayHost {
         Some(ty)
     }
 
-    /// Puts the entities that came, went or have another name or tag now where scripts look for them.
+    /// Puts the entities that came, went or have another name or other tags now where scripts look for them.
     fn show_names(&mut self) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
         let Some(Value::Object(scene)) = heap.object(self.globals.anchor)?.get("scene").cloned() else {
@@ -2388,7 +2412,8 @@ impl GameplayHost {
             Value::Object(object) => Some(object.to_bits()),
             _ => None,
         });
-        self.names.show(heap, &self.state.views, scene, by_tag, scripts)
+        self.names.show(heap, &self.state.views, scene, by_tag, scripts)?;
+        self.show_kinds()
     }
 
     /// Brings the `nodes` of those instances up to date below whose entity something came, went or was renamed.
@@ -2475,7 +2500,7 @@ impl GameplayHost {
     /// Copies what the world changed since the last tick into the views. An entity nothing
     /// happened to costs a comparison: no heap write and no allocation.
     ///
-    /// `at`, `rotation` and `scale` are the entity's own, relative to its parent, because
+    /// `position`, `rotation` and `scale` are the entity's own, relative to its parent, because
     /// that is what [`writeback`](Self::writeback) sets. `world_position` is the resolved one.
     fn refresh_views(&mut self, world: &World) -> Result<(), ScriptFault> {
         if self.everything {
@@ -2548,8 +2573,8 @@ impl GameplayHost {
                 };
                 if !same_vec(shadow.position, local.position) {
                     let v = vec2(local.position);
-                    put(heap, handle, &mut slots.position, "at", v.clone())?;
-                    put(heap, pose, &mut slots.at, "at", v)?;
+                    put(heap, handle, &mut slots.position, "position", v.clone())?;
+                    put(heap, pose, &mut slots.pose_position, "position", v)?;
                     shadow.position = local.position;
                 }
                 if !same_vec(shadow.world_position, world_position) {
@@ -2569,12 +2594,15 @@ impl GameplayHost {
                     shadow.scale = local.scale;
                 }
             }
-            debug_assert!(!same || shadow.tag == entity.tag);
-            if shadow.enabled != enabled || !same && shadow.tag != entity.tag {
+            if shadow.enabled != enabled {
                 put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(enabled))?;
-                put(heap, handle, &mut slots.tag, "tag", Value::Text(entity.tag.as_str().into()))?;
                 shadow.enabled = enabled;
-                shadow.tag.clone_from(&entity.tag);
+            }
+            debug_assert!(!same || shadow.tags == entity.tags);
+            if !same && shadow.tags != entity.tags {
+                let tags = shown_tags(heap, &entity.tags)?;
+                put(heap, handle, &mut slots.tags, "tags", tags)?;
+                shadow.tags.clone_from(&entity.tags);
             }
             if known {
                 // It had no list in it, and the host wrote none.
@@ -2596,14 +2624,14 @@ impl GameplayHost {
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
                 #[cfg(feature = "nanite")]
-                if self.named.space.weight
+                if self.named.space.total_mass
                     && comp.ty.kind3d == Some(Kind3D::Rigid)
                     && let Some(physics) = world.resources.get::<Physics3D>()
                 {
                     restless = true;
                     let now = physics.weight(id).unwrap_or(0.0);
-                    if heap.object(comp.handle)?.get("weight").and_then(read_f32) != Some(now) {
-                        heap.set_field(comp.handle, "weight", Value::F32(now))?;
+                    if heap.object(comp.handle)?.get("total_mass").and_then(read_f32) != Some(now) {
+                        heap.set_field(comp.handle, "total_mass", Value::F32(now))?;
                     }
                 }
                 #[cfg(feature = "nanite")]
@@ -2759,7 +2787,7 @@ impl GameplayHost {
                     "clip" => *value = Doc::String(clip.clone()),
                     "playing" => *value = Doc::Bool(true),
                     "blend" => *value = Doc::String(String::new()),
-                    "blend_share" => *value = Doc::Number(0.0),
+                    "blend_weight" => *value = Doc::Number(0.0),
                     _ => {}
                 }
             }
@@ -2835,8 +2863,8 @@ impl GameplayHost {
             }
             Some(now).filter(|now| !same_vec(*now, was))
         };
-        let at = pose.and_then(|p| peek(p, &mut slots.at, "at"));
-        let position = peek(fields, &mut slots.position, "at");
+        let at = pose.and_then(|p| peek(p, &mut slots.pose_position, "position"));
+        let position = peek(fields, &mut slots.position, "position");
         if let Some(v) = changed_vec([at, position], shadow.position) {
             next_position = v;
         }
@@ -3010,8 +3038,8 @@ impl GameplayHost {
         shadow.scale = next_scale;
         if pos_changed {
             let v = vec2(next_position);
-            let _ = put(heap, handle, &mut slots.position, "at", v.clone());
-            let _ = put(heap, pose, &mut slots.at, "at", v);
+            let _ = put(heap, handle, &mut slots.position, "position", v.clone());
+            let _ = put(heap, pose, &mut slots.pose_position, "position", v);
         }
         if pos_changed || wpos_changed {
             shadow.world_position = world.world_position(id).unwrap_or(next_world_position);
@@ -3059,10 +3087,10 @@ impl GameplayHost {
             comp.set_shadow(props);
         }
         if all_shown && let Some(entity) = world.entity(id) {
-            // Whoever changed the world while the scripts were stopped may have given it another name or tag, and
+            // Whoever changed the world while the scripts were stopped may have given it another name or other tags, and
             // nobody looks at those again once this is known.
             self.names.note(id, entity);
-            if shadow.tag == entity.tag {
+            if shadow.tags == entity.tags {
                 *known = world.changed(id);
             }
         }
@@ -3248,8 +3276,8 @@ impl GameplayHost {
                 let View { handle, pose, slots, .. } = view;
                 let heap = vm.heap_mut();
                 let at = vec2(local);
-                let _ = put(heap, *handle, &mut slots.position, "at", at.clone());
-                let _ = put(heap, *pose, &mut slots.at, "at", at);
+                let _ = put(heap, *handle, &mut slots.position, "position", at.clone());
+                let _ = put(heap, *pose, &mut slots.pose_position, "position", at);
                 let _ = put(heap, *handle, &mut slots.world_position, "world_position", vec2(place));
                 let _ = heap.set_field(body, "velocity", vec2(velocity));
                 let _ = heap.set_field(body, "_grounded", Value::Bool(floor));
@@ -3289,6 +3317,8 @@ impl GameplayHost {
         for (id, fields) in given {
             self.take_given(id, &fields);
         }
+        // The components first, so that every `on ready` finds all of them.
+        pending.sort_by_key(|(_, name, ..)| self.catalog.behaviours.iter().any(|behaviour| behaviour.name == *name));
         let pending = pending.into_iter().map(|(entity, name, authored, _)| (entity, name, authored));
         self.bind_all(world, pending.collect())
     }
@@ -3312,6 +3342,13 @@ impl GameplayHost {
     }
 
     fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
+        let ty = self.type_of_field(index, name).ok_or("there is no such field")?;
+        has_unit_of(value, ty.as_deref())?;
+        self.set_field_of(object, name, value, ty.as_deref())
+    }
+
+    /// What an instance declares its field `name` as, or `None` if it has no such field.
+    fn type_of_field(&self, index: usize, name: &str) -> Option<Option<String>> {
         let type_name = &*self.state.instances[index].type_name;
         let of_behaviour = self.catalog.behaviours.iter().find(|b| b.name == *type_name).and_then(|behaviour| {
             let mut parameters = behaviour.def.parameters.iter();
@@ -3321,29 +3358,24 @@ impl GameplayHost {
             let component = self.catalog.components.iter().find(|c| c.name == *type_name)?;
             Some(component.fields.iter().find(|(field, _)| field == name)?.1.clone())
         };
-        let ty = of_behaviour.or_else(of_component).ok_or("there is no such field")?;
-        if let Some(case) = ty.as_deref().map_or(Ok(None), |ty| self.enum_case(ty, value))? {
-            let heap = self.vm.heap_mut();
-            let sealed = heap.alloc_object().map_err(|t| t.to_string())?;
-            heap.seal_object(sealed, &case, None).map_err(|t| t.to_string())?;
-            return heap.set_field(object, name, Value::Object(sealed)).map_err(|t| t.to_string());
-        }
-        has_unit_of(value, ty.as_deref()).map_err(|t| t.to_string())?;
-        self.set_field_of(object, name, value, ty.as_deref()).map_err(|t| t.to_string())
+        of_behaviour.or_else(of_component)
     }
 
     /// Sets a field of a script to what a document says. Without a type it keeps the one its value has.
-    fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), Trap> {
-        let value = match (self.vm.heap().object(object)?.get(name), value) {
+    fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), String> {
+        let trap = |trap: Trap| trap.to_string();
+        let value = match (self.vm.heap().object(object).map_err(trap)?.get(name), value) {
             (Some(Value::F32(_)), Doc::Number(n)) => Value::F32(*n as f32),
             (Some(Value::F64(_)), Doc::Number(n)) => Value::F64(*n),
             (Some(Value::Int(_)), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
             // Hex sends the number alone.
             (Some(Value::Degrees(_)), Doc::Number(n)) => Value::Degrees(*n),
-            _ => to_vm(self.vm.heap_mut(), value, ty)?,
+            _ => {
+                let program = self.vm.shared_program().clone();
+                to_typed(self.vm.heap_mut(), value, ty, program.enums())?
+            }
         };
-        self.vm.heap_mut().set_field(object, name, value)?;
-        Ok(())
+        self.vm.heap_mut().set_field(object, name, value).map_err(trap)
     }
 
     fn bind_all(
@@ -3375,6 +3407,10 @@ impl GameplayHost {
             .get::<ComponentNames>(entity)
             .and_then(|names| names.name_of(type_name).map(str::to_owned))
             .unwrap_or_else(|| crate::assets2d::snake(type_name));
+        if self.catalog.behaviours.iter().any(|behaviour| behaviour.name == type_name) {
+            let shown = self.show_kinds();
+            self.trap(shown, "host", None)?;
+        }
         self.state.next_instance += 1;
         let id = self.state.next_instance;
         if let Some(binding) = world
@@ -3416,6 +3452,9 @@ impl GameplayHost {
         })();
         self.trap(set, "host", Some(&instance))?;
         let entity = instance.entity;
+        if instance.kind == Kind::Component {
+            self.kinds.changed(&instance.type_name);
+        }
         self.state.instances.push(instance);
         let index = self.state.instances.len() - 1;
         if self.state.instances[index].kind == Kind::Behaviour {
@@ -3454,6 +3493,12 @@ impl GameplayHost {
             let mutable = heap.alloc_object()?;
             for (k, v) in fields {
                 heap.set_field(mutable, &k, v)?;
+            }
+            // `world.all(SpawnPoint)` gives components alone, and most scripts want to know where one is.
+            if heap.object(mutable)?.get("entity").is_none()
+                && let Some(view) = self.state.views.get(&instance.entity)
+            {
+                heap.set_field(mutable, "entity", Value::Object(view.handle))?;
             }
             close(heap, mutable, "")?;
             Ok(Value::Object(mutable))
@@ -3494,23 +3539,12 @@ impl GameplayHost {
                     }
                 }
             }
-            let cases: Vec<Option<String>> = behaviour
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    let given = authored.iter().find(|(k, _)| *k == parameter.name);
-                    match (parameter.ty.as_deref(), given) {
-                        (Some(ty), Some((_, value))) => self.enum_case(ty, value),
-                        _ => Ok(None),
-                    }
-                })
-                .collect::<Result<_, _>>()
-                .map_err(&fail)?;
             let brought = self.brought(world, entity, &behaviour);
+            let program = self.vm.shared_program().clone();
             let heap = self.vm.heap_mut();
             let mut params = Vec::new();
             let mut supplied = Vec::new();
-            for (parameter, case) in behaviour.parameters.iter().zip(cases) {
+            for parameter in &behaviour.parameters {
                 if let Some((_, value)) = brought.iter().find(|(name, _)| *name == parameter.name) {
                     params.push(value.clone());
                     supplied.push(true);
@@ -3518,19 +3552,9 @@ impl GameplayHost {
                 }
                 let given = authored.iter().find(|(k, _)| *k == parameter.name);
                 match given {
-                    Some(_) if let Some(case) = case => {
-                        let value = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
-                        heap.seal_object(value, &case, None).map_err(|t| fail(t.to_string()))?;
-                        params.push(Value::Object(value));
-                        supplied.push(true);
-                    }
                     Some((_, value)) => {
-                        has_unit_of(value, parameter.ty.as_deref())
-                            .map_err(|t| fail(format!("{}: {t}", parameter.name)))?;
-                        params.push(
-                            to_vm(heap, value, parameter.ty.as_deref())
-                                .map_err(|t| fail(format!("{}: {t}", parameter.name)))?,
-                        );
+                        let value = to_typed(heap, value, parameter.ty.as_deref(), program.enums());
+                        params.push(value.map_err(|why| fail(format!("{}: {why}", parameter.name)))?);
                         supplied.push(true);
                     }
                     None if parameter.default.is_some() => {
@@ -3593,6 +3617,7 @@ impl GameplayHost {
         if let Some(comp_def) = self.catalog.components.iter().find(|c| c.name == type_name) {
             let make = comp_def.factory;
             let field_types = comp_def.fields.clone();
+            let program = self.vm.shared_program().clone();
             let heap = self.vm.heap_mut();
             let object_handle = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
             for (name, value) in authored {
@@ -3600,9 +3625,8 @@ impl GameplayHost {
                     .iter()
                     .find(|(k, _)| k == name)
                     .and_then(|(_, ty)| ty.as_deref());
-                has_unit_of(value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
-                let converted =
-                    to_vm(heap, value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
+                let converted = to_typed(heap, value, ty, program.enums());
+                let converted = converted.map_err(|why| fail(format!("{name}: {why}")))?;
                 heap.set_field(object_handle, name, converted)
                     .map_err(|t| fail(t.to_string()))?;
             }
@@ -3623,27 +3647,6 @@ impl GameplayHost {
             return Ok((instance, make, vec![arg]));
         }
         Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
-    }
-
-    /// The case of the enum `ty` that a document means by the text `value`: what the program calls it. `None`
-    /// when `ty` is something else.
-    fn enum_case(&self, ty: &str, value: &Doc) -> Result<Option<String>, String> {
-        let ty = ty.trim().trim_end_matches('?');
-        let Doc::String(text) = value else { return Ok(None) };
-        let mut enums = self.vm.program().enums().iter().filter(|e| e.name == ty).peekable();
-        if enums.peek().is_none() {
-            return Ok(None);
-        }
-        // `CameraMode.first_person` is the same as `first_person`.
-        let name = text.strip_prefix(ty).and_then(|rest| rest.strip_prefix('.')).unwrap_or(text);
-        let mut cases = Vec::new();
-        for case in enums.flat_map(|e| &e.variants).filter(|case| case.payload_types.is_empty()) {
-            if case.name == name {
-                return Ok(Some(case.identity.clone()));
-            }
-            cases.push(case.name.as_str());
-        }
-        Err(format!("{ty} has no case '{name}', it has {}", cases.join(", ")))
     }
 
     /// The hooks the behaviour `type_name` defines, as [`Instance::hooks`] keeps them.
@@ -3811,7 +3814,7 @@ impl GameplayHost {
                     heap.set_field(event, "knockback", vec2(hit.knockback))?;
                     let source = self.state.views.get(&hit.source).map(|view| Value::Object(view.handle));
                     heap.set_field(event, "source", source.unwrap_or(Value::Null))?;
-                    close(heap, event, "Strike2D")?;
+                    close(heap, event, "HitInfo2D")?;
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
@@ -3901,7 +3904,7 @@ impl GameplayHost {
         side: f32,
     ) -> Result<(), Halt> {
         let fields = |host: &Self| [
-            ("made_of", host.space.hands.borrow().made_of(world, other, contact.point)),
+            ("surface", host.space.hands.borrow().made_of(world, other, contact.point)),
             ("began", Value::Bool(contact.phase == ContactPhase3D::Began)),
             ("sensor", Value::Bool(contact.sensor)),
             ("point", view3d::vec3(contact.point)),
@@ -3964,7 +3967,7 @@ impl GameplayHost {
     }
 
     /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
-    /// fell or got up, in their `on_limp`.
+    /// fell or got up, in their `on_ragdoll`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -3978,7 +3981,7 @@ impl GameplayHost {
         }
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<RagdollChanges3D>() {
-            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_limp", state.name().to_owned())));
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_ragdoll", state.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)
@@ -4043,6 +4046,20 @@ impl GameplayHost {
         self.resume_tasks()
     }
 
+    /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
+    /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
+    /// which its time ends was in time.
+    fn deliver_started(&mut self) -> Result<(), Halt> {
+        while self.vm.deliver_started() {
+            let ran = self.resume_tasks();
+            self.or_later(ran, || Todo::Started)?;
+            // Those that lost or were late wait for nothing more.
+            let vm = &self.vm;
+            self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
+        }
+        Ok(())
+    }
+
     /// Resumes what waited for the tasks that were delivered, in the order of the tasks.
     fn resume_tasks(&mut self) -> Result<(), Halt> {
         while let Some(handle) = self.vm.due_task() {
@@ -4075,13 +4092,7 @@ impl GameplayHost {
         // What it goes on with may have changed since, and that is not the fault of the game.
         if let Err(Halt::Fault(fault)) = &ran
             && outdated
-            && self.vm.fault().is_some_and(|fault| {
-                use hidl_runtime::vm::Reason as R;
-                matches!(
-                    fault.reason,
-                    R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::Missing { .. } | R::FunctionRemoved | R::Overtaken
-                )
-            })
+            && self.vm.fault().is_some_and(|fault| fault.reason.is_from_a_change())
         {
             let ended = format!("a routine that waited while its script was changed has ended: {fault}\n");
             self.output.push_str(&ended);
@@ -4091,7 +4102,7 @@ impl GameplayHost {
         ran
     }
 
-    /// Resumes every `await wait(..)` / `await next_tick` whose time has come, in the order
+    /// Resumes every `await 2s` / `await next_tick` whose time has come, in the order
     /// the waits were made. Coroutines of destroyed entities are cancelled instead.
     fn resume_ready(&mut self, world: &World) -> Result<(), Halt> {
         let ready: Vec<_> = self.vm.ready_timers().collect();
@@ -4112,6 +4123,10 @@ impl GameplayHost {
         let mut from = 0;
         let mut result = Ok(());
         for (at, &handle) in ready.iter().enumerate() {
+            // One that ran before it in this tick may have ended it. Its place goes at the end, as the places are counted.
+            if self.vm.waiting_on(handle).is_none() {
+                continue;
+            }
             // What a resumed coroutine waits for next is added behind `taken`.
             let suspended = &self.state.suspended;
             let is = |i: &usize| !taken.get(*i).is_some_and(|t| *t) && suspended[*i].0 == handle;
@@ -4134,10 +4149,10 @@ impl GameplayHost {
                 break;
             }
         }
-        let mut position = 0;
-        self.state.suspended.retain(|_| {
+        let (vm, mut position) = (&self.vm, 0);
+        self.state.suspended.retain(|&(handle, _)| {
             position += 1;
-            !taken.get(position - 1).is_some_and(|t| *t)
+            !taken.get(position - 1).is_some_and(|t| *t) && vm.waiting_on(handle).is_some()
         });
         result
     }
@@ -4368,7 +4383,14 @@ impl GameplayHost {
             let _ = heap.remove_field(anchor, &format!("i{id}"));
             let _ = heap.remove_field(anchor, &format!("n{id}"));
         }
-        self.state.instances.retain(|i| !ids.contains(&i.id));
+        let kinds = &mut self.kinds;
+        self.state.instances.retain(|instance| {
+            let stays = !ids.contains(&instance.id);
+            if !stays && instance.kind == Kind::Component {
+                kinds.changed(&instance.type_name);
+            }
+            stays
+        });
         Ok(())
     }
 
@@ -4653,7 +4675,7 @@ impl GameplayHost {
         self.named = named;
         #[cfg(feature = "nanite")]
         {
-            self.space.hands.borrow_mut().tells_kinds = named.space.made_of;
+            self.space.hands.borrow_mut().tells_kinds = named.space.surface;
         }
     }
 
@@ -4750,7 +4772,10 @@ impl GameplayHost {
             return Err(missing());
         };
         heap.object(object)?.get(field).ok_or_else(missing)?;
-        self.set_field_of(object, field, value, None)?;
+        let index = self.state.instances.iter().position(|instance| instance.object == Value::Object(object));
+        let ty = index.and_then(|index| self.type_of_field(index, field)).flatten();
+        let set = self.set_field_of(object, field, value, ty.as_deref());
+        set.map_err(|why| GameplayError::Reload(format!("{instance}.{field}: {why}")))?;
         self.ring.is_touched = true;
         Ok(())
     }
@@ -5142,7 +5167,7 @@ fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
 const CONSTRUCT: &str = "construct";
 
 /// The component behind `me.body`.
-const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
+const BODY: &str = "Horizon.Physics.CharacterBody2D";
 
 impl CompView {
     /// Takes new property values. The names nearly always stay the same, and then so do the

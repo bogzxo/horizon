@@ -472,14 +472,7 @@ fn documents(names: &[String]) -> (Vec<Named>, Vec<Named>) {
 
 /// The scenes and prefabs that a store has now, which a game that is being worked on can get while it runs.
 pub(super) fn documents_in(store: &ContentStore) -> (Vec<Named>, Vec<Named>) {
-    let (mut names, mut folders) = (Vec::new(), vec![String::new()]);
-    while let Some(folder) = folders.pop() {
-        names.extend(store.enumerate_files(&folder, "*.hor", false).into_iter().map(|path| path.replace('\\', "/")));
-        let inner = store.enumerate_dirs(&folder).into_iter().map(|path| path.replace('\\', "/"));
-        folders.extend(inner.filter(|path| !files::is_left_out(path.rsplit('/').next().unwrap_or(path))));
-    }
-    names.sort();
-    documents(&names)
+    documents(&crate::assets2d::hor_files(store))
 }
 
 #[cfg(test)]

@@ -435,11 +435,11 @@ fn a_sound_outlives_the_entity_that_asked_for_it() {
     let mut game = Game::new(
         r#"behaviour Probe {
     on fixed_tick(dt) {
-        play_sound("assets/tone.wav", at: me.at, volume: 0.5);
+        play_sound("assets/tone.wav", at: me.position, volume: 0.5);
         destroy(me);
     }
 }"#,
-        "entity Probe { at: (10, 0), Probe probe {} }",
+        "entity Probe { position: (10, 0), Probe probe {} }",
     );
     game.host.record_history(60);
     game.step();
@@ -451,9 +451,9 @@ fn a_sound_outlives_the_entity_that_asked_for_it() {
 }
 
 /// A floor from -100 to 100 whose upper edge is at 0, a wall whose left edge is at 40, and the one who asks.
-const ROOM: &str = r#"entity Probe { at: (0, 10), Collider2D hull { size: (8, 8) }, Probe probe {} }
-    entity Floor { at: (0, -10), Collider2D box { size: (200, 20) } }
-    entity Wall { at: (50, 20), Collider2D box { size: (20, 40) } }"#;
+const ROOM: &str = r#"entity Probe { position: (0, 10), Collider2D hull { size: (8, 8) }, Probe probe {} }
+    entity Floor { position: (0, -10), Collider2D box { size: (200, 20) } }
+    entity Wall { position: (50, 20), Collider2D box { size: (20, 40) } }"#;
 
 #[test]
 fn a_script_looks_with_rays_and_circles() {
@@ -465,10 +465,10 @@ fn a_script_looks_with_rays_and_circles() {
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick != 3 { return; }
-        let wall = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
-        let none = physics2d.raycast(me.at, vec2(1.0, 0.0), 30.0);
+        let wall = physics2d.raycast(me.position, vec2(1.0, 0.0), 100.0);
+        let none = physics2d.raycast(me.position, vec2(1.0, 0.0), 30.0);
         this.seen = $"{wall.entity.name} {wall.distance} {wall.normal.x} {none == null}";
-        for thing in physics2d.overlap(me.at, 45.0) { this.near += thing.name + " "; }
+        for thing in physics2d.overlap(me.position, 45.0) { this.near += thing.name + " "; }
     }
 }"#,
         ROOM,
@@ -488,7 +488,7 @@ behaviour Probe {
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick != 3 { return; }
-        this.shorten(physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0));
+        this.shorten(physics2d.raycast(me.position, vec2(1.0, 0.0), 100.0));
         this.sink(Spot { height: 1.0 });
     }
     // What the compiler can follow it refuses itself.
@@ -603,13 +603,13 @@ fn a_script_finds_the_place_under_the_pointer() {
     var seen: text = "";
     on fixed_tick(dt) {
         let view = scene.Camera.view;
-        let goal = view.place(input.pointer());
-        let back = view.project(goal);
+        let goal = view.screen_to_world(input.pointer());
+        let back = view.world_to_screen(goal);
         this.seen = $"{round(goal.x)} {round(goal.y)} {round(back.x * 10.0)} {round(back.y * 10.0)}";
     }
 }"#,
         r#"entity Probe { Probe probe {} }
-        entity Camera { at: (100, 50), Camera2D view { viewport: (320, 180), zoom: 1 } }"#,
+        entity Camera { position: (100, 50), Camera2D view { viewport: (320, 180), zoom: 1 } }"#,
     );
     let input = TickInput::default().with("pointer_x", 1.0, false, false).with("pointer_y", -0.5, false, false);
     game.host.step(&mut game.world, DT, &input).unwrap();
@@ -627,7 +627,7 @@ fn a_script_shakes_bursts_and_pushes_and_again_after_going_back() {
         scene.Camera.view.shake(6.0, 300ms);
         scene.Sparks.sparks.burst(20);
         scene.Sparks.sparks.burst(5);
-        scene.Crate.body.push(vec2(30.0, 0.0));
+        scene.Crate.body.apply_impulse(vec2(30.0, 0.0));
     }
 }"#,
         r#"entity Probe { Probe probe {} }
@@ -723,8 +723,8 @@ fn going_back_leads_into_the_middle_of_a_tween() {
     var tick: int = 0;
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 1 { tween(scene.Gate.at, to: vec2(0.0, 64.0), time: 1s); }
-        if this.tick == 40 { tween(scene.Gate.at, to: vec2(0.0, 0.0), time: 500ms); }
+        if this.tick == 1 { tween(scene.Gate.position, to: vec2(0.0, 64.0), time: 1s); }
+        if this.tick == 40 { tween(scene.Gate.position, to: vec2(0.0, 0.0), time: 500ms); }
         if this.tick == 60 { destroy(scene.Gate); }
     }
 }"#,
@@ -779,7 +779,7 @@ fn a_tween_is_a_task() {
         this.say($"replaced {got_there} at ");
     }
     func gate() {
-        let got_there = await tween(scene.Gate.at, to: vec2(0.0, 64.0), time: 10s);
+        let got_there = await tween(scene.Gate.position, to: vec2(0.0, 64.0), time: 10s);
         this.say($"gone {got_there} at ");
     }
 }"#,
@@ -882,7 +882,7 @@ fn a_tick_with_many_tweens_does_not_allocate() {
 #[test]
 fn the_history_has_no_copies_of_what_stays_the_same() {
     let still = (0..300).map(|n| {
-        format!("entity S{n} {{ at: ({n}, 9), Sprite2D sprite {{ asset: \"assets/wide.png\" }}, Text2D label {{ text: \"still\" }} }}\n")
+        format!("entity S{n} {{ position: ({n}, 9), Sprite2D sprite {{ asset: \"assets/wide.png\" }}, Text2D label {{ text: \"still\" }} }}\n")
     });
     let scene = format!(
         "entity Probe {{ Probe probe {{}}, Sprite2D sprite {{ asset: \"assets/wide.png\" }} }}
@@ -891,7 +891,7 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
     );
     let unused = (0..3000).map(|n| format!("func f{n}(a: int): int {{ if a > {n} {{ return a * {n}; }} return a + {n}; }}\n"));
     let script = format!(
-        "{}behaviour Probe {{ on fixed_tick(dt) {{ me.at = me.at + vec2(1.0, 0.0); }} }}",
+        "{}behaviour Probe {{ on fixed_tick(dt) {{ me.position = me.position + vec2(1.0, 0.0); }} }}",
         unused.collect::<String>()
     );
     let row = format!("\"{}\", ", "#.".repeat(100));
@@ -929,8 +929,8 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
 fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     let game = |draws: bool| {
         let lines = if draws {
-            r#"if this.tick == 2 { debug.line(me.at, vec2(9.0, 9.0), 0xff4040); debug.text(me.at, "here"); }
-        if this.tick == 2 { debug.circle(me.at, 5.0, 0x40ff40, 100ms); }"#
+            r#"if this.tick == 2 { debug.line(me.position, vec2(9.0, 9.0), 0xff4040); debug.text(me.position, "here"); }
+        if this.tick == 2 { debug.circle(me.position, 5.0, 0x40ff40, 100ms); }"#
         } else {
             ""
         };
@@ -996,7 +996,7 @@ behaviour Probe {
     var got: text = "";
     on ready {
         play_sound("assets/tone.wav");
-        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        debug.line(me.position, vec2(9.0, 9.0), 0xff4040);
         tween(this.way, to: 8.0, time: 100ms);
         this.got = $"{own_or_not()}";
     }
@@ -1029,7 +1029,7 @@ behaviour Probe {{
     var got: text = "";
     on ready {{
         let shown = new {{ debug: true }};
-        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        debug.line(me.position, vec2(9.0, 9.0), 0xff4040);
         save("slot", "engine");
         this.got = $"{{load("slot")}}";
     }}
@@ -1151,7 +1151,7 @@ fn a_script_shakes_the_gamepad_and_a_preview_does_not() {
 #[test]
 fn a_camera_follows_the_entity_it_names() {
     let mut game = Game::new(
-        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; me.at = vec2(this.tick as f32, 0.0); \
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; me.position = vec2(this.tick as f32, 0.0); \
          if this.tick == 200 { destroy(me); } } }",
         r#"entity Probe { Probe probe {} }
         entity Camera { Camera2D view { follow: "Probe", viewport: (320, 180), damping: 8, deadzone: (24, 16) } }"#,
@@ -1249,6 +1249,75 @@ fn a_player_changes_a_key_and_finds_it_again() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A limit ends the wait for a key, and the next key is for the game again.
+#[test]
+fn a_player_has_so_long_to_press_a_key() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var shown: text = "";
+    on fixed_tick(dt) { if input.pressed(menu) { this.ask(); } }
+    func ask() {
+        this.shown = "Press a key";
+        let button = try await input.next_button() within 5fr else "none";
+        this.shown = $"{button}";
+    }
+}"#;
+    let manifest = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: { menu: [M] } }";
+    let mut game = Game::of(manifest, SCRIPT, "entity Probe { Probe probe {} }", None);
+    let tick = |game: &mut Game, menu: bool, button: Option<&str>| {
+        let input = TickInput::default().with("menu", 0.0, menu, menu);
+        let input = TickInput { button: button.map(str::to_owned), ..input };
+        game.host.step(&mut game.world, DT, &input).unwrap();
+        (game.host.wants_button(), game.text("shown"))
+    };
+    let waits = (true, "Press a key".to_owned());
+    assert_eq!(tick(&mut game, true, None), waits);
+    assert_eq!(tick(&mut game, false, None), waits);
+    assert_eq!(tick(&mut game, false, Some("E")), (false, "E".into()));
+    assert_eq!(tick(&mut game, true, None), waits);
+    for _ in 0..4 {
+        assert_eq!(tick(&mut game, false, None), waits);
+    }
+    // The last moment is in time.
+    assert_eq!(tick(&mut game, false, Some("Q")), (false, "Q".into()));
+    assert_eq!(tick(&mut game, true, None), waits);
+    for _ in 0..4 {
+        assert_eq!(tick(&mut game, false, None), waits);
+    }
+    for _ in 0..3 {
+        assert_eq!(tick(&mut game, false, None), (false, "none".into()));
+    }
+}
+
+/// A routine that ends others in the tick in which they were to go on. They are among those whose time has come, and end
+/// without a word all the same.
+#[test]
+fn a_routine_that_is_ended_in_the_middle_of_a_tick_is_no_fault() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var shown: text = "";
+    on ready {
+        let both = race(this.walk("a", 2), this.walk("b", 2));
+        await 2fr;
+        both.cancel();
+        this.shown += "cancelled ";
+        let first = await race(this.walk("c", 1), this.walk("d", 1), this.walk("e", 9));
+        this.shown += $"won {first}";
+    }
+    func walk(name: text, frames: int): text {
+        this.shown += $"{name}+ ";
+        for (i in 0..frames) { await 1fr; }
+        this.shown += $"{name}- ";
+        name
+    }
+}"#;
+    let mut game = Game::new(SCRIPT, "entity Probe { Probe probe {} }");
+    for _ in 0..20 {
+        game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
+    }
+    assert_eq!(game.text("shown"), "a+ b+ cancelled c+ d+ e+ c- d- won c");
+    assert!(game.host.fault().is_none());
+    assert_eq!(game.host.take_output(), "");
+}
+
 /// Scripts that say in each tick what is to be played cost no memory for it, and neither does an entity that has a
 /// sound and an animation and no script.
 ///
@@ -1268,7 +1337,7 @@ fn a_steady_tick_does_not_allocate() {
         })
         .collect();
     let mut game = Game::new(
-        "behaviour Probe { on fixed_tick(dt) { me.at = me.at + (1.0 * dt, 0.0); me.animator.play(\"run\"); } }",
+        "behaviour Probe { on fixed_tick(dt) { me.position = me.position + (1.0 * dt, 0.0); me.animator.play(\"run\"); } }",
         &actors,
     );
     let input = TickInput::default();
@@ -1307,11 +1376,11 @@ behaviour Probe {
     on ready { while true { await 130ms; this.log += $"w{this.tick} "; } }
     on fixed_tick(dt) {
         this.tick += 1;
-        me.at = me.at + vec2(input.axis(move) * dt * 60.0, 0.0);
+        me.position = me.position + vec2(input.axis(move) * dt * 60.0, 0.0);
         scene.Body.sprite.visible = random.float(0.0, 1.0) > 0.4;
-        if this.tick % 7 == 0 { this.made.push(spawn(prefabs.ball, at: me.at + vec2(random.float(-9.0, 9.0), 40.0))); }
+        if this.tick % 7 == 0 { this.made.push(spawn(prefabs.ball, at: me.position + vec2(random.float(-9.0, 9.0), 40.0))); }
         if this.tick % 23 == 0 && this.made.length > 0 { destroy(this.made.remove(0)); }
-        if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.at, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
+        if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.position, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
         if this.tick % 90 == 40 { scene.Song.sound.play(); }
     }
     func on_finished(clip: text) { this.log += $"{clip} "; }
@@ -1325,7 +1394,7 @@ behaviour Thinker {
         entity Horn { AudioSource2D sound { audio: "assets/tone.wav" } }
         entity Song { AudioSource2D sound { audio: "assets/song.wav", loop: true } }
         entity Eye { Camera2D view { viewport: (640, 360), damping: 6 } }
-        entity Floor { at: (0, -20), RigidBody2D body { kind: static, box_size: (800, 10) } }"#,
+        entity Floor { position: (0, -20), RigidBody2D body { kind: static, box_size: (800, 10) } }"#,
         None,
         vec![(
             "prefabs/ball.prefab.hor",
@@ -1391,8 +1460,8 @@ fn ticks_that_are_played_again_lead_to_the_same() {
 #[test]
 fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
     let mut game = Game::new(
-        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
-        "entity Probe { at: (1, 0), Probe probe {} }",
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.position.x; } }",
+        "entity Probe { position: (1, 0), Probe probe {} }",
     );
     game.host.record_history(500);
     game.host.keep_whole_every(60);
@@ -1438,8 +1507,8 @@ fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
 #[test]
 fn a_comparison_says_nothing_about_the_ticks_after_it() {
     let mut game = Game::new(
-        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
-        "entity Probe { at: (1, 0), Probe probe {} }",
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.position.x; } }",
+        "entity Probe { position: (1, 0), Probe probe {} }",
     );
     game.host.record_history(500);
     game.host.keep_whole_every(60);
@@ -1482,7 +1551,7 @@ fn a_change_from_outside_is_not_played_across() {
 #[test]
 fn a_history_ends_with_its_time_or_its_memory() {
     let scene: String = (0..200).map(|n| format!("entity P{n} {{ Probe probe {{}} }}\n")).collect();
-    let game = || Game::new("behaviour Probe { on fixed_tick(dt) { me.at = me.at + vec2(dt, 0.0); } }", &scene);
+    let game = || Game::new("behaviour Probe { on fixed_tick(dt) { me.position = me.position + vec2(dt, 0.0); } }", &scene);
     let mut timed = game();
     timed.host.record_time(std::time::Duration::from_secs(2));
     timed.host.keep_whole_every(60);

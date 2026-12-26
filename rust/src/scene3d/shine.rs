@@ -199,15 +199,15 @@ mod tests {
     /// A room with a door, a flame in it and a lamp outside. The quality is one without light probes.
     const ROOM: &str = r#"scene 3d
 entity Room {
-  entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
-  entity Roof { at: (0, 3.5, 0), PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
-  entity Left { at: (-4, 1.5, 0), PrototypeBlock3D block { shape: box, size: (1, 3, 9) } },
-  entity Right { at: (4, 1.5, 0), PrototypeBlock3D block { shape: box, size: (1, 3, 9) } },
-  entity Back { at: (0, 1.5, -4), PrototypeBlock3D block { shape: box, size: (9, 3, 1) } },
-  entity Flame { at: (1, 1.5, 1), OmniLight3D light { intensity: 200, range: 9 } },
-  entity Lamp { at: (0, 2, 7), OmniLight3D light { intensity: 300, range: 6 } },
-  entity Sky { WorldEnvironment3D world { quality: performance } },
-  entity Light { at: (0, 1.5, 0), LightProbeVolume3D probes { size: (7, 3, 8), spacing: 1.5 } }
+  entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
+  entity Roof { position: (0, 3.5, 0), PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
+  entity Left { position: (-4, 1.5, 0), PrototypeBlock3D block { shape: box, size: (1, 3, 9) } },
+  entity Right { position: (4, 1.5, 0), PrototypeBlock3D block { shape: box, size: (1, 3, 9) } },
+  entity Back { position: (0, 1.5, -4), PrototypeBlock3D block { shape: box, size: (9, 3, 1) } },
+  entity Flame { position: (1, 1.5, 1), OmniLight3D light { intensity: 200, range: 9 } },
+  entity Lamp { position: (0, 2, 7), OmniLight3D light { intensity: 300, range: 6 } },
+  entity Sky { Environment3D world { quality: performance } },
+  entity Light { position: (0, 1.5, 0), LightProbeVolume3D probes { size: (7, 3, 8), spacing: 1.5 } }
 }
 "#;
 
@@ -339,8 +339,8 @@ entity Room {
     #[ignore = "needs a GPU"]
     fn a_view_rests_as_soon_as_its_light_is_there() {
         assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
-        let things = "  entity Board { at: (-3.2, 1, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2, 1.4) } },\n  \
-            entity Cart { at: (1, 0.5, -2), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },\n  entity Flame";
+        let things = "  entity Board { position: (-3.2, 1, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2, 1.4) } },\n  \
+            entity Cart { position: (1, 0.5, -2), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },\n  entity Flame";
         let room = ROOM.replace("  entity Flame", things).replace("quality: performance", "");
         for (kind, instance) in [("DX12", GraphicsDevice::instance_3d()), ("Vulkan", vulkan())] {
             for taa in [true, false] {

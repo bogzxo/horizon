@@ -24,7 +24,7 @@ pub struct PlantKind3D {
     /// Metres from one place where one can stand to the next.
     pub spacing: f32,
     /// How many of these places have one where the density is full, from 0 to 1.
-    pub share: f32,
+    pub weight: f32,
     /// A multiple of the size of the model.
     pub scale: f32,
     /// How much smaller or larger than that some of them are, from 0 to 1.
@@ -32,18 +32,18 @@ pub struct PlantKind3D {
     /// None grow on ground that is steeper, in degrees.
     pub slope_limit: f32,
     /// How far they lean at most, in degrees, each to a side of its own.
-    pub lean: f32,
-    /// Metres that they are deep in the ground.
-    pub sink: f32,
+    pub random_tilt: f32,
+    /// Metres that they stand above the ground. Below 0 they are in it.
+    pub ground_offset: f32,
     /// Metres from the camera after which none are left. Some of them end before that, so there is no line.
-    pub reach: f32,
+    pub draw_distance: f32,
     /// How they move in the wind.
     pub wind: WindKind3D,
     /// Whether they throw shadows.
     pub cast_shadows: bool,
     /// Whether a lower quality leaves some of them out. Off for bushes that hide a player, which then stand on every computer
     /// and at every distance.
-    pub thins_out: bool,
+    pub scales_with_quality: bool,
     /// What was painted in the view. It is not meant to be written by hand.
     pub painted: String,
 }
@@ -54,16 +54,16 @@ impl Default for PlantKind3D {
             asset: AssetPath::default(),
             density: 1.0,
             spacing: 0.6,
-            share: 0.5,
+            weight: 0.5,
             scale: 1.0,
             scale_spread: 0.25,
             slope_limit: 40.0,
-            lean: 8.0,
-            sink: 0.0,
-            reach: 60.0,
+            random_tilt: 8.0,
+            ground_offset: 0.0,
+            draw_distance: 60.0,
             wind: WindKind3D::None,
             cast_shadows: true,
-            thins_out: true,
+            scales_with_quality: true,
             painted: String::new(),
         }
     }
@@ -71,13 +71,13 @@ impl Default for PlantKind3D {
 
 impl PlantKind3D {
     /// How each of them is drawn.
-    pub(crate) fn mesh(&self) -> NaniteMesh3D {
-        NaniteMesh3D { asset: self.asset.clone(), cast_shadows: self.cast_shadows, wind: self.wind, ..Default::default() }
+    pub(crate) fn mesh(&self) -> Mesh3D {
+        Mesh3D { asset: self.asset.clone(), cast_shadows: self.cast_shadows, wind: self.wind, ..Default::default() }
     }
 
     /// Metres after which one with this `need` isn't drawn any more. The last ones to come with a higher quality go first.
     pub(crate) fn reach_of(&self, need: f32) -> f32 {
-        if self.thins_out { self.reach.max(0.0) * PLANT_REACH.get() * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
+        if self.scales_with_quality { self.draw_distance.max(0.0) * PLANT_REACH.get() * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
     }
 
 }
@@ -181,7 +181,7 @@ impl Grown {
         let corner = Vec2::new(grid.corner.x, grid.corner.z);
         let middle = corner + whole * 0.5;
         // Not a number is none of these.
-        if look.asset.as_str().is_empty() || !(look.share > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
+        if look.asset.as_str().is_empty() || !(look.weight > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
             return Sown::default();
         }
         let spacing = look.spacing.max(0.05).max((whole.x * whole.y / MOST_PLACES).sqrt());
@@ -195,7 +195,7 @@ impl Grown {
             );
         }
         // About as many plants in each, however few there are.
-        let block = (BLOCK / look.share.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
+        let block = (BLOCK / look.weight.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
         let paint = PlantPaint::read(&look.painted).unwrap_or_default();
         let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
         // They are counted from the middle, so they stay where they are when the field gets larger.
@@ -207,7 +207,7 @@ impl Grown {
                 let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * spacing;
                 // The cells of the paint would be seen otherwise.
                 let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 0.4).unwrap_or(look.density);
-                let much = there.clamp(0.0, 1.0) * look.share.min(1.0);
+                let much = there.clamp(0.0, 1.0) * look.weight.min(1.0);
                 let [chance, turn, lean, way] = chances(x, z, seed ^ 0x5bd1_e995);
                 if chance >= much * MOST_AMOUNT {
                     continue;
@@ -217,21 +217,21 @@ impl Grown {
                     continue;
                 }
                 let need = chance / (much * layer);
-                if !look.thins_out && need >= 1.0 {
+                if !look.scales_with_quality && need >= 1.0 {
                     continue;
                 }
                 let [size, own, ..] = chances(x, z, seed ^ 0x1b87_3593);
                 let scale = look.scale * (1.0 + look.scale_spread.clamp(0.0, 0.95) * (size * 2.0 - 1.0));
                 let to = Vec2::from_angle(way * std::f32::consts::TAU);
-                let leans = Quat::from_axis_angle(Vec3::new(to.x, 0.0, to.y), look.lean.to_radians() * lean.sqrt());
+                let leans = Quat::from_axis_angle(Vec3::new(to.x, 0.0, to.y), look.random_tilt.to_radians() * lean.sqrt());
                 let place = middle + from_middle;
                 found.push((
                     (along([(x + half.x) / block, (z + half.y) / block]), along([x + half.x, z + half.y])),
                     Placed {
-                        at: Vec3::new(place.x, height - look.sink, place.y),
+                        at: Vec3::new(place.x, height + look.ground_offset, place.y),
                         rotation: leans * Quat::from_rotation_y(turn * std::f32::consts::TAU),
                         scale,
-                        need: if look.thins_out { need } else { 0.0 },
+                        need: if look.scales_with_quality { need } else { 0.0 },
                         own,
                     },
                 ));

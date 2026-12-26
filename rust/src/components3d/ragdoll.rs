@@ -12,7 +12,7 @@ use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::limbs::smooth;
-use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Poses, Rigs3D, attach_to_bone};
+use super::{Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
 
 mod plan;
 mod rise;
@@ -63,13 +63,13 @@ impl RagdollChanges3D {
     }
 }
 
-/// Lets the model beside it go limp and fall. It takes the bones of the [`NaniteMesh3D`] and goes on from the pose and the
+/// Lets the model beside it go limp and fall. It takes the bones of the [`Mesh3D`] and goes on from the pose and the
 /// speed that the [`Animator3D`] gives them. A [`CharacterBody3D`] on the same entity or above it goes along on the ground
 /// and walks again once the figure isn't limp any more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ragdoll3D {
     /// Whether it lies or falls. Off, the clips take over again from the way it lies.
-    pub limp: bool,
+    pub active: bool,
     /// Seconds in which the clips take over.
     pub fade: f32,
     /// The clip with which it gets up when it lay on its back. Without one the clips that play anyway take over at once.
@@ -79,16 +79,19 @@ pub struct Ragdoll3D {
     /// Kilograms of all of it.
     pub mass: f32,
     /// How hard it tries to keep the pose of its clip while it falls, from 0 for limp to 1 for stiff.
-    pub muscles: f32,
-    /// How hard it holds the pose it had when it went limp, from 0 to 1. Its muscles give way within `tone_fade` seconds, so
+    pub motor_strength: f32,
+    /// How hard it holds the pose it had when it went limp, from 0 to 1. Its muscles give way within `settle_time` seconds, so
     /// that it goes down at its knees and hips instead of dropping like a sack.
-    pub tone: f32,
+    pub settle_strength: f32,
     /// Seconds in which its muscles give way.
-    pub tone_fade: f32,
+    pub settle_time: f32,
+    /// How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. Set it to 0 for somebody
+    /// who can't any more.
+    pub brace_strength: f32,
     /// How quickly its joints stop turning, by the second. With less of it the arms and legs fly about.
     pub damping: f32,
     /// How fast a limb turns at most when it goes limp, in radians a second. The clip may have moved it faster.
-    pub most_spin: f32,
+    pub max_angular_velocity: f32,
     /// How much it holds on to what it lies on. 0 slides like on ice.
     pub friction: f32,
     /// The layer its parts are on.
@@ -156,16 +159,17 @@ pub struct Ragdolls3D(Vec<EntityId>);
 impl Default for Ragdoll3D {
     fn default() -> Self {
         Self {
-            limp: false,
+            active: false,
             fade: 0.4,
             up_from_back: String::new(),
             up_from_front: String::new(),
             mass: 70.0,
-            muscles: 0.0,
-            tone: 0.25,
-            tone_fade: 0.5,
+            motor_strength: 0.0,
+            settle_strength: 0.25,
+            settle_time: 0.5,
+            brace_strength: 0.2,
             damping: 8.0,
-            most_spin: 10.0,
+            max_angular_velocity: 10.0,
             friction: 0.6,
             layer: 1,
             mask: ALL_LAYERS,
@@ -190,7 +194,7 @@ impl Ragdoll3D {
 
     /// An impulse in newton seconds on the part that is nearest to a place, such as where a shot hit, or on its middle. It
     /// counts in the next tick, and only if it is limp then.
-    pub fn push(&mut self, impulse: Vec3, at: Option<Vec3>) {
+    pub fn apply_impulse(&mut self, impulse: Vec3, at: Option<Vec3>) {
         if impulse.is_finite() && self.pushes.len() < MOST_PUSHES {
             self.pushes.push((impulse, at));
         }
@@ -226,14 +230,14 @@ impl Component for Ragdoll3D {
         }
     }
     fn stays_as_it_is(&self) -> bool {
-        !self.limp && self.lying.is_none() && self.rising.is_none() && self.pushes.is_empty()
+        !self.active && self.lying.is_none() && self.rising.is_none() && self.pushes.is_empty()
     }
 }
 
 /// Lets one fall, lie or get up after a step of physics.
 fn settle(world: &mut World, id: EntityId, dt: f32) {
     let Some(ragdoll) = world.get::<Ragdoll3D>(id) else { return };
-    let (limp, muscles) = (ragdoll.limp, ragdoll.muscles);
+    let (limp, muscles) = (ragdoll.active, ragdoll.motor_strength);
     let mut lying = ragdoll.lying.clone();
     let mut parts = vec![];
     if limp {
@@ -329,13 +333,14 @@ fn carrier_of(world: &World, id: EntityId) -> Option<EntityId> {
 /// The parts of a figure in the pose it has now, as fast as it is. `None` while the model isn't there.
 fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup, [Pose; 2])> {
     let (ragdoll, animator) = (world.get::<Ragdoll3D>(id)?, world.get::<Animator3D>(id)?);
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let (rigs, asset) = (world.resources.get::<Rigs3D>()?, &world.get::<Mesh3D>(id)?.asset);
+    let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let matrix = Affine3A::from(world.world_matrix(id)?);
     let size = matrix.matrix3.determinant().abs().cbrt();
     if !(size.is_finite() && size > 1.0e-4) {
         return None;
     }
-    let plan = Plan::of(rig);
+    let plan = Plan::of(rig, anatomy);
     if plan.parts.is_empty() {
         return None;
     }
@@ -348,12 +353,14 @@ fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup,
     let carrier = carrier_of(world, id);
     let speed = carrier.and_then(|carrier| world.get::<CharacterBody3D>(carrier)).map_or(Vec3::ZERO, |body| body.velocity);
     let setup = Ragdoll3DSetup {
-        parts: plan.start(rig, &matrix, [&now, &before], (speed, ragdoll.most_spin), dt),
+        parts: plan.start(rig, &matrix, [&now, &before], (speed, ragdoll.max_angular_velocity), dt),
         pair: plan.thighs,
         mass: ragdoll.mass,
         friction: ragdoll.friction,
-        tone: ragdoll.tone,
-        tone_fade: ragdoll.tone_fade,
+        settle_strength: ragdoll.settle_strength,
+        settle_time: ragdoll.settle_time,
+        brace_strength: ragdoll.brace_strength,
+        arms: plan.arms,
         damping: ragdoll.damping,
         layer: ragdoll.layer,
         mask: ragdoll.mask,
@@ -378,7 +385,7 @@ fn shown(
     muscles: f32,
     wanted: &mut Vec<Quat>,
 ) -> Option<Pose> {
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<Mesh3D>(id)?.asset)?;
     if parts.len() != lying.joints.len() || lying.base.len() != rig.joints.len() {
         return None;
     }
@@ -429,9 +436,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::plan::{Limb, helps};
+    use super::rise::Palm;
     use super::*;
     use crate::assets3d::AssetPath;
-    use crate::components3d::provide_rig;
+    use crate::components3d::{Anatomy, provide_rig};
     use crate::physics3d::{Bend3D, Collider3D, ColliderShape3D};
     use crate::render3d::nanite::mesh3d::rig::{Between, Bone, Clip, Joint, Keys, Placement, Track};
     use crate::scene::{Spatial, Transform3D};
@@ -512,7 +520,7 @@ mod tests {
         let figure = world.spawn_child(hero, "Figure").unwrap();
         world.set_spatial(figure, Spatial::D3(Transform3D::default()));
         let asset = AssetPath::new("hero.glb");
-        world.add(figure, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(figure, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(figure, Animator3D::default());
         world.add(figure, Ragdoll3D::default());
         provide_rig(&mut world, &asset, Some(&rig()));
@@ -538,7 +546,7 @@ mod tests {
     #[test]
     fn a_figure_has_the_parts_that_somebody_has() {
         let rig = rig();
-        let plan = Plan::of(&rig);
+        let plan = Plan::of(&rig, &Anatomy::of(&rig));
         let names: Vec<&str> = plan.parts.iter().map(|part| rig.joints[part.joint as usize].name.as_str()).collect();
         let wanted = ["Hips", "Spine2", "Head"].map(|name| format!("mixamorig:{name}")).to_vec();
         let sides = ["Left", "Right"].iter().flat_map(|side| {
@@ -593,7 +601,7 @@ mod tests {
         let others = ["Left", "Right"].map(|side| (&other, format!("Leg{side}"), format!("Shin{side}")));
         for (rig, thigh, shin) in others.into_iter().chain([(&*mixamo, "LeftUpLeg".to_string(), "LeftLeg".to_string())]) {
             let (thigh, shin) = (thigh.as_str(), shin.as_str());
-            let plan = Plan::of(rig);
+            let plan = Plan::of(rig, &Anatomy::of(rig));
             let bend = |name: &str| {
                 plan.parts.iter().find(|part| rig.joints[part.joint as usize].name.ends_with(name)).unwrap().bend
             };
@@ -605,7 +613,7 @@ mod tests {
     #[test]
     fn the_parts_are_as_heavy_as_those_of_a_person() {
         let rig = rig();
-        let plan = Plan::of(&rig);
+        let plan = Plan::of(&rig, &Anatomy::of(&rig));
         let whole: f32 = plan.parts.iter().map(|part| part.weight).sum();
         let share = |name: &str| {
             let own = plan.parts.iter().filter(|part| rig.joints[part.joint as usize].name.ends_with(name));
@@ -622,8 +630,8 @@ mod tests {
         let (mut world, hero, figure) = world(0.0);
         go_on(&mut world, 20);
         let stood = joints(&world, figure, 1.0);
-        ragdoll(&mut world, figure).limp = true;
-        ragdoll(&mut world, figure).push(Vec3::new(0.0, 0.0, 60.0), Some(Vec3::new(0.0, 1.4, 0.0)));
+        ragdoll(&mut world, figure).active = true;
+        ragdoll(&mut world, figure).apply_impulse(Vec3::new(0.0, 0.0, 60.0), Some(Vec3::new(0.0, 1.4, 0.0)));
         go_on(&mut world, 1);
         let begins = joints(&world, figure, 1.0);
         let most = stood.iter().zip(&begins).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
@@ -663,7 +671,7 @@ mod tests {
         go_on(&mut world, 200);
         assert!(!world.get::<Animator3D>(figure).unwrap().is_moving());
 
-        ragdoll(&mut world, figure).limp = false;
+        ragdoll(&mut world, figure).active = false;
         go_on(&mut world, 1);
         assert!(!lies(&world));
         let mut last = joints(&world, figure, 1.0);
@@ -697,14 +705,14 @@ mod tests {
             go_on(&mut world, 20);
             let ragdoll = ragdoll(&mut world, figure);
             (ragdoll.up_from_back, ragdoll.up_from_front) = ("from the back".into(), "from the belly".into());
-            ragdoll.limp = true;
-            ragdoll.push(push * 70.0, Some(Vec3::Y * 1.4));
+            ragdoll.active = true;
+            ragdoll.apply_impulse(push * 70.0, Some(Vec3::Y * 1.4));
             go_on(&mut world, 360);
             let lay = joints(&world, figure, 1.0);
             assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().face_up(), front_up, "push {push}");
             let lies = (lay[head] - lay[hips]) * Vec3::new(1.0, 0.0, 1.0);
 
-            self::ragdoll(&mut world, figure).limp = false;
+            self::ragdoll(&mut world, figure).active = false;
             let (mut last, mut ticks, mut way) = (lay.clone(), 0, Vec3::ZERO);
             loop {
                 go_on(&mut world, 1);
@@ -764,9 +772,9 @@ mod tests {
             tracks.push((named(arm) as u32, Track::Rotation(still(turn))));
         }
         rig.clips.push(Clip { name: "leans".into(), seconds: 1.0, tracks });
-        let hands = rise::hands_of(&rig);
-        assert_eq!(hands.each_ref().map(Vec::len), [2, 2]);
-        let shown = |share: f32, hands: [Vec<u32>; 2]| {
+        let hands = rise::hands_of(&rig, &Anatomy::of(&rig));
+        assert_eq!(hands.each_ref().map(|hand| hand.joints.len()), [2, 2]);
+        let shown = |share: f32, hands: [Palm; 2]| {
             let (clip, place) = ("leans".to_string(), [Placement::IDENTITY; 2]);
             let up = Up { clip, time: [0.0; 2], share: [1.0; 2], place, fade: 0.2, holds: true, hands };
             let mut animator = Animator3D::default();
@@ -777,7 +785,7 @@ mod tests {
             assert!(made.places.iter().zip(rig.joints_of(&made.pose)).all(|(is, own)| is.abs_diff_eq(own, 1.0e-4)));
             made.places.iter().map(|place| Vec3::from(place.translation)).collect::<Vec<_>>()
         };
-        let of = |places: &[Vec3]| hands.iter().flatten().map(|joint| places[*joint as usize]).collect::<Vec<_>>();
+        let of = |places: &[Vec3]| hands.iter().flat_map(|hand| &hand.joints).map(|joint| places[*joint as usize]).collect::<Vec<_>>();
         let lowest = |places: &[Vec3]| of(places).iter().map(|place| place.y).fold(f32::MAX, f32::min);
         assert!(lowest(&shown(0.5, Default::default())) < -0.05, "they would go through the ground");
         let mut last = shown(0.0, hands.clone());
@@ -795,13 +803,13 @@ mod tests {
         let (mut world, _, figure) = world(0.0);
         self::ragdoll(&mut world, figure).up_from_back = "from the back".into();
         self::ragdoll(&mut world, figure).up_from_front = "from the belly".into();
-        ragdoll(&mut world, figure).limp = true;
+        ragdoll(&mut world, figure).active = true;
         go_on(&mut world, 300);
-        ragdoll(&mut world, figure).limp = false;
+        ragdoll(&mut world, figure).active = false;
         go_on(&mut world, 80);
         assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().state(), RagdollState3D::Rising);
         let last = joints(&world, figure, 1.0);
-        ragdoll(&mut world, figure).limp = true;
+        ragdoll(&mut world, figure).active = true;
         go_on(&mut world, 1);
         assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().state(), RagdollState3D::Falling);
         let most = joints(&world, figure, 1.0).iter().zip(&last).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
@@ -811,7 +819,7 @@ mod tests {
         // A name that the model has no clip for is as good as none.
         ragdoll(&mut world, figure).up_from_back = "nothing".into();
         ragdoll(&mut world, figure).up_from_front = "nothing".into();
-        ragdoll(&mut world, figure).limp = false;
+        ragdoll(&mut world, figure).active = false;
         go_on(&mut world, 40);
         assert!(world.get_mut::<Animator3D>(figure).unwrap().fall_mut().is_none());
     }
@@ -821,8 +829,8 @@ mod tests {
         for push in [Vec3::ZERO, Vec3::Z * 60.0, Vec3::new(20.0, 40.0, -160.0), Vec3::new(-160.0, 40.0, 20.0)] {
             let (mut world, _, figure) = world(0.0);
             go_on(&mut world, 20);
-            ragdoll(&mut world, figure).limp = true;
-            ragdoll(&mut world, figure).push(push, Some(Vec3::Y * 1.4));
+            ragdoll(&mut world, figure).active = true;
+            ragdoll(&mut world, figure).apply_impulse(push, Some(Vec3::Y * 1.4));
             let rig = rig();
             let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
             let (hips, head) = (named("Hips"), named("Head"));
@@ -851,8 +859,8 @@ mod tests {
             go_on(&mut world, 1);
             let rig = rig();
             let ragdoll = ragdoll(&mut world, figure);
-            (ragdoll.limp, ragdoll.muscles) = (true, muscles);
-            ragdoll.push(Vec3::new(60.0, 0.0, 30.0), Some(Vec3::new(0.0, 7.4, 0.0)));
+            (ragdoll.active, ragdoll.motor_strength) = (true, muscles);
+            ragdoll.apply_impulse(Vec3::new(60.0, 0.0, 30.0), Some(Vec3::new(0.0, 7.4, 0.0)));
             go_on(&mut world, 40);
             let mut made = Poses::default();
             world.get::<Animator3D>(figure).unwrap().pose(&rig, 1.0, &mut made);
@@ -864,9 +872,40 @@ mod tests {
     }
 
     #[test]
+    fn somebody_who_falls_reaches_for_the_ground_with_their_arms() {
+        let rig = rig();
+        let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+        let [chest, arms, hands] = [["Spine2"; 2], ["LeftArm", "RightArm"], ["LeftHand", "RightHand"]].map(|names| names.map(named));
+        // On the back, on the belly and to a side. Says how far the hands were ahead of the shoulders on the way down.
+        let ahead = |push: Vec3, brace: f32| {
+            let (mut world, _, figure) = world(0.0);
+            go_on(&mut world, 20);
+            let ragdoll = self::ragdoll(&mut world, figure);
+            (ragdoll.active, ragdoll.brace_strength) = (true, brace);
+            ragdoll.apply_impulse(push * 70.0, Some(Vec3::Y * 1.4));
+            let mut most = f32::MIN;
+            for tick in 0..90 {
+                go_on(&mut world, 1);
+                let now = joints(&world, figure, 1.0);
+                if now[chest[0]].y < 0.5 {
+                    return most;
+                }
+                let way = |side: usize| (now[hands[side]] - now[arms[side]]).dot((push + Vec3::NEG_Y).normalize());
+                most = if tick < 20 { most } else { most.max((way(0) + way(1)) * 0.5) };
+            }
+            panic!("pushed by {push} it doesn't fall");
+        };
+        for push in [Vec3::Z, Vec3::NEG_Z, Vec3::new(0.8, 0.0, 0.6)] {
+            let [limp, braces] = [0.0, 0.2].map(|brace| ahead(push, brace));
+            println!("pushed by {push} the hands are {limp} m ahead when it is limp, and {braces} m when it braces itself");
+            assert!(braces > limp + 0.1 && braces > 0.25, "pushed by {push}: {limp} m limp, {braces} m braced");
+        }
+    }
+
+    #[test]
     fn a_figure_that_goes_away_leaves_nothing_behind() {
         let (mut world, _, figure) = world(0.0);
-        ragdoll(&mut world, figure).limp = true;
+        ragdoll(&mut world, figure).active = true;
         go_on(&mut world, 30);
         let ragdoll = world.entity(figure).unwrap().component_infos().last().unwrap().id;
         world.remove(ragdoll);

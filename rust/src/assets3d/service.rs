@@ -356,7 +356,7 @@ impl CookService {
         self.masks.changed(path, &self.queue);
     }
 
-    /// Reads the masks of the ground in `world`, so that [`Ground3D::under`](crate::components3d::Ground3D::under) knows
+    /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
     /// them, also after a file has changed.
     fn provide_masks(&mut self, world: &mut World) {
         let mut masks = std::mem::take(world.resources.get_or_default::<GroundMasks3D>());
@@ -388,7 +388,7 @@ impl CookService {
         }
     }
 
-    /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)
+    /// Lets the colliders in `world` that take their shape from a [`Mesh3D`](crate::components3d::Mesh3D)
     /// use what is cooked, also after a recook, and lets the animators know how long their clips are. Call it before
     /// each tick, for every world. It allocates nothing while there is nothing new. If a model was requested with
     /// several options, the oldest request counts.

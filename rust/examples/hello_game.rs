@@ -100,7 +100,7 @@ impl HelloGameScene {
         lighting.add_light(Light2D {
             position: state.player_position,
             color: PLAYER_RGB,
-            radius: PLAYER_LIGHT_RADIUS,
+            range: PLAYER_LIGHT_RADIUS,
             intensity: PLAYER_LIGHT_INTENSITY,
             attenuation: 2.0,
             size: 12.0,
@@ -113,7 +113,7 @@ impl HelloGameScene {
         lighting.add_light(Light2D {
             position: state.target_position,
             color: TARGET_RGB,
-            radius: TARGET_LIGHT_RADIUS,
+            range: TARGET_LIGHT_RADIUS,
             intensity: TARGET_LIGHT_INTENSITY,
             attenuation: 2.0,
             size: 10.0,

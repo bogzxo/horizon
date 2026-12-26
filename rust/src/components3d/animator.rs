@@ -1,4 +1,4 @@
-//! Moves the bones of the [`NaniteMesh3D`](super::NaniteMesh3D) beside it by the clips of its model.
+//! Moves the bones of the [`Mesh3D`](super::Mesh3D) beside it by the clips of its model.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,9 +10,10 @@ use crate::assets3d::AssetPath;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
+use super::anatomy::Anatomy;
 use super::limbs::{self, Aim, Limbs, smooth};
 use super::ragdoll::Fall;
-use super::{NaniteMesh3D, place};
+use super::{Mesh3D, place};
 
 /// More clips than this are never mixed. The oldest go first.
 const MOST_LAYERS: usize = 4;
@@ -22,23 +23,28 @@ const MOST_PARTS: usize = 4;
 /// The bones and clips of the models that are there, for whatever has to know of them in a tick.
 #[derive(Default)]
 pub struct Rigs3D {
-    models: HashMap<AssetPath, Arc<Rig>>,
+    models: HashMap<AssetPath, (Arc<Rig>, Arc<Anatomy>)>,
 }
 
 impl Rigs3D {
     /// `None` as long as nobody has provided the model, and for one that has no bones.
     pub fn get(&self, asset: &AssetPath) -> Option<&Arc<Rig>> {
-        self.models.get(asset)
+        self.models.get(asset).map(|(rig, _)| rig)
+    }
+
+    /// What its joints are, in the same cases.
+    pub fn anatomy(&self, asset: &AssetPath) -> Option<&Arc<Anatomy>> {
+        self.models.get(asset).map(|(_, anatomy)| anatomy)
     }
 }
 
-/// Lets every [`Animator3D`] beside a [`NaniteMesh3D`] of `asset` know how long its clips are, from the next tick on. Call
+/// Lets every [`Animator3D`] beside a [`Mesh3D`] of `asset` know how long its clips are, from the next tick on. Call
 /// it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>) {
     world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
     match rig {
-        Some(rig) => drop(rigs.models.insert(asset.clone(), rig.clone())),
+        Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), Arc::new(Anatomy::of(rig))))),
         None => drop(rigs.models.remove(asset)),
     }
 }
@@ -71,7 +77,7 @@ pub struct Animator3D {
     /// the same foot.
     pub blend: String,
     /// How much of `blend` there is, from 0 for `clip` alone to 1 for `blend` alone.
-    pub blend_share: f32,
+    pub blend_weight: f32,
     /// For clips that walk away from where they began: keeps the model where its entity is, and `travel` says how far the
     /// clip went, for a script to move the entity by.
     pub root_motion: bool,
@@ -80,7 +86,7 @@ pub struct Animator3D {
     /// Clips that move a part of the model only, over all that.
     parts: Vec<Part>,
     /// Since the tick before.
-    travel: Vec3,
+    root_motion_delta: Vec3,
     /// What is done to the pose after the clips.
     limbs: Limbs,
     /// The pose of a [`Ragdoll3D`](super::Ragdoll3D) over all of it.
@@ -104,7 +110,7 @@ struct Layer {
     end: End,
     blend: String,
     /// How much of `blend` there is. Now, and one tick before.
-    blend_share: [f32; 2],
+    blend_weight: [f32; 2],
     /// The clip it takes over from with its time, until its first tick, when it shall go on at the same moment of its round.
     after: Option<(String, f64)>,
 }
@@ -152,11 +158,11 @@ impl Default for Animator3D {
             looping: true,
             playing: true,
             blend: String::new(),
-            blend_share: 0.0,
+            blend_weight: 0.0,
             root_motion: false,
             layers: vec![],
             parts: vec![],
-            travel: Vec3::ZERO,
+            root_motion_delta: Vec3::ZERO,
             limbs: Limbs::default(),
             fall: None,
             tries: None,
@@ -182,7 +188,7 @@ impl Animator3D {
         self.clip.push_str(clip);
         self.playing = true;
         self.blend.clear();
-        self.blend_share = 0.0;
+        self.blend_weight = 0.0;
         let share = if self.layers.is_empty() { 1.0 } else { 0.0 };
         self.layers.push(self.layer(share, fade));
         if self.layers.len() > MOST_LAYERS {
@@ -208,9 +214,9 @@ impl Animator3D {
 
     /// Plays a clip on a bone and everything that hangs on it, over what the rest of the model does, such as a wave while
     /// walking. One that doesn't loop goes away by itself at its end.
-    pub fn play_on(&mut self, bone: &str, clip: &str, fade: f32, looping: bool) {
+    pub fn play_layer(&mut self, bone: &str, clip: &str, fade: f32, looping: bool) {
         let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
-        self.stop_on(bone, fade);
+        self.stop_layer(bone, fade);
         self.playing = true;
         let (bone, clip) = (bone.to_owned(), clip.to_owned());
         let share = if fade > 0.0 { [0.0; 2] } else { [1.0; 2] };
@@ -220,8 +226,8 @@ impl Animator3D {
         }
     }
 
-    /// Ends what [`play_on`](Self::play_on) began on a bone, within so many seconds.
-    pub fn stop_on(&mut self, bone: &str, fade: f32) {
+    /// Ends what [`play_layer`](Self::play_layer) began on a bone, within so many seconds.
+    pub fn stop_layer(&mut self, bone: &str, fade: f32) {
         for part in self.parts.iter_mut().filter(|part| part.bone == bone && !part.leaves) {
             (part.leaves, part.fade) = (true, if fade.is_finite() { fade.max(0.0) } else { 0.0 });
         }
@@ -229,7 +235,7 @@ impl Animator3D {
 
     /// Turns a bone beside what the clips do, about the axes of the model: X to its right, Y up. It stays like that until
     /// another turn, or [`release`](Self::release).
-    pub fn turn(&mut self, bone: &str, by: Quat) {
+    pub fn rotate_bone(&mut self, bone: &str, by: Quat) {
         self.limbs.hold(bone, Aim::Turn(by), 1.0);
     }
 
@@ -239,18 +245,18 @@ impl Animator3D {
     }
 
     /// Holds a bone, such as a hand, at a place in the world. The two bones above it bend for that, as far as they reach.
-    pub fn reach(&mut self, bone: &str, place: Vec3, share: f32) {
+    pub fn ik_to(&mut self, bone: &str, place: Vec3, share: f32) {
         self.limbs.hold(bone, Aim::Reach(place), share);
     }
 
     /// Ends a turn, a look and a reach of a bone.
-    pub fn release(&mut self, bone: &str) {
+    pub fn release_bone(&mut self, bone: &str) {
         self.limbs.release(bone);
     }
 
     /// How far the clips went over the ground in the last tick, in the space of the model. Only with `root_motion`.
-    pub fn travel(&self) -> Vec3 {
-        self.travel
+    pub fn root_motion_delta(&self) -> Vec3 {
+        self.root_motion_delta
     }
 
     pub(super) fn limbs(&self) -> &Limbs {
@@ -293,16 +299,16 @@ impl Animator3D {
         whole.into_iter().chain(self.parts.iter().filter(|part| part.end == End::Now).map(|part| &part.clip))
     }
 
-    /// `blend_share`, whatever a script wrote into it.
+    /// `blend_weight`, whatever a script wrote into it.
     fn wanted_blend(&self) -> f32 {
-        if self.blend_share.is_finite() && !self.blend.is_empty() { self.blend_share.clamp(0.0, 1.0) } else { 0.0 }
+        if self.blend_weight.is_finite() && !self.blend.is_empty() { self.blend_weight.clamp(0.0, 1.0) } else { 0.0 }
     }
 
     fn layer(&self, share: f32, fade: f32) -> Layer {
         let (clip, speed, looping) = (self.clip.clone(), self.speed, self.looping);
-        let (blend, blend_share) = (self.blend.clone(), [self.wanted_blend(); 2]);
+        let (blend, blend_weight) = (self.blend.clone(), [self.wanted_blend(); 2]);
         let (time, share, end) = ([0.0; 2], [share; 2], End::Ahead);
-        Layer { clip, speed, looping, time, share, fade, end, blend, blend_share, after: None }
+        Layer { clip, speed, looping, time, share, fade, end, blend, blend_weight, after: None }
     }
 
     /// The layer of the clip that is set.
@@ -321,7 +327,7 @@ impl Animator3D {
             (top.speed, top.looping) = (self.speed, self.looping);
             if top.blend != self.blend {
                 top.blend.clone_from(&self.blend);
-                top.blend_share = [blended; 2];
+                top.blend_weight = [blended; 2];
             }
         }
     }
@@ -339,9 +345,9 @@ impl Animator3D {
         }
         for (number, layer) in self.layers.iter_mut().enumerate() {
             (layer.time[1], layer.share[1]) = (layer.time[0], layer.share[0]);
-            layer.blend_share[1] = layer.blend_share[0];
+            layer.blend_weight[1] = layer.blend_weight[0];
             if number == last {
-                layer.blend_share[0] = blended;
+                layer.blend_weight[0] = blended;
             }
             if self.playing {
                 layer.time[0] += f64::from(seconds) * f64::from(layer.speed) * layer.pace(&length);
@@ -386,7 +392,7 @@ impl Animator3D {
             return fall.is_moving();
         }
         let differs = |two: &[f32; 2]| two[0] != two[1];
-        self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_share))
+        self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_weight))
             || self.parts.iter().any(|part| part.time[0] != part.time[1] || differs(&part.share))
             || self.limbs.is_moving()
             || self.fall.as_ref().is_some_and(Fall::is_moving)
@@ -417,22 +423,22 @@ impl Animator3D {
                 heights.fold(f32::MAX, f32::min)
             };
             let hands = fall.up.as_ref().map(|up| &up.hands).filter(|_| share > 0.0 && share < 1.0);
-            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, hand)));
+            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, &hand.joints)));
             other.clear();
             other.extend(fall.pose[0].iter().zip(&fall.pose[1]).map(|(now, before)| before.toward(now, alpha)));
             pose.iter_mut().zip(&*other).for_each(|(own, lies)| *own = own.toward(lies, share));
             let lies = hands.map(|hands| {
                 rig.joints_into(other, places);
-                hands.each_ref().map(|hand| lowest(places, hand))
+                hands.each_ref().map(|hand| lowest(places, &hand.joints))
             });
             rig.joints_into(pose, places);
             // Shoulders come up before the arms are below them, and hands would go through the ground on the way. So neither
             // goes lower than in the two poses.
             if let (Some(hands), Some(over), Some(lies)) = (hands, over, lies) {
                 for ((hand, over), lies) in hands.iter().zip(over).zip(lies) {
-                    let by = over.min(lies) - lowest(places, hand);
-                    if let Some(hand) = hand.first().filter(|_| by > 0.0) {
-                        limbs::lift(rig, (&mut *pose, &mut *places), covered, *hand as usize, by);
+                    let by = over.min(lies) - lowest(places, &hand.joints);
+                    if let Some(arm) = hand.arm.as_ref().filter(|_| by > 0.0) {
+                        limbs::lift(rig, (&mut *pose, &mut *places), covered, arm, by);
                     }
                 }
             }
@@ -506,12 +512,12 @@ impl Layer {
     /// How much faster or slower the clip goes so that `blend` keeps step with it: a mix of the two takes as long as a mix
     /// of their lengths.
     fn pace(&self, length: impl Fn(&str) -> Option<f32>) -> f64 {
-        if self.blend_share[0] <= 0.0 {
+        if self.blend_weight[0] <= 0.0 {
             return 1.0;
         }
         match (length(&self.clip), length(&self.blend)) {
             (Some(own), Some(other)) if own > 0.0 && other > 0.0 => {
-                f64::from(own) / f64::from(own + (other - own) * self.blend_share[0])
+                f64::from(own) / f64::from(own + (other - own) * self.blend_weight[0])
             }
             _ => 1.0,
         }
@@ -519,7 +525,7 @@ impl Layer {
 
     /// `blend` with its time, at a time of the clip.
     fn other<'a>(&self, rig: &'a Rig, clip: Option<&Clip>, time: f64) -> Option<(&'a Clip, f64)> {
-        let other = rig.clip(&self.blend).filter(|_| self.blend_share != [0.0; 2])?;
+        let other = rig.clip(&self.blend).filter(|_| self.blend_weight != [0.0; 2])?;
         let length = clip.map_or(other.seconds, |clip| clip.seconds);
         let rounds = if length > 0.0 { time / f64::from(length) } else { 0.0 };
         Some((other, rounds * f64::from(other.seconds)))
@@ -552,7 +558,7 @@ impl Layer {
         }
         if let Some((blend, time)) = self.other(rig, clip, time) {
             one(blend, time, other);
-            mix(into, other, between(self.blend_share, alpha), wanted);
+            mix(into, other, between(self.blend_weight, alpha), wanted);
         }
     }
 
@@ -564,7 +570,7 @@ impl Layer {
         let own = clip.map_or(Vec3::ZERO, |clip| went(clip, self.time));
         let [now, before] = self.time.map(|time| self.other(rig, clip, time));
         match (now, before) {
-            (Some((other, now)), Some((_, before))) => own.lerp(went(other, [now, before]), self.blend_share[0]),
+            (Some((other, now)), Some((_, before))) => own.lerp(went(other, [now, before]), self.blend_weight[0]),
             _ => own,
         }
     }
@@ -620,13 +626,13 @@ impl Component for Animator3D {
         place(ctx);
     }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        let mesh = ctx.get::<NaniteMesh3D>();
+        let mesh = ctx.get::<Mesh3D>();
         let rig = mesh.and_then(|mesh| ctx.resources.get::<Rigs3D>()?.get(&mesh.asset));
         self.go_on(dt, |clip| Some(rig?.clip(clip)?.seconds));
         if self.fall.as_mut().is_some_and(|fall| !fall.go_on(dt)) {
             self.fall = None;
         }
-        self.travel = rig.filter(|_| self.root_motion).map_or(Vec3::ZERO, |rig| self.way(rig));
+        self.root_motion_delta = rig.filter(|_| self.root_motion).map_or(Vec3::ZERO, |rig| self.way(rig));
         AnimationEnds3D::forget(ctx.resources, ctx.entity);
         for clip in self.finished() {
             ctx.resources.get_or_default::<AnimationEnds3D>().0.push((ctx.entity, clip.clone()));
@@ -646,10 +652,10 @@ impl Component for Animator3D {
             let is_over = top.end == End::Behind && !self.looping && self.layers.len() == 1;
             let holds = !self.playing || self.speed == 0.0 && self.layers.len() == 1 || is_over;
             let is_told = (top.speed, top.looping) == (self.speed, self.looping)
-                && (&top.blend, top.blend_share[0]) == (&self.blend, self.wanted_blend())
+                && (&top.blend, top.blend_weight[0]) == (&self.blend, self.wanted_blend())
                 && top.end != End::Now;
             let is_alone =
-                self.parts.is_empty() && self.limbs.is_empty() && self.fall.is_none() && self.travel == Vec3::ZERO;
+                self.parts.is_empty() && self.limbs.is_empty() && self.fall.is_none() && self.root_motion_delta == Vec3::ZERO;
             holds && is_told && is_alone && !self.is_moving()
         })
     }
@@ -777,7 +783,7 @@ mod tests {
             animator.pose(&rig, 1.0, &mut made);
             made.pose[0].translation.x
         };
-        let mut animator = Animator3D { blend: "run".into(), blend_share: 0.5, ..Animator3D::new("walk") };
+        let mut animator = Animator3D { blend: "run".into(), blend_weight: 0.5, ..Animator3D::new("walk") };
         // Half of each takes one and a half seconds, so this is a third of the way through both.
         go_on(&mut animator, 0.5);
         assert!((animator.time() - 2.0 / 3.0).abs() < 1e-5, "{}", animator.time());
@@ -786,7 +792,7 @@ mod tests {
         animator.speed = 0.0;
         go_on(&mut animator, 0.5);
         assert!(!animator.is_moving() && animator.stays_as_it_is());
-        animator.blend_share = 1.0;
+        animator.blend_weight = 1.0;
         assert!(!animator.stays_as_it_is());
         go_on(&mut animator, 0.5);
         assert!(animator.is_moving() && (x(&animator) - 20.0 / 3.0).abs() < 1e-4);
@@ -801,9 +807,9 @@ mod tests {
         }
         // Another clip begins alone.
         animator.play("run", 0.0);
-        assert_eq!((animator.blend.as_str(), animator.blend_share), ("", 0.0));
+        assert_eq!((animator.blend.as_str(), animator.blend_weight), ("", 0.0));
         // One that isn't in the file does nothing.
-        let mut animator = Animator3D { blend: "swim".into(), blend_share: 0.5, ..Animator3D::new("walk") };
+        let mut animator = Animator3D { blend: "swim".into(), blend_weight: 0.5, ..Animator3D::new("walk") };
         go_on(&mut animator, 0.5);
         assert_eq!((animator.time(), x(&animator)), (0.5, 0.5));
     }
@@ -826,7 +832,7 @@ mod tests {
             [0, 1, 2].map(|joint| made.pose[joint].translation)
         };
         tick(&mut animator);
-        animator.play_on("arm", "wave", 0.25, false);
+        animator.play_layer("arm", "wave", 0.25, false);
         assert_eq!(tick(&mut animator), [Vec3::X * 0.5, Vec3::X * 0.25, Vec3::Y]);
         assert_eq!(tick(&mut animator), [Vec3::X * 0.75, Vec3::X * 0.5, Vec3::Y], "it began later than the walk");
         let mut ends = vec![];
@@ -838,10 +844,10 @@ mod tests {
         assert!(animator.parts.is_empty());
         assert_eq!(tick(&mut animator)[1], Vec3::Y);
         // One that loops stays until it is told.
-        animator.play_on("arm", "wave", 0.0, true);
+        animator.play_layer("arm", "wave", 0.0, true);
         (0..20).for_each(|_| drop(tick(&mut animator)));
         assert_eq!(animator.parts.len(), 1);
-        animator.stop_on("arm", 0.5);
+        animator.stop_layer("arm", 0.5);
         (0..4).for_each(|_| drop(tick(&mut animator)));
         assert!(animator.parts.is_empty());
     }
@@ -862,10 +868,10 @@ mod tests {
         let hand = rig.carriers_of([2]);
         assert_eq!(hand, [true, true, true, false, false]);
         assert_eq!(rig.carriers_of([1, 4, 9]), [true, true, false, true, true]);
-        let mut animator = Animator3D { blend: "run".into(), blend_share: 0.4, root_motion: true, ..Animator3D::new("walk") };
+        let mut animator = Animator3D { blend: "run".into(), blend_weight: 0.4, root_motion: true, ..Animator3D::new("walk") };
         animator.go_on(0.3, |clip| Some(rig.clip(clip)?.seconds));
         animator.play("run", 0.5);
-        animator.play_on("arm", "walk", 0.25, true);
+        animator.play_layer("arm", "walk", 0.25, true);
         for _ in 0..3 {
             animator.go_on(0.1, |clip| Some(rig.clip(clip)?.seconds));
             let [mut all, mut some] = [Poses::default(), Poses::default()];
@@ -933,7 +939,7 @@ mod tests {
             let id = world.spawn("hero");
             world.set_spatial(id, crate::scene::Spatial::D3(Default::default()));
             world.add(id, Animator3D { clip: "walk".into(), looping, ..Default::default() });
-            world.add(id, NaniteMesh3D { asset: AssetPath::new("hero.glb"), ..Default::default() });
+            world.add(id, Mesh3D { asset: AssetPath::new("hero.glb"), ..Default::default() });
             id
         };
         let [once, _, other] = [false, true, false].map(|looping| hero(&mut world, looping));
@@ -962,7 +968,7 @@ mod tests {
         let hero = world.spawn("hero");
         world.set_spatial(hero, crate::scene::Spatial::D3(Default::default()));
         world.add(hero, Animator3D { clip: "walk".into(), looping: false, ..Default::default() });
-        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
         provide_rig(&mut world, &asset, Some(&Arc::new(rig())));
         let play = |world: &mut World, on| world.get_mut::<Animator3D>(hero).unwrap().playing = on;
         let told = |world: &World| world.resources.get::<AnimationEnds3D>().is_some_and(|ends| !ends.0.is_empty());

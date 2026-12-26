@@ -64,12 +64,12 @@ fn another_attenuation_is_a_rust_extension_and_two_is_the_c_sharp_curve() {
 
 #[test]
 fn a_spot_is_the_falloff_times_the_smoothstep_between_the_outer_and_inner_cone() {
-    // Aperture a quarter turn and the default softness 0.5: outer = 45 degrees, inner = 22.5
+    // An outer angle of an eighth turn and the default softness 0.5: outer = 45 degrees, inner = 22.5
     // degrees, cosOuter = 0.70710678, cosInner = 0.92387953.
     let spot = Light2D::spot(
         Vec2::ZERO,
         0.0,
-        std::f32::consts::FRAC_PI_2,
+        std::f32::consts::FRAC_PI_4,
         WHITE,
         40.0,
         1.0,
@@ -103,7 +103,7 @@ fn a_spot_is_the_falloff_times_the_smoothstep_between_the_outer_and_inner_cone()
     let up = Light2D::spot(
         Vec2::ZERO,
         std::f32::consts::FRAC_PI_2,
-        std::f32::consts::FRAC_PI_2,
+        std::f32::consts::FRAC_PI_4,
         WHITE,
         40.0,
         1.0,

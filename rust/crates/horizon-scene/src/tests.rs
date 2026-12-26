@@ -278,7 +278,7 @@ fn world_2d_for_the_fixture() -> (World, SnapshotCodecs) {
     world.set_spatial(group, Spatial::None);
     world.transform_mut(hand).unwrap().position = Vec2::new(3.0, 5.0);
     world.transform_mut(free).unwrap().inherit_parent = false;
-    world.entity_mut(hand).unwrap().tag = "weapon".into();
+    world.entity_mut(hand).unwrap().tags = vec!["weapon".into(), "sharp".into()];
     world.entity_mut(hidden).unwrap().visible = false;
     world.add(root, Spin(90.0));
     let off = world.add(hand, Spin(-45.0)).unwrap();
@@ -536,7 +536,7 @@ fn a_world_says_which_entities_may_have_changed() {
         false, false, true
     ]);
     assert_eq!(during(&mut |world| (0..3).for_each(|_| world.capture_transforms())), [false; 3]);
-    assert_eq!(during(&mut |world| world.entity_mut(child).unwrap().tag = "new".into()), [false, false, true]);
+    assert_eq!(during(&mut |world| world.entity_mut(child).unwrap().tags = vec!["new".into()]), [false, false, true]);
     assert_eq!(during(&mut |world| world.get_mut::<Moves>(still).unwrap().0 = false), [true, false, false]);
     assert_eq!(during(&mut |world| assert!(world.set_enabled(part, false))), [true, false, false]);
     // What is below is off as well.

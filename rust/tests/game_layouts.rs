@@ -86,8 +86,8 @@ impl Project {
         let at = if dimension == "3d" { "(0, 0, 0)" } else { "(0, 0)" };
         let camera = if dimension == "3d" { "Camera3D view { }" } else { "Camera2D view { }" };
         let scene = format!(
-            "scene {dimension}\nentity Hero {{ at: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
-             entity Coin {{ at: {at}, tag: coin }}\nentity View {{ at: {at}, {camera} }}\n\
+            "scene {dimension}\nentity Hero {{ position: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
+             entity Coin {{ position: {at}, tags: [coin] }}\nentity View {{ position: {at}, {camera} }}\n\
              entity Hud {{ CanvasLayer layer {{ layout: \"{HUD}\", order: 10 }} }}\n"
         );
         fs::write(root.join("project.hor"), PROJECT).unwrap();
@@ -287,6 +287,23 @@ fn a_layout_reads_the_game_after_every_tick() {
     }
     assert_eq!(texts(&world), ["COINS 4", "0.4 KM/H", "0 left, angry", "KEYS 2"]);
     assert_eq!(host.take_output(), "");
+}
+
+#[test]
+fn a_layout_compares_with_the_case_of_an_enum() {
+    let layout = "layout\nstack hud {
+        label mood { text: scene.Hero.control.mood == angry ? \"ANGRY\" : \"CALM\" },
+        label voice { text: scene.Hero.control.mood != angry ? \"QUIET\" : \"LOUD\" },
+        label face { text: if (calm == scene.Hero.control.mood) { \"SMILES\" } else { \"FROWNS\" } },
+    }";
+    let project = Project::new("cases", "2d", layout);
+    let (mut host, mut world) = project.boot();
+    step(&mut host, &mut world);
+    assert_eq!(texts(&world), ["CALM", "QUIET", "SMILES"]);
+    for _ in 0..3 {
+        step(&mut host, &mut world);
+    }
+    assert_eq!(texts(&world), ["ANGRY", "LOUD", "FROWNS"]);
 }
 
 #[test]

@@ -298,15 +298,14 @@ impl LayoutDocument {
         format!("{}: {message}", place(self.ast.source(), at.start))
     }
 
-    /// The entries between the braces of an annotation, which nothing of the game is in. With `part` a plain name is a word
-    /// that its property takes, as in `fit: stretch`.
-    fn written(&self, body: NodeId, part: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
+    /// The entries between the braces of an annotation, which nothing of the game is in.
+    fn written(&self, body: NodeId, of: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let nothing = |_: &str| Err(String::new());
         let scope = Preview { document: self, files: &nothing };
         let mut problems = vec![];
         let mut eval =
             Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
-        eval.entries(body, part)
+        eval.entries(body, of)
     }
 }
 
@@ -660,7 +659,8 @@ impl<'a> Eval<'a> {
         })
     }
 
-    fn entries(&mut self, body: NodeId, part: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
+    /// `of` is what the entries are properties of, which decides what a plain name in them means.
+    fn entries(&mut self, body: NodeId, of: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let doc = self.doc;
         let mut entries = vec![];
         for &id in &doc.ast.nodes[body].children {
@@ -668,8 +668,7 @@ impl<'a> Eval<'a> {
             match (node.kind, node.children.last()) {
                 (N::Property, Some(&value)) => {
                     let name = self.entry_name(id);
-                    let property = part.and_then(|part| part.named(&name).ok());
-                    let value = self.eval(value, property)?;
+                    let value = self.eval(value, of.and_then(|part| part.property(&name)))?;
                     entries.push((name, value));
                 }
                 (N::Flag, _) => entries.push((self.name(id).to_owned(), Reading::Bool(true))),
@@ -771,7 +770,7 @@ impl<'a> Eval<'a> {
                         other => other,
                     };
                 }
-                let left = self.eval(children[0], None)?;
+                let left = self.side(children[0], operator)?;
                 match (operator, &left) {
                     ("&&", Reading::Bool(false)) | ("||", Reading::Bool(true)) => Ok(left),
                     ("&&" | "||", Reading::Bool(_)) => match self.eval(children[1], None)? {
@@ -779,7 +778,7 @@ impl<'a> Eval<'a> {
                         _ => wrong(at, format!("'{}' is neither true nor false", self.text(children[1]))),
                     },
                     _ => {
-                        let right = self.eval(children[1], None)?;
+                        let right = self.side(children[1], operator)?;
                         self.binary(operator, &left, &right, at)
                     }
                 }
@@ -799,6 +798,18 @@ impl<'a> Eval<'a> {
             N::Call => self.call(id),
             _ => wrong(at, format!("A layout can't work out '{}'", self.text(id))),
         }
+    }
+
+    /// One side of an operator. In `scene.Hero.mind.mood == angry` a plain name is the case of an enum.
+    fn side(&mut self, id: NodeId, operator: &str) -> Out<Reading> {
+        let name = self.text(id);
+        let is_case = matches!(operator, "==" | "!=")
+            && self.doc.ast.nodes[id].kind == N::Name
+            && !matches!(name, "scene" | "world")
+            && !self.locals.iter().any(|(local, _)| local == name)
+            && self.scope.known(name).is_none()
+            && self.scope.root(name).is_none();
+        if is_case { Ok(Reading::Word(name.to_owned())) } else { self.eval(id, None) }
     }
 
     /// The value of a branch, `{ 0xff0000 }` of an `if` or what stands behind the `?`.

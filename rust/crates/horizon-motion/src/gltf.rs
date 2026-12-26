@@ -16,7 +16,8 @@ pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Motion,
 }
 
 /// The skeleton of a model that was read already.
-pub fn of_model(model: ImportedModel) -> Motion {
+pub fn of_model(mut model: ImportedModel) -> Motion {
+    crate::hang_together(&mut model);
     let joint = |node: &horizon_mesh3d::import::ImportedNode| Joint {
         name: node.name.clone(),
         parent: node.parent.map(|parent| parent as u32),

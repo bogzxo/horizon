@@ -39,7 +39,7 @@ pub fn read_some_declarations(name: &str, text: &str) -> (Vec<(String, Value)>, 
     let (data, wrong) = read_declared(text, name);
     let mut wrong: Vec<DataError> = wrong.into_iter().map(|one| at(text, one.span, one.message)).collect();
     let declared = data.map_or_else(Vec::new, |data| {
-        let entries = object(text, &data.entries, &mut wrong);
+        let entries = object(text, &data.entries, false, &mut wrong);
         // A file without the object around them has its parts beside each other.
         match data.kind_span.text(text) == Some(name) {
             true => vec![(name.to_owned(), Value::Object(entries))],
@@ -49,17 +49,18 @@ pub fn read_some_declarations(name: &str, text: &str) -> (Vec<(String, Value)>, 
     (declared, wrong.into_iter().min_by_key(|one| (one.line, one.column)))
 }
 
-fn at(text: &str, span: Span, message: String) -> DataError {
+/// `message` with the place of `span`.
+pub(crate) fn at(text: &str, span: Span, message: String) -> DataError {
     let (line, column) = position(text, span.start);
     let length = span.text(text).and_then(|part| part.lines().next()).map_or(1, |part| part.chars().count().max(1));
     DataError { message, line, column, length }
 }
 
 /// The entries that can be read. A mistake in another one is put with the `wrong` ones.
-fn object(text: &str, entries: &[Entry], wrong: &mut Vec<DataError>) -> Vec<(String, Value)> {
+fn object(text: &str, entries: &[Entry], has_names: bool, wrong: &mut Vec<DataError>) -> Vec<(String, Value)> {
     let mut read = Vec::with_capacity(entries.len());
     for entry in entries {
-        if let Some(value) = value(text, &entry.item, wrong) {
+        if let Some(value) = read_value(text, &entry.item, has_names, wrong) {
             put(&mut read, entry.key.to_string(), value);
         }
     }
@@ -76,12 +77,23 @@ fn put(entries: &mut Vec<(String, Value)>, key: String, value: Value) {
 }
 
 /// A list that lacks one of its values would say something else, so it is read as a whole or not at all.
-fn list(text: &str, items: &[Item], wrong: &mut Vec<DataError>) -> Option<Vec<Value>> {
-    let read: Vec<Value> = items.iter().filter_map(|item| value(text, item, wrong)).collect();
+fn list(text: &str, items: &[Item], has_names: bool, wrong: &mut Vec<DataError>) -> Option<Vec<Value>> {
+    let read: Vec<Value> = items.iter().filter_map(|item| read_value(text, item, has_names, wrong)).collect();
     (read.len() == items.len()).then_some(read)
 }
 
-fn value(text: &str, item: &Item, mistakes: &mut Vec<DataError>) -> Option<Value> {
+/// One value, or its first mistake. `has_names` says that a name such as `ranged` can stand for a value and is a text then.
+pub(crate) fn value(text: &str, item: &Item, has_names: bool) -> Result<Value, DataError> {
+    let mut wrong = vec![];
+    let read = read_value(text, item, has_names, &mut wrong);
+    match (wrong.into_iter().min_by_key(|one| (one.line, one.column)), read) {
+        (None, Some(value)) => Ok(value),
+        (Some(first), _) => Err(first),
+        (None, None) => Err(at(text, item.span, "This is no value".to_owned())),
+    }
+}
+
+fn read_value(text: &str, item: &Item, has_names: bool, mistakes: &mut Vec<DataError>) -> Option<Value> {
     let mut wrong = |message: String| {
         mistakes.push(at(text, item.span, message));
         None
@@ -90,6 +102,7 @@ fn value(text: &str, item: &Item, mistakes: &mut Vec<DataError>) -> Option<Value
         Written::Null => Value::Null,
         Written::Bool(is) => Value::Bool(*is),
         Written::Text(written) => Value::String(written.clone()),
+        Written::Number(number) if !number.value().is_finite() => return wrong("This number is too large".to_owned()),
         Written::Number(number) if number.unit.is_empty() => Value::Number(number.value()),
         Written::Number(number) => match Unit::of(number.unit) {
             Some(unit) => Value::Measure(number.value(), unit),
@@ -97,7 +110,7 @@ fn value(text: &str, item: &Item, mistakes: &mut Vec<DataError>) -> Option<Value
         },
         Written::Vector(items) => {
             let number = |item: &Item| match item.value {
-                Written::Number(number) if number.unit.is_empty() => Some(number.value() as f32),
+                Written::Number(number) if number.unit.is_empty() => Some(number.value() as f32).filter(|number| number.is_finite()),
                 _ => None,
             };
             match items.iter().map(number).collect::<Option<Vec<f32>>>() {
@@ -105,8 +118,9 @@ fn value(text: &str, item: &Item, mistakes: &mut Vec<DataError>) -> Option<Value
                 _ => return wrong("A vector is made of two to four numbers".to_owned()),
             }
         }
-        Written::List(items) => Value::Array(list(text, items, mistakes)?),
-        Written::Block(entries) => Value::Object(object(text, entries, mistakes)),
+        Written::List(items) => Value::Array(list(text, items, has_names, mistakes)?),
+        Written::Block(entries) => Value::Object(object(text, entries, has_names, mistakes)),
+        Written::Name(name) if has_names => Value::String((*name).to_owned()),
         Written::Name(name) => return wrong(format!("A text stands in quotes, \"{name}\"")),
     })
 }

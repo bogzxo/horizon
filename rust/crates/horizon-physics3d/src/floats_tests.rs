@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_4, PI};
 use std::rc::Rc;
 
 use glam::{Quat, Vec3};
-use horizon_nature::{Happening, Happenings, MadeOf, Path3D, River3D, Water3D, Waters, Weather, WeatherNow, What};
+use horizon_nature::{Happening, Happenings, Path3D, River3D, SurfaceType, Water3D, Waters, Weather, WeatherNow, What};
 use horizon_scene::{Component, EntityId, SnapshotCodecs, Spatial, Transform3D, World};
 
 use crate::*;
@@ -293,14 +293,14 @@ fn what_has_no_size_or_no_weight_makes_no_nonsense() {
 #[test]
 fn wood_floats_and_stone_does_not() {
     let mut world = pool(40.0, 0.0);
-    let of = |world: &mut World, x: f32, made_of: MadeOf, hollow: f32| {
+    let of = |world: &mut World, x: f32, made_of: SurfaceType, hollow: f32| {
         let id = put(world, "Thing", Vec3::new(x, 0.5, 0.0));
         world.add(id, RigidBody3D { hollow, ..Default::default() });
-        world.add(id, Collider3D { made_of, ..block(Vec3::new(1.0, 0.4, 1.0)) });
+        world.add(id, Collider3D { surface: made_of, ..block(Vec3::new(1.0, 0.4, 1.0)) });
         id
     };
-    let (wood, stone) = (of(&mut world, 0.0, MadeOf::Wood, 0.0), of(&mut world, 4.0, MadeOf::Stone, 0.0));
-    let ship = of(&mut world, 8.0, MadeOf::Metal, 0.95);
+    let (wood, stone) = (of(&mut world, 0.0, SurfaceType::Wood, 0.0), of(&mut world, 4.0, SurfaceType::Stone, 0.0));
+    let ship = of(&mut world, 8.0, SurfaceType::Metal, 0.95);
     go_on(&mut world, 12.0);
     assert!(height(&world, wood).abs() < 0.2 && height(&world, ship).abs() < 0.2 && height(&world, stone) < -3.7);
 }
@@ -467,7 +467,9 @@ fn limbs(at: Vec3) -> Ragdoll3DSetup {
         apart: 0,
     };
     let parts = (0..3).map(part).collect();
-    Ragdoll3DSetup { parts, mass: 70.0, friction: 0.6, tone: 0.0, tone_fade: 0.0, damping: 2.0, layer: 1, mask: ALL_LAYERS, pair: None, carrier: None }
+    let (tone, settle_time, brace, arms, damping) = (0.0, 0.0, 0.0, [None; 2], 2.0);
+    let (mass, friction, layer, mask) = (70.0, 0.6, 1, ALL_LAYERS);
+    Ragdoll3DSetup { parts, mass, friction, settle_strength: tone, settle_time, brace_strength: brace, arms, damping, layer, mask, pair: None, carrier: None }
 }
 
 #[test]

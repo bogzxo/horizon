@@ -5,7 +5,7 @@ use glam::{Quat, Vec3};
 use super::{Stage, place};
 use crate::assets2d::standard_snapshot_codecs;
 use crate::components3d::*;
-use crate::nature::{Change, MadeOf, Waters, Weather, WeatherNow, change};
+use crate::nature::{Change, SurfaceType, Waters, Weather, WeatherNow, change};
 use crate::render3d::Camera;
 use crate::scene::World;
 use crate::scene3d::extract::ViewRequest3D;
@@ -16,15 +16,15 @@ const DT: f32 = 1.0 / 60.0;
 fn storm() -> Stage {
     let mut stage = Stage::new();
     let world = &mut stage.world;
-    let mut still = |at: Vec3, size: Vec3, made_of: MadeOf| {
+    let mut still = |at: Vec3, size: Vec3, made_of: SurfaceType| {
         let id = place(world, at);
-        world.add(id, Collider3D { size, made_of, ..Default::default() });
+        world.add(id, Collider3D { size, surface: made_of, ..Default::default() });
     };
-    still(Vec3::NEG_Y * 0.5, Vec3::new(80.0, 1.0, 80.0), MadeOf::Stone);
-    still(Vec3::new(-20.0, 5.0, 0.0), Vec3::new(30.0, 0.3, 80.0), MadeOf::Wood);
+    still(Vec3::NEG_Y * 0.5, Vec3::new(80.0, 1.0, 80.0), SurfaceType::Stone);
+    still(Vec3::new(-20.0, 5.0, 0.0), Vec3::new(30.0, 0.3, 80.0), SurfaceType::Wood);
     for i in 0..12 {
         let id = place(world, Vec3::new((i % 4) as f32 * 9.0 - 25.0, 0.6 + i as f32 * 0.2, (i / 4) as f32 * 6.0 - 6.0));
-        world.add(id, Collider3D { made_of: if i % 3 == 0 { MadeOf::Ice } else { MadeOf::Wood }, ..Default::default() });
+        world.add(id, Collider3D { surface: if i % 3 == 0 { SurfaceType::Ice } else { SurfaceType::Wood }, ..Default::default() });
         world.add(id, RigidBody3D { hollow: 0.98, ..Default::default() });
     }
     let pond = place(world, Vec3::new(10.0, 0.4, 20.0));
@@ -130,7 +130,7 @@ fn a_storm_darkens_the_land_and_thickens_the_air() {
     stage.world.add(sun, DirectionalLight3D::default());
     stage.world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_x(-0.9);
     let around = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(around, WorldEnvironment3D::default());
+    stage.world.add(around, Environment3D::default());
     run(&mut stage.world, 1);
     let dark = stage.frame();
     let (shares, clouds) = (dark.shares, dark.clouds);

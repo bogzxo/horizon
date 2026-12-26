@@ -2,7 +2,7 @@
 
 use glam::{Quat, Vec3, Vec4};
 use horizon_blockout3d::{BlockShape, BlockSpec, ColliderPiece};
-use horizon_nature::MadeOf;
+use horizon_nature::SurfaceType;
 use horizon_scene::{EntityId, SnapshotError, Spatial, World};
 
 use crate::pose::{Pose3D, set_world_pose, world_pose};
@@ -688,15 +688,15 @@ fn a_character_pushes_with_its_force_at_most() {
 #[test]
 fn a_body_weighs_what_its_size_and_material_make_it() {
     let mut scene = Scene::default();
-    let mut add = |body: RigidBody3D, made_of: MadeOf, size: Vec3| {
+    let mut add = |body: RigidBody3D, made_of: SurfaceType, size: Vec3| {
         let away = Vec3::X * 10.0 * scene.world.iter().count() as f32;
-        scene.body(at(away), body, Collider3D { size, made_of, ..Default::default() })
+        scene.body(at(away), body, Collider3D { size, surface: made_of, ..Default::default() })
     };
     let (usual, small) = (RigidBody3D::default(), Vec3::splat(0.5));
-    let unknown = add(usual.clone(), MadeOf::Auto, Vec3::ONE);
-    let hollow = add(RigidBody3D { hollow: 0.85, ..usual.clone() }, MadeOf::Wood, Vec3::ONE);
-    let stone = add(usual.clone(), MadeOf::Stone, small);
-    let own = add(RigidBody3D { mass: Some(3.0), hollow: 0.5, ..usual }, MadeOf::Stone, small);
+    let unknown = add(usual.clone(), SurfaceType::Auto, Vec3::ONE);
+    let hollow = add(RigidBody3D { hollow: 0.85, ..usual.clone() }, SurfaceType::Wood, Vec3::ONE);
+    let stone = add(usual.clone(), SurfaceType::Stone, small);
+    let own = add(RigidBody3D { mass: Some(3.0), hollow: 0.5, ..usual }, SurfaceType::Stone, small);
     scene.step();
     let weight = |scene: &Scene, id| scene.physics.weight(id).unwrap();
     for (id, expected) in [(unknown, 600.0), (hollow, 90.0), (stone, 312.5), (own, 3.0)] {
@@ -725,7 +725,7 @@ fn a_character_gets_a_wooden_crate_going_and_sends_no_ball_flying() {
         }
         (-scene.position(id).z - 1.2, fastest)
     };
-    let wood = Collider3D { made_of: MadeOf::Wood, ..Default::default() };
+    let wood = Collider3D { surface: SurfaceType::Wood, ..Default::default() };
     let (way, fastest) = pushed(RigidBody3D { hollow: 0.85, ..Default::default() }, wood, 0.5);
     println!("the crate goes {way} m, {fastest} m/s at most");
     assert!(way > 0.3 && fastest < 2.5);
@@ -1688,6 +1688,93 @@ fn a_figure_that_only_trembles_lies_still() {
     assert!(scene.physics.ragdoll_rests(figure));
 }
 
+/// Pushes one part of a figure that lies still, or all of them, at so many metres a second for so many ticks, and says for how
+/// many of them it still counts as lying still.
+fn nudged(parts: usize, speed: f32, ticks: usize) -> usize {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    // Each part has the same mass, and the last one is a third of all of it.
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for _ in 0..300 {
+        scene.step();
+    }
+    assert!(scene.physics.ragdoll_rests(figure));
+    let bodies: Vec<_> = scene.physics.state().ragdolls[&figure].bodies().map(|(body, _)| body).collect();
+    let mut rests = 0;
+    for _ in 0..ticks {
+        for body in &bodies[bodies.len() - parts..] {
+            scene.physics.state_mut().sim.bodies[*body].set_linvel(crate::convert::vector(Vec3::Z * speed), true);
+        }
+        scene.step();
+        rests += usize::from(scene.physics.ragdoll_rests(figure));
+    }
+    rests
+}
+
+#[test]
+fn a_hand_that_still_slides_keeps_nobody_down_and_a_shove_does() {
+    // Three centimetres are more than it may go while it settles, and less than wakes one that lies still.
+    assert_eq!(nudged(3, 0.3, 6), 6);
+    assert_eq!(nudged(1, 0.3, 12), 12);
+    // Half a metre in a quarter of a second does.
+    assert!(nudged(3, 2.0, 15) < 6);
+}
+
+/// A fox and a robot, recorded in the engine at 60 ticks a second. Both land, hardly move for a third of a second and
+/// roll over once more then. The file has the number of parts and of ticks, the mass of each part, and for each tick where
+/// the parts are, in tenths of a millimetre, and how they are turned.
+#[test]
+fn nobody_lies_still_while_they_begin_to_roll_over() {
+    let falls: [(&str, &[u8]); 2] = [("fox", include_bytes!("falls/fox_rolls_on.bin")), ("robot", include_bytes!("falls/robot_rolls_on.bin"))];
+    for (name, bytes) in falls {
+        let (count, ticks) = (usize::from(bytes[0]), usize::from(u16::from_le_bytes([bytes[1], bytes[2]])));
+        let (masses, places) = bytes[3..].split_at(count * 4);
+        let masses: Vec<f32> = masses.chunks_exact(4).map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap())).collect();
+        let numbers: Vec<f32> = places.chunks_exact(2).map(|two| f32::from(i16::from_le_bytes([two[0], two[1]]))).collect();
+        let place = |n: &[f32]| (Vec3::new(n[0], n[1], n[2]) * 1.0e-4, Quat::from_xyzw(n[3], n[4], n[5], n[6]).normalize());
+        let ticks: Vec<Vec<(f32, (Vec3, Quat))>> =
+            numbers.chunks_exact(7 * count).take(ticks).map(|tick| masses.iter().copied().zip(tick.chunks_exact(7).map(place)).collect()).collect();
+        let whole: f32 = masses.iter().sum();
+        let middle = |tick: &[(f32, (Vec3, Quat))]| tick.iter().map(|(mass, (at, _))| *at * *mass).sum::<Vec3>() / whole;
+        let mut rest = crate::ragdoll::Rest::default();
+        let mut lies = None;
+        for (number, two) in ticks.windows(2).enumerate() {
+            rest.watch(two[1].iter().copied(), (middle(&two[1]) - middle(&two[0])) / DT, DT);
+            match lies {
+                None if rest.is_there() => lies = Some(number + 1),
+                Some(from) => assert!(rest.is_there(), "the {name} lies still in tick {from} and falls again in tick {number}"),
+                None => {}
+            }
+        }
+        let lies = lies.unwrap_or_else(|| panic!("the {name} never lies still"));
+        let goes_on = middle(ticks.last().unwrap()).distance(middle(&ticks[lies]));
+        println!("the {name} lies still in tick {lies} of {} and goes on by {goes_on} m", ticks.len());
+        assert!(goes_on < 0.04, "the {name} still goes {goes_on} m");
+    }
+}
+
+#[test]
+fn somebody_who_has_not_toppled_yet_does_not_lie_still() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    // It stands on its end and leans by half a degree, so it takes its time until it goes over.
+    let mut setup = pole(None, Vec3::ZERO);
+    let lean = Quat::from_rotation_z(-0.5_f32.to_radians());
+    for part in &mut setup.parts {
+        (part.position, part.rotation, part.velocity) = (lean * part.position, lean, Vec3::ZERO);
+    }
+    scene.physics.set_ragdoll(figure, &setup);
+    let mut parts = vec![];
+    for tick in 0..300 {
+        scene.step();
+        scene.physics.ragdoll(figure, &mut parts);
+        assert!(!scene.physics.ragdoll_rests(figure) || parts[0].position.y < 0.5, "in tick {tick} it stands and counts as lying");
+    }
+    assert!(parts[0].position.y < 0.2 && scene.physics.ragdoll_rests(figure), "it hangs in the air at {}", parts[0].position.y);
+}
+
 #[test]
 fn a_limp_figure_rides_along_on_a_slow_platform() {
     let mut scene = Scene::default();
@@ -1841,7 +1928,7 @@ fn a_fall_goes_on_the_same_after_a_snapshot() {
     let mut scene = Scene::default();
     scene.ground();
     let figure = scene.entity("figure", at(Vec3::ZERO));
-    let mut setup = Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) };
+    let mut setup = Ragdoll3DSetup { settle_strength: 0.5, settle_time: 0.5, ..pole(None, Vec3::Y * 0.3) };
     // The knee is bent too far, and not quite about its axis.
     let above = &setup.parts[1];
     let hangs = above.position + above.rotation * Vec3::NEG_Y * 0.5;
@@ -1880,7 +1967,7 @@ fn a_fall_that_only_begins_or_ends_goes_on_the_same_after_a_snapshot() {
         // It falls onto the figure, and then they lie on each other.
         scene.crate_at(Vec3::Y * 3.0, 20.0);
         scene.step();
-        scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) });
+        scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { settle_strength: 0.5, settle_time: 0.5, ..pole(None, Vec3::Y * 0.3) });
         (0..lies).for_each(|_| scene.step());
         if gets_up {
             scene.physics.remove_ragdoll(figure);
@@ -1961,8 +2048,9 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
         apart: 0,
     };
     let (parts, mask) = ((0..3).map(part).collect(), ALL_LAYERS);
-    let (tone, tone_fade, damping) = (0.0, 0.0, 2.0);
-    Ragdoll3DSetup { parts, pair: None, mass: 30.0, friction: 0.6, tone, tone_fade, damping, layer: 1, mask, carrier }
+    let (tone, settle_time, damping) = (0.0, 0.0, 2.0);
+    let (brace, arms) = (0.0, [None; 2]);
+    Ragdoll3DSetup { parts, pair: None, mass: 30.0, friction: 0.6, settle_strength: tone, settle_time, brace_strength: brace, arms, damping, layer: 1, mask, carrier }
 }
 
 /// Goes on for so many ticks and says by how much the energy of somebody limp grew at most, above the least that there has
@@ -2062,7 +2150,7 @@ fn a_doll_that_lands_gains_nothing_from_it() {
             ..pole(None, Vec3::ZERO).parts[number]
         };
         let parts = [14.0, 34.0, 6.0].into_iter().enumerate().map(part).collect();
-        let setup = Ragdoll3DSetup { parts, mass: 70.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+        let setup = Ragdoll3DSetup { parts, mass: 70.0, settle_strength: 0.25, settle_time: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
         scene.physics.set_ragdoll(figure, &setup);
         scene.physics.push_ragdoll(figure, Vec3::Z * 40.0, push);
         gains(&mut scene, figure, 300)
@@ -2132,7 +2220,7 @@ fn creeper(scene: &mut Scene, up: f32) -> EntityId {
     let (_, _, mut parts) = falls().into_iter().find(|(name, ..)| *name == "old stand 0.1404").unwrap();
     parts.iter_mut().for_each(|part| part.position.y += up);
     let figure = scene.entity("figure", at(Vec3::ZERO));
-    let setup = Ragdoll3DSetup { parts, mass: 60.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+    let setup = Ragdoll3DSetup { parts, mass: 60.0, settle_strength: 0.25, settle_time: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
     scene.physics.set_ragdoll(figure, &setup);
     figure
 }
@@ -2258,7 +2346,7 @@ fn whoever_falls_gains_nothing_from_it_and_no_limb_stays_bent_too_far() {
             scene.block(BlockShape::Box, Vec3::new(4.0, 3.0, 0.3), Vec3::NEG_Z * 0.6);
         }
         let figure = scene.entity("figure", at(Vec3::ZERO));
-        let setup = Ragdoll3DSetup { parts, mass: 60.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+        let setup = Ragdoll3DSetup { parts, mass: 60.0, settle_strength: 0.25, settle_time: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
         scene.physics.set_ragdoll(figure, &setup);
         if push > 0.0 {
             scene.physics.push_ragdoll(figure, Vec3::NEG_Z * push, Some(Vec3::new(0.0, 1.3, 0.2)));
@@ -2437,7 +2525,7 @@ fn muscles_hold_the_pose_and_give_way() {
         let mut scene = Scene::default();
         scene.ground();
         let figure = scene.entity("figure", at(Vec3::ZERO));
-        let mut setup = Ragdoll3DSetup { tone, tone_fade: 0.5, ..pole(None, Vec3::ZERO) };
+        let mut setup = Ragdoll3DSetup { settle_strength: tone, settle_time: 0.5, ..pole(None, Vec3::ZERO) };
         // The upper end goes and the lower one stays, so it buckles.
         for (part, speed) in setup.parts.iter_mut().zip([1.5, 0.5, 0.0]) {
             part.velocity = Vec3::X * speed;

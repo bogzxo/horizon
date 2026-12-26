@@ -99,7 +99,7 @@ fn is_one_way(user_data: u128) -> bool {
 
 /// What the hooks have to know about a body.
 fn body_tag(body: &PhysicsBody) -> u128 {
-    u128::from(body.passes_one_way) | u128::from(body.filter.group as u32) << 32
+    u128::from(body.ignore_one_way) | u128::from(body.filter.group as u32) << 32
 }
 
 fn body_type(body: &PhysicsBody) -> RigidBodyType {

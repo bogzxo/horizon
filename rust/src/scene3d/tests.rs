@@ -54,7 +54,7 @@ impl Stage {
 
     fn mesh(&mut self, at: Vec3) -> EntityId {
         let id = place(&mut self.world, at);
-        self.world.add(id, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+        self.world.add(id, Mesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
         id
     }
 
@@ -138,7 +138,7 @@ fn a_model_without_a_scene_is_drawn_as_in_one() {
     for (name, look) in looks {
         for wind in [WindKind3D::None, WindKind3D::Bush, WindKind3D::Tree] {
             for (outlined, scale) in [(false, Vec3::ONE), (true, Vec3::new(-2.0, 1.0, 3.0))] {
-                let shown = NaniteMesh3D { asset: AssetPath::new("sheet.glb"), wind, ..Default::default() };
+                let shown = Mesh3D { asset: AssetPath::new("sheet.glb"), wind, ..Default::default() };
                 let options = CookOptions { plant: shown.plant(), ..Default::default() };
                 let mesh = cook(&primitives::cuboid(Vec3::new(1.0, 3.0, 1.0)), &options, &SerialJobs).unwrap();
                 assert_eq!(mesh.header().flags & CLUSTER_SWAYS != 0, wind != WindKind3D::None);
@@ -199,7 +199,7 @@ fn many_meshes_that_are_ready_at_once_come_over_several_frames() {
     stage.shelf.lock().unwrap().slow = true;
     for i in 0..300 {
         let id = place(&mut stage.world, Vec3::X * i as f32);
-        stage.world.add(id, NaniteMesh3D { asset: AssetPath::new(&format!("{i}.glb")), ..Default::default() });
+        stage.world.add(id, Mesh3D { asset: AssetPath::new(&format!("{i}.glb")), ..Default::default() });
     }
     let mut renderer = FakeRenderer::default();
     let mut new = |stage: &mut Stage| {
@@ -499,7 +499,7 @@ fn an_instance_keeps_its_place_while_it_lives() {
 fn several_shapes_on_one_entity_each_have_a_place() {
     let mut stage = Stage::new();
     let id = stage.mesh(Vec3::ZERO);
-    let second = stage.world.add(id, NaniteMesh3D { asset: AssetPath::new("b.glb"), ..Default::default() }).unwrap();
+    let second = stage.world.add(id, Mesh3D { asset: AssetPath::new("b.glb"), ..Default::default() }).unwrap();
     let third = stage.world.add(id, PrototypeBlock3D::default()).unwrap();
     let drawn = |frame: &WorldFrame3D| frame.instances.iter().filter(|i| i.flags != 0).count();
     assert_eq!(drawn(&stage.frame()), 3);
@@ -529,7 +529,7 @@ fn what_is_hidden_or_off_is_not_drawn() {
     stage.world.set_enabled(component, false);
     assert!(!shown(&mut stage));
     stage.world.set_enabled(component, true);
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().visible = false;
+    stage.world.get_mut::<Mesh3D>(id).unwrap().visible = false;
     assert!(!shown(&mut stage));
 }
 
@@ -540,7 +540,7 @@ fn an_instance_carries_what_its_component_says() {
     {
         let pose = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
         (pose.scale, pose.rotation) = (Vec3::new(-2.0, 1.0, 3.0), Quat::from_rotation_y(0.5));
-        let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
         (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (false, -1.0, Color::rgb8(255, 0, 0));
     }
     let (_, now) = instance(&stage.frame(), id);
@@ -556,7 +556,7 @@ fn an_instance_carries_what_its_component_says() {
         assert!((a - b).abs() < 1e-6);
     }
     // White is no tint, and a coarser mesh keeps its size.
-    let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+    let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
     (mesh.lod_bias, mesh.tint) = (3.0, Color::WHITE);
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.tint, 0);
@@ -775,7 +775,7 @@ fn a_material_component_replaces_the_slot_it_names() {
 /// Rain makes stone darker than metal, whoever says that it is one.
 #[test]
 fn a_material_knows_how_much_water_it_takes_in() {
-    use crate::nature::MadeOf::{self, Metal, Stone, Wood};
+    use crate::nature::SurfaceType::{self, Metal, Stone, Wood};
     use crate::physics3d::Collider3D;
     let mut stage = Stage::new();
     let wall = place(&mut stage.world, Vec3::Y);
@@ -786,18 +786,18 @@ fn a_material_knows_how_much_water_it_takes_in() {
         let base = instance(&frame, id).1.material_base as usize;
         frame.materials[frame.instance_materials[base + slot] as usize].flags >> MATERIAL_SOAKS_SHIFT
     };
-    let of = |made: MadeOf| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
+    let of = |made: SurfaceType| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
     assert!(of(Stone) > of(Metal));
     assert_eq!([soaks(&mut stage, wall, 0), soaks(&mut stage, model, 0)], [0, 0], "nobody has said anything");
-    let collider = stage.world.add(wall, Collider3D { made_of: Stone, ..Default::default() }).unwrap();
+    let collider = stage.world.add(wall, Collider3D { surface: Stone, ..Default::default() }).unwrap();
     assert_eq!(soaks(&mut stage, wall, 0), of(Stone));
-    stage.world.get_mut::<Collider3D>(wall).unwrap().made_of = Metal;
+    stage.world.get_mut::<Collider3D>(wall).unwrap().surface = Metal;
     assert_eq!(soaks(&mut stage, wall, 0), of(Metal));
     stage.world.remove(collider);
     assert_eq!(soaks(&mut stage, wall, 0), 0);
     // Each material of a model for itself, and the collider for those that say nothing.
-    stage.world.add(model, Collider3D { made_of: Metal, ..Default::default() });
-    stage.world.add(model, Material3D { slot: "right".into(), made_of: Wood, ..Default::default() });
+    stage.world.add(model, Collider3D { surface: Metal, ..Default::default() });
+    stage.world.add(model, Material3D { slot: "right".into(), surface: Wood, ..Default::default() });
     assert_eq!([0, 1].map(|slot| soaks(&mut stage, model, slot)), [Metal, Wood].map(of));
 }
 
@@ -834,11 +834,11 @@ fn a_mesh_shows_when_it_is_ready_and_changes_in_place() {
     drop(frame);
 
     // Another asset is another handle, and one that can't be had is not drawn and not asked for in vain.
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("missing.glb");
+    stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new("missing.glb");
     assert_eq!(stage.frame().instances[0].flags, 0);
     assert!(!stage.extractor.is_loading());
     assert!(stage.shelf.lock().unwrap().tickets[0].is_none(), "nobody uses the first one any more");
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("sheet.glb");
+    stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new("sheet.glb");
     let frame = stage.frame();
     assert_eq!((instance(&frame, id).1.mesh, frame.meshes.len()), (first.mesh, 1));
 }
@@ -887,7 +887,7 @@ fn lights_and_surroundings_come_along() {
     stage.world.add(spot, SpotLight3D { color: Color::rgb8(255, 0, 0), ..Default::default() });
     let around = place(&mut stage.world, Vec3::ZERO);
     let white = Color::WHITE;
-    let sky = WorldEnvironment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
+    let sky = Environment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
     stage.world.add(around, sky);
     stage.world.add(around, ReflectionProbe3D::default());
     stage.world.add(around, LightProbeVolume3D { size: Vec3::new(6.0, 3.0, 4.0), ..Default::default() });
@@ -953,7 +953,7 @@ impl Scene for Hall {
             let camera = place(ctx.world, Vec3::Z);
             ctx.world.add(camera, Camera3D::default());
             let sheet = place(ctx.world, Vec3::ZERO);
-            ctx.world.add(sheet, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+            ctx.world.add(sheet, Mesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
         }
     }
     fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {

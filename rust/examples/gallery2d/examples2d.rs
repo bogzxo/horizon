@@ -216,7 +216,7 @@ impl Quickstart {
         };
         lighting.add_light(Light2D {
             position: self.ball,
-            radius: 360.0,
+            range: 360.0,
             intensity: 1.4,
             size: if self.fancy { 10.0 } else { 0.0 },
             color: Vec3::new(1.0, 0.9, 0.7),

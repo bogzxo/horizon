@@ -344,20 +344,20 @@ fn light_codec(codecs: &mut SnapshotCodecs) -> Result<(), SnapshotError> {
     use horizon_lighting::{Light2D, LightType};
     component(
         codecs,
-        "horizon.light-2d/2",
+        "horizon.light-2d/3",
         |value: &SceneLight2D, state| {
             let light = value.0;
             state.u32(light.light_type as u32);
             state.vec2(light.position);
             for value in [
                 light.direction,
-                light.aperture,
+                light.outer_angle,
                 light.cone_softness,
-                light.reach,
+                light.shadow_distance,
                 light.color.x,
                 light.color.y,
                 light.color.z,
-                light.radius,
+                light.range,
                 light.intensity,
                 light.attenuation,
                 light.height,
@@ -382,11 +382,11 @@ fn light_codec(codecs: &mut SnapshotCodecs) -> Result<(), SnapshotError> {
                 },
                 position: state.vec2()?,
                 direction: state.f32()?,
-                aperture: state.f32()?,
+                outer_angle: state.f32()?,
                 cone_softness: state.f32()?,
-                reach: state.f32()?,
+                shadow_distance: state.f32()?,
                 color: glam::Vec3::new(state.f32()?, state.f32()?, state.f32()?),
-                radius: state.f32()?,
+                range: state.f32()?,
                 intensity: state.f32()?,
                 attenuation: state.f32()?,
                 height: state.f32()?,
@@ -430,7 +430,8 @@ mod tests {
             if info.full_name == super::super::builtins::TILE_MAP {
                 continue;
             }
-            source.push_str(&format!("entity E{index} {{ \"{}\" c {{}} }}\n", info.full_name));
+            let name = info.full_name.rsplit('.').next().unwrap();
+            source.push_str(&format!("entity E{index} {{ {name} c {{}} }}\n"));
             count += 1;
         }
         assert!(count >= 14, "registry lists {count} components");

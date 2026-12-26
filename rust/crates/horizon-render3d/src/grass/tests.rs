@@ -850,7 +850,7 @@ fn a_field_takes_as_much_room_as_it_can_fill() {
     assert_eq!(rooms[3] - rooms[2], 15 * 15 * 13);
     let large = field(1001).rooms(80.0, 1.0);
     assert_eq!(large[3] - large[2], ROOM);
-    assert!(large[1] < ROOM / 2, "near blades stand in a few square metres: {large:?}");
+    assert!(large[1] < ROOM / 2, "near blades stand in a few square tile_size: {large:?}");
     assert_eq!(small.squares(Vec3::ZERO, 80.0), ([-7, -7], [14, 14]));
     assert_eq!(small.squares(Vec3::new(-80.0, 0.0, 0.5), 80.0), ([-7, -7], [8, 14]));
     assert_eq!(small.squares(Vec3::new(500.0, 0.0, 0.0), 80.0).1[0], 0);

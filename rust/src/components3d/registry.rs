@@ -8,7 +8,7 @@ use crate::assets2d::props::{describe, number_value, read_float, read_text, read
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::{MadeOf, Path3D, River3D, Water3D, WaterShape3D};
+use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -51,8 +51,8 @@ fn component<T: Component + Default>(area: &str, name: &str, category: &str) -> 
 }
 
 /// What something is made of, by the names that all of them have.
-fn made_of<T: Component>(of: ComponentType<T>, get: fn(&T) -> MadeOf, set: fn(&mut T, MadeOf)) -> ComponentType<T> {
-    of.choice("made_of", &MadeOf::NAMES, move |c| get(c) as usize, move |c, at| set(c, MadeOf::ALL[at]))
+fn made_of<T: Component>(of: ComponentType<T>, get: fn(&T) -> SurfaceType, set: fn(&mut T, SurfaceType)) -> ComponentType<T> {
+    of.choice("surface", &SurfaceType::NAMES, move |c| get(c) as usize, move |c, at| set(c, SurfaceType::ALL[at]))
 }
 
 /// Layers as a list of their numbers, from 1 to 32, or of the names the project gives them. A single number is
@@ -166,7 +166,7 @@ pub fn register(registry: &mut Registry) {
         .register(rigid_body())
         .register(joint())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
-            angle: slope_limit; float: step_height, snap_distance, skin, push_force;
+            angle: slope_limit; float: step_height, snap_distance, skin_width, push_force;
             bool: inherit_platform;
             vec3: velocity;
         ))
@@ -185,8 +185,8 @@ pub fn register(registry: &mut Registry) {
         .register(step_sound());
 }
 
-fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
-    let mesh = component::<NaniteMesh3D>("Rendering", "NaniteMesh3D", "Rendering");
+fn nanite_mesh() -> ComponentType<Mesh3D> {
+    let mesh = component::<Mesh3D>("Rendering", "Mesh3D", "Rendering");
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
@@ -243,13 +243,13 @@ fn animator() -> ComponentType<Animator3D> {
     let animator = component::<Animator3D>("Rendering", "Animator3D", "Rendering");
     let animator = texts!(animator; Text: clip = str::to_owned).bool("loop", |c| c.looping, |c, v| c.looping = v);
     let animator = texts!(fields!(animator; float: speed; bool: playing;); Text: blend = str::to_owned);
-    fields!(animator; float: blend_share; bool: root_motion;)
+    fields!(animator; float: blend_weight; bool: root_motion;)
 }
 
 fn feet() -> ComponentType<FootPlacement3D> {
     let feet = component::<FootPlacement3D>("Rendering", "FootPlacement3D", "Rendering");
     let feet = texts!(feet; Text: left = str::to_owned, right = str::to_owned);
-    layers(fields!(feet; float: reach, speed, tilt;), "layer", |c| c.layer, |c, v| c.layer = v)
+    layers(fields!(feet; float: max_offset, speed, slope_weight;), "layer", |c| c.layer, |c, v| c.layer = v)
 }
 
 fn block() -> ComponentType<PrototypeBlock3D> {
@@ -261,7 +261,7 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         "corridor" = Corridor, "pillar" = Pillar,
     });
     let block = texts!(fields!(block; vec3: size;); Text: material = str::to_owned);
-    let block = fields!(block; bool: collide, open_below; float: thickness, radius; angle: angle;)
+    let block = fields!(block; bool: collision, open_below; float: thickness, radius; angle: angle;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
         .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
@@ -270,7 +270,7 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into())
         .vec4("opening_floor", |c| c.opening_floor.to_array(), |c, v| c.opening_floor = v.into())
         .vec4("opening_ceiling", |c| c.opening_ceiling.to_array(), |c, v| c.opening_ceiling = v.into());
-    let block = made_of(block, |c| c.made_of, |c, v| c.made_of = v);
+    let block = made_of(block, |c| c.surface, |c, v| c.surface = v);
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
@@ -284,25 +284,25 @@ fn material() -> ComponentType<Material3D> {
         bool: two_sided, unlit, triplanar, model_maps;
         vec2: uv_scale;
     );
-    let material = made_of(material, |c| c.made_of, |c, v| c.made_of = v);
+    let material = made_of(material, |c| c.surface, |c, v| c.surface = v);
     texts!(material; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, emissive_map = AssetPath::new)
 }
 
-fn ground() -> ComponentType<Ground3D> {
-    let ground = texts!(component::<Ground3D>("Rendering", "Ground3D", "Rendering"); Text: slot = str::to_owned);
+fn ground() -> ComponentType<Terrain3D> {
+    let ground = texts!(component::<Terrain3D>("Rendering", "Terrain3D", "Rendering"); Text: slot = str::to_owned);
     fields!(texts!(ground; Asset: mask = AssetPath::new); vec2: size, center; float: sharpness; bool: vertex_colors;)
 }
 
-fn ground_layer() -> ComponentType<GroundLayer3D> {
-    let layer = choice!(component::<GroundLayer3D>("Rendering", "GroundLayer3D", "Rendering"), paint: GroundPart3D {
+fn ground_layer() -> ComponentType<TerrainLayer3D> {
+    let layer = choice!(component::<TerrainLayer3D>("Rendering", "TerrainLayer3D", "Rendering"), paint: GroundPart3D {
         "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
-    let layer = fields!(layer; float: roughness, normal_strength, metres, height, variation; bool: scatter;);
-    let layer = made_of(layer, |c| c.made_of, |c, v| c.made_of = v);
+    let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation; bool: scatter;);
+    let layer = made_of(layer, |c| c.surface, |c, v| c.surface = v);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, height_map = AssetPath::new)
@@ -311,9 +311,9 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
 fn plant_field() -> ComponentType<PlantField3D> {
     let field = fields!(component::<PlantField3D>("Rendering", "PlantField3D", "Rendering");
         vec3: size;
-        float: spacing, density, blades, leaf_share, blade_height, blade_width, full, reach, ground_color;
+        float: spacing, density, blades, leaf_share, blade_height, blade_width, full_density_distance, draw_distance, ground_color;
         angle: slope_limit;
-        color: root, tip;
+        color: root_color, tip_color;
     );
     let field = layers(field, "layer", |c| c.layer, |c, v| c.layer = v);
     let field = choice!(field, grows_on: PlantGround3D {
@@ -326,9 +326,9 @@ fn plant_kind() -> ComponentType<PlantKind3D> {
     let kind = texts!(component::<PlantKind3D>("Rendering", "PlantKind3D", "Rendering"); Asset: asset = AssetPath::new);
     let kind = choice!(kind, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     let kind = fields!(kind;
-        float: density, spacing, share, scale, scale_spread, sink, reach;
-        angle: slope_limit, lean;
-        bool: cast_shadows, thins_out;
+        float: density, spacing, weight, scale, scale_spread, ground_offset, draw_distance;
+        angle: slope_limit, random_tilt;
+        bool: cast_shadows, scales_with_quality;
     );
     texts!(kind; Text: painted = str::to_owned)
 }
@@ -337,26 +337,26 @@ fn particles() -> ComponentType<ParticleEmitter3D> {
     let emitter = choice!(component::<ParticleEmitter3D>("Rendering", "ParticleEmitter3D", "Rendering"), shape: ParticleShape3D {
         "point" = Point, "box" = Box, "ball" = Ball, "disc" = Disc,
     });
-    let emitter = choice!(emitter, look: ParticleLook3D { "dot" = Dot, "smoke" = Smoke, "spark" = Spark, "drop" = Drop });
-    let emitter = choice!(emitter, lands: ParticleLands3D {
+    let emitter = choice!(emitter, sprite: ParticleLook3D { "dot" = Dot, "smoke" = Smoke, "spark" = Spark, "drop" = Drop });
+    let emitter = choice!(emitter, collision: ParticleLands3D {
         "passes" = Passes, "ends" = Ends, "bounces" = Bounces, "stays" = Stays, "splashes" = Splashes,
     });
     let emitter = choice!(emitter, blend_mode: ParticleBlend3D { "alpha" = Alpha, "additive" = Additive });
     let emitter = choice!(emitter, space: ParticleSpace { "world" = World, "local" = Local });
     let emitter = fields!(emitter;
-        bool: emitting, warm, follows_camera;
+        bool: emitting, prewarm, follows_camera;
         float: rate, duration, lifetime, lifetime_spread, speed, speed_spread, drag, wind, turbulence, turbulence_size, start_size,
             end_size, size_spread, stretch, start_emissive_strength, end_emissive_strength, fade_in, fade_out, lit, softness, bounce;
-        angle: spread, turn;
+        angle: spread, max_spin_speed;
         vec3: size, direction, gravity;
         color: start_color, end_color;
-        uint: burst_at_start, maximum, seed;
+        uint: burst_at_start, max_particles, seed;
     );
     texts!(layers(emitter, "layer", |c| c.layer, |c, v| c.layer = v); Asset: asset = AssetPath::new)
 }
 
-fn environment() -> ComponentType<WorldEnvironment3D> {
-    let world = component::<WorldEnvironment3D>("Rendering", "WorldEnvironment3D", "Rendering");
+fn environment() -> ComponentType<Environment3D> {
+    let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering");
     let world = choice!(world, sky: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
     let world = choice!(world, gi: Gi3D {
         "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes,
@@ -384,9 +384,9 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
             foliage_amount;
         bool: bloom, antialiasing;
     )
-    .maybe_float("detail_error", 0.0, |c| c.detail_error, |c, v| c.detail_error = v)
+    .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)
     .maybe_uint("triangle_budget", 0, |c| c.triangle_budget, |c, v| c.triangle_budget = v)
-    .maybe_float("detail_distance", 0.0, |c| c.detail_distance, |c, v| c.detail_distance = v)
+    .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
 }
 
 fn probe() -> ComponentType<ReflectionProbe3D> {
@@ -418,8 +418,8 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
 
 fn ragdoll() -> ComponentType<Ragdoll3D> {
     let ragdoll = fields!(component::<Ragdoll3D>("Physics", "Ragdoll3D", "Physics");
-        bool: limp;
-        float: fade, mass, muscles, tone, tone_fade, damping, most_spin, friction;
+        bool: active;
+        float: fade, mass, motor_strength, settle_strength, settle_time, brace_strength, damping, max_angular_velocity, friction;
     );
     let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
@@ -433,7 +433,7 @@ fn joint() -> ComponentType<Joint3D> {
     let joint = texts!(joint; Text: to = str::to_owned);
     fields!(joint;
         vec3: anchor, axis;
-        bool: limited, collide;
+        bool: limited, collision;
         float: min, max, motor_speed, motor_force, spring, damping;
     )
 }
@@ -445,7 +445,7 @@ fn collider() -> ComponentType<Collider3D> {
     let hull = fields!(hull; vec3: size, offset; float: radius, height; bool: sensor, enabled;);
     let hull = layers(hull, "layer", |c| c.layer, |c, v| c.layer = v);
     let hull = layers(hull, "mask", |c| c.mask, |c, v| c.mask = v);
-    made_of(hull, |c| c.made_of, |c, v| c.made_of = v)
+    made_of(hull, |c| c.surface, |c, v| c.surface = v)
 }
 
 fn footsteps() -> ComponentType<Footsteps3D> {
@@ -454,15 +454,15 @@ fn footsteps() -> ComponentType<Footsteps3D> {
     layers(steps, "layer", |c| c.layer, |c, v| c.layer = v)
 }
 
-fn step_sound() -> ComponentType<StepSound3D> {
-    let sound = texts!(component::<StepSound3D>("Audio", "StepSound3D", "Audio"); Asset: audio = AssetPath::new);
+fn step_sound() -> ComponentType<FootstepSound3D> {
+    let sound = texts!(component::<FootstepSound3D>("Audio", "FootstepSound3D", "Audio"); Asset: audio = AssetPath::new);
     /// As for all others, but nothing works it out here.
-    static NAMES: [&str; MadeOf::NAMES.len()] = {
-        let mut names = MadeOf::NAMES;
+    static NAMES: [&str; SurfaceType::NAMES.len()] = {
+        let mut names = SurfaceType::NAMES;
         names[0] = "any";
         names
     };
-    sound.choice("ground", &NAMES, |c| c.ground as usize, |c, at| c.ground = MadeOf::ALL[at])
+    sound.choice("surface", &NAMES, |c| c.surface as usize, |c, at| c.surface = SurfaceType::ALL[at])
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {
@@ -472,5 +472,5 @@ fn audio_source() -> ComponentType<AudioSource3D> {
         .bool("loop", |c| c.looping, |c, v| c.looping = v);
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
-    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, walls, echo; angle: cone_angle; bool: spatialize, autoplay;)
+    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, occlusion, reverb; angle: cone_angle; bool: spatialize, autoplay;)
 }

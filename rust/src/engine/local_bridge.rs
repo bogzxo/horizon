@@ -558,7 +558,7 @@ mod tests {
         };
         for command in [
             set(&["Room", "Torch"], "glow", "radius: 90\nheight: 12"),
-            set(&["Room", "Torch"], "Transform2D", "at: (3, 4)\nrotation: 0.5deg"),
+            set(&["Room", "Torch"], "Transform2D", "position: (3, 4)\nrotation: 0.5deg"),
             set(&["Room"], "RenderPipeline2D", "preset: \"pathtraced\"\ngi_rays: 16"),
         ] {
             assert_eq!(Msg::from_json(&command.to_json()).unwrap(), command);
@@ -570,7 +570,7 @@ mod tests {
         let room = world.roots()[0];
         let torch = world.children_of(room).unwrap()[0];
         let light = world.get::<SceneLight2D>(torch).unwrap().0;
-        assert_eq!((light.radius, light.height), (90.0, 12.0));
+        assert_eq!((light.range, light.height), (90.0, 12.0));
         let pose = world.entity(torch).unwrap().transform();
         assert_eq!((pose.position, pose.rotation), (glam::Vec2::new(3.0, 4.0), 0.5));
         let pipeline = PipelineSettings2D::active(world).unwrap();
