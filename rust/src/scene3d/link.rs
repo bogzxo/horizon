@@ -37,6 +37,8 @@ pub(super) struct Link {
     drawn: AtomicU64,
     /// So many pictures in a row brought nothing new and lacked no geometry.
     whole: AtomicU32,
+    /// The last picture lacked nothing but the light of the probes, see `SceneRenderer3D::waits_for_light`.
+    lights: AtomicBool,
     /// How many pages of geometry the renderer held after the last picture, and how many it lacked.
     pages: [AtomicU32; 2],
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
@@ -181,6 +183,10 @@ impl Link {
         let before = self.whole.load(Ordering::Acquire);
         self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
     }
+    /// Whether nothing but the light of the probes was missing in the last picture. The renderer knows how long that may take.
+    pub(super) fn waits_for_light(&self) -> bool {
+        self.lights.load(Ordering::Acquire)
+    }
     /// Says what the device reads before its renderer is made, so that the scene's textures are read beside it.
     fn will_read(&self, device: &GraphicsDevice) {
         let caps = Caps3D::offered(device.device.features(), &device.device.limits());
@@ -314,7 +320,7 @@ pub struct SceneRenderer3D {
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
     /// Since when a covered picture lacks nothing but the first light of some probes.
-    dark: Option<Stopwatch>,
+    dark: Option<(Stopwatch, f32)>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -543,6 +549,9 @@ const LONGEST: f32 = 5.0;
 /// busy computer far longer than others.
 const LONGEST_DARK: f32 = 5.0;
 const LONGEST_FIRST: f32 = 20.0;
+/// What a frame counts at most of the time that a scene is held for. When the graphics card is busy with something else one can take many
+/// seconds, and the scene would be shown without its light.
+pub(crate) const STANDS_STILL: f32 = 1.0;
 /// Seconds that a program which ends waits at most until its light is written.
 const LONGEST_JOBS: f32 = 5.0;
 
@@ -717,7 +726,9 @@ impl SceneRenderer3D {
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
         let lacks = brings || pages[1] > 0 || self.render.is_making() || self.reads.load(Ordering::Acquire) > 0;
-        frame.link.drew(lacks || self.waits_for_light(frame, lacks));
+        let waits_for_light = self.waits_for_light(frame, lacks);
+        frame.link.drew(lacks || waits_for_light);
+        frame.link.lights.store(!lacks && waits_for_light, Ordering::Release);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
@@ -729,10 +740,15 @@ impl SceneRenderer3D {
         if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
             self.dark = None;
         } else if self.dark.is_none() && !lacks {
-            self.dark = Some(Stopwatch::start());
+            self.dark = Some((Stopwatch::start(), 0.0));
         }
         let longest = if self.render.has_first_light() { LONGEST_DARK } else { LONGEST_FIRST };
-        self.dark.as_ref().is_some_and(|dark| dark.elapsed() < longest)
+        self.dark.as_mut().is_some_and(|(last, seconds)| {
+            // One frame that a busy graphics card takes ten seconds for has no more light than any other.
+            *seconds += last.elapsed().min(STANDS_STILL);
+            *last = Stopwatch::start();
+            *seconds < longest
+        })
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it

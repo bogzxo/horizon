@@ -491,6 +491,12 @@ impl Extractor3D {
         self.link.drew(true);
     }
 
+    /// Whether the last picture lacked nothing but the light of its probes. A cover stays for that too, but not for longer than the
+    /// renderer says.
+    pub(crate) fn waits_for_light(&self) -> bool {
+        self.was_drawn() && !self.is_loading() && self.link.waits_for_light()
+    }
+
     /// How many pages of geometry the renderer holds, and how many the last picture lacked.
     pub fn pages(&self) -> [u32; 2] {
         self.link.pages()

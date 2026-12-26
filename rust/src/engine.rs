@@ -2635,10 +2635,11 @@ impl GameEngine {
         let scene = &mut self.scenes.layers[i].scene3d;
         let work = scene.work_to_load();
         let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
-        let ([pages, missing], works) = (scene.pages(), scene.is_at_work());
+        let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
+        start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         start.has_left(work);
         if !waits {

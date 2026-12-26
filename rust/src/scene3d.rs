@@ -36,7 +36,7 @@ pub mod window_test;
 
 pub use extract::{Detail3D, Extractor3D, ViewRequest3D, instance_of};
 pub use link::{SceneRenderer3D, WorldFrame3D};
-pub(crate) use link::Making3D;
+pub(crate) use link::{Making3D, STANDS_STILL};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
 #[cfg(not(target_arch = "wasm32"))]
@@ -122,6 +122,13 @@ impl StartWithRenderer3D {
         }
         let longest = if drawn && works && left != (0, 0) { Self::LONGEST_AT_WORK } else { Self::LONGEST };
         !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= longest
+    }
+
+    /// So many of the seconds that [`waits`](Self::waits) hears of next don't count for a picture that lacks something. All of them if
+    /// that is only the light of the probes, for which the renderer has a limit of its own that is longer while not even those around
+    /// the camera have any. And most of a frame that a busy graphics card took ten seconds for, in which nothing could come.
+    pub(crate) fn forgives(&mut self, seconds: f32) {
+        self.unfinished -= seconds;
     }
 
     /// Tells it how much work the models are that aren't there yet, and all of them.
