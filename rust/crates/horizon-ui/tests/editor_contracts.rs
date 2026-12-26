@@ -640,6 +640,25 @@ mod reveal_and_middle_click {
     }
 
     #[test]
+    fn a_line_shown_by_a_jump_stays_where_it_is_when_code_lenses_come_in_above_it_and_go() {
+        let (mut ui, id) = mounted(9000);
+        jump(&mut ui, id, 4999);
+        let frame = |ui: &mut Ui| {
+            ui.update(&InputState::default(), VIEW, 0.016);
+            ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+        };
+        frame(&mut ui);
+        let y = caret_y(&ui, id, VIEW);
+        let lens = |line| horizon_ui::editor::CodeLensItem { line, title: "1 reference".into(), above: true, command: String::new() };
+        for lines in [vec![4997, 4999, 5002], vec![4999], vec![4990, 4995], vec![]] {
+            ui.get_mut::<CodeEditor>(id).unwrap().set_lenses(lines.iter().copied().map(lens).collect());
+            frame(&mut ui);
+            let now = caret_y(&ui, id, VIEW);
+            assert!((now - y).abs() < 0.5, "from {y} to {now} with lenses above {lines:?}");
+        }
+    }
+
+    #[test]
     fn the_line_a_program_stopped_at_goes_to_the_middle_and_steps_leave_the_text_where_it_is() {
         let (mut ui, id) = mounted(9000);
         let mut stop = |line: usize| {

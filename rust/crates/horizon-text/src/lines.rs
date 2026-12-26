@@ -356,6 +356,19 @@ mod tests {
     }
 
     #[test]
+    fn letters_are_swapped_at_every_caret() {
+        let mut doc = TextDocument::from_text("tow\ntow\nx");
+        doc.select(at(0, 1), at(0, 2));
+        assert!(doc.add_next_occurrence());
+        let ends: Vec<TextPosition> = doc.selections().iter().map(|s| s.end()).collect();
+        assert_eq!(ends.len(), 2);
+        doc.transpose();
+        assert_eq!(doc.text(), "two\ntwo\nx");
+        doc.undo();
+        assert_eq!(doc.text(), "tow\ntow\nx", "one step takes both back");
+    }
+
+    #[test]
     fn an_occurrence_is_skipped() {
         let mut doc = TextDocument::from_text("a1 a2 a3 a4");
         doc.select(at(0, 0), at(0, 1));

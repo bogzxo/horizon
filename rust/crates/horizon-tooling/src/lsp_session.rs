@@ -274,7 +274,7 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
             "isPreferredSupport": true,
             "disabledSupport": true,
             "codeActionLiteralSupport": {
-                "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] }
+                "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
             }
         }
     });

@@ -1168,10 +1168,11 @@ impl CodeEditor {
         under.dedup();
         if under != self.lines_under_lenses {
             let (caret, scroll) = (self.doc.caret(), self.scroll.get());
-            match self.revealed.as_mut().filter(|last| last.caret == caret && last.scroll == scroll) {
-                Some(revealed) => revealed.has_moved = true,
-                None if scroll.y > 0. => self.keep_place(),
-                None => {}
+            if let Some(revealed) = self.revealed.as_mut().filter(|last| last.caret == caret && last.scroll == scroll) {
+                revealed.has_moved = true;
+            }
+            if scroll.y > 0. {
+                self.keep_place();
             }
         }
         self.lines_under_lenses = under;
