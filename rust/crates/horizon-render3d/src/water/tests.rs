@@ -523,6 +523,51 @@ fn nothing_before_the_water_leaves_its_outline_in_it() {
     });
 }
 
+/// A red block close below the surface is seen where the bent way of the light meets it and in no other place, also not above its far edge,
+/// where it hides the ground that one would see there.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_block_below_the_water_is_seen_once() {
+    Rig::each(module_path!(), "a_block_below_the_water_is_seen_once", |rig| {
+        let eye = Vec3::new(0.6, 3.0, 5.0);
+        let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, 0.0, 0.4)), 0.5, 2.0);
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+        let (middle, half) = (Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.8, 0.3, 0.6));
+        stage.place(cube, middle, Quat::IDENTITY, half * 2.0, red);
+        stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+        stage.settle(&rig);
+        let surface = surface(&rig, &stage);
+        let shot = stage.shoot(&rig);
+        let is_red = |pixel: usize| shot.hdr[pixel].x > 1.0;
+        let meets = |pixel: usize| {
+            let p = place(&stage, pixel, surface[pixel].max(1.0e-9));
+            let down = (p - eye).normalize();
+            let side = Vec3::new(down.x, 0.0, down.z) / 1.333;
+            let way = side - Vec3::Y * (1.0 - side.length_squared()).sqrt();
+            let [one, other] = [-1.0, 1.0].map(|end| (middle + half * end - p) / way);
+            one.min(other).max_element() < one.max(other).min_element()
+        };
+        let [wide, high] = SIZE.map(|side| side as usize);
+        let (mut wrong, mut count) = ([0; 2], [0; 2]);
+        for y in 3..high - 3 {
+            for x in 3..wide - 3 {
+                let pixel = y * wide + x;
+                let want = meets(pixel);
+                // At the edge itself a pixel may show either.
+                if [pixel - 3, pixel + 3, pixel - 3 * wide, pixel + 3 * wide].iter().any(|beside| meets(*beside) != want) {
+                    continue;
+                }
+                count[usize::from(want)] += 1;
+                wrong[usize::from(want)] += usize::from(is_red(pixel) != want);
+            }
+        }
+        println!("{}: of {count:?} pixels beside and on the block {wrong:?} show the other", rig.name);
+        assert!(count.iter().all(|count| *count > 1_000), "{}: too little to see, {count:?}", rig.name);
+        assert!(wrong[0] * 1000 < count[0] && wrong[1] * 200 < count[1], "{}: {wrong:?} of {count:?} pixels are wrong", rig.name);
+    });
+}
+
 fn smoke(height: f32, time: f64) -> Emitter {
     Emitter {
         id: 1,
