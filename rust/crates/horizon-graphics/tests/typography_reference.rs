@@ -872,7 +872,8 @@ fn the_glyph_atlas_reports_what_it_holds_and_its_generation_only_goes_up() {
 #[test]
 fn a_tab_reaches_to_the_next_stop() {
     let font = Font::mono();
-    let space = font.measure(" ", 16.0).x;
+    // Every letter is as wide as a space, which alone has no width, as the end of a line leaves its spaces out.
+    let space = font.measure("b", 16.0).x;
     // Four spaces by default. What stands before a tab only counts as far as the stop.
     for (text, cells) in [("\tb", 5.0), ("a\tb", 5.0), ("abc\tb", 5.0), ("abcd\tb", 9.0), ("a\tb\tc", 9.0), ("a\t\tb", 9.0)] {
         let width = font.measure(text, 16.0).x;
