@@ -2,7 +2,7 @@
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
-use horizon_text::TextPosition;
+use horizon_text::{TextPosition, TextSelection};
 use horizon_ui::{
     Ui, Widget, WidgetId,
     editor::CodeEditor,
@@ -257,4 +257,25 @@ fn near_the_bottom_the_list_gets_shorter_before_it_goes_over_the_line() {
         }
     }
     assert!(shorter > 2 && over > 0, "{shorter} shorter, {over} over");
+}
+
+/// The list stays up while several carets type, and what is taken from it goes to each of them.
+#[test]
+fn a_suggestion_is_written_at_every_caret() {
+    for (item, written, more) in [(items(&["print"]), "print;\nprint;\n", "print!;\nprint!;\n"), (vec![call("print")], "print();\nprint();\n", "print(!);\nprint(!);\n")] {
+        let mut bench = Bench::new("p|;\np;\n", items(&["other"]));
+        bench.key(Key::Escape);
+        let other = TextPosition::new(1, 1);
+        let editor = bench.editor();
+        editor.document_mut().set_extra_carets([TextSelection::new(other, other)]);
+        editor.update_completions(item, None, Vec::new());
+        bench.frame();
+        assert_eq!(bench.chosen(), "print");
+        bench.typed("r");
+        assert_eq!((bench.text().as_str(), bench.chosen().as_str()), ("pr;\npr;\n", "print"));
+        bench.key(Key::Enter);
+        assert_eq!(bench.text(), written);
+        bench.typed("!");
+        assert_eq!(bench.text(), more);
+    }
 }

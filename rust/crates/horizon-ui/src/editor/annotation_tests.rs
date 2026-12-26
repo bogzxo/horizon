@@ -918,3 +918,84 @@ fn another_size_of_the_text_leaves_the_caret_where_it_is() {
         assert_eq!(ed.scroll_pixels(), 3000.);
     }
 }
+
+/// With word wrap every line is walked over, and lines this short are one row there too, so both have to say the same.
+#[test]
+fn rows_are_found_without_a_walk_over_every_line() {
+    let f = Font::mono();
+    let text = |n: usize| (0..n).map(|at| format!("line {at}")).collect::<Vec<_>>().join("\n");
+    let blank = |line: usize, above: bool, rows: usize| BlankRows { line, above, rows };
+    let folds: [&[(usize, usize)]; 4] = [&[], &[(0, 3)], &[(2, 9), (4, 6), (30, 38)], &[(35, 39)]];
+    let blanks: [&[BlankRows]; 4] =
+        [&[], &[blank(0, true, 2)], &[blank(3, false, 1), blank(5, true, 4), blank(5, false, 2), blank(20, true, 1)], &[blank(39, false, 3)]];
+    for folds in folds {
+        for blanks in blanks {
+            for lenses in [vec![], vec![1, 20, 33]] {
+                let mut editors = [CodeEditor::new(text(40)), CodeEditor::new(text(40))];
+                for ed in &mut editors {
+                    ed.set_blank_rows("host", blanks);
+                    ed.set_block_space("other", 12, true, ed.effective_line_height(&f) * 1.5);
+                    let lens = |line: usize| CodeLensItem { line, title: "a lens".into(), above: true, command: String::new() };
+                    ed.set_lenses(lenses.iter().copied().map(lens).collect());
+                    ed.fold_lines(folds);
+                }
+                editors[1].set_word_wrap(true);
+                let [quick, walked] = &editors;
+                let said = format!("{folds:?} {blanks:?} {lenses:?}");
+                assert_eq!(quick.total_visual_rows(view(), &f), walked.total_visual_rows(view(), &f), "{said}");
+                for line in 0..40 {
+                    assert_eq!(quick.first_row_of_line(view(), &f, line), walked.first_row_of_line(view(), &f, line), "line {line} {said}");
+                }
+                for first in 0..60 {
+                    let rows = |ed: &CodeEditor| -> Vec<_> {
+                        let rows = ed.visible_rows_in_window(view(), &f, first, 7).1;
+                        rows.iter().map(|row| (row.line, row.block.clone(), row.above_lens)).collect()
+                    };
+                    assert_eq!(rows(quick), rows(walked), "row {first} {said}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn without_folding_only_the_host_folds() {
+    let mut ed = CodeEditor::new("fn a() {\n    b();\n    c();\n}\nend");
+    ed.set_language(Language::Rust);
+    ed.set_folding(false);
+    assert!(!ed.can_fold(0) && !ed.fold_at_caret());
+    ed.toggle_fold_at(0);
+    ed.fold_all(1);
+    assert!(ed.folded_lines().is_empty());
+    ed.fold_lines(&[(0, 2)]);
+    assert!(ed.is_folded(0));
+    ed.toggle_fold_at(0);
+    assert!(ed.folded_lines().is_empty(), "what is folded can be opened");
+    ed.set_folding(true);
+    assert!(ed.can_fold(0));
+}
+
+#[test]
+fn blank_rows_are_whole_rows_at_every_size_and_follow_the_text() {
+    let mut ed = CodeEditor::new("a\nb\nc\nd\ne\n");
+    let f = Font::mono();
+    ed.cache.get_mut().painted_view = Some((view(), f.clone()));
+    let places = [BlankRows { line: 1, above: false, rows: 3 }, BlankRows { line: 3, above: true, rows: 1 }];
+    ed.set_blank_rows("other side", &places);
+    for size in [12.0, 23.0] {
+        ed.set_font_size(size);
+        let h = ed.effective_line_height(&f);
+        let shown = ed.blank_rows_shown("other side");
+        assert_eq!(shown.iter().map(|(place, _)| *place).collect::<Vec<_>>(), places);
+        let at: Vec<_> = shown.iter().map(|(_, room)| (((room.y - view().y) / h).round(), (room.height / h).round())).collect();
+        assert_eq!(at, [(2.0, 3.0), (6.0, 1.0)], "size {size}");
+        assert_eq!(ed.row_height(), Some(h));
+        assert_eq!([1, 2, 3].map(|line| ((ed.line_top(line).unwrap() - view().y) / h).round()), [1.0, 5.0, 7.0]);
+    }
+    assert!(ed.blank_rows_shown("someone else").is_empty());
+    // A line that comes in above moves them along with their lines.
+    ed.apply_external_edit(&horizon_text::TextEdit { start: pos(0, 0), end: pos(0, 0), text: "new\n".into() });
+    assert_eq!(ed.block_spaces().iter().map(|space| space.line).collect::<Vec<_>>(), [2, 4]);
+    ed.set_blank_rows("other side", &[]);
+    assert!(ed.block_spaces().is_empty());
+}

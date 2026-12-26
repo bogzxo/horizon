@@ -4,7 +4,6 @@
 //! decorations after the end of a line (`InlineHints`, `LineNote`), behind a line
 //! (`LineHighlights`) and behind a piece of one (`RangeHighlights`), and folding by level or from
 //! a language server (`FoldAll`, `CanFold`, `SetNativeFoldingRanges`).
-use std::collections::HashMap;
 
 use horizon_syntax::FoldKind;
 
@@ -84,7 +83,8 @@ pub(super) struct Hosting {
     inline_hints: Vec<InlineHint>,
     line_note: Option<InlineHint>,
     line_highlights: Vec<LineHighlight>,
-    highlighted: HashMap<usize, Color>,
+    /// The runs of lines are in order and none meets another one.
+    highlights_in_order: bool,
     range_highlights: Vec<RangeHighlight>,
     native_folds: Option<NativeFolds>,
     pub(super) native_rev: u64,
@@ -96,8 +96,6 @@ const NOTE_INK: f32 = 0.55;
 const PROBLEM_INK: f32 = 0.9;
 /// A message with less room than this after a line isn't started.
 const LEAST_PROBLEM: f32 = 80.0;
-/// Most lines one highlight may cover, a count that was never meant is not walked.
-const MOST_HIGHLIGHTED: usize = 1 << 20;
 
 fn floor_boundary(text: &str, column: usize) -> usize {
     let mut column = column.min(text.len());
@@ -334,6 +332,19 @@ impl CodeEditor {
         }
     }
 
+    /// Where the row of a line begins on the screen, as painted last, also for one that is out of view. A line that is folded away
+    /// has the row of the one it is folded under. `None` before the first paint.
+    pub fn line_top(&self, line: usize) -> Option<f32> {
+        let (bounds, font) = self.painted()?;
+        let row = self.first_row_of_line(bounds, &font, line);
+        Some(bounds.y - self.scroll.get().y + row as f32 * self.effective_line_height(&font))
+    }
+
+    /// How high a row of text is, as painted last.
+    pub fn row_height(&self) -> Option<f32> {
+        self.painted().map(|(_, font)| self.effective_line_height(&font))
+    }
+
     /// How far down the code is, 0 at the top and 1 at the end of what scrolls.
     pub fn scroll_fraction(&self) -> f32 {
         let most = self.max_scroll_offset().y;
@@ -543,9 +554,9 @@ impl CodeEditor {
             return;
         }
         let start = narrowing.start;
+        // Further carets write the same, so the list goes by the one that was set last.
         let typed = ((fresh || !self.services.completions().is_empty())
             && !self.doc.has_selection()
-            && self.doc.extra_carets().is_empty()
             && caret.line == start.line
             && caret.column >= start.column)
             .then(|| self.doc.line_at(caret.line).get(start.column..caret.column))
@@ -632,15 +643,8 @@ impl CodeEditor {
     /// Runs of lines with a colour behind them, under the selection. Where runs meet the last one
     /// is the colour. Empty for none.
     pub fn set_line_highlights(&mut self, highlights: Vec<LineHighlight>) {
-        self.hosting.highlighted.clear();
-        for highlight in &highlights {
-            let end = highlight
-                .line
-                .saturating_add(highlight.count.min(MOST_HIGHLIGHTED));
-            for line in highlight.line..end {
-                self.hosting.highlighted.insert(line, highlight.color);
-            }
-        }
+        self.hosting.highlights_in_order =
+            highlights.is_sorted_by(|one, next| one.line.saturating_add(one.count) <= next.line);
         self.hosting.line_highlights = highlights;
         self.annotations.request_redraw();
     }
@@ -661,7 +665,14 @@ impl CodeEditor {
     }
 
     pub(super) fn line_highlight_color(&self, line: usize) -> Option<Color> {
-        self.hosting.highlighted.get(&line).copied()
+        let runs = &self.hosting.line_highlights;
+        let has = |run: &&LineHighlight| run.line <= line && line - run.line < run.count;
+        let found = if self.hosting.highlights_in_order {
+            runs[..runs.partition_point(|run| run.line <= line)].last().filter(has)
+        } else {
+            runs.iter().rev().find(has)
+        };
+        found.map(|run| run.color)
     }
 
     pub(super) fn paint_range_highlights(
@@ -892,6 +903,16 @@ impl CodeEditor {
         true
     }
 
+    /// Without it nothing folds by a key or the pointer, and there are no chevrons. What the host folds with
+    /// [`fold_lines`](Self::fold_lines) still does.
+    pub fn set_folding(&mut self, enabled: bool) {
+        if self.folding != enabled {
+            self.folding = enabled;
+            self.hosting.native_rev += 1;
+            self.annotations.request_redraw();
+        }
+    }
+
     /// Whether a line starts a range that folds (the chevron in the gutter is there for it).
     pub fn can_fold(&self, line: usize) -> bool {
         if line >= self.doc.line_count() {
@@ -951,6 +972,15 @@ impl CodeEditor {
         self.annotations.request_redraw();
     }
 
+    /// Opens what is folded under each of these lines.
+    pub fn unfold_lines(&mut self, starts: &[usize]) {
+        for &start in starts {
+            self.doc.unfold(start);
+        }
+        self.folded.retain(|(start, _)| !starts.contains(start));
+        self.annotations.request_redraw();
+    }
+
     /// The innermost range that can be folded and has the caret in it, open or not.
     fn range_around_caret(&self) -> Option<(usize, usize)> {
         self.ensure_syntax_folds();
@@ -990,10 +1020,16 @@ impl CodeEditor {
             }
             ends.push(end);
         }
-        if targets.is_empty() {
+        self.fold_lines(&targets);
+    }
+
+    /// Folds lines whatever they are, such as those that a comparison has nothing to say about. The first one of each range stays, and
+    /// the caret goes to its end when it was in what folded.
+    pub fn fold_lines(&mut self, ranges: &[(usize, usize)]) {
+        if ranges.is_empty() {
             return;
         }
-        for (start, end) in targets {
+        for &(start, end) in ranges {
             self.collapse_range(start, end);
         }
         let caret = self.doc.caret();

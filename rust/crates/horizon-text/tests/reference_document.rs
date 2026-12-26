@@ -813,11 +813,11 @@ fn vertical_moves_and_box_selections_preserve_valid_carets() {
 #[test]
 fn a_box_takes_the_columns_that_are_seen() {
     // With tabs of four, every `=` is seen at the ninth column, and each is at another byte.
-    let mut d = TextDocument::from_text("name\t\t= 1\ngrößen\t= 2\nx\t\t= 3\n漢字漢\t= 4");
+    let mut d = TextDocument::from_text("name\t= 1\ngrößen\t= 2\nx\t\t= 3\n漢字漢\t= 4");
     d.select_box(corner(0, 8), corner(3, 9), 4);
     assert_eq!(d.selected_text_of_every(), "=\n=\n=\n=");
     type_text(&mut d, ":");
-    assert_eq!(d.text(), "name\t\t: 1\ngrößen\t: 2\nx\t\t: 3\n漢字漢\t: 4");
+    assert_eq!(d.text(), "name\t: 1\ngrößen\t: 2\nx\t\t: 3\n漢字漢\t: 4");
 }
 
 #[test]
@@ -1207,6 +1207,23 @@ fn every_command_tells_which_lines_it_changed() {
             }
         }
     }
+}
+
+#[test]
+fn a_command_that_changes_nothing_at_any_caret_is_no_step_of_undo() {
+    let mut d = doc("one\ntwo\nthree", 0, 3);
+    d.type_char('!');
+    d.undo();
+    d.set_caret(pos(0, 0), pos(0, 0));
+    d.add_caret(pos(1, 0));
+    let version = d.version();
+    d.outdent();
+    assert_eq!((d.version(), d.extra_carets().len()), (version, 1));
+    // What was undone before can still be done again.
+    d.redo();
+    assert_eq!(d.text(), "one!\ntwo\nthree");
+    d.undo();
+    assert_eq!(d.text(), "one\ntwo\nthree");
 }
 
 #[test]
