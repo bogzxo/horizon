@@ -403,6 +403,21 @@ fn map_inside(old: &str, new: &str, offset: usize) -> (usize, bool) {
     }
     (head + line_start + column, true)
 }
+
+/// The first line of a change and how many lines behind it stay, for `old` lines at `start` of `count` that `new`
+/// lines take the place of. A range from its first line to its last can't say that there is none, so where whole
+/// lines come or go the line below them belongs to it, or the one above at the end of the text.
+fn with_a_line(start: usize, old: usize, new: usize, count: usize) -> (usize, usize) {
+    let below = count.saturating_sub(start + old);
+    if old > 0 && new > 0 {
+        (start, below)
+    } else if below > 0 {
+        (start, below - 1)
+    } else {
+        (start.saturating_sub(1), 0)
+    }
+}
+
 impl TextDocument {
     pub fn new() -> Self {
         Self {
@@ -1048,10 +1063,10 @@ impl TextDocument {
             new_count as isize - old_count as isize,
         );
         let cur_len = self.lines.len();
-        let tail = cur_len.saturating_sub(start_line + old_count);
+        let (first, tail) = with_a_line(start_line, old_count, new_count, cur_len);
         self.pending_edit = Some(match self.pending_edit {
-            Some((ms, mt, init)) => (ms.min(start_line), mt.min(tail), init),
-            None => (start_line, tail, cur_len),
+            Some((ms, mt, init)) => (ms.min(first), mt.min(tail), init),
+            None => (first, tail, cur_len),
         });
     }
     fn note_edit(&mut self, start_line: usize, old_end_line: usize, new_end_line: usize) {
@@ -1562,18 +1577,22 @@ impl TextDocument {
         lines: &mut Vec<String>,
         deltas: &[LineDelta],
         mut inverse: Option<&mut Vec<LineDelta>>,
-    ) -> EditRange {
+    ) -> (EditRange, usize) {
         if deltas.is_empty() {
             let end = lines.len().saturating_sub(1);
-            return EditRange {
+            let all = EditRange {
                 start_line: 0,
                 old_end_line: end,
                 new_end_line: end,
             };
+            return (all, end);
         }
         let initial_len = lines.len();
         let mut min_start = usize::MAX;
         let mut min_tail = usize::MAX;
+        // The same without the line beside whole lines that come or go.
+        let mut bare_start = usize::MAX;
+        let mut bare_tail = usize::MAX;
 
         for delta in deltas.iter().rev() {
             let start = delta.start_line;
@@ -1581,9 +1600,11 @@ impl TextDocument {
             let old_lines = &delta.old_lines;
 
             let cur_len = lines.len();
-            let tail = cur_len.saturating_sub(start + new_count);
-            min_start = min_start.min(start);
+            let (first, tail) = with_a_line(start, new_count, old_lines.len(), cur_len);
+            min_start = min_start.min(first);
             min_tail = min_tail.min(tail);
+            bare_start = bare_start.min(start);
+            bare_tail = bare_tail.min(cur_len.saturating_sub(start + new_count));
 
             if let Some(inv) = inverse.as_deref_mut() {
                 let current = if new_count == 0 {
@@ -1611,17 +1632,15 @@ impl TextDocument {
             }
         }
 
-        if min_start == usize::MAX {
-            min_start = 0;
-            min_tail = lines.len().saturating_sub(1);
-        }
         let old_end = initial_len.saturating_sub(1 + min_tail).max(min_start);
         let new_end = lines.len().saturating_sub(1 + min_tail).max(min_start);
-        EditRange {
+        let range = EditRange {
             start_line: min_start,
             old_end_line: old_end,
             new_end_line: new_end,
-        }
+        };
+        let after = initial_len.min(lines.len()).saturating_sub(bare_tail).max(bare_start);
+        (range, after.saturating_sub(1))
     }
 
     pub fn undo(&mut self) {
@@ -1630,7 +1649,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let redo = Snapshot {
             step_id: step.step_id,
@@ -1656,7 +1675,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
@@ -1667,7 +1686,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let undo = Snapshot {
             step_id: step.step_id,
@@ -1693,7 +1712,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
@@ -1965,9 +1984,18 @@ impl TextDocument {
         self.touch();
     }
 
+    /// Whether the caret stands where the text ends in the direction of `to`. A key that deletes does nothing there, and
+    /// makes no step to undo either, which would end what can be redone.
+    fn has_nothing_to_delete(&self, to: TextPosition) -> bool {
+        to == self.caret && !self.has_selection()
+    }
+
     pub fn backspace(&mut self) {
         if !self.extra_carets.is_empty() && !self.batching {
             self.backspace_at_every();
+            return;
+        }
+        if self.has_nothing_to_delete(self.step(self.caret, -1)) {
             return;
         }
         self.record(EditKind::Deleting);
@@ -2018,6 +2046,9 @@ impl TextDocument {
             self.delete_at_every();
             return;
         }
+        if self.has_nothing_to_delete(self.step(self.caret, 1)) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let to = self.step(self.caret, 1);
@@ -2045,6 +2076,9 @@ impl TextDocument {
         self.delete_word_to(self.word_end_from(self.caret));
     }
     fn delete_word_to(&mut self, target: TextPosition) {
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let (from, to) = if target < self.caret {
@@ -2067,15 +2101,14 @@ impl TextDocument {
             self.edit_at_every(EditKind::Deleting, |d| d.delete_to_line_edge(forward));
             return;
         }
+        let line = self.caret.line;
+        let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
+        let target = if edge == self.caret { self.step(self.caret, if forward { 1 } else { -1 }) } else { edge };
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Other);
         if !self.delete_selection_raw() {
-            let line = self.caret.line;
-            let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
-            let target = if edge == self.caret {
-                self.step(self.caret, if forward { 1 } else { -1 })
-            } else {
-                edge
-            };
             let (from, to) = (target.min(self.caret), target.max(self.caret));
             self.delete_raw(from, to);
             self.caret = from;
@@ -2086,7 +2119,6 @@ impl TextDocument {
         self.touch();
     }
     pub fn kill_to_line_end(&mut self) -> String {
-        self.record(EditKind::Other);
         let line_len = self.lines[self.caret.line].len();
         let to = if self.caret.column < line_len {
             TextPosition::new(self.caret.line, line_len)
@@ -2095,6 +2127,7 @@ impl TextDocument {
         };
         let killed = self.text_between(self.caret, to);
         if !killed.is_empty() {
+            self.record(EditKind::Other);
             self.delete_raw(self.caret, to);
             self.anchor = self.caret;
             self.preferred_column = self.grapheme_column(self.caret);
@@ -4230,6 +4263,37 @@ mod tests {
         assert_eq!(d.text(), "hit: 1, hit: 2");
         assert_eq!(d.replace_all(r"hit: (\d)", "damage: $1", options), 2);
         assert_eq!(d.text(), "damage: 1, damage: 2");
+    }
+
+    /// Backspace at the start of a file ended what could be redone.
+    #[test]
+    fn a_key_that_deletes_nothing_is_no_step() {
+        let keys: [(&str, fn(&mut TextDocument)); 6] = [
+            ("backspace", TextDocument::backspace),
+            ("the word before", |text| text.delete_word(-1)),
+            ("to the start of the line", |text| text.delete_to_line_edge(false)),
+            ("delete", TextDocument::delete),
+            ("the word after", |text| text.delete_word(1)),
+            ("to the end of the line", |text| drop(text.kill_to_line_end())),
+        ];
+        for (at, (name, key)) in keys.into_iter().enumerate() {
+            let mut text = TextDocument::from_text("one\ntwo");
+            text.type_char('x');
+            text.undo();
+            let edge = if at < 3 { TextPosition::new(0, 0) } else { TextPosition::new(1, 3) };
+            text.move_to(edge, false);
+            let version = text.version();
+            key(&mut text);
+            assert_eq!((text.text().as_str(), text.version()), ("one\ntwo", version), "{name}");
+            assert!(!text.can_undo() && text.can_redo(), "{name}");
+            // What is selected goes there too.
+            text.move_to(TextPosition::new(0, 3), false);
+            text.move_to(edge, true);
+            if at != 5 {
+                key(&mut text);
+                assert_eq!(text.text(), if at < 3 { "\ntwo" } else { "one" }, "{name}");
+            }
+        }
     }
 
     #[test]

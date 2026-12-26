@@ -38,7 +38,8 @@ impl CodeEditor {
             return;
         }
         let recent = self.doc.version() == b.version.wrapping_add(1);
-        b.version = self.doc.version();
+        let (was, now) = (b.version, self.doc.version());
+        b.version = now;
         if b.spaces.is_empty() {
             return;
         }
@@ -47,13 +48,20 @@ impl CodeEditor {
         } else {
             self.doc.last_edit()
         };
+        // Whole lines came in or went above the first line of the edit, which is as it was.
+        let whole = recent
+            && edit.is_some_and(|edit| {
+                let mut changes = self.doc.line_changes_since(was).into_iter().flatten();
+                changes.next().is_some_and(|(after, _)| after < edit.start_line)
+            });
         let count = self.doc.line_count();
         for space in &mut b.spaces {
             if let Some(e) = edit {
                 let delta = e.new_end_line as isize - e.old_end_line as isize;
                 let blank =
                     e.start_line < count && self.doc.line_at(e.start_line).trim().is_empty();
-                if space.line > e.old_end_line || (delta > 0 && space.line == e.start_line && blank)
+                if space.line > e.old_end_line
+                    || (delta > 0 && space.line == e.start_line && (blank || whole))
                 {
                     space.line = space.line.saturating_add_signed(delta);
                 } else if delta < 0 && space.line > e.new_end_line {

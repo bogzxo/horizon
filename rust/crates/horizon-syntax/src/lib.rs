@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 mod bundled;
+mod css_colors;
 pub mod guides;
 pub mod hidl;
 mod hidl_lex;
@@ -20,6 +21,7 @@ mod textmate_regex;
 mod tm_engine;
 mod unicode_props;
 
+pub use css_colors::{css_color_like, extract_css_swatches_lines};
 pub use guides::{
     BracketScope, IndentGuide, enclosing_bracket_scope, indent_guides, same_brackets_on_line,
 };

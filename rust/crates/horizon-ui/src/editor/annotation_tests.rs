@@ -150,6 +150,30 @@ fn folds_hide_above_slots_and_keep_below_slots_on_the_header() {
 }
 
 #[test]
+fn a_level_or_all_inside_of_one_range_is_folded() {
+    let text = "{\n  \"a\": {\n    \"b\": {\n      \"c\": 1\n    }\n  },\n  \"d\": {\n    \"e\": 2\n  }\n}\n";
+    let mut ed = CodeEditor::new(text);
+    ed.set_language(Language::Json);
+    ed.fold_all(1);
+    assert_eq!(ed.folded_lines(), [0, 1, 2, 6]);
+    ed.unfold_all();
+    ed.fold_level(2);
+    assert_eq!(ed.folded_lines(), [1, 6]);
+    ed.unfold_all();
+    // The range that is being worked in stays open.
+    ed.doc.move_to(pos(3, 0), false);
+    ed.fold_level(2);
+    assert_eq!(ed.folded_lines(), [6]);
+    ed.fold_level(3);
+    assert_eq!(ed.folded_lines(), [6]);
+    ed.doc.move_to(pos(1, 0), false);
+    ed.fold_at_caret_and_inside();
+    assert_eq!(ed.folded_lines(), [1, 2, 6]);
+    ed.unfold_at_caret_and_inside();
+    assert_eq!(ed.folded_lines(), [6]);
+}
+
+#[test]
 fn wrapped_text_and_lenses_keep_their_own_rows() {
     let mut ed =
         CodeEditor::new("a long line of words that must wrap several times before ending\nnext");
@@ -806,6 +830,43 @@ fn caret_from_top(ed: &CodeEditor) -> f32 {
     let font = ed.painted().expect("a painted editor").1;
     let row = ed.visual_row_of_pos(view(), &font, ed.doc.caret());
     row as f32 * ed.effective_line_height(&font) - ed.scroll_pixels()
+}
+
+/// The server's answer comes a while after a file is opened. The text jumped under the eyes then.
+#[test]
+fn code_lenses_that_come_in_leave_the_text_where_it_is() {
+    let lenses = |lines: &[usize]| {
+        let lens = |&line| CodeLensItem { line, title: "1 reference".into(), above: true, command: String::new() };
+        lines.iter().map(lens).collect::<Vec<_>>()
+    };
+    let mut ed = CodeEditor::new("some words\n".repeat(300));
+    ed.document_mut().move_to(TextPosition::new(150, 2), false);
+    paint(&ed, view());
+    let row = ed.effective_line_height(&ed.painted().expect("a painted editor").1);
+    ed.set_scroll_pixels(146. * row);
+    paint(&ed, view());
+    let before = caret_from_top(&ed);
+    // They come in above the view and in it, and go again.
+    for lines in [&[3, 40, 90, 148][..], &[3, 148, 151], &[]] {
+        ed.set_lenses(lenses(lines));
+        paint(&ed, view());
+        assert!((caret_from_top(&ed) - before).abs() < 1., "{lines:?}");
+    }
+
+    // With the caret somewhere else, the line at the top stays there.
+    ed.set_scroll_pixels(60. * row);
+    paint(&ed, view());
+    ed.set_lenses(lenses(&[3, 40]));
+    paint(&ed, view());
+    assert_eq!(ed.first_visible_line(), 60);
+
+    // At the start of the file the first one is seen.
+    ed.set_lenses(Vec::new());
+    ed.set_scroll_pixels(0.);
+    paint(&ed, view());
+    ed.set_lenses(lenses(&[0, 7]));
+    paint(&ed, view());
+    assert_eq!(ed.scroll_pixels(), 0.);
 }
 
 #[test]

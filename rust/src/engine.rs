@@ -1291,6 +1291,8 @@ pub struct GameEngine {
     pub input: InputState,
     haptics: haptics::Gestures,
     control_click: crate::keys::ControlClick,
+    /// Files are dragged over the window.
+    files_held: bool,
     layout: crate::keys::Layout,
     pub resources: Resources,
     pub time_scale: f32,
@@ -1389,6 +1391,7 @@ impl GameEngine {
             input: InputState::default(),
             haptics: haptics::Gestures::new(),
             control_click: Default::default(),
+            files_held: false,
             layout: Default::default(),
             resources,
             time_scale: 1.,
@@ -1642,7 +1645,18 @@ impl GameEngine {
         let allow = scene.close_requested(&mut ctx);
         allow && !self.scenes.commands.close_veto
     }
+    /// Whether files are dragged over the window or let go there, which hides the moves of the pointer from it.
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) fn asks_for_the_pointer(&self, event: &winit::event::WindowEvent) -> bool {
+        use winit::event::WindowEvent;
+        match event {
+            WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) => true,
+            WindowEvent::RedrawRequested => self.files_held,
+            _ => false,
+        }
+    }
     pub fn file_hovered(&mut self, path: Option<std::path::PathBuf>) {
+        self.files_held = path.is_some();
         let _gesture = haptics::Scope::enter(self.input.focused && path.is_some());
         let index = self.scenes.depth();
         if self.scenes.layers.is_empty() {
@@ -1660,6 +1674,7 @@ impl GameEngine {
         scene.files_opened(&mut ctx, paths);
     }
     pub fn file_dropped(&mut self, path: std::path::PathBuf) {
+        self.files_held = false;
         let index = self.scenes.depth();
         if self.scenes.layers.is_empty() {
             return;
@@ -3103,6 +3118,25 @@ mod replacement_tests {
         assert_eq!(draws.get(), 2);
         assert_eq!(e.scenes.generation, generation + 1);
         assert!(e.scenes.active::<Probe>().is_some());
+    }
+    #[test]
+    fn the_pointer_is_asked_for_while_files_are_held() {
+        use winit::event::WindowEvent;
+        let mut e = GameEngine::new(Default::default());
+        let file = || std::path::PathBuf::from("hero.png");
+        let frame = WindowEvent::RedrawRequested;
+        assert!(!e.asks_for_the_pointer(&frame));
+        for end in [WindowEvent::HoveredFileCancelled, WindowEvent::DroppedFile(file())] {
+            assert!(e.asks_for_the_pointer(&WindowEvent::HoveredFile(file())));
+            e.file_hovered(Some(file()));
+            assert!(e.asks_for_the_pointer(&frame));
+            assert!(!e.asks_for_the_pointer(&WindowEvent::Focused(true)));
+            match end {
+                WindowEvent::DroppedFile(path) => e.file_dropped(path),
+                _ => e.file_hovered(None),
+            }
+            assert!(!e.asks_for_the_pointer(&frame));
+        }
     }
     #[cfg(feature = "assets")]
     #[test]

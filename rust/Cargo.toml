@@ -73,6 +73,10 @@ debug = 0
 [profile.dev.package.horizon-nanite]
 opt-level = 2
 
+# The grammars read a line again at every keystroke, five times slower without this. Their checks stay on.
+[profile.dev.package.horizon-syntax]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1

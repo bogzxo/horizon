@@ -161,7 +161,6 @@ struct Revealed {
     has_moved: bool,
 }
 
-/// The range the wheel zooms the text of an editor within.
 /// A place in the text and how far it is from the top of the view, as long as nothing else scrolls.
 #[derive(Clone, Copy)]
 struct KeptPlace {
@@ -170,6 +169,7 @@ struct KeptPlace {
     scroll: Vec2,
 }
 
+/// The range the wheel zooms the text of an editor within.
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -282,6 +282,8 @@ pub struct CodeEditor {
     bracket_scope_guides: bool,
     highlight_todos: bool,
     lenses: Vec<CodeLensItem>,
+    /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
+    lines_under_lenses: Vec<usize>,
     hovered_lens: Option<usize>,
     last_clicked_lens: Option<CodeLensItem>,
 
@@ -566,6 +568,7 @@ impl CodeEditor {
             bracket_scope_guides: true,
             highlight_todos: true,
             lenses: Vec::new(),
+            lines_under_lenses: Vec::new(),
             hovered_lens: None,
             last_clicked_lens: None,
             on_prediction_ended: None,
@@ -620,15 +623,20 @@ impl CodeEditor {
         if px == self.font_px {
             return;
         }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.font_px = px;
+    }
+
+    /// The next paint puts the text back to where it is in the view now, whatever comes in above it.
+    fn keep_place(&self) {
         let kept = self.kept_place.get();
         if kept.is_none_or(|kept| kept.scroll != self.scroll.get())
             && let Some((bounds, font)) = self.painted()
         {
             self.kept_place.set(Some(self.place_to_keep(bounds, &font)));
         }
-        let y = self.scroll.get().y;
-        self.scroll_ease_y.set_offset(y, y);
-        self.font_px = px;
     }
 
     fn place_to_keep(&self, bounds: Rect, font: &Font) -> KeptPlace {
@@ -1137,10 +1145,20 @@ impl CodeEditor {
     pub fn lenses(&self) -> &[CodeLensItem] {
         &self.lenses
     }
+    /// The text stays where it is in the view while rows come in or go above it. At the start of a file it makes room for them.
     pub fn set_lenses(&mut self, lenses: Vec<CodeLensItem>) {
-        if let Some(revealed) = self.revealed.as_mut().filter(|_| self.lenses != lenses) {
-            revealed.has_moved = true;
+        let mut under: Vec<usize> = lenses.iter().filter(|lens| lens.above).map(|lens| lens.line).collect();
+        under.sort_unstable();
+        under.dedup();
+        if under != self.lines_under_lenses {
+            let (caret, scroll) = (self.doc.caret(), self.scroll.get());
+            match self.revealed.as_mut().filter(|last| last.caret == caret && last.scroll == scroll) {
+                Some(revealed) => revealed.has_moved = true,
+                None if scroll.y > 0. => self.keep_place(),
+                None => {}
+            }
         }
+        self.lines_under_lenses = under;
         self.lenses = lenses;
         self.hovered_lens = None;
     }
@@ -1847,7 +1865,7 @@ impl CodeEditor {
     }
 
     fn has_above_lens(&self, line: usize) -> bool {
-        self.lenses.iter().any(|l| l.line == line && l.above)
+        self.lines_under_lenses.binary_search(&line).is_ok()
     }
 
     fn next_visible_line_after(&self, line: usize) -> usize {
@@ -5656,6 +5674,32 @@ mod tests {
         }
     }
     #[test]
+    fn the_lines_below_a_copied_one_keep_their_own_colours() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(80));
+        ed.ensure_highlight_through(80);
+        ed.set_block_space("peek", 4, false, 40.0);
+        let steps: [(&str, fn(&mut CodeEditor), usize); 5] = [
+            ("copied down", |ed| ed.doc.copy_lines_dir(1), 5),
+            ("undone", |ed| ed.doc.undo(), 4),
+            ("done again", |ed| ed.doc.redo(), 5),
+            ("copied up", |ed| ed.doc.copy_lines_dir(-1), 6),
+            ("duplicated", |ed| ed.doc.duplicate(), 7),
+        ];
+        ed.doc.move_to(TextPosition::new(3, 0), false);
+        for (what, step, peek) in steps {
+            step(&mut ed);
+            ed.ensure_highlight();
+            let mut fresh = CodeEditor::new("");
+            fresh.set_text(ed.doc.text());
+            fresh.ensure_highlight_through(90);
+            for line in 0..ed.doc.line_count() {
+                assert_eq!(ed.line_spans(line), fresh.line_spans(line), "line {line}, {what}");
+            }
+            assert_eq!(ed.block_spaces()[0].line, peek, "{what}");
+        }
+    }
+    #[test]
     fn what_a_thread_read_is_what_the_frames_would_have() {
         let mut ed = CodeEditor::new("");
         ed.set_text(long_text(20_000));
@@ -6136,6 +6180,23 @@ mod tests {
             key_warm_us < 200.0,
             "warm single keystroke on 100k-line file took {key_warm_us:.1} us (expected < 200 us)"
         );
+        // Most of that is the grammar that reads the line again. How long the file is may not be in it, and the
+        // best of some strokes says so on a machine with other work too.
+        let mut short = CodeEditor::new("");
+        short.set_text("let value_0: usize = 0 * 2 + 1;\n".repeat(100));
+        short.syntax_spans(0);
+        let mut best = |ed: &mut CodeEditor| {
+            let strokes = (0..20).map(|_| {
+                let began = std::time::Instant::now();
+                ed.insert_text("x");
+                ed.doc.backspace();
+                ed.ensure_highlight();
+                began.elapsed()
+            });
+            strokes.min().expect("some strokes")
+        };
+        let (long, short) = (best(&mut ed), best(&mut short));
+        assert!(long < short * 3, "{long:?} in a long file and {short:?} in a short one");
     }
 
     #[test]
