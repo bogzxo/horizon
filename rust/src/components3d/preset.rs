@@ -78,7 +78,7 @@ pub fn eased(part: f32) -> f32 {
 
 /// The value of a field on the way from one to another. Numbers, places and colors go straight, an angle and the time of day
 /// the short way round, and the white temperature as light does. What has nothing between, such as a choice, a switch or a
-/// file, changes over in the middle.
+/// file, changes over in the middle. So does the length of a day, because 0 is a day that stands still and not a short one.
 pub fn between(field: &str, from: &Value, to: &Value, share: f32) -> Value {
     if share <= 0.0 {
         return from.clone();
@@ -88,7 +88,7 @@ pub fn between(field: &str, from: &Value, to: &Value, share: f32) -> Value {
     }
     let part = f64::from(share);
     match (from, to) {
-        (Value::Number(a), Value::Number(b)) => Value::Number(match field {
+        (Value::Number(a), Value::Number(b)) if field != "day_length" => Value::Number(match field {
             "time_of_day" => short_way(*a, *b, 24.0, part).rem_euclid(24.0),
             "grading.white_temperature" => f64::from(mix_kelvin(*a as f32, *b as f32, share)),
             _ => a + (b - a) * part,
@@ -177,6 +177,8 @@ mod tests {
         let (aces, agx) = (Value::String("aces".into()), Value::String("agx".into()));
         assert_eq!(between("grading.tonemap", &aces, &agx, 0.49), aces);
         assert_eq!(between("grading.tonemap", &aces, &agx, 0.5), agx);
+        assert_eq!(half("day_length", 600.0, 0.0), 0.0);
+        assert_eq!(between("day_length", &Value::Number(600.0), &Value::Number(0.0), 0.4), Value::Number(600.0));
         // Both ends are the values themselves.
         assert_eq!(between("fog.density", &Value::Number(0.1), &Value::Number(0.3), 1.0), Value::Number(0.3));
         assert_eq!((eased(0.0), eased(0.5), eased(1.0), eased(7.0)), (0.0, 0.5, 1.0, 1.0));

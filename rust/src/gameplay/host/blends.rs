@@ -3,7 +3,8 @@
 //! The prelude leaves what scripts ask for in a list, and the host begins it after them. From then on each tick sets the
 //! fields between where they were and what the preset says, through the registry, as a scene would. A field that has another
 //! value than the last tick left was set by somebody else, a script or whoever plays with it in Hex, and keeps that.
-//! The weather has a change of its own in the engine, which gets the fields of `weather` and `wind`.
+//! The weather has a change of its own in the engine, which gets the fields of `weather` and `wind`. A day that goes on by
+//! itself is nobody else: it goes on from where the preset has brought it.
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
@@ -106,11 +107,17 @@ impl Blend {
         self.lut = self.lut.take().filter(|_| other.lut.is_none());
     }
 
-    /// Sets the fields for a part of the way.
-    fn go(&mut self, registry: &Registry, world: &mut World, id: EntityId, share: f32) -> Result<(), String> {
+    /// Sets the fields for a part of the way, `dt` seconds after the last ones.
+    fn go(&mut self, registry: &Registry, world: &mut World, id: EntityId, share: f32, dt: f32) -> Result<(), String> {
         let read = |world: &World| EnvironmentPreset3D::new(&registry.read_component(world, id, TYPE).unwrap_or_default());
         let now = read(world);
-        self.fields.retain(|going| now.get(&going.name) == Some(&going.last));
+        let day = world.get::<Environment3D>(id).map_or(0.0, |own| f64::from(own.hours_in(dt)));
+        self.fields.retain(|going| match (now.get(&going.name), &going.last) {
+            (Some(Doc::Number(now)), Doc::Number(last)) if day > 0.0 && going.name == "time_of_day" => {
+                (now - last).rem_euclid(24.0) <= day * 1.01 + 1e-5
+            }
+            (now, last) => now == Some(last),
+        });
         for going in &self.fields {
             registry.set_property(world, id, TYPE, &going.name, &between(&going.name, &going.from, &going.to, share))?;
         }
@@ -266,7 +273,7 @@ impl GameplayHost {
         let is_over = blend.passed >= blend.time;
         let share = if is_over { 1.0 } else { eased(blend.passed / blend.time) };
         if blend.has_fields()
-            && let Err(problem) = blend.go(&self.registry, world, id, share)
+            && let Err(problem) = blend.go(&self.registry, world, id, share, dt)
         {
             self.say(format!("`environment.blend_to` can't set what the preset says: {problem}"));
         }
@@ -338,13 +345,13 @@ mod tests {
             ("grading.tonemap", Doc::String("agx".into())),
         ]);
         let mut blend = going(&registry, &world, id, &to);
-        blend.go(&registry, &mut world, id, 0.5).unwrap();
+        blend.go(&registry, &mut world, id, 0.5, 0.0).unwrap();
         let half = own(&world);
         assert!((half.fog.density - (before.fog.density + 0.4) * 0.5).abs() < 1e-6, "{}", half.fog.density);
         assert_eq!(half.exposure.bias, -1.0);
         // A script looks away from the fog in the middle of it, and the rest goes on.
         world.get_mut::<Environment3D>(id).unwrap().fog.density = 0.05;
-        blend.go(&registry, &mut world, id, 1.0).unwrap();
+        blend.go(&registry, &mut world, id, 1.0, 0.0).unwrap();
         let after = own(&world);
         assert_eq!((after.fog.density, after.exposure.bias), (0.05, -2.0));
         assert_eq!((after.fog.color.r, after.fog.color.g), (1.0, 0.0));
@@ -366,13 +373,13 @@ mod tests {
         world.add(id, own);
         let to = preset(&[("grading.lut", Doc::String("night.cube".into())), ("grading.lut_intensity", Doc::Number(0.6))]);
         let mut blend = going(&registry, &world, id, &to);
-        blend.go(&registry, &mut world, id, 0.25).unwrap();
+        blend.go(&registry, &mut world, id, 0.25, 0.0).unwrap();
         let grading = |world: &World| world.get::<Environment3D>(id).unwrap().grading.clone();
         let now = grading(&world);
         let (path, left) = now.lut_before.unwrap();
         assert_eq!((now.lut.as_str(), path.as_str()), ("night.cube", "day.cube"));
         assert!((now.lut_intensity - 0.15).abs() < 1e-6 && (left - 0.6).abs() < 1e-6, "{} {left}", now.lut_intensity);
-        blend.go(&registry, &mut world, id, 1.0).unwrap();
+        blend.go(&registry, &mut world, id, 1.0, 0.0).unwrap();
         let now = grading(&world);
         assert_eq!((now.lut_intensity, now.lut_before), (0.6, None));
         // One that the scene has already needs no way there.

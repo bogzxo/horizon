@@ -123,10 +123,17 @@ impl Environment3D {
         self.time_of_day.is_some() && self.day_length > 0.0
     }
 
+    /// How many hours its time goes on by itself in so many seconds of the game.
+    pub(crate) fn hours_in(&self, seconds: f32) -> f32 {
+        if self.runs() { seconds / self.day_length * 24.0 } else { 0.0 }
+    }
+
     /// The time goes on by so many seconds of the game.
     pub(super) fn pass(&mut self, seconds: f32) {
-        let share = if self.runs() { seconds / self.day_length } else { return };
-        self.time_of_day = self.time_of_day.map(|hours| (hours + share * 24.0).rem_euclid(24.0));
+        if self.runs() {
+            let hours = self.hours_in(seconds);
+            self.time_of_day = self.time_of_day.map(|now| (now + hours).rem_euclid(24.0));
+        }
     }
 }
 

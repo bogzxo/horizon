@@ -950,6 +950,65 @@ fn a_script_brings_mist_and_calls_lightning() {
     assert_eq!((strikes(&game), game.host.take_output().as_str()), (all, ""));
 }
 
+#[test]
+fn a_scene_goes_over_to_a_preset_in_a_file() {
+    let script = r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready {
+        let there = await environment.blend_to(environments.storm, 1s);
+        this.log += $"storm {there} {this.tick} ";
+        this.log += $"wrong {await environment.blend_to(environments.wrong, 1s)} ";
+        await environment.blend_to(environments.calm);
+        this.log += $"calm {environment.fog.density} {weather.rain}";
+    }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 10 { environment.bloom.intensity = 0.5; }
+    }
+}"#;
+    let scene = "scene 3d\nentity Sky { Environment3D environment { time_of_day: 23, day_length: 240, fog: { density: 0.01 },
+        weather: { rain: 0.1 }, bloom: { intensity: 0.1 } } }\nentity Probe { Probe probe {} }";
+    let files = Files::new(&[
+        ("scripts/Probe.hor", script),
+        ("scenes/Main.scene.hor", scene),
+        ("environments/rain.environment.hor", "environment Rain { weather: { rain: 0.9 }, fog: { density: 0.2 }, bloom: { intensity: 0.9 } }"),
+        ("environments/storm.environment.hor", "environment Storm: environments.rain { time_of_day: 1, fog: { density: 0.05 } }"),
+        ("environments/wrong.environment.hor", "environment Wrong { fog: { density }, }"),
+        ("environments/calm.environment.hor", "environment Calm { weather: { rain: 0 }, fog: { density: 0 } }"),
+    ]);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    game.host.record_history(200);
+    let sky = game.entity("Sky");
+    let now = |game: &Game| {
+        let own = game.world.get::<Environment3D>(sky).unwrap();
+        (own.time_of_day.unwrap(), own.fog.density, own.bloom.intensity)
+    };
+    let mut states = Vec::new();
+    for tick in 1..=80 {
+        game.step();
+        states.push(game.state());
+        let (time, fog, bloom) = now(&game);
+        match tick {
+            // Half of the way, past midnight.
+            31 => assert!((time < 0.1 || time > 23.9) && (0.028..0.033).contains(&fog) && bloom == 0.5, "{time} {fog} {bloom}"),
+            // The day goes on from where the storm has brought it, a tenth of an hour in a second.
+            80 => assert!((1.0..1.06).contains(&time) && bloom == 0.5, "{time} {bloom}"),
+            _ => {}
+        }
+    }
+    let log = game.text("log");
+    assert!(log.starts_with("storm true 6") && log.ends_with("wrong false calm 0 0"), "{log}");
+    let said = game.host.take_output();
+    assert!(said.contains("environments/wrong.environment.hor:1:"), "{said}");
+    // The same way once more after a step back into the middle of it.
+    game.host.rewind_to_tick(&mut game.world, 20).unwrap();
+    for state in &states[20..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+}
+
 /// Whoever calls a function that waits waits with it. So the three changes that go on at the same time belong to three behaviours.
 #[test]
 fn a_script_waits_for_the_weather() {
