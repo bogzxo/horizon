@@ -1002,6 +1002,33 @@ fn without_folding_only_the_host_folds() {
     assert!(ed.can_fold(0));
 }
 
+/// A comparison has a bar of its own between the lines, so nothing in the gutter or behind the text says it once more.
+#[test]
+fn what_the_host_folds_is_shown_by_the_host() {
+    let shapes = |ed: &CodeEditor| {
+        let mut canvas = Canvas::new();
+        ed.paint(&mut Paint {
+            canvas: &mut canvas,
+            font: &Font::mono(),
+            theme: &crate::Theme::dark(),
+            bounds: view(),
+            viewport: view(),
+            scale: 1.,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        });
+        canvas.quad_geometry().count()
+    };
+    let mut ed = CodeEditor::new("a\nb\nc\nd");
+    ed.set_folding(false);
+    ed.fold_lines(&[(0, 2)]);
+    assert_eq!(shapes(&ed), shapes(&CodeEditor::new("a\nd")), "two lines with their numbers");
+    ed.set_folding(true);
+    assert!(ed.is_folded(0) && shapes(&ed) > shapes(&CodeEditor::new("a\nd")));
+}
+
 #[test]
 fn blank_rows_are_whole_rows_at_every_size_and_follow_the_text() {
     let mut ed = CodeEditor::new("a\nb\nc\nd\ne\n");

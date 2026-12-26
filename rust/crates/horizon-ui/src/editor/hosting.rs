@@ -904,7 +904,7 @@ impl CodeEditor {
     }
 
     /// Without it nothing folds by a key or the pointer, and there are no chevrons. What the host folds with
-    /// [`fold_lines`](Self::fold_lines) still does.
+    /// [`fold_lines`](Self::fold_lines) still does, and it has to show it itself, as with [`set_blank_rows`](Self::set_blank_rows).
     pub fn set_folding(&mut self, enabled: bool) {
         if self.folding != enabled {
             self.folding = enabled;

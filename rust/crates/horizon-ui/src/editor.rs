@@ -3563,7 +3563,8 @@ impl Widget for CodeEditor {
                     } else {
                         number(0, line + 1, right);
                     }
-                    let is_collapsed = self.is_collapsed_start(line);
+                    // Whoever folds without letting the user fold shows it in a way of its own.
+                    let is_collapsed = self.folding && self.is_collapsed_start(line);
                     let has_fold = is_collapsed
                         || self
                             .cache
@@ -3922,7 +3923,7 @@ impl Widget for CodeEditor {
                             hit_delta,
                             text_viewport,
                         ) + 10.0;
-                        if let Some(fold_end) = self.fold_end_at(line) {
+                        if let Some(fold_end) = self.fold_end_at(line).filter(|_| self.folding) {
                             let hidden = fold_end.saturating_sub(line);
                             let label = format!("... ({hidden})");
                             let lw = font.measure(&label, 11.0).x + 8.0;
