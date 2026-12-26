@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets3d::{AssetPath, PiecesOf, Whole};
 use crate::blockout3d::pieces::{Cutting, MOST_PIECES, Pattern};
-use crate::nature::{Breaks, MadeOf, turns};
+use crate::nature::{Breaks, SurfaceType, turns};
 use crate::physics3d::pose::world_pose;
 use crate::physics3d::{Breakable3DSetup, Fragments3D, Physics3D, PiecePlace3D, ShapeData, ShapeKey, SharedData, place};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::scene::{Component, Context, EntityId, SeenChanges, World};
 
-use super::{NaniteMesh3D, block_tree, made_of};
+use super::{Mesh3D, block_tree, made_of};
 pub use apart::Look3D;
 
 /// Lets the model or block beside it break into pieces when something hits it hard enough. What it is made of says how: stone
@@ -108,35 +108,35 @@ impl Breakable3D {
 
 /// Newton seconds that tear a square metre of it. They aren't those of a book, because nothing would break then that a figure
 /// or a ball can hit. What counts is that glass goes before clay, clay before brick and brick before stone.
-fn toughness(kind: MadeOf) -> f32 {
+fn toughness(kind: SurfaceType) -> f32 {
     match kind {
-        MadeOf::Glass => 200.0,
-        MadeOf::Clay => 300.0,
-        MadeOf::Ice => 400.0,
-        MadeOf::Snow | MadeOf::Sand | MadeOf::Earth | MadeOf::Mud | MadeOf::Grass | MadeOf::Gravel => 250.0,
-        MadeOf::Plastic => 900.0,
-        MadeOf::Brick => 800.0,
-        MadeOf::Stone => 1_500.0,
-        MadeOf::Auto | MadeOf::Wood => 1_200.0,
-        MadeOf::Cloth | MadeOf::Flesh => 3_000.0,
-        MadeOf::Metal => 20_000.0,
+        SurfaceType::Glass => 200.0,
+        SurfaceType::Clay => 300.0,
+        SurfaceType::Ice => 400.0,
+        SurfaceType::Snow | SurfaceType::Sand | SurfaceType::Earth | SurfaceType::Mud | SurfaceType::Grass | SurfaceType::Gravel => 250.0,
+        SurfaceType::Plastic => 900.0,
+        SurfaceType::Brick => 800.0,
+        SurfaceType::Stone => 1_500.0,
+        SurfaceType::Auto | SurfaceType::Wood => 1_200.0,
+        SurfaceType::Cloth | SurfaceType::Flesh => 3_000.0,
+        SurfaceType::Metal => 20_000.0,
     }
 }
 
 /// Metres that it still holds itself out to the side of what supports it, once it is broken. 0 for what bends and doesn't fall.
-fn span(kind: MadeOf) -> f32 {
+fn span(kind: SurfaceType) -> f32 {
     match kind {
-        MadeOf::Snow | MadeOf::Sand | MadeOf::Earth | MadeOf::Mud | MadeOf::Grass | MadeOf::Gravel => 0.2,
-        MadeOf::Glass | MadeOf::Clay | MadeOf::Brick => 0.4,
-        MadeOf::Stone => 0.5,
-        MadeOf::Ice => 1.0,
-        MadeOf::Auto | MadeOf::Wood => 1.2,
-        MadeOf::Plastic => 1.5,
-        MadeOf::Cloth | MadeOf::Flesh | MadeOf::Metal => 0.0,
+        SurfaceType::Snow | SurfaceType::Sand | SurfaceType::Earth | SurfaceType::Mud | SurfaceType::Grass | SurfaceType::Gravel => 0.2,
+        SurfaceType::Glass | SurfaceType::Clay | SurfaceType::Brick => 0.4,
+        SurfaceType::Stone => 0.5,
+        SurfaceType::Ice => 1.0,
+        SurfaceType::Auto | SurfaceType::Wood => 1.2,
+        SurfaceType::Plastic => 1.5,
+        SurfaceType::Cloth | SurfaceType::Flesh | SurfaceType::Metal => 0.0,
     }
 }
 
-fn pattern(kind: MadeOf) -> Pattern {
+fn pattern(kind: SurfaceType) -> Pattern {
     match kind.facts().breaks {
         // Somebody wants it to break all the same.
         Breaks::Lumps | Breaks::Never => Pattern::Lumps,
@@ -154,12 +154,12 @@ pub(crate) fn pieces_of(world: &World, id: EntityId) -> Option<PiecesOf> {
     plan_of(world, id).map(|(pieces, ..)| pieces)
 }
 
-fn plan_of(world: &World, id: EntityId) -> Option<(PiecesOf, MadeOf, f32)> {
+fn plan_of(world: &World, id: EntityId) -> Option<(PiecesOf, SurfaceType, f32)> {
     let entity = world.entity(id)?;
     // The first one counts, also if that is switched off.
     let info = entity.component_infos().find(|info| info.type_id == TypeId::of::<Breakable3D>())?;
     let breaks = world.component::<Breakable3D>(info.id).filter(|_| info.enabled)?;
-    let model = entity.enabled_components::<NaniteMesh3D>().find(|mesh| !mesh.asset.is_empty());
+    let model = entity.enabled_components::<Mesh3D>().find(|mesh| !mesh.asset.is_empty());
     let of = match model {
         Some(mesh) => Whole::Model(mesh.asset.clone()),
         None => Whole::Block(block_tree(world, id)?),
@@ -194,7 +194,7 @@ pub struct Pieces3D {
 
 struct Thing {
     pieces: Arc<PiecesOf>,
-    kind: MadeOf,
+    kind: SurfaceType,
     strength: f32,
     /// Physics knows about it.
     told: bool,
@@ -255,7 +255,7 @@ pub(crate) struct Puff {
     /// Metres from the middle to where it ends.
     pub size: f32,
     pub velocity: Vec3,
-    pub kind: MadeOf,
+    pub kind: SurfaceType,
     /// How many pieces have become splinters.
     pub splinters: u32,
 }
@@ -388,7 +388,7 @@ impl Pieces3D {
                 pieces: key,
                 toughness: toughness(thing.kind) * thing.strength,
                 // Physics weighs what nobody knows as wood too.
-                density: thing.kind.known().unwrap_or(MadeOf::Wood).facts().density,
+                density: thing.kind.known().unwrap_or(SurfaceType::Wood).facts().density,
                 friction: facts.friction,
                 restitution: 0.05,
                 span: span(thing.kind) * thing.strength,

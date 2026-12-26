@@ -14,7 +14,7 @@ use web_time::Instant;
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 #[cfg(not(target_arch = "wasm32"))]
 use super::spent;
-use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf};
+use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, provide_rig_with, provide_shape,
@@ -337,6 +337,10 @@ impl CookService {
         match source {
             MeshSource::File(path) => self.kitchen.effort(path),
             MeshSource::Block(_) | MeshSource::Cut(_) => 1.0,
+            MeshSource::Pieces(pieces) => match &pieces.of {
+                Whole::Model(path) => self.kitchen.effort(path),
+                Whole::Block(_) => 1.0,
+            },
         }
     }
 
