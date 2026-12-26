@@ -2,6 +2,20 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 13.1, 26 December 2026
+
+A repair of `Water3D`. A game has nothing to change.
+
+### Better
+
+- Foam no longer covers boots, posts and walls in shallow water.
+- A character no longer leaves a lighter outline of themselves in the water behind them.
+- Foam no longer stands behind the top edge of a wall in deep water.
+
+### Known faults
+
+- A block just below the surface shows a second edge above itself.
+
 ## Release 13, 26 December 2026
 
 ### What a game has to change
@@ -40,7 +54,7 @@ At the first start of each project the models are read again once. Plants that s
 
 ### Known faults
 
-- Foam colors things that stand upright in shallow water white. `foam: 0` on `Water3D` switches it off until the next update.
+- Foam colors things that stand upright in shallow water white. Release 13.1 repairs that.
 
 ## Before release 13
 
