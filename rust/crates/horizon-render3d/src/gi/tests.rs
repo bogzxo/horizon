@@ -2969,6 +2969,58 @@ fn the_corners_of_a_closed_room_do_not_shine() {
     });
 }
 
+/// A dark room in bright daylight, in which something begins to move as soon as the cover comes off. The probes that may see it are in
+/// doubt from then on, some of those on the roof among them, and none of the daylight may get into the room with their light. The probes in
+/// the room would see it at its walls and keep it for good.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_closed_room_in_which_something_moves_stays_dark() {
+    Rig::each(module_path!(), "a_closed_room_in_which_something_moves_stays_dark", |rig| {
+        let mut paper = noon();
+        paper.blocks = walls(Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9), 0.6);
+        paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
+        paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(Vec3::new(-5.0, -0.5, -5.0), Vec3::new(5.0, 3.5, 5.0)) }];
+        paper.blocks.push(block(Vec3::new(-2.2, 1.0, -3.2), Vec3::new(-1.8, 2.0, -2.8), WHITE));
+        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
+        let bar = stage.world.instances.len() - 1;
+        // As many as a game draws.
+        stage.world.views[0].settings.light_probe_faces = 6;
+        stage.world.views[0].covered = true;
+        let mut hidden = 0;
+        while hidden < 900 && !stage.passes.gi.has_first_light() {
+            run(&rig, &mut stage, 1);
+            hidden += 1;
+        }
+        stage.world.views[0].covered = false;
+        let outside = NOON * paper.sun.unwrap().0.y + 5_000.0 * PI;
+        // The mean light in the room, the most of a pixel, and the pixels with more than a hundredth of the daylight.
+        let mut seen: Vec<(u32, u32, f32, f32, usize)> = vec![];
+        for frame in 0..=480 {
+            // To and fro between the walls.
+            stage.world.instances[bar].world[0][3] = (frame as f32 / 60.0).sin() * 3.0 - 0.5;
+            stage.world.moved = vec![bar as u32..bar as u32 + 1];
+            stage.world.epoch += 1;
+            run(&rig, &mut stage, 1);
+            if frame % 8 == 0 {
+                let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
+                let now: Vec<f32> = now.iter().map(|lux| lux.dot(LUMA) / outside).collect();
+                let bright = now.iter().filter(|share| **share > 0.01).count();
+                let mean = now.iter().sum::<f32>() / now.len() as f32;
+                seen.push((frame, stage.passes.gi.probes_dark(), mean, now.iter().copied().fold(0.0, f32::max), bright));
+            }
+            if [40, 160, 480].contains(&frame) {
+                lux(&rig, &stage, &format!("dark_room_{frame}"));
+            }
+        }
+        for (frame, dark, mean, most, bright) in seen.iter().filter(|(frame, ..)| frame % 40 == 0) {
+            println!("{:6} frame {frame}: {dark} probes dark, {mean:.6} of the daylight in the mean and {most:.4} at most, {bright} bright pixels", rig.name);
+        }
+        let mean = seen.iter().map(|seen| seen.2).fold(0.0, f32::max);
+        println!("{:6} covered for {hidden} frames, {mean:.6} of the daylight at most in the mean", rig.name);
+        assert!(mean < 1.0e-4, "{mean}");
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]

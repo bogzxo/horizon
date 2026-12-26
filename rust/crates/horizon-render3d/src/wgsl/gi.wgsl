@@ -429,9 +429,11 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<
         thought = thought_at(v, cell, grid, p, normal, outside);
         if found.weight > 0.0 { return with_thought(found.light / found.weight, thought); }
     }
-    let doubted = light_in_doubt(v, p, normal, towards, outside);
-    let in_doubt = doubted.light / max(doubted.weight, 1.0e-9);
+    // Those in doubt may stand on the roof. Where some have no light yet nobody could say that they don't belong here, so the place has the
+    // estimate, and the faces of probes have nothing. Whatever these saw would stay in the room as light.
     if !dark {
+        let doubted = light_in_doubt(v, p, normal, towards, outside);
+        let in_doubt = doubted.light / max(doubted.weight, 1.0e-9);
         if found.weight > 0.0 {
             let light = found.light / found.weight;
             if doubted.weight <= 0.0 { return light; }
@@ -465,7 +467,6 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<
             return other.light / other.weight;
         }
     }
-    if doubted.weight > 0.0 { return in_doubt; }
     if dark { return thought.light; }
     return vec4<f32>(0.0);
 }
