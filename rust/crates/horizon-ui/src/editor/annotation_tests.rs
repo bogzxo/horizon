@@ -1031,6 +1031,31 @@ fn what_the_host_folds_is_shown_by_the_host() {
     assert!(ed.is_folded(0) && shapes(&ed) > shapes(&CodeEditor::new("a\nd")));
 }
 
+/// It left lines out by the number of all lines, folded ones too, and so skipped some that are shown.
+#[test]
+fn the_minimap_has_every_line_that_is_shown() {
+    let bars = |folds: &[(usize, usize)]| {
+        let mut ed = CodeEditor::new("word\n".repeat(39) + "word");
+        ed.fold_lines(folds);
+        ed.paint(&mut Paint {
+            canvas: &mut Canvas::new(),
+            font: &Font::mono(),
+            theme: &crate::Theme::dark(),
+            bounds: view(),
+            viewport: view(),
+            scale: 1.,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        });
+        ed.cache.get_mut().minimap_bars.len()
+    };
+    assert_eq!(bars(&[]), 40);
+    assert_eq!(bars(&[(1, 30)]), 11, "the first two and the last nine");
+    assert_eq!(bars(&[(0, 5), (10, 38)]), 40 - 5 - 28);
+}
+
 #[test]
 fn blank_rows_are_whole_rows_at_every_size_and_follow_the_text() {
     let mut ed = CodeEditor::new("a\nb\nc\nd\ne\n");
