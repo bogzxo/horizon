@@ -3378,8 +3378,11 @@ impl GameplayHost {
             self.space.environment = Some(pipeline3d::environment(world));
         }
         #[cfg(feature = "nanite")]
-        if self.named.space.weather {
-            weather::ensure_weather(world);
+        {
+            if self.named.space.weather {
+                weather::ensure_weather(world);
+            }
+            self.provide_presets(world);
         }
     }
 
@@ -5155,6 +5158,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.environments = environments;
+            self.provide_presets(world);
         }
         self.refresh_hooks();
         step.next("objects");

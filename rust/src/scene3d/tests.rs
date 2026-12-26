@@ -925,6 +925,33 @@ fn a_lamp_is_known_by_its_name() {
 }
 
 #[test]
+fn a_view_in_a_volume_has_its_fog_and_its_colors() {
+    let mut stage = Stage::new();
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    let mut scene = Environment3D::default();
+    (scene.fog.density, scene.sky.intensity) = (0.01, 0.5);
+    stage.world.add(sky, scene);
+    let cellar = place(&mut stage.world, Vec3::X * 100.0);
+    stage.world.add(cellar, EnvironmentVolume3D { preset: AssetPath::new("cellar.environment.hor"), blend: 2.0, ..Default::default() });
+    let frame = stage.frame();
+    assert_eq!(frame.environment.fog_density, 0.01, "one without a shape counts nowhere");
+    let number = |name: &str, value| (name.to_owned(), crate::hidl::Value::Number(value));
+    let fields = vec![number("fog.density", 0.3), number("exposure.bias", 1.5), number("bloom.intensity", 0.9), number("grading.saturation", 0.2)];
+    let presets = EnvironmentPresets3D::new([(AssetPath::new("cellar.environment.hor"), EnvironmentPreset3D { fields })]);
+    stage.world.resources.insert(presets);
+    stage.world.add(cellar, crate::physics3d::Collider3D { size: Vec3::splat(6.0), sensor: true, ..Default::default() });
+    let seen = |stage: &mut Stage| {
+        let frame = stage.frame();
+        let settings = &frame.views[0].settings;
+        (frame.environment.fog_density, frame.environment.exposure_bias, settings.bloom_intensity, settings.look.saturation, frame.environment.sky_intensity)
+    };
+    assert_eq!(seen(&mut stage), (0.01, 0.0, 0.3, 1.0, 0.5), "far away from it the scene is as it is");
+    let camera = stage.camera;
+    stage.move_to(camera, Vec3::X * 100.0);
+    assert_eq!(seen(&mut stage), (0.3, 1.5, 0.9, 0.2, 0.5));
+}
+
+#[test]
 fn lights_and_surroundings_come_along() {
     let mut stage = Stage::new();
     let sun = place(&mut stage.world, Vec3::ZERO);

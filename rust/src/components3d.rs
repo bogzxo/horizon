@@ -49,6 +49,7 @@ mod registry;
 mod shapes;
 mod snapshot;
 mod steps;
+mod volume;
 #[cfg(test)]
 mod tests;
 mod nav_mesh;
@@ -89,6 +90,8 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
+pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
+pub(crate) use volume::{VolumeNow, with_volumes, wrong_value};
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
@@ -920,7 +923,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for PlantField3D {

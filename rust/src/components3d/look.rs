@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{AssetPath, Camera3D, Environment3D};
+use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D};
 use crate::graphics::{Filter, Image};
 use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableShare};
 use crate::scene::{Entity, SeenChanges, World};
@@ -76,6 +76,12 @@ impl LookFiles3D {
     /// Looks through what has changed in the world for files that are new, and gives all of them.
     pub(crate) fn wanted(&mut self, world: &World) -> impl Iterator<Item = (&(LookKind, AssetPath), &mut Option<LookFile>)> {
         let files = &mut self.files;
+        // Volumes and scripts go over to those of the presets, and nobody wants to see one come in late.
+        let presets = world.resources.get::<EnvironmentPresets3D>();
+        for path in presets.into_iter().flat_map(EnvironmentPresets3D::tables) {
+            let key = (LookKind::Table, path.clone());
+            files.entry(key).or_insert(None);
+        }
         let mut look = |entity: &Entity| {
             for (kind, path) in look_files(entity) {
                 let key = (kind, path.clone());

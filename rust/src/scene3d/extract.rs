@@ -16,8 +16,8 @@ use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
-    collider_made_of, day, jumps, made_of_painted,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
+    VolumeNow, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -305,6 +305,8 @@ pub struct Extractor3D {
     light_ids: Vec<u64>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    /// Places with a preset of the environment of their own.
+    volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
     grass: Vec<(ComponentId, Vec3)>,
     /// What each of them stands on. A list stays the same one as long as it says the same.
@@ -635,6 +637,7 @@ impl Extractor3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.volumes.clear();
         self.grass.clear();
         self.flows.listed.clear();
         self.weather = None;
@@ -719,6 +722,12 @@ impl Extractor3D {
         self.find_earths(world);
 
         let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
+        let files = world.resources.get::<LookFiles3D>();
+        // The renderer has one fog for all views, that of the first.
+        let inside = look.zip(camera).and_then(|(look, eye)| with_volumes(look, &self.volumes, eye, files));
+        if let Some((inside, _)) = &inside {
+            environment = with_fog_of(&environment_of(inside), environment);
+        }
         let wind = self.wind_of_frame(world, interpolation, cut);
         let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
@@ -745,7 +754,6 @@ impl Extractor3D {
             }
         }
         let loading = self.is_loading();
-        let files = world.resources.get::<LookFiles3D>();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -794,9 +802,12 @@ impl Extractor3D {
                     Some(view) => *view = now,
                     None => self.views.push(now),
                 }
-                let mut settings = settings_of(request, look);
-                if let Some(look) = look {
-                    settings.look = look.look(files);
+                let inside = look.and_then(|look| with_volumes(look, &self.volumes, camera.position, files));
+                let mut settings = settings_of(request, inside.as_ref().map(|(inside, _)| inside).or(look));
+                match (inside, look) {
+                    (Some((_, colors)), _) => settings.look = colors,
+                    (None, Some(look)) => settings.look = look.look(files),
+                    (None, None) => {}
                 }
                 // The lens belongs to the camera of the scene. An editor looks through none.
                 if let Some(own) = from.and_then(|id| CameraFade3D::shown(world, id, interpolation)) {
@@ -1261,6 +1272,12 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
+            } else if kind == TypeId::of::<EnvironmentVolume3D>() && walk.world.hierarchy_enabled(id) {
+                let presets = walk.world.resources.get::<EnvironmentPresets3D>();
+                let volume = walk.world.component::<EnvironmentVolume3D>(info.id);
+                if let (Some(volume), Some(matrix), Some(presets)) = (volume, place().1, presets) {
+                    self.volumes.extend(VolumeNow::new(volume, entity, matrix, presets));
+                }
             } else if kind == TypeId::of::<PlantField3D>() && walk.world.hierarchy_enabled(id) {
                 // One for each entity, as it is kept by.
                 if let Some(matrix) = place().1
@@ -1954,6 +1971,20 @@ fn environment_of(from: &Environment3D) -> GpuEnvironment {
             ToneMap3D::Reinhard => TONE_REINHARD,
         },
         ..Default::default()
+    }
+}
+
+/// What a volume can change of what the renderer has around a scene.
+fn with_fog_of(inside: &GpuEnvironment, scene: GpuEnvironment) -> GpuEnvironment {
+    GpuEnvironment {
+        fog_color: inside.fog_color,
+        fog_density: inside.fog_density,
+        fog_height: inside.fog_height,
+        fog_falloff: inside.fog_falloff,
+        fog_anisotropy: inside.fog_anisotropy,
+        exposure_bias: inside.exposure_bias,
+        tone_map: inside.tone_map,
+        ..scene
     }
 }
 

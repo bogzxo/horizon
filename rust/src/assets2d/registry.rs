@@ -344,6 +344,19 @@ impl<T: Component> ComponentType<T> {
         }
     }
 
+    /// The value of the property with this whole name, for code that has a component and no world around it.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn value_of(&self, component: &T, name: &str) -> Option<Value> {
+        self.properties.iter().find(|property| property.info.name == name).map(|property| (property.get)(component))
+    }
+
+    /// Sets that property. One that isn't there is an error, as a value of the wrong kind is.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn give(&self, component: &mut T, name: &str, value: &Value) -> Result<(), String> {
+        let property = self.properties.iter().find(|property| property.info.name == name);
+        property.ok_or_else(|| "there is no such field".to_owned())?.assign(component, value, None)
+    }
+
     /// The property that stands for several others and so is set before them, wherever in the
     /// file it is.
     pub(super) fn leading(mut self, name: &'static str) -> Self {

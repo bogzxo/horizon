@@ -18,10 +18,11 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, block_tree, look_files,
+    Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
+use crate::hidl::{Value, documents::read_preset};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
@@ -174,7 +175,8 @@ fn wait<T>(
 }
 
 /// Cooks what the 3D scenes and prefabs among `documents`, which are places in the project of `service`, show. Also
-/// what is switched off in them, since a script may switch it on. What only a script names isn't found.
+/// what is switched off in them, since a script may switch it on. What only a script names isn't found. A preset of the
+/// environment among them brings its table of colors.
 ///
 /// `progress` hears how many of how many are done, again and again, and stops everything with `false`. Then the
 /// answer is `None`. Call it on a thread that may take its time.
@@ -360,6 +362,20 @@ pub(super) fn is_prefab(path: &str) -> bool {
 
 fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>) -> Wanted {
     let (mut wanted, light) = (Wanted::default(), LightCache::new(root));
+    for path in documents.iter().filter(|path| path.ends_with(".environment.hor")) {
+        // One that builds on another has the table of that one too, which is a document of its own here.
+        let read = std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string());
+        match read.and_then(|text| read_preset(&text).map_err(|why| why.to_string())) {
+            Ok(preset) => {
+                if let Some(Value::String(table)) = EnvironmentPreset3D::new(&preset.fields).get("grading.lut")
+                    && !table.is_empty()
+                {
+                    wanted.looks.insert((LookKind::Table, AssetPath::new(table)));
+                }
+            }
+            Err(why) => problems.push(format!("{path}: {why}")),
+        }
+    }
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
             wanted.read(&world);
@@ -376,7 +392,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
 mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
-    use crate::components3d::{Environment3D, EnvironmentGrading3D, GroundPart3D, LookFiles3D};
+    use crate::components3d::{Environment3D, EnvironmentGrading3D, EnvironmentPresets3D, GroundPart3D, LookFiles3D};
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
@@ -434,16 +450,20 @@ entity Hall {
     fn a_finished_game_shows_its_models_without_having_them() {
         let project = Folder::new("project");
         let place = |path: &str| project.path().join(path);
-        for folder in ["scenes", "models", "looks"] {
+        for folder in ["scenes", "models", "looks", "environments"] {
             std::fs::create_dir(place(folder)).unwrap();
         }
         std::fs::write(place("scenes/Hall.scene.hor"), SCENE).unwrap();
         std::fs::write(place("models/chair.obj"), CHAIR).unwrap();
         std::fs::write(place("looks/warm.cube"), "LUT_1D_SIZE 2\n0.1 0 0\n1 1 0.8\n").unwrap();
+        // Only a preset names this one, for a volume or for a script.
+        std::fs::write(place("looks/cold.cube"), "LUT_1D_SIZE 2\n0 0 0.1\n0.8 1 1\n").unwrap();
+        let cellar = "environment Cellar { grading: { lut: \"looks/cold.cube\" } }\n";
+        std::fs::write(place("environments/cellar.environment.hor"), cellar).unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 90, 30, 255])).save(place("models/wood.png")).unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(place("models/mask.png")).unwrap();
         let mut service = CookService::new(project.path(), WorkScheduler::new(2));
-        let documents = ["scenes/Hall.scene.hor".to_owned()];
+        let documents = ["scenes/Hall.scene.hor".to_owned(), "environments/cellar.environment.hor".to_owned()];
         assert!(cook_game(&documents, &mut service, &mut |_, _| false).is_none(), "it can be stopped");
         // Somebody has seen the light of one volume, and nobody that of the other.
         let light = read_documents(project.path(), &documents, &mut vec![]).light;
@@ -451,7 +471,7 @@ entity Hall {
         service.light().unwrap().save(&light[0][0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
-        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["looks/warm.cube", "models/chair.obj", "models/mask.png", "models/wood.png"]);
+        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["looks/cold.cube", "looks/warm.cube", "models/chair.obj", "models/mask.png", "models/wood.png"]);
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
@@ -509,10 +529,14 @@ entity Hall {
         world.add(yard, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
         let warm = AssetPath::new("looks/warm.cube");
         world.add(yard, Environment3D { grading: EnvironmentGrading3D { lut: warm.clone(), ..Default::default() }, ..Default::default() });
+        let cold = AssetPath::new("looks/cold.cube");
+        let cellar = EnvironmentPreset3D { fields: vec![("grading.lut".into(), Value::String(cold.as_str().into()))] };
+        world.resources.insert(EnvironmentPresets3D::new([(AssetPath::new("environments/cellar.environment.hor"), cellar)]));
         let started = std::time::Instant::now();
         let under = loop {
             service.provide_collisions(&mut world);
-            let table = world.resources.get::<LookFiles3D>().and_then(|files| files.table(&warm));
+            let tables = world.resources.get::<LookFiles3D>();
+            let table = tables.filter(|files| files.table(&cold).is_some()).and_then(|files| files.table(&warm));
             if let (Some(under), Some(table)) = (Terrain3D::under(&world, yard, glam::Vec3::X), table) {
                 let ends = [glam::Vec3::ZERO, glam::Vec3::ONE].map(|shown| table.at(shown).to_array());
                 assert_eq!(ends, [[0.1, 0.0, 0.0], [1.0, 1.0, 0.8]]);

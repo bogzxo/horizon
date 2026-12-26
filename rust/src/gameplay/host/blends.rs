@@ -8,7 +8,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::components3d::{AssetPath, Environment3D, EnvironmentPreset3D, between, eased};
+use crate::components3d::{AssetPath, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, between, eased, wrong_value};
 use crate::gameplay::plane2d::seconds;
 use crate::nature::{self, Change, ChangeState, WeatherNow};
 
@@ -204,6 +204,26 @@ impl GameplayHost {
             Some((name, _)) => Err(format!("{path}: the environment has no field `{name}`")),
             None => Ok(preset),
         }
+    }
+
+    /// Gives the world the presets of the project, which its volumes name, and says which of them are wrong.
+    pub(super) fn provide_presets(&mut self, world: &mut World) {
+        if self.environments.is_empty() && world.resources.get::<EnvironmentPresets3D>().is_none() {
+            return;
+        }
+        let files: Vec<String> = self.environments.iter().map(|(_, path)| path.clone()).collect();
+        let mut presets = Vec::with_capacity(files.len());
+        for path in files {
+            match self.preset(&path).and_then(|preset| match wrong_value(&preset) {
+                Some(why) => Err(format!("{path}: {why}")),
+                None => Ok(preset),
+            }) {
+                Ok(preset) => presets.push((AssetPath::new(&path), preset)),
+                Err(why) => self.say(format!("A preset of the environment can't be used. {why}")),
+            }
+        }
+        world.resources.insert(EnvironmentPresets3D::new(presets));
+        world.note_given();
     }
 
     fn begin_blend(&mut self, world: &mut World, request: Request) {

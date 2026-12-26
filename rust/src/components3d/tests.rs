@@ -168,6 +168,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             priority: -3,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
+        EnvironmentVolume3D { preset: AssetPath::new("environments/cave.environment.hor"), blend: 3.5, priority: -2, intensity: 0.75 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -432,7 +433,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
@@ -487,12 +488,32 @@ fn grid(n: u32) -> CollisionMesh {
 
 #[test]
 fn every_3d_component_round_trips_through_a_document() {
+    use crate::nature::Weather;
     let mut world = World::new();
     let mut names = Vec::new();
     every_component(|name, add| {
         let id = world.spawn(name);
         place_at(&mut world, id, Vec3::X);
         add(&mut world, id);
+        if name == "Environment3D" {
+            // Its groups for wind and weather are kept beside it.
+            world.add(
+                id,
+                Weather {
+                    wind: 0.25,
+                    wind_direction: 40.0,
+                    gusts: 0.5,
+                    rain: 0.75,
+                    snow: 0.125,
+                    clouds: 0.5,
+                    temperature: 3.0,
+                    fog: 0.25,
+                    thunder: 0.5,
+                    dry_time: 90.0,
+                    volume: 0.75,
+                },
+            );
+        }
         names.push(name);
     });
     let registry = Registry::standard();

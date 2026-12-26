@@ -182,6 +182,13 @@ pub fn register(registry: &mut Registry) {
             float: spacing, blend;
             int: priority;
         ))
+        .register(texts!(
+            fields!(component::<EnvironmentVolume3D>("Rendering", "EnvironmentVolume3D", "Rendering");
+                float: blend, intensity;
+                int: priority;
+            );
+            Asset: preset = AssetPath::new
+        ))
         .register(plant_field())
         .register(plant_kind())
         .register(particles())
@@ -378,7 +385,7 @@ fn particles() -> ComponentType<ParticleEmitter3D> {
     texts!(layers(emitter, "layer", |c| c.layer, |c, v| c.layer = v); Asset: asset = AssetPath::new)
 }
 
-fn environment() -> ComponentType<Environment3D> {
+pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering").property(
         "time_of_day",
         PropertyKind::MaybeFloat,

@@ -10,7 +10,7 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, Environment3D, provide_collision,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, Environment3D, EnvironmentPresets3D, provide_collision,
         ClipEvent3D, provide_events, provide_rig,
     },
     content::{ContentStore, MemorySource},
@@ -1001,6 +1001,10 @@ fn a_scene_goes_over_to_a_preset_in_a_file() {
     assert!(log.starts_with("storm true 6") && log.ends_with("wrong false calm 0 0"), "{log}");
     let said = game.host.take_output();
     assert!(said.contains("environments/wrong.environment.hor:1:"), "{said}");
+    // The volumes of the scene find those that can be read.
+    let presets = game.world.resources.get::<EnvironmentPresets3D>().unwrap();
+    let there = ["rain", "storm", "calm", "wrong"].map(|name| presets.get(&AssetPath::new(&format!("environments/{name}.environment.hor"))).is_some());
+    assert_eq!(there, [true, true, true, false]);
     // The same way once more after a step back into the middle of it.
     game.host.rewind_to_tick(&mut game.world, 20).unwrap();
     for state in &states[20..] {
