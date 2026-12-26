@@ -217,6 +217,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("field" | "dynamic", _) => "me.position".into(),
         ("duration", _) => "100ms".into(),
         ("color", _) => "0xff4040".into(),
+        ("asset", _) if name == "preset" => "environments.cave".into(),
         ("asset", _) => "\"assets/tone.wav\"".into(),
         ("int", _) => "2".into(),
         ("text?", _) => "\"G\"".into(),
@@ -286,6 +287,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                         let _ = writeln!(out, "  {on}.{name} = {value};");
                     }
                 }
+                use_members(out, &format!("{on}.{name}"), member.members, member.ty);
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
         }
@@ -326,6 +328,9 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
 fn a_button() -> TickInput {
     TickInput { button: Some("E".into()), ..TickInput::default() }
 }
+
+/// The preset that a script goes over to which calls everything.
+const CAVE: &str = "environment Cave { fog: { density: 0.1 } }\n";
 
 /// A script that uses the whole table, and a scene with every component for it.
 fn whole_table() -> Files {
@@ -377,6 +382,7 @@ behaviour Probe {{
     );
     let mut files = Files::scene(&script, &scene);
     files.0.insert("prefabs/thing.prefab.hor".into(), b"prefab 3d\nentity Thing {}".to_vec());
+    files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
     files.0.insert("assets/tone.wav".into(), tone());
     files
 }
@@ -511,7 +517,8 @@ fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
         "behaviour Probe {{ var done: int = 0; func calm(of: Animator3D) {{ of.play(\"run\"); }}
         on fixed_tick(dt) {{ this.done = 0; this.calm(scene.HasAnimator3D.part); var held: dynamic = [];\n{body} }} }}"
     );
-    let files = Files::scene(&script, &scene);
+    let mut files = Files::scene(&script, &scene);
+    files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
     let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     games.push(boot_compiled(&files));
@@ -535,6 +542,7 @@ fn the_script_that_calls_everything_runs_to_its_end() {
             ("scenes/Main.scene.hor", &scene),
             ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
             ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
+            ("environments/cave.environment.hor", CAVE),
         ]);
         let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
@@ -725,24 +733,34 @@ fn the_table_and_the_registry_have_the_same_components() {
     registered.sort();
     assert_eq!(listed, registered);
 
-    let fields = |c: &'static Component| c.members.iter().filter(|m| m.kind == MemberKind::Field && !m.default.is_empty());
+    // The registry has the whole name of a field in a group, `fog.density`.
+    let fields = |c: &'static Component| -> Vec<(String, &'static Member)> {
+        let is_written = |m: &&Member| m.kind == MemberKind::Field && !m.default.is_empty();
+        let whole = |m: &'static Member| match m.is_group() {
+            true => m.members.iter().filter(is_written).map(|own| (format!("{}.{}", m.name, own.name), own)).collect(),
+            false => vec![(m.name.to_owned(), m)],
+        };
+        c.members.iter().filter(is_written).flat_map(whole).collect()
+    };
     let mut count = 0;
     for component in D3.usable() {
         let name = component.name;
         let known = registry.properties(name).unwrap();
-        let names = |list: &mut dyn Iterator<Item = &'static str>| {
+        let names = |list: &mut dyn Iterator<Item = String>| {
             let mut names: Vec<_> = list.collect();
             names.sort();
             names
         };
         // The switch every component has is no property of the type, unless the type has one of its own.
         let switch = (!registry.component_knows(name, "enabled")).then_some("enabled");
-        let expected = names(&mut known.iter().map(|p| p.name).chain(switch));
-        assert_eq!(names(&mut fields(component).map(|m| m.name)), expected, "{name}");
+        let expected = names(&mut known.iter().map(|p| p.name).chain(switch).map(str::to_owned));
+        assert_eq!(names(&mut fields(component).into_iter().map(|(name, _)| name)), expected, "{name}");
         // Its defaults, written out, are what it has without them.
         let mut written = String::new();
-        for field in fields(component) {
-            let kind = match known.iter().find(|p| p.name == field.name) {
+        let mut blocks: BTreeMap<&str, String> = BTreeMap::new();
+        let all = fields(component);
+        for (whole, field) in &all {
+            let kind = match known.iter().find(|p| p.name == whole) {
                 Some(property) => property.kind,
                 None => PropertyKind::Bool,
             };
@@ -755,10 +773,12 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("layers" | "list<vec3>" | "list<float>", PropertyKind::Array) => true,
                 _ => false,
             };
-            assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);
-            let _ = write!(written, " {}: {},", field.name, field.default);
+            assert!(fits, "{name}.{whole} is {} here and {kind:?} there", field.ty);
+            let place = whole.split_once('.').map_or(&mut written, |(group, _)| blocks.entry(group).or_default());
+            let _ = write!(place, " {}: {},", field.name, field.default);
             count += 1;
         }
+        written.extend(blocks.iter().map(|(group, fields)| format!(" {group}: {{{fields} }},")));
         let (plain, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{}} }}"));
         assert!(report.is_clean(), "{report:?}");
         let (full, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{{written} }} }}"));
@@ -1011,6 +1031,30 @@ fn a_scene_goes_over_to_a_preset_in_a_file() {
         game.step();
         assert!(game.state() == *state, "tick {} went another way", game.host.tick());
     }
+}
+
+#[test]
+fn a_script_is_told_of_each_part_of_the_day() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready { this.log += $"{environment.day_phase} "; }
+    func on_day_phase(phase) {
+        this.log += $"{phase} {environment.day_phase == phase} ";
+        if phase == day { environment.time_of_day = 17; }
+    }
+}"#,
+        "entity Sky { Environment3D environment { time_of_day: 4, day_length: 24 } }\nentity Probe { Probe probe {} }",
+    );
+    (0..600).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "night dawn true day true dusk true night true ");
+    // A scene whose light is a lamp of its own has no part of the day.
+    let mut game = Game::new(
+        "behaviour Probe { var none: bool = false; on ready { this.none = environment.day_phase == null; } }",
+        "entity Sky { Environment3D environment {} }\nentity Probe { Probe probe {} }",
+    );
+    game.step();
+    assert_eq!(game.field("Probe", "none"), Value::Bool(true));
 }
 
 /// Whoever calls a function that waits waits with it. So the three changes that go on at the same time belong to three behaviours.
@@ -2495,7 +2539,8 @@ fn scripts_change_the_environment_and_the_renderer() {
         environment.exposure.bias = -1.0;
         let fog = environment.fog;
         fog.density = 0.25;
-        (fog.height, fog.falloff) = (3.0, 0.5);
+        fog.height = 3.0;
+        fog.falloff = 0.5;
         environment.bloom.intensity = 0;
         environment.weather.rain = 0.5;
         environment.antialiasing = false;

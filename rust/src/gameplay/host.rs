@@ -3796,6 +3796,7 @@ impl GameplayHost {
                     ("scene", scene),
                     ("world", Some(Value::Object(self.globals.world_view))),
                     ("prefabs", get("prefabs")),
+                    ("environments", get("environments")),
                     ("layers", get("layers")),
                     ("tags", get("tags")),
                     ("actions", get("actions")),

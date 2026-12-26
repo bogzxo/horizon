@@ -94,6 +94,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     codecs.host_resource::<super::LookFiles3D>();
+    codecs.host_resource::<super::EnvironmentPresets3D>();
     // Worked out from the scene. What is broken is in the components and in physics.
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.

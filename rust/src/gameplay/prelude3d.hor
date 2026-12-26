@@ -211,7 +211,29 @@ func make_particles_view3d(): ParticlesView3D => ParticlesView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
 // The scene's Environment3D. The host fills it and its groups, and makes an environment for a scene that has none.
 class EnvironmentView3D { public:
+    var enabled: dynamic = true;
+    var time_of_day: dynamic = null;
+    var day_length: dynamic = null;
     var day_phase: dynamic = null;
+    var sky: dynamic = null;
+    var gi: dynamic = null;
+    var fog: dynamic = null;
+    var wind: dynamic = null;
+    var weather: dynamic = null;
+    var exposure: dynamic = null;
+    var bloom: dynamic = null;
+    var grading: dynamic = null;
+    var quality: dynamic = null;
+    var shadows: dynamic = null;
+    var textures: dynamic = null;
+    var foliage: dynamic = null;
+    var foliage_amount: dynamic = null;
+    var ambient_occlusion: dynamic = null;
+    var reflections: dynamic = null;
+    var antialiasing: dynamic = null;
+    var lod_error: dynamic = null;
+    var triangle_budget: dynamic = null;
+    var lod_distance: dynamic = null;
     // The last one first.
     var _blends: dynamic = null;
     func blend_to(preset: dynamic, time: dynamic): dynamic {
