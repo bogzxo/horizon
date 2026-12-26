@@ -19,6 +19,7 @@ mod editor_geometry_contracts;
 mod editor_reference_complete;
 mod find_box;
 mod floating_window_rooms;
+mod keyboard_place;
 mod layout_documents;
 mod line_cards;
 mod list_motion;

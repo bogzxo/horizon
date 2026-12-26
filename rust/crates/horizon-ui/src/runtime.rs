@@ -220,6 +220,8 @@ pub struct Ui {
     free: Vec<usize>,
     roots: Vec<WidgetId>,
     focused: Option<WidgetId>,
+    /// The host of this UI has the keyboard in another part of the window.
+    keyboard_elsewhere: bool,
     navigation_selection: Option<WidgetId>,
     reveal_selection: bool,
     hovered: Option<WidgetId>,
@@ -359,6 +361,7 @@ impl Ui {
             free: Vec::new(),
             roots: Vec::new(),
             focused: None,
+            keyboard_elsewhere: false,
             navigation_selection: None,
             reveal_selection: false,
             hovered: None,
@@ -881,6 +884,21 @@ impl Ui {
 
     pub fn focused(&self) -> Option<WidgetId> {
         self.focused
+    }
+
+    /// Says that the window has the keyboard outside this UI, which is one of several in it. The widget that
+    /// had it keeps it for later, but it is drawn and ticked without it, so only one caret is on show and
+    /// none blinks where nobody types.
+    pub fn set_keyboard_elsewhere(&mut self, elsewhere: bool) {
+        if self.keyboard_elsewhere != elsewhere {
+            self.keyboard_elsewhere = elsewhere;
+            self.invalidate();
+        }
+    }
+
+    /// Whether the window has the keyboard outside this UI, see [`Self::set_keyboard_elsewhere`].
+    pub fn keyboard_elsewhere(&self) -> bool {
+        self.keyboard_elsewhere
     }
 
     pub fn hovered(&self) -> Option<WidgetId> {
@@ -2133,7 +2151,7 @@ impl Ui {
             bounds: node.bounds,
             viewport: self.viewport,
             scale: self.scale,
-            focused: self.focused == Some(id),
+            focused: self.focused == Some(id) && !self.keyboard_elsewhere,
             hovered: self.hovered == Some(id),
             pressed: self.capture == Some(id),
             enabled: self.enabled_chain(id),
@@ -3329,6 +3347,7 @@ impl Ui {
             let Some(mut ctx) = self.make_ctx(id) else {
                 continue;
             };
+            ctx.focused &= !self.keyboard_elsewhere;
             if let Some(node) = self.node_mut(id) {
                 node.widget.tick(&mut ctx, dt);
             }

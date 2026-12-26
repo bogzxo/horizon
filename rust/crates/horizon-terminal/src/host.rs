@@ -759,38 +759,87 @@ mod tests {
         assert_eq!(read(&[begins, b"\x1b[6n"]), ("\x1b[1t\x1b[?1004h\x1b[6n".to_owned(), both.to_owned()));
     }
 
+    /// A real PowerShell and the screen of its pane.
+    #[cfg(windows)]
+    struct Shell {
+        process: PtyTerminalProcess,
+        screen: crate::Terminal,
+        end: Instant,
+    }
+
+    #[cfg(windows)]
+    impl Shell {
+        fn start() -> Self {
+            let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+                command: "powershell.exe".to_owned(),
+                args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
+                cwd: Some(std::env::temp_dir()),
+                // What is typed fits into one line beside the longest folder.
+                cols: 200,
+                ..Default::default()
+            })
+            .expect("a shell");
+            Self {
+                process,
+                screen: crate::Terminal::new(200, 24),
+                end: Instant::now() + Duration::from_secs(40),
+            }
+        }
+
+        fn types(&self, text: &str) {
+            for letter in text.as_bytes() {
+                self.process
+                    .send_input(&[*letter])
+                    .expect("a shell that reads");
+            }
+        }
+
+        fn shows(&mut self, wanted: &str) {
+            while !self.screen.text().contains(wanted) {
+                assert!(
+                    Instant::now() < self.end,
+                    "no {wanted:?} in {}",
+                    self.screen.text()
+                );
+                for bytes in self.process.bridge().drain_output() {
+                    self.screen.feed(&bytes);
+                }
+                let answers = self.screen.take_responses();
+                if !answers.is_empty() {
+                    self.process
+                        .send_input(answers.as_bytes())
+                        .expect("a shell that reads");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     /// The first letter was lost when the pane was drawn for the first time more than a second after its shell had begun.
     #[cfg(windows)]
     #[test]
     fn a_shell_whose_pane_comes_late_gets_the_first_letter() {
-        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
-            command: "powershell.exe".to_owned(),
-            args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
-            cwd: Some(std::env::temp_dir()),
-            ..Default::default()
-        })
-        .expect("a shell");
+        let mut shell = Shell::start();
         thread::sleep(Duration::from_secs(2));
+        shell.shows(">");
+        shell.types("print");
+        shell.shows("> print");
+    }
 
-        let (mut screen, end) = (crate::Terminal::new(80, 24), Instant::now() + Duration::from_secs(40));
-        let mut shows = |wanted: &str| {
-            while !screen.text().contains(wanted) {
-                assert!(Instant::now() < end, "no {wanted:?} in {}", screen.text());
-                for bytes in process.bridge().drain_output() {
-                    screen.feed(&bytes);
-                }
-                let answers = screen.take_responses();
-                if !answers.is_empty() {
-                    process.send_input(answers.as_bytes()).expect("a shell that reads");
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        shows(">");
-        for letter in b"print" {
-            process.send_input(&[*letter]).expect("a shell that reads");
-        }
-        shows("> print");
+    /// Nobody waits for a command to end before they type the next one. The first one writes for a while and says at the
+    /// end that it's over, in words that aren't in the line that was typed.
+    #[cfg(windows)]
+    #[test]
+    fn letters_that_are_typed_quickly_arrive_in_their_order() {
+        let mut shell = Shell::start();
+        shell.shows(">");
+        let letters = "the quick brown fox jumps over the lazy dog 0123456789";
+        shell.types("1..400; 'all ' + 'written'\r");
+        shell.types(letters);
+        shell.shows("all written");
+        shell.shows(&format!("> {letters}"));
+        shell.types(" and once more at the prompt");
+        shell.shows(&format!("> {letters} and once more at the prompt"));
     }
 
     #[test]
