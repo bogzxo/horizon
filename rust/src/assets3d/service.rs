@@ -16,13 +16,14 @@ use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig, provide_shape};
+use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig_with, provide_shape};
 use crate::components3d::{shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::rig3d::RigFile;
 use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
 use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
@@ -76,6 +77,7 @@ struct Collision {
     /// The scales that workers were asked for since the last start, `true` for a hull.
     asked: Option<Vec<(Vec3, bool)>>,
     rig: Option<Arc<Rig>>,
+    rig_file: Option<Arc<RigFile>>,
 }
 
 /// What physics gets of a model. A worker or the first world makes it, and all worlds share it.
@@ -396,7 +398,7 @@ impl CookService {
             }
             let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
             if rig.map(Arc::as_ptr) != collision.rig.as_ref().map(Arc::as_ptr) {
-                provide_rig(world, asset, collision.rig.as_ref());
+                provide_rig_with(world, asset, collision.rig.as_ref(), collision.rig_file.as_deref());
             }
         }
     }
@@ -454,7 +456,8 @@ impl CookService {
                 let old = before.remove(asset).filter(|old| old.id == cooked.id);
                 let (shape, solid, asked) = old.map_or_else(Default::default, |old| (old.shape, old.solid, old.asked));
                 let rig = cooked.mesh.rig().cloned();
-                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig };
+                let rig_file = cooked.rig_file.clone();
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig, rig_file };
                 self.collisions.insert(asset.clone(), collision);
             }
         }

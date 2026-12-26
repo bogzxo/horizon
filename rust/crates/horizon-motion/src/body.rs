@@ -8,6 +8,7 @@ use glam::Vec3;
 use horizon_mesh3d::rig::{Joint, Rig};
 use serde::{Deserialize, Serialize};
 
+use crate::mapping::{ByHand, Mapping};
 use crate::{at_rest, place};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -64,6 +65,23 @@ impl Role {
         Self::Foot(Side::Left),
         Self::Foot(Side::Right),
     ];
+
+    /// The same on the other side. What is in the middle has none.
+    pub fn mirrored(&self) -> Option<Self> {
+        let other = |side: &Side| if *side == Side::Left { Side::Right } else { Side::Left };
+        Some(match self {
+            Self::Hips | Self::Spine(_) | Self::Neck(_) | Self::Head => return None,
+            Self::Clavicle(side) => Self::Clavicle(other(side)),
+            Self::UpperArm(side) => Self::UpperArm(other(side)),
+            Self::LowerArm(side) => Self::LowerArm(other(side)),
+            Self::Hand(side) => Self::Hand(other(side)),
+            Self::Finger(side, finger, number) => Self::Finger(other(side), *finger, *number),
+            Self::UpperLeg(side) => Self::UpperLeg(other(side)),
+            Self::LowerLeg(side) => Self::LowerLeg(other(side)),
+            Self::Foot(side) => Self::Foot(other(side)),
+            Self::Toes(side) => Self::Toes(other(side)),
+        })
+    }
 
     /// How a file writes it: `left_upper_arm`, `spine_1`, `right_index_2`.
     pub fn id(&self) -> String {
@@ -174,18 +192,9 @@ enum Word {
 
 impl Body {
     /// By the names of the joints, and what they don't say by where the joints lie. What isn't found is missing from it.
+    /// [`Mapping`](crate::Mapping) also says how each was found.
     pub fn of(rig: &Rig) -> Self {
-        Self::guessed(rig).0
-    }
-
-    /// The same, with the parts that no name said, for somebody to look at.
-    pub fn guessed(rig: &Rig) -> (Self, Vec<Role>) {
-        let mut body = Self::by_name(rig);
-        body.keep_what_hangs_together(&rig.joints);
-        let mut by_place = place::fill(&mut body, rig);
-        body.keep_what_hangs_together(&rig.joints);
-        by_place.retain(|role| body.joints.contains_key(role));
-        (body, by_place)
+        Mapping::of(rig, &ByHand::new()).body
     }
 
     /// Whether it goes on four legs, like a horse. It has all the parts, but nothing made for a person fits it.
@@ -337,25 +346,29 @@ impl Body {
         left == *self
     }
 
-    /// A hand that isn't below its arm is a handle or something else of the same name.
-    fn keep_what_hangs_together(&mut self, joints: &[Joint]) {
-        self.joints.retain(|_, joint| (*joint as usize) < joints.len());
-        let mut pairs = vec![];
-        for side in SIDES {
-            pairs.extend([
+    /// What has to be above what in the hierarchy.
+    pub(crate) fn pairs() -> impl Iterator<Item = (Role, Role)> {
+        SIDES.into_iter().flat_map(|side| {
+            let limbs = [
                 (Role::UpperLeg(side), Role::LowerLeg(side)),
                 (Role::LowerLeg(side), Role::Foot(side)),
                 (Role::Foot(side), Role::Toes(side)),
                 (Role::Clavicle(side), Role::UpperArm(side)),
                 (Role::UpperArm(side), Role::LowerArm(side)),
                 (Role::LowerArm(side), Role::Hand(side)),
-            ]);
-            for finger in FINGERS {
-                pairs.push((Role::Hand(side), Role::Finger(side, finger, 0)));
-                pairs.extend((0..2).map(|n| (Role::Finger(side, finger, n), Role::Finger(side, finger, n + 1))));
-            }
-        }
-        for (above, below) in pairs {
+            ];
+            let fingers = FINGERS.into_iter().flat_map(move |finger| {
+                let next = (0..2).map(move |n| (Role::Finger(side, finger, n), Role::Finger(side, finger, n + 1)));
+                std::iter::once((Role::Hand(side), Role::Finger(side, finger, 0))).chain(next)
+            });
+            limbs.into_iter().chain(fingers)
+        })
+    }
+
+    /// A hand that isn't below its arm is a handle or something else of the same name.
+    pub(crate) fn keep_what_hangs_together(&mut self, joints: &[Joint]) {
+        self.joints.retain(|_, joint| (*joint as usize) < joints.len());
+        for (above, below) in Self::pairs() {
             if let (Some(a), Some(b)) = (self.get(above), self.get(below))
                 && (a == b || !is_below(joints, b, a))
             {

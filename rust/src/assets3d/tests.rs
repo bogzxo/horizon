@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
+use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D, somebody_for_tests};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -22,7 +22,7 @@ use crate::render3d::api::{CookedTexture, TextureFormat3D, TexturePart};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
-use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track};
+use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Joint, Keys, Track};
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
@@ -1771,6 +1771,113 @@ fn another_record_of_a_model_needs_another_number() {
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
     assert_eq!((super::cache::RECORD, &record[..16]), ("record 8", "b8e7c05e664b9d6c"));
+}
+
+/// Somebody made of a box for each bone, as a text file of glTF with its numbers beside it.
+fn write_somebody(project: &Project, name: &str) {
+    let rig = somebody_for_tests();
+    let (mut places, mut joints, mut weights, mut indices, mut binds) = (vec![], vec![], vec![], vec![], vec![]);
+    let cube = primitives::cuboid(Vec3::ONE);
+    for (at, bone) in rig.bones.iter().enumerate() {
+        let first = (places.len() / 3) as u16;
+        let middle = (bone.low + bone.high) * 0.5;
+        for place in &cube.positions {
+            places.extend((middle + *place * (bone.high - bone.low)).to_array());
+            joints.extend([at as u16, 0, 0, 0]);
+            weights.extend([1.0f32, 0.0, 0.0, 0.0]);
+        }
+        indices.extend(cube.indices.iter().flatten().map(|index| first + *index as u16));
+        binds.extend(glam::Mat4::from(bone.bind).to_cols_array());
+    }
+    let count = places.len() / 3;
+    let parts: [&[u8]; 5] = [
+        bytemuck::cast_slice(&places),
+        bytemuck::cast_slice(&weights),
+        bytemuck::cast_slice(&binds),
+        bytemuck::cast_slice(&joints),
+        bytemuck::cast_slice(&indices),
+    ];
+    let mut views = vec![];
+    let mut bytes = vec![];
+    for part in parts {
+        views.push(serde_json::json!({"buffer": 0, "byteOffset": bytes.len(), "byteLength": part.len()}));
+        bytes.extend_from_slice(part);
+    }
+    let (low, high) = rig.bones.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), bone| (low.min(bone.low), high.max(bone.high)));
+    let node = |(at, joint): (usize, &Joint)| {
+        let below: Vec<usize> = (0..rig.joints.len()).filter(|other| rig.joints[*other].parent == Some(at as u32)).collect();
+        let mut node = serde_json::json!({
+            "name": joint.name,
+            "translation": joint.rest.translation.to_array(),
+            "scale": joint.rest.scale.to_array(),
+        });
+        if !below.is_empty() {
+            node["children"] = below.into();
+        }
+        node
+    };
+    let mut nodes: Vec<_> = rig.joints.iter().enumerate().map(node).collect();
+    nodes.push(serde_json::json!({"name": "Skin", "mesh": 0, "skin": 0}));
+    let bones: Vec<u32> = rig.bones.iter().map(|bone| bone.joint).collect();
+    let json = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": format!("{}.bin", name.rsplit('/').next().unwrap()), "byteLength": bytes.len()}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3", "min": low.to_array(), "max": high.to_array()},
+            {"bufferView": 1, "componentType": 5126, "count": count, "type": "VEC4"},
+            {"bufferView": 2, "componentType": 5126, "count": bones.len(), "type": "MAT4"},
+            {"bufferView": 3, "componentType": 5123, "count": count, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5123, "count": indices.len(), "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "WEIGHTS_0": 1, "JOINTS_0": 3}, "indices": 4}]}],
+        "skins": [{"inverseBindMatrices": 2, "joints": bones}],
+        "nodes": nodes,
+        "scenes": [{"nodes": [0, rig.joints.len()]}],
+        "scene": 0,
+    });
+    project.write(&format!("{name}.bin"), bytes);
+    project.write(&format!("{name}.gltf"), json.to_string());
+}
+
+#[test]
+fn a_model_goes_by_the_rig_file_beside_it() {
+    let project = Project::new();
+    write_somebody(&project, "art/giant");
+    // How often it was read, and what came of it.
+    let cooked = || {
+        let mut service = project.service();
+        let cooked = cook(&mut service, file("art/giant.gltf")).unwrap();
+        (service.stats().imported, cooked)
+    };
+    let (read, plain) = cooked();
+    assert_eq!((read, plain.rig_file.clone(), plain.warnings.len()), (1, None, 0), "{:?}", plain.warnings);
+    assert_eq!(plain.mesh.rig().unwrap().joints.len(), somebody_for_tests().joints.len());
+
+    let text = "let rig = { ragdoll: { colliders: { head: { radius: 0.21 }, Tail: { radius: 1 } } } };";
+    project.write("art/giant.rig.hor", text);
+    for times in [1, 0] {
+        let (read, rigged) = cooked();
+        assert_eq!(read, times, "the second time it comes from the cache");
+        assert_eq!(rigged.rig_file.as_deref(), Some(&RigFile::read(text).unwrap()));
+        assert_eq!(*rigged.warnings, ["art/giant.rig.hor: colliders: the model has no bone Tail.".to_string()]);
+        assert_eq!(rigged.id, plain.id, "the mesh is the same");
+    }
+
+    // A forearm that somebody takes for nothing.
+    let text = "let rig = { bones: { left_lower_arm: \"\" } };";
+    project.write("art/giant.rig.hor", text);
+    let (read, other) = cooked();
+    assert_eq!((read, other.rig_file.as_deref()), (1, Some(&RigFile::read(text).unwrap())));
+
+    project.write("art/giant.rig.hor", "let rig = {");
+    let (_, broken) = cooked();
+    assert_eq!(broken.rig_file, None);
+    assert!(broken.warnings[0].contains("The model goes by what the engine finds."), "{:?}", broken.warnings);
+
+    std::fs::remove_file(project.0.join("art/giant.rig.hor")).unwrap();
+    let (_, again) = cooked();
+    assert_eq!((again.rig_file, again.warnings.len()), (None, 0));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

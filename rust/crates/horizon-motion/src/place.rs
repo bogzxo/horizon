@@ -7,6 +7,7 @@ use horizon_mesh3d::import::ImportedModel;
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track};
 
 use crate::at_rest;
+use crate::mapping::{ByHand, MappedBy, Mapping, lay_over, said};
 use crate::body::{Body, Role, SIDES, Side, carries_nothing, is_below, side_of};
 use crate::thin::{thin_places, thin_turns};
 
@@ -312,9 +313,10 @@ pub(crate) fn has_four_legs(places: &[Vec3], body: &Body) -> bool {
 
 /// Joints that hang on something else than the part of the body they belong to, each with the one it should hang on. Rigify
 /// exports arms and legs beside the back instead of on it, and some robots have their feet beside their shins.
-fn loose(joints: &[Joint]) -> Vec<(usize, usize)> {
+fn loose(joints: &[Joint], by_hand: &ByHand) -> Vec<(usize, usize)> {
     let rig = Rig { joints: joints.to_vec(), ..Rig::default() };
-    let body = Body::by_name(&rig);
+    let mut body = Body::by_name(&rig);
+    lay_over(&mut body, &said(joints, by_hand));
     let at: Vec<Vec3> = at_rest(joints).iter().map(|place| place.translation.into()).collect();
     let get = |role: Role| body.get(role);
     let Some(hips) = get(Role::Hips) else { return vec![] };
@@ -361,19 +363,20 @@ fn joints_of(model: &ImportedModel) -> Vec<Joint> {
     model.nodes.iter().map(joint).collect()
 }
 
-/// Which bones of a body were known only by where they lie, as a sentence for whoever made the model. `None` if the names said
-/// all of it, or if it isn't a body.
-pub fn known_by_place(model: &ImportedModel) -> Option<String> {
+/// Which bones of a body were known only by where they lie, as a sentence for whoever made the model. `None` if the names or
+/// somebody by hand said all of it, or if it isn't a body.
+pub fn known_by_place(model: &ImportedModel, by_hand: &ByHand) -> Option<String> {
     if model.skins.is_empty() {
         return None;
     }
     let rig = Rig { joints: joints_of(model), ..Rig::default() };
-    let (body, by_place) = Body::guessed(&rig);
-    if by_place.is_empty() || !body.missing().is_empty() {
+    let mapping = Mapping::of(&rig, by_hand);
+    let by_place = mapping.by.iter().filter(|(_, by)| **by == MappedBy::Position).map(|(role, _)| *role);
+    let (fingers, others): (Vec<Role>, Vec<Role>) = by_place.partition(|role| matches!(role, Role::Finger(..)));
+    if fingers.len() + others.len() == 0 || !mapping.body.missing().is_empty() {
         return None;
     }
-    let (fingers, others): (Vec<&Role>, Vec<&Role>) = by_place.iter().partition(|role| matches!(role, Role::Finger(..)));
-    let name = |role: &Role| Some(format!("{} is {}", role.says(), rig.joints[body.get(*role)?].name));
+    let name = |role: Role| Some(format!("{} is {}", role.says(), rig.joints[mapping.body.get(role)?].name));
     let mut said: Vec<String> = others.into_iter().filter_map(name).collect();
     if !fingers.is_empty() {
         said.push(format!("and {} joints of fingers", fingers.len()));
@@ -381,14 +384,32 @@ pub fn known_by_place(model: &ImportedModel) -> Option<String> {
     Some(format!("The names of these bones don't say what they are, so they were found by where they lie: {}.", said.join(", ")))
 }
 
+/// The joint nearest to the mirrored place of another one. Of several that lie there it is the one as deep in the hierarchy,
+/// since bones that only twist or end often lie on the joint before them.
+pub(crate) fn mirrored(joints: &[Joint], joint: usize) -> Option<usize> {
+    let bones = Bones::of(joints)?;
+    let own = *bones.at.get(joint)?;
+    let wanted = Vec3::new(2.0 * bones.middle - own.x, own.y, own.z);
+    // On the middle there is nothing to mirror.
+    if own.distance(wanted) < MIRRORED * bones.height {
+        return None;
+    }
+    let deep = |joint: usize| std::iter::successors(joints[joint].parent, |at| joints[*at as usize].parent).count();
+    let far = |other: &usize| bones.at[*other].distance(wanted);
+    let near = (0..joints.len()).filter(|other| *other != joint && far(other) < MIRRORED * bones.height);
+    let nearest = near.clone().map(|other| far(&other)).min_by(f32::total_cmp)?;
+    let same = near.filter(|other| far(other) <= nearest + 0.002 * bones.height);
+    same.min_by_key(|other| deep(*other).abs_diff(deep(joint)))
+}
+
 /// Hangs loose limbs of a model where they belong, so that they go along with the body. Nothing changes at rest, and its own
-/// clips look as before. Gives back a sentence for whoever made it.
-pub fn hang_together(model: &mut ImportedModel) -> Option<String> {
+/// clips look as before. What somebody mapped by hand counts before the names. Gives back a sentence for whoever made it.
+pub fn hang_together(model: &mut ImportedModel, by_hand: &ByHand) -> Option<String> {
     if model.skins.is_empty() && model.clips.is_empty() {
         return None;
     }
     let joints = joints_of(model);
-    let moved = loose(&joints);
+    let moved = loose(&joints, by_hand);
     if moved.is_empty() {
         return None;
     }

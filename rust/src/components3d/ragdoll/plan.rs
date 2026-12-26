@@ -1,6 +1,8 @@
 //! Which bones of a model become the parts of a figure that falls, how far each of them bends, and how they start from two
 //! poses of a clip.
 
+use std::f32::consts::FRAC_PI_2;
+
 use glam::{Affine3A, Quat, Vec3};
 
 use horizon_motion::{Role, Side};
@@ -8,6 +10,7 @@ use horizon_motion::{Role, Side};
 use crate::components3d::Anatomy;
 use crate::physics3d::{Bend3D, RagdollPart3D};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
+use crate::rig3d::{ColliderEdit, LimitEdit};
 
 /// More parts than this say nothing more about how somebody falls. Fingers and toes go with the hand and the foot.
 const MOST: usize = 24;
@@ -38,6 +41,43 @@ pub struct Planned {
     pub apart: u32,
 }
 
+/// A collider of a ragdoll and the joint that it hangs on, as an editor shows them. Everything is in the space of the model in
+/// its bind pose, in metres and radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RagdollShape {
+    pub joint: u32,
+    /// The joint of the collider that it hangs on. The one where the ragdoll begins hangs on none.
+    pub parent: Option<u32>,
+    /// The two ends of the middle line. The caps go further by the radius.
+    pub ends: [Vec3; 2],
+    pub radius: f32,
+    /// How far it bends. `None` where the ragdoll begins.
+    pub limit: Option<Bend3D>,
+    /// From the bind pose to the middle of where it can go.
+    pub lean: Quat,
+}
+
+impl RagdollShape {
+    /// Of the whole capsule with both caps.
+    pub fn height(&self) -> f32 {
+        self.ends[0].distance(self.ends[1]) + self.radius * 2.0
+    }
+}
+
+/// The colliders of the ragdoll of a model, with what somebody changed about them. Empty for a model that can't have one.
+pub fn ragdoll_shapes(rig: &Rig, anatomy: &Anatomy) -> Vec<RagdollShape> {
+    let parts = Plan::of(rig, anatomy).parts;
+    let shape = |part: &Planned| RagdollShape {
+        joint: part.joint,
+        parent: part.parent.map(|parent| parts[usize::from(parent)].joint),
+        ends: part.ends,
+        radius: part.radius,
+        limit: part.parent.map(|_| part.bend),
+        lean: part.lean,
+    };
+    parts.iter().map(shape).collect()
+}
+
 impl Planned {
     /// Whether the joint of this one is within the other. However it bends, it doesn't get out of it.
     fn is_rooted_in(&self, joint: Vec3, other: &Self) -> bool {
@@ -45,6 +85,36 @@ impl Planned {
         let along = to - from;
         let share = ((joint - from).dot(along) / along.length_squared().max(1.0e-12)).clamp(0.0, 1.0);
         joint.distance(from + along * share) < self.radius + other.radius
+    }
+
+    /// Gives it the size that somebody wants. It grows away from its joint, and to both sides if it doesn't begin there, as
+    /// with the hips.
+    fn resize(&mut self, edit: &ColliderEdit, joint: Vec3) {
+        let [from, to] = self.ends;
+        let (long, along) = (from.distance(to), (to - from).normalize_or(Vec3::Y));
+        self.radius = edit.radius.unwrap_or(self.radius);
+        let wanted = edit.height.map_or(long, |height| (height - self.radius * 2.0).max(0.0));
+        self.ends = if from.distance(joint) < 0.05 * long.max(self.radius) {
+            [from, from + along * wanted]
+        } else {
+            let middle = (from + to) * 0.5;
+            [middle - along * wanted * 0.5, middle + along * wanted * 0.5]
+        };
+    }
+
+    /// Lets it bend as far as somebody wants. What isn't said about the kind of its joint stays as it is.
+    fn limit(&mut self, edit: &LimitEdit) {
+        match &mut self.bend {
+            Bend3D::Hinge { from, to, .. } => {
+                let [min, max] = [edit.min.map_or(*from, f32::to_radians), edit.max.map_or(*to, f32::to_radians)];
+                (*from, *to) = (min.min(max), max.max(min));
+            }
+            Bend3D::Ball { swing, side, .. } => {
+                if let Some(wanted) = edit.swing.map(f32::to_radians) {
+                    (*side, *swing) = ((*side * wanted / swing.max(1.0e-3)).min(wanted.max(FRAC_PI_2)), wanted);
+                }
+            }
+        }
     }
 }
 
@@ -131,7 +201,7 @@ impl Limb {
         if let Some(hips) = anatomy.joint(Role::Hips) {
             limbs.iter_mut().enumerate().filter(|(at, limb)| *at != hips && **limb == Self::Hips).for_each(|(_, limb)| *limb = Self::Other);
         }
-        for (role, joint) in &anatomy.body.joints {
+        for (role, joint) in &anatomy.mapping.body.joints {
             limbs[*joint as usize] = match role {
                 Role::Hips => Self::Hips,
                 Role::Spine(_) => Self::Spine,
@@ -288,7 +358,7 @@ impl Plan {
             }
         }
         let mut helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
-        anatomy.body.joints.values().for_each(|joint| helps[*joint as usize] = false);
+        anatomy.mapping.body.joints.values().for_each(|joint| helps[*joint as usize] = false);
         let mut below: Vec<Room> =
             own.iter().zip(&helps).map(|(own, helps)| if *helps { Room::NONE } else { *own }).collect();
         let mut all = Room::NONE;
@@ -449,6 +519,15 @@ impl Plan {
         let dense = if known.1 > 0.0 { known.0 / known.1 } else { 1.0 / height.powi(3) };
         for (part, weight) in parts.iter_mut().zip(weights) {
             part.weight = weight.unwrap_or_else(|| room(part) * dense);
+        }
+        // Somebody's own sizes come after the weights, so nobody gets heavier by a thicker collider.
+        for part in &mut parts {
+            if let Some(edit) = anatomy.colliders.get(&part.joint) {
+                part.resize(edit, points[part.joint as usize]);
+            }
+            if let Some(edit) = anatomy.limits.get(&part.joint) {
+                part.limit(edit);
+            }
         }
         // A trunk gives way where a capsule doesn't. If a thigh touched the back that hangs on the same hips, it would push
         // both out of their joints. Hair and tails are too light to lie under somebody, and go through them.

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig};
+use crate::rig3d::RigFile;
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::anatomy::Anatomy;
@@ -24,6 +25,8 @@ const MOST_PARTS: usize = 4;
 #[derive(Default)]
 pub struct Rigs3D {
     models: HashMap<AssetPath, (Arc<Rig>, Arc<Anatomy>)>,
+    /// What an editor tries on, see [`preview_rig`].
+    previews: HashMap<AssetPath, Arc<Anatomy>>,
 }
 
 impl Rigs3D {
@@ -34,18 +37,35 @@ impl Rigs3D {
 
     /// What its joints are, in the same cases.
     pub fn anatomy(&self, asset: &AssetPath) -> Option<&Arc<Anatomy>> {
-        self.models.get(asset).map(|(_, anatomy)| anatomy)
+        self.previews.get(asset).or_else(|| self.models.get(asset).map(|(_, anatomy)| anatomy))
     }
 }
 
 /// Lets every [`Animator3D`] beside a [`NaniteMesh3D`] of `asset` know how long its clips are, from the next tick on. Call
 /// it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>) {
+    provide_rig_with(world, asset, rig, None);
+}
+
+/// The same with what somebody changed about the rig by hand, see [`rig3d`](crate::rig3d).
+pub fn provide_rig_with(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>, file: Option<&RigFile>) {
     world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
+    let anatomy = |rig: &Rig| Arc::new(file.map_or_else(|| Anatomy::of(rig), |file| Anatomy::with(rig, file)));
     match rig {
-        Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), Arc::new(Anatomy::of(rig))))),
+        Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), anatomy(rig)))),
         None => drop(rigs.models.remove(asset)),
+    }
+}
+
+/// Lets IK and ragdolls in this world go by what an editor has and hasn't saved yet, from the next tick on. A ragdoll that
+/// lies already stays as it is. `None` takes it back.
+pub fn preview_rig(world: &mut World, asset: &AssetPath, anatomy: Option<Arc<Anatomy>>) {
+    world.note_given();
+    let previews = &mut world.resources.get_or_default::<Rigs3D>().previews;
+    match anatomy {
+        Some(anatomy) => drop(previews.insert(asset.clone(), anatomy)),
+        None => drop(previews.remove(asset)),
     }
 }
 

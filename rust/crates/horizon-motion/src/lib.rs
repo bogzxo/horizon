@@ -16,11 +16,13 @@ mod carry;
 #[cfg(not(target_arch = "wasm32"))]
 mod fbx;
 mod gltf;
+mod mapping;
 mod place;
 mod thin;
 
 pub use body::{Body, Finger, Role, Side};
 pub use carry::{Carry, Way, carry_over};
+pub use mapping::{ByHand, Doubt, MappedBy, Mapping, MappingState, mirrored};
 pub use place::{hang_together, known_by_place};
 
 /// More than any figure has.
@@ -83,20 +85,21 @@ pub struct Motion {
 
 impl Motion {
     /// The skeleton of a model that was read already, for one that clips are carried over to.
-    pub fn of_model(model: ImportedModel) -> Self {
-        gltf::of_model(model)
+    pub fn of_model(model: ImportedModel, by_hand: &ByHand) -> Self {
+        gltf::of_model(model, by_hand)
     }
 }
 
-/// Reads the clips of a file. `name` is its path or file name: it picks the format and stands in front of messages.
-pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Motion, MotionError> {
+/// Reads the clips of a file. `name` is its path or file name: it picks the format and stands in front of messages. Bones that
+/// somebody mapped by hand are hung where they belong if the file has them beside the body.
+pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles, by_hand: &ByHand) -> Result<Motion, MotionError> {
     let format = MotionFormat::of(name).ok_or_else(|| MotionError::UnknownFormat { name: name.into() })?;
     let damaged = |message: String| MotionError::Damaged { name: name.into(), message };
     if bytes.len() > MOST_BYTES {
         return Err(damaged("it is larger than a gigabyte".into()));
     }
     let mut motion = match format {
-        MotionFormat::Gltf => gltf::read(name, bytes, files)?,
+        MotionFormat::Gltf => gltf::read(name, bytes, files, by_hand)?,
         MotionFormat::Bvh => bvh::read(bytes).map_err(damaged)?,
         #[cfg(not(target_arch = "wasm32"))]
         MotionFormat::Fbx => fbx::read(bytes).map_err(damaged)?,
