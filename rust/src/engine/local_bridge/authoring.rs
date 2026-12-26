@@ -651,7 +651,7 @@ mod tests {
         let ids: Vec<_> = (0..3).map(|i| world.spawn(format!("e{i}"))).collect();
         world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
         let registry = crate::assets2d::Registry::standard();
-        set_component(&registry, &mut world, ids[1], "Light2D", "radius: 50").unwrap();
+        set_component(&registry, &mut world, ids[1], "Light2D", "range: 50").unwrap();
         let mut authoring = Authoring { registry: Some(registry), ..Authoring::default() };
         authoring.baseline = authoring.see(&world);
         let told = |authoring: &Authoring, world: &World| match authoring.changes(world) {
@@ -661,7 +661,7 @@ mod tests {
         assert!(told(&authoring, &world).is_empty());
 
         world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::X)));
-        set_component(authoring.registry.as_ref().unwrap(), &mut world, ids[1], "Light2D", "radius: 70").unwrap();
+        set_component(authoring.registry.as_ref().unwrap(), &mut world, ids[1], "Light2D", "range: 70").unwrap();
         world.destroy(ids[2]);
         let new = world.spawn("spark");
         let changes = told(&authoring, &world);

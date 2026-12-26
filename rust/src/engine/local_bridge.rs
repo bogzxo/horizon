@@ -557,7 +557,7 @@ mod tests {
             fields: fields.into(),
         };
         for command in [
-            set(&["Room", "Torch"], "glow", "radius: 90\nheight: 12"),
+            set(&["Room", "Torch"], "glow", "range: 90\nheight: 12"),
             set(&["Room", "Torch"], "Transform2D", "position: (3, 4)\nrotation: 0.5deg"),
             set(&["Room"], "RenderPipeline2D", "preset: \"pathtraced\"\ngi_rays: 16"),
         ] {
@@ -579,8 +579,8 @@ mod tests {
         // One field at a time leaves the others as they are, and what is wrong is reported.
         peer.send(&set(&["Room"], "RenderPipeline2D", "exposure: 2")).unwrap();
         for wrong in [
-            set(&["Hall"], "Light2D", "radius: 1"),
-            set(&["Room"], "Lamp", "radius: 1"),
+            set(&["Hall"], "Light2D", "range: 1"),
+            set(&["Room"], "Lamp", "range: 1"),
             set(&["Room"], "Light2D", "radios: 1"),
             set(&["Room"], "Light2D", "} entity X {"),
         ] {
