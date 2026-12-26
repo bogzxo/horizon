@@ -490,14 +490,6 @@ impl<'a> Eval<'a> {
                     self.style(style, kind, made, depth)?;
                 }
             }
-            N::When => {
-                let (Some(&condition), Some(&body)) = (node.children.first(), node.children.last()) else {
-                    return Ok(());
-                };
-                if self.holds(condition)? == Some(true) {
-                    self.body(body, &format!("{key}."), kind, made, depth + 1)?;
-                }
-            }
             N::If => {
                 let Some(&condition) = node.children.first() else { return Ok(()) };
                 let branch = match self.holds(condition)? {

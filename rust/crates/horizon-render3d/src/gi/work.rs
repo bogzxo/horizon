@@ -229,6 +229,8 @@ struct Probe {
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
+    /// And once more after that, so its light has some that comes back from the walls.
+    twice: bool,
     /// Its light doesn't count at the moment although it was drawn before, because no place was found for it or it stands somewhere else
     /// now. When it is drawn again all of it is back in one frame.
     gone: bool,
@@ -313,6 +315,7 @@ impl Probe {
             answer.is_some_and(|a| a.spans),
             self.waits,
             self.doubts,
+            self.twice,
         ];
         Progress {
             at: self.at.into(),
@@ -340,6 +343,7 @@ impl Probe {
             outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
+            twice: is(3) && (is(10) || left < ROUNDS - 1),
             gone: is(3) && !is(1),
             once: is(3) || !is(0) && !is(1),
             at: from.at.into(),
@@ -364,6 +368,21 @@ impl Probe {
     /// The last number of its place once all of its light is there.
     fn whole(&self) -> f32 {
         if self.doubts { IN_DOUBT } else { 1.0 }
+    }
+    /// Whether the views go on seeing what it was thought to get, although it has light by now. In its first round there is none in it that
+    /// comes back from the walls, because those around it were dark as well. At the far end of a room that is next to nothing, and the
+    /// wall there would go dark for as long as the round takes.
+    fn holds_back(&self) -> bool {
+        #[cfg(test)]
+        if KEEPS_FIRST_WORD.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.told && self.lit && !self.twice && self.left > 0
+    }
+    /// The light that it tells the others of, which is what the views see of it. As long as it holds its first light back that is what it
+    /// was told itself. Its own has nothing in it yet that comes back from the walls, and they take the least that they hear.
+    fn says(&self, light: f32) -> f32 {
+        if self.holds_back() { light.max(self.guess / (std::f32::consts::PI * GUESS)) } else { light }
     }
     /// Whether it has no light and will get some.
     fn is_dark(&self) -> bool {
@@ -933,6 +952,7 @@ impl Work {
             outdated: false,
             answer: None,
             lit: false,
+            twice: false,
             gone: false,
             once: false,
             at: BESIDE,
@@ -1112,6 +1132,12 @@ impl Work {
         (book.new, book.before) = (!kept.finished, Some(kept.things));
         self.elsewhere |= !kept.finished;
         book.stood = self.probes[own].iter().all(|probe| !probe.looks);
+        // The file has the light of all of them, also of those that hold it back.
+        self.coming.retain(|(index, _)| !own_ones.contains(index));
+        for index in own_ones.filter(|index| self.probes[*index as usize].holds_back()) {
+            self.coming.push((index, 1.0 / COMES_IN));
+            self.show(passes, gpu, index, 1.0 / COMES_IN);
+        }
         Some(kept.added)
     }
 
@@ -1369,13 +1395,15 @@ impl Work {
         // It goes with the next submission, which is the first that sees the new light.
         if lit && last {
             let probe = &mut self.probes[index as usize];
-            let is = if probe.lit { probe.whole() } else { 1.0 / COMES_IN };
+            // One whose light still comes in goes on from where it is.
+            let comes = self.coming.iter().find(|(coming, _)| *coming == index).map(|(_, share)| *share);
+            let is = comes.unwrap_or(if probe.lit { probe.whole() } else { 1.0 / COMES_IN });
             gpu.queue.write_buffer(
                 &places,
                 u64::from(index) * 16,
                 bytemuck::bytes_of(&at.extend(guess.floor() * f32::from(is < 1.0) + is)),
             );
-            if is < 1.0 {
+            if is < 1.0 && comes.is_none() {
                 self.coming.push((index, is));
             }
             // The pixels around it that take turns would show it one after the other. That goes for one beside something that jumped too: it
@@ -1553,7 +1581,7 @@ impl Work {
                 } else {
                     (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
                 }
-                (probe.lit, probe.once) = (true, true);
+                (probe.twice, probe.lit, probe.once) = (probe.lit, true, true);
                 let light = answer.around.light;
                 probe.change = std::array::from_fn(|part| (light[part] - probe.light[part]).abs());
                 probe.light = light;
@@ -1739,7 +1767,7 @@ impl Work {
             let grid = &field.grids[probe.grid as usize];
             let place = grid.home(index) + probe.at;
             let far = &self.far[index as usize];
-            let light = self.seen.factors.sum(&probe.light);
+            let light = probe.says(self.seen.factors.sum(&probe.light));
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
                 let least = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.map(|heard| heard.before(drawn)));
@@ -1842,6 +1870,9 @@ impl Work {
     fn come_in(&mut self, passes: &mut Passes, gpu: &Gpu) {
         let mut coming = std::mem::take(&mut self.coming);
         coming.retain_mut(|(index, share)| {
+            if self.probes.get(*index as usize).is_some_and(Probe::holds_back) {
+                return true;
+            }
             *share = (*share + 1.0 / COMES_IN).min(1.0);
             self.show(passes, gpu, *index, if *share > 0.999 { 1.0 } else { *share });
             *share <= 0.999
@@ -2513,6 +2544,7 @@ mod tests {
             outdated: false,
             answer: Some(answer),
             lit: true,
+            twice: true,
             gone: true,
             once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
@@ -2531,8 +2563,17 @@ mod tests {
         };
         assert_eq!(again(&probe), format!("{probe:?}"));
         let answer = Answer { coarse: true, unsure: false, spans: true, ..answer };
-        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, gone: false, once: false, ..probe };
+        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, twice: false, gone: false, once: false, ..probe };
         assert_eq!(again(&other), format!("{other:?}"));
+        // One that had its first light when the program ended goes on showing what it was thought to get, until it is drawn once more. A probe
+        // that nobody told anything, and one that won't be drawn again, have nothing better to show than their light.
+        let first = Probe { looks: false, counts: true, left: ROUNDS - 1, answer: None, asked: false, gone: false, twice: false, ..probe };
+        assert_eq!(again(&first), format!("{first:?}"));
+        let held = [first, Probe { twice: true, ..first }, Probe { told: false, ..first }, Probe { left: 0, ..first }].map(|probe| probe.holds_back());
+        assert_eq!(held, [true, false, false, false]);
+        // Until then it tells the others what it was told, or each of them would hear of less than the one before it.
+        let told = Probe { guess: guess_of(100.0), ..first };
+        assert!((told.says(20.0) - 100.0).abs() < 0.001 && told.says(120.0) == 120.0 && Probe { twice: true, ..told }.says(20.0) == 20.0);
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
         assert_eq!(again(&waits), format!("{:?}", Probe { asked: false, ..waits }));

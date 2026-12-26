@@ -12,6 +12,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 use crate::clouds::Clouds;
 pub use crate::sky::bolt::Bolt;
 use crate::grass::GrassField;
+use crate::look::{Lens3D, Look3D};
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
 use crate::tracks::Ground;
@@ -90,6 +91,8 @@ pub struct RenderWorld3D {
     pub grass: Vec<GrassField>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
+    /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
+    pub bursts: bool,
     pub waters: Vec<Water>,
     /// What has come into them since the last world.
     pub splashes: Vec<Splash>,
@@ -138,6 +141,7 @@ impl RenderWorld3D {
         self.light_probes.clear();
         self.grass.clear();
         self.emitters.clear();
+        self.bursts = false;
         self.waters.clear();
         self.splashes.clear();
         self.ground.clear();
@@ -412,12 +416,22 @@ pub struct Settings3D {
     /// mean luminance of 0.125 * 2^EV cd/m², which then comes out as middle grey, the same as with `auto_exposure`. 15 is
     /// for full sun, 12 for an overcast day, 5 to 8 for a lit room, and 1 more makes the image half as bright.
     pub exposure_ev100: f32,
+    /// How fast the eye gets used to more light with `auto_exposure`, and how fast to less: the rate a second at which the way
+    /// that is left shrinks. 3 has done most of it in a second. Eyes get used to the dark much more slowly.
+    pub exposure_to_brighter: f32,
+    pub exposure_to_darker: f32,
+    /// The share of the picture that `auto_exposure` leaves out at the darkest and at the brightest end, so that neither a lamp nor
+    /// a black corner decides alone. At most 0.45.
+    pub exposure_ignored: f32,
     /// The light that looks white, in kelvin: 3000 for a room under warm lamps. 6500 leaves colours as they are. Lower
     /// makes the image colder.
     pub white_temperature: f32,
     /// How much greener than daylight or a lamp that light is, from -1 to 1, as fluorescent tubes are. Above 0 makes the
     /// image more magenta.
     pub white_tint: f32,
+    /// What is done to the finished colours.
+    pub look: Look3D,
+    pub lens: Lens3D,
     /// How many cube faces of light probes may be drawn a frame, six for a probe. 0 leaves all probes as they are.
     pub light_probe_faces: u32,
     /// How many plants there are, blades of grass and painted ones: 1 is as many as their fields ask for, and up to 4 times as
@@ -456,8 +470,13 @@ impl Default for Settings3D {
             bloom_threshold: 1.0,
             auto_exposure: true,
             exposure_ev100: 15.0,
+            exposure_to_brighter: 3.0,
+            exposure_to_darker: 1.0,
+            exposure_ignored: 0.05,
             white_temperature: 6500.0,
             white_tint: 0.0,
+            look: Look3D::default(),
+            lens: Lens3D::default(),
             light_probe_faces: 6,
             foliage: 1.0,
             fog_size: [160, 90, 64],

@@ -24,7 +24,7 @@ pub use binding::{ScriptBinding, register_script_types};
 pub(crate) use binding::register_snapshot_codecs;
 pub use host::{
     GameplayError, GameplayHost, PRELUDE_PATH, ReloadReport, Reloaded, SavedState, SceneChange, ScriptFault, ScriptSource, SoundBus,
-    SoundRequest, TickInput, Went, save_file, scene_problems,
+    SoundRequest, TestEnd, TickInput, Went, save_file, scene_problems,
 };
 pub use input::{InputBinder, parse_manifest_actions};
 pub use native::{

@@ -277,7 +277,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 132] = [
+    const LOOPS: [&str; 137] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -371,6 +371,12 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = index; i < 144u; i += 64u) {",
         "for (var i = index; i < 96u; i += 64u) {",
         "for (var i = index; i < 324u; i += 64u) {",
+        "for (var i = index; i < 81u; i += 64u) {",
+        // The tiles around one, and the places of a ring, 8 for each number of it.
+        "for (var i = 0u; i < 25u; i++) {",
+        "for (var i = 0u; i < 81u; i++) {",
+        "for (var ring = 1u; ring < 4u; ring++) {",
+        "for (var i = 0u; i < places; i++) {",
         // The loop cuts the count to the length of the array itself.
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",

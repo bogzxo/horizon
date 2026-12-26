@@ -28,6 +28,7 @@ mod cooked;
 #[cfg(windows)]
 mod gpu;
 mod bones;
+mod breaking;
 mod one_world;
 mod quiet;
 mod shelf;
@@ -959,6 +960,59 @@ fn lights_and_surroundings_come_along() {
     stage.world.add(moon, DirectionalLight3D { illuminance: 0.2, cast_shadows: false, ..Default::default() });
     let e = &stage.frame().environment;
     assert_eq!((e.sun_color, e.flags & SUN_SHADOWS), ([0.2; 3], 0));
+}
+
+#[test]
+fn a_view_has_the_look_of_the_scene_and_the_lens_of_its_own_camera() {
+    let mut stage = Stage::new();
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    let tonemap = ToneMap3D::Reinhard;
+    stage.world.add(sky, Environment3D { saturation: 0.5, tonemap, exposure_histogram_clip: 0.1, ..Default::default() });
+    *stage.world.get_mut::<Camera3D>(stage.camera).unwrap() =
+        Camera3D { aperture: Some(2.0), focal_length: Some(50.0), vignette: 0.15, ..Default::default() };
+    let editor = Camera { position: Vec3::Y, rotation: Quat::IDENTITY, projection: crate::render3d::Projection3D::Perspective { fov: 60.0 }, near: 0.1 };
+    let views = [ViewRequest3D::default(), ViewRequest3D { camera: Some(editor), ..Default::default() }];
+    let frame = stage.extractor.extract(&stage.world, 1.0, &views);
+    assert_eq!(frame.environment.tone_map, TONE_REINHARD);
+    let [game, editor] = &frame.views[..] else { panic!("two views, not {}", frame.views.len()) };
+    assert_eq!([game, editor].map(|view| (view.settings.look.saturation, view.settings.exposure_ignored)), [(0.5, 0.1); 2]);
+    assert_eq!((game.settings.lens.aperture, game.settings.lens.vignette), (2.0, 0.15));
+    assert_eq!(editor.settings.lens, crate::render3d::Lens3D::default(), "an editor looks through no lens");
+}
+
+/// From one camera to the next without a jump, and with one when somebody cuts.
+#[test]
+fn a_view_that_goes_over_to_another_camera_is_no_cut() {
+    use crate::components3d::{CameraFade3D, SeenView3D};
+    let mut stage = Stage::new();
+    let door = place(&mut stage.world, Vec3::new(4.0, 0.0, 10.0));
+    let look = Camera3D { active: false, vignette: 0.5, fov: 40.0, ..Default::default() };
+    stage.world.add(door, look);
+    stage.frame();
+    stage.frame();
+    let activate = |stage: &mut Stage, id: EntityId| {
+        for camera in [stage.camera, door] {
+            stage.world.get_mut::<Camera3D>(camera).unwrap().active = camera == id;
+        }
+    };
+    let fade = |stage: &mut Stage, share: [f32; 2]| {
+        let view = SeenView3D::of(&stage.world, stage.camera, 1.0).unwrap();
+        stage.world.resources.insert(CameraFade3D { from: Some(stage.camera), view, to: door, share });
+    };
+    activate(&mut stage, door);
+    fade(&mut stage, [0.0, 0.5]);
+    let view = |frame: WorldFrame3D| {
+        let view = &frame.views[0];
+        (view.cut, view.camera.position.x, view.previous.position.x, view.settings.lens.vignette)
+    };
+    assert_eq!(view(stage.frame_at(0.5)), (false, 1.0, 0.0, 0.125));
+    fade(&mut stage, [0.5, 1.0]);
+    assert_eq!(view(stage.frame()), (false, 4.0, 1.0, 0.5));
+    stage.world.resources.remove::<CameraFade3D>();
+    assert!(!view(stage.frame()).0, "its end is where it was already");
+    let hero = stage.camera;
+    activate(&mut stage, hero);
+    assert_eq!(view(stage.frame()), (true, 0.0, 0.0, 0.0), "without a fade it is a cut");
 }
 
 #[test]

@@ -3,8 +3,14 @@
 //! TAA leaves its result in its own history and not in `ViewResources::hdr`, which saves a copy. The passes after it read
 //! that image, or `hdr` when TAA is off. Bloom is added while the tone map draws. The exposure lives on the GPU, and what
 //! runs before `cs_exposure_adapt` uses that of the last frame.
+//!
+//! Depth of field and motion blur come between TAA and the bloom, so its history stays sharp, and what is blurred glows as it
+//! would in a camera. A view with a look, dirt on its lens and the like is drawn by a tone map of its own.
 
+mod graded;
+mod lens;
 mod passes;
+mod shown;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod white;
@@ -12,19 +18,25 @@ mod white;
 use glam::Mat4;
 use horizon_core::MonotonicClock;
 use horizon_graphics::ToneMap;
-use horizon_nanite::gpu::{TONE_ACES, TONE_NONE};
+use horizon_nanite::gpu::{TONE_ACES, TONE_NONE, TONE_REINHARD};
 use wgpu::{BindingResource, TextureUsages};
 
 pub use self::passes::PASSES;
+use self::graded::{Graded, GradedView};
+use self::lens::{LensView, blurs, focuses};
 use self::passes::*;
+use self::shown::{Shown, ShownGroups};
 use crate::at_once::at_once;
 use crate::frame::FrameContext;
 use crate::inputs::Input;
+use crate::late::Late;
+use crate::pass::PassDesc;
 use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::bind;
+use crate::trial::GLOW_KEPT;
 use crate::view::ORTHO_FAR;
-use crate::{Camera, Projection3D, Settings3D};
+use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 
 /// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
 const LONGEST: f32 = 0.1;
@@ -35,8 +47,13 @@ const OCCLUSION_REACH: f32 = 0.25;
 const BLOOM_LEVELS: u32 = 6;
 /// The weights of all of them together, 1, 0.6, 0.6² and so on. `bloom.wgsl` has the 0.6.
 const GLOW_IN_ALL: f32 = 2.383;
-/// Where the passes after TAA find the image: in one of the two histories or in `ViewResources::hdr`.
+/// Where the passes after TAA find the image: in one of the two histories, in `ViewResources::hdr`, or where depth of field or
+/// motion blur has left it.
 const HDR: usize = 2;
+const FOCUSED: usize = 3;
+const BLURRED: usize = 4;
+/// The exposure needs something between the two ends that it leaves out.
+const MOST_IGNORED: f32 = 0.45;
 
 /// Textures of a view, which live as long as its size and these switches stay.
 struct Images {
@@ -67,10 +84,10 @@ struct Groups {
     smooth: Vec<[wgpu::BindGroup; 2]>,
     /// By the history that is written.
     resolve: Vec<wgpu::BindGroup>,
-    /// By where the image is. The history's are missing without TAA.
-    bloom_first: [Option<wgpu::BindGroup>; 3],
-    count: [Option<wgpu::BindGroup>; 3],
-    draw: [Option<wgpu::BindGroup>; 3],
+    /// By where the image is. Those of what a view doesn't have are missing.
+    bloom_first: [Option<wgpu::BindGroup>; BLURRED + 1],
+    count: [Option<wgpu::BindGroup>; BLURRED + 1],
+    draw: [Option<wgpu::BindGroup>; BLURRED + 1],
     /// From the second level on.
     bloom_down: Vec<wgpu::BindGroup>,
     /// From the last level but one up to the first.
@@ -100,6 +117,13 @@ struct View {
     /// Of the last frame, and whether this one goes on from it.
     camera: Option<Camera>,
     goes_on: bool,
+    lens: Box<LensView>,
+    /// Once it has had a look or a lens.
+    graded: Option<Box<GradedView>>,
+    /// Once there were materials that no light falls on.
+    shown: Option<ShownGroups>,
+    /// Whether the eye gets used to this frame at once.
+    cuts: bool,
 }
 
 impl View {
@@ -119,6 +143,10 @@ impl View {
             seconds: 0.0,
             camera: None,
             goes_on: false,
+            lens: Default::default(),
+            graded: None,
+            shown: None,
+            cuts: false,
         }
     }
 }
@@ -128,6 +156,79 @@ struct Stage {
     pipeline: wgpu::ComputePipeline,
 }
 
+impl Stage {
+    /// `emptied` for one that counts on finding zeros in the memory of its groups. The others fill it before they read it.
+    fn new(gpu: &Gpu, pass: &PassDesc, emptied: bool) -> Self {
+        let device = &gpu.device;
+        let layouts = pass.bind_group_layouts(device);
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(device, &layouts)),
+            module: &crate::trial::our_module(device, pass.module()),
+            entry_point: Some(pass.entry),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                zero_initialize_workgroup_memory: emptied,
+                ..Default::default()
+            },
+            cache: horizon_graphics::pipeline_store::of(device).cache(),
+        });
+        let [layout] = layouts.try_into().expect("each pass has one group");
+        Self { layout, pipeline }
+    }
+
+    /// Dispatches it over an image of `size`.
+    fn run(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, size: [u32; 2]) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+    }
+}
+
+/// What draws over all of an image, such as a tone map over the layer.
+fn draw_stage(gpu: &Gpu, pass: &PassDesc, target: wgpu::ColorTargetState) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let device = &gpu.device;
+    let (module, layouts) = (crate::trial::our_module(device, pass.module()), pass.bind_group_layouts(device));
+    let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(device, &layouts)),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(pass.also[0]),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: horizon_graphics::pipeline_store::of(device).cache(),
+    });
+    let [layout] = layouts.try_into().expect("each pass has one group");
+    (layout, draw)
+}
+
+fn draw_layer(ctx: &mut FrameContext<'_>, draw: &wgpu::RenderPipeline, group: &wgpu::BindGroup) {
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("tone map"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ctx.targets.layer.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(draw);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
 pub struct Post {
     /// The compute passes, in the order of [`PASSES`].
     stages: Vec<Stage>,
@@ -135,68 +236,40 @@ pub struct Post {
     draw: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     black: Target,
+    /// In the order of [`PASSES`], from [`LENS_FIRST`] on.
+    lens: Late<Vec<Stage>>,
+    graded: Late<Box<Graded>>,
+    shown: Late<Box<Shown>>,
     views: Vec<View>,
     clock: MonotonicClock,
 }
 
 impl Post {
     pub fn new(gpu: &Gpu) -> Self {
-        let device = &gpu.device;
-        let module = |at: usize| {
-            let source = wgpu::ShaderSource::Wgsl(PASSES[at].source().into());
-            crate::trial::our_module(device, wgpu::ShaderModuleDescriptor { label: Some(PASSES[at].entry), source })
-        };
-        let stage = |at: usize| {
-            let pass = &PASSES[at];
-            let layouts = pass.bind_group_layouts(device);
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(pass.entry),
-                layout: Some(&pass.pipeline_layout(device, &layouts)),
-                module: &module(at),
-                entry_point: Some(pass.entry),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    // Only the bins of the exposure count on it. The others fill their memory before they read it.
-                    zero_initialize_workgroup_memory: at == COUNT,
-                    ..Default::default()
-                },
-                cache: horizon_graphics::pipeline_store::of(device).cache(),
-            });
-            let [layout] = layouts.try_into().expect("each pass has one group");
-            Stage { layout, pipeline }
-        };
-        let pass = &PASSES[DRAW];
-        let (module, layouts) = (module(DRAW), pass.bind_group_layouts(device));
-        let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(pass.entry),
-            layout: Some(&pass.pipeline_layout(device, &layouts)),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(pass.entry),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(pass.also[0]),
-                compilation_options: Default::default(),
-                targets: &[Some(LAYER_FORMAT.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: horizon_graphics::pipeline_store::of(device).cache(),
-        });
-        let [draw_layout] = layouts.try_into().expect("each pass has one group");
+        let (draw_layout, draw) = draw_stage(gpu, &PASSES[DRAW], LAYER_FORMAT.into());
         Self {
-            stages: at_once(DRAW, stage),
+            stages: at_once(DRAW, |at| Stage::new(gpu, &PASSES[at], at == COUNT)),
             draw_layout,
             draw,
             sampler: linear_sampler(gpu),
             black: Target::new(gpu, "no bloom", [1, 1], 1, HDR_FORMAT, TextureUsages::empty()),
+            lens: Late::default(),
+            graded: Late::default(),
+            shown: Late::default(),
             views: vec![],
             clock: MonotonicClock::new(),
         }
+    }
+
+    /// Makes ahead of the first frame what the look and the lens of this view need, and the unlit materials of the world.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D) {
+        self.shown.prepare(shown::is_wanted(world), || Box::new(Shown::new(gpu)));
+        self.lens.prepare(focuses(view) || blurs(view), || lens::stages(gpu));
+        self.graded.prepare(graded::is_wanted(&view.settings), || Box::new(Graded::new(gpu)));
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.lens.is_making() || self.graded.is_making() || self.shown.is_making()
     }
 
     /// Every step calls this. The first one in a frame brings the view up to date.
@@ -212,6 +285,12 @@ impl Post {
             view.images = Some(Images::new(ctx.gpu, ctx.targets.size, switches));
             (view.groups, view.resolved, view.closed) = (None, None, None);
         }
+        if view.lens.fit(ctx.gpu, ctx.targets.size, focuses(ctx.view), blurs(ctx.view)) {
+            view.groups = None;
+        }
+        if view.graded.is_some() && !graded::is_wanted(settings) {
+            view.graded = None;
+        }
         // The neutral texel comes back when GTAO goes off, as the lighting knows no switch for it.
         let closed = view.images.as_ref().and_then(|i| i.occlusion.as_ref()).map_or(&self.black.view, |o| &o.whole.view);
         if ctx.targets.occlusion != *closed {
@@ -221,7 +300,13 @@ impl Post {
         let made_for = [ctx.scene.generation(), ctx.targets.generation()];
         if view.groups.as_ref().is_none_or(|g| g.made_for != made_for) {
             let groups = self.groups(ctx, made_for);
-            self.views[ctx.view_index].groups = Some(groups);
+            let view = &mut self.views[ctx.view_index];
+            view.groups = Some(groups);
+            view.lens.forget_groups();
+            view.shown = None;
+            if let Some(graded) = &mut view.graded {
+                graded.forget_groups();
+            }
         }
 
         let view = &mut self.views[ctx.view_index];
@@ -233,13 +318,14 @@ impl Post {
         if !view.goes_on {
             ctx.targets.last = None;
         }
+        view.cuts = ctx.view.cut || ctx.view.covered || ctx.targets.begins;
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let inputs = PostInputs {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
             automatic: settings.auto_exposure.into(),
-            cut: (ctx.view.cut || ctx.view.covered || ctx.targets.begins).into(),
+            cut: view.cuts.into(),
             keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),
@@ -247,10 +333,14 @@ impl Post {
             curve: curve(environment.tone_map) as u32,
             ev100: settings.exposure_ev100,
             memory: settings.taa_memory.into(),
-            bolt: ctx.world.bolt.as_ref().is_some_and(|bolt| bolt.light > 0.0).into(),
+            ignored: settings.exposure_ignored.clamp(0.0, MOST_IGNORED),
             white: white::balance(settings.white_temperature, settings.white_tint)
                 .to_cols_array_2d()
                 .map(|[r, g, b]| [r, g, b, 0.0]),
+            to_brighter: settings.exposure_to_brighter.max(0.0),
+            to_darker: settings.exposure_to_darker.max(0.0),
+            glow_taken: if switches[2] && GLOW_KEPT.on() { settings.bloom_intensity.min(1.0) } else { 0.0 },
+            bolt: ctx.world.bolt.as_ref().is_some_and(|bolt| bolt.light > 0.0).into(),
         };
         view.inputs.write(0, bytemuck::bytes_of(&inputs));
         (view.frame, view.seconds) = (Some(ctx.frame), now);
@@ -265,7 +355,7 @@ impl Post {
         };
         let (inputs, counted) = (view.inputs.binding(), view.counted.as_entire_binding());
         let histories = images.history.as_ref().map(|h| [&h[0].view, &h[1].view]);
-        let picture = |at: usize| if at == HDR { Some(&targets.hdr.view) } else { histories.map(|h| h[at]) };
+        let picture = |at: usize| if at == HDR { Some(&targets.hdr.view) } else { images.picture(at).or(view.lens.picture(at)) };
 
         let given = view.occlusion_inputs.binding();
         let uniform = targets.uniform.as_entire_binding();
@@ -345,7 +435,7 @@ impl Post {
             ];
             make(BLOOM_UP, &entries)
         };
-        let glow = images.up.first().or(images.down.first()).unwrap_or(&self.black.view);
+        let glow = images.glow().unwrap_or(&self.black.view);
         let draw = |picture: &wgpu::TextureView| {
             let entries = [
                 (0, inputs.clone()),
@@ -359,7 +449,7 @@ impl Post {
         let count = |picture: &wgpu::TextureView| {
             make(COUNT, &[(0, inputs.clone()), (1, counted.clone()), (2, Texture(picture))])
         };
-        let places = [0, 1, HDR];
+        let places = [0, 1, HDR, FOCUSED, BLURRED];
         Groups {
             made_for,
             occlusion,
@@ -382,7 +472,15 @@ impl Post {
 
     /// Where the image is now.
     fn picture(view: &View, frame: u32) -> usize {
-        if view.resolved == Some(frame) { view.newest } else { HDR }
+        if view.lens.blurred == Some(frame) {
+            BLURRED
+        } else if view.lens.focused == Some(frame) {
+            FOCUSED
+        } else if view.resolved == Some(frame) {
+            view.newest
+        } else {
+            HDR
+        }
     }
 
     /// Leaves `ViewResources::occlusion`.
@@ -473,28 +571,16 @@ impl Post {
     /// Draws `ViewResources::layer`.
     pub fn tone_map(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
+        if graded::is_wanted(&ctx.view.settings) && self.draw_graded(ctx) {
+            return;
+        }
         let Some((view, _, groups)) = self.ready(ctx) else { return };
         let Some(group) = &groups.draw[Self::picture(view, ctx.frame)] else { return };
-        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("tone map"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &ctx.targets.layer.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.draw);
-        pass.set_bind_group(0, group, &[]);
-        pass.draw(0..3, 0..1);
+        draw_layer(ctx, &self.draw, group);
     }
 
-    /// Dispatches a pass over an image of `size`.
     fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, size: [u32; 2]) {
-        pass.set_pipeline(&self.stages[stage].pipeline);
-        pass.set_bind_group(0, group, &[]);
-        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        self.stages[stage].run(pass, group, size);
     }
 }
 
@@ -528,6 +614,15 @@ impl Images {
         let (down, up) = (pyramid("bloom down", levels), pyramid("bloom up", levels.saturating_sub(1)));
         Self { size, settings, occlusion, history, kept: None, down, up }
     }
+
+    /// The history at this place.
+    fn picture(&self, at: usize) -> Option<&wgpu::TextureView> {
+        Some(&self.history.as_ref()?.get(at)?.view)
+    }
+    /// The glow of all sizes together.
+    fn glow(&self) -> Option<&wgpu::TextureView> {
+        self.up.first().or(self.down.first())
+    }
 }
 
 /// Whether a view was where this frame says it was. If not, the camera jumped and nobody said so: the motion leads to
@@ -545,11 +640,12 @@ fn stride(shortest: u32) -> u32 {
     (shortest / 180).clamp(1, 12)
 }
 
-/// The numbers of `GpuEnvironment::tone_map` leave out a curve that `ToneMap` has.
+/// `GpuEnvironment::tone_map` numbers the curves another way than `ToneMap`.
 fn curve(tone_map: u32) -> ToneMap {
     match tone_map {
         TONE_NONE => ToneMap::None,
         TONE_ACES => ToneMap::Aces,
+        TONE_REINHARD => ToneMap::Reinhard,
         _ => ToneMap::Agx,
     }
 }

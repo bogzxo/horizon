@@ -2071,8 +2071,9 @@ impl Font {
                     .iter()
                     .rposition(|u| !u.space)
                     .map_or(0, |last| last + 1);
-                let content: f32 = slice[..trailing_from].iter().map(|u| u.advance).sum();
-                let trailing: f32 = slice[trailing_from..].iter().map(|u| u.advance).sum();
+                // In f32 the width of a line with tens of thousands of letters would be off by whole letters.
+                let sum = |units: &[Unit]| units.iter().map(|u| f64::from(u.advance)).sum::<f64>() as f32;
+                let (content, trailing) = (sum(&slice[..trailing_from]), sum(&slice[trailing_from..]));
                 let mut m = primary;
                 for u in slice.iter().filter(|u| !u.glyphs.is_empty()) {
                     let f = shaper.metrics[u.face as usize];
@@ -2133,7 +2134,7 @@ impl Font {
                     }
                 })
                 .collect();
-            let mut pen = if para.rtl { x - line.trailing } else { x };
+            let mut pen = f64::from(if para.rtl { x - line.trailing } else { x });
             let glyph_start = result.glyphs.len();
             let cluster_start = result.clusters.len();
             for i in visual_order(&levels) {
@@ -2143,13 +2144,13 @@ impl Font {
                     &mut result.clusters,
                     text,
                     u.range.clone(),
-                    pen,
+                    pen as f32,
                     u.advance,
                     rtl,
                     line_index,
                     (!u.glyphs.is_empty()).then(|| (&*faces[u.face as usize], px)),
                 );
-                let mut gx = pen;
+                let mut gx = pen as f32;
                 for g in &para.glyphs[u.glyphs.clone()] {
                     result.glyphs.push(PositionedGlyph {
                         index: g.index,
@@ -2162,7 +2163,7 @@ impl Font {
                     });
                     gx += g.advance;
                 }
-                pen += u.advance;
+                pen += f64::from(u.advance);
             }
             result.clusters[cluster_start..].sort_by_key(|c| c.range.start);
             let range = match (units.first(), units.last()) {

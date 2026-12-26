@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, Mesh3D, RigidBody3D, somebody_for_tests};
+use crate::components3d::{Breakable3D, Collider3D, ColliderShape3D, Mesh3D, RigidBody3D, somebody_for_tests};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -1119,14 +1119,43 @@ fn what_lies_in_a_hole_is_never_seen_beside_it() {
             let off = [90, 160, 40].iter().zip(texel).map(|(wanted, found): (&u8, _)| wanted.abs_diff(*found)).max();
             assert!(off <= Some(2), "level {level}: {texel:?}");
         }
-        let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
-        let changed = alphas(mip).iter().zip(alphas(&plain[level])).map(|(a, b)| a.abs_diff(b)).max();
-        assert!(changed <= Some(1), "the holes of level {level} are others");
     }
+    let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+    assert_eq!(alphas(&mips[0]), alphas(&plain[0]), "the largest level keeps its holes");
     assert!(plain[6][1] < 110, "this is what it was like, {:?}", &plain[6][..4]);
     // A picture that says all of it is a hole stays as it is, somebody forgot the alpha.
     let forgotten = picture(512, 512, |_, _| [90, 160, 40, 0]);
     assert_eq!(make(&forgotten, TextureKind::Holes), make(&forgotten, TextureKind::Color));
+}
+
+/// The mean of a thin leaf and the hole beside it is below the cutoff of the alpha test. So a crown got thin with the distance.
+#[test]
+fn small_levels_have_as_many_leaves() {
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // The part that passes the test, looked up between the texels as the GPU does it.
+    let seen = |mip: &[u8]| {
+        let side = ((mip.len() / 4) as f32).sqrt() as usize;
+        let alpha = |x: usize, y: usize| f32::from(mip[(y % side * side + x % side) * 4 + 3]) / 255.0;
+        let places = (0..side * 8).map(|at| (at as f32 + 0.5) / 8.0 + side as f32 - 0.5);
+        let across = places.clone().flat_map(|y| places.clone().map(move |x| (x, y)));
+        let passes = across.filter(|(x, y)| {
+            let row = |down: usize| {
+                let (left, y) = (*x as usize, *y as usize + down);
+                alpha(left, y) * (1.0 - x.fract()) + alpha(left + 1, y) * x.fract()
+            };
+            row(0) * (1.0 - y.fract()) + row(1) * y.fract() >= 0.5
+        });
+        passes.count() as f32 / (side * side * 64) as f32
+    };
+    // Leaves three texels wide and gaps of thirteen.
+    let thin = picture(512, 512, |x, _| if x % 16 < 3 { [90, 160, 40, 255] } else { [0, 0, 0, 0] });
+    let (kept, plain) = (make(&thin, TextureKind::Holes), make(&thin, TextureKind::Color));
+    let shares: Vec<_> = kept.iter().zip(&plain).take(4).map(|(kept, plain)| (seen(kept), seen(plain))).collect();
+    println!("{shares:.3?} of each level pass, with their coverage and without");
+    for (level, (share, _)) in shares.iter().enumerate() {
+        assert!((share - 3.0 / 16.0).abs() < 0.03, "{share} of level {level}");
+    }
+    assert!(shares[3].1 < 0.05, "this is what it was like, {shares:?}");
 }
 
 /// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.
@@ -2179,4 +2208,45 @@ fn speed_of_a_texture() {
     }
     let count = pictures.split(';').count() as f64;
     sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));
+}
+
+/// A model that is closed breaks, and one that isn't says so in words that help.
+#[test]
+fn a_closed_model_breaks_and_an_open_one_says_why_not() {
+    let project = Project::new();
+    let corners = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n";
+    let sides = "f 4 3 2 1\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\n";
+    project.write("crate.obj", format!("{corners}{sides}f 4 1 5 8\n"));
+    project.write("open.obj", format!("{corners}{sides}"));
+    let mut service = project.service();
+    let mut world = World::new();
+    let mut thing = |file: &str, scale: Vec3| {
+        let id = world.spawn(file);
+        world.set_spatial(id, Spatial::D3(Transform3D { scale, ..Default::default() }));
+        world.add(id, Mesh3D { asset: AssetPath::new(file), ..Default::default() });
+        world.add(id, Collider3D { shape: ColliderShape3D::Box, ..Default::default() });
+        world.add(id, Breakable3D::default());
+        id
+    };
+    let things = [thing("crate.obj", Vec3::ONE), thing("crate.obj", Vec3::new(-1.0, 2.0, 0.1)), thing("open.obj", Vec3::ONE)];
+    let started = std::time::Instant::now();
+    let mut problems = vec![];
+    loop {
+        service.provide_collisions(&mut world);
+        world.fixed_update(1.0 / 60.0);
+        let physics = world.resources.get_mut::<Physics3D>().unwrap();
+        problems.extend(physics.take_problems());
+        things.iter().for_each(|id| physics.shatter(*id, None, None));
+        if !problems.is_empty() && things[..2].iter().all(|id| physics.is_broken(*id)) {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "it never breaks: {problems:?}");
+        std::thread::yield_now();
+    }
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].entity, things[2]);
+    assert!(problems[0].message.starts_with("'open.obj' can't break: the model has holes"), "{}", problems[0].message);
+    // Nobody asks for them any more.
+    drop(world);
+    service.provide_collisions(&mut World::new());
 }

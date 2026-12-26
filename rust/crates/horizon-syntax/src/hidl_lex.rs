@@ -641,7 +641,7 @@ fn scan_string(line: &str, start: usize, spans: &mut Vec<SyntaxSpan>) -> usize {
 
 fn keyword(word: &str) -> Option<(SyntaxKind, Prev)> {
     let kind = match word {
-        "let" | "var" | "const" | "func" | "thread" => {
+        "let" | "var" | "const" | "func" => {
             return Some((SyntaxKind::Keyword, Prev::DeclarationKeyword));
         }
         "class" | "struct" | "component" | "behaviour" | "interface" | "enum" | "union"
@@ -721,10 +721,35 @@ fn contextual_word(word: &str, prev: Prev, call: bool, key: bool) -> SyntaxKind 
     }
 }
 
+/// Whether `once` stands in front of a function or of a condition here, where it isn't a name.
+fn begins_once(following: &str) -> bool {
+    let next: String = following.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    match next.as_str() {
+        "" => following.starts_with(['!', '"']) || following.starts_with('(') && following.trim_end().ends_with(['{', '}']),
+        next => !matches!(next, "in" | "is" | "as" | "with" | "within"),
+    }
+}
+
+/// Whether `change` stands in `on change health(old)` here, which names a variable.
+fn is_behind_on(before: &str, following: &str) -> bool {
+    before.trim_end().strip_suffix("on").is_some_and(|start| !start.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        && following.starts_with(|c: char| c.is_alphabetic() || c == '_')
+}
+
 fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKind, Prev) {
     let following = line[after..].trim_start();
     let key = following.starts_with(':');
     if prev == Prev::None && !key {
+        // A name everywhere else, such as one of a variable.
+        if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
+            return (SyntaxKind::Keyword, Prev::None);
+        }
+        if word == "once" && begins_once(following) || word == "change" && is_behind_on(&line[..after - word.len()], following) {
+            return (SyntaxKind::Control, Prev::None);
+        }
+        if word == "when" && following.starts_with(['=', '.', ';', ',', ')']) {
+            return (SyntaxKind::Name, Prev::None);
+        }
         if let Some(token) = keyword(word) {
             return token;
         }

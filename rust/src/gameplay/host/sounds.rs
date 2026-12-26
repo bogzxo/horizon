@@ -166,6 +166,25 @@ impl Sounds {
     }
 }
 
+/// Whether a sound still matters after a scene that somebody skipped: music goes on, and what ends stays silent.
+#[cfg_attr(not(feature = "audio"), allow(unused_variables))]
+fn outlasts(world: &World, request: &SoundRequest) -> bool {
+    match request {
+        SoundRequest::Stop(_) => true,
+        SoundRequest::Once { .. } => false,
+        #[cfg(not(feature = "audio"))]
+        SoundRequest::Play(_) => false,
+        #[cfg(feature = "audio")]
+        SoundRequest::Play(entity) => {
+            #[cfg(feature = "nanite")]
+            if let Some(source) = world.get::<crate::components3d::AudioSource3D>(*entity) {
+                return source.looping;
+            }
+            world.get::<horizon_audio::SceneAudioSource2D>(*entity).is_some_and(|source| source.source.looping)
+        }
+    }
+}
+
 impl GameplayHost {
     /// Takes what the scripts said with `play_sound`, in their order.
     pub(super) fn hear_sounds(&mut self) -> Result<(), Trap> {
@@ -221,7 +240,7 @@ impl GameplayHost {
     /// How strongly the gamepad is to shake, from 0 to 1, and for how many seconds, if a script said so since the last
     /// call.
     pub fn take_rumble(&mut self) -> Option<(f32, f32)> {
-        self.sounds.rumble.take()
+        self.sounds.rumble.take().filter(|_| !self.is_unseen())
     }
 
     /// Puts back what was not taken yet, in the place of what a preview asked for.
@@ -255,7 +274,9 @@ impl GameplayHost {
             }
         }
         for request in self.take_sounds() {
-            self.play(world, request);
+            if !self.is_unseen() || outlasts(world, &request) {
+                self.play(world, request);
+            }
         }
     }
 

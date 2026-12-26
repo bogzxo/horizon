@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::blockout3d::BlockSpec;
 use crate::blockout3d::csg::{BlockTree, CsgError};
+use crate::blockout3d::pieces::PiecesError;
 use crate::blockout3d::shape::ShapeError;
+use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, ModelFormat};
 use crate::render3d::nanite::mesh3d::RasterClass;
 use crate::render3d::nanite::page::StreamedMesh;
@@ -43,6 +45,8 @@ mod levels;
 pub(crate) mod light;
 mod mend;
 pub(crate) mod packed;
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "nothing is cut in a browser"))]
+pub(crate) mod pieces;
 mod service;
 #[cfg(not(target_arch = "wasm32"))]
 mod shipped;
@@ -52,9 +56,10 @@ mod texture;
 mod texture_set;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use key::shipped_mask;
+pub(crate) use key::{shipped_look, shipped_mask};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
+pub use pieces::{PiecesOf, Whole};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::step_back;
 pub use service::{CookService, CookStats};
@@ -138,6 +143,9 @@ pub enum MeshSource {
     /// A block and what is cut out of it or joined to it, cooked as one mesh in its real size. The slots have the
     /// names of the blocks' materials. [`block_tree`](crate::components3d::block_tree) finds it in a scene.
     Cut(BlockTree),
+    /// The pieces that something breaks into, as one mesh with a bone for each. The slots are those of the whole, and
+    /// [`INTERIOR`](crate::blockout3d::pieces::INTERIOR) after them.
+    Pieces(Arc<PiecesOf>),
 }
 
 /// The SHA-256 of whatever went into a cooked file. The same number stands for the same content.
@@ -201,6 +209,8 @@ pub struct CookedMesh {
     pub warnings: Arc<[String]>,
     /// What somebody changed about its rig by hand, if there is such a file beside it.
     pub rig_file: Option<Arc<RigFile>>,
+    /// The moments of its clips that have a name.
+    pub events: Arc<[ClipEvent3D]>,
 }
 
 impl CookedMesh {
@@ -225,6 +235,7 @@ impl CookedMesh {
             textures: textures.into(),
             warnings: warnings.into(),
             rig_file: None,
+            events: [].into(),
         }
     }
 }
@@ -243,6 +254,8 @@ pub enum CookFailure {
     Block(#[from] ShapeError),
     #[error(transparent)]
     Cut(#[from] CsgError),
+    #[error(transparent)]
+    Pieces(#[from] PiecesError),
     #[error("there is no room for the texture {texture}: all {layers} layers for {size} pixels are taken")]
     NoRoom { texture: String, size: u32, layers: u32 },
     #[error("cooking was cancelled")]

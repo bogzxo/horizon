@@ -26,7 +26,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     if (brick + 1u) * BRICK_TRIANGLES > triangle_count(item.cluster) { return; }
     let data = cluster_data(item.cluster);
     let lattice = lattice_of(item.cluster, data);
-    let words = lattice + 4u + brick * 4u;
+    let words = lattice + 4u + brick * BRICK_WORDS;
     let layer = local & 7u;
     let cells = (geometry_heap[words + (layer >> 2u)] >> ((layer & 3u) * 8u)) & 255u;
     if cells == 0u { return; }
@@ -54,6 +54,9 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
 
     let up = vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y);
     let half_cell = 0.25 * CELL_GROWTH * start.w * instances[item.instance].max_scale * length(up) * view.viewport.y;
+    // Of these cells the first two of each row are in one octant of the brick and the others in the next.
+    let sides = geometry_heap[words + 4u] >> (((layer & 1u) << 3u) | ((layer >> 2u) << 4u));
+    let reaches = half_cell * (vec2<f32>(vec2<u32>(sides, sides >> 4u) & vec2<u32>(15u)) + 1.0) / 16.0;
     let last = vec2<i32>(view.viewport.xy) - 1;
     let own = own_pixels(item.cluster, item.instance);
     if own.x >= own.y { return; }
@@ -70,7 +73,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
-        let reach = min(half_cell / clip.w, MOST_CELL_PX);
+        let reach = min(select(reaches.x, reaches.y, (bit & 2u) != 0u) / clip.w, MOST_CELL_PX);
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));

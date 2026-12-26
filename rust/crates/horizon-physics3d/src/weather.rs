@@ -19,6 +19,8 @@ const PRESSURE: f32 = 0.6;
 const TAKES: f32 = 0.5;
 /// The same for what hangs on a joint. A sign swings in a breeze.
 const SWINGS: f32 = 0.05;
+/// Of the loose pieces that sleep, one in so many is asked in each step whether the wind takes it. A gust lasts longer.
+const ASKED: usize = 8;
 /// Metres and radians a second below which something lies still.
 const STILL: f32 = 0.05;
 /// Metres behind a wall after which the wind is as strong as anywhere.
@@ -46,6 +48,17 @@ impl Grip {
     pub fn of(&self, friction: f32) -> f32 {
         friction * (1.0 + self.more)
     }
+}
+
+/// What the wind has to know of a body.
+struct Sail {
+    body: RigidBodyHandle,
+    /// As in [`RigidBody3D::wind`](crate::RigidBody3D::wind).
+    wind: f32,
+    /// The part of its weight that the wind has to push with to take it along when it lies still.
+    least: f32,
+    /// How strongly it falls.
+    falls: f32,
 }
 
 /// How strongly the wind pushes a body, in newtons.
@@ -76,13 +89,50 @@ impl State {
                     body.apply_impulse(vector(push.force * dt), true);
                 }
             }
+            self.blow_on_pieces(now, gravity.length(), dt);
         }
         self.ids = ids;
     }
 
+    /// The same for the parts of what is broken. A splinter flies away where a crate stays.
+    fn blow_on_pieces(&mut self, now: &WeatherNow, gravity: f32, dt: f32) {
+        let mut pushes = Vec::new();
+        for (id, thing) in &self.breakables {
+            let rigid = self.records.get(id).and_then(|record| record.rigid.as_ref());
+            let wind = rigid.map_or(1.0, |rigid| rigid.wind);
+            for (number, body, half) in thing.sails() {
+                let Some(there) = self.sim.bodies.get(body) else { continue };
+                if there.is_sleeping() && !(self.syncs as usize).wrapping_add(number).is_multiple_of(ASKED) {
+                    continue;
+                }
+                let turn = quat(*there.rotation());
+                // All pieces of a part lie in the space of its body.
+                let area = |along: Vec3| across_box(half, turn.inverse() * along);
+                let sail = Sail { body, wind, least: TAKES * thing.friction(), falls: there.gravity_scale() };
+                pushes.extend(self.blown(&sail, area, now, gravity, dt));
+            }
+        }
+        for push in pushes {
+            if let Some(body) = self.sim.bodies.get_mut(push.body) {
+                body.apply_impulse(vector(push.force * dt), true);
+            }
+        }
+    }
+
     fn push_on(&self, record: &Record, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
-        let (handle, rigid) = (record.body?, record.rigid.as_ref()?);
-        let body = self.sim.bodies.get(handle).filter(|body| body.is_dynamic() && body.mass() > 0.0)?;
+        let (body, rigid) = (record.body?, record.rigid.as_ref()?);
+        let least = if record.joint.is_some() { SWINGS } else { TAKES * record.colliders.first().map_or(0.0, |own| record.friction_of(own)) };
+        let sail = Sail { body, wind: rigid.wind, least, falls: rigid.gravity_scale };
+        let area = |along| {
+            let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
+            solid.map(|collider| across(collider, along)).sum()
+        };
+        self.blown(&sail, area, now, gravity, dt)
+    }
+
+    /// `area` says how many square metres it has across a direction.
+    fn blown(&self, sail: &Sail, area: impl Fn(Vec3) -> f32, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
+        let body = self.sim.bodies.get(sail.body).filter(|body| body.is_dynamic() && body.mass() > 0.0)?;
         let (at, moves) = (vec3(body.center_of_mass()), vec3(body.linvel()));
         let wind = now.wind_at(at);
         let air = wind - moves;
@@ -91,13 +141,10 @@ impl State {
             return None;
         }
         let along = air / speed;
-        let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
-        let area: f32 = solid.map(|collider| across(collider, along)).sum();
-        let mut force = PRESSURE * area * speed * speed * rigid.wind.max(0.0);
+        let mut force = PRESSURE * area(along) * speed * speed * sail.wind.max(0.0);
 
         let lies = body.is_sleeping() || moves.length() < STILL && vec3(body.angvel()).length() < STILL;
-        let least = if record.joint.is_some() { SWINGS } else { TAKES * record.colliders.first().map_or(0.0, |own| record.friction_of(own)) };
-        let hold = least * body.mass() * gravity * rigid.gravity_scale.abs();
+        let hold = sail.least * body.mass() * gravity * sail.falls.abs();
         if lies && force <= hold {
             return None;
         }
@@ -108,7 +155,7 @@ impl State {
         }
         // Paper gets as fast as the air, and never faster.
         let most = 0.5 * body.mass() * speed / dt;
-        (force > 0.0).then(|| Push { body: handle, force: along * force.min(most) })
+        (force > 0.0).then(|| Push { body: sail.body, force: along * force.min(most) })
     }
 
     /// How much of the wind gets to a place, from 0 behind a wall and in a room to 1.
@@ -177,7 +224,12 @@ fn across(collider: &Collider, along: Vec3) -> f32 {
         return std::f32::consts::PI * ball.radius * ball.radius;
     }
     let half = vec3(shape.compute_local_aabb().half_extents());
-    let along = (quat(collider.position().rotation).inverse() * along).abs();
+    across_box(half, quat(collider.position().rotation).inverse() * along)
+}
+
+/// The same for a box with these half sides, in its own space.
+fn across_box(half: Vec3, along: Vec3) -> f32 {
+    let along = along.abs();
     4.0 * (along.x * half.y * half.z + along.y * half.x * half.z + along.z * half.x * half.y)
 }
 

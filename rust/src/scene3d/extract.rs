@@ -11,12 +11,13 @@ use glam::{Affine3, Vec3};
 
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
+use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
-    Terrain3D, GroundMasks3D, LightProbeVolume3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
-    Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
+    Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
-    collider_made_of, made_of_painted,
+    collider_made_of, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -38,7 +39,7 @@ use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{
-    GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, raster_flags, textured,
+    GroundLook, MaterialTable, RunId, block_material, dry_until, ground, imported, keeps_holes, made, raster_flags, textured,
 };
 use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
@@ -48,6 +49,7 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod breaking;
 mod crops;
 mod flash;
 mod particles;
@@ -156,6 +158,18 @@ enum Shape {
     Mesh(Mesh3D),
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
+    Pieces(Box<breaking::InPieces>),
+}
+
+impl Shape {
+    /// The model that it is, or was before it broke.
+    fn model(&self) -> Option<&Mesh3D> {
+        match self {
+            Self::Mesh(mesh) => Some(mesh),
+            Self::Pieces(pieces) => pieces.model.as_ref(),
+            Self::Block(_) | Self::Cut(_) => None,
+        }
+    }
 }
 
 /// A block with everything that acts on it.
@@ -197,6 +211,8 @@ struct Slot {
     glass: bool,
     /// It is a block that hangs on a body, whose grid goes with it.
     rides: bool,
+    /// Of something in pieces, how dry its cracks still are.
+    crack: breaking::Crack,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -239,6 +255,8 @@ struct LastView {
     camera: Camera,
     /// Of the frame that was drawn before that one.
     previous: Camera,
+    /// How much of the way to the camera of `from` was done, see [`CameraFade3D`].
+    share: f32,
 }
 
 /// Faces of light probes in a frame that nobody sees. It may take longer, and the less is dark when the cover comes off.
@@ -342,6 +360,8 @@ pub struct Extractor3D {
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
     roofs: Roofs,
+    /// Of what has broken.
+    dust: breaking::Dust,
 }
 
 impl Extractor3D {
@@ -573,14 +593,11 @@ impl Extractor3D {
     }
 
     /// The camera that a [`ViewRequest3D`] without one of its own takes, where it really stands: at the end of its
-    /// [`SpringArm3D`] if it has one. An editor starts here to show a scene as the game does.
+    /// [`SpringArm3D`] if it has one, and on its way there during a [`CameraFade3D`]. An editor starts here to show a
+    /// scene as the game does.
     pub fn own_camera(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Camera)> {
         let id = self.active_camera(world)?;
-        let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
-        let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
-        let position = position + behind_the_pivot(world, id, interpolation);
-        let projection = camera.projection();
-        Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
+        Some((id, CameraFade3D::shown(world, id, interpolation)?.as_drawn()))
     }
 
     /// Every [`AudioSource3D`] that is switched on, where the last frame had it.
@@ -594,6 +611,10 @@ impl Extractor3D {
     #[cfg(feature = "audio")]
     pub(crate) fn ears(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Affine3)> {
         let id = self.listener.or_else(|| self.active_camera(world))?;
+        if self.listener.is_none() && CameraFade3D::running(world, id).is_some() {
+            let seen = CameraFade3D::shown(world, id, interpolation)?;
+            return Some((id, Affine3::from_rotation_translation(seen.rotation, seen.position)));
+        }
         let mut place = world.interpolated_matrix(id, interpolation)?;
         place.translation += behind_the_pivot(world, id, interpolation);
         Some((id, place))
@@ -704,6 +725,7 @@ impl Extractor3D {
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        self.dust.fly(world, self.time, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
         let weather_now = world.resources.get::<WeatherNow>();
@@ -720,6 +742,7 @@ impl Extractor3D {
             }
         }
         let loading = self.is_loading();
+        let files = world.resources.get::<LookFiles3D>();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -732,6 +755,7 @@ impl Extractor3D {
             out.ground.presses.extend_from_slice(&self.tracks.out.presses);
             (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);
             out.seconds = self.time;
+            out.bursts = world.resources.get::<Pieces3D>().is_some_and(|all| !all.is_empty());
             if let Some(grown) = world.resources.get::<Plants3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
@@ -749,18 +773,32 @@ impl Extractor3D {
                     (None, None) => continue,
                 };
                 let at = out.views.len();
-                let last = self.views.get(at).filter(|last| last.from == from && !cut).copied();
+                let share = from.map_or(1.0, |id| CameraFade3D::share_of(world, id, interpolation));
+                // A view that leaves for another camera goes on from where it was.
+                let fades = from.is_some_and(|id| CameraFade3D::running(world, id).is_some());
+                let goes_on = |last: &&LastView| match last.from == from {
+                    true => !jumps(last.share, share),
+                    false => fades && last.from.is_some(),
+                };
+                let last = self.views.get(at).filter(|last| !cut && goes_on(last)).copied();
                 let previous = match last {
                     Some(last) if drawn => last.camera,
                     Some(last) => last.previous,
                     None => camera,
                 };
-                let now = LastView { from, camera, previous };
+                let now = LastView { from, camera, previous, share };
                 match self.views.get_mut(at) {
                     Some(view) => *view = now,
                     None => self.views.push(now),
                 }
                 let mut settings = settings_of(request, look);
+                if let Some(look) = look {
+                    settings.look = look.look(files);
+                }
+                // The lens belongs to the camera of the scene. An editor looks through none.
+                if let Some(own) = from.and_then(|id| CameraFade3D::shown(world, id, interpolation)) {
+                    settings.lens = own.camera.lens(files);
+                }
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
@@ -1030,7 +1068,9 @@ impl Extractor3D {
         // Found once an entity, and only if it has something to show.
         let mut place = None;
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
-        let (mut drawn, mut listed) = (false, false);
+        // Whoever is in pieces isn't there whole.
+        let broken = self.break_up(walk, id, entity, &mut place);
+        let (mut drawn, mut listed) = (broken, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
             if kind == TypeId::of::<Mesh3D>() {
@@ -1041,7 +1081,7 @@ impl Extractor3D {
                 let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if old == mesh), || {
                     Shape::Mesh(mesh.clone())
                 });
-                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible && !broken);
                 drawn = true;
             } else if kind == TypeId::of::<PlantKind3D>() {
                 let (Some(plant), (shown, Some(_))) = (walk.world.component::<PlantKind3D>(info.id), place()) else {
@@ -1067,7 +1107,7 @@ impl Extractor3D {
                     }
                     Role::Part => continue,
                 };
-                self.instance(walk, entity, at, matrix, shown && info.enabled);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
             } else {
                 listed |= is_listed(kind);
@@ -1354,6 +1394,7 @@ impl Extractor3D {
             sways: false,
             glass: false,
             rides: false,
+            crack: Default::default(),
             run: None,
             plant: None,
             crop: None,
@@ -1406,7 +1447,12 @@ impl Extractor3D {
         let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
-        let is_block = !matches!(slot.shape, Shape::Mesh(_));
+        let is_block = match &slot.shape {
+            Shape::Block(_) | Shape::Cut(_) => true,
+            // The largest part of a crate is still the crate, and its squares stay where they were.
+            Shape::Pieces(pieces) => pieces.is_block(),
+            Shape::Mesh(_) => false,
+        };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         // What a field stands on may be beside it, and its materials aren't those of the plants.
@@ -1444,26 +1490,43 @@ impl Extractor3D {
                     let mut material = match &slot.shape {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
-                        Shape::Mesh(_) => return None,
+                        Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
+                        Shape::Mesh(_) | Shape::Pieces(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
                 };
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 // Of a model with several materials each says by its name what it is, and the collider speaks for the rest.
-                let whole = match count {
+                // The faces of the cracks are no material that somebody has given it.
+                let own_slots = count - usize::from(count > 1 && matches!(slot.shape, Shape::Pieces(_)) && ready.slots.last().is_some_and(|name| name == INTERIOR));
+                let whole = match own_slots {
                     1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
                     _ => slot.made_of,
                 };
+                let dry = slot.crack.dry();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
+                    let (mut i, mut name) = (i, name);
+                    let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INTERIOR { dry } else { 0.0 };
+                    if let Shape::Pieces(pieces) = &slot.shape
+                        && name == INTERIOR
+                        && !slot.overrides.iter().any(|m| m.slot == INTERIOR)
+                    {
+                        if let Some(from) = pieces.picture(name) {
+                            // Water gets into the cracks as it does into the thing itself.
+                            return dry_until(made(textured(&from, None, metres, &mut self.textures, &mut self.used), whole), dry);
+                        }
+                        // It looks like the thing itself.
+                        (i, name) = (0, ready.slots.first().map_or("", String::as_str));
+                    }
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
                     let over = slot.overrides.iter().rfind(named);
-                    let by_name = || if count > 1 { SurfaceType::of_name(name) } else { None };
-                    let of = over.and_then(|from| from.surface.known()).filter(|_| count > 1).or_else(by_name).or(whole);
+                    let by_name = || if own_slots > 1 { SurfaceType::of_name(name) } else { None };
+                    let of = over.and_then(|from| from.surface.known()).filter(|_| own_slots > 1).or_else(by_name).or(whole);
                     let dressed = if let Some(look) = slot.ground.as_ref().filter(on) {
                         return ground(look, &mut self.textures, &mut self.used);
                     } else if let Some(from) = over {
@@ -1475,7 +1538,7 @@ impl Extractor3D {
                     } else {
                         GpuMaterial::default().into()
                     };
-                    made(dressed, of)
+                    dry_until(made(dressed, of), dry)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);
@@ -1513,7 +1576,7 @@ impl Extractor3D {
         }
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
-            let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
+            let cast_shadows = slot.shape.model().is_none_or(|mesh| mesh.cast_shadows);
             let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
@@ -1726,19 +1789,20 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
+        Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
     }
 }
 
 /// See `Slot::look`.
 fn look_of(shape: &Shape) -> (u32, f32, u32) {
-    match shape {
+    match shape.model() {
         // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
         // of the LOD test, and then a cut could have holes, so a coarser mesh says so in its flags.
-        Shape::Mesh(mesh) => {
+        Some(mesh) => {
             let finer = (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2();
             (tint_of(mesh.tint), finer, coarser_flags(mesh.lod_bias.clamp(0.0, 8.0).exp2()))
         }
-        Shape::Block(_) | Shape::Cut(_) => (0, 1.0, 0),
+        None => (0, 1.0, 0),
     }
 }
 
@@ -1872,6 +1936,7 @@ fn environment_of(from: &Environment3D) -> GpuEnvironment {
             ToneMap3D::None => TONE_NONE,
             ToneMap3D::Aces => TONE_ACES,
             ToneMap3D::Agx => TONE_AGX,
+            ToneMap3D::Reinhard => TONE_REINHARD,
         },
         ..Default::default()
     }
@@ -1919,6 +1984,9 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     settings.taa &= look.antialiasing;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
+    settings.exposure_to_brighter = look.exposure_speed_up.max(0.0);
+    settings.exposure_to_darker = look.exposure_speed_down.max(0.0);
+    settings.exposure_ignored = look.exposure_histogram_clip.clamp(0.0, 0.45);
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
     // The renderer divides by these, and code can set what a document can't.

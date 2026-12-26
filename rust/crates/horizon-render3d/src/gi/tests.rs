@@ -1247,8 +1247,10 @@ fn the_far_wall_of_a_room_is_never_black() {
                 at([side, 1.5, 2.25], [0.3, 1.4, 3.5]),
             ]);
         }
-        paper.volumes = vec![LightProbeVolume { spacing: 0.8, ..volume(Vec3::new(-3.2, -0.1, -4.2), Vec3::new(3.2, 3.1, 4.2)) }];
-        let camera = looking(Vec3::new(0.0, 1.6, 3.7), Vec3::new(0.0, 1.2, -4.0));
+        // Half a metre larger on each side than the room, as a game makes it out of a component, with its outer probes in the walls.
+        paper.volumes = vec![LightProbeVolume { spacing: 0.8, blend: 0.5, ..volume(Vec3::new(-3.7, -0.6, -4.7), Vec3::new(3.7, 3.6, 4.7)) }];
+        paper.sun = Some((-Vec3::from(sun_from(35.0, 75.0)), Vec3::splat(60_000.0)));
+        let camera = looking(Vec3::new(0.0, 1.6, 3.7), Vec3::new(0.0, 1.3, -4.0));
         let mut stage = paper.stage(&rig, camera);
         let size = stage.targets.size;
         let wall: Vec<usize> = (0..(size[0] * size[1]) as usize)
@@ -1268,7 +1270,7 @@ fn the_far_wall_of_a_room_is_never_black() {
             hidden += 1;
         }
         stage.world.views[0].covered = false;
-        let (mut least, mut frames) = ((f32::INFINITY, 0), 0);
+        let (mut least, mut frames, mut before) = ((f32::INFINITY, 0), 0, 0.0);
         while frames < 8_000 && stage.passes.gi.counts()[1] > 0 {
             run(&rig, &mut stage, 1);
             let now = on_wall(&stage);
@@ -1278,9 +1280,11 @@ fn the_far_wall_of_a_room_is_never_black() {
             if frames % 120 == 0 {
                 println!("{:6} frame {frames}: {now:.0} lux on the wall, {} probes dark, {:?}", rig.name, stage.passes.gi.probes_dark(), stage.passes.gi.counts());
             }
-            if frames % 600 == 60 {
+            if now < before * 0.8 || frames % 600 == 60 {
+                println!("{:6} frame {frames}: from {before:.0} to {now:.0} lux", rig.name);
                 say_who_lights(&rig, &stage, Vec3::new(-0.8, 0.7, -4.2));
             }
+            before = now;
             frames += 1;
         }
         stage.world.views[0].settings.light_probe_faces = 384;
@@ -1766,8 +1770,22 @@ fn stopped_light_goes_on_at_the_next_start() {
             }
             panic!("{} probes are left", stage.passes.gi.probes_left());
         };
+        // The last ones have had their second turn a moment ago, and what they show goes over to their light for 20 frames after it.
+        let rest = |stage: &mut Stage| {
+            // The share of its light is behind the point, whole numbers are probes that show all of it or never count.
+            let still = |stage: &Stage| {
+                let (places, _) = found(&rig, stage, stage.passes.gi.field.as_ref().unwrap());
+                places.iter().filter(|place| place[3].fract() != 0.0).count()
+            };
+            let before = still(stage);
+            run(&rig, stage, 25);
+            let after = still(stage);
+            println!("{:6} {before} probes still fade in when all are drawn, and {after} after 25 frames", rig.name);
+            assert_eq!(after, 0, "probes that never show all of their light");
+        };
         let mut whole = paper.stage(&rig, camera);
         let all = go(&mut whole, u32::MAX);
+        rest(&mut whole);
         let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
 
         let (mut starts, mut sum) = (0, 0);
@@ -1779,7 +1797,7 @@ fn stopped_light_goes_on_at_the_next_start() {
             starts += 1;
             assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
             if stage.passes.gi.probes_left() == 0 {
-                run(&rig, &mut stage, 10);
+                rest(&mut stage);
                 break stage;
             }
         };

@@ -190,6 +190,9 @@ pub struct Rig {
     /// At most [`MAX_BONES`].
     pub bones: Vec<Bone>,
     pub clips: Vec<Clip>,
+    /// What else belongs to the bones, for whoever has made them. The file of a cooked mesh keeps it as it is.
+    #[serde(skip)]
+    pub beside: Vec<u8>,
 }
 
 /// Where every joint is, seen from its parent.
@@ -419,8 +422,8 @@ mod tests {
         let clip = Clip { name: "Walk".into(), seconds: 2.0, tracks: vec![(1, Track::Translation(keys))] };
         let rig = Rig {
             joints: vec![joint("Root", None, root), joint("Hips", Some(0), Placement::IDENTITY)],
-            bones: vec![],
             clips: vec![clip.clone()],
+            ..Default::default()
         };
         for (time, wanted) in [(0.0, 0.0), (0.5, -0.5), (2.0, -2.0), (7.0, -7.0), (-0.5, 0.5)] {
             let is = rig.travel(&clip, time, true);

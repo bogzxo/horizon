@@ -35,6 +35,27 @@ func tween(target: dynamic, field: text, to: dynamic, time: dynamic, ease: dynam
     tweens_wanted = new { target: target, field: field, to: to, time: time, ease: ease, task: task, before: tweens_wanted };
     return task;
 }
+// What scripts asked of cameras, the last one first: to be shown, which has a task, or to look at a place.
+var cameras_wanted: dynamic = null;
+// What a script plays. The task that `play` gives has no parts, as that of `tween`. `_scene` keeps the one of the scene, so that
+// the host can ask how it ended.
+var cutscene_wanted: dynamic = null;
+class CutsceneView { public:
+    var playing: bool = false;
+    var _scene: dynamic = null;
+    func play(task: dynamic, skip: dynamic = null, letterbox: dynamic = null, controls: dynamic = null): dynamic {
+        if (this.playing) throw "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`.";
+        let over = all();
+        cutscene_wanted = new { scene: task, skip: skip, letterbox: letterbox, controls: controls, task: over };
+        this.playing = true;
+        this._scene = task;
+        return over;
+    }
+}
+var cutscene = CutsceneView();
+// What the host set in objects with an `on change` for it: the object, the name of the variable and the value from before,
+// one behind the other.
+var changes_wanted: dynamic = null;
 // The last one first.
 var drawings_wanted: dynamic = null;
 class DebugView { public:
@@ -55,6 +76,7 @@ func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
 }
 // What the game keeps, as JSON by name. The host writes it down when `saves_changed` says so.
 func save(name: text, value: dynamic) {
+    if (cutscene.playing) throw "Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over.";
     if value == null { saves = core.map.without(saves, name); } else {
         __check_saved(value);
         saves[name] = json.stringify(value);
@@ -66,6 +88,9 @@ func load(name: text): dynamic {
     if kept == null { return null; }
     return json.parse(kept);
 }
+// What a test in a scene gave, see `scene_tests.rs`.
+var test_gave: dynamic = null;
+func run_test(test: dynamic) { test_gave = test(); }
 // The buttons of each action as in project.hor. The way back of one with two ways has a minus before its name.
 let own_buttons: map<text, text> = __buttons(true);
 var buttons: map<text, text> = __buttons(false);
@@ -100,6 +125,16 @@ class InputFrame { public:
     bool> = {};
     var edges: map<text,
     bool> = {};
+    // What a test in a scene holds down, and what it pressed since the last tick, see `scene_tests.rs`.
+    var _pushed: map<text,
+    f32> = {};
+    var _tapped: map<text,
+    bool> = {};
+    func press(action: text, value: dynamic) {
+        if ((this._pushed[action] ?? (0.0 as f32)) == 0.0) { this._tapped[action] = true; }
+        this._pushed[action] = (value ?? 1.0) as f32;
+    }
+    func release(action: text) { this._pushed[action] = 0.0 as f32; }
     // Only a 3D game holds the mouse.
     var _capture: dynamic = null;
     func capture_mouse(on: bool) { this._capture = on; }

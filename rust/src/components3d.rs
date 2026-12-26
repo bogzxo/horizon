@@ -23,15 +23,20 @@ pub use crate::physics3d::{
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
+use crate::render3d::look::fov_of;
 use crate::render3d::nanite::{PlantKind, PlantSway};
 use crate::scene::{Component, Context, EntityId, World};
 
 mod anatomy;
 mod animator;
 mod attachment;
+mod breaking;
+mod camera;
 mod ground;
 mod help;
 mod limbs;
+mod locomotion;
+mod look;
 mod made;
 mod particles;
 mod plant_field;
@@ -43,14 +48,25 @@ mod snapshot;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod nav_mesh;
+mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
-pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, preview_rig, provide_rig, provide_rig_with};
+pub use animator::{
+    AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
+};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
+pub(crate) use breaking::{Puff, pieces_of};
+pub use breaking::{Breakable3D, Look3D, Pieces3D};
+pub(crate) use camera::{active_camera, jumps};
+pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
+pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
+pub use look::LookFiles3D;
+pub(crate) use look::{LookFile, LookKind, look_files};
 pub use made::made_of;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
@@ -65,6 +81,8 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
+pub use nav_mesh::{NavMesh3D, NavMeshes3D};
+pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mesh3D {
@@ -651,6 +669,8 @@ pub enum ToneMap3D {
     #[default]
     Aces,
     Agx,
+    /// Only softens the brightest and changes no other colour, for a look that is graded by hand.
+    Reinhard,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -684,14 +704,35 @@ pub struct Environment3D {
     /// Brightness a manual exposure is set to, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day,
     /// 5 to 8 for a lit room.
     pub exposure_ev100: f32,
-    /// Makes the picture brighter above 0 and darker below, in stops.
+    /// Makes the image brighter above 0 and darker below, in stops.
     pub exposure_bias: f32,
+    /// How fast the exposure follows when it gets brighter: with 3, most of the way in a second.
+    pub exposure_speed_up: f32,
+    /// How fast it follows when it gets darker. Eyes take longer for that.
+    pub exposure_speed_down: f32,
+    /// The share of the darkest and of the brightest pixels that doesn't count for the exposure, from 0 to below 0.5. So neither
+    /// a lamp nor a black corner decides alone.
+    pub exposure_histogram_clip: f32,
     /// The colour of light that looks white, in kelvin.
     pub white_temperature: f32,
     /// How much greener the light that looks white is, from -1 to 1. Above 0 makes the image more magenta.
     pub white_tint: f32,
     /// How bright light is brought into what a screen can show.
     pub tonemap: ToneMap3D,
+    /// What black becomes in red, green and blue. White stays as it is.
+    pub lift: Vec3,
+    /// Makes what lies between black and white brighter above 1, in red, green and blue.
+    pub gamma: Vec3,
+    /// Times the light in red, green and blue, before it is brought into what a screen can show.
+    pub gain: Vec3,
+    /// 0 is grey, and 1 leaves colours as they are.
+    pub saturation: f32,
+    /// How much further apart dark and bright get. 1 leaves them.
+    pub contrast: f32,
+    /// A .cube file with a table for the finished colours, from any program for grading.
+    pub lut: AssetPath,
+    /// How much of that table counts, from 0 to 1.
+    pub lut_intensity: f32,
     /// Bright spots shine over their edges.
     pub bloom: bool,
     /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
@@ -764,9 +805,19 @@ impl Default for Environment3D {
             exposure: Exposure3D::Auto,
             exposure_ev100: 15.0,
             exposure_bias: 0.0,
+            exposure_speed_up: 3.0,
+            exposure_speed_down: 1.0,
+            exposure_histogram_clip: 0.05,
             white_temperature: 6500.0,
             white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
+            lift: Vec3::ZERO,
+            gamma: Vec3::ONE,
+            gain: Vec3::ONE,
+            saturation: 1.0,
+            contrast: 1.0,
+            lut: AssetPath::default(),
+            lut_intensity: 1.0,
             bloom: true,
             bloom_intensity: 0.3,
             bloom_threshold: 1.0,
@@ -851,19 +902,55 @@ pub struct Camera3D {
     pub projection: CameraProjection3D,
     /// Metres from the bottom of the view to its top, for an orthographic camera.
     pub height: f32,
+    /// Millimetres, as on a camera for 35 mm film: 24 for a wide view, 50 as the eye sees, 85 for a face. It stands in for `fov`,
+    /// and without a number that counts.
+    pub focal_length: Option<f32>,
+    /// The f-number: 1.4 blurs much of what is out of focus and 16 hardly any. Without a number everything is sharp.
+    pub aperture: Option<f32>,
+    /// Metres to what is sharp, for a camera with an `aperture`.
+    pub focus_distance: f32,
+    /// The blades of the aperture, which give lamps out of focus their shape. 0 is round, and a shape needs 5.
+    pub bokeh_blades: u32,
+    /// The part of a frame for which the shutter is open, from 0 to 1. What moves is blurred along its way. Film has 0.5.
+    pub motion_blur: f32,
+    /// How much darker the corners are, from 0 to 1.
+    pub vignette: f32,
+    /// How far red and blue lie apart towards the edge of the image, from 0 to 1.
+    pub chromatic_aberration: f32,
+    /// How much dirt on the glass catches of what glows, from 0 to 1. It needs `bloom`.
+    pub lens_dirt_intensity: f32,
+    /// A texture that is bright where the lens is dirty. Without one there is dust, and spots that dried.
+    pub lens_dirt_texture: AssetPath,
 }
 
 impl Default for Camera3D {
     fn default() -> Self {
-        Self { fov: 70.0, near: 0.05, active: true, projection: CameraProjection3D::Perspective, height: 10.0 }
+        Self {
+            fov: 70.0,
+            near: 0.05,
+            active: true,
+            projection: CameraProjection3D::Perspective,
+            height: 10.0,
+            focal_length: None,
+            aperture: None,
+            focus_distance: 10.0,
+            bokeh_blades: 0,
+            motion_blur: 0.0,
+            vignette: 0.0,
+            chromatic_aberration: 0.0,
+            lens_dirt_intensity: 0.0,
+            lens_dirt_texture: AssetPath::default(),
+        }
     }
 }
 
 impl Camera3D {
     /// As the renderer takes it.
     pub fn projection(&self) -> Projection3D {
+        // Code can set what a document can't.
+        let length = self.focal_length.filter(|length| *length > 0.0);
         match self.projection {
-            CameraProjection3D::Perspective => Projection3D::Perspective { fov: self.fov },
+            CameraProjection3D::Perspective => Projection3D::Perspective { fov: length.map_or(self.fov, fov_of) },
             CameraProjection3D::Orthographic => Projection3D::Orthographic { height: self.height },
         }
     }
@@ -988,7 +1075,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
-    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for PlantField3D {

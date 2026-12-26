@@ -33,8 +33,8 @@ const TEXELS: f32 = 256.0;
 const BACK: f64 = 1.0;
 
 /// What is known of the ground below an emitter.
-struct Ground {
-    floor: Arc<Floor>,
+pub(super) struct Ground {
+    pub floor: Arc<Floor>,
     /// The cell whose height is in each place, and whether it is still right.
     of: Vec<IVec2>,
     right: Vec<bool>,
@@ -47,7 +47,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn new(cell: f32, side: i32, top: f32, layer: u32) -> Self {
+    pub fn new(cell: f32, side: i32, top: f32, layer: u32) -> Self {
         let count = (side * side) as usize;
         let floor = Floor { low: IVec2::ZERO, cell, side: side as u32, heights: vec![NO_GROUND; count] };
         // Nobody asks for this cell.
@@ -56,7 +56,7 @@ impl Ground {
     }
 
     /// Looks down on the cells around `middle` that nobody knows yet, or where something has changed.
-    fn look_down(&mut self, middle: Vec2, physics: &Physics3D, budget: &mut u32) {
+    pub fn look_down(&mut self, middle: Vec2, physics: &Physics3D, budget: &mut u32) {
         let (cell, side) = (self.floor.cell, self.floor.side as i32);
         let low = (middle / cell).floor().as_ivec2() - side / 2;
         let version = physics.ground_version();

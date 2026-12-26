@@ -181,5 +181,5 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     g.normal = normalize(normal);
-    fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost), s.to_eye);
+    fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);
 }

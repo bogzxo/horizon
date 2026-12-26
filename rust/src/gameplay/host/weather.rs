@@ -165,6 +165,12 @@ impl GameplayHost {
             }
         }
         self.set_weather(world, &mut known, last);
+        // One whose task is paused stands still, also if it belongs to something that is.
+        if let Some(now) = world.resources.get_mut::<WeatherNow>() {
+            for waiting in &self.state.weather.waiting {
+                now.hold(waiting.number, self.vm.stands_still(waiting.task));
+            }
+        }
         self.carry_out_strikes(world)?;
         if !matches!(self.vm.heap().object(view)?.get("_asked"), None | Some(Value::Null)) {
             self.vm.heap_mut().set_field(view, "_asked", Value::Null)?;

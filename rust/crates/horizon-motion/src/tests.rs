@@ -89,7 +89,7 @@ fn person(build: Build, name: impl Fn(Role) -> String) -> Rig {
         let seen = parent.map_or(places[at], |parent| places[parent].inverse() * places[at]);
         Joint { name: name(*role), parent: parent.map(|parent| parent as u32), rest: Placement::of(&seen) }
     };
-    Rig { joints: all.iter().enumerate().map(joint).collect(), bones: vec![], clips: vec![] }
+    Rig { joints: all.iter().enumerate().map(joint).collect(), bones: vec![], clips: vec![], beside: Default::default() }
 }
 
 fn mixamo(role: Role) -> String {
@@ -318,6 +318,54 @@ fn a_foot_that_stands_stays_where_it_is() {
     assert!(held < 0.01, "the foot slides by {held} m");
     assert!(loose > held * 3.0, "held {held}, loose {loose}");
     assert!(low < 0.65, "the hips only go down to {low} m");
+}
+
+#[test]
+fn toes_stay_on_the_ground_while_the_heel_goes_up() {
+    let from = motion(person(USUAL, mixamo));
+    let body = Body::of(&from.rig);
+    let wave = |time: f32| 0.5 - 0.5 * (time * TAU * 0.5).cos();
+    let (bent, heel) = (|time: f32| 0.9 * wave(time), |time: f32| 0.9 * wave(time));
+    // The toes are 14 cm in front of the ankle and 7 cm below it, and the ankle goes about them.
+    let ankle = |time: f32| Vec3::new(0.0, -0.07, 0.14) - Quat::from_rotation_x(heel(time)) * Vec3::new(0.0, -0.07, 0.14);
+    let clip = clip(
+        &from.rig,
+        &body,
+        2.0,
+        |time| ankle(time) + Vec3::Y * 0.9 * (bent(time).cos() - 1.0),
+        |role, time| match role {
+            Role::UpperLeg(_) => Quat::from_rotation_x(-bent(time)),
+            Role::LowerLeg(_) => Quat::from_rotation_x(bent(time)),
+            Role::Foot(_) => Quat::from_rotation_x(heel(time)),
+            _ => Quat::IDENTITY,
+        },
+    );
+    // Toes that lie nearly below the ankle, and ones far in front of it.
+    for front in [0.05, 0.14, 0.24] {
+        let mut rig = person(Build { thigh: 0.36, shin: 0.5, seed: 12, ..USUAL }, unreal);
+        let (own, rest) = (Body::of(&rig), at_rest(&rig.joints));
+        for side in SIDES {
+            let [foot, toes] = [Role::Foot(side), Role::Toes(side)].map(|role| own.get(role).unwrap());
+            let at = Vec3::from(rest[toes].translation).with_z(front);
+            rig.joints[toes].rest.translation = rest[foot].inverse().transform_point3(at);
+        }
+        let to = motion(rig);
+        let carried = carry_over(&from, &body, &clip, &to, &own, &Carry::default()).unwrap();
+        for side in SIDES {
+            let at = |time: f32, role: Role| Vec3::from(places(&to.rig, &carried, time)[own.get(role).unwrap()].translation);
+            let (first, flat) = (at(0.0, Role::Toes(side)), at(0.0, Role::Foot(side)));
+            let mut most = 0.0f32;
+            for step in 0..=60 {
+                let time = step as f32 / 30.0;
+                let went = at(time, Role::Toes(side)) - first;
+                assert!(went.length() < 0.012, "toes {front} m in front went {went} at {time} s");
+                most = most.max(at(time, Role::Foot(side)).y - flat.y);
+            }
+            // The ankle goes up around the toes, and comes down a little by it, since it is above them.
+            let up = front * heel(1.0).sin() - (flat.y - first.y) * (1.0 - heel(1.0).cos());
+            assert!(most > 0.6 * up, "toes {front} m in front: the ankle only went up by {most} m of {up} m");
+        }
+    }
 }
 
 /// The lowest joint of a hand, and where the hand and the elbow are.
@@ -975,8 +1023,43 @@ fn a_part_of_a_limb_that_somebody_mapped_is_hung_on_it() {
         assert_eq!(before.doubt(above), Some(Doubt::Beside(below)));
         assert!(before.says(above).starts_with(&format!("The {} isn't below this bone", below.says())), "{}", before.says(above));
         hang_together(&mut model, &by_hand);
-        assert!(!matches!(Mapping::of(&rig_of(&model), &by_hand).doubt(above), Some(Doubt::Beside(_) | Doubt::Reversed(_))));
+        let after = Mapping::of(&rig_of(&model), &by_hand).doubt(above);
+        // A hand that only its name tells may be a handle for one if it isn't where the arm ends, so somebody has to choose it too.
+        let is_beside = matches!(after, Some(Doubt::Beside(_) | Doubt::Reversed(_)));
+        assert_eq!(is_beside, share < 0.4, "{above:?} and {below:?} with {share}: {after:?}");
     }
+}
+
+#[test]
+fn a_limb_that_somebody_mapped_is_hung_together_without_hips() {
+    // Nobody can tell anything from the names, and the forearm hangs on the root.
+    let [arm, forearm] = [Role::UpperArm(Side::Left), Role::LowerArm(Side::Left)];
+    let mut rig = person(USUAL, mixamo);
+    let [upper, lower] = [arm, forearm].map(|role| joint_named(&rig, &mixamo(role)));
+    for (at, joint) in rig.joints.iter_mut().enumerate() {
+        joint.name = format!("Bone.{at:03}");
+    }
+    let places = at_rest(&rig.joints);
+    rig.joints[lower].parent = Some(0);
+    rig.joints[lower].rest = Placement::of(&(places[0].inverse() * places[lower]));
+    let node = |joint: &Joint| ImportedNode {
+        name: joint.name.clone(),
+        parent: joint.parent.map(|parent| parent as usize),
+        transform: joint.rest.matrix(),
+        mesh: None,
+        skin: None,
+    };
+    let skins = vec![ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] }];
+    let mut model = ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins, ..Default::default() };
+    let [is_arm, is_forearm] = [upper, lower].map(|at| rig.joints[at].name.clone());
+    let by_hand = ByHand::from([(arm, is_arm.clone()), (forearm, is_forearm.clone())]);
+    let said = hang_together(&mut model, &by_hand).expect("it is hung on the arm");
+    assert!(said.contains(&is_forearm), "{said}");
+    let after = rig_of(&model);
+    assert!(after.is_sound());
+    let forearm = joint_named(&after, &is_forearm);
+    assert_eq!(after.joints[forearm].parent, Some(joint_named(&after, &is_arm) as u32));
+    assert!(at_rest(&after.joints)[forearm].abs_diff_eq(places[lower], 1.0e-4), "it stays where it is");
 }
 
 #[test]
@@ -1100,7 +1183,7 @@ fn rig_of(model: &ImportedModel) -> Rig {
         parent: node.parent.map(|parent| parent as u32),
         rest: Placement::of(&node.transform),
     };
-    Rig { joints: model.nodes.iter().map(joint).collect(), bones: vec![], clips: model.clips.clone() }
+    Rig { joints: model.nodes.iter().map(joint).collect(), bones: vec![], clips: model.clips.clone(), ..Default::default() }
 }
 
 #[test]

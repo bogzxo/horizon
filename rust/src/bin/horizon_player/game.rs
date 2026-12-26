@@ -310,6 +310,11 @@ impl Player {
         if let Some((strength, seconds)) = host.take_rumble() {
             ctx.commands.rumble(strength, seconds);
         }
+        // Where it leads to another scene, that one is read behind the same cover.
+        self.way.skips = self.way.hears && (host.is_skipping() || self.way.skips && self.way.next.is_some());
+        if self.way.skips && self.way.next.is_none() {
+            ctx.commands.run_ahead(SceneTransition::fade(SKIPPING));
+        }
         if let Some(binder) = &mut self.input_binder {
             binder.listen(host.wants_button());
             if let Some(buttons) = host.take_buttons() {
@@ -392,7 +397,15 @@ impl Scene2DApp for Player {
             binder.point_in((!is_held).then_some(ctx.viewport), ctx.input);
         }
         #[cfg(feature = "scripting")]
-        self.go_to_next_scene(ctx);
+        {
+            self.go_to_next_scene(ctx);
+            // After a fault, or while a debugger holds a script, no tick says that it is over.
+            let goes_on = self.gameplay.as_ref().is_some_and(|host| host.borrow().is_skipping());
+            self.way.skips &= goes_on || self.way.next.is_some() || self.way.replaced;
+            if self.way.skips {
+                ctx.commands.run_ahead(SceneTransition::fade(SKIPPING));
+            }
+        }
     }
 
     #[cfg(feature = "scripting")]
@@ -560,6 +573,10 @@ const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(feature = "scripting")]
 const DISSOLVE: f32 = 0.2;
 
+/// Seconds in which the view goes black when somebody skips a cutscene, and comes back, taken together.
+#[cfg(feature = "scripting")]
+const SKIPPING: f32 = 0.4;
+
 /// What a game takes along from scene to scene, and where it is on its way to the next.
 #[cfg(feature = "scripting")]
 #[derive(Default)]
@@ -576,6 +593,8 @@ struct Way {
     /// Whether that one had the mouse locked, and this one hasn't said yet what it wants.
     brought_mouse: bool,
     next: Option<Next>,
+    /// Whether somebody skipped a cutscene, whose rest runs without being seen.
+    skips: bool,
     /// Whether another scene has been given to the engine to take this one's place.
     replaced: bool,
     /// Whether that has happened.

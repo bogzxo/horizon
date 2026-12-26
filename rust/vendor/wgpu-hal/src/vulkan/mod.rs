@@ -1846,7 +1846,7 @@ static REFUSALS: std::sync::Mutex<Vec<Refusal>> = std::sync::Mutex::new(Vec::new
 
 /// Horizon: takes the newest results for which wgpu gave something up, of all devices of the program.
 pub fn take_refusals() -> Vec<Refusal> {
-    core::mem::take(&mut *REFUSALS.lock().unwrap_or_else(|e| e.into_inner()))
+    mem::take(&mut *REFUSALS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Horizon: keeps the result for [`take_refusals`], with the line that called.

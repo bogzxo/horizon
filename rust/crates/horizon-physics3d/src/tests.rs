@@ -1,5 +1,7 @@
 //! Whole scenes, with characters on real prototype blocks.
 
+use std::collections::BTreeMap;
+
 use glam::{Quat, Vec3, Vec4};
 use horizon_blockout3d::{BlockShape, BlockSpec, ColliderPiece};
 use horizon_nature::SurfaceType;
@@ -864,6 +866,158 @@ fn queries_respect_layers_sensors_and_exclude() {
     scene.physics.sync(&scene.world);
     let hit = scene.physics.raycast(Vec3::ZERO, Vec3::X, 100.0, all).unwrap();
     assert_eq!((hit.entity, hit.distance), (second, 8.5));
+}
+
+/// What walks looks for its way on them, so each has to be there once, turned outwards and in the same order.
+#[test]
+fn the_ground_is_given_as_triangles() {
+    let mut scene = Scene::default();
+    let ground = scene.ground();
+    let mut still = Vec::new();
+    for (n, shape) in
+        [ColliderShape3D::Box, ColliderShape3D::Sphere, ColliderShape3D::Capsule, ColliderShape3D::Cylinder].into_iter().enumerate()
+    {
+        let turned = Pose3D { rotation: Quat::from_rotation_z(0.3), ..at(Vec3::new(n as f32 * 4.0, 3.0, 0.0)) };
+        let id = scene.entity("still", turned);
+        scene.world.add(id, Collider3D { shape, ..Default::default() });
+        still.push(id);
+    }
+    // Two triangles far from each other in one mesh.
+    let positions = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 1.0], [21.0, 0.0, 0.0]];
+    let geometry = scene.key(ShapeData::Mesh { positions: positions.into(), indices: [[0, 1, 2], [3, 4, 5]].into() });
+    let mesh = scene.entity("mesh", at(Vec3::new(-20.0, 2.0, 0.0)));
+    scene.world.add(mesh, BlockCollider3D { geometry, layer: 1 });
+    scene.crate_at(Vec3::new(0.0, 6.0, 0.0), 1.0);
+    scene.character(Vec3::new(4.0, 6.0, 0.0));
+    let sensor = scene.entity("sensor", at(Vec3::new(0.0, 6.0, 4.0)));
+    scene.world.add(sensor, Collider3D { sensor: true, ..Default::default() });
+    let other = scene.entity("another layer", at(Vec3::new(0.0, 6.0, 8.0)));
+    scene.world.add(other, Collider3D { layer: 2, ..Default::default() });
+    scene.physics.sync(&scene.world);
+
+    let all = |physics: &Physics3D, low: Vec3, high: Vec3| {
+        let mut found: Vec<(EntityId, [Vec3; 3])> = Vec::new();
+        physics.ground_triangles(low, high, GroundWanted { mask: 1, ..Default::default() }, |entity, corners| found.push((entity, corners)));
+        found
+    };
+    let everything = all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0));
+    let mut whose: Vec<_> = everything.iter().map(|(entity, _)| *entity).collect();
+    whose.dedup();
+    let mut expected = [&[ground, mesh], &still[..]].concat();
+    expected.sort_unstable();
+    assert_eq!(whose, expected);
+    for id in still {
+        let middle = scene.position(id);
+        let (mut volume, mut count) = (0.0, 0);
+        for (_, [a, b, c]) in everything.iter().filter(|(entity, _)| *entity == id) {
+            let outwards = (*b - *a).cross(*c - *a).dot((*a + *b + *c) / 3.0 - middle);
+            assert!(outwards > 0.0, "{id:?} has a triangle turned inwards");
+            volume += (*a - middle).dot((*b - middle).cross(*c - middle)) / 6.0;
+            count += 1;
+        }
+        assert!(volume > 0.3 && count >= 12, "{id:?} has a volume of {volume} in {count} triangles");
+    }
+
+    // Only what is near, and of the mesh only one of its triangles.
+    let near = all(&scene.physics, Vec3::new(-20.5, 1.5, -0.5), Vec3::new(-18.5, 2.5, 1.5));
+    assert_eq!(near.len(), 1);
+    assert_eq!(near[0].0, mesh);
+    assert!(near[0].1.iter().all(|corner| (corner.y - 2.0).abs() < 1e-5 && corner.x < -18.5));
+
+    // The same in a world that was put back.
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    for _ in 0..10 {
+        scene.step();
+    }
+    assert_eq!(all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0)), everything);
+    let mut fresh = Physics3D::new();
+    fresh.decode(&bytes, scene.physics.shapes()).expect("it decodes");
+    assert_eq!(all(&fresh, Vec3::splat(-50.0), Vec3::splat(50.0)), everything);
+}
+
+#[test]
+fn a_solid_can_be_had_with_layers_inside() {
+    let mut scene = Scene::default();
+    let tall = scene.entity("tall", at(Vec3::Y * 2.0));
+    scene.world.add(tall, Collider3D { size: Vec3::new(2.0, 4.0, 3.0), ..Default::default() });
+    scene.physics.sync(&scene.world);
+    let mut levels: BTreeMap<i32, f32> = BTreeMap::new();
+    let wanted = GroundWanted { spacing: 1.0, ..Default::default() };
+    scene.physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), wanted, |_, [a, b, c]| {
+        let up = (b - a).cross(c - a) * 0.5;
+        if a.y == b.y && b.y == c.y {
+            *levels.entry((a.y * 100.0).round() as i32).or_default() += up.y;
+        }
+    });
+    let levels: Vec<_> = levels.into_iter().map(|(level, up)| (level, (up * 100.0).round() as i32)).collect();
+    assert_eq!(levels, [(0, -600), (100, -600), (200, -600), (300, -600), (400, 600)]);
+}
+
+#[test]
+fn ground_that_changed_after_the_last_tick_is_known_after_going_back() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let wall = scene.entity("wall", at(Vec3::new(3.0, 1.0, 0.0)));
+    scene.world.add(wall, Collider3D::default());
+    scene.step();
+    let mut seen = Some(scene.physics.walk_seen());
+    let before = seen;
+    let count = |boxes: Option<Vec<(Vec3, Vec3)>>| boxes.map(|boxes| boxes.len());
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(0));
+
+    // It goes between two ticks, and there the snapshot is taken.
+    scene.world.destroy(wall);
+    scene.physics.sync(&scene.world);
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(1));
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(0));
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let mut again = Physics3D::new();
+    again.decode(&bytes, scene.physics.shapes()).expect("it decodes");
+    assert_eq!(count(again.walk_changes(&mut before.clone())), None, "it is another world");
+    let mut seen = None;
+    let changed = count(again.walk_changes(&mut seen));
+    // `Scene::step` has no tick of a world, so everything since the beginning is still to be told.
+    assert_eq!(changed, Some(3));
+    assert_eq!(count(again.walk_changes(&mut seen)), Some(0));
+}
+
+#[test]
+fn a_body_at_rest_is_in_the_way_until_somebody_moves_it() {
+    let mut scene = Scene::default();
+    let ground = scene.ground();
+    let body = scene.crate_at(Vec3::new(0.0, 0.5, 0.0), 1.0);
+    let platform = scene.entity("platform", at(Vec3::new(5.0, 1.0, 0.0)));
+    scene.world.add(platform, Collider3D::default());
+    scene.world.add(platform, RigidBody3D { kind: BodyKind3D::Kinematic, ..Default::default() });
+    let whose = |physics: &Physics3D, lying: bool| {
+        let mut whose = Vec::new();
+        let wanted = GroundWanted { lying, ..Default::default() };
+        physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), wanted, |entity, _| whose.push(entity));
+        whose.dedup();
+        whose
+    };
+    let mut seen = None;
+    for _ in 0..600 {
+        scene.step();
+    }
+    assert!(!scene.physics.walk_changes(&mut seen).expect("all of it is known").is_empty());
+    assert_eq!(whose(&scene.physics, false), [ground]);
+    assert_eq!(whose(&scene.physics, true), [ground, body, platform]);
+    scene.step();
+    assert_eq!(scene.physics.walk_changes(&mut seen), Some(Vec::new()), "nothing happens");
+
+    // The platform goes up, and somebody kicks the crate.
+    scene.world.entity_mut(platform).unwrap().transform3d_mut().unwrap().position.y = 1.2;
+    scene.physics.push(body, Vec3::X * 20.0, None);
+    scene.step();
+    assert_eq!(scene.physics.walk_changes(&mut seen).map(|boxes| boxes.len()), Some(2));
+    assert_eq!(whose(&scene.physics, true), [ground]);
+    for _ in 0..40 {
+        scene.step();
+    }
+    assert!(whose(&scene.physics, true).contains(&platform));
 }
 
 #[test]
@@ -2049,8 +2203,9 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     };
     let (parts, mask) = ((0..3).map(part).collect(), ALL_LAYERS);
     let (tone, settle_time, damping) = (0.0, 0.0, 2.0);
-    let (brace, arms) = (0.0, [None; 2]);
-    Ragdoll3DSetup { parts, pair: None, mass: 30.0, friction: 0.6, settle_strength: tone, settle_time, brace_strength: brace, arms, damping, layer: 1, mask, carrier }
+    let (brace, arms, legs) = (0.0, [None; 2], [None; 2]);
+    let (pair, mass, friction, layer) = (None, 30.0, 0.6, 1);
+    Ragdoll3DSetup { parts, pair, mass, friction, settle_strength: tone, settle_time, brace_strength: brace, arms, buckle_strength: 0.0, legs, damping, layer, mask, carrier }
 }
 
 /// Goes on for so many ticks and says by how much the energy of somebody limp grew at most, above the least that there has

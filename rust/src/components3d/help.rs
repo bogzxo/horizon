@@ -4,17 +4,21 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 16] = [
+const SOURCES: [&str; 20] = [
     include_str!("../components3d.rs"),
+    include_str!("breaking.rs"),
     include_str!("plant_field.rs"),
     include_str!("plant_kind.rs"),
     include_str!("ground.rs"),
     include_str!("animator.rs"),
     include_str!("attachment.rs"),
     include_str!("limbs.rs"),
+    include_str!("locomotion.rs"),
     include_str!("particles.rs"),
     include_str!("ragdoll.rs"),
     include_str!("steps.rs"),
+    include_str!("nav_mesh.rs"),
+    include_str!("nav_mesh_agent.rs"),
     include_str!("../../crates/horizon-physics3d/src/components.rs"),
     include_str!("../../crates/horizon-physics3d/src/joints.rs"),
     include_str!("../../crates/horizon-nature/src/water.rs"),

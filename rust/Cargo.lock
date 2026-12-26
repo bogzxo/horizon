@@ -2134,6 +2134,7 @@ dependencies = [
  "horizon-tooling",
  "horizon-tween",
  "horizon-ui",
+ "horizon-walk",
  "image",
  "intel_tex_2",
  "js-sys",
@@ -2201,6 +2202,7 @@ dependencies = [
  "glam 0.34.3",
  "horizon-mesh3d",
  "horizon-nanite",
+ "libm",
  "rapier3d",
  "serde",
  "thiserror 2.0.21",
@@ -2568,6 +2570,17 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "horizon-walk"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "horizon-core",
+ "navmesh-rs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3329,6 +3342,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "navmesh-rs"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3dbfbc65df3899b7c443257c3cde86a313bb38fa4354e5c26352f0bc265dc530"
+dependencies = [
+ "libm",
+ "sha2",
 ]
 
 [[package]]

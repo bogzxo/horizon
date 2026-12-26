@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use horizon_nature::{Happening, Happenings, What, WeatherNow, turns};
+use horizon_nature::{Happening, Happenings, SurfaceType, WeatherNow, What, turns};
 use horizon_scene::{Context, EntityId, World};
 
 use crate::solver::{Source, State};
@@ -46,6 +46,9 @@ impl Physics3D {
             state.write_back(world);
             state.tell_blows(world, kinds);
             state.tell_splashes(world);
+            state.tell_breaks(world, kinds);
+            state.ground.end_tick();
+            state.laid.end_tick();
         }));
         if let Some(physics) = world.resources.get_mut::<Self>() {
             physics.state = Some(state);
@@ -121,6 +124,24 @@ impl State {
         }
         blows.clear();
         self.blows = blows;
+    }
+
+    /// The same for what has broken and for explosions.
+    fn tell_breaks(&self, world: &mut World, kinds: Option<Kinds3D>) {
+        if self.breaks.is_empty() && self.explosions.is_empty() || !world.resources.contains::<Happenings>() {
+            return;
+        }
+        for one in &self.explosions {
+            let (what, made_of) = (What::Explosion, SurfaceType::Auto);
+            let told = Happening { what, place: one.at, size: one.radius, strength: one.impulse, made_of, on: None, by: None };
+            world.resources.get_or_default::<Happenings>().tell(told);
+        }
+        for one in &self.breaks {
+            let made_of = kinds.map(|kinds| kinds(world, one.entity, Some(one.point))).unwrap_or_default();
+            let on = Some(one.entity);
+            let told = Happening { what: What::Break, place: one.point, size: one.size, strength: one.impulse, made_of, on, by: one.by };
+            world.resources.get_or_default::<Happenings>().tell(told);
+        }
     }
 }
 

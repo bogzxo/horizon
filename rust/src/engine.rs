@@ -338,11 +338,15 @@ enum Step {
     Swap,
     /// The new scene is covered until it has been drawn whole.
     Holding,
+    /// The scene is covered, and its ticks follow each other as fast as they can. See [`SceneCommands::run_ahead`].
+    Running,
     /// The cover comes off, `elapsed` seconds in.
     Uncovering,
 }
 struct Fade {
     change: Option<Change>,
+    /// Whether the scene stays and only runs ahead under the cover.
+    ahead: bool,
     spec: TransitionSpec2D,
     step: Step,
     elapsed: f32,
@@ -350,6 +354,8 @@ struct Fade {
 impl Fade {
     /// The longest a new scene is held covered while it reports itself unfinished.
     const MAX_HOLD: f32 = 0.5;
+    /// How long the ticks of a scene that runs ahead go on before the window gets its next frame and hears of its events.
+    const AHEAD: Duration = Duration::from_millis(50);
     /// The longest the cover stands still for a 3D scene that loads. The loading picture takes its place, until the scene is
     /// whole.
     #[cfg(feature = "nanite")]
@@ -367,7 +373,7 @@ impl Fade {
                 (self.spec.out_curve.apply(raw), false)
             }
             Step::LastFrame | Step::Swap => (1., false),
-            Step::Holding => (1., true),
+            Step::Holding | Step::Running => (1., true),
             Step::Uncovering => {
                 let raw = (self.elapsed / self.spec.in_time.max(f32::EPSILON)).clamp(0., 1.);
                 (1. - self.spec.in_curve.apply(raw), true)
@@ -509,6 +515,8 @@ pub struct SceneCommands {
     pub(crate) surface_requests: VecDeque<(u64, SurfaceCommand)>,
     surface_request_id: u64,
     pending: VecDeque<(Change, Option<SceneTransition>)>,
+    /// What a scene covers itself with that wants to run ahead, since that was looked at last.
+    ahead: Option<SceneTransition>,
     /// The transition [`SceneCommands::set_scene`] goes through, as C# `SceneManager.Transition`.
     /// `None` is a hard cut. `replace`, `push` and `pop` take their own.
     pub transition: Option<SceneTransition>,
@@ -751,6 +759,17 @@ impl SceneCommands {
     ) {
         self.pending
             .push_back((Change::PushPreloaded(TypeId::of::<T>(), below), transition))
+    }
+    /// Lets the ticks of the scene follow each other as fast as they can, without a frame for each of them, behind a cover
+    /// that comes and goes as `transition` says. They are the ticks it would have had anyway, and only the clock is left
+    /// behind. For what somebody doesn't want to look at, but which has to happen.
+    ///
+    /// A scene says so in every [`update`](Scene::update), and is uncovered as soon as it doesn't. In a frame the ticks go on
+    /// for as long as each says so again, from [`fixed_step_captured`](Scene::fixed_step_captured) or `fixed_update`. While
+    /// the cover comes they go as always. A change of scenes that is asked for meanwhile is made under the same cover.
+    pub fn run_ahead(&mut self, transition: SceneTransition) {
+        self.ahead = Some(transition);
+        self.request_redraw();
     }
     /// A change inside the scene on screen made through a transition, as a change of
     /// scene would be: the scene is covered, `while_covered` runs with the
@@ -2022,6 +2041,7 @@ impl GameEngine {
     /// through a transition covers the old scene first, the swap is made at the
     /// start of the tick after the old scene's last frame (see [`Step`]).
     fn changes(&mut self, dt: f32) {
+        let ahead = self.scenes.commands.ahead.take();
         if self.scenes.fade.is_none()
             && let Some((change, transition)) = self.scenes.commands.pending.pop_front()
         {
@@ -2044,6 +2064,7 @@ impl GameEngine {
                     }
                     self.scenes.fade = Some(Fade {
                         change: Some(change),
+                        ahead: false,
                         spec,
                         step: if spec.out_time > 0. {
                             Step::Covering
@@ -2058,6 +2079,7 @@ impl GameEngine {
                     self.apply(change);
                     self.scenes.fade = Some(Fade {
                         change: None,
+                        ahead: false,
                         spec: transition.spec,
                         step: Step::Holding,
                         elapsed: 0.,
@@ -2065,6 +2087,12 @@ impl GameEngine {
                 }
                 None => self.apply_timed(change, dt),
             }
+        }
+        if self.scenes.fade.is_none()
+            && let Some(SceneTransition { spec }) = ahead
+        {
+            let step = if spec.out_time > 0. { Step::Covering } else { Step::LastFrame };
+            self.scenes.fade = Some(Fade { change: None, ahead: true, spec, step, elapsed: 0. });
         }
         if let Some(mut fade) = self.scenes.fade.take() {
             let mut over = false;
@@ -2079,8 +2107,17 @@ impl GameEngine {
                     if let Some(change) = fade.change.take() {
                         self.apply(change);
                     }
-                    fade.step = Step::Holding;
+                    fade.step = if fade.ahead { Step::Running } else { Step::Holding };
                     fade.elapsed = 0.;
+                }
+                Step::Running => {
+                    // The scene is covered already, so the next one can take its place at once.
+                    if let Some((change, _)) = self.scenes.commands.pending.pop_front() {
+                        self.scenes.sounds_go = fade.spec.in_time;
+                        self.apply(change);
+                        fade.step = Step::Holding;
+                        fade.elapsed = 0.;
+                    }
                 }
                 Step::Uncovering => {
                     fade.elapsed += dt;
@@ -2282,6 +2319,10 @@ impl GameEngine {
         #[cfg(not(feature = "nanite"))]
         let waits = false;
         let paused = self.scenes.paused || waits;
+        if paused && !single {
+            // Nothing runs, so nothing is to be covered. There may be a menu.
+            self.stop_running_ahead();
+        }
         let scaled = if single {
             self.physics.step_seconds() as f32
         } else if paused {
@@ -2311,12 +2352,20 @@ impl GameEngine {
             }
             lap.record(&mut self.loops, Loop::Update);
             let lap = Lap::start(&self.loops);
+            if self.scenes.commands.ahead.is_none() {
+                self.stop_running_ahead();
+            }
+            // Behind the cover of a scene that runs ahead the clock says nothing about its ticks.
+            let is_ahead = !single && self.scenes.fade.as_ref().is_some_and(|fade| fade.step == Step::Running);
+            let until = is_ahead.then(|| web_time::Instant::now() + Fade::AHEAD);
             let steps = if single {
                 1
+            } else if is_ahead {
+                usize::MAX
             } else {
                 self.physics.advance(scaled as f64)
             };
-            self.last_steps = steps;
+            self.last_steps = if is_ahead { 0 } else { steps };
             let step = self.physics.step_seconds() as f32;
             // A catch-up tick must not replay a click or a text edit.
             let steady = (steps > 1).then(|| {
@@ -2333,6 +2382,17 @@ impl GameEngine {
                 }
             }
             'steps: for turn in 0..steps {
+                if let Some(until) = until
+                    && turn > 0
+                    && (self.scenes.commands.ahead.is_none() || web_time::Instant::now() >= until)
+                {
+                    break;
+                }
+                if until.is_some() {
+                    self.last_steps = turn + 1;
+                }
+                // The last tick says whether there is more to run ahead to.
+                self.scenes.commands.ahead = None;
                 for i in 0..self.scenes.layers.len() {
                     if !self.scenes.layers[i].below.updates() {
                         continue;
@@ -2355,6 +2415,13 @@ impl GameEngine {
                         if ctx.commands.hold {
                             break 'steps;
                         }
+                    }
+                    #[cfg(feature = "nanite")]
+                    if until.is_some()
+                        && let Some(sounds) = ctx.world.resources.get_mut::<crate::sound3d::SoundRequests3D>()
+                    {
+                        // Nobody hears a minute of steps at once.
+                        sounds.forget_placed();
                     }
                 }
             }
@@ -2509,6 +2576,15 @@ impl GameEngine {
         self.input.end_frame();
         self.frame = frame;
         &self.frame
+    }
+
+    /// Uncovers a scene that has run ahead as far as it wanted to.
+    fn stop_running_ahead(&mut self) {
+        if let Some(fade) = self.scenes.fade.as_mut().filter(|fade| fade.step == Step::Running) {
+            (fade.step, fade.elapsed) = (Step::Holding, 0.);
+            #[cfg(feature = "nanite")]
+            self.scenes.commands.cut_3d();
+        }
     }
 
     /// The scene that is seen in 3D: the topmost one that is drawn and has an active camera. A frame has
@@ -2826,6 +2902,103 @@ mod transition_tests {
         assert!(heard(&mixer, 0.01) > 0.0);
         heard(&mixer, 0.05);
         assert_eq!(mixer.playing(), 0);
+    }
+
+    /// A scene that wants to be at a certain tick without anybody looking on until then.
+    struct Ahead {
+        ticks: u32,
+        to: u32,
+        next: bool,
+    }
+    impl Ahead {
+        fn ask(&self, ctx: &mut SceneContext<'_>) {
+            if self.ticks < self.to {
+                ctx.commands.run_ahead(SceneTransition::fade(0.2));
+            }
+        }
+    }
+    impl Scene for Ahead {
+        fn update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+            self.ask(ctx);
+        }
+        fn fixed_update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+            self.ticks += 1;
+            ctx.resources.insert(self.ticks);
+            self.ask(ctx);
+            if self.ticks == self.to && self.next {
+                ctx.commands.replace(Ahead { ticks: 0, to: 0, next: false }, Some(SceneTransition::crossfade(0.3)));
+            }
+        }
+    }
+
+    fn step_of(engine: &GameEngine) -> Option<Step> {
+        engine.scenes.fade.as_ref().map(|fade| fade.step)
+    }
+
+    #[test]
+    fn a_scene_runs_ahead_behind_a_cover_and_no_tick_further_than_it_wants() {
+        const FRAME: f32 = 1.0 / 60.0;
+        let mut engine = GameEngine::default();
+        engine.start(Ahead { ticks: 0, to: 5_000, next: false });
+        engine.tick(FRAME);
+        engine.tick(FRAME);
+        assert_eq!(step_of(&engine), Some(Step::Covering));
+        let ticks = |engine: &GameEngine| *engine.resources.get::<u32>().unwrap();
+        let mut frames = 0;
+        while step_of(&engine) != Some(Step::Uncovering) {
+            let (before, is_running) = (ticks(&engine), step_of(&engine) == Some(Step::Running));
+            engine.tick(FRAME);
+            if !is_running && step_of(&engine) != Some(Step::Running) {
+                assert!(ticks(&engine) <= before + 2, "while the cover comes the ticks go as always");
+            }
+            assert!(engine.frame.presentation.transition.is_some());
+            frames += 1;
+            assert!(frames < 3_000, "it is at tick {} in {:?}", ticks(&engine), step_of(&engine));
+        }
+        assert!((5_000..5_004).contains(&ticks(&engine)), "it went on to {}", ticks(&engine));
+        for _ in 0..20 {
+            engine.tick(FRAME);
+        }
+        assert_eq!(step_of(&engine), None);
+        assert!(ticks(&engine) < 5_030, "the clock counts again");
+    }
+
+    #[test]
+    fn the_next_scene_comes_under_the_cover_of_the_one_that_ran_ahead() {
+        let mut engine = GameEngine::default();
+        engine.start(Ahead { ticks: 0, to: 600, next: true });
+        let mut steps = Vec::new();
+        for _ in 0..600 {
+            engine.tick(1.0 / 60.0);
+            let step = step_of(&engine);
+            if steps.last() != Some(&step) {
+                steps.push(step);
+            }
+            if steps.len() > 3 && step.is_none() {
+                break;
+            }
+        }
+        let uncovered = steps.iter().filter(|step| **step == Some(Step::Uncovering)).count();
+        assert_eq!(uncovered, 1, "nobody sees the old scene again: {steps:?}");
+        assert!(*engine.resources.get::<u32>().unwrap() < 100, "the next one began");
+    }
+
+    #[test]
+    fn a_scene_that_is_paused_while_it_runs_ahead_is_uncovered() {
+        let mut engine = GameEngine::default();
+        engine.start(Ahead { ticks: 0, to: u32::MAX, next: false });
+        for _ in 0..200 {
+            engine.tick(1.0 / 60.0);
+            if step_of(&engine) == Some(Step::Running) {
+                break;
+            }
+        }
+        assert_eq!(step_of(&engine), Some(Step::Running));
+        engine.scenes.commands.pause_request = Some(true);
+        for _ in 0..30 {
+            engine.tick(1.0 / 60.0);
+        }
+        assert_eq!(step_of(&engine), None);
     }
 
     #[test]

@@ -34,7 +34,7 @@ use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS,
 use crate::mesh3d::RasterClass;
 use crate::mesh3d::rig::Rig;
 use crate::page::is_root;
-use crate::payload::{BRICK_TRIANGLES, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
+use crate::payload::{BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
 use crate::{
     Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
     ROOT_ERROR, SdfVolume,
@@ -121,7 +121,8 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         return Err(refuse(damaged("bones", "the header names other bones than there are")));
     }
     if let Some(rig) = &mesh.rig {
-        let bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        let mut bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
         file.extend(&bytes);
         file.resize(file.len().next_multiple_of(4), 0);
@@ -301,10 +302,12 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
     let length = from.word(SECTION)? as usize;
-    let bytes = from.take(length, SECTION)?;
+    let mut bytes = from.take(length, SECTION)?;
     // Without a limit a damaged length inside would ask for more memory than there is.
     let options = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(length as u64);
-    let rig: Rig = options.deserialize(bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    let mut rig: Rig = options.deserialize_from(&mut bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    // Whatever comes after the rig is not for this crate to judge.
+    rig.beside = bytes.to_vec();
     from.take(length.next_multiple_of(4) - length, SECTION)?;
     if rig.bones.len() != bones as usize || !rig.is_sound() {
         return Err(damaged(SECTION, "they do not fit together"));
@@ -523,10 +526,10 @@ fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result
     }
     if header.layout_bits & CLUSTER_BRICKS != 0 {
         let end = words_of(header);
-        let bricks = words.get(end - cluster.triangle_count() / BRICK_TRIANGLES * 4..end).unwrap_or_default();
-        let is_there = |brick: &[u32; 4]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
+        let bricks = words.get(end - cluster.triangle_count() / BRICK_TRIANGLES * BRICK_WORDS..end).unwrap_or_default();
+        let is_there = |brick: &[u32; BRICK_WORDS]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
         let limit = |at: usize| u32::from(cluster.triangle(at * BRICK_TRIANGLES).material_slot) < 16;
-        if (0..).zip(bricks.as_chunks::<4>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
+        if (0..).zip(bricks.as_chunks::<BRICK_WORDS>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
             return Err("has a brick with a material slot that is not there");
         }
     }
