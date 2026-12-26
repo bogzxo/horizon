@@ -106,6 +106,10 @@ mod kinds;
 use names::Names;
 use kinds::Kinds;
 #[cfg(feature = "nanite")]
+use super::project::EnvironmentFile;
+#[cfg(feature = "nanite")]
+mod blends;
+#[cfg(feature = "nanite")]
 mod breaking;
 #[cfg(feature = "nanite")]
 mod locomotion;
@@ -607,6 +611,9 @@ pub(crate) struct State {
     was_skipped: bool,
     #[cfg(feature = "nanite")]
     weather: weather::Weathering,
+    /// The presets that the environment goes over to, the one that was asked for last at the end.
+    #[cfg(feature = "nanite")]
+    blends: Vec<blends::Blend>,
     /// The orders for figures whose tasks go on.
     #[cfg(feature = "nanite")]
     orders: Vec<locomotion::Ordered>,
@@ -746,6 +753,9 @@ pub struct GameplayHost {
     sources: Vec<ScriptSource>,
     catalog: Catalog,
     registry: Registry,
+    /// The presets of the project for its environment.
+    #[cfg(feature = "nanite")]
+    environments: Vec<EnvironmentFile>,
     assets: Option<SceneAssets>,
     codecs: Option<SnapshotCodecs>,
     globals: Globals,
@@ -1478,6 +1488,8 @@ impl GameplayHost {
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
         let rules = Rules::of(&project)?;
+        #[cfg(feature = "nanite")]
+        let environments = project.environments.clone();
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
@@ -1531,6 +1543,15 @@ impl GameplayHost {
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
         #[cfg(feature = "nanite")]
+        if is_3d {
+            let heap = vm.heap_mut();
+            let table = heap.alloc_object()?;
+            let files: Vec<_> = environments.iter().map(|file| (file.name.clone(), file.path.clone())).collect();
+            name_prefabs(heap, table, &files)?;
+            close(heap, table, "environments")?;
+            heap.set_field(globals.anchor, "environments", Value::Object(table))?;
+        }
+        #[cfg(feature = "nanite")]
         {
             space.hands.borrow_mut().explosions = globals.explosions;
         }
@@ -1544,6 +1565,8 @@ impl GameplayHost {
             sources,
             catalog,
             registry,
+            #[cfg(feature = "nanite")]
+            environments,
             assets,
             codecs: Some(codecs),
             globals,
@@ -1918,6 +1941,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.run_weather(world);
+            self.run_blends(world, dt);
             self.run_orders(world);
             self.run_animation_events(world);
             self.run_navigation(world);
@@ -1984,6 +2008,8 @@ impl GameplayHost {
         {
             let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
+            let done = self.carry_out_blends(world);
+            self.trap(done, "environment", None)?;
             let done = self.carry_out_orders(world);
             self.trap(done, "locomotion", None)?;
             let done = self.carry_out_navigation(world);
@@ -1999,7 +2025,7 @@ impl GameplayHost {
     fn hold_requests(&mut self) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather().and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            let held = self.hold_weather().and_then(|()| self.hold_blends()).and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
             let held = held.and_then(|()| self.hold_animation_events());
             self.trap(held, "requests", None)?;
         }

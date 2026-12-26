@@ -33,6 +33,7 @@ mod attachment;
 mod breaking;
 mod camera;
 pub(crate) mod day;
+mod preset;
 mod environment;
 mod ground;
 mod help;
@@ -61,6 +62,7 @@ pub use environment::{
     Environment3D, EnvironmentBloom3D, EnvironmentExposure3D, EnvironmentFog3D, EnvironmentGi3D, EnvironmentGrading3D, EnvironmentSky3D,
 };
 pub use day::{DayPhase, sun_height};
+pub use preset::{EnvironmentPreset3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};

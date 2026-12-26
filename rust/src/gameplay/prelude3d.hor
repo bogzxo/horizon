@@ -212,6 +212,13 @@ func make_audio_view3d(): AudioView3D => AudioView3D();
 // The scene's Environment3D. The host fills it and its groups, and makes an environment for a scene that has none.
 class EnvironmentView3D { public:
     var day_phase: dynamic = null;
+    // The last one first.
+    var _blends: dynamic = null;
+    func blend_to(preset: dynamic, time: dynamic): dynamic {
+        let task = all();
+        this._blends = new { preset: preset, time: time, task: task, before: this._blends };
+        return task;
+    }
 }
 var environment = EnvironmentView3D();
 // How a frame is rendered.

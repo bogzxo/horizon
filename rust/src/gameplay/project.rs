@@ -350,6 +350,16 @@ impl PackSource {
     }
 }
 
+/// A preset for the environment, `environments/storm.environment.hor`.
+#[cfg(feature = "nanite")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvironmentFile {
+    /// What scripts call it, which is the first part of the file's name.
+    pub name: String,
+    pub path: String,
+    pub preset: crate::components3d::EnvironmentPreset3D,
+}
+
 /// The scripts and prefabs of a project, and the names it gives things.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptProject {
@@ -360,6 +370,9 @@ pub struct ScriptProject {
     pub prefabs: Vec<(String, String)>,
     /// The same of the scenes, for `change_scene`.
     pub scenes: Vec<(String, String)>,
+    /// The presets for the environment of a scene, by their files. Scripts find them behind `environments.`.
+    #[cfg(feature = "nanite")]
+    pub environments: Vec<EnvironmentFile>,
     /// Whether one of its scenes or prefabs is in 3D, which gives scripts what
     /// [`schema::D3`](hidl_compiler::gameplay::schema::D3) lists.
     pub is_3d: bool,
@@ -426,6 +439,8 @@ impl ScriptProject {
             unreadable,
             prefabs,
             scenes,
+            #[cfg(feature = "nanite")]
+            environments: Vec::new(),
             is_3d,
             layers: project_layers(&manifest),
             tags: manifest_list(&manifest, "tags"),

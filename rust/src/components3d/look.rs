@@ -64,7 +64,10 @@ pub struct LookFiles3D {
 
 /// The files that this entity names.
 pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
-    let tables = entity.components::<Environment3D>().map(|world| (LookKind::Table, &world.grading.lut));
+    let tables = entity.components::<Environment3D>().flat_map(|world| {
+        let before = world.grading.lut_before.iter().map(|(path, _)| path);
+        before.chain([&world.grading.lut]).map(|path| (LookKind::Table, path))
+    });
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     tables.chain(masks).filter(|(_, path)| !path.is_empty())
 }
@@ -115,8 +118,12 @@ impl Environment3D {
     /// What it does to the finished colours. A table counts as soon as `files` has it.
     pub fn look(&self, files: Option<&LookFiles3D>) -> Look3D {
         let grading = &self.grading;
-        let share = grading.lut_intensity.clamp(0.0, 1.0);
-        let table = files.filter(|_| share > 0.0).and_then(|files| files.table(&grading.lut));
+        let table = |path: &AssetPath, share: f32| {
+            let share = share.clamp(0.0, 1.0);
+            let table = files.filter(|_| share > 0.0)?.table(path)?;
+            Some(TableShare { table, share })
+        };
+        let before = grading.lut_before.as_ref().and_then(|(path, share)| table(path, *share));
         Look3D {
             lift: grading.lift,
             // The renderer divides by it, and code can set what makes no sense.
@@ -124,7 +131,7 @@ impl Environment3D {
             gain: grading.gain.max(glam::Vec3::ZERO),
             saturation: grading.saturation.max(0.0),
             contrast: grading.contrast.max(0.0),
-            tables: [table.map(|table| TableShare { table, share }), None],
+            tables: [table(&grading.lut, grading.lut_intensity), before],
         }
     }
 }
@@ -188,6 +195,10 @@ mod tests {
         assert_eq!(look, environment.look(Some(&files)), "the same table each time, so that it is baked once");
         let mask = camera.lens(Some(&files)).dirt_mask.unwrap();
         assert_eq!((mask.0.size(), mask.0.shades()), ([2, 1], &[10, 200][..]));
+        // On the way to a scene without one, half of it is left.
+        let grading = EnvironmentGrading3D { lut_before: Some((AssetPath::new("warm.cube"), 0.25)), ..Default::default() };
+        let look = Environment3D { grading, ..Default::default() }.look(Some(&files));
+        assert_eq!((look.tables[0].is_none(), look.tables[1].as_ref().unwrap().share), (true, 0.25));
         assert!(LookFile::read(b"LUT_3D_SIZE 2\n0 0 0\n", LookKind::Table).is_err_and(|why| why.contains('8')));
         assert!(LookFile::read(b"no picture", LookKind::Dirt).is_err());
     }

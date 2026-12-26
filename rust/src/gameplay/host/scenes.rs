@@ -318,6 +318,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.give_up_weather()?;
+            self.give_up_blends()?;
             self.give_up_orders()?;
             self.give_up_navigation()?;
             self.give_up_animation_events()?;
