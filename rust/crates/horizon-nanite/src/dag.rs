@@ -221,6 +221,8 @@ pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Resu
         (!share.is_empty()).then(|| Mutex::new(share))
     })
     .collect();
+    // Where the first round begins.
+    jobs.reaches(0.2);
     let leaves = collect(jobs, shares.len(), move |job| {
         let own = std::mem::take(&mut *shares[job].lock().unwrap_or_else(PoisonError::into_inner));
         let leaf = |faces: Vec<Face>| {
