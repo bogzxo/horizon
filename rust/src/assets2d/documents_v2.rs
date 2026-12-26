@@ -952,8 +952,8 @@ mod tests {
     #[test]
     fn an_entry_ends_with_a_comma() {
         for (body, says) in [
-            ("position: (0, 0) size: (1, 1)", "1:31: Expected ','"),
-            ("position: (0, 0); size: (1, 1)", "1:31: "),
+            ("position: (0, 0) size: (1, 1)", "1:37: Expected ','"),
+            ("position: (0, 0); size: (1, 1)", "1:37: "),
             ("Sprite2D a { visible: true tint: 0 }", "1:47: Expected ','"),
             ("entity b {} entity c {}", "1:32: Expected ','"),
             ("position: vec(0, 0)", "1:31: "),

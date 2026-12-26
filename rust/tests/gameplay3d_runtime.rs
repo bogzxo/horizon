@@ -225,12 +225,34 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("float", _) if name == "distance" => "9.0".into(),
         ("float", _) => "0.5".into(),
         ("bool", _) => "true".into(),
-        ("layer", _) => "world".into(),
+        ("layers", _) => "world".into(),
+        // A component of the scene, such as the path to follow.
+        (part, _) if D3.component(part).is_some() => format!("scene.Has{part}.part"),
         ("tag", _) => "player".into(),
         ("component", _) => "Mark".into(),
         ("angle", _) => "30deg".into(),
         other => panic!("what is a {other:?}"),
     }
+}
+
+/// The components of the table that this engine has. `the_table_and_the_registry_have_the_same_components` names those that it
+/// lacks, and one of them must not keep the others from being tried.
+fn components_here() -> Vec<&'static Component> {
+    let registry = Registry::standard();
+    D3.components.iter().filter(|component| registry.is_registered(component.name)).collect()
+}
+
+/// The same for a scene with every component and a script that calls every function.
+fn without_what_is_missing(mut scene: String, mut calls: String) -> (String, String) {
+    let here = components_here();
+    let lines = |text: &str, not: &str| text.split_inclusive('\n').filter(|line| !line.contains(not)).collect::<String>();
+    for name in D3.components.iter().map(|component| component.name).filter(|name| here.iter().all(|here| here.name != *name)) {
+        let part = name.to_lowercase();
+        scene = lines(&scene, &format!(" {name} {part} "));
+        calls = calls.replace(&format!("{part}: {name}, "), "").replace(&format!(", {part}: {name} "), " ");
+        calls = lines(&calls, &format!(" me.{part}."));
+    }
+    (scene, calls)
 }
 
 /// Lines that read every member of `on`, write what can be written, and call every method. What is not there is
@@ -322,7 +344,7 @@ fn whole_table() -> Files {
     }
     let mut scene = String::from("entity Floor { layer: world, PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
     let _ = writeln!(scene, "entity Probe {{ position: (0, 6, 0), tags: [player], Probe probe {{}}, entity Child {{ tags: [crate] }} }}");
-    for component in D3.components {
+    for component in components_here() {
         let name = component.name;
         let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), tags: [crate], {name} part {{}} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
@@ -466,7 +488,7 @@ fn host_binds_every_schema_entry() {
 #[test]
 fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
     let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\n"), 0);
-    for component in D3.components {
+    for component in components_here() {
         let name = component.name;
         let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), {name} part {{}} }}");
         for method in component.members.iter().filter(|m| m.kind == MemberKind::Method) {
@@ -500,9 +522,9 @@ fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
 fn the_script_that_calls_everything_runs_to_its_end() {
     for is_3d in [false, true] {
         let world = if is_3d { "3d" } else { "2d" };
-        let scene = schema::every_part(is_3d);
+        let (scene, calls) = without_what_is_missing(schema::every_part(is_3d), schema::every_call(is_3d));
         let mut files = Files::new(&[
-            ("scripts/Calls.hor", &schema::every_call(is_3d)),
+            ("scripts/Calls.hor", &calls),
             ("scenes/Main.scene.hor", &scene),
             ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
             ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
@@ -575,16 +597,16 @@ fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
     for (scene, line, why) in [
         (flat, "it.look.order = 3;", "Sprite2D has no member 'order'. Did you mean 'order_in_layer'?"),
         (flat, "this.seen = it.look.tnit;", "Sprite2D has no member 'tnit'. Did you mean 'tint'?"),
-        (flat, "it.position = vec2(1, 1);", &format!("'A' {at}")),
-        (flat, "it.pose.position = vec2(1, 1);", &format!("Pose {at}")),
+        (flat, "it.at = vec2(1, 1);", &format!("'A' {at}")),
+        (flat, "it.pose.at = vec2(1, 1);", &format!("Pose {at}")),
         (flat, "it.score = 1;", "'A' has no member 'score'."),
         (flat, "scene.score = 1;", "scene has no member 'score'."),
         (flat, "nodes.score = 1;", "nodes has no member 'score'."),
         (flat, "var pad = input; pad.jump = true;", "input has no member 'jump'."),
         (flat, "var all = world; all.score = 1;", "world has no member 'score'."),
         (flat, "scene.Probe.purse.coisn = 1;", "Purse has no member 'coisn'. Did you mean 'coins'?"),
-        (deep, "it.transform.position = vec3(3, 1, 0);", &format!("Transform3D {at}")),
-        (deep, "this.seen = it.transform.position;", &format!("Transform3D {at}")),
+        (deep, "it.transform.at = vec3(3, 1, 0);", &format!("Transform3D {at}")),
+        (deep, "this.seen = it.transform.at;", &format!("Transform3D {at}")),
         (deep, "it.world_positon = vec3(3, 1, 0);", "'A' has no member 'world_positon'. Did you mean 'world_position'?"),
         (deep, "it.transform.forward = vec3(1, 0, 0);", "V004 'forward' can only be read."),
         (deep, "it.id = 3;", "V004 'id' can only be read."),
@@ -651,18 +673,18 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
     let flat = "scene 2d entity Probe { Probe probe {} }";
     let at = "has no 'at', it is called 'position'.";
     let cases: [(&str, &str, &str); 13] = [
-        (deep, "me.transform.position = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
-        (deep, "this.seen = me.transform.position;", &format!("P007 'me.transform' {at}")),
-        (deep, "let pose = me.transform; pose.position = vec3(3, 1, 0);", &format!("P007 'pose' {at}")),
-        (deep, "me.position = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
-        (deep, "scene.Probe.position = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
+        (deep, "me.transform.at = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
+        (deep, "this.seen = me.transform.at;", &format!("P007 'me.transform' {at}")),
+        (deep, "let pose = me.transform; pose.at = vec3(3, 1, 0);", &format!("P007 'pose' {at}")),
+        (deep, "me.at = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
+        (deep, "scene.Probe.at = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
         (deep, "me.transform.scael = vec3(1, 1, 1);", "T019 'me.transform' has no member 'scael'. Did you mean 'scale'?"),
         (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
         (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
-        (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
-        (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
+        (flat, "me.at = vec2(3, 1);", &format!("P007 'me' {at}")),
+        (flat, "me.pose.at = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
         (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
     ];
     for (scene, line, why) in cases {
@@ -2286,7 +2308,7 @@ impl Busy {
         if tick % 23 == 0 {
             let probe = game.entity("Probe");
             game.host.set_script_field(probe, "probe", "step", &Value::Number(tick as f64 / 100.0)).unwrap();
-            game.host.set_script_field(eye, "eye", if self.in_space { "fov" } else { "radius" }, &Value::Number(tick as f64)).unwrap();
+            game.host.set_script_field(eye, "eye", if self.in_space { "fov" } else { "range" }, &Value::Number(tick as f64)).unwrap();
         }
     }
 
@@ -2378,7 +2400,7 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
         this.seen += $"{try nodes.T1.world_position else 0},{try nodes.T2.New.name else 0},{try me.T1.id else 0};";
         for (other in things) this.seen += $"{try other.T1.id else 0},{try other.New.world_position else 0},{other.hull.layer};";
         // The list is the script's to change, and the next one is whole again.
-        if (this.below(5) == 0) things.pop();
+        if (this.below(5) == 0 && things.length > 0) things.pop();
         if (things.length == 0) return;
         for (i in 0..3) {
             let it = things[this.below(things.length)];
@@ -2497,7 +2519,9 @@ fn the_ready_markers_of_hex_work_without_a_script_of_ones_own() {
             };
             (0..ticks).map(step).collect()
         };
-        let way = walk(&mut game, 420);
+        // Until shortly after they are back. The first checkpoint doesn't count as long as the second one is there, so they
+        // may not be past it already when that is switched off.
+        let way = walk(&mut game, 340);
         assert_eq!(game.world.entities_with_tag("player").count(), 1, "the place without a prefab is left to a script");
         assert!(way.iter().skip(5).all(|at| (at.z - 2.0).abs() < 0.1), "it goes the way that the marker looks");
         // Where they fall in, and where they are a tick later.
@@ -2515,7 +2539,7 @@ fn the_ready_markers_of_hex_work_without_a_script_of_ones_own() {
             let to = back(&walk(&mut game, 420)).1;
             assert!((to - wanted).abs() < 0.5, "{to} is not at {wanted}");
         }
-        assert!((6..=16).contains(&heard), "{heard} times in 21 seconds");
+        assert!((6..=16).contains(&heard), "{heard} times in 20 seconds");
     }
 }
 
@@ -2524,7 +2548,7 @@ fn a_script_asks_for_every_component_of_a_kind_and_for_a_tag_of_several() {
     const SCRIPT: &str = r#"enum Team { red, blue }
 
 /// Where a team begins.
-@marker(picture: person, color: 0x5AA9E6, shape: figure) @needs(each: team)
+@marker(icon: person, color: 0x5AA9E6, shape: figure) @needs(each: team)
 component SpawnPoint { team: Team = red, tint: color = 0xF2A33A, @range(0, 10) wait: int = 2 }
 component Unused { }
 
@@ -2540,7 +2564,7 @@ behaviour Probe {
         if (this.tick == 7) { world.all(SpawnPoint).pop(); }
         this.seen = "";
         for (point in world.all(SpawnPoint)) {
-            this.seen += $"{point.entity.name}{point.team == blue ? "+" : ""}{point.wait} ";
+            this.seen += $"{point.entity.name}{point.team == Team.blue ? "+" : ""}{point.wait} ";
         }
         this.none = world.all(Unused).length;
         this.tagged = "";
@@ -2600,8 +2624,12 @@ fn a_script_finds_what_is_below_its_entity_by_name_and_by_its_way() {
         SCRIPT,
         "entity Probe { Probe probe {},
             entity Left { entity Hat { position: (1, 0, 0) } },
-            entity Right { Camera3D eye { fov: 40deg }, entity Hat { position: (2, 0, 0) }, entity eye { position: (3, 0, 0) } } }",
+            entity Right { Camera3D eye { fov: 40deg }, entity Hat { position: (2, 0, 0) } } }",
     );
+    // A scene can't have two things of one name in one place, and a game that goes on can.
+    let eye = game.world.spawn("eye");
+    let right = game.entity("Right");
+    game.world.set_parent(eye, Some(right)).unwrap();
     game.step();
     assert_eq!(game.text("seen"), "1 2 0 40deg 1", "a name that is there twice is none, and a component wins");
     let [left, right, probe] = ["Left", "Right", "Probe"].map(|name| game.entity(name));
@@ -2816,7 +2844,7 @@ fn a_steady_3d_tick_does_not_allocate() {
         let _ = writeln!(scene, "entity B{index} {{ position: ({}, 90, 20), RigidBody3D body {{ angular_velocity: (0, 1, 0) }}, Collider3D hull {{}} }}", index * 3);
         let _ = writeln!(scene, "entity C{index} {{ position: ({index}, 9, 9), CharacterBody3D body {{}}, Collider3D hull {{}} }}");
     }
-    for (index, component) in D3.components.iter().enumerate() {
+    for (index, component) in components_here().iter().enumerate() {
         let _ = writeln!(scene, "entity K{index} {{ position: ({index}, 0, 40), {} it {{}} }}", component.name);
     }
     let mut game = Game::new("behaviour Probe { on fixed_tick(dt) {} }", &scene);

@@ -15,7 +15,7 @@ use horizon::{
 
 const SLIME: &str = "prefab 2d\nnamespace slime;\nentity Slime {\n tags: [enemy],\n RigidBody2D body { kind: dynamic, mass: 2.0 },\n Collider2D box { size: (16, 16) },\n Hurtbox2D hurt { size: (16, 16), layer: 2, mask: 1 },\n entity Fill { position: (0, 4), Text2D label { text: \"slime\" } },\n}\n";
 const BOSS: &str = "prefab 2d\nentity Boss : prefabs.slime {\n tags: [boss],\n body.mass: 8.0,\n Fill.label.text: \"BOSS\",\n Hitbox2D claw { size: (20, 10), layer: 1, mask: 2, damage: 5, knockback: (50, 10) },\n}\n";
-const ARENA: &str = "// arena\nscene 2d\nnamespace arena;\nsettings { gravity: (0, -980), clear: 0x14131b, tick_rate: 60 }\nentity Ground { at: (0, -100), RigidBody2D body { kind: static }, Collider2D box { size: (800, 20) } }\nentity BossSlime : prefabs.boss { at: (0, 60), Fill.label.text: \"Big Boss\", remove hurt }\nentity Minion : prefabs.slime { at: (30, 80), body.mass: 1.0 }\nentity Hud { CanvasLayer hud { layout: \"\", order: 3, visible: true } }\nentity Cam { Camera2D cam {} }\n";
+const ARENA: &str = "// arena\nscene 2d\nnamespace arena;\nsettings { gravity: (0, -980), clear: 0x14131b, tick_rate: 60 }\nentity Ground { position: (0, -100), RigidBody2D body { kind: static }, Collider2D box { size: (800, 20) } }\nentity BossSlime : prefabs.boss { position: (0, 60), Fill.label.text: \"Big Boss\", remove hurt }\nentity Minion : prefabs.slime { position: (30, 80), body.mass: 1.0 }\nentity Hud { CanvasLayer hud { layout: \"\", order: 3, visible: true } }\nentity Cam { Camera2D cam {} }\n";
 
 fn project(test: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("horizon-player-v2-{}-{test}", std::process::id()));

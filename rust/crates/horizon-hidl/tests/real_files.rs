@@ -1,7 +1,7 @@
 //! Every real `.hor` file of the repository (layouts, themes, scenes, rigs, the examples of the C# test assets) reads
 //! as the language: the C# runtime runs them, so a file that does not parse here is a gap in the port. The folders of
-//! the script host, the game of the page and the storm are in the language of today, and their own tests compile them. So
-//! are the layouts, which `horizon-ui` reads and tests.
+//! the script host, the game of the page, the storm and the markers are in the language of today, and their own tests compile
+//! them. So are the layouts, which `horizon-ui` reads and tests.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             ) || name.starts_with("gameplay")
                 || name == "key-game"
                 || name == "storm"
+                || name == "markers3d_fixture"
             {
                 continue;
             }

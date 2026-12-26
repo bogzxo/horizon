@@ -621,8 +621,8 @@ fn layers_are_written_by_name() {
 
     let (world, report) = load(
         "scene 2d
-        entity Coin { layer: actors,  SpriteRendererComponent sprite {} }
-        entity Sign { layer: actors,  SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
+        entity Coin { layer: actors,  Sprite2D sprite {} }
+        entity Sign { layer: actors,  Sprite2D sprite { sorting_layer: camera_blockers } }
         entity Hurt { Hurtbox2D box { layer: actors, mask: [world, camera_blockers] } }",
     );
     assert!(report.is_clean(), "{report:?}");

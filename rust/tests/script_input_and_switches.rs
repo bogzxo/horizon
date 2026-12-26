@@ -302,7 +302,7 @@ fn every_component_has_a_switch_for_scripts() {
     names.retain(|name| !name.ends_with("3D") && name != "Transform2D");
     names.sort();
     names.dedup();
-    for known in ["Camera2DController", "Hitbox2D", "Collider2D", "CanvasLayer", "AudioSource2D"] {
+    for known in ["Camera2D", "Hitbox2D", "Collider2D", "CanvasLayer", "AudioSource2D"] {
         assert!(names.iter().any(|name| name == known), "no {known} in {names:?}");
     }
     let mut wrong = Vec::new();
@@ -358,7 +358,7 @@ behaviour Probe(turn: angle = 1deg, wait: duration = 1s, breath: frames = 1fr, w
 }
 "#;
     let scene = "scene 2d
-entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, outer_angle: 15deg }, Probe probe { turn: 40deg, wait: 0.5s, breath: 4fr } }";
+entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, outer_angle: 30deg }, Probe probe { turn: 40deg, wait: 0.5s, breath: 4fr } }";
     let (mut host, mut world) = boot(SCRIPT, scene);
     let hero = world.find("Hero").unwrap();
     let step = |host: &mut GameplayHost, world: &mut World| host.step(world, DT, &TickInput::default()).unwrap();
@@ -392,7 +392,7 @@ entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, outer_angle: 1
     // A scene with a number alone.
     let old = SceneSpec::parse("scene 2d\nentity Hero { rotation: 90 }").unwrap_err().to_string();
     assert!(old.contains("as 90deg"), "{old}");
-    let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { outer_angle: 22.5 } }");
+    let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { outer_angle: 45 } }");
     assert!(format!("{report:?}").contains("as 45deg"), "{report:?}");
     let (mut host, mut world) = boot(SCRIPT, "scene 2d\nentity Hero { Light2D lamp {}, Probe probe { turn: 45 } }");
     let failed = host.step(&mut world, DT, &TickInput::default()).unwrap_err().to_string();

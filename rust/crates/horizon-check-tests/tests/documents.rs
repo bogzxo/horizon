@@ -4,7 +4,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use horizon::{
-    assets2d::{Assets2D, DocumentV2, PrefabSpec, SceneAssets},
+    assets2d::{Assets2D, DocumentV2, PrefabSpec, Registry, SceneAssets},
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, ProjectFiles, ScriptProject, TickInput, scene_problems},
     scene::World,
@@ -141,7 +141,9 @@ const VALUES: &[&str] = &[
 ];
 
 fn of_the_engine(schemas: &[&EngineSchema], keys: &[&str]) -> Vec<String> {
-    let components = schemas.iter().flat_map(|schema| schema.components);
+    // One that the engine doesn't have yet is named by `the_table_and_the_registry_have_the_same_components`.
+    let registry = Registry::standard();
+    let components = schemas.iter().flat_map(|schema| schema.components).filter(|component| registry.is_registered(component.name));
     let fields = components.flat_map(|component| {
         // What a component is nothing without is given, so that the other fields are tried as well.
         let needed: Vec<_> = component.members.iter().filter(|member| member.needed).map(|member| member.name).collect();
