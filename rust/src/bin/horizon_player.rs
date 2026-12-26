@@ -521,10 +521,7 @@ fn pick_at(
             let default = Camera2D::new(viewport.size());
             let camera = match world.resources.get::<EditorCamera2D>() {
                 Some(editor) => editor.apply_to(default),
-                None => world
-                    .resources
-                    .get::<ActiveCamera2D>()
-                    .map_or(default, |active| active.camera),
+                None => ActiveCamera2D::shown(world).map_or(default, |active| active.camera),
             };
             camera.screen_to_world(Vec2::new(x as f32, y as f32), viewport)
         }
