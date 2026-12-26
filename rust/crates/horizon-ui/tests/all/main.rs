@@ -6,6 +6,7 @@
 
 mod button_icons;
 mod chooser_interaction;
+mod column_selection;
 mod completion_popup;
 mod contrast_reference;
 mod control_interaction;

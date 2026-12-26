@@ -5,6 +5,7 @@
 use regex::RegexBuilder;
 use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 mod lines;
 mod typing;
@@ -227,9 +228,34 @@ pub struct TextDocument {
     dirty_from_line: Option<usize>,
     dirty_tracker: Option<(usize, usize, usize)>, // (min_start, min_tail, initial_lines)
     pending_edit: Option<(usize, usize, usize)>,  // (min_start, min_tail, initial_lines)
-    box_from: TextPosition,
-    box_to: TextPosition,
+    box_from: BoxCorner,
+    box_to: BoxCorner,
+    /// The caret and how many others there are, while they are those of the box.
     box_made: Option<(TextPosition, usize)>,
+}
+
+/// A corner of a box that is selected. Its column is the one that is seen, so tabs and wide letters count as what they
+/// take, and it can lie to the right of where a line ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoxCorner {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// The column after `letter`, which is seen at `column`.
+fn after(column: usize, letter: &str, tab_size: usize) -> usize {
+    match letter {
+        "\t" => column + tab_size - column % tab_size,
+        _ => column + letter.width().clamp(1, 2),
+    }
+}
+
+/// How many columns `text` takes from the start of a line.
+fn columns_of(text: &str, tab_size: usize) -> usize {
+    if text.bytes().all(|byte| byte.is_ascii() && byte != b'\t') {
+        return text.len();
+    }
+    text.graphemes(true).fold(0, |column, letter| after(column, letter, tab_size))
 }
 
 impl Default for TextDocument {
@@ -452,8 +478,8 @@ impl TextDocument {
             dirty_from_line: None,
             dirty_tracker: None,
             pending_edit: None,
-            box_from: TextPosition::default(),
-            box_to: TextPosition::default(),
+            box_from: BoxCorner::default(),
+            box_to: BoxCorner::default(),
             box_made: None,
         }
     }
@@ -3691,57 +3717,77 @@ impl TextDocument {
         self.preferred_column = self.grapheme_column(self.caret);
     }
 
-    pub fn select_column(&mut self, from: TextPosition, to: TextPosition) {
-        // Project the raw byte columns to every row before snapping. Pre-clamping
-        // the far corner to a char boundary can collapse a non-empty box.
-        let limit = |p: TextPosition| {
-            let line = p.line.min(self.lines.len() - 1);
-            TextPosition::new(line, p.column.min(self.lines[line].len()))
-        };
-        self.box_select(limit(from), limit(to));
+    /// Where `at` is seen.
+    pub fn corner_of(&self, at: TextPosition, tab_size: usize) -> BoxCorner {
+        let at = self.snap_grapheme(at, false);
+        BoxCorner { line: at.line, column: columns_of(&self.lines[at.line][..at.column], tab_size.max(1)) }
     }
 
-    pub fn extend_box(&mut self, down: i32, across: i32) {
-        if self.box_made != Some((self.caret, self.extra_carets.len())) {
-            self.box_from = self.anchor;
-            self.box_to = self.caret;
+    /// The place in the text that is seen nearest to a corner.
+    fn at_corner(&self, corner: BoxCorner, tab_size: usize) -> TextPosition {
+        let line = &self.lines[corner.line];
+        let mut column = 0;
+        for (at, letter) in line.grapheme_indices(true) {
+            let next = after(column, letter, tab_size);
+            if next > corner.column {
+                let is_nearer = corner.column - column > next - corner.column;
+                return TextPosition::new(corner.line, at + if is_nearer { letter.len() } else { 0 });
+            }
+            column = next;
         }
-        let line =
-            ((self.box_to.line as isize + down as isize).max(0) as usize).min(self.lines.len() - 1);
-        let lo = self.box_from.line.min(line);
-        let hi = self.box_from.line.max(line);
-        let mut longest = 0usize;
-        for at in lo..=hi {
-            longest = longest.max(self.lines[at].len());
+        TextPosition::new(corner.line, line.len())
+    }
+
+    /// Selects the same columns in every line from `from` to `to`, with a caret on the side of `to`. A line that ends
+    /// before the box is left out, unless all of them do.
+    pub fn select_box(&mut self, from: BoxCorner, to: BoxCorner, tab_size: usize) {
+        let (tab_size, last) = (tab_size.max(1), self.lines.len() - 1);
+        let from = BoxCorner { line: from.line.min(last), ..from };
+        let to = BoxCorner { line: to.line.min(last), ..to };
+        let left = from.column.min(to.column);
+        let lines = from.line.min(to.line)..=from.line.max(to.line);
+        let reach = |line: &usize| left == 0 || columns_of(&self.lines[*line], tab_size) >= left;
+        let mut all: Vec<_> = lines.clone().filter(reach).collect();
+        if all.is_empty() {
+            all.extend(lines);
         }
-        let max_col = longest.max(self.box_from.column);
-        let col = ((self.box_to.column as isize + across as isize).max(0) as usize).min(max_col);
-        self.box_to = TextPosition::new(line, col);
-        self.box_select(self.box_from, self.box_to);
+        if to.line < from.line {
+            all.reverse();
+        }
+        let row = |line| {
+            let (caret, anchor) = (self.at_corner(BoxCorner { line, ..to }, tab_size), self.at_corner(BoxCorner { line, ..from }, tab_size));
+            TextSelection::new(caret, anchor)
+        };
+        let mut all: Vec<_> = all.into_iter().map(row).collect();
+        let Some(main) = all.pop() else { return };
+        (self.caret, self.anchor, self.extra_carets) = (main.caret, main.anchor, all);
+        self.preferred_column = self.grapheme_column(self.caret);
+        (self.box_from, self.box_to) = (from, to);
         self.box_made = Some((self.caret, self.extra_carets.len()));
     }
 
-    fn box_select(&mut self, from: TextPosition, to: TextPosition) {
-        self.extra_carets.clear();
-        let step: isize = if to.line >= from.line { 1 } else { -1 };
-        let mut line = from.line as isize;
-        let target = to.line as isize;
-        while line != target {
-            let l = line as usize;
-            let len = self.lines[l].len();
-            let (c, a) = self.snap_selection(
-                TextPosition::new(l, to.column.min(len)),
-                TextPosition::new(l, from.column.min(len)),
-            );
-            self.extra_carets.push(TextSelection::new(c, a));
-            line += step;
+    /// The box that is selected, from where it started to where the carets are. What is selected otherwise counts as the
+    /// box between its two ends.
+    pub fn selected_box(&self, tab_size: usize) -> (BoxCorner, BoxCorner) {
+        if self.box_made == Some((self.caret, self.extra_carets.len())) {
+            return (self.box_from, self.box_to);
         }
-        let last_len = self.lines[to.line].len();
-        (self.caret, self.anchor) = self.snap_selection(
-            TextPosition::new(to.line, to.column.min(last_len)),
-            TextPosition::new(to.line, from.column.min(last_len)),
-        );
-        self.preferred_column = self.grapheme_column(self.caret);
+        (self.corner_of(self.anchor, tab_size), self.corner_of(self.caret, tab_size))
+    }
+
+    /// Makes the box higher by `down` lines and wider by `across` columns, on the side where the carets are.
+    pub fn extend_box(&mut self, down: isize, across: isize, tab_size: usize) {
+        let tab_size = tab_size.max(1);
+        let (from, to) = self.selected_box(tab_size);
+        let line = to.line.saturating_add_signed(down).min(self.lines.len() - 1);
+        let mut column = to.column;
+        if across != 0 {
+            // No further than the longest line of the box goes.
+            let lines = &self.lines[from.line.min(line)..=from.line.max(line)];
+            let longest = lines.iter().map(|text| columns_of(text, tab_size)).max().unwrap_or(0);
+            column = column.saturating_add_signed(across).min(longest.max(from.column));
+        }
+        self.select_box(from, BoxCorner { line, column }, tab_size);
     }
 
     pub fn selected_text_of_every(&self) -> String {
@@ -4361,7 +4407,7 @@ mod tests {
         type_text(&mut d, ";");
         assert_eq!(d.text(), "a;\nbb;\nccc;");
 
-        d.select_column(TextPosition::new(0, 0), TextPosition::new(2, 1));
+        d.select_box(BoxCorner { line: 0, column: 0 }, BoxCorner { line: 2, column: 1 }, 4);
         type_text(&mut d, "#");
         assert_eq!(d.text(), "#;\n#b;\n#cc;");
     }
