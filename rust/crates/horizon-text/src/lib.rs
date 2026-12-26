@@ -1545,12 +1545,13 @@ impl TextDocument {
             self.last_kind = EditKind::Other;
         }
     }
-    fn record(&mut self, kind: EditKind) {
+    /// Begins a step of undo, unless the change belongs to the last one. Returns whether it did.
+    fn record(&mut self, kind: EditKind) -> bool {
         if self.batching || self.group_recorded {
-            return;
+            return false;
         }
         if kind != EditKind::Other && kind == self.last_kind && !self.undo.is_empty() {
-            return;
+            return false;
         }
         self.group_recorded = self.group_depth > 0;
         self.undo.push(Snapshot {
@@ -1566,6 +1567,7 @@ impl TextDocument {
         }
         self.redo.clear();
         self.last_kind = kind;
+        true
     }
 
     fn record_single_line(&mut self, line: usize) {
@@ -3373,7 +3375,8 @@ impl TextDocument {
     }
 
     fn edit_at_every(&mut self, kind: EditKind, mut f: impl FnMut(&mut TextDocument)) {
-        self.record(kind);
+        let (last_kind, redo) = (self.last_kind, std::mem::take(&mut self.redo));
+        let is_new = self.record(kind);
         let mut all = self.all_carets_with_primary();
         all.sort_by(|a, b| {
             b.0.start()
@@ -3455,6 +3458,16 @@ impl TextDocument {
 
         self.set_carets_preserving_primary(placed);
         self.preferred_column = self.grapheme_column(self.caret);
+        if self.pending_edit.is_none() {
+            // None of them found anything to change, so there is nothing to undo either.
+            if is_new {
+                self.undo.pop();
+                self.group_recorded = false;
+            }
+            self.redo = redo;
+            self.last_kind = last_kind;
+            return;
+        }
         self.last_kind = kind;
         self.touch();
     }

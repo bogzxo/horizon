@@ -23,11 +23,12 @@ pub(super) struct TextDrag {
 }
 
 impl CodeEditor {
-    /// Takes hold of the selected text when the press at `at` is on it.
+    /// Takes hold of the selected text when the press at `at` is on it. While every drag selects columns, one that begins
+    /// there does as well.
     pub(super) fn hold_text(&mut self, at: TextPosition, pressed: Vec2) -> bool {
         let (start, end) = (self.doc.selection_start(), self.doc.selection_end());
         let on_it = start < end && at >= start && at < end;
-        if self.read_only || self.doc.has_extra_carets() || !on_it {
+        if self.read_only || self.column_selection || self.doc.has_extra_carets() || !on_it {
             return false;
         }
         self.text_drag = Some(TextDrag { pressed, at, lands: None, version: self.doc.version() });

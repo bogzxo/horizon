@@ -350,6 +350,10 @@ impl FreshLines {
             self.0 = [join(a, b), 0..0];
         }
     }
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
+    }
     /// Makes room for lines that moved by up to `by`.
     fn widen(&mut self, by: usize) {
         for lines in &mut self.0 {
@@ -5615,7 +5619,7 @@ mod tests {
         let mut editor = CodeEditor::new("ok\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab");
         editor
             .set_textmate_grammar_json(
-                r#"{"scopeName":"source.budget","patterns":[{"name":"keyword","match":"(a+)+$"}]}"#,
+                r#"{"scopeName":"source.budget","patterns":[{"name":"keyword","match":"(a+)+\\1$"}]}"#,
             )
             .unwrap();
         assert_eq!(editor.truncated_syntax_lines(), &[1]);
@@ -6174,7 +6178,7 @@ mod tests {
             let whole = overlays::fold_ranges_of(&ed.doc, &lines, ed.language);
             let cache = ed.cache.borrow();
             // Lines read ahead without an edit count from the next edit on.
-            if ed.syntax().fresh.borrow().0.is_empty() {
+            if ed.syntax().fresh.borrow().is_empty() {
                 assert_eq!(cache.syntax_folds, whole, "after step {step}");
                 most = most.max(whole.len());
             }
@@ -6190,7 +6194,7 @@ mod tests {
             .set_caret(TextPosition::new(8_000, 0), TextPosition::new(8_000, 0));
         for text in ["x", "\n", "\n"] {
             ed.insert_text(text);
-            assert!(ed.syntax().fresh.borrow().0.is_empty(), "after {text:?}");
+            assert!(ed.syntax().fresh.borrow().is_empty(), "after {text:?}");
             ed.ensure_syntax_folds();
         }
         // An edit at the top and lines read on far away stay two short stretches.
