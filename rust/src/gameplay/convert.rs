@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use hidl_compiler::mir::EnumLayout;
 use hidl_runtime::{Heap, Trap, Value as Vm};
 use horizon_hidl::{Unit, Value as Doc, write_value};
 
@@ -14,6 +15,71 @@ const MAX_DEPTH: usize = 8;
 /// whole and a double otherwise.
 pub(crate) fn to_vm(heap: &mut Heap, value: &Doc, ty: Option<&str>) -> Result<Vm, Trap> {
     to_vm_at(heap, value, ty, 0)
+}
+
+/// [`to_vm`] for a field or a parameter of the script: also what is in a list or a map has the declared type, and the
+/// name of a case becomes the case. `enums` are those of the program.
+///
+/// # Errors
+/// What a person reads about a value that the type can't have.
+pub(crate) fn to_typed(heap: &mut Heap, value: &Doc, ty: Option<&str>, enums: &[EnumLayout]) -> Result<Vm, String> {
+    let ty = ty.map_or("dynamic", |ty| ty.trim().trim_end_matches('?'));
+    let of = |kind: &str| ty.strip_prefix(kind)?.strip_prefix('<')?.strip_suffix('>');
+    let is_no = |what: &str| Err(format!("this is {what}, and {} is not", write_value(value)));
+    let trap = |trap: Trap| trap.to_string();
+    if matches!(value, Doc::Null) {
+        return Ok(Vm::Null);
+    }
+    if ty == "list" || of("list").is_some() {
+        let Doc::Array(items) = value else { return is_no("a list") };
+        let items = items.iter().map(|item| to_typed(heap, item, of("list"), enums));
+        let items = items.collect::<Result<Vec<_>, _>>()?;
+        return heap.list_from(items).map(Vm::List).map_err(trap);
+    }
+    if ty == "map" || of("map").is_some() {
+        let Doc::Object(entries) = value else { return is_no("a map") };
+        // A map finds everything by a text, so only what it holds has a type.
+        let held = of("map").and_then(|inside| Some(inside.split_once(',')?.1));
+        let entries = entries.iter().map(|(key, held_value)| {
+            let held = to_typed(heap, held_value, held, enums)?;
+            Ok((key.as_str().into(), held))
+        });
+        let entries = entries.collect::<Result<Vec<_>, String>>()?;
+        return heap.map_from(entries).map(Vm::Map).map_err(trap);
+    }
+    if let Some(case) = case_of(enums, ty, value)? {
+        let sealed = heap.alloc_object().map_err(trap)?;
+        heap.seal_object(sealed, case, None).map_err(trap)?;
+        return Ok(Vm::Object(sealed));
+    }
+    has_unit_of(value, Some(ty))?;
+    // `[1, 2]` and `(1, 2)` are the same place.
+    if let (Doc::Array(items), "vec2" | "vec3" | "vec4") = (value, ty) {
+        let numbers = items.iter().map(|item| if let Doc::Number(n) = item { Some(*n as f32) } else { None });
+        let Some(numbers) = numbers.collect() else { return is_no("made of numbers") };
+        return to_vm(heap, &Doc::Vector(numbers), Some(ty)).map_err(trap);
+    }
+    to_vm(heap, value, Some(ty)).map_err(trap)
+}
+
+/// The case of the enum `ty` that a document means by the text `value`: what the program calls it. `None` when `ty` is
+/// something else.
+fn case_of<'a>(enums: &'a [EnumLayout], ty: &str, value: &Doc) -> Result<Option<&'a str>, String> {
+    let mut enums = enums.iter().filter(|e| e.name == ty).peekable();
+    if enums.peek().is_none() {
+        return Ok(None);
+    }
+    let cases = enums.flat_map(|e| &e.variants).filter(|case| case.payload_types.is_empty());
+    let known = || cases.clone().map(|case| case.name.as_str()).collect::<Vec<_>>().join(", ");
+    let Doc::String(text) = value else {
+        return Err(format!("this is one of {}, and {} is not", known(), write_value(value)));
+    };
+    // `CameraMode.first_person` is the same as `first_person`.
+    let name = text.strip_prefix(ty).and_then(|rest| rest.strip_prefix('.')).unwrap_or(text);
+    match cases.clone().find(|case| case.name == name) {
+        Some(case) => Ok(Some(&case.identity)),
+        None => Err(format!("{ty} has no case '{name}', it has {}", known())),
+    }
 }
 
 fn to_vm_at(heap: &mut Heap, value: &Doc, ty: Option<&str>, depth: usize) -> Result<Vm, Trap> {
@@ -203,5 +269,51 @@ mod tests {
         // Everything else is as it was written.
         assert_eq!(read(Doc::Vector(vec![0.5, 0.25]), "vec2"), Vm::Vec2([0.5, 0.25]));
         assert_eq!(read(Doc::Number(3.0), "f32"), Vm::F32(3.0));
+    }
+
+    #[test]
+    fn what_is_in_a_list_or_a_map_has_its_type_too() {
+        use hidl_compiler::mir::EnumVariantLayout;
+        let case = |name: &str, payload_types| EnumVariantLayout {
+            name: name.into(),
+            tag: 0,
+            identity: format!("Way.{name}"),
+            payload_types,
+        };
+        let variants = vec![case("up", vec![]), case("far", vec![hidl_compiler::mir::Type::Int])];
+        let enums = [EnumLayout { id: 0, name: "Way".into(), variants }];
+        let mut heap = Heap::with_limit(1 << 20).unwrap();
+        let mut read = |value: Doc, ty: &str| to_typed(&mut heap, &value, Some(ty), &enums);
+        let numbers = || Doc::Array(vec![Doc::Number(1.0), Doc::Number(2.5)]);
+        let map = |value: Doc| Doc::Object(vec![("x".into(), value)]);
+        let text = |text: &str| Doc::String(text.into());
+
+        assert_eq!(read(numbers(), "vec2"), Ok(Vm::Vec2([1.0, 2.5])));
+        assert_eq!(read(Doc::Null, "list<int>?"), Ok(Vm::Null));
+        let floats = read(numbers(), "list<float>?").unwrap();
+        let deep = read(map(Doc::Array(vec![text("up")])), "map<text, list<Way>>").unwrap();
+        let times = read(Doc::Array(vec![Doc::Measure(2.0, Unit::Seconds)]), "list<duration>").unwrap();
+        let wrong = [
+            read(text("far"), "Way"),
+            read(Doc::Number(1.0), "Way"),
+            read(numbers(), "list<Way>"),
+            read(numbers(), "list<angle>"),
+            read(numbers(), "map<text, int>"),
+            read(map(text("up")), "list<Way>"),
+            read(map(numbers()), "map<text, float>"),
+        ];
+        for wrong in wrong {
+            assert!(wrong.is_err(), "{wrong:?}");
+        }
+
+        let items = |list: &Vm| match list {
+            Vm::List(list) => heap.list(*list).unwrap().to_vec(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(items(&floats), [Vm::F64(1.0), Vm::F64(2.5)]);
+        assert_eq!(items(&times), [Vm::Milliseconds(2000.0)]);
+        let Vm::Map(deep) = deep else { panic!("{deep:?}") };
+        let ways = heap.map(deep).unwrap().get("x").cloned().unwrap();
+        assert!(matches!(items(&ways)[..], [Vm::Object(case)] if heap.object(case).unwrap().shape() == Some("Way.up")));
     }
 }
