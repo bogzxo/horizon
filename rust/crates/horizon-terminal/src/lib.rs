@@ -3305,12 +3305,17 @@ pub fn char_width(ch: char) -> usize {
 pub struct TerminalInput;
 
 impl TerminalInput {
+    /// The bytes of a paste, between the two marks when the program asked for them. A line ends with the Enter key's
+    /// carriage return. Control characters other than the tab and the ends of lines are left out: they are keys and
+    /// not text, and the program would act on them.
     #[must_use]
     pub fn paste(text: &str, bracketed: bool) -> String {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let text: String = text.chars().filter(|c| matches!(c, '\t' | '\r') || !c.is_control()).collect();
         if bracketed {
-            format!("\x1b[200~{}\x1b[201~", text)
+            format!("\x1b[200~{text}\x1b[201~")
         } else {
-            text.to_string()
+            text
         }
     }
 
@@ -3776,6 +3781,11 @@ mod tests {
             "\x1b[<0;5;3M"
         );
         assert_eq!(TerminalInput::paste("hi", true), "\x1b[200~hi\x1b[201~");
+        assert_eq!(TerminalInput::paste("a\r\nb\nc\td", false), "a\rb\rc\td");
+        for bracketed in [true, false] {
+            let plain = TerminalInput::paste("gr\u{fc}n [201~\n", bracketed);
+            assert_eq!(TerminalInput::paste("gr\u{fc}n \x1b\x07[201~\x7f\u{9b}\n", bracketed), plain);
+        }
     }
 }
 
