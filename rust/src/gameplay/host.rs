@@ -2304,7 +2304,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         #[cfg(feature = "nanite")]
-        let asks = matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera));
+        let asks = matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera | Kind3D::Path));
         #[cfg(not(feature = "nanite"))]
         let asks = false;
         if asks || ty.kind2d == Some(Kind2D::Camera) {
@@ -2619,6 +2619,12 @@ impl GameplayHost {
                     && let Some(ragdoll) = world.get::<Ragdoll3D>(id)
                 {
                     physics3d::show_ragdoll(heap, comp.handle, ragdoll)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d && comp.ty.kind3d == Some(Kind3D::Path) {
+                    // It gets longer with the scale of its parents too.
+                    restless = true;
+                    physics3d::show_path(heap, comp.handle, world, id)?;
                 }
                 if comp.ty.kind2d == Some(Kind2D::Animator)
                     && let Some(animator) = world.get::<Animator2D>(id)

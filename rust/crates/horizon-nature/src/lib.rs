@@ -12,6 +12,7 @@ mod gusts;
 mod happenings;
 mod kinds;
 mod lightning;
+mod path;
 mod river;
 mod water;
 mod waves;
@@ -22,7 +23,8 @@ pub use gusts::{CELLS, FULL, GUSTY, Gusts, IN_A_GUST, TURN, USUAL, Wind, chance,
 pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
 pub use kinds::{Breaks, Facts, MadeOf, RisesFrom};
 pub use lightning::{Ground, Lightning, PIECES as BOLT_PIECES, Piece as BoltPiece, SOUND, Strike};
-pub use river::{Course, Cut, River, River3D, Spot};
+pub use path::{Cut, Line, Path3D};
+pub use river::{Course, River, River3D, Spot};
 pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters, leave_alone};
 pub use waves::{MOST_FOLDED, POINTS, WaveTable};
 pub use weather::{Change, ChangeState, NoWeather, Outside, Weather, WeatherNow, change, strike, weather_owner};
