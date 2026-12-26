@@ -910,28 +910,38 @@ pub(crate) mod tests {
         let rig = rig();
         let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
         let [chest, arms, hands] = [["Spine2"; 2], ["LeftArm", "RightArm"], ["LeftHand", "RightHand"]].map(|names| names.map(named));
-        // On the back, on the belly and to a side. Says how far the hands were ahead of the shoulders on the way down.
+        // On the back, on the belly and to a side. Says how far the hands were ahead of the shoulders on the way down, and how
+        // fast they went there.
         let ahead = |push: Vec3, brace: f32| {
             let (mut world, _, figure) = world(0.0);
             go_on(&mut world, 20);
             let ragdoll = self::ragdoll(&mut world, figure);
             (ragdoll.limp, ragdoll.brace) = (true, brace);
             ragdoll.push(push * 70.0, Some(Vec3::Y * 1.4));
-            let mut most = f32::MIN;
+            let (mut most, mut fastest, mut before) = (f32::MIN, 0.0f32, None);
             for tick in 0..90 {
                 go_on(&mut world, 1);
                 let now = joints(&world, figure, 1.0);
                 if now[chest[0]].y < 0.5 {
-                    return most;
+                    return (most, fastest);
                 }
-                let way = |side: usize| (now[hands[side]] - now[arms[side]]).dot((push + Vec3::NEG_Y).normalize());
-                most = if tick < 20 { most } else { most.max((way(0) + way(1)) * 0.5) };
+                let held = [0, 1].map(|side: usize| now[hands[side]] - now[arms[side]]);
+                let way = held.map(|held| held.dot((push + Vec3::NEG_Y).normalize()));
+                most = if tick < 20 { most } else { most.max((way[0] + way[1]) * 0.5) };
+                let went = before.replace(held).map_or(0.0, |before: [Vec3; 2]| (held[0] - before[0]).length() * 60.0);
+                fastest = fastest.max(went);
             }
             panic!("pushed by {push} it doesn't fall");
         };
-        for push in [Vec3::Z, Vec3::NEG_Z, Vec3::new(0.8, 0.0, 0.6)] {
-            let [limp, braces] = [0.0, 0.2].map(|brace| ahead(push, brace));
-            println!("pushed by {push} the hands are {limp} m ahead when it is limp, and {braces} m when it braces itself");
+        let all = [Vec3::Z, Vec3::NEG_Z, Vec3::new(0.8, 0.0, 0.6)].map(|push| {
+            let hands = [0.0, 0.1, 0.2, 0.3, 0.5].map(|brace| {
+                let (ahead, fastest) = ahead(push, brace);
+                println!("pushed by {push} with a brace of {brace} the hands are {ahead:.3} m ahead, at up to {fastest:.1} m/s");
+                ahead
+            });
+            (push, hands[0], hands[2])
+        });
+        for (push, limp, braces) in all {
             assert!(braces > limp + 0.1 && braces > 0.25, "pushed by {push}: {limp} m limp, {braces} m braced");
         }
     }
