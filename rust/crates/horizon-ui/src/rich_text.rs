@@ -1620,36 +1620,14 @@ impl RichText {
                     } else {
                         ctx.font
                     };
-                    let paint_text = |c: &mut D| {
-                        c.draw_shared_text(
-                            run_font,
-                            tl,
-                            draw_pos,
-                            piece.px,
-                            ctx.scale.max(1.0),
-                            ink,
-                        );
-                        if piece.bold {
-                            c.draw_shared_text(
-                                run_font,
-                                tl,
-                                draw_pos + Vec2::new(BOLD_OVERHANG_PX, 0.0),
-                                piece.px,
-                                ctx.scale.max(1.0),
-                                ink.with_alpha(ink.a * 0.6),
-                            );
-                        }
-                    };
-                    if piece.italic {
-                        let base_y = px_y + piece.height * 0.82;
-                        let slant = Affine2::from_cols(
-                            Vec2::new(1.0, 0.0),
-                            Vec2::new(-0.18, 1.0),
-                            Vec2::new(0.18 * base_y, 0.0),
-                        );
-                        canvas.transformed(slant, paint_text);
-                    } else {
-                        paint_text(canvas);
+                    let slanted = piece.italic.then(|| run_font.slanted());
+                    let run_font = slanted.as_ref().unwrap_or(run_font);
+                    let scale = ctx.scale.max(1.0);
+                    canvas.draw_shared_text(run_font, tl, draw_pos, piece.px, scale, ink);
+                    if piece.bold {
+                        let second = draw_pos + Vec2::new(BOLD_OVERHANG_PX, 0.0);
+                        let ink = ink.with_alpha(ink.a * 0.6);
+                        canvas.draw_shared_text(run_font, tl, second, piece.px, scale, ink);
                     }
                 }
 

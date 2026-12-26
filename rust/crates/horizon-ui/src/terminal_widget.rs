@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 
 use std::ops::Range;
 
-use glam::{Affine2, Vec2};
+use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
@@ -2981,6 +2981,8 @@ impl TerminalWidget {
         }
         let font = self.shaping_font();
         let layout = font.layout_at_caret(text, self.font_size, &TextOptions::default(), caret);
+        // The slanted glyphs take the places of the upright ones, which the ligatures were cut for.
+        let font = if italic { font.slanted() } else { font };
         let draw = |canvas: &mut Canvas, shift: f32| {
             canvas.draw_text(
                 &font,
@@ -2991,23 +2993,10 @@ impl TerminalWidget {
                 ink,
             );
         };
-        let both = |canvas: &mut Canvas| {
-            draw(canvas, 0.0);
-            if bold {
-                // The mono font has one weight, so bold is a second strike a stem's width over
-                draw(canvas, (self.font_size / 24.0).clamp(0.5, 1.5));
-            }
-        };
-        if italic {
-            let baseline = at.y + self.baseline();
-            let slant = Affine2::from_cols(
-                Vec2::X,
-                Vec2::new(-0.2, 1.0),
-                Vec2::new(0.2 * baseline, 0.0),
-            );
-            canvas.transformed(slant, |canvas| both(canvas));
-        } else {
-            both(canvas);
+        draw(canvas, 0.0);
+        if bold {
+            // The mono font has one weight, so bold is a second strike a stem's width over
+            draw(canvas, (self.font_size / 24.0).clamp(0.5, 1.5));
         }
     }
 

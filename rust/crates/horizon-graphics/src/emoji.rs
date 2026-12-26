@@ -88,7 +88,7 @@ pub(super) fn raster(face: &Face, index: u16, px: f32) -> Option<(u32, u32, Vec2
     }
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     for (id, c) in layers.parts {
-        let (m, coverage) = face.rasterize(id, px);
+        let (m, coverage) = face.rasterize(id, px, false);
         for (i, a) in coverage.into_iter().enumerate() {
             let x = (m.xmin - x0) as usize + i % m.width;
             let y = (y1 - m.ymin) as usize - m.height + i / m.width;

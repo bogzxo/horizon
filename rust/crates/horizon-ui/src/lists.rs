@@ -1608,7 +1608,11 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     TAB_PAD_X * scale
                 };
                 let label_rect = Rect::new(x, r.y, (r.right() - reserve - x).max(0.0), r.height);
-                canvas.clipped(label_rect, |c| {
+                let slanted = tab.slanted.then(|| font.slanted());
+                // The top of the last letter reaches past the width of the text.
+                let lean = if tab.slanted { (size * 0.2).ceil() } else { 0.0 };
+                let shown_in = Rect::new(label_rect.x, label_rect.y, label_rect.width + lean, label_rect.height);
+                canvas.clipped(shown_in, |c| {
                     let shown = if cut {
                         middle_cut(font, &tab.label, size, label_rect.width)
                     } else {
@@ -1616,7 +1620,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     };
                     let text_h = font.measure(&shown, size).y;
                     let ty = r.y + ((r.height - text_h).max(0.0) * 0.5);
-                    c.text(font, &shown, Vec2::new(x, ty), size, label_color);
+                    c.text(slanted.as_ref().unwrap_or(font), &shown, Vec2::new(x, ty), size, label_color);
                 });
                 if tab.closable {
                     let cr = Self::close_rect(r, scale);

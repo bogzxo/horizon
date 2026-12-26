@@ -134,22 +134,22 @@ impl FontRaster {
     }
     pub fn metrics(&self, file: File, index: u16, px: f32) -> Metrics {
         let known = locked(&self.boxes).get(&index).copied();
-        let glyph = known.unwrap_or_else(|| self.outline(file, index).0);
+        let glyph = known.unwrap_or_else(|| self.outline(file, index, 0.).0);
         place(&glyph, px / self.units_per_em).0
     }
-    /// Coverage of each pixel, top row first.
-    pub fn rasterize(&self, file: File, index: u16, px: f32) -> (Metrics, Vec<u8>) {
-        self.rasterize_wide(file, index, px, 1)
+    /// Coverage of each pixel, top row first. The outline leans to the right by `slant` per unit of height.
+    pub fn rasterize(&self, file: File, index: u16, px: f32, slant: f32) -> (Metrics, Vec<u8>) {
+        self.rasterize_wide(file, index, px, 1, slant)
     }
     /// Coverage of each third of a pixel, top row first.
-    pub fn rasterize_subpixel(&self, file: File, index: u16, px: f32) -> (Metrics, Vec<u8>) {
-        self.rasterize_wide(file, index, px, 3)
+    pub fn rasterize_subpixel(&self, file: File, index: u16, px: f32, slant: f32) -> (Metrics, Vec<u8>) {
+        self.rasterize_wide(file, index, px, 3, slant)
     }
-    fn rasterize_wide(&self, file: File, index: u16, px: f32, columns: usize) -> (Metrics, Vec<u8>) {
+    fn rasterize_wide(&self, file: File, index: u16, px: f32, columns: usize, slant: f32) -> (Metrics, Vec<u8>) {
         if px <= 0. {
             return (Metrics::default(), Vec::new());
         }
-        let (glyph, outline) = self.outline(file, index);
+        let (glyph, outline) = self.outline(file, index, slant);
         let scale = px / self.units_per_em;
         let (metrics, offset_x, offset_y) = place(&glyph, scale);
         let mut cells = Cells::new(metrics.width * columns, metrics.height);
@@ -157,17 +157,25 @@ impl FontRaster {
         cells.draw(&outline, [scale_x, scale], [offset_x, offset_y]);
         (metrics, cells.coverage())
     }
-    fn outline(&self, file: File, index: u16) -> (GlyphBox, Outline) {
+    fn outline(&self, file: File, index: u16, slant: f32) -> (GlyphBox, Outline) {
         let mut outline = Outline::new(self.units_per_em);
         let mut glyph = GlyphBox::default();
         let reachable = index < self.glyph_count
             && self.reachable[usize::from(index) / 64] >> (index % 64) & 1 != 0;
         if reachable && let Ok(face) = ttf::Face::parse(file.bytes, file.index) {
             glyph.advance_width = face.glyph_hor_advance(GlyphId(index)).map_or(0., f32::from);
-            face.outline_glyph(GlyphId(index), &mut outline);
+            if slant == 0. {
+                face.outline_glyph(GlyphId(index), &mut outline);
+            } else {
+                let outline = &mut outline;
+                face.outline_glyph(GlyphId(index), &mut Slanted { outline, slant });
+            }
         }
         glyph.bounds = outline.finish();
-        locked(&self.boxes).insert(index, glyph);
+        // The metrics are those of the upright glyph.
+        if slant == 0. {
+            locked(&self.boxes).insert(index, glyph);
+        }
         (glyph, outline)
     }
 }
@@ -444,6 +452,30 @@ impl Outline {
         }
     }
 }
+/// Hands an outline on with every point moved to the right by its height above the baseline times `slant`. Curves stay
+/// the curves of their moved points, so the glyph is as sharp as the upright one.
+struct Slanted<'a> {
+    outline: &'a mut Outline,
+    slant: f32,
+}
+impl OutlineBuilder for Slanted<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.outline.move_to(x + self.slant * y, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.outline.line_to(x + self.slant * y, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.outline.quad_to(x1 + self.slant * y1, y1, x + self.slant * y, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let slant = self.slant;
+        self.outline.curve_to(x1 + slant * y1, y1, x2 + slant * y2, y2, x + slant * y, y);
+    }
+    fn close(&mut self) {
+        self.outline.close();
+    }
+}
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
         self.start = Point { x, y };
@@ -679,11 +711,11 @@ mod tests {
                     );
                 };
                 check(ours.metrics(file, index, px), theirs.metrics_indexed(index, px));
-                let (m, pixels) = ours.rasterize(file, index, px);
+                let (m, pixels) = ours.rasterize(file, index, px, 0.);
                 let (t, expected) = theirs.rasterize_indexed(index, px);
                 check(m, t);
                 assert!(pixels == expected, "{name} glyph {index} at {px}: other coverage");
-                let (m, cells) = ours.rasterize_subpixel(file, index, px);
+                let (m, cells) = ours.rasterize_subpixel(file, index, px, 0.);
                 let (t, expected) = theirs.rasterize_indexed_subpixel(index, px);
                 check(m, t);
                 assert!(cells == expected, "{name} glyph {index} at {px}: other subpixel coverage");
