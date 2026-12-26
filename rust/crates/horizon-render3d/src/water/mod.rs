@@ -386,7 +386,7 @@ fn gpu_river(water: &Water, river: &[Stretch], eye: Vec3, ripples: [f32; 2], fir
 fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
     let color = water.color.max(Vec3::splat(1.0e-4));
     // What is seen at `clear` metres has lost most of its light, and what the water doesn't send back it has taken away sooner.
-    let taken = (Vec3::ONE - (color / color.max_element()).map(f32::ln) * 0.8) * 1.5 / water.clear.max(0.05);
+    let taken = (Vec3::ONE - (color / color.max_element()).map(f32::ln) * 0.5) * 1.5 / water.clear.max(0.05);
     let metres = water.waves.as_ref().map_or(1.0, |waves| waves.metres);
     // One layer for the ripples one sees at one's feet, and one between them and the waves.
     let small = 0.913;

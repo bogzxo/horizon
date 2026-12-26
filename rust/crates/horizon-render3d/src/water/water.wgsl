@@ -564,7 +564,10 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         share_behind = exp(-w.taken * (under.way + under.down));
         under.light *= sun_below(w, cut, under, wide, on_water);
         seen = under.light * share_behind;
-        sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
+        // Shallow water is clear, since what gives water its colour goes down where it rests and along where it flows. So a brook
+        // shows its stones, and only deep water its own colour.
+        let veil = 1.0 - exp(-w.taken * under.way * 2.0);
+        sent = own * veil * veil;
         // Foam where the ground or something that swims lies close below, torn by the same waves. What the pixel would show without
         // water doesn't count, as it is seen elsewhere.
         var close = 0.0;

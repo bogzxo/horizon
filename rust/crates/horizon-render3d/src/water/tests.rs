@@ -190,8 +190,9 @@ fn calm_water_shows_the_ground_and_mirrors_the_sky() {
             let taken = Vec3::from(gpu.taken);
             let way = down / bent;
             let passes = (-taken * (way + down)).map(f32::exp);
-            // Light from everywhere that falls on it is as bright as the sky, so what the water sends back by itself is its colour.
-            let own = Vec3::from(gpu.color) * (Vec3::ONE - (-taken * way * 2.0).map(f32::exp));
+            // Light from everywhere that falls on it is as bright as the sky, so what deep water sends back by itself is its colour,
+            // and shallow water less of it.
+            let own = Vec3::from(gpu.color) * (Vec3::ONE - (-taken * way * 2.0).map(f32::exp)).powf(2.0);
             let want = (passes * ground + own) * (1.0 - mirrors) + mirrors;
             let is = shot.hdr[pixel];
             println!("{}, {what}: {is:.3}, expected {want:.3}, mirrors {mirrors:.3}", rig.name);
