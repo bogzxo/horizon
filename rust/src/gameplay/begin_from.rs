@@ -14,9 +14,10 @@ pub fn begin_from(world: &mut World, place: &str) -> Result<bool, String> {
     if player == there {
         return Ok(true);
     }
-    let flat = world.world_position(there).filter(|_| world.world_matrix(there).is_none());
-    let moved = match (world.world_matrix(there), flat) {
-        (Some(goal), _) => world.world_matrix(player).is_some_and(|own| {
+    let is_solid = |id| world.entity(id).is_some_and(|entity| entity.transform3d().is_some());
+    let moved = if is_solid(player) {
+        // A place without a position of its own is where its parent is.
+        world.world_matrix(there).zip(world.world_matrix(player)).is_some_and(|(goal, own)| {
             let (scale, turned, _) = own.to_scale_rotation_translation();
             let (_, goal_turned, at) = goal.to_scale_rotation_translation();
             // Somebody who stands stays upright, also at a place that leans.
@@ -27,9 +28,10 @@ pub fn begin_from(world: &mut World, place: &str) -> Result<bool, String> {
                 turned
             };
             world.set_world_matrix(player, glam::Affine3::from_scale_rotation_translation(scale, turned, at))
-        }),
-        (None, Some(at)) => world.set_world_position(player, at),
-        (None, None) => false,
+        })
+    } else {
+        let at = world.world_position(there).filter(|_| !is_solid(there));
+        at.is_some_and(|at| world.set_world_position(player, at))
     };
     if !moved {
         return Err(format!("'{place}' is nowhere, or whoever plays is, so the game can't begin there."));
