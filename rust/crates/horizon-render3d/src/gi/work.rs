@@ -1538,7 +1538,10 @@ impl Work {
             probe.number = self.drawn;
             // One whose light still comes in goes on from where it is.
             let comes = self.coming.iter().find(|(coming, _)| *coming == index).map(|(_, share)| *share);
-            let is = comes.unwrap_or(if probe.lit { probe.whole() } else { 1.0 / COMES_IN });
+            // After the start nobody sees an estimate any more. One that stood in a thing until now gets its first light then, and its place
+            // was lit by those beside it. Coming in bit by bit it would begin with an estimate that nobody ever made, a dark patch.
+            let late = !probe.lit && passes.gi.field.as_ref().is_some_and(|field| !field.guesses);
+            let is = comes.unwrap_or(if probe.lit || late { probe.whole() } else { 1.0 / COMES_IN });
             gpu.queue.write_buffer(
                 &places,
                 u64::from(index) * 16,
@@ -1550,7 +1553,7 @@ impl Work {
             // The pixels around it that take turns would show it one after the other. That goes for one beside something that jumped too: it
             // sees places now that nobody was known to see, and they go over from the light in doubt to its own in this frame. If there was
             // another change while its faces were drawn, the right light only comes the next time.
-            let jumps = std::mem::take(&mut probe.gone) || probe.jumped;
+            let jumps = std::mem::take(&mut probe.gone) || probe.jumped || late;
             probe.jumped &= probe.outdated;
             #[cfg(test)]
             let jumps = jumps && !NO_BOX_BESIDE.load(Ordering::Relaxed);
