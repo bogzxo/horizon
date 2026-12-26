@@ -189,11 +189,13 @@ impl Job {
     }
 }
 
-/// The entry points of all files with shaders in this folder and those below it.
+/// The entry points of all files with shaders in this folder and those below it, but for the shaders of tests, which no program has.
 fn entries_below(folder: &std::path::Path, found: &mut BTreeSet<String>) {
     for file in std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()) {
         if file.is_dir() {
-            entries_below(&file, found);
+            if !file.ends_with("tests") {
+                entries_below(&file, found);
+            }
         } else if file.extension().is_some_and(|kind| kind == "wgsl") {
             let text = std::fs::read_to_string(&file).unwrap();
             let mut wanted = false;
