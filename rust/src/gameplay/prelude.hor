@@ -35,6 +35,9 @@ func tween(target: dynamic, field: text, to: dynamic, time: dynamic, ease: dynam
     tweens_wanted = new { target: target, field: field, to: to, time: time, ease: ease, task: task, before: tweens_wanted };
     return task;
 }
+// What the host set in objects with an `on change` for it: the object, the name of the variable and the value from before,
+// one behind the other.
+var changes_wanted: dynamic = null;
 // The last one first.
 var drawings_wanted: dynamic = null;
 class DebugView { public:

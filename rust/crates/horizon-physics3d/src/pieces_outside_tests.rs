@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 use horizon_blockout3d::pieces::Pattern;
-use horizon_nature::{Happenings, MadeOf, Water3D, Weather, What};
+use horizon_nature::{Happenings, SurfaceType, Water3D, Weather, What};
 use horizon_scene::{EntityId, Spatial, Transform3D, World};
 
 use crate::pieces_tests::cut_box;
@@ -23,11 +23,11 @@ fn still(world: &mut World, name: &str, at: Vec3, size: Vec3) -> EntityId {
 }
 
 /// A box that stands still and breaks as things of this kind do.
-fn breakable(world: &mut World, at: Vec3, size: Vec3, kind: MadeOf, toughness: f32) -> EntityId {
+fn breakable(world: &mut World, at: Vec3, size: Vec3, kind: SurfaceType, toughness: f32) -> EntityId {
     let id = still(world, "Breakable", at, size);
     let pattern = match kind {
-        MadeOf::Wood => Pattern::Splinters,
-        MadeOf::Glass | MadeOf::Ice => Pattern::Shards,
+        SurfaceType::Wood => Pattern::Splinters,
+        SurfaceType::Glass | SurfaceType::Ice => Pattern::Shards,
         _ => Pattern::Lumps,
     };
     let key = ShapeKey([id.index() as u8 + 1; 32]);
@@ -72,7 +72,7 @@ fn pool() -> World {
 /// A hollow chest of either kind floats while it is whole. In pieces it goes by what it is made of.
 #[test]
 fn boards_float_and_stones_sink() {
-    for (kind, floats) in [(MadeOf::Wood, true), (MadeOf::Ice, true), (MadeOf::Stone, false), (MadeOf::Glass, false)] {
+    for (kind, floats) in [(SurfaceType::Wood, true), (SurfaceType::Ice, true), (SurfaceType::Stone, false), (SurfaceType::Glass, false)] {
         let mut world = pool();
         let id = breakable(&mut world, Vec3::Y * 0.5, Vec3::ONE, kind, 800.0);
         world.add(id, RigidBody3D { mass: Some(kind.facts().density * 0.1), ..Default::default() });
@@ -92,7 +92,7 @@ fn boards_float_and_stones_sink() {
 #[test]
 fn pieces_that_fall_into_the_water_splash() {
     let mut world = pool();
-    let id = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(2.0, 0.4, 2.0), MadeOf::Stone, 1500.0);
+    let id = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(2.0, 0.4, 2.0), SurfaceType::Stone, 1500.0);
     go_on(&mut world, 0.1);
     let mut seen = 0;
     world.resources.get::<Happenings>().expect("water listens").since(&mut seen).for_each(drop);
@@ -108,7 +108,7 @@ fn pieces_that_fall_into_the_water_splash() {
 #[test]
 fn what_is_left_of_a_crate_stays_in_the_water() {
     let mut world = pool();
-    let id = breakable(&mut world, Vec3::Y * 0.5, Vec3::ONE, MadeOf::Wood, 1200.0);
+    let id = breakable(&mut world, Vec3::Y * 0.5, Vec3::ONE, SurfaceType::Wood, 1200.0);
     world.add(id, RigidBody3D { mass: Some(60.0), ..Default::default() });
     go_on(&mut world, 6.0);
     physics(&mut world).shatter(id, None, None);
@@ -121,7 +121,7 @@ fn what_is_left_of_a_crate_stays_in_the_water() {
 
 #[test]
 fn a_gale_takes_boards_along_and_leaves_stones() {
-    let gone = |kind: MadeOf, thick: f32, wind: f32| {
+    let gone = |kind: SurfaceType, thick: f32, wind: f32| {
         let mut world = World::new();
         still(&mut world, "Floor", Vec3::NEG_Y * 0.5, Vec3::new(200.0, 1.0, 200.0));
         let sky = world.spawn("Sky");
@@ -133,7 +133,7 @@ fn a_gale_takes_boards_along_and_leaves_stones() {
         go_on(&mut world, 5.0);
         middle(&parts(&mut world, id)).x
     };
-    let (calm, boards, stones) = (gone(MadeOf::Wood, 0.03, 0.0), gone(MadeOf::Wood, 0.03, 1.0), gone(MadeOf::Stone, 0.5, 1.0));
+    let (calm, boards, stones) = (gone(SurfaceType::Wood, 0.03, 0.0), gone(SurfaceType::Wood, 0.03, 1.0), gone(SurfaceType::Stone, 0.5, 1.0));
     assert!(calm.abs() < 0.5, "{calm}");
     assert!(boards > 3.0, "{boards}");
     assert!(stones < 1.0, "{stones}");
@@ -145,7 +145,7 @@ fn rain_falls_through_a_roof_that_broke() {
     let mut world = World::new();
     still(&mut world, "Floor", Vec3::NEG_Y * 0.5, Vec3::new(40.0, 1.0, 40.0));
     let size = Vec3::new(6.0, 0.2, 6.0);
-    let roof = breakable(&mut world, Vec3::Y * 3.0, size, MadeOf::Wood, 1200.0);
+    let roof = breakable(&mut world, Vec3::Y * 3.0, size, SurfaceType::Wood, 1200.0);
     go_on(&mut world, 0.1);
     assert!(!physics(&mut world).reaches(Vec3::ZERO));
     let version = physics(&mut world).ground_version();
@@ -192,7 +192,7 @@ fn street() -> World {
 
 #[test]
 fn a_figure_runs_through_a_pane_and_not_through_a_wall() {
-    for (kind, thick, toughness, breaks) in [(MadeOf::Glass, 0.02, 200.0, true), (MadeOf::Stone, 0.3, 1500.0, false)] {
+    for (kind, thick, toughness, breaks) in [(SurfaceType::Glass, 0.02, 200.0, true), (SurfaceType::Stone, 0.3, 1500.0, false)] {
         let mut world = street();
         let pane = breakable(&mut world, Vec3::Y * 1.25, Vec3::new(3.0, 2.5, thick), kind, toughness);
         let runner = figure(&mut world, Vec3::Z * 3.0);
@@ -209,7 +209,7 @@ fn a_figure_runs_through_a_pane_and_not_through_a_wall() {
 #[test]
 fn whoever_leans_on_a_pane_breaks_nothing() {
     let mut world = street();
-    let pane = breakable(&mut world, Vec3::Y * 1.25, Vec3::new(3.0, 2.5, 0.02), MadeOf::Glass, 200.0);
+    let pane = breakable(&mut world, Vec3::Y * 1.25, Vec3::new(3.0, 2.5, 0.02), SurfaceType::Glass, 200.0);
     let one = figure(&mut world, Vec3::Z * 0.36);
     walk(&mut world, one, Vec3::NEG_Z * 0.8, 1.0);
     // Now it wants to run, but it has no room for that.
@@ -220,7 +220,7 @@ fn whoever_leans_on_a_pane_breaks_nothing() {
 #[test]
 fn a_figure_falls_through_a_floor_of_glass() {
     let mut world = street();
-    let floor = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(4.0, 0.03, 4.0), MadeOf::Glass, 200.0);
+    let floor = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(4.0, 0.03, 4.0), SurfaceType::Glass, 200.0);
     let one = figure(&mut world, Vec3::Y * 6.0);
     walk(&mut world, one, Vec3::ZERO, 2.0);
     let state = physics(&mut world);
@@ -234,7 +234,7 @@ fn a_figure_falls_through_a_floor_of_glass() {
 fn boards_bear_a_jump_and_old_ones_no_deep_fall() {
     for (height, strength, breaks) in [(1.0, 1.0, false), (1.0, 0.5, false), (3.6, 0.5, true)] {
         let mut world = street();
-        let floor = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(4.0, 0.1, 4.0), MadeOf::Wood, 1200.0 * strength);
+        let floor = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(4.0, 0.1, 4.0), SurfaceType::Wood, 1200.0 * strength);
         let one = figure(&mut world, Vec3::Y * (3.05 + height));
         walk(&mut world, one, Vec3::ZERO, 1.5);
         assert_eq!(physics(&mut world).is_broken(floor), breaks, "{height} m onto boards of strength {strength}");
@@ -245,7 +245,7 @@ fn boards_bear_a_jump_and_old_ones_no_deep_fall() {
 #[test]
 fn a_platform_breaks_what_it_runs_into() {
     let mut world = street();
-    let wall = breakable(&mut world, Vec3::Y, Vec3::new(3.0, 2.0, 0.2), MadeOf::Brick, 800.0);
+    let wall = breakable(&mut world, Vec3::Y, Vec3::new(3.0, 2.0, 0.2), SurfaceType::Brick, 800.0);
     let cart = still(&mut world, "Cart", Vec3::new(0.0, 1.0, 2.0), Vec3::ONE);
     world.add(cart, RigidBody3D { kind: BodyKind3D::Kinematic, ..Default::default() });
     for tick in 0..90 {
@@ -262,7 +262,7 @@ fn it_goes_the_same_way_every_time() {
         let mut world = pool();
         let sky = world.spawn("Sky");
         world.add(sky, Weather { wind: 0.8, rain: 0.7, ..Default::default() });
-        let pier = breakable(&mut world, Vec3::Y * 0.6, Vec3::new(8.0, 0.1, 2.0), MadeOf::Wood, 1200.0);
+        let pier = breakable(&mut world, Vec3::Y * 0.6, Vec3::new(8.0, 0.1, 2.0), SurfaceType::Wood, 1200.0);
         let one = figure(&mut world, Vec3::new(-3.0, 3.0, 0.0));
         walk(&mut world, one, Vec3::X * 4.0, 0.5);
         physics(&mut world).shatter(pier, Some(Vec3::Y * 0.6), Some(3000.0));

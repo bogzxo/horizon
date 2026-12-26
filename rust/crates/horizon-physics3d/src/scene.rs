@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use horizon_nature::{Happening, Happenings, MadeOf, What, WeatherNow, turns};
+use horizon_nature::{Happening, Happenings, SurfaceType, WeatherNow, What, turns};
 use horizon_scene::{Context, EntityId, World};
 
 use crate::solver::{Source, State};
@@ -132,7 +132,7 @@ impl State {
             return;
         }
         for one in &self.explosions {
-            let (what, made_of) = (What::Explosion, MadeOf::Auto);
+            let (what, made_of) = (What::Explosion, SurfaceType::Auto);
             let told = Happening { what, place: one.at, size: one.radius, strength: one.impulse, made_of, on: None, by: None };
             world.resources.get_or_default::<Happenings>().tell(told);
         }

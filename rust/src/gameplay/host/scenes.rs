@@ -49,6 +49,8 @@ pub(super) struct Asked {
     pub drawings: Global,
     pub tweens: Global,
     pub tweens_running: Global,
+    /// What the host set in scripts that have a hook for it.
+    pub changes: Global,
     pub saves: Global,
     pub saves_changed: Global,
     pub buttons: Global,
@@ -72,6 +74,7 @@ impl Asked {
             drawings: find("drawings_wanted")?,
             tweens: find("tweens_wanted")?,
             tweens_running: find("tweens_running")?,
+            changes: find("changes_wanted")?,
             saves: find("saves")?,
             saves_changed: find("saves_changed")?,
             buttons: find("buttons")?,
@@ -293,8 +296,8 @@ impl GameplayHost {
         let _ = heap.remove_field(self.globals.anchor, GIVEN);
         // What the last scripts of the old scene asked for has nothing to come to.
         self.take_queues()?;
-        let Asked { scene, sounds, rumble, drawings, tweens, tweens_running, .. } = self.globals.asked;
-        for asked in [scene, sounds, rumble, drawings, tweens, tweens_running] {
+        let Asked { scene, sounds, rumble, drawings, tweens, tweens_running, changes, .. } = self.globals.asked;
+        for asked in [scene, sounds, rumble, drawings, tweens, tweens_running, changes] {
             self.vm.set_global(asked, Value::Null)?;
         }
         self.vm.set_global(self.globals.asked.quit, Value::Bool(false))?;

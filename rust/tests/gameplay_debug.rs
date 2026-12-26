@@ -78,18 +78,31 @@ behaviour Patrol(pace: int = 3) {
 }
 // Starts what it calls beside itself, which wins, loses or runs out of time.
 behaviour Racer(pace: int = 2) {
+    var level: float = 0.0;
+    on change level(old) {
+        note(this.level > old ? 81 : 82);
+        await 1fr;
+        note(83);
+    }
     on ready {
         var round = 0;
         while (round < 400) {
             round += 1;
+            if (round % 4 == 1) { tween(this.level, to: round as float, time: 100ms); }
+            if (round % 7 == 0) { this.level = 0.0; }
             let won = await race(this.walk(round % 4, 80), this.nested(round), 3fr);
             note(won == null ? 1 : won as int);
             let (a, b) = await all(this.walk(1, 90), twice(round));
             note(a as int + b as int);
             let late = try await this.nested(round) within 2fr else 7;
             note(late as int);
+            let beside = this.beside(round);
+            if (round % 3 == 0) { beside.paused = true; await 2fr; beside.paused = false; }
+            if (round % 5 == 0) { beside.stop(); }
+            note((try await beside else 9) as int);
         }
     }
+    async func beside(n: int): int { note(this.walk(n % 2, n)); await 1fr; this.pace + n }
     func walk(frames: int, what: int): int {
         for (i in 0..frames) {
             await 1fr;

@@ -940,14 +940,14 @@ behaviour Taken {
     expects { probe: Probe }
     on ready { let there = await weather.change(clouds: 1, time: 2s); me.probe.log += $"clouds {there} {me.probe.tick} "; }
 }
-behaviour Cancelled {
+behaviour Stopped {
     on ready {
         let task = weather.change(snow: 1, time: 1s);
         await 20fr;
-        task.cancel();
+        task.stop();
     }
 }"#,
-        &format!("{SKY}entity Probe {{ Probe probe {{}}, Taken taken {{}}, Cancelled cancelled {{}} }}"),
+        &format!("{SKY}entity Probe {{ Probe probe {{}}, Taken taken {{}}, Stopped stopped {{}} }}"),
     );
     game.host.record_history(200);
     let mut states = Vec::new();
@@ -967,6 +967,48 @@ behaviour Cancelled {
         game.step();
         assert!(game.state() == *state, "tick {} went another way", game.host.tick());
     }
+}
+
+/// A change that a paused task began has as much time left afterwards as it had.
+#[test]
+fn a_paused_task_holds_the_change_of_the_weather() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var rain: float = 0;
+    var storm: Task? = null;
+    on ready { this.storm = this.storms(); }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if (this.tick == 10) { this.hold(true); }
+        if (this.tick == 30) { this.hold(false); }
+        this.rain = weather.rain;
+    }
+    func hold(paused: bool) { let storm = this.storm; if (storm != null) { storm.paused = paused; } }
+    async func storms() { let there = await weather.change(rain: 1, time: 500ms); this.log = $"{there} {this.tick}"; }
+}"#,
+        &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
+    );
+    game.host.record_history(200);
+    let mut rain = vec![];
+    for _ in 0..70 {
+        game.step();
+        rain.push(game.number("rain"));
+    }
+    assert!(rain[9] > rain[5] && rain[9] < 0.9, "{rain:?}");
+    assert!(rain[10..=29].iter().all(|now| *now == rain[10]), "{rain:?}");
+    assert!(rain[31] > rain[29], "{rain:?}");
+    let arrived = rain.iter().position(|now| *now == 1.0).unwrap();
+    assert!((50..=54).contains(&arrived), "{arrived} {rain:?}");
+    let log = game.text("log");
+    assert!(log.starts_with("true 5"), "{log}");
+    game.host.rewind_to_tick(&mut game.world, 20).unwrap();
+    for rain in &rain[20..] {
+        game.step();
+        assert_eq!(game.number("rain"), *rain);
+    }
+    assert_eq!(game.text("log"), log);
 }
 
 #[test]

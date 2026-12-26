@@ -385,8 +385,8 @@ fn environment() -> ComponentType<Environment3D> {
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, exposure_to_bright, exposure_to_dark, exposure_ignores, white_temperature, white_tint,
-            saturation, contrast, lut_amount, bloom_intensity, bloom_threshold, foliage_amount;
+            exposure_ev100, exposure_bias, exposure_speed_up, exposure_speed_down, exposure_histogram_clip, white_temperature,
+            white_tint, saturation, contrast, lut_intensity, bloom_intensity, bloom_threshold, foliage_amount;
         vec3: lift, gamma, gain;
         bool: bloom, antialiasing;
     )
@@ -405,13 +405,15 @@ fn camera() -> ComponentType<Camera3D> {
     let camera = choice!(component::<Camera3D>("Rendering", "Camera3D", "Rendering"), projection: CameraProjection3D {
         "perspective" = Perspective, "orthographic" = Orthographic,
     });
-    let camera = texts!(camera; Asset: lens_dirt_mask = AssetPath::new);
+    let camera = texts!(camera; Asset: lens_dirt_texture = AssetPath::new);
     fields!(camera;
         angle: fov;
-        float: near, height, focal_length, aperture, focus_distance, motion_blur, vignette, chromatic_aberration, lens_dirt;
-        uint: aperture_blades;
+        float: near, height, focus_distance, motion_blur, vignette, chromatic_aberration, lens_dirt_intensity;
+        uint: bokeh_blades;
         bool: active;
     )
+    .maybe_float("focal_length", 0.0, |c| c.focal_length, |c, v| c.focal_length = v)
+    .maybe_float("aperture", 0.0, |c| c.aperture, |c, v| c.aperture = v)
 }
 
 fn rigid_body() -> ComponentType<RigidBody3D> {

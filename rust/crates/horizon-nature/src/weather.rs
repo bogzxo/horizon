@@ -172,7 +172,7 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWea
     let by = now.count;
     for (at, goal) in wish.values().into_iter().enumerate().filter(|(at, _)| to[*at].is_some()) {
         now.take_over(at);
-        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], to: goal, passed: 0.0, length, by });
+        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], to: goal, passed: 0.0, length, by, held: false });
         if length == 0.0 {
             now.values[at] = goal;
         }
@@ -225,6 +225,8 @@ struct Going {
     length: f32,
     /// The number of its change.
     by: u64,
+    /// See [`WeatherNow::hold`].
+    held: bool,
 }
 
 /// So many changes that others took over are remembered. Whoever waits for one asks in every tick.
@@ -358,6 +360,9 @@ impl WeatherNow {
                 self.values[at] = goal;
                 continue;
             };
+            if going.held {
+                continue;
+            }
             going.passed += dt;
             let part = going.passed / going.length;
             if part >= 1.0 {
@@ -410,6 +415,13 @@ impl WeatherNow {
             ChangeState::UnderWay
         } else {
             ChangeState::Arrived
+        }
+    }
+
+    /// Has the [`change`] with this number stand still, or go on from there with as much time left as it had.
+    pub fn hold(&mut self, change: u64, held: bool) {
+        for going in self.going.iter_mut().flatten().filter(|going| going.by == change) {
+            going.held = held;
         }
     }
 

@@ -82,6 +82,7 @@ use states::States;
 mod sounds;
 pub use sounds::{SoundBus, SoundRequest};
 pub(super) use sounds::{Sounds, Voices};
+mod changes;
 mod tweens;
 use tweens::Tween;
 mod stops;
@@ -1817,7 +1818,7 @@ impl GameplayHost {
         self.stops.in_frame = false;
         self.age_drawings(world);
         self.tick_length = dt;
-        // Tasks are stamped with, and held to `within` and `deliver_after` by, the host's ticks.
+        // Tasks are stamped with, and held to `within` by, the host's ticks.
         self.vm.set_current_tick(self.state.tick);
         let advanced = self.vm.advance_timers(1, Duration::from_secs_f32(dt));
         self.trap(advanced, "host", None)?;
@@ -1844,7 +1845,7 @@ impl GameplayHost {
 
     /// Everything of a fixed tick that runs scripts, from its part `from` on.
     fn run_scripts(&mut self, world: &mut World, from: u8, dt: f32) -> Result<(), Halt> {
-        for part in from..8 {
+        for part in from..9 {
             let ran = match part {
                 0 => self.bind_new(world),
                 _ => self.seeing(world, |host| host.run_part(world, part, dt)),
@@ -1856,27 +1857,28 @@ impl GameplayHost {
 
     fn run_part(&mut self, world: &World, part: u8, dt: f32) -> Result<(), Halt> {
         match part {
-            1 => {
+            1 => self.tell_changes(),
+            2 => {
                 let hits = self.deliver_hits(world, 0, None);
                 // A stop in here still leaves the parts after this one to do.
                 let hits = self.or_later(hits, || Todo::Said(0, 0));
                 hits.and_then(|()| self.tell_said(world, 0, 0))
             }
             #[cfg(feature = "nanite")]
-            2 => {
+            3 => {
                 let contacts = self.deliver_contacts(world);
                 let contacts = self.or_later(contacts, || Todo::Water(0, 0));
                 contacts.and_then(|()| self.tell_water(world, 0, 0))
             }
-            3 => self.deliver_figures(world),
-            4 => self.deliver_tasks(world),
-            5 => {
+            4 => self.deliver_figures(world),
+            5 => self.deliver_tasks(world),
+            6 => {
                 let ready = self.resume_ready(world);
                 // A stop among the timers still leaves the started calls to do.
                 self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
             }
-            6 => self.run_enable_changes(world, 0),
-            7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
+            7 => self.run_enable_changes(world, 0),
+            8 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
             _ => Ok(()),
         }
     }
@@ -2063,13 +2065,17 @@ impl GameplayHost {
         (ways.len() > 1).then(|| hidl_compiler::gameplay::several(name, &ways))
     }
 
-    /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`.
+    /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`. Calls that began in it as
+    /// tasks and wait now belong to the entity whose script made them.
     fn after_call(
         &mut self,
         result: Result<Value, Trap>,
         hook: &'static str,
         owner: Option<usize>,
     ) -> Result<Value, ScriptFault> {
+        for (handle, owner) in self.vm.take_begun() {
+            self.state.suspended.extend(owner.and_then(|id| Some((handle, u32::try_from(id).ok()?))));
+        }
         match result {
             Err(Trap::Suspended(handle)) => {
                 if let Some(owner) = owner {
@@ -3393,10 +3399,13 @@ impl GameplayHost {
         of_behaviour.or_else(of_component)
     }
 
-    /// Sets a field of a script to what a document says. Without a type it keeps the one its value has.
+    /// Sets a field of a script to what a document says. Without a type it keeps the one its value has. A hook for the field
+    /// runs with the scripts of the next tick.
     fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), String> {
         let trap = |trap: Trap| trap.to_string();
-        let value = match (self.vm.heap().object(object).map_err(trap)?.get(name), value) {
+        let fields = self.vm.heap().object(object).map_err(trap)?;
+        let before = fields.get(name).filter(|_| fields.get(changes::hook_of(name).as_str()).is_some()).cloned();
+        let value = match (fields.get(name), value) {
             (Some(Value::F32(_)), Doc::Number(n)) => Value::F32(*n as f32),
             (Some(Value::F64(_)), Doc::Number(n)) => Value::F64(*n),
             (Some(Value::Int(_)), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
@@ -3407,7 +3416,9 @@ impl GameplayHost {
                 to_typed(self.vm.heap_mut(), value, ty, program.enums())?
             }
         };
-        self.vm.heap_mut().set_field(object, name, value).map_err(trap)
+        self.vm.heap_mut().set_field(object, name, value).map_err(trap)?;
+        let changed = before.map(|before| (object, name.into(), before));
+        self.note_changes(changed.into_iter().collect()).map_err(trap)
     }
 
     fn bind_all(
@@ -4149,9 +4160,19 @@ impl GameplayHost {
 
     /// Resumes every `await 2s` / `await next_tick` whose time has come, in the order
     /// the waits were made. Coroutines of destroyed entities are cancelled instead.
+    ///
+    /// One of them may let a paused task go on whose time had come when it was paused. That one is due now and not a tick
+    /// later, so this looks again until there is none.
     fn resume_ready(&mut self, world: &World) -> Result<(), Halt> {
-        let ready: Vec<_> = self.vm.ready_timers().collect();
-        self.resume_timers(world, &ready)
+        let mut before: Vec<Handle<hidl_runtime::Coroutine>> = vec![];
+        loop {
+            let ready: Vec<_> = self.vm.ready_timers().filter(|handle| !before.contains(handle)).collect();
+            if ready.is_empty() {
+                return Ok(());
+            }
+            self.resume_timers(world, &ready)?;
+            before.extend(ready);
+        }
     }
 
     fn resume_timers(

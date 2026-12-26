@@ -66,7 +66,7 @@ stack hud {
     padding: 10,
     spacing: 22,
     color: 0x0f1729b8,
-    label coins { text: $"COINS {scene.Hero.stats.coins}", when scene.Hero.stats.coins > 4 { ...warning } },
+    label coins { text: $"COINS {scene.Hero.stats.coins}", if scene.Hero.stats.coins > 4 { ...warning } },
     label speed { text: $"{scene.Hero.stats.speed} KM/H" },
     progress_bar lives { size: 80x12, progress: scene.Hero.stats.lives / 4.0 },
     label keys { text: $"KEYS {scene.Hero.control.keys}" },
