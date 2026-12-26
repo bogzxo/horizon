@@ -895,6 +895,91 @@ fn an_arm_that_somebody_mapped_is_hung_on_the_body() {
 }
 
 #[test]
+fn bones_that_somebody_mapped_never_hang_on_themselves() {
+    // The back would hang on the forearm, and the arm on the back. Each of it is possible by itself.
+    let mut model = rigify();
+    model.skins.push(ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] });
+    let rig = rig_of(&model);
+    let top = joint_named(&rig, "DEF-spine.003");
+    let forearm = joint_named(&rig, "DEF-forearm.L");
+    let names: Vec<String> = rig.joints.iter().map(|joint| joint.name.clone()).filter(|name| name.starts_with("DEF-")).collect();
+    let spine = Mapping::of(&rig, &ByHand::new()).role_of(top).expect("it is a part of the back");
+    let is_fine = |by_hand: &ByHand| {
+        let mut hung = model.clone();
+        hang_together(&mut hung, by_hand);
+        let after = rig_of(&hung);
+        assert!(after.is_sound(), "parents come before their children with {by_hand:?}");
+        assert_eq!(after.joints.len(), rig.joints.len());
+        let (was, is) = (at_rest(&rig.joints), at_rest(&after.joints));
+        for (joint, was) in rig.joints.iter().zip(&was).filter(|(joint, _)| joint.name.starts_with("DEF-")) {
+            let is = is[joint_named(&after, &joint.name)];
+            assert!(is.abs_diff_eq(*was, 0.001), "{} moved with {by_hand:?}", joint.name);
+        }
+    };
+    is_fine(&ByHand::from([(spine, rig.joints[forearm].name.clone())]));
+    // Whatever somebody tries, one bone at a time and two swapped.
+    for role in Role::NEEDED.into_iter().chain([spine, Role::Head, Role::Clavicle(Side::Left), Role::Hand(Side::Right)]) {
+        for name in &names {
+            is_fine(&ByHand::from([(role, name.clone())]));
+            is_fine(&ByHand::from([(role, name.clone()), (Role::UpperArm(Side::Left), "DEF-spine.002".into())]));
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_limb_that_somebody_mapped_is_hung_on_it() {
+    let model_of = |rig: &Rig| {
+        let node = |joint: &Joint| ImportedNode {
+            name: joint.name.clone(),
+            parent: joint.parent.map(|parent| parent as usize),
+            transform: joint.rest.matrix(),
+            mesh: None,
+            skin: None,
+        };
+        let skin = ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] };
+        ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins: vec![skin], ..Default::default() }
+    };
+    let [arm, forearm, hand] = [Role::UpperArm(Side::Left), Role::LowerArm(Side::Left), Role::Hand(Side::Left)];
+    // The forearm hangs on the root, once with a usual length and once with hardly any.
+    for (above, below, share) in [(arm, forearm, 1.0), (forearm, hand, 1.0), (forearm, hand, 0.2)] {
+        let mut rig = person(USUAL, |role| if role == below { "Thing".into() } else { mixamo(role) });
+        let (thing, on) = (joint_named(&rig, "Thing"), joint_named(&rig, &mixamo(above)));
+        rig.joints[thing].rest.translation *= share;
+        let places = at_rest(&rig.joints);
+        rig.joints[thing].parent = Some(0);
+        rig.joints[thing].rest = Placement::of(&(places[0].inverse() * places[thing]));
+        let mut model = model_of(&rig);
+        // It is said at the bone below, and also if somebody mapped only the one above.
+        for by_hand in [ByHand::from([(below, "Thing".into())]), ByHand::from([(below, "Thing".into()), (above, mixamo(above))])] {
+            let before = Mapping::of(&rig, &by_hand);
+            assert_eq!(before.doubt(below), Some(Doubt::Beside(above)));
+            assert!(before.says(below).contains(&format!("isn't below the {}", above.says())), "{}", before.says(below));
+            let mut hung = model.clone();
+            assert!(hang_together(&mut hung, &by_hand).is_some_and(|said| said.contains("Thing")));
+            let after = rig_of(&hung);
+            assert!(after.is_sound());
+            let mapping = Mapping::of(&after, &by_hand);
+            assert!(!matches!(mapping.doubt(below), Some(Doubt::Beside(_) | Doubt::Reversed(_))), "{:?}", mapping.doubt(below));
+            if share == 1.0 {
+                assert_eq!(mapping.state(below), MappingState::Mapped, "{}", mapping.says(below));
+            }
+            let is = at_rest(&after.joints)[joint_named(&after, "Thing")];
+            assert!(is.abs_diff_eq(places[thing], 1.0e-4), "it stays where it is");
+        }
+        // Only the upper one of the two was chosen, and the names say the lower one.
+        model.nodes[thing].name = mixamo(below);
+        model.nodes[on].name = "Other".into();
+        let by_hand = ByHand::from([(above, "Other".into())]);
+        let rig = rig_of(&model);
+        let before = Mapping::of(&rig, &by_hand);
+        assert_eq!(before.doubt(above), Some(Doubt::Beside(below)));
+        assert!(before.says(above).starts_with(&format!("The {} isn't below this bone", below.says())), "{}", before.says(above));
+        hang_together(&mut model, &by_hand);
+        assert!(!matches!(Mapping::of(&rig_of(&model), &by_hand).doubt(above), Some(Doubt::Beside(_) | Doubt::Reversed(_))));
+    }
+}
+
+#[test]
 fn a_bone_has_one_on_the_other_side() {
     for build in [USUAL, Build { size: 100.0, arms: 0.9, seed: 3, ..USUAL }] {
         let rig = person(build, mixamo);

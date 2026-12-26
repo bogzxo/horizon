@@ -329,17 +329,23 @@ pub(crate) fn has_four_legs(places: &[Vec3], body: &Body) -> bool {
 fn loose(joints: &[Joint], by_hand: &ByHand) -> Vec<(usize, usize)> {
     let rig = Rig { joints: joints.to_vec(), ..Rig::default() };
     let mut body = Body::by_name(&rig);
-    lay_over(&mut body, &said(joints, by_hand));
+    let said = said(joints, by_hand);
+    lay_over(&mut body, &said);
     let at: Vec<Vec3> = at_rest(joints).iter().map(|place| place.translation.into()).collect();
     let get = |role: Role| body.get(role);
     let Some(hips) = get(Role::Hips) else { return vec![] };
     let back = body.chain(Role::Spine);
     let chest = back.last().copied().unwrap_or(hips);
     let mut found: Vec<(usize, usize)> = vec![];
+    // As it is with all moves so far. Each of two moves can be right by itself, and both together would hang a limb on itself.
+    let mut now = joints.to_vec();
     let mut hang = |joint: Option<usize>, on: usize| {
         let Some(joint) = joint.filter(|joint| *joint != on) else { return };
         // What is below it already is fine, and the other way round nothing can be done.
-        if !is_below(joints, joint, on) && !is_below(joints, on, joint) {
+        if !is_below(&now, joint, on) && !is_below(&now, on, joint) {
+            now[joint].parent = Some(on as u32);
+            // Each joint is moved once, to where it ends up.
+            found.retain(|(other, _)| *other != joint);
             found.push((joint, on));
         }
     };
@@ -362,6 +368,13 @@ fn loose(joints: &[Joint], by_hand: &ByHand) -> Vec<(usize, usize)> {
                     hang(Some(below), joint);
                 }
             }
+        }
+    }
+    // Whoever chose a bone has seen where it is, so that goes for every part of a limb and for bones of any length.
+    let is_said = |role: Role| said.get(&role).is_some_and(Option::is_some);
+    for (above, below) in Body::pairs().filter(|(above, below)| is_said(*above) || is_said(*below)) {
+        if let Some(above) = get(above) {
+            hang(get(below), above);
         }
     }
     found

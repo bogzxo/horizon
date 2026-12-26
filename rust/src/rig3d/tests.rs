@@ -5,7 +5,7 @@ use horizon_motion::{MappedBy, MappingState, Role, Side};
 
 use super::*;
 use crate::assets3d::AssetPath;
-use crate::components3d::{Anatomy, Rigs3D, preview_rig, provide_rig_with, ragdoll_shapes, somebody_for_tests};
+use crate::components3d::{Anatomy, Rigs3D, preview_rig, provide_rig, provide_rig_with, ragdoll_shapes, somebody_for_tests};
 use crate::physics3d::Bend3D;
 use crate::render3d::nanite::mesh3d::import::{ImportedNode, ImportedSkin};
 use crate::scene::World;
@@ -286,4 +286,33 @@ fn a_world_goes_by_the_file_and_by_what_an_editor_tries() {
     assert!((radius(&world) - 0.3).abs() < 1.0e-6);
     preview_rig(&mut world, &asset, None);
     assert!((radius(&world) - 0.21).abs() < 1.0e-6);
+}
+
+#[test]
+fn what_an_editor_tries_goes_when_the_model_has_other_bones() {
+    let (mut world, asset, rig) = (World::new(), AssetPath::new("giant.glb"), somebody_for_tests());
+    let radius = |world: &World, rig: &Rig| {
+        let anatomy = world.resources.get::<Rigs3D>().unwrap().anatomy(&asset).unwrap();
+        ragdoll_shapes(rig, anatomy).iter().find(|shape| shape.joint == joint("Head")).map(|shape| shape.radius)
+    };
+    provide_rig(&mut world, &asset, Some(&rig));
+    let usual = radius(&world, &rig).unwrap();
+    let mut edit = RigEdit::new(rig.clone(), RigFile::default());
+    edit.resize(joint("Head"), ColliderEdit { radius: Some(usual * 2.0), height: None }, false).unwrap();
+    edit.show(&mut world, &asset);
+    assert!((radius(&world, &rig).unwrap() - usual * 2.0).abs() < 1.0e-6);
+    // Cooked again with the same bones, as after a change of its colors.
+    provide_rig(&mut world, &asset, Some(&Arc::new(Rig::clone(&rig))));
+    assert!((radius(&world, &rig).unwrap() - usual * 2.0).abs() < 1.0e-6, "what is tried stays");
+    // Exported again without its last bones.
+    let mut fewer = Rig::clone(&rig);
+    let last = fewer.joints.len() - 1;
+    let is_leaf = !fewer.joints.iter().any(|joint| joint.parent == Some(last as u32));
+    assert!(is_leaf && joint("Head") < last as u32);
+    fewer.joints.pop();
+    let fewer = Arc::new(fewer);
+    provide_rig(&mut world, &asset, Some(&fewer));
+    assert!((radius(&world, &fewer).unwrap() - usual).abs() < 1.0e-6, "it counts the bones that are there");
+    let anatomy = world.resources.get::<Rigs3D>().unwrap().anatomy(&asset).unwrap();
+    assert!(ragdoll_shapes(&fewer, anatomy).iter().all(|shape| shape.joint < last as u32));
 }

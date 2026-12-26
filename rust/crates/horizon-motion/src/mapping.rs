@@ -48,12 +48,12 @@ pub enum Doubt {
     TooHigh,
     /// A hand that is no further from the shoulder than the elbow is.
     Folded,
-    /// It was mapped by hand, but doesn't hang on this one, so it can't be used yet. A model hangs it there when it is
-    /// cooked again.
+    /// It was mapped by hand, but doesn't hang on this one, or this one not on it, so it can't be used yet. A model hangs them
+    /// together when it is cooked again.
     Beside(Role),
     /// It was mapped by hand to a bone that the model doesn't have.
     Unknown,
-    /// It was mapped by hand, and lies above this one, which should be above it.
+    /// It was mapped by hand, and the two hang on each other the wrong way round.
     Reversed(Role),
 }
 
@@ -133,10 +133,17 @@ impl Mapping {
             }
             (Some(Doubt::TooHigh), _) => "It is higher than the bone that it hangs on. Legs go down from the hips in the bind pose.".into(),
             (Some(Doubt::Folded), _) => "It is no further from the shoulder than the elbow is.".into(),
+            // Two bones that don't fit together are one doubt, at the one that somebody chose. That can be the upper one.
+            (Some(Doubt::Beside(other)), _) if is_above(role, *other) => {
+                format!("The {} isn't below this bone in the hierarchy. It is moved there when the model is imported again.", other.says())
+            }
             (Some(Doubt::Beside(above)), _) => {
                 format!("The bone isn't below the {} in the hierarchy. It is moved there when the model is imported again.", above.says())
             }
             (Some(Doubt::Unknown), _) => "The rig file names a bone that the model doesn't have.".into(),
+            (Some(Doubt::Reversed(other)), _) if is_above(role, *other) => {
+                format!("The bone is below the {} in the hierarchy, so it can't be used here.", other.says())
+            }
             (Some(Doubt::Reversed(above)), _) => format!("The bone is above the {} in the hierarchy, so it can't be used here.", above.says()),
             (None, Some(MappedBy::Hand)) => "Mapped by you.".into(),
             (None, Some(MappedBy::Name)) => "Mapped by name.".into(),
@@ -162,6 +169,11 @@ pub(crate) fn said(joints: &[Joint], by_hand: &ByHand) -> Said {
 pub(crate) fn lay_over(body: &mut Body, said: &Said) {
     body.joints.retain(|role, joint| !said.iter().any(|(other, at)| other == role || *at == Some(*joint)));
     body.joints.extend(said.iter().filter_map(|(role, joint)| Some((*role, (*joint)?))));
+}
+
+/// Whether one is what the other has to hang on.
+fn is_above(role: Role, other: Role) -> bool {
+    Body::pairs().any(|pair| pair == (role, other))
 }
 
 /// The bones by hand that don't hang where they belong.

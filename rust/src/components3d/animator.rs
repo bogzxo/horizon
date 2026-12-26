@@ -52,6 +52,10 @@ pub fn provide_rig_with(world: &mut World, asset: &AssetPath, rig: Option<&Arc<R
     world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
     let anatomy = |rig: &Rig| Arc::new(file.map_or_else(|| Anatomy::of(rig), |file| Anatomy::with(rig, file)));
+    // An editor that tries something on counts the joints of the model as it was.
+    if rigs.models.get(asset).is_some_and(|(before, _)| rig.is_none_or(|rig| rig.joints != before.joints)) {
+        rigs.previews.remove(asset);
+    }
     match rig {
         Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), anatomy(rig)))),
         None => drop(rigs.models.remove(asset)),
