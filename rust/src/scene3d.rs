@@ -137,8 +137,9 @@ impl StartWithRenderer3D {
         crate::loading::ScreenProgress { fraction: self.share, indeterminate: true }
     }
 
-    /// What is waited for, for somebody who has looked at the bar for a while.
-    pub(crate) fn says(&self) -> Option<String> {
+    /// What is waited for, for somebody who has looked at the bar for a while. `compiled` is how many pipelines are done, or 0 if
+    /// that isn't known. How many there will be nobody knows, as each part of the renderer makes its own when it is needed.
+    pub(crate) fn says(&self, compiled: u32) -> Option<String> {
         /// Before this many seconds a text would only flash.
         const WORTH_A_WORD: f32 = 1.5;
         let ((meshes, textures), most) = (self.left, self.most.1);
@@ -154,7 +155,8 @@ impl StartWithRenderer3D {
             } else if textures > 0 {
                 format!("Loading textures, {} of {most}", most - textures)
             } else if !self.drawn {
-                "Preparing the shaders. The first start takes the longest.".into()
+                let done = if compiled > 0 { format!(", {compiled} done") } else { String::new() };
+                format!("Compiling shaders{done}. This happens once and can take up to a minute.")
             } else {
                 "Almost there".into()
             }

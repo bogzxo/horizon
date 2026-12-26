@@ -24,6 +24,10 @@ pub mod pipeline_store {
     pub fn of(_: &wgpu::Device) -> Making {
         Making
     }
+    /// It compiles beside the page and doesn't say how far it is.
+    pub fn compiled() -> u32 {
+        0
+    }
     impl Making {
         pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
             None

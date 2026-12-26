@@ -2454,7 +2454,7 @@ impl GameEngine {
                 let unknown = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
                 let progress = start.map_or(unknown, |start| start.progress());
                 crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
-                if let Some(text) = start.and_then(|start| start.says()) {
+                if let Some(text) = start.and_then(|start| start.says(crate::graphics::pipeline_store::compiled())) {
                     let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
                     crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
                 }
