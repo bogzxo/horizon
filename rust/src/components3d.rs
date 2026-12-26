@@ -45,7 +45,7 @@ mod steps;
 mod tests;
 
 pub use anatomy::Anatomy;
-pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
+pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, preview_rig, provide_rig, provide_rig_with};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
@@ -56,7 +56,9 @@ pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};
 pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
-pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollState3D, Ragdolls3D};
+#[cfg(test)]
+pub(crate) use ragdoll::tests::rig as somebody_for_tests;
+pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]

@@ -5,7 +5,10 @@ use horizon_mesh3d::import::{ImportedModel, ImportedNode, ImportedSkin, NoFiles}
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, turn_of};
 
 use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
-use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, hang_together, known_by_place, read};
+use crate::{
+    ByHand, Carry, Doubt, MappedBy, Mapping, MappingState, Motion, MotionError, Way, at_rest, carry_over, hang_together, known_by_place,
+    mirrored, read,
+};
 
 /// Numbers that look like chance and are the same in every run.
 struct Dice(u64);
@@ -553,8 +556,9 @@ fn who_has_no_arms_is_told_what_is_missing() {
     let clip = clip(&from.rig, &body, 1.0, |_| Vec3::ZERO, swings);
     let chair = |role| if let Role::UpperArm(Side::Left) = role { "Lever".into() } else { unreal(role) };
     let chair = motion(person(USUAL, chair));
-    let (mut own, by_place) = Body::guessed(&chair.rig);
-    assert_eq!(by_place, vec![Role::UpperArm(Side::Left)], "it lies where the other arm is, on the other side");
+    let mapping = Mapping::of(&chair.rig, &ByHand::new());
+    assert_eq!(by_place(&mapping), vec![Role::UpperArm(Side::Left)], "it lies where the other arm is, on the other side");
+    let mut own = mapping.body;
     own.joints.remove(&Role::UpperArm(Side::Left));
     let error = carry_over(&from, &body, &clip, &chair, &own, &Carry::default()).unwrap_err();
     assert_eq!(error.to_string(), "these bones are not known: left upper arm");
@@ -592,7 +596,7 @@ Frame Time: 0.0333333
 
 #[test]
 fn a_bvh_is_read() {
-    let motion = read("takes/Walk.BVH", BVH.as_bytes(), &NoFiles).unwrap();
+    let motion = read("takes/Walk.BVH", BVH.as_bytes(), &NoFiles, &ByHand::new()).unwrap();
     let names: Vec<_> = motion.rig.joints.iter().map(|joint| (joint.name.as_str(), joint.parent)).collect();
     assert_eq!(names, [("Hips", None), ("Left Leg", Some(0)), ("Left Leg End", Some(1))]);
     let clip = &motion.rig.clips[0];
@@ -607,7 +611,7 @@ fn a_bvh_is_read() {
 
 #[test]
 fn a_broken_bvh_says_where() {
-    let says = |text: &str| read("a.bvh", text.as_bytes(), &NoFiles).unwrap_err().to_string();
+    let says = |text: &str| read("a.bvh", text.as_bytes(), &NoFiles, &ByHand::new()).unwrap_err().to_string();
     for (from, to, wanted) in [
         ("HIERARCHY", "HELLO", "a.bvh: it doesn't begin with HIERARCHY, so it is no .bvh"),
         ("10 -5 0", "10 x 0", "a.bvh: line 8: \"x\" is no number, and an offset should be one"),
@@ -621,7 +625,7 @@ fn a_broken_bvh_says_where() {
         assert_eq!(says(&BVH.replacen(from, to, 1)), wanted);
     }
     assert!(says("").contains("HIERARCHY"));
-    assert!(matches!(read("a.max", b"", &NoFiles), Err(MotionError::UnknownFormat { .. })));
+    assert!(matches!(read("a.max", b"", &NoFiles, &ByHand::new()), Err(MotionError::UnknownFormat { .. })));
     // A million brackets don't fill the stack of the program.
     let deep = format!("HIERARCHY ROOT a\n{{ {}", "JOINT b\n{ ".repeat(1_000_000));
     assert!(says(&deep).contains("more than 4096 joints"));
@@ -705,7 +709,7 @@ Connections:  {
 
 #[test]
 fn an_fbx_is_read() {
-    let motion = read("Kick.fbx", FBX.as_bytes(), &NoFiles).unwrap();
+    let motion = read("Kick.fbx", FBX.as_bytes(), &NoFiles, &ByHand::new()).unwrap();
     let of = |name: &str| motion.rig.joints.iter().position(|joint| joint.name == name).unwrap();
     let (hips, thigh) = (of("Hips"), of("LeftUpLeg"));
     // In metres, and with the name of the file, since that of the clip says nothing.
@@ -741,7 +745,7 @@ fn damage(name: &str, whole: &[u8], rounds: usize) {
                 bytes.drain(from..(from + dice.below(200)).min(whole.len()));
             }
         }
-        match read(name, &bytes, &NoFiles) {
+        match read(name, &bytes, &NoFiles, &ByHand::new()) {
             Ok(motion) => {
                 read_after_all += 1;
                 assert!(motion.rig.is_sound());
@@ -778,6 +782,218 @@ fn nameless(mut rig: Rig) -> Rig {
     rig
 }
 
+/// The bones that were found only by where they lie.
+fn by_place(mapping: &Mapping) -> Vec<Role> {
+    mapping.by.iter().filter(|(_, by)| **by == MappedBy::Position).map(|(role, _)| *role).collect()
+}
+
+fn joint_named(rig: &Rig, name: &str) -> usize {
+    rig.joints.iter().position(|joint| joint.name == name).unwrap()
+}
+
+#[test]
+fn a_bone_that_somebody_mapped_counts_before_all_others() {
+    let arm = Role::UpperArm(Side::Left);
+    let rig = person(USUAL, |role| if role == arm { "Lever".into() } else { mixamo(role) });
+    let lever = joint_named(&rig, "Lever");
+    let guessed = Mapping::of(&rig, &ByHand::new());
+    assert_eq!((guessed.body.get(arm), guessed.by[&arm]), (Some(lever), MappedBy::Position));
+    assert_eq!((guessed.state(arm), guessed.doubt(arm)), (MappingState::NeedsReview, Some(Doubt::ByPosition)));
+    assert_eq!(guessed.state(Role::UpperArm(Side::Right)), MappingState::Mapped);
+
+    let said = Mapping::of(&rig, &ByHand::from([(arm, "Lever".into())]));
+    assert_eq!((said.body.get(arm), said.by[&arm]), (Some(lever), MappedBy::Hand));
+    assert_eq!((said.state(arm), said.says(arm)), (MappingState::Mapped, "Mapped by you.".into()));
+    assert_eq!(said.body, guessed.body, "nothing else changes by that");
+    assert_eq!((said.role_of(lever), said.role_of(9999)), (Some(arm), None));
+
+    // Somebody says that there is none, though the engine finds one.
+    let none = Mapping::of(&rig, &ByHand::from([(arm, String::new()), (Role::Head, String::new())]));
+    assert_eq!((none.body.get(arm), none.state(arm)), (None, MappingState::Missing));
+    assert_eq!((none.body.get(Role::Head), none.state(Role::Head)), (None, MappingState::Optional));
+    assert_eq!(none.body.get(Role::LowerArm(Side::Left)), guessed.body.get(Role::LowerArm(Side::Left)));
+
+    let unknown = Mapping::of(&rig, &ByHand::from([(arm, "Crank".into())]));
+    assert_eq!((unknown.state(arm), unknown.doubt(arm)), (MappingState::NeedsReview, Some(Doubt::Unknown)));
+}
+
+#[test]
+fn a_joint_that_somebody_mapped_is_nothing_else_any_more() {
+    let [thigh, shin] = [Role::UpperLeg(Side::Right), Role::LowerLeg(Side::Right)];
+    let rig = person(USUAL, |role| if role == thigh { "Thing".into() } else { mixamo(role) });
+    let [thing, leg] = [joint_named(&rig, "Thing"), joint_named(&rig, &mixamo(shin))];
+    // It is called leg, and without a thigh it would be one. The other side says that it is the shin.
+    let guessed = Mapping::of(&rig, &ByHand::new());
+    assert_eq!([guessed.body.get(thigh), guessed.body.get(shin)], [Some(thing), Some(leg)]);
+    assert_eq!([guessed.by[&thigh], guessed.by[&shin]], [MappedBy::Position, MappedBy::Name]);
+    let said = Mapping::of(&rig, &ByHand::from([(shin, mixamo(shin)), (thigh, "Thing".into())]));
+    assert_eq!([said.body.get(thigh), said.body.get(shin)], [Some(thing), Some(leg)]);
+    // Chosen for an arm that it doesn't hang on, it isn't found as the thigh again.
+    let arm = Role::LowerArm(Side::Left);
+    let elsewhere = Mapping::of(&rig, &ByHand::from([(arm, "Thing".into())]));
+    assert_eq!((elsewhere.body.get(thigh), elsewhere.state(thigh)), (None, MappingState::Missing));
+    assert_eq!(elsewhere.doubt(arm), Some(Doubt::Beside(Role::UpperArm(Side::Left))));
+    let swapped = Mapping::of(&rig, &ByHand::from([(Role::Head, mixamo(shin))]));
+    assert_ne!(swapped.body.get(shin), Some(leg), "it is the head now");
+}
+
+#[test]
+fn what_looks_wrong_about_a_bone_is_said() {
+    let of = |change: &dyn Fn(&mut Rig)| {
+        let mut rig = person(Build { seed: 0, ..USUAL }, mixamo);
+        change(&mut rig);
+        Mapping::of(&rig, &ByHand::new())
+    };
+    let doubts = |mapping: &Mapping| -> Vec<(Role, Doubt)> { Role::all().filter_map(|role| Some((role, mapping.doubt(role)?))).collect() };
+    assert_eq!(doubts(&of(&|_| ())), vec![]);
+    let foot = Role::Foot(Side::Left);
+    let long = of(&|rig| {
+        let foot = joint_named(rig, &mixamo(foot));
+        rig.joints[foot].rest.translation *= 1.4;
+    });
+    let found = doubts(&long);
+    assert!(matches!(found[..], [(role, Doubt::Uneven(times))] if role == foot && (times - 1.4).abs() < 0.01), "{found:?}");
+    assert!(long.says(foot).starts_with("It is 1.4 times as long"), "{}", long.says(foot));
+    let high = of(&|rig| {
+        let foot = joint_named(rig, &mixamo(foot));
+        rig.joints[foot].rest.translation *= -1.0;
+    });
+    assert_eq!(doubts(&high), vec![(foot, Doubt::TooHigh)]);
+    let hand = Role::Hand(Side::Right);
+    let folded = of(&|rig| {
+        let hand = joint_named(rig, &mixamo(hand));
+        rig.joints[hand].rest.translation *= -1.0;
+    });
+    assert_eq!(doubts(&folded), vec![(hand, Doubt::Folded)]);
+
+    // Two that were mapped the wrong way round.
+    let rig = person(USUAL, mixamo);
+    let knee = Role::LowerLeg(Side::Left);
+    let turned = Mapping::of(&rig, &ByHand::from([(foot, mixamo(knee)), (knee, mixamo(foot))]));
+    assert_eq!(turned.doubt(foot), Some(Doubt::Reversed(knee)));
+}
+
+#[test]
+fn an_arm_that_somebody_mapped_is_hung_on_the_body() {
+    // The names of one arm say nothing, and it hangs beside the back.
+    let arm = Role::UpperArm(Side::Left);
+    let mut model = rigify();
+    let at = |model: &ImportedModel, name: &str| model.nodes.iter().position(|node| node.name == name).unwrap();
+    let wing = at(&model, "DEF-upper_arm.L");
+    model.nodes[wing].name = "wing".into();
+    model.skins.push(ImportedSkin { joints: vec![(wing, Affine3A::IDENTITY)] });
+    let by_hand = ByHand::from([(arm, "wing".into())]);
+    let before = Mapping::of(&rig_of(&model), &by_hand);
+    assert_eq!((before.state(arm), before.doubt(arm)), (MappingState::NeedsReview, Some(Doubt::Beside(Role::Clavicle(Side::Left)))));
+    let place = |model: &ImportedModel| at_rest(&rig_of(model).joints)[at(model, "wing")];
+    let was = place(&model);
+    let said = hang_together(&mut model, &by_hand).unwrap();
+    assert!(said.contains("wing"), "{said}");
+    assert!(place(&model).abs_diff_eq(was, 1.0e-4), "it stays where it is");
+    let after = Mapping::of(&rig_of(&model), &by_hand);
+    assert_eq!((after.state(arm), after.body.get(arm)), (MappingState::Mapped, Some(at(&model, "wing"))));
+}
+
+#[test]
+fn bones_that_somebody_mapped_never_hang_on_themselves() {
+    // The back would hang on the forearm, and the arm on the back. Each of it is possible by itself.
+    let mut model = rigify();
+    model.skins.push(ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] });
+    let rig = rig_of(&model);
+    let top = joint_named(&rig, "DEF-spine.003");
+    let forearm = joint_named(&rig, "DEF-forearm.L");
+    let names: Vec<String> = rig.joints.iter().map(|joint| joint.name.clone()).filter(|name| name.starts_with("DEF-")).collect();
+    let spine = Mapping::of(&rig, &ByHand::new()).role_of(top).expect("it is a part of the back");
+    let is_fine = |by_hand: &ByHand| {
+        let mut hung = model.clone();
+        hang_together(&mut hung, by_hand);
+        let after = rig_of(&hung);
+        assert!(after.is_sound(), "parents come before their children with {by_hand:?}");
+        assert_eq!(after.joints.len(), rig.joints.len());
+        let (was, is) = (at_rest(&rig.joints), at_rest(&after.joints));
+        for (joint, was) in rig.joints.iter().zip(&was).filter(|(joint, _)| joint.name.starts_with("DEF-")) {
+            let is = is[joint_named(&after, &joint.name)];
+            assert!(is.abs_diff_eq(*was, 0.001), "{} moved with {by_hand:?}", joint.name);
+        }
+    };
+    is_fine(&ByHand::from([(spine, rig.joints[forearm].name.clone())]));
+    // Whatever somebody tries, one bone at a time and two swapped.
+    for role in Role::NEEDED.into_iter().chain([spine, Role::Head, Role::Clavicle(Side::Left), Role::Hand(Side::Right)]) {
+        for name in &names {
+            is_fine(&ByHand::from([(role, name.clone())]));
+            is_fine(&ByHand::from([(role, name.clone()), (Role::UpperArm(Side::Left), "DEF-spine.002".into())]));
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_limb_that_somebody_mapped_is_hung_on_it() {
+    let model_of = |rig: &Rig| {
+        let node = |joint: &Joint| ImportedNode {
+            name: joint.name.clone(),
+            parent: joint.parent.map(|parent| parent as usize),
+            transform: joint.rest.matrix(),
+            mesh: None,
+            skin: None,
+        };
+        let skin = ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] };
+        ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins: vec![skin], ..Default::default() }
+    };
+    let [arm, forearm, hand] = [Role::UpperArm(Side::Left), Role::LowerArm(Side::Left), Role::Hand(Side::Left)];
+    // The forearm hangs on the root, once with a usual length and once with hardly any.
+    for (above, below, share) in [(arm, forearm, 1.0), (forearm, hand, 1.0), (forearm, hand, 0.2)] {
+        let mut rig = person(USUAL, |role| if role == below { "Thing".into() } else { mixamo(role) });
+        let (thing, on) = (joint_named(&rig, "Thing"), joint_named(&rig, &mixamo(above)));
+        rig.joints[thing].rest.translation *= share;
+        let places = at_rest(&rig.joints);
+        rig.joints[thing].parent = Some(0);
+        rig.joints[thing].rest = Placement::of(&(places[0].inverse() * places[thing]));
+        let mut model = model_of(&rig);
+        // It is said at the bone below, and also if somebody mapped only the one above.
+        for by_hand in [ByHand::from([(below, "Thing".into())]), ByHand::from([(below, "Thing".into()), (above, mixamo(above))])] {
+            let before = Mapping::of(&rig, &by_hand);
+            assert_eq!(before.doubt(below), Some(Doubt::Beside(above)));
+            assert!(before.says(below).contains(&format!("isn't below the {}", above.says())), "{}", before.says(below));
+            let mut hung = model.clone();
+            assert!(hang_together(&mut hung, &by_hand).is_some_and(|said| said.contains("Thing")));
+            let after = rig_of(&hung);
+            assert!(after.is_sound());
+            let mapping = Mapping::of(&after, &by_hand);
+            assert!(!matches!(mapping.doubt(below), Some(Doubt::Beside(_) | Doubt::Reversed(_))), "{:?}", mapping.doubt(below));
+            if share == 1.0 {
+                assert_eq!(mapping.state(below), MappingState::Mapped, "{}", mapping.says(below));
+            }
+            let is = at_rest(&after.joints)[joint_named(&after, "Thing")];
+            assert!(is.abs_diff_eq(places[thing], 1.0e-4), "it stays where it is");
+        }
+        // Only the upper one of the two was chosen, and the names say the lower one.
+        model.nodes[thing].name = mixamo(below);
+        model.nodes[on].name = "Other".into();
+        let by_hand = ByHand::from([(above, "Other".into())]);
+        let rig = rig_of(&model);
+        let before = Mapping::of(&rig, &by_hand);
+        assert_eq!(before.doubt(above), Some(Doubt::Beside(below)));
+        assert!(before.says(above).starts_with(&format!("The {} isn't below this bone", below.says())), "{}", before.says(above));
+        hang_together(&mut model, &by_hand);
+        assert!(!matches!(Mapping::of(&rig_of(&model), &by_hand).doubt(above), Some(Doubt::Beside(_) | Doubt::Reversed(_))));
+    }
+}
+
+#[test]
+fn a_bone_has_one_on_the_other_side() {
+    for build in [USUAL, Build { size: 100.0, arms: 0.9, seed: 3, ..USUAL }] {
+        let rig = person(build, mixamo);
+        for role in [Role::UpperArm(Side::Left), Role::Hand(Side::Right), Role::LowerLeg(Side::Left), Role::Toes(Side::Right)] {
+            let other = role.mirrored().unwrap();
+            let [joint, wanted] = [role, other].map(|role| joint_named(&rig, &mixamo(role)));
+            assert_eq!(mirrored(&rig, joint), Some(wanted), "{}", role.says());
+            assert_eq!(other.mirrored(), Some(role));
+        }
+        assert_eq!(mirrored(&rig, joint_named(&rig, &mixamo(Role::Head))), None, "it is in the middle");
+        assert_eq!((mirrored(&rig, 9999), Role::Head.mirrored()), (None, None));
+    }
+}
+
 #[test]
 fn bones_without_names_are_known_by_where_they_lie() {
     for build in [
@@ -786,9 +1002,10 @@ fn bones_without_names_are_known_by_where_they_lie() {
         Build { arms: 1.3, thigh: 0.2, shin: 0.2, spine: 5, seed: 11, size: 100.0, ..USUAL },
     ] {
         let named = Body::of(&person(build, mixamo));
-        let (found, by_place) = Body::guessed(&nameless(person(build, mixamo)));
+        let mapping = Mapping::of(&nameless(person(build, mixamo)), &ByHand::new());
+        let found = &mapping.body;
         assert_eq!(found.missing(), vec![]);
-        assert_eq!(by_place.len(), found.joints.len(), "somebody should look at all of it");
+        assert_eq!(by_place(&mapping).len(), found.joints.len(), "somebody should look at all of it");
         for (role, joint) in &found.joints {
             assert_eq!(named.joints.get(role), Some(joint), "{} in {:?}", role.says(), found.joints);
         }
@@ -810,10 +1027,10 @@ fn an_import_says_which_bones_it_found_by_where_they_lie() {
         let skin = ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] };
         ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins: vec![skin], ..Default::default() }
     };
-    assert_eq!(known_by_place(&model(person(USUAL, mixamo))), None, "the names say it all");
+    assert_eq!(known_by_place(&model(person(USUAL, mixamo)), &ByHand::new()), None, "the names say it all");
     let named = person(USUAL, mixamo);
     let body = Body::of(&named);
-    let said = known_by_place(&model(nameless(named))).unwrap();
+    let said = known_by_place(&model(nameless(named)), &ByHand::new()).unwrap();
     for role in [Role::Hips, Role::UpperLeg(Side::Left), Role::Foot(Side::Right), Role::Hand(Side::Left)] {
         let part = format!("{} is bone_{}", role.says(), body.get(role).unwrap());
         assert!(said.contains(&part), "{part} isn't in: {said}");
@@ -821,8 +1038,9 @@ fn an_import_says_which_bones_it_found_by_where_they_lie() {
     // Somebody without legs isn't one, and a house has no skin.
     let mut half = person(USUAL, mixamo);
     half.joints.retain(|joint| joint.parent.is_none());
-    assert_eq!(known_by_place(&model(nameless(half))), None);
-    assert_eq!(known_by_place(&ImportedModel { skins: vec![], ..model(nameless(person(USUAL, mixamo))) }), None);
+    assert_eq!(known_by_place(&model(nameless(half)), &ByHand::new()), None);
+    let house = ImportedModel { skins: vec![], ..model(nameless(person(USUAL, mixamo))) };
+    assert_eq!(known_by_place(&house, &ByHand::new()), None);
 }
 
 /// A person as Blender's Rigify exports it: arms, legs, neck and head hang beside the back, and each half of a limb has two
@@ -899,7 +1117,7 @@ fn limbs_that_hang_beside_the_body_are_hung_on_it() {
     model.skins.push(ImportedSkin { joints: vec![(thigh, Affine3A::IDENTITY), (hips, Affine3A::IDENTITY)] });
     let before = rig_of(&model);
 
-    let said = hang_together(&mut model).expect("it says what it did");
+    let said = hang_together(&mut model, &ByHand::new()).expect("it says what it did");
     assert!(said.contains("DEF-thigh.L") && said.contains("DEF-upper_arm.R"), "{said}");
     let after = rig_of(&model);
     assert!(after.is_sound(), "parents come first, and keys fit");
@@ -926,7 +1144,7 @@ fn limbs_that_hang_beside_the_body_are_hung_on_it() {
     }
     assert_eq!(after.joints[body.get(Role::Hips).unwrap()].name, "DEF-spine");
     assert_eq!(after.joints[body.get(Role::Head).unwrap()].name, "DEF-spine.005");
-    assert_eq!(hang_together(&mut model), None, "there is nothing left to do");
+    assert_eq!(hang_together(&mut model, &ByHand::new()), None, "there is nothing left to do");
 
     // A clip for a person goes along the halves as well. The feet aren't held, as that keeps a straight leg a little bent.
     let from = motion(person(USUAL, mixamo));
@@ -1067,14 +1285,15 @@ fn real_models_are_known() {
                 continue;
             }
         };
-        let said = hang_together(&mut model);
-        let motion = Motion::of_model(model);
-        let (body, by_place) = Body::guessed(&motion.rig);
+        let said = hang_together(&mut model, &ByHand::new());
+        let motion = Motion::of_model(model, &ByHand::new());
+        let mapping = Mapping::of(&motion.rig, &ByHand::new());
+        let body = &mapping.body;
         let missing: Vec<_> = body.missing().iter().map(Role::says).collect();
         let four = body.has_four_legs(&motion.rig);
         println!("{name}: {} joints, {} known, front {:?}, four legs {four}, missing {missing:?}", motion.rig.joints.len(), body.joints.len(), body.front(&motion.rig));
         let of = |role: &Role| format!("{} {}", role.says(), motion.rig.joints[body.get(*role).unwrap()].name);
-        println!("  by place: {:?}", by_place.iter().map(of).collect::<Vec<_>>());
+        println!("  by place: {:?}", by_place(&mapping).iter().map(of).collect::<Vec<_>>());
         let main = body.joints.keys().filter(|role| !matches!(role, Role::Finger(..)));
         println!("  all: {:?}", main.map(of).collect::<Vec<_>>());
         said.iter().for_each(|said| println!("  {said}"));
@@ -1090,7 +1309,8 @@ fn real_models_are_known() {
 #[ignore = "needs files that aren't part of the project"]
 fn real_files_are_read_and_carried_over() {
     let folder = std::env::var("HORIZON_CLIPS").expect("HORIZON_CLIPS names a folder");
-    let figure = std::env::var("HORIZON_FIGURE").ok().map(|path| read(&path, &std::fs::read(&path).unwrap(), &NoFiles).unwrap());
+    let figure = std::env::var("HORIZON_FIGURE").ok();
+    let figure = figure.map(|path| read(&path, &std::fs::read(&path).unwrap(), &NoFiles, &ByHand::new()).unwrap());
     let own = figure.as_ref().map(|figure| Body::of(&figure.rig));
     let mut open = vec![std::path::PathBuf::from(folder)];
     while let Some(at) = open.pop() {
@@ -1104,7 +1324,7 @@ fn real_files_are_read_and_carried_over() {
         }
         let begun = std::time::Instant::now();
         let bytes = std::fs::read(&at).unwrap();
-        match read(&name, &bytes, &NoFiles) {
+        match read(&name, &bytes, &NoFiles, &ByHand::new()) {
             Err(error) => println!("FAILS {error}"),
             Ok(motion) => {
                 let body = Body::of(&motion.rig);

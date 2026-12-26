@@ -1,28 +1,45 @@
 //! What the joints of a model are to its body. Clips, feet, hands, the look and a fall all go by the same answer.
 
+use std::collections::BTreeMap;
+
 use glam::Vec3;
-use horizon_motion::{Body, Role, Side};
+use horizon_motion::{Mapping, Role, Side};
 
 use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::rig3d::{ColliderEdit, LimitEdit, RigFile, joint_of};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anatomy {
-    pub body: Body,
+    pub mapping: Mapping,
     /// Which way the model looks at rest. Along -Z if nobody can tell.
     pub front: Vec3,
     /// Clips and feet for two legs don't fit it.
     pub four_legs: bool,
+    /// What somebody changed about the ragdoll, by the joints.
+    pub(crate) colliders: BTreeMap<u32, ColliderEdit>,
+    pub(crate) limits: BTreeMap<u32, LimitEdit>,
 }
 
 impl Anatomy {
     pub fn of(rig: &Rig) -> Self {
-        let body = Body::of(rig);
+        Self::with(rig, &RigFile::default())
+    }
+
+    /// With what somebody said by hand in the file beside the model.
+    pub fn with(rig: &Rig, file: &RigFile) -> Self {
+        let mapping = Mapping::of(rig, &file.bones);
+        let body = &mapping.body;
         let (front, four_legs) = (body.front(rig).unwrap_or(Vec3::NEG_Z), body.has_four_legs(rig));
-        Self { body, front, four_legs }
+        let mut anatomy = Self { mapping, front, four_legs, colliders: BTreeMap::new(), limits: BTreeMap::new() };
+        let joint = |key: &str| joint_of(key, rig, &anatomy);
+        let colliders = file.colliders.iter().filter_map(|(key, edit)| Some((joint(key)?, *edit))).collect();
+        let limits = file.limits.iter().filter_map(|(key, edit)| Some((joint(key)?, *edit))).collect();
+        (anatomy.colliders, anatomy.limits) = (colliders, limits);
+        anatomy
     }
 
     pub fn joint(&self, role: Role) -> Option<usize> {
-        self.body.get(role)
+        self.mapping.body.get(role)
     }
 
     /// To the left of the model. Knees bend about it, and elbows the other way.
