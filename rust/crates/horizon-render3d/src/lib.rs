@@ -36,6 +36,8 @@ pub mod grass;
 pub mod particles;
 mod inputs;
 mod late;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod left_out;
 mod nearest;
 pub mod light;
 pub mod material;

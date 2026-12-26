@@ -148,7 +148,7 @@ impl Job {
         });
         // No pipeline store, as what lies in there was compiled by somebody else.
         if let Some(name) = at(ShaderStage::Compute) {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let _ = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
                 module: &module,
@@ -157,7 +157,7 @@ impl Job {
                 cache: None,
             });
         } else if let Some(name) = at(ShaderStage::Vertex) {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let _ = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some(name), compilation_options: options(), buffers: &[] },
@@ -170,7 +170,7 @@ impl Job {
             });
         } else {
             let task = at(ShaderStage::Task);
-            device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            let _ = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
                 label: at(ShaderStage::Mesh),
                 layout: Some(&layout),
                 task: task.map(|name| wgpu::TaskState { module: &module, entry_point: Some(name), compilation_options: options() }),
