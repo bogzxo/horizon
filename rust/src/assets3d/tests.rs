@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
+use crate::components3d::{Collider3D, ColliderShape3D, Mesh3D, RigidBody3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -950,7 +950,7 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
     let mut world = World::new();
     for (x, scale) in [(0.0, 1.0), (100.0, 2.0)] {
         let id = world.spawn("Land");
-        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
         let place = Transform3D { position: Vec3::X * x, scale: Vec3::splat(scale), ..Default::default() };
         world.set_spatial(id, Spatial::D3(place));
@@ -958,7 +958,7 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
     // One that falls gets the hull.
     let mut other = World::new();
     let id = other.spawn("Raft");
-    other.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+    other.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
     other.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
     other.add(id, RigidBody3D::default());
     other.set_spatial(id, Spatial::D3(Transform3D::default()));
@@ -993,7 +993,7 @@ fn a_cooked_mesh_collides_and_still_does_after_a_recook() {
     let world = || {
         let mut world = World::new();
         let id = world.spawn("Floor");
-        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
         world
     };

@@ -93,16 +93,15 @@ impl Transform3DSpec {
         let mut spec = Self::default();
         for (name, value) in fields {
             let field = match name.as_str() {
-                "at" | "pos" => &mut spec.position,
+                "position" => &mut spec.position,
                 "rotation" => &mut spec.rotation,
                 "scale" => &mut spec.scale,
                 "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
                 _ => return Err(format!("a 3D entity has no '{name}'")),
             };
-            let shown = if name == "pos" { "at" } else { name };
-            let numbers = read_vec3(value).map_err(|error| format!("'{shown}': {error}"))?;
+            let numbers = read_vec3(value).map_err(|error| format!("'{name}': {error}"))?;
             if !numbers.is_finite() {
-                return Err(format!("'{shown}' is not finite"));
+                return Err(format!("'{name}' is not finite"));
             }
             *field = Some(numbers);
         }
@@ -155,7 +154,7 @@ fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(),
     use super::props::{read_angle, read_bool, read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
-            "at" => pose.position = read_vec2(value)?,
+            "position" => pose.position = read_vec2(value)?,
             "rotation" => pose.rotation = read_angle(value)?,
             "scale" => pose.scale = read_vec2(value)?,
             "size" => pose.size = read_vec2(value)?,
@@ -313,7 +312,7 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
     let mut spec = TransformSpec::default();
     for (name, value) in object {
         let read = match name.as_str() {
-            "pos" => read_vec2(value).map(|v| spec.position = v),
+            "position" => read_vec2(value).map(|v| spec.position = v),
             "rotation" => read_angle(value).map(|v| spec.rotation = v),
             "size" => read_vec2(value).map(|v| spec.size = v),
             "z_offset" => read_float(value).map(|v| spec.z_offset = v),
@@ -326,17 +325,17 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
             }),
             _ => return Err(format!("a 2D entity has no '{name}'")),
         };
-        read.map_err(|error| format!("'{}': {error}", if name == "pos" { "at" } else { name }))?;
+        read.map_err(|error| format!("'{name}': {error}"))?;
     }
     Ok(spec)
 }
 
 /// Whether `value` can be a part of the pose of an entity, for whoever knows where it is written.
 pub(super) fn check_pose(name: &str, value: &Value, in_3d: bool) -> Result<(), String> {
-    if !matches!(name, "at" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent") {
+    if !matches!(name, "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent") {
         return Ok(());
     }
-    let own = [(if name == "at" { "pos" } else { name }.to_owned(), value.clone())];
+    let own = [(name.to_owned(), value.clone())];
     if in_3d { Transform3DSpec::parse(&own).map(drop) } else { parse_transform(&own).map(drop) }
 }
 
@@ -764,7 +763,7 @@ mod tests {
     fn a_scene_with_many_side_by_side_updates_them_by_name() {
         let registry = Registry::standard();
         let scene = |at: u32| {
-            let line = |i| format!("entity E{i} {{ at: ({at}, 0), entity Part {{ at: ({i}, 0) }} }}\n");
+            let line = |i| format!("entity E{i} {{ position: ({at}, 0), entity Part {{ position: ({i}, 0) }} }}\n");
             SceneSpec::parse(&format!("scene 2d\n{}", (0..50).map(line).collect::<String>())).unwrap()
         };
         let mut world = World::new();

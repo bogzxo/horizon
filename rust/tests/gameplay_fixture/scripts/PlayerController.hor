@@ -10,13 +10,13 @@ behaviour PlayerController(speed: f32 = 240, jump: f32 = 72) for prefabs.Player 
     var frames: int = 0;
     var cooldown: int = 0;
     on ready {
-        await wait(4fr);
+        await 4fr;
         this.frames = 1000;
     }
     on fixed_tick(dt) {
         this.frames += 1;
         let dir = input.axis(move);
-        me.at = me.at + (dir * this.speed * dt, 0);
+        me.position = me.position + (dir * this.speed * dt, 0);
         if (this.cooldown > 0) { this.cooldown -= 1; }
         if (input.pressed(fire) && this.cooldown == 0) {
             this.cooldown = 6;

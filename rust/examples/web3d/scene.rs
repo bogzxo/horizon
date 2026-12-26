@@ -273,29 +273,29 @@ pub mod native {
     const HALL: &str = r#"scene 3d
 
 entity World {
-    WorldEnvironment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14, fog_density: 0.01 },
+    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14, fog_density: 0.01 },
 }
 entity Sun {
     rotation: (-38, 32, 0),
     DirectionalLight3D light { illuminance: 90000 },
 }
 entity Eye {
-    at: (0, 1.7, 7),
+    position: (0, 1.7, 7),
     rotation: (-6, 0, 0),
     Camera3D camera { fov: 55deg },
 }
-entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
+entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
 entity Wall {
-    at: (0, 1.5, -3),
+    position: (0, 1.5, -3),
     PrototypeBlock3D block { shape: box, size: (9, 3, 0.3), material: "orange" },
-    entity Door { at: (1.8, -0.4, 0), PrototypeBlock3D block { size: (1.1, 2.2, 1), csg: subtract } },
+    entity Door { position: (1.8, -0.4, 0), PrototypeBlock3D block { size: (1.1, 2.2, 1), csg: subtract } },
 }
 entity Ball {
-    at: (-1.3, 1, 0),
-    NaniteMesh3D mesh { asset: "models/ball.obj" },
+    position: (-1.3, 1, 0),
+    Mesh3D mesh { asset: "models/ball.obj" },
     Material3D look { base_color_map: "models/tiles.png", normal_map: "models/bumps.png", roughness: 0.35 },
 }
-entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (1.6, 0.5, 1.2) } }
+entity Step { position: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (1.6, 0.5, 1.2) } }
 "#;
 
     /// A room with a window and a lamp, whose light goes from wall to wall. Everything is turned, because a browser has another
@@ -303,7 +303,7 @@ entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (
     const ROOM: &str = r#"scene 3d
 
 entity World {
-    WorldEnvironment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 9 },
+    Environment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 9 },
 }
 entity Sun {
     rotation: (-33.7, 152.3, 0),
@@ -311,20 +311,20 @@ entity Sun {
 }
 entity House {
     rotation: (0, 17.3, 0),
-    entity Eye { at: (1.7, 1.5, 1.6), rotation: (-8, 43, 0), Camera3D camera { fov: 70deg } },
-    entity Floor { at: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
-    entity Ceiling { at: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
-    entity Left { at: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4), material: "orange" } },
-    entity Right { at: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4) } },
-    entity Front { at: (0, 1.3, 2.1), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } },
+    entity Eye { position: (1.7, 1.5, 1.6), rotation: (-8, 43, 0), Camera3D camera { fov: 70deg } },
+    entity Floor { position: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
+    entity Ceiling { position: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
+    entity Left { position: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4), material: "orange" } },
+    entity Right { position: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4) } },
+    entity Front { position: (0, 1.3, 2.1), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } },
     entity Back {
-        at: (0, 1.3, -2.1),
+        position: (0, 1.3, -2.1),
         PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) },
-        entity Window { at: (0.6, 0.2, 0), PrototypeBlock3D block { size: (1.6, 1.2, 1), csg: subtract } },
+        entity Window { position: (0.6, 0.2, 0), PrototypeBlock3D block { size: (1.6, 1.2, 1), csg: subtract } },
     },
-    entity Box { at: (-1.2, 0.4, -0.7), rotation: (0, 28.4, 0), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },
-    entity Lamp { at: (-1.6, 2, 1.1), OmniLight3D light { range: 8, intensity: 300 } },
-    entity Probes { at: (0, 1.3, 0), LightProbeVolume3D probes { size: (5, 2.6, 4) } },
+    entity Box { position: (-1.2, 0.4, -0.7), rotation: (0, 28.4, 0), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },
+    entity Lamp { position: (-1.6, 2, 1.1), OmniLight3D light { range: 8, intensity: 300 } },
+    entity Probes { position: (0, 1.3, 0), LightProbeVolume3D probes { size: (5, 2.6, 4) } },
 }
 "#;
 
@@ -333,37 +333,37 @@ entity House {
     const FIELD: &str = r#"scene 3d
 
 entity World {
-    WorldEnvironment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 13 },
+    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 13 },
 }
 entity Sun {
     rotation: (-24, 40, 0),
     DirectionalLight3D light { illuminance: 60000 },
 }
 entity Eye {
-    at: (0, 2.2, 8.5),
+    position: (0, 2.2, 8.5),
     rotation: (-16, 0, 0),
     Camera3D camera { fov: 60deg },
 }
 entity Near {
-    at: (0, -0.5, 2),
+    position: (0, -0.5, 2),
     PrototypeBlock3D block { shape: box, size: (16, 1, 12) },
-    Ground3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6), sharpness: 0.8 },
-    GroundLayer3D earth { base_color: 0xa08c76, roughness: 0.95 },
-    GroundLayer3D tiles { paint: red, base_color_map: "models/tiles.png", normal_map: "models/bumps.png", metres: 3, scatter: false, variation: 0.2 },
-    GroundLayer3D pebbles { paint: green, base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", metres: 1.5 },
-    GroundLayer3D moss { paint: blue, base_color: 0x6f9550 },
+    Terrain3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6), sharpness: 0.8 },
+    TerrainLayer3D earth { base_color: 0xa08c76, roughness: 0.95 },
+    TerrainLayer3D tiles { paint: red, base_color_map: "models/tiles.png", normal_map: "models/bumps.png", tile_size: 3, scatter: false, variation: 0.2 },
+    TerrainLayer3D pebbles { paint: green, base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", tile_size: 1.5 },
+    TerrainLayer3D moss { paint: blue, base_color: 0x6f9550 },
 }
 entity Far {
-    at: (0, -0.5, -10),
+    position: (0, -0.5, -10),
     rotation: (0, 180, 0),
     PrototypeBlock3D block { shape: box, size: (16, 1, 12) },
-    Ground3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6) },
-    GroundLayer3D pebbles { base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", metres: 1.5 },
-    GroundLayer3D tiles { paint: red, base_color_map: "models/tiles.png", metres: 3, scatter: false },
+    Terrain3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6) },
+    TerrainLayer3D pebbles { base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", tile_size: 1.5 },
+    TerrainLayer3D tiles { paint: red, base_color_map: "models/tiles.png", tile_size: 3, scatter: false },
 }
 entity Ball {
-    at: (-2.2, 1, 1),
-    NaniteMesh3D mesh { asset: "models/ball.obj" },
+    position: (-2.2, 1, 1),
+    Mesh3D mesh { asset: "models/ball.obj" },
     Material3D look { base_color: 0xe8e8ea, roughness: 0.15, metallic: 1 },
 }
 "#;
@@ -373,70 +373,70 @@ entity Ball {
     const HOUSE: &str = r#"scene 3d
 
 entity World {
-    WorldEnvironment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 8 },
+    Environment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 8 },
 }
 entity Sun {
     rotation: (-41.3, 163.7, 0),
     DirectionalLight3D light { illuminance: 90000 },
 }
-entity Eye { at: (0.9, 1.6, 5.4), rotation: (-5, 6, 0), Camera3D camera { fov: 68deg } }
-entity Floor { at: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
-entity Ceiling { at: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
-entity Left { at: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13), material: "orange" } }
-entity Right { at: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13) } }
-entity Front { at: (0, 1.3, 6.6), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } }
+entity Eye { position: (0.9, 1.6, 5.4), rotation: (-5, 6, 0), Camera3D camera { fov: 68deg } }
+entity Floor { position: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
+entity Ceiling { position: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
+entity Left { position: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13), material: "orange" } }
+entity Right { position: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13) } }
+entity Front { position: (0, 1.3, 6.6), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } }
 entity Back {
-    at: (0, 1.3, -6.6),
+    position: (0, 1.3, -6.6),
     PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) },
-    entity Window { at: (0.4, 0.2, 0), PrototypeBlock3D block { size: (2.4, 1.4, 1), csg: subtract } },
+    entity Window { position: (0.4, 0.2, 0), PrototypeBlock3D block { size: (2.4, 1.4, 1), csg: subtract } },
 }
 entity First {
-    at: (0, 1.3, 2.2),
+    position: (0, 1.3, 2.2),
     PrototypeBlock3D block { shape: box, size: (5, 2.6, 0.2) },
-    entity Door { at: (-0.6, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
+    entity Door { position: (-0.6, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
 }
 entity Second {
-    at: (0, 1.3, -2.2),
+    position: (0, 1.3, -2.2),
     PrototypeBlock3D block { shape: box, size: (5, 2.6, 0.2) },
-    entity Door { at: (0.4, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
+    entity Door { position: (0.4, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
 }
-entity Lamp { at: (1.7, 2.1, 4.8), OmniLight3D light { range: 7, intensity: 220 } }
-entity All { at: (0, 1.3, 0), LightProbeVolume3D probes { size: (5.4, 2.6, 13.4), spacing: 2 } }
-entity Middle { at: (0, 1.3, 0), rotation: (0, 21.7, 0), LightProbeVolume3D probes { size: (3.4, 2.5, 3.2), spacing: 0.8, priority: 1 } }
-entity Last { at: (0, 1.3, -4.4), LightProbeVolume3D probes { size: (5, 2.5, 4), spacing: 0.7, blend: 0.3, priority: 2 } }
+entity Lamp { position: (1.7, 2.1, 4.8), OmniLight3D light { range: 7, intensity: 220 } }
+entity All { position: (0, 1.3, 0), LightProbeVolume3D probes { size: (5.4, 2.6, 13.4), spacing: 2 } }
+entity Middle { position: (0, 1.3, 0), rotation: (0, 21.7, 0), LightProbeVolume3D probes { size: (3.4, 2.5, 3.2), spacing: 0.8, priority: 1 } }
+entity Last { position: (0, 1.3, -4.4), LightProbeVolume3D probes { size: (5, 2.5, 4), spacing: 0.7, blend: 0.3, priority: 2 } }
 "#;
 
     /// Six crates and a ball that fall into a yard, where a beam turns that a script moves. It also pushes the ball.
     const YARD: &str = r#"scene 3d
 
 entity World {
-    WorldEnvironment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14 },
+    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14 },
 }
 entity Sun {
     rotation: (-38, 32, 0),
     DirectionalLight3D light { illuminance: 90000 },
 }
 entity Eye {
-    at: (0, 4, 9),
+    position: (0, 4, 9),
     rotation: (-20, 0, 0),
     Camera3D camera { fov: 55deg },
 }
-entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
-entity Beam { at: (0, 0.4, 0), Beam beam {}, PrototypeBlock3D block { size: (5, 0.4, 0.4), material: "orange" } }
-entity Ball { at: (2.5, 3, 1), RigidBody3D body { mass: 2 }, Collider3D hull { shape: sphere, radius: 0.5 }, PrototypeBlock3D block { shape: sphere, size: (1, 1, 1), material: "orange" } }
-entity A { at: (-2, 2, 0.1), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
-entity B { at: (-1.9, 3.2, 0), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
-entity C { at: (-2.1, 4.4, 0.2), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
-entity D { at: (1.8, 2, -1.5), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
-entity E { at: (1.9, 3.2, -1.4), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
-entity F { at: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
+entity Beam { position: (0, 0.4, 0), Beam beam {}, PrototypeBlock3D block { size: (5, 0.4, 0.4), material: "orange" } }
+entity Ball { position: (2.5, 3, 1), RigidBody3D body { mass: 2 }, Collider3D hull { shape: sphere, radius: 0.5 }, PrototypeBlock3D block { shape: sphere, size: (1, 1, 1), material: "orange" } }
+entity A { position: (-2, 2, 0.1), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity B { position: (-1.9, 3.2, 0), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity C { position: (-2.1, 4.4, 0.2), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity D { position: (1.8, 2, -1.5), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity E { position: (1.9, 3.2, -1.4), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity F { position: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
 "#;
     const BEAM: &str = r#"behaviour Beam {
     var ticks: int = 0;
     on fixed_tick(dt) {
         this.ticks += 1;
         me.transform.rotation = vec3(0.0, this.ticks * 1.5, 0.0);
-        if (this.ticks == 90) scene.Ball.body.push(vec3(-6.0, 6.0, -2.0));
+        if (this.ticks == 90) scene.Ball.body.apply_impulse(vec3(-6.0, 6.0, -2.0));
     }
 }
 "#;

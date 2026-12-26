@@ -103,14 +103,14 @@ pub fn run() -> Outcome<()> {
             for (asset, place) in &parts {
                 let (scale, rotation, position) = (whole * *place).to_scale_rotation_translation();
                 let id = spawn(&mut world, asset.as_str(), Transform3D { position, rotation, scale });
-                world.add(id, NaniteMesh3D { asset: asset.clone(), cast_shadows: !model.backdrop, ..Default::default() });
+                world.add(id, Mesh3D { asset: asset.clone(), cast_shadows: !model.backdrop, ..Default::default() });
             }
         }
     }
     let lit = show.lamps.iter().filter(|lamp| lamp.light.as_ref().is_none_or(|name| *name == light) && hour.lamps > 0.0);
     for lamp in lit {
         let rotation = lamp.towards.map_or(Quat::IDENTITY, towards);
-        let id = spawn(&mut world, "lamp", Transform3D { rotation, ..Transform3D::at(lamp.at) });
+        let id = spawn(&mut world, "lamp", Transform3D { rotation, ..Transform3D::position(lamp.at) });
         let (color, range, source_radius) = (lamp.color(), lamp.range, lamp.radius);
         let (intensity, cast_shadows) = (lamp.candela() * hour.lamps, hour.lamp_shadows && lamp.shadows);
         if lamp.towards.is_some() {
@@ -125,11 +125,11 @@ pub fn run() -> Outcome<()> {
     let shining = DirectionalLight3D { illuminance: hour.sun_lux, cast_shadows: hour.sun_shadows, ..Default::default() };
     world.add(sun, shining);
     let surroundings = spawn(&mut world, "surroundings", Transform3D::default());
-    world.add(surroundings, WorldEnvironment3D::default());
+    world.add(surroundings, Environment3D::default());
     let boxes: Vec<_> = volumes
         .iter()
         .map(|v| {
-            let id = spawn(&mut world, "light", Transform3D { rotation: v.rotation(), ..Transform3D::at(v.at) });
+            let id = spawn(&mut world, "light", Transform3D { rotation: v.rotation(), ..Transform3D::position(v.at) });
             world.add(id, v.component());
             id
         })
@@ -137,7 +137,7 @@ pub fn run() -> Outcome<()> {
 
     let mut mirrored = vec![];
     for one in &show.boxes {
-        let id = spawn(&mut world, "reflections", Transform3D { rotation: one.rotation(), ..Transform3D::at(one.at) });
+        let id = spawn(&mut world, "reflections", Transform3D { rotation: one.rotation(), ..Transform3D::position(one.at) });
         world.add(id, one.component());
         mirrored.push(id);
     }
@@ -164,7 +164,7 @@ pub fn run() -> Outcome<()> {
             let projection = Projection3D::Perspective { fov: shot.fov };
             studio.camera = Camera { position: shot.from, rotation: towards(shot.to - shot.from), projection, near: 0.05 };
             let fill = hour.fill(show.room.as_ref(), shot.from);
-            if let Some(environment) = studio.world.get_mut::<WorldEnvironment3D>(surroundings) {
+            if let Some(environment) = studio.world.get_mut::<Environment3D>(surroundings) {
                 // What the show has in the place of light that bounces is another one in the room, and there the probes know it.
                 let ambient = if probes { hour.fill(show.room.as_ref(), Vec3::splat(1.0e4)).ambient } else { fill.ambient };
                 *environment = look(hour, Fill { ev: fill.ev + shot.ev, ambient, ..fill }, probes);
@@ -203,10 +203,10 @@ pub fn run() -> Outcome<()> {
     Ok(())
 }
 
-fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
+fn look(light: &Light, fill: Fill, probes: bool) -> Environment3D {
     let strongest = fill.ambient.max_element();
     let ambient = fill.ambient / strongest.max(1e-6);
-    WorldEnvironment3D {
+    Environment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         ambient_intensity: strongest * std::f32::consts::PI,
         gi: match probes {

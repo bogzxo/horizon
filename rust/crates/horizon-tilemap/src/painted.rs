@@ -652,8 +652,8 @@ tiles {
             ("\"~\": {", "\"~~\": {", "line 11: A kind of tile is one sign"),
             ("{ tile: (5, 1), flip_x: true, wet: true }", "{ solid: true }", "line 11: A kind of tile says"),
             ("turn: 90deg", "turn: 45deg", "line 15: A tile is turned"),
-            ("at: (-2, 1)", "at: (-2, 1.5)", "line 19: `at` is two whole"),
-            ("at: (-2, 1)", "at: (-900000, 900000)", "too far apart"),
+            ("position: (-2, 1)", "position: (-2, 1.5)", "line 19: `at` is two whole"),
+            ("position: (-2, 1)", "position: (-900000, 900000)", "too far apart"),
             ("visible: false", "visible: 0", "line 27: `visible` is true or false"),
         ] {
             let text = CAVE.replacen(out, put, 1);

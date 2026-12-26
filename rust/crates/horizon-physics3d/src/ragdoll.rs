@@ -146,11 +146,11 @@ pub struct Ragdoll3DSetup {
     pub mass: f32,
     pub friction: f32,
     /// How hard its muscles hold the pose it has now, from 0 to 1, and the seconds in which they give way.
-    pub tone: f32,
-    pub tone_fade: f32,
+    pub settle_strength: f32,
+    pub settle_time: f32,
     /// How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. The arms are those parts,
     /// an upper arm and the forearm that hangs on it.
-    pub brace: f32,
+    pub brace_strength: f32,
     pub arms: [Option<(u8, Option<u8>)>; 2],
     /// How quickly the joints stop turning, by the second.
     pub damping: f32,
@@ -255,7 +255,7 @@ pub struct Ragdoll {
     wanted: Vec<Quat>,
     /// See [`Ragdoll3DSetup`].
     tone: f32,
-    tone_fade: f32,
+    settle_time: f32,
     damping: f32,
     brace: f32,
     arms: [Option<Arm>; 2],
@@ -673,7 +673,7 @@ impl State {
             let (upper, fore) = arm?;
             Some(Arm { upper, fore, along: [along(upper)?, fore.and_then(along).unwrap_or(Vec3::NEG_Y)] })
         });
-        let ragdoll = Ragdoll { parts, pair, arms, carrier: setup.carrier, height, ..setup.muscles() };
+        let ragdoll = Ragdoll { parts, pair, arms, carrier: setup.carrier, height, ..setup.motor_strength() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -771,7 +771,7 @@ impl State {
             }
             let before = ragdoll.age;
             ragdoll.age += dt;
-            let tone = if ragdoll.tone_fade > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.tone_fade).max(0.0) } else { 0.0 };
+            let tone = if ragdoll.settle_time > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.settle_time).max(0.0) } else { 0.0 };
             let (reaches, brace) = ragdoll.reach(bodies);
             if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
                 && let Some(joint) = joints.get_mut(pair.joint, true)
@@ -910,11 +910,11 @@ impl Ragdoll3DSetup {
         if self.mass.is_finite() { self.mass.max(0.1) } else { 70.0 }
     }
 
-    fn muscles(&self) -> Ragdoll {
+    fn motor_strength(&self) -> Ragdoll {
         let sound = |number: f32| if number.is_finite() { number.max(0.0) } else { 0.0 };
-        let (tone, tone_fade, damping) = (sound(self.tone).min(1.0), sound(self.tone_fade), sound(self.damping));
-        let brace = sound(self.brace).min(1.0);
-        Ragdoll { tone, tone_fade, damping, brace, rest: Rest { calm: -TOPPLES, ..Default::default() }, slow: -TOPPLES, ..Default::default() }
+        let (tone, settle_time, damping) = (sound(self.settle_strength).min(1.0), sound(self.settle_time), sound(self.damping));
+        let brace = sound(self.brace_strength).min(1.0);
+        Ragdoll { tone, settle_time, damping, brace, rest: Rest { calm: -TOPPLES, ..Default::default() }, slow: -TOPPLES, ..Default::default() }
     }
 }
 

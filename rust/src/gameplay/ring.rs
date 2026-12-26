@@ -680,7 +680,7 @@ impl GameplayHost {
                 self.restore_whole(world, &whole)?;
                 self.set_sounds(whole.sounds.clone());
             } else {
-                self.play_on(world, tick)?;
+                self.play_layer(world, tick)?;
             }
             if tick >= from {
                 seen(tick, world);
@@ -690,7 +690,7 @@ impl GameplayHost {
     }
 
     /// Plays `tick`, which is the next one. If it is kept as a whole the game is that afterwards.
-    fn play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+    fn play_layer(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let ran = self.try_play_on(world, tick);
         if ran.is_err() && self.ring().is_exact(tick) {
             // It didn't fail the first time.
@@ -745,7 +745,7 @@ impl GameplayHost {
             (None, None) => return Ok(()),
         };
         let here = self.capture(world)?;
-        let ran = (tick + 1..=to).try_for_each(|tick| self.play_on(world, tick));
+        let ran = (tick + 1..=to).try_for_each(|tick| self.play_layer(world, tick));
         match (ran, end) {
             // That is noted already.
             (Err(_), _) => {}

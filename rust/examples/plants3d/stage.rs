@@ -95,7 +95,7 @@ pub struct Stage {
     threshold_px: f32,
     probes: bool,
     wind: f32,
-    /// `WorldEnvironment3D::foliage_amount`.
+    /// `Environment3D::foliage_amount`.
     amount: f32,
     size: [u32; 2],
     camera: Camera,
@@ -182,7 +182,7 @@ impl Stage {
         for source in &scene.sources {
             // The same request as the engine's own, so nothing is cooked twice.
             let wind = if options.sways { bends(source.file.as_str()) } else { WindKind3D::None };
-            let plant = NaniteMesh3D { wind, ..Default::default() }.plant();
+            let plant = Mesh3D { wind, ..Default::default() }.plant();
             let ticket = service.request(MeshSource::File(source.file.clone()), CookOptions { plant, ..CookOptions::default() });
             wanted.push((source.file.as_str(), ticket));
         }
@@ -195,7 +195,7 @@ impl Stage {
             let asset = scene.sources[item.source].file.clone();
             let id = spawn(&mut entities, "item", transform(item.place));
             let wind = if options.sways { bends(asset.as_str()) } else { WindKind3D::None };
-            entities.add(id, NaniteMesh3D { asset, wind, cast_shadows: item.casts_shadow, ..Default::default() });
+            entities.add(id, Mesh3D { asset, wind, cast_shadows: item.casts_shadow, ..Default::default() });
             items.push(id);
         }
         if let Some(growth) = &scene.growth {
@@ -211,7 +211,7 @@ impl Stage {
         for lamp in &scene.lamps {
             let (color, intensity) = parted(lamp.color.into());
             let (range, source_radius, cast_shadows) = (lamp.range, lamp.source_radius, lamp.shadow != 0);
-            let at = Transform3D::at(lamp.position.into());
+            let at = Transform3D::position(lamp.position.into());
             if lamp.kind == LIGHT_SPOT {
                 let id = spawn(&mut entities, "lamp", Transform3D { rotation: towards(lamp.direction.into()), ..at });
                 let [inner_angle, outer_angle] = [lamp.cos_inner, lamp.cos_outer].map(|cos| cos.acos().to_degrees());
@@ -231,16 +231,16 @@ impl Stage {
             DirectionalLight3D { illuminance: light.sun_lux, cast_shadows: light.sun_shadows, ..Default::default() };
         entities.add(sun, shining);
         let surroundings = spawn(&mut entities, "surroundings", Transform3D::default());
-        entities.add(surroundings, WorldEnvironment3D::default());
+        entities.add(surroundings, Environment3D::default());
         entities.add(surroundings, Weather::default());
         let probes = options.probes.unwrap_or(!scene.light_probes.is_empty());
         for volume in scene.light_probes.iter().filter(|_| probes) {
-            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) };
+            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::position(volume.at) };
             let id = spawn(&mut entities, "light probes", at);
             entities.add(id, volume.component());
         }
         for mirrored in &scene.boxes {
-            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::position(mirrored.at) };
             let id = spawn(&mut entities, "reflections", at);
             entities.add(id, mirrored.component());
         }
@@ -310,8 +310,8 @@ impl Stage {
         if let Some(weather) = self.entities.get_mut::<Weather>(self.surroundings) {
             weather.wind = self.wind;
         }
-        if let Some(environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
-            *environment = WorldEnvironment3D {
+        if let Some(environment) = self.entities.get_mut::<Environment3D>(self.surroundings) {
+            *environment = Environment3D {
                 ambient,
                 // The scene has what comes from each direction, and the component what arrives on a surface.
                 ambient_intensity: strongest * std::f32::consts::PI,

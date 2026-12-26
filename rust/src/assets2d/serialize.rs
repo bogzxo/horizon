@@ -56,7 +56,7 @@ impl TransformSpec {
 
     fn to_object(&self) -> HidlObject {
         let mut object = HidlObject::new()
-            .add("pos", vec2_value(self.position))
+            .add("position", vec2_value(self.position))
             .add("rotation", angle_value(self.rotation))
             .add("size", vec2_value(self.size))
             .add("z_offset", number_value(self.z_offset));
@@ -85,7 +85,7 @@ impl Transform3DSpec {
     }
 
     fn to_object(self) -> HidlObject {
-        let fields = [("pos", self.position), ("rotation", self.rotation), ("scale", self.scale)];
+        let fields = [("position", self.position), ("rotation", self.rotation), ("scale", self.scale)];
         fields.into_iter().fold(HidlObject::new(), |object, (name, value)| match value {
             Some(value) => object.add(name, vec3_value(value)),
             None => object,
@@ -342,7 +342,7 @@ mod prefab_frame_tests {
             r#"prefab 2d
             namespace CoinPrefab;
             entity Coin {
-                tag: Pickup, layer: 5, at: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
+                tag: Pickup, layer: 5, position: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
                 Sprite2D look { asset: "sprites/coin.png", sorting_layer: 2, order_in_layer: 7 },
             }"#,
         )
@@ -419,7 +419,7 @@ mod saved_text_tests {
     /// With a turned and stretched parent, an entity with no pose, and one that leaves everything out.
     const SCENE: &str = r#"scene 2d
 entity Root {
-    at: (10.5, -20.25),
+    position: (10.5, -20.25),
     rotation: 33deg,
     scale: (2, 0.5),
     size: (64, 32),
@@ -429,7 +429,7 @@ entity Root {
     layer: 3,
     entity Group {
         spatial: none,
-        entity Hand { at: (3, 5), CanvasLayer hud { layout: "layouts/hud.layout.hor", order: 10 } },
+        entity Hand { position: (3, 5), CanvasLayer hud { layout: "layouts/hud.layout.hor", order: 10 } },
     },
 }
 entity Plain { enabled: false }
@@ -440,7 +440,7 @@ namespace Pinned;
 entity Root {
     tag: hero,
     layer: 3,
-    at: (10.5, -20.25),
+    position: (10.5, -20.25),
     rotation: 33deg,
     size: (64, 32),
     z_offset: 0.125,
@@ -449,7 +449,7 @@ entity Root {
     entity Group {
         spatial: none,
         entity Hand {
-            at: (3, 5),
+            position: (3, 5),
             rotation: 0deg,
             size: (1, 1),
             z_offset: 0,
@@ -464,7 +464,7 @@ entity Root {
 }
 entity Plain {
     enabled: false,
-    at: (0, 0),
+    position: (0, 0),
     rotation: 0deg,
     size: (1, 1),
     z_offset: 0,
@@ -492,7 +492,7 @@ entity Plain {
         let spec = SceneSpec::parse(
             r#"scene 3d
             entity Root {
-                at: (0.1, -2, 3.5),
+                position: (0.1, -2, 3.5),
                 rotation: (-38, 32, 0),
                 scale: (1.2, 1, 1),
                 entity Group { spatial: none, entity Lamp { rotation: (12.5, 0, 179.5) } },
@@ -522,7 +522,7 @@ entity Plain {
     #[test]
     fn a_3d_prefab_is_placed_in_3d() {
         use crate::assets2d::PrefabOverrides;
-        let prefab = PrefabSpec::parse("prefab 3d entity Crate { at: (1, 2, 3) }").unwrap();
+        let prefab = PrefabSpec::parse("prefab 3d entity Crate { position: (1, 2, 3) }").unwrap();
         let place = |overrides: PrefabOverrides| {
             let mut world = World::new();
             let (id, report) = prefab.instantiate(&mut world, None, &Registry::standard(), &overrides);

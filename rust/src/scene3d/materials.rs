@@ -15,9 +15,9 @@ use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
+use crate::components3d::{Terrain3D, TerrainLayer3D, Material3D};
 use crate::core::Color;
-use crate::nature::MadeOf;
+use crate::nature::SurfaceType;
 use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -299,7 +299,7 @@ impl MaterialTable {
     }
 }
 
-/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `metres` is what one
+/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `tile_size` is what one
 /// repeat covers at a scale of 1.
 fn with_maps(
     mut to: GpuMaterial,
@@ -352,7 +352,7 @@ pub(super) fn textured(from: &Material3D, model: FromModel, metres: f32, texture
 
 /// Ground with its layers and their textures.
 pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
-    let Ground3D { mask, size, center, sharpness, .. } = &from.ground;
+    let Terrain3D { mask, size, center, sharpness, .. } = &from.ground;
     let size = size.abs().max(glam::Vec2::splat(1e-3));
     let to = GpuMaterial {
         metallic: sharpness.clamp(0.0, 1.0),
@@ -365,7 +365,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
     };
     // `with_maps` takes a scale of the UVs for repeats, and here a repeat is the whole mask.
     let mut ground = with_maps(to, [textures.named(mask, Data), None, None, None], 1.0, textures, uses);
-    let mut layer = |from: &GroundLayer3D| {
+    let mut layer = |from: &TerrainLayer3D| {
         let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
         let lost = match from.surface_map().and_then(|source| source.lost()) {
             None | Some(Lost::Roughness) => 0.0,
@@ -377,7 +377,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             metallic: if from.orm_map.is_empty() { 0.0 } else { 1.0 },
             roughness: from.roughness,
             normal_scale: from.normal_strength,
-            uv_scale: [1.0 / from.metres.abs().max(1e-3); 2],
+            uv_scale: [1.0 / from.tile_size.abs().max(1e-3); 2],
             flags: MATERIAL_TRIPLANAR,
             reserved: [
                 if from.height_map.is_empty() { 0.0 } else { from.height },
@@ -393,32 +393,32 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             from.surface_map().and_then(|source| textures.source(source, Data)),
             None,
         ];
-        made(with_maps(to, maps, 1.0, textures, uses), Some(from.made_of))
+        made(with_maps(to, maps, 1.0, textures, uses), Some(from.surface))
     };
     ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().map(&mut layer))));
     ground
 }
 
-/// A `Ground3D` and its layers, to see when they change.
+/// A `Terrain3D` and its layers, to see when they change.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GroundLook {
-    pub ground: Ground3D,
-    layers: [Option<GroundLayer3D>; 4],
+    pub ground: Terrain3D,
+    layers: [Option<TerrainLayer3D>; 4],
 }
 
 impl GroundLook {
     /// Of an entity that may have one.
     pub fn of(entity: &Entity) -> Option<Self> {
-        let ground = entity.enabled_components::<Ground3D>().next()?.clone();
-        Some(Self { ground, layers: Ground3D::layers(entity).map(|layer| layer.cloned()) })
+        let ground = entity.enabled_components::<Terrain3D>().next()?.clone();
+        Some(Self { ground, layers: Terrain3D::layers(entity).map(|layer| layer.cloned()) })
     }
 
     /// Whether [`of`](Self::of) would still say the same.
     pub fn is_of(look: Option<&Self>, entity: &Entity) -> bool {
-        match (look, entity.enabled_components::<Ground3D>().next()) {
+        match (look, entity.enabled_components::<Terrain3D>().next()) {
             (None, None) => true,
             (Some(look), Some(ground)) => {
-                look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Ground3D::layers(entity)
+                look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Terrain3D::layers(entity)
             }
             _ => false,
         }
@@ -426,8 +426,8 @@ impl GroundLook {
 }
 
 /// A surface that takes in as much water as this does. One that nobody knows is judged by its roughness.
-pub(super) fn made(mut from: Dressed, of: Option<MadeOf>) -> Dressed {
-    if let Some(of) = of.and_then(MadeOf::known) {
+pub(super) fn made(mut from: Dressed, of: Option<SurfaceType>) -> Dressed {
+    if let Some(of) = of.and_then(SurfaceType::known) {
         from.material = from.material.soaking(of.facts().soaks);
     }
     from

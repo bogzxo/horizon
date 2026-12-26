@@ -104,7 +104,6 @@ class InputFrame { public:
     var _capture: dynamic = null;
     func capture_mouse(on: bool) { this._capture = on; }
     func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
-    func down(action: text): bool => this._held[action] ?? false;
     func held(action: text): bool => this._held[action] ?? false;
     func pressed(action: text): bool => this.edges[action] ?? false;
     func pointer(): vec2 => vec2(this.axis("pointer_x"), this.axis("pointer_y"));

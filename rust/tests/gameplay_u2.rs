@@ -49,7 +49,7 @@ fn number(host: &GameplayHost, unit: EntityId, instance: &str, field: &str) -> f
 }
 
 #[test]
-fn a_bare_frame_literal_waits_as_long_as_wait_does() {
+fn a_number_of_frames_is_waited_for() {
     let (mut host, mut world, ids) = boot(
         r#"
 behaviour Bare() {
@@ -61,7 +61,7 @@ behaviour Bare() {
 behaviour Wrapped() {
     var woke: int = 0;
     var now: int = 0;
-    on ready { await wait(30fr); this.woke = this.now; }
+    on ready { await 30fr; this.woke = this.now; }
     on fixed_tick(dt) { this.now += 1; }
 }
 behaviour Timed() {
@@ -124,14 +124,14 @@ thread func twice(n: int): int { n * 2 }
 behaviour First() {
     on ready {
         await twice(1);
-        await wait(20fr);
+        await 20fr;
         destroy(world.query(victim_a)[0]);
     }
 }
 behaviour Second() {
     on ready {
         await twice(2);
-        await wait(20fr);
+        await 20fr;
         destroy(world.query(victim_b)[0]);
     }
 }
@@ -169,7 +169,7 @@ behaviour Runner(speed: f32 = 60.0) {
     var ticks: int = 0;
     on fixed_tick(dt) {
         this.ticks += 1;
-        me.at = me.at + (this.speed * dt + input.axis(move), 0.0);
+        me.position = me.position + (this.speed * dt + input.axis(move), 0.0);
     }
 }
 "#;
@@ -268,10 +268,10 @@ fn the_line_that_moved_it_is_one_that_ran() {
         this.walk();
     }
     func leap() {
-        me.at = (100.0, 0.0);
+        me.position = (100.0, 0.0);
     }
     func walk() {
-        me.at = me.at + (1.0, 0.0);
+        me.position = me.position + (1.0, 0.0);
     }
 }
 ";

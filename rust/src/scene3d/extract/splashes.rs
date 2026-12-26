@@ -112,10 +112,10 @@ fn spray(splash: &Splash, id: u64, seed: u32, time: f64) -> Emitter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nature::{MadeOf, Water3D};
+    use crate::nature::{SurfaceType, Water3D};
 
     fn fallen(strength: f32, size: f32) -> Happening {
-        Happening { what: What::Splash, place: Vec3::X, size, strength, made_of: MadeOf::Wood, on: None, by: None }
+        Happening { what: What::Splash, place: Vec3::X, size, strength, made_of: SurfaceType::Wood, on: None, by: None }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Lying, Ragdoll3D, carrier_of};
 use crate::components3d::limbs::Bends;
-use crate::components3d::{Anatomy, Animator3D, NaniteMesh3D, Rigs3D};
+use crate::components3d::{Anatomy, Animator3D, Mesh3D, Rigs3D};
 use crate::physics3d::Physics3D;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig, turn_of};
 use crate::scene::{EntityId, World};
@@ -108,7 +108,7 @@ pub(super) fn hands_of(rig: &Rig, anatomy: &Anatomy) -> [Palm; 2] {
 }
 
 fn rig_and_clip<'a>(world: &'a World, id: EntityId, clip: &str) -> Option<(&'a Rig, &'a Clip)> {
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<Mesh3D>(id)?.asset)?;
     Some((rig, rig.clip(clip).filter(|clip| clip.seconds > 0.0)?))
 }
 
@@ -128,7 +128,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let [lies, wanted] = [&fall.pose[0], &first].map(|pose| {
         rig.joints_of(pose).into_iter().map(|place| matrix * place).collect::<Vec<Affine3A>>()
     });
-    let hands = hands_of(rig, world.resources.get::<Rigs3D>()?.anatomy(&world.get::<NaniteMesh3D>(id)?.asset)?);
+    let hands = hands_of(rig, world.resources.get::<Rigs3D>()?.anatomy(&world.get::<Mesh3D>(id)?.asset)?);
     let hips = *lying.joints.first()?;
     let points = |places: &[Affine3A]| {
         let hips = &places[hips as usize];

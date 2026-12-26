@@ -14,7 +14,7 @@ use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
-use crate::nature::{Happenings, MadeOf};
+use crate::nature::{Happenings, SurfaceType};
 pub use crate::nature::{River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
@@ -48,7 +48,7 @@ pub use anatomy::Anatomy;
 pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use ground::GroundAsked;
-pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
+pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use made::made_of;
@@ -62,10 +62,10 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
-pub use steps::{Footsteps3D, StepSound3D, Steps3D};
+pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct NaniteMesh3D {
+pub struct Mesh3D {
     /// The model. `street.glb#Lamp` takes one part of a file.
     pub asset: AssetPath,
     /// Whether it throws shadows.
@@ -82,14 +82,14 @@ pub struct NaniteMesh3D {
     pub sway: f32,
 }
 
-impl NaniteMesh3D {
+impl Mesh3D {
     /// How the wind moves it, if it does.
     pub fn plant(&self) -> Option<PlantSway> {
         PlantSway::new(self.wind.kind()?, self.sway)
     }
 }
 
-impl Default for NaniteMesh3D {
+impl Default for Mesh3D {
     fn default() -> Self {
         Self {
             asset: AssetPath::default(),
@@ -169,9 +169,9 @@ pub struct PrototypeBlock3D {
     /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
     /// goes by a word in the name of the material.
     #[serde(default)]
-    pub made_of: MadeOf,
+    pub surface: SurfaceType,
     /// Whether things bump into it.
-    pub collide: bool,
+    pub collision: bool,
     /// How many steps stairs have.
     pub steps: u16,
     /// Stairs with room below. Without it they are solid down to the ground.
@@ -207,8 +207,8 @@ impl Default for PrototypeBlock3D {
             shape: BlockKind3D::Box,
             size: Vec3::ONE,
             material: "putty".into(),
-            made_of: MadeOf::Auto,
-            collide: true,
+            surface: SurfaceType::Auto,
+            collision: true,
             steps: 8,
             open_below: false,
             sides: 32,
@@ -272,7 +272,7 @@ pub struct Material3D {
     /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
     /// goes by a word in the names of the slot and of the entity.
     #[serde(default)]
-    pub made_of: MadeOf,
+    pub surface: SurfaceType,
     /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
     /// 1 for metal, 0 for everything else.
@@ -335,7 +335,7 @@ impl Default for Material3D {
     fn default() -> Self {
         Self {
             slot: String::new(),
-            made_of: MadeOf::Auto,
+            surface: SurfaceType::Auto,
             base_color: Vec4::ONE,
             metallic: 0.0,
             roughness: 0.6,
@@ -553,7 +553,7 @@ impl Quality3D {
             Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
             Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, lod_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
             }
         })
     }
@@ -582,7 +582,7 @@ impl Quality3D {
         let Some(own) = self.settings() else { return };
         settings.threshold_px = own.threshold_px;
         settings.triangle_budget = own.triangle_budget;
-        settings.detail_distance = own.detail_distance;
+        settings.lod_distance = own.lod_distance;
         settings.coarser_leaves = own.coarser_leaves;
         settings.geometry_heap_bytes = own.geometry_heap_bytes.min(Self::MESH_ROOM);
     }
@@ -652,7 +652,7 @@ pub enum ToneMap3D {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WorldEnvironment3D {
+pub struct Environment3D {
     /// A sky with air and sun, one colour, or nothing.
     pub sky: Sky3D,
     /// The colour of a sky that has only one.
@@ -699,13 +699,13 @@ pub struct WorldEnvironment3D {
     /// How far, in pixels, the drawn meshes may be from the finest ones. Without a number it is that of
     /// the quality.
     #[serde(default)]
-    pub detail_error: Option<f32>,
+    pub lod_error: Option<f32>,
     /// The triangles to draw at most. Without a number they are those of the quality.
     #[serde(default)]
     pub triangle_budget: Option<u32>,
     /// Metres from which on meshes get coarser with the distance. Without a number they are those of the quality.
     #[serde(default)]
-    pub detail_distance: Option<f32>,
+    pub lod_distance: Option<f32>,
     /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
     /// a script's `pipeline3d.set_preset` before all of them.
     #[serde(default)]
@@ -743,7 +743,7 @@ fn one() -> f32 {
     1.0
 }
 
-impl Default for WorldEnvironment3D {
+impl Default for Environment3D {
     fn default() -> Self {
         Self {
             sky: Sky3D::Atmosphere,
@@ -768,9 +768,9 @@ impl Default for WorldEnvironment3D {
             bloom: true,
             bloom_intensity: 0.3,
             bloom_threshold: 1.0,
-            detail_error: None,
+            lod_error: None,
             triangle_budget: None,
-            detail_distance: None,
+            lod_distance: None,
             quality: Quality3D::Auto,
             shadows: Quality3D::Auto,
             textures: Quality3D::Auto,
@@ -911,9 +911,9 @@ pub struct AudioSource3D {
     /// Whole angle of the cone along -Z it is heard in. 360 for every direction.
     pub cone_angle: f32,
     /// How much walls between it and whoever listens muffle it, from 0 to 1.
-    pub walls: f32,
+    pub occlusion: f32,
     /// How much the room around whoever listens sends it back, from 0 to 1.
-    pub echo: f32,
+    pub reverb: f32,
 }
 
 impl Default for AudioSource3D {
@@ -931,8 +931,8 @@ impl Default for AudioSource3D {
             rolloff: AudioRolloff3D::Linear,
             fade_in: 0.0,
             cone_angle: 360.0,
-            walls: 1.0,
-            echo: 1.0,
+            occlusion: 1.0,
+            reverb: 1.0,
         }
     }
 }
@@ -985,7 +985,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
+    Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
     LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
@@ -1002,7 +1002,7 @@ impl Component for PlantField3D {
     }
 }
 
-impl Component for NaniteMesh3D {
+impl Component for Mesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
         shapes::attach(ctx);

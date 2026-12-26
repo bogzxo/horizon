@@ -104,6 +104,6 @@ impl MeshLibrary3D for Shelf {
 
 pub(super) fn place(world: &mut World, at: Vec3) -> EntityId {
     let id = world.spawn("thing");
-    world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
+    world.set_spatial(id, Spatial::D3(Transform3D::position(at)));
     id
 }

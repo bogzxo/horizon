@@ -13,7 +13,7 @@ use horizon::{
     scene::World,
 };
 
-const SLIME: &str = "prefab 2d\nnamespace slime;\nentity Slime {\n tag: enemy,\n RigidBody2D body { kind: dynamic, mass: 2.0 },\n Collider2D box { size: (16, 16) },\n Hurtbox2D hurt { size: (16, 16), layer: 2, mask: 1 },\n entity Fill { at: (0, 4), Text2D label { text: \"slime\" } },\n}\n";
+const SLIME: &str = "prefab 2d\nnamespace slime;\nentity Slime {\n tag: enemy,\n RigidBody2D body { kind: dynamic, mass: 2.0 },\n Collider2D box { size: (16, 16) },\n Hurtbox2D hurt { size: (16, 16), layer: 2, mask: 1 },\n entity Fill { position: (0, 4), Text2D label { text: \"slime\" } },\n}\n";
 const BOSS: &str = "prefab 2d\nentity Boss : prefabs.slime {\n tag: boss,\n body.mass: 8.0,\n Fill.label.text: \"BOSS\",\n Hitbox2D claw { size: (20, 10), layer: 1, mask: 2, damage: 5, knockback: (50, 10) },\n}\n";
 const ARENA: &str = "// arena\nscene 2d\nnamespace arena;\nsettings { gravity: (0, -980), clear: 0x14131b, tick_rate: 60 }\nentity Ground { at: (0, -100), RigidBody2D body { kind: static }, Collider2D box { size: (800, 20) } }\nentity BossSlime : prefabs.boss { at: (0, 60), Fill.label.text: \"Big Boss\", remove hurt }\nentity Minion : prefabs.slime { at: (30, 80), body.mass: 1.0 }\nentity Hud { CanvasLayer hud { layout: \"\", order: 3, visible: true } }\nentity Cam { Camera2D cam {} }\n";
 
@@ -168,15 +168,15 @@ fn a_headless_game_waits_for_the_ground_to_stand_on() {
         writeln!(ground, "f {a} {b} {} {}", b + 1, a + 1).unwrap();
     }
     let scene = "scene 3d
-        entity Ground { NaniteMesh3D mesh { asset: \"models/ground.obj\" }, Collider3D hull { shape: mesh } }
-        entity Ball { at: (0, 2, 0), RigidBody3D body {}, Collider3D hull { shape: sphere }, Says says {} }
-        entity Eye { at: (0, 3, 9), Camera3D camera {} }";
+        entity Ground { Mesh3D mesh { asset: \"models/ground.obj\" }, Collider3D hull { shape: mesh } }
+        entity Ball { position: (0, 2, 0), RigidBody3D body {}, Collider3D hull { shape: sphere }, Says says {} }
+        entity Eye { position: (0, 3, 9), Camera3D camera {} }";
     let script = "namespace Test;
         behaviour Says() {
             var ticks: int = 0;
             on fixed_tick(dt) {
                 this.ticks += 1;
-                if (this.ticks == 200) print($\"stands: {me.at.y > 0.0}\");
+                if (this.ticks == 200) print($\"stands: {me.position.y > 0.0}\");
             }
         }";
     for (file, text) in [("models/ground.obj", &*ground), ("scenes/Main.scene.hor", scene), ("scripts/Says.hor", script)] {

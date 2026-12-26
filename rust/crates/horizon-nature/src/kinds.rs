@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// What something is made of. One name for it in the whole engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
-pub enum MadeOf {
+pub enum SurfaceType {
     /// Found out from what else is known of the thing: its painted layer, its material, or a word in their names.
     #[default]
     Auto,
@@ -76,10 +76,10 @@ pub struct Facts {
     pub breaks: Breaks,
     pub rises: RisesFrom,
     /// The kind that a step on it and rain sound like, where it has no sounds of its own.
-    pub sounds: MadeOf,
+    pub sounds: SurfaceType,
 }
 
-impl MadeOf {
+impl SurfaceType {
     /// All of them, in the order of their numbers.
     pub const ALL: [Self; 17] = [
         Self::Auto,
@@ -142,27 +142,27 @@ impl MadeOf {
     }
 }
 
-fn of_word(word: &str) -> Option<MadeOf> {
+fn of_word(word: &str) -> Option<SurfaceType> {
     let one = |word: &str| {
         Some(match word {
             "stone" | "rock" | "concrete" | "cement" | "asphalt" | "tarmac" | "cobble" | "cobblestone" | "marble" | "granite" | "slate"
-            | "pavement" | "paving" | "boulder" | "cliff" | "plaster" | "stucco" => MadeOf::Stone,
-            "brick" => MadeOf::Brick,
-            "gravel" | "pebble" | "rubble" => MadeOf::Gravel,
-            "sand" | "beach" | "dune" => MadeOf::Sand,
-            "earth" | "dirt" | "soil" => MadeOf::Earth,
-            "mud" | "swamp" => MadeOf::Mud,
-            "grass" | "lawn" | "meadow" | "moss" | "leaf" | "leave" | "foliage" => MadeOf::Grass,
-            "wood" | "wooden" | "plank" | "timber" | "oak" | "pine" | "bark" | "log" | "crate" | "parquet" | "plywood" => MadeOf::Wood,
+            | "pavement" | "paving" | "boulder" | "cliff" | "plaster" | "stucco" => SurfaceType::Stone,
+            "brick" => SurfaceType::Brick,
+            "gravel" | "pebble" | "rubble" => SurfaceType::Gravel,
+            "sand" | "beach" | "dune" => SurfaceType::Sand,
+            "earth" | "dirt" | "soil" => SurfaceType::Earth,
+            "mud" | "swamp" => SurfaceType::Mud,
+            "grass" | "lawn" | "meadow" | "moss" | "leaf" | "leave" | "foliage" => SurfaceType::Grass,
+            "wood" | "wooden" | "plank" | "timber" | "oak" | "pine" | "bark" | "log" | "crate" | "parquet" | "plywood" => SurfaceType::Wood,
             "metal" | "iron" | "steel" | "copper" | "brass" | "bronze" | "aluminium" | "aluminum" | "chrome" | "gold" | "silver"
-            | "tin" => MadeOf::Metal,
-            "glass" | "window" => MadeOf::Glass,
-            "clay" | "ceramic" | "terracotta" | "porcelain" | "pottery" | "tile" => MadeOf::Clay,
-            "cloth" | "fabric" | "carpet" | "cotton" | "linen" | "wool" | "leather" | "canvas" | "awning" | "curtain" => MadeOf::Cloth,
-            "ice" => MadeOf::Ice,
-            "snow" => MadeOf::Snow,
-            "flesh" | "skin" | "meat" => MadeOf::Flesh,
-            "plastic" | "rubber" | "vinyl" => MadeOf::Plastic,
+            | "tin" => SurfaceType::Metal,
+            "glass" | "window" => SurfaceType::Glass,
+            "clay" | "ceramic" | "terracotta" | "porcelain" | "pottery" | "tile" => SurfaceType::Clay,
+            "cloth" | "fabric" | "carpet" | "cotton" | "linen" | "wool" | "leather" | "canvas" | "awning" | "curtain" => SurfaceType::Cloth,
+            "ice" => SurfaceType::Ice,
+            "snow" => SurfaceType::Snow,
+            "flesh" | "skin" | "meat" => SurfaceType::Flesh,
+            "plastic" | "rubber" | "vinyl" => SurfaceType::Plastic,
             _ => return None,
         })
     };
@@ -174,29 +174,29 @@ const fn facts(
     [density, friction, soaks, wet_color, burns]: [f32; 5],
     breaks: Breaks,
     rises: RisesFrom,
-    sounds: MadeOf,
+    sounds: SurfaceType,
 ) -> Facts {
     Facts { density, friction, soaks, wet_color, burns, breaks, rises, sounds }
 }
 
 /// Without `Auto`.
 const FACTS: [Facts; 16] = [
-    facts([2_500.0, 0.7, 0.3, 0.6, 0.0], Breaks::Lumps, RisesFrom::Dust, MadeOf::Stone),
-    facts([1_900.0, 0.7, 0.8, 0.5, 0.0], Breaks::Lumps, RisesFrom::RedDust, MadeOf::Stone),
-    facts([1_700.0, 0.6, 0.5, 0.55, 0.0], Breaks::Crumbs, RisesFrom::Stones, MadeOf::Gravel),
-    facts([1_600.0, 0.5, 0.9, 0.5, 0.0], Breaks::Crumbs, RisesFrom::Sand, MadeOf::Sand),
-    facts([1_400.0, 0.6, 0.9, 0.45, 0.0], Breaks::Crumbs, RisesFrom::Crumbs, MadeOf::Earth),
-    facts([1_700.0, 0.35, 1.0, 0.6, 0.0], Breaks::Never, RisesFrom::Clods, MadeOf::Mud),
-    facts([1_200.0, 0.6, 0.5, 0.75, 0.5], Breaks::Never, RisesFrom::Blades, MadeOf::Grass),
-    facts([600.0, 0.5, 0.6, 0.55, 0.7], Breaks::Splinters, RisesFrom::Splinters, MadeOf::Wood),
-    facts([7_800.0, 0.4, 0.0, 1.0, 0.0], Breaks::Never, RisesFrom::Sparks, MadeOf::Metal),
-    facts([2_500.0, 0.3, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Shards, MadeOf::Glass),
-    facts([1_900.0, 0.6, 0.7, 0.6, 0.0], Breaks::Shards, RisesFrom::Shards, MadeOf::Clay),
-    facts([300.0, 0.6, 1.0, 0.5, 0.9], Breaks::Never, RisesFrom::Threads, MadeOf::Cloth),
-    facts([917.0, 0.05, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Chips, MadeOf::Ice),
-    facts([300.0, 0.3, 1.0, 0.8, 0.0], Breaks::Crumbs, RisesFrom::Snow, MadeOf::Snow),
-    facts([985.0, 0.6, 0.2, 0.85, 0.0], Breaks::Never, RisesFrom::Nothing, MadeOf::Earth),
-    facts([950.0, 0.4, 0.0, 1.0, 0.3], Breaks::Lumps, RisesFrom::Nothing, MadeOf::Plastic),
+    facts([2_500.0, 0.7, 0.3, 0.6, 0.0], Breaks::Lumps, RisesFrom::Dust, SurfaceType::Stone),
+    facts([1_900.0, 0.7, 0.8, 0.5, 0.0], Breaks::Lumps, RisesFrom::RedDust, SurfaceType::Stone),
+    facts([1_700.0, 0.6, 0.5, 0.55, 0.0], Breaks::Crumbs, RisesFrom::Stones, SurfaceType::Gravel),
+    facts([1_600.0, 0.5, 0.9, 0.5, 0.0], Breaks::Crumbs, RisesFrom::Sand, SurfaceType::Sand),
+    facts([1_400.0, 0.6, 0.9, 0.45, 0.0], Breaks::Crumbs, RisesFrom::Crumbs, SurfaceType::Earth),
+    facts([1_700.0, 0.35, 1.0, 0.6, 0.0], Breaks::Never, RisesFrom::Clods, SurfaceType::Mud),
+    facts([1_200.0, 0.6, 0.5, 0.75, 0.5], Breaks::Never, RisesFrom::Blades, SurfaceType::Grass),
+    facts([600.0, 0.5, 0.6, 0.55, 0.7], Breaks::Splinters, RisesFrom::Splinters, SurfaceType::Wood),
+    facts([7_800.0, 0.4, 0.0, 1.0, 0.0], Breaks::Never, RisesFrom::Sparks, SurfaceType::Metal),
+    facts([2_500.0, 0.3, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Shards, SurfaceType::Glass),
+    facts([1_900.0, 0.6, 0.7, 0.6, 0.0], Breaks::Shards, RisesFrom::Shards, SurfaceType::Clay),
+    facts([300.0, 0.6, 1.0, 0.5, 0.9], Breaks::Never, RisesFrom::Threads, SurfaceType::Cloth),
+    facts([917.0, 0.05, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Chips, SurfaceType::Ice),
+    facts([300.0, 0.3, 1.0, 0.8, 0.0], Breaks::Crumbs, RisesFrom::Snow, SurfaceType::Snow),
+    facts([985.0, 0.6, 0.2, 0.85, 0.0], Breaks::Never, RisesFrom::Nothing, SurfaceType::Earth),
+    facts([950.0, 0.4, 0.0, 1.0, 0.3], Breaks::Lumps, RisesFrom::Nothing, SurfaceType::Plastic),
 ];
 
 #[cfg(test)]
@@ -206,30 +206,30 @@ mod tests {
     #[test]
     fn a_name_says_what_it_is_made_of() {
         for (name, kind) in [
-            ("Old_Planks-02", Some(MadeOf::Wood)),
-            ("RustyIron", Some(MadeOf::Metal)),
-            ("paving stones", Some(MadeOf::Stone)),
-            ("T_Grass_D", Some(MadeOf::Grass)),
+            ("Old_Planks-02", Some(SurfaceType::Wood)),
+            ("RustyIron", Some(SurfaceType::Metal)),
+            ("paving stones", Some(SurfaceType::Stone)),
+            ("T_Grass_D", Some(SurfaceType::Grass)),
             ("glasses", None),
             ("Stonehenge", None),
             ("", None),
         ] {
-            assert_eq!(MadeOf::of_name(name), kind, "{name}");
+            assert_eq!(SurfaceType::of_name(name), kind, "{name}");
         }
-        for (at, kind) in MadeOf::ALL.into_iter().enumerate() {
+        for (at, kind) in SurfaceType::ALL.into_iter().enumerate() {
             assert_eq!(kind as usize, at);
-            assert_eq!(MadeOf::of_name(kind.name()), kind.known());
+            assert_eq!(SurfaceType::of_name(kind.name()), kind.known());
         }
     }
 
     /// What floats and what sinks, and that nothing has a number that can't be.
     #[test]
     fn the_facts_are_sound() {
-        let floats = |kind: MadeOf| kind.facts().density < 1_000.0;
-        assert!([MadeOf::Wood, MadeOf::Ice, MadeOf::Flesh, MadeOf::Plastic].into_iter().all(floats));
-        assert!(![MadeOf::Stone, MadeOf::Metal, MadeOf::Glass, MadeOf::Clay].into_iter().any(floats));
-        assert_eq!(MadeOf::Auto.facts(), MadeOf::Stone.facts());
-        for kind in MadeOf::ALL {
+        let floats = |kind: SurfaceType| kind.facts().density < 1_000.0;
+        assert!([SurfaceType::Wood, SurfaceType::Ice, SurfaceType::Flesh, SurfaceType::Plastic].into_iter().all(floats));
+        assert!(![SurfaceType::Stone, SurfaceType::Metal, SurfaceType::Glass, SurfaceType::Clay].into_iter().any(floats));
+        assert_eq!(SurfaceType::Auto.facts(), SurfaceType::Stone.facts());
+        for kind in SurfaceType::ALL {
             let facts = kind.facts();
             assert!([facts.soaks, facts.wet_color, facts.burns].iter().all(|part| (0.0..=1.0).contains(part)), "{kind:?}");
             assert!(facts.soaks > 0.0 || facts.wet_color == 1.0, "{kind:?} gets darker without any water in it");

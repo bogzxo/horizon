@@ -38,7 +38,7 @@ fn stage(start: Vec2) -> Stage {
     );
 
     let body = create(&mut world, BodyKind::Dynamic, start);
-    set_stops_flush(&mut world, body, true);
+    set_character_contacts(&mut world, body, true);
     set_restitution(&mut world, body, 0.0);
     rect(&mut world, body, Vec2::ZERO, Vec2::new(10.0, 20.0));
     let feet = sensor_rect(
@@ -137,9 +137,9 @@ fn a_body_that_passes_them_drops_through_to_the_floor() {
     step(&mut world, 10, STEP);
     assert_places(PLATFORM_TOP, position(&world, body).y, 1, "standing on it");
 
-    set_passes_one_way(&mut world, body, true);
+    set_ignore_one_way(&mut world, body, true);
     step(&mut world, 20, STEP);
-    set_passes_one_way(&mut world, body, false);
+    set_ignore_one_way(&mut world, body, false);
     step(&mut world, 120, STEP);
 
     assert_places(0.0, position(&world, body).y, 1, "dropped to the floor");

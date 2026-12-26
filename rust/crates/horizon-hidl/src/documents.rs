@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn an_editor_sends_a_line_for_each_field() {
-        let fields = read_fields("at: (1, 2)\nmode: ranged\nname: \"a, b\", wait: 90deg\nparts: [1,\n2]\nmore: { a: null, b: -3 }").unwrap();
+        let fields = read_fields("position: (1, 2)\nmode: ranged\nname: \"a, b\", wait: 90deg\nparts: [1,\n2]\nmore: { a: null, b: -3 }").unwrap();
         let text = |text: &str| Value::String(text.to_owned());
         assert_eq!(
             fields,
@@ -91,7 +91,7 @@ mod tests {
         let error = read("prefab 2d\nentity Coin { }\nentity Shine { }").unwrap_err();
         assert_eq!((error.line, error.column, error.length), (3, 8, 5));
         assert!(error.message.contains("Put it below 'Coin'"), "{error}");
-        let error = read("scene 2d\nentity Coin { at: }\nentity Coin { }").unwrap_err();
+        let error = read("scene 2d\nentity Coin { position: }\nentity Coin { }").unwrap_err();
         assert_eq!(error.line, 2);
     }
 }

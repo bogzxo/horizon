@@ -456,7 +456,7 @@ impl Dungeon {
                 GameLight {
                     light: Light2D {
                         color: Vec3::new(1.0, 0.72, 0.38),
-                        radius: 105.0,
+                        range: 105.0,
                         intensity: 1.0,
                         size: 4.0,
                         flicker: 0.14,
@@ -576,7 +576,7 @@ impl Dungeon {
                     friction: 0.0,
                     linear_drag: 9.0,
                 });
-                b.set_stops_flush(true);
+                b.set_character_contacts(true);
             }
             physics.link_body(body, entity);
             self.crates.push(Crate { body });
@@ -613,7 +613,7 @@ impl Dungeon {
                     friction: 0.0,
                     linear_drag: 3.5,
                 });
-                b.set_stops_flush(true);
+                b.set_character_contacts(true);
             }
             physics.link_body(body, entity);
             self.slimes.push(SlimeState {
@@ -640,7 +640,7 @@ impl Dungeon {
                 GameLight {
                     light: Light2D {
                         color: Vec3::new(1.0, 0.75, 0.4),
-                        radius: 62.0,
+                        range: 62.0,
                         intensity: 0.9,
                         size: 2.0,
                         enabled: false,
@@ -821,7 +821,7 @@ impl Dungeon {
                 self.flash(
                     Light2D {
                         position,
-                        radius: 150.0,
+                        range: 150.0,
                         intensity: 2.0,
                         color: colour,
                         ..Light2D::default()
@@ -869,7 +869,7 @@ impl Dungeon {
                     self.flash(
                         Light2D {
                             position: middle,
-                            radius: 190.0,
+                            range: 190.0,
                             intensity: 2.4,
                             color: Vec3::new(0.7, 0.9, 1.0),
                             ..Light2D::default()
@@ -971,7 +971,7 @@ impl Dungeon {
         self.flash(
             Light2D {
                 position: at,
-                radius: 120.0,
+                range: 120.0,
                 intensity: 1.6,
                 color: Vec3::new(0.45, 1.0, 0.55),
                 ..Light2D::default()
@@ -1075,7 +1075,7 @@ impl Dungeon {
         self.flash(
             Light2D {
                 position: at,
-                radius: 150.0,
+                range: 150.0,
                 intensity: 2.2,
                 color: Vec3::new(1.0, 0.8, 0.5),
                 glow: 0.3,

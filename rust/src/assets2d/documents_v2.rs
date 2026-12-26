@@ -497,8 +497,7 @@ impl Resolved {
                 "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
-                "at" => put(&mut transform, "pos".into(), value),
-                "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent" => {
+                "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent" => {
                     put(&mut transform, key, value)
                 }
                 _ => properties.push((key, value)),
@@ -510,7 +509,6 @@ impl Resolved {
             let quoted: Fields = quoted.map(|(_, field, error)| (field.clone(), Value::String(error.clone()))).collect();
             if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
                 for (key, value) in fields {
-                    let key = if key == "at" { "pos".into() } else { key };
                     put(&mut transform, key, value);
                 }
             } else {
@@ -731,7 +729,6 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                 ("transform_2d" | "transform_3d", Value::Object(fields)) => {
                     for (key, value) in fields {
                         match key.as_str() {
-                            "pos" => write_field(out, &inner, "at", &value),
                             "origin" => write_name(out, &inner, "origin", &value),
                             _ => write_field(out, &inner, &key, &value),
                         }
@@ -962,8 +959,8 @@ mod tests {
     #[test]
     fn an_entry_ends_with_a_comma() {
         for (body, says) in [
-            ("at: (0, 0) size: (1, 1)", "1:31: Expected ','"),
-            ("at: (0, 0); size: (1, 1)", "1:31: "),
+            ("position: (0, 0) size: (1, 1)", "1:31: Expected ','"),
+            ("position: (0, 0); size: (1, 1)", "1:31: "),
             ("Sprite2D a { visible: true tint: 0 }", "1:47: Expected ','"),
             ("entity b {} entity c {}", "1:32: Expected ','"),
             ("at: vec(0, 0)", "1:25: "),
@@ -987,7 +984,7 @@ settings {
 }
 
 entity World {
-  WorldEnvironment3D environment {
+  Environment3D environment {
     sky: atmosphere,
     sky_intensity: 1,
     gi: probes,
@@ -1016,11 +1013,11 @@ entity Sun {
 
 entity Hall {
   entity Floor {
-    at: (0, -0.1, 0),
+    position: (0, -0.1, 0),
     PrototypeBlock3D block { shape: box, size: (24, 0.2, 16), material: "slate" },
   },
   entity SouthWall {
-    at: (0, 2, 8),
+    position: (0, 2, 8),
     PrototypeBlock3D block {
       shape: doorway_wall,
       size: (24, 4, 0.3),
@@ -1029,29 +1026,29 @@ entity Hall {
     },
   },
   entity Stairs {
-    at: (-8, 0, -4),
+    position: (-8, 0, -4),
     PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
   },
   entity Lantern {
-    at: (4, 3.2, 1),
+    position: (4, 3.2, 1),
     OmniLight3D light { color: 0xffb46b, intensity: 900, range: 9, source_radius: 0.08, cast_shadows: true },
   },
   entity Spot {
-    at: (-4, 3.6, 0),
+    position: (-4, 3.6, 0),
     rotation: (-90, 0, 0),
     SpotLight3D light { color: 0xdfe9ff, intensity: 2400, range: 12, inner_angle: 18deg, outer_angle: 32deg },
   },
   entity Reflections {
-    at: (0, 2, 0),
+    position: (0, 2, 0),
     ReflectionProbe3D probe { size: (24, 4, 16), blend: 1, refresh: once },
   },
 }
 
 entity Statue {
-  at: (0, 0, 14),
+  position: (0, 0, 14),
   rotation: (0, 180, 0),
   scale: (1.2, 1.2, 1.2),
-  NaniteMesh3D mesh {
+  Mesh3D mesh {
     asset: "assets/models/guardian.glb",
     cast_shadows: true,
     lod_bias: 0,
@@ -1067,14 +1064,14 @@ entity Statue {
 }
 
 entity Crate {
-  at: (3, 1, 2),
-  PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8), material: "blue", collide: false },
+  position: (3, 1, 2),
+  PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8), material: "blue", collision: false },
   RigidBody3D body { mass: 25, friction: 0.6, restitution: 0.1 },
   Collider3D hull { shape: box, size: (0.8, 0.8, 0.8) },
 }
 
 entity Fountain {
-  at: (0, 0.4, 26),
+  position: (0, 0.4, 26),
   AudioSource3D water {
     audio: "assets/audio/fountain.ogg",
     loop: true,
@@ -1085,13 +1082,13 @@ entity Fountain {
 }
 
 entity Overview {
-  at: (0, 14, 30),
+  position: (0, 14, 30),
   rotation: (-28, 0, 0),
   Camera3D camera { fov: 55deg, near: 0.05, active: false },
 }
 
 entity Hero : prefabs.character_controller_3d {
-  at: (0, 0.1, 4),
+  position: (0, 0.1, 4),
   controller.sprint_speed: 8,
 }
 
@@ -1105,7 +1102,7 @@ entity Character {
   scale: (1, 1, 1),
   CharacterBody3D body { step_height: 0.35 },
   Script controller { sprint_speed: 6 },
-  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70deg } },
+  entity Head { position: (0, 1.6, 0), Camera3D camera { fov: 70deg } },
 }";
 
     fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {
@@ -1153,7 +1150,7 @@ entity Character {
         assert!(head.translation.abs_diff_eq(Vec3::new(0.0, 1.7, 4.0), 1e-6));
 
         // Read again over the running scene, only what the document places is put back.
-        let moved = Transform3D::at(Vec3::splat(5.0));
+        let moved = Transform3D::position(Vec3::splat(5.0));
         for name in ["Crate", "Hall"] {
             world.set_spatial(world.find(name).unwrap(), Spatial::D3(moved));
         }
@@ -1179,7 +1176,7 @@ entity Character {
     #[test]
     fn a_scene_can_be_shown_without_a_prefab_that_is_broken() {
         let source = "scene 3d entity Floor { PrototypeBlock3D block {} } \
-                      entity Player : prefabs.player { at: (1, 2, 3), nodes.Pivot.at: (0, 1, 0), Sprite2D hat {} }";
+                      entity Player : prefabs.player { position: (1, 2, 3), nodes.Pivot.position: (0, 1, 0), Sprite2D hat {} }";
         let doc = DocumentV2::parse(source).unwrap();
         let broken = |_: &str, _: &str| Err::<(String, DocumentV2), _>("the prefab is broken".to_owned());
         assert_eq!(doc.scene("a", broken).unwrap_err(), "the prefab is broken");
@@ -1216,7 +1213,7 @@ entity Character {
     fn a_3d_entity_takes_three_numbers_and_has_no_size() {
         let read = |fields: &str| SceneSpec::parse(&format!("scene 3d entity Box {{ {fields} }}"));
         for (fields, says) in [
-            ("at: (1, 2)", "three numbers"),
+            ("position: (1, 2)", "three numbers"),
             ("rotation: 90", "'rotation'"),
             ("scale: (1, 2, 3, 4)", "three numbers"),
             ("size: (1, 2, 3)", "'size'"),
@@ -1226,7 +1223,7 @@ entity Character {
             // A value that can't be is found where it is written, and a name that isn't there in the entity.
             assert!((error.starts_with("1:") || error.contains("'Box'")) && error.contains(says), "{error}");
         }
-        let spec = read("Transform3D pose { at: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
+        let spec = read("Transform3D pose { position: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
         assert!(read("position: (1, 2, 3)").unwrap_err().contains("called 'at'"));

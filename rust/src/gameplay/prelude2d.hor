@@ -32,8 +32,8 @@ func make_animator_view(): AnimatorView => AnimatorView();
 class CameraView { public:
     var _entity: dynamic = null;
     var _shake: dynamic = null;
-    func place(point: dynamic): dynamic => __view_place(this._entity, point);
-    func project(place: dynamic): dynamic => __view_project(this._entity, place);
+    func screen_to_world(point: dynamic): dynamic => __view_place(this._entity, point);
+    func world_to_screen(place: dynamic): dynamic => __view_project(this._entity, place);
     func shake(strength: dynamic, time: dynamic) {
         this._shake = new { strength: strength, time: time };
     }
@@ -42,7 +42,7 @@ func make_camera_view(): CameraView => CameraView();
 class RigidView { public:
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic) {
+    func apply_impulse(impulse: dynamic) {
         this._pushes = new { impulse: impulse, before: this._pushes };
     }
 }

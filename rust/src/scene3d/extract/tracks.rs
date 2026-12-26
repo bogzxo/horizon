@@ -97,13 +97,13 @@ impl Tracks {
 mod tests {
     use super::*;
     use crate::components3d::{CharacterBody3D, Collider3D, PlantField3D};
-    use crate::nature::{MadeOf, Weather, WeatherNow};
+    use crate::nature::{SurfaceType, Weather, WeatherNow};
     use crate::scene::{Spatial, Transform3D};
 
     const DT: f32 = 1.0 / 60.0;
 
     fn told(what: What, strength: f32, size: f32) -> Happening {
-        Happening { what, place: Vec3::X, size, strength, made_of: MadeOf::Grass, on: None, by: None }
+        Happening { what, place: Vec3::X, size, strength, made_of: SurfaceType::Grass, on: None, by: None }
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
         let mut world = World::new();
         let mut put = |at: Vec3| {
             let id = world.spawn("thing");
-            world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
+            world.set_spatial(id, Spatial::D3(Transform3D::position(at)));
             id
         };
         let (floor, walker) = (put(Vec3::NEG_Y * 0.5), put(Vec3::Y * 0.02));

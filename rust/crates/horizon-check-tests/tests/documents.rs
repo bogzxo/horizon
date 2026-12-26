@@ -247,14 +247,14 @@ fn right() -> Project {
     RigidBody2D body { mass: 2, mask: [world, actors] },
     Purse purse { coins: 2, seen: [\"a\", \"b\"] },
     Guest mind { speed: 4.5, way: nope, stops: [(1, 2), (3, 4)], prices: { bread: 2, wine: 3.5 } },
-    entity Hand { at: (4, 0), rotation: 45deg, entity Ring { Light2D glow { color: 0xffcc88 } } },
+    entity Hand { position: (4, 0), rotation: 45deg, entity Ring { Light2D glow { color: 0xffcc88 } } },
 }";
     let main = "scene 2d\nsettings { gravity: (0, -900), tick_rate: 60 }
 entity Ada: prefabs.hero {
-    at: (10, 0), purse.coins: 5, Hand.Ring.glow.enabled: false, remove body,
+    position: (10, 0), purse.coins: 5, Hand.Ring.glow.enabled: false, remove body,
     entity Hat { Text2D sign { content: \"Hi\", size: 12 } },
 }
-entity \"Bo B\": \"prefabs/hero.prefab.hor\" { Hand.at: (1, 1), mind.way: up }
+entity \"Bo B\": \"prefabs/hero.prefab.hor\" { Hand.position: (1, 1), mind.way: up }
 entity Bob: prefabs.coin { enabled: false }";
     Project::new(&[COIN_2D, ("scripts/guest.hor", script), ("prefabs/hero.prefab.hor", hero), (MAIN, main)])
 }
@@ -330,12 +330,12 @@ fn both_refuse_what_is_no_scene_and_no_prefab() {
         "scene 2d\nentity A {}\nentity A {}",
         "scene 2d\nentity A {}\nsettings { gravity: (0, -9) }",
         "scene 2d\nentity A {}\nprefab 2d\nentity B {}",
-        "scene 2d\nentity A { at: }",
-        "scene 2d\nentity A { at: (0, 1) Sprite2D b {} }",
-        "scene 2d\nentity A { at: (0, 1); Sprite2D b {} }",
-        "scene 2d\nentity A { at: 1 + 2 }",
-        "scene 2d\nentity A { at: vec2(1, 2) }",
-        "scene 2d\nentity A { @if(true) at: (1, 2) }",
+        "scene 2d\nentity A { position: }",
+        "scene 2d\nentity A { position: (0, 1) Sprite2D b {} }",
+        "scene 2d\nentity A { position: (0, 1); Sprite2D b {} }",
+        "scene 2d\nentity A { position: 1 + 2 }",
+        "scene 2d\nentity A { position: vec2(1, 2) }",
+        "scene 2d\nentity A { @if(true) position: (1, 2) }",
         "scene 2d\nentity A { Sprite2D {} }",
         "scene 2d\nentity A { Sprite2D b {}, Sprite2D b {} }",
         "scene 2d\nentity A { Sprite2D b {}, entity b {} }",
@@ -410,7 +410,7 @@ fn the_game_reads_the_documents_of_the_tests_and_the_samples() {
 
 #[test]
 fn a_document_says_whether_it_is_flat() {
-    let body = "entity A { at: (0, 1, 0), tag: x, B b { shape: box, size: (1, 2, 1) } }";
+    let body = "entity A { position: (0, 1, 0), tag: x, B b { shape: box, size: (1, 2, 1) } }";
     assert!(DocumentV2::parse(&format!("prefab 3d\n{body}")).unwrap().is_3d());
     let flat = format!("prefab 2d\n{}", body.replace("(0, 1, 0)", "(0, 1)"));
     assert!(!DocumentV2::parse(&flat).unwrap().is_3d());

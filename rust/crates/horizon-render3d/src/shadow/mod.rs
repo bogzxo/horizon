@@ -1138,7 +1138,7 @@ impl Shadow {
         sampled[3].light = self.plants.into();
         // Leaves keep their detail far away, and for them this is more than is needed. That only makes their own shade a
         // little brighter.
-        let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
+        let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.lod_distance) } else { 0.0 };
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
         sampled[6].light = kit.pool.hides_from();

@@ -366,13 +366,13 @@ mod play {
             let (mut volume, side) = heard(from, place, ears);
             let mut space = VoiceSpace::default();
             if from.spatialize && volume > 0.0 && (self.wanted || self.voice.is_some()) {
-                if let Some(walls) = walls.as_ref().filter(|_| from.walls > 0.0 && SOUND_WALLS.on()) {
+                if let Some(walls) = walls.as_ref().filter(|_| from.occlusion > 0.0 && SOUND_WALLS.on()) {
                     let hidden = self.hidden.look(walls, ears.translation.into(), place.translation.into());
-                    space.muffled = hidden * from.walls.min(1.0);
+                    space.muffled = hidden * from.occlusion.min(1.0);
                 }
                 // A room is full of a sound also where its source is far or behind a corner, so the echo goes down with the
                 // root of the distance only.
-                space.echo = closed * from.echo.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
+                space.echo = closed * from.reverb.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
                 volume *= 1.0 - TAKEN * space.muffled;
                 // What is dull for ears under water is so for all sounds together, see `AudioMixer::set_under_water`.
                 let below = sunk(waters, place.translation.into());
@@ -973,7 +973,7 @@ mod play {
 
         #[test]
         fn a_sound_behind_a_wall_is_quieter_and_comes_back_when_the_wall_is_gone() {
-            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, echo: 0.0, ..Default::default() };
+            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, reverb: 0.0, ..Default::default() };
             let mut stage = Stage::new(horn);
             let door = wall(&mut stage.world, Vec3::new(-1.5, 0.0, 4.0), Vec3::new(0.2, 8.0, 8.0));
             settle(&mut stage.world);
@@ -989,7 +989,7 @@ mod play {
         /// A lake around the sound, and then around the listener as well.
         #[test]
         fn the_surface_keeps_a_sound_on_its_side() {
-            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, echo: 0.0, ..Default::default() };
+            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, reverb: 0.0, ..Default::default() };
             let mut stage = Stage::new(horn);
             let heard = |stage: &mut Stage| {
                 (0..4).for_each(|_| _ = stage.frame());

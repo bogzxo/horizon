@@ -24,7 +24,7 @@ The second edition adds four things the owner approved: task and mesh shaders as
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | One geometry path. Boxes, imports, CSG results, the mannequin and glass are all `NaniteMesh3D` clusters | The owner's mandate. It also means one culler, one shadow path and one debugger |
+| D1 | One geometry path. Boxes, imports, CSG results, the mannequin and glass are all `Mesh3D` clusters | The owner's mandate. It also means one culler, one shadow path and one debugger |
 | D2 | Clusters hold at most 64 vertices and 124 triangles. A group is 4 to 8 clusters | 6-bit local indices, and a triangle id that fits 7 bits |
 | D3 | One LOD predicate, `refine(group)`, is evaluated with bit-identical inputs by a group's parents and children | Crack-freedom then does not depend on floating-point luck |
 | D4 | Vertex positions sit on one grid per mesh, 21 bits an axis | Shared vertices decode to identical bits in every cluster and every LOD |
@@ -78,7 +78,7 @@ Everything the plan builds on, and everything missing, as found in the source:
 | Snapshots | `HZWSNAP1`, `FORMAT_VERSION = 1`, occupied byte 1 (2D) or 2 (none) | Occupied byte 3 with a 3D pose |
 | Documents | `scene 3d` is refused on purpose: "scene 3d is reserved" | Accept it, and add `prefab 3d` |
 | Registry | `float int bool text vec2 vec4 color choice` properties | `vec3`, `euler`, `asset` |
-| Scripts | `me.pose.at` and friends are `vec2`-shaped. HIDL has typed `vec2` to `vec4`, no quaternion or matrix, and its world table is 2D | `quat`, `mat4`, a 3D world schema, a 3D entity view |
+| Scripts | `me.pose.position` and friends are `vec2`-shaped. HIDL has typed `vec2` to `vec4`, no quaternion or matrix, and its world table is 2D | `quat`, `mat4`, a 3D world schema, a 3D entity view |
 | Tone map | `tone_map()` takes display-referred colour | `tone_map_linear()` for HDR |
 | Packs | `Pack::open` reads the whole `.hpak` into memory and hashes it | A `PackReader` that reads ranges |
 | Hex viewport | Paints 2D documents on a `Canvas`. It does not run the engine's renderer | A 3D viewport fed by `horizon-render3d` |
@@ -1725,7 +1725,7 @@ Bounced light comes from **light probes**: points in a room that know how much l
 
 | `gi` setting | What runs | For |
 |---|---|---|
-| `off` | Constant ambient, the `ambient` colour of `WorldEnvironment3D` | Editors, very old GPUs |
+| `off` | Constant ambient, the `ambient` colour of `Environment3D` | Editors, very old GPUs |
 | `sky` | Sky irradiance in SH, with GTAO | Open exteriors, web |
 | `light_probes` | Light probes inside their volumes, and `sky` everywhere else | Default |
 
@@ -2076,17 +2076,17 @@ entity Hud {
 
 ### 9.2 Components
 
-Types are what the registry stores. "Choice" is a bare word from a fixed list. Registry names follow today's pattern, `Horizon.Rendering.NaniteMesh3D`, with the short name as alias.
+Types are what the registry stores. "Choice" is a bare word from a fixed list. Registry names follow today's pattern, `Horizon.Rendering.Mesh3D`, with the short name as alias.
 
 | Component | Fields (default) |
 |---|---|
-| `NaniteMesh3D` | `asset: asset`, `cast_shadows: bool (true)`, `visible: bool (true)`, `lod_bias: float (0)` in powers of two, `tint: color` |
+| `Mesh3D` | `asset: asset`, `cast_shadows: bool (true)`, `visible: bool (true)`, `lod_bias: float (0)` in powers of two, `tint: color` |
 | `PrototypeBlock3D` | `shape: choice (box)`, `size: vec3 (1,1,1)`, `material: text ("putty")`, `collide: bool (true)`, `steps: int`, `sides: int (32)`, `thickness: float (0.3)`, `opening: vec4` (x, y, width, height), `angle: float`, `radius: float`, `csg: choice (none, subtract, union)` |
 | `Material3D` | Section 6.6, plus `slot: text` |
 | `DirectionalLight3D` | `color`, `illuminance: float (90000)` lux, `angular_size: float (0.53)` degrees, `cast_shadows: bool (true)` |
 | `OmniLight3D` | `color`, `intensity: float (800)` candela, `range: float (10)`, `source_radius: float (0.05)`, `cast_shadows: bool (false)` |
 | `SpotLight3D` | The same, plus `inner_angle: float (20)`, `outer_angle: float (35)` |
-| `WorldEnvironment3D` | `sky: choice (atmosphere, color, none)`, `sky_color`, `sky_intensity`, `ambient: color`, `gi: choice (off, sky, light_probes)`, `gi_intensity`, `fog_density`, `fog_height`, `fog_falloff`, `fog_anisotropy`, `fog_color`, `exposure: choice (auto, manual)`, `exposure_bias`, `tonemap: choice (none, aces, agx)`, `bloom: bool`, `bloom_intensity`, `bloom_threshold` |
+| `Environment3D` | `sky: choice (atmosphere, color, none)`, `sky_color`, `sky_intensity`, `ambient: color`, `gi: choice (off, sky, light_probes)`, `gi_intensity`, `fog_density`, `fog_height`, `fog_falloff`, `fog_anisotropy`, `fog_color`, `exposure: choice (auto, manual)`, `exposure_bias`, `tonemap: choice (none, aces, agx)`, `bloom: bool`, `bloom_intensity`, `bloom_threshold` |
 | `ReflectionProbe3D` | `size: vec3`, `blend: float (1)`, `refresh: choice (once, always)`, `priority: int` |
 | `LightProbeVolume3D` | `size: vec3 (10,4,10)`, `spacing: float (1)` metres, `blend: float (0.5)` metres, `priority: int`, `baked: asset` |
 | `Camera3D` | `fov: float (70)` vertical degrees, `near: float (0.05)`, `active: bool`, `projection: choice (perspective, orthographic)`, `height: float (10)` for orthographic |
@@ -2132,13 +2132,13 @@ pub enum Resolved { D2(Transform2D), D3(Affine3) }                              
 
 | Call | Gives | State |
 |---|---|---|
-| `me.transform.at`, `.scale` | `vec3` | New view. `me.position` and `me.pose.at` remain as short forms |
+| `me.transform.position`, `.scale` | `vec3` | New view. `me.position` and `me.pose.position` remain as short forms |
 | `me.transform.rotation` | `vec3` of degrees, read and write | New |
 | `me.transform.orientation` | `quat`, read and write | New |
 | `me.transform.forward`, `.right`, `.up` | Unit `vec3`, read only | New |
 | `me.body.velocity`, `.on_floor()`, `.on_wall()`, `.on_ceiling()` | Body state after the last step | 3D form of `BodyView` |
 | `me.body.floor_normal`, `.platform_velocity`, `.leave_floor()` | Character extras | New |
-| `me.body.push(impulse, at?)` | Impulse on a dynamic body | New |
+| `me.body.apply_impulse(impulse, at?)` | Impulse on a dynamic body | New |
 | `physics3d.raycast(from, direction, distance, layer?)` | `Hit3D { point, normal, distance, entity }` or `null` | New |
 | `physics3d.sweep_capsule(from, direction, distance, radius, height, layer?)`, `.sweep_sphere(…)` | The same | New |
 | `physics3d.overlap(at, radius, layer?)` | A list of entities | New |
@@ -2258,7 +2258,7 @@ pub static D3: EngineSchema = …;              // section 9.2 and 9.5
 
 | Expression | Type comes from |
 |---|---|
-| `me.transform.at`, `.rotation`, `.orientation`, `.forward` | `Transform3D` in the schema: `vec3`, `vec3`, `quat`, `vec3` |
+| `me.transform.position`, `.rotation`, `.orientation`, `.forward` | `Transform3D` in the schema: `vec3`, `vec3`, `quat`, `vec3` |
 | `me.body`, `me.hull`, `me.mesh` | The component instance of that name on the prefab's root, checked against `expects` |
 | `nodes.Pivot.arm.length` | The entity `Pivot` in the prefab, its `SpringArm3D arm`, the field's type |
 | `physics3d.raycast(…)`, `physics3d.sweep_capsule(…)` | The schema: `Hit3D?`, so using it without a `null` check is reported as it is for any optional |
@@ -2401,7 +2401,7 @@ Blocks with `csg: subtract` or `csg: union` act on their **parent** block, in do
 - After it: weld, close T-junctions by inserting the vertices they lack, merge coplanar triangles, check that each edge has exactly two triangles.
 - The result is one `TriMesh` and one crack-free DAG. A result that isn't closed is refused with a message that names the operand, and the last good mesh stays.
 - While dragging, the operands are drawn as they are, with subtractive blocks as red glass. The bake runs in a worker on release.
-- `Bake to mesh` writes a `.glb` and replaces the group with one `NaniteMesh3D`, for handing over to an artist.
+- `Bake to mesh` writes a `.glb` and replaces the group with one `Mesh3D`, for handing over to an artist.
 
 ### 11.4 Seeds
 

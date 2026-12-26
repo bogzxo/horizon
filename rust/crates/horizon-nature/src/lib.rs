@@ -20,7 +20,7 @@ mod weather;
 pub use clouds::{CLOUD, Clouds, EDGE as CLOUD_EDGE, HEIGHT as CLOUD_HEIGHT, REPEATS as CLOUDS_REPEAT, SOFT as CLOUD_SOFT, THIN as CLOUD_THIN};
 pub use gusts::{CELLS, FULL, GUSTY, Gusts, IN_A_GUST, TURN, USUAL, Wind, chance, grain};
 pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
-pub use kinds::{Breaks, Facts, MadeOf, RisesFrom};
+pub use kinds::{Breaks, Facts, SurfaceType, RisesFrom};
 pub use lightning::{Ground, Lightning, PIECES as BOLT_PIECES, Piece as BoltPiece, SOUND, Strike};
 pub use river::{Course, Cut, River, River3D, Spot};
 pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters, leave_alone};

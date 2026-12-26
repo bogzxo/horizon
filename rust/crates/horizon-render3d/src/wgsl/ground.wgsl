@@ -35,7 +35,7 @@ fn has_colors(cluster: u32) -> bool {
     return attribute_words(cluster) - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u;
 }
 
-/// How much of each layer the mask has here. `Ground3D::frame` in Rust says the same for a brush.
+/// How much of each layer the mask has here. `Terrain3D::frame` in Rust says the same for a brush.
 fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     if (material.flags & MATERIAL_VERTEX_MASK) != 0u {
         // A cluster without colours counts as white everywhere else, and here as not painted.

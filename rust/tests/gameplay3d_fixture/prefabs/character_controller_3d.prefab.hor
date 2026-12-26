@@ -1,6 +1,6 @@
 prefab 3d
 entity Character {
-    at: (0, 0, 0),
+    position: (0, 0, 0),
     tag: player,
     layer: actors,
     CharacterBody3D body {
@@ -29,71 +29,71 @@ entity Character {
     //     Collider3D hit { shape: sphere, radius: 0.15, layer: hits, mask: [] },
     entity Mannequin {
         entity Torso {
-            at: (0, 1.1, 0),
+            position: (0, 1.1, 0),
             PrototypeBlock3D mesh {
                 shape: capsule,
                 size: (0.44, 0.7, 0.28),
                 material: "putty",
-                collide: false,
+                collision: false,
             },
         },
         entity Head {
-            at: (0, 1.62, 0),
+            position: (0, 1.62, 0),
             PrototypeBlock3D mesh {
                 shape: sphere,
                 size: (0.26, 0.3, 0.26),
                 material: "putty",
-                collide: false,
+                collision: false,
             },
         },
         entity Visor {
-            at: (0, 1.64, -0.11),
+            position: (0, 1.64, -0.11),
             PrototypeBlock3D mesh {
                 shape: box,
                 size: (0.2, 0.07, 0.08),
                 material: "blue",
-                collide: false,
+                collision: false,
             },
         },
         entity ArmLeft {
-            at: (-0.3, 1.12, 0),
+            position: (-0.3, 1.12, 0),
             PrototypeBlock3D mesh {
                 shape: capsule,
                 size: (0.13, 0.66, 0.13),
                 material: "orange",
-                collide: false,
+                collision: false,
             },
         },
         entity ArmRight {
-            at: (0.3, 1.12, 0),
+            position: (0.3, 1.12, 0),
             PrototypeBlock3D mesh {
                 shape: capsule,
                 size: (0.13, 0.66, 0.13),
                 material: "orange",
-                collide: false,
+                collision: false,
             },
         },
         entity LegLeft {
-            at: (-0.12, 0.42, 0),
+            position: (-0.12, 0.42, 0),
             PrototypeBlock3D mesh {
                 shape: capsule,
                 size: (0.17, 0.84, 0.17),
                 material: "slate",
-                collide: false,
+                collision: false,
             },
         },
         entity LegRight {
-            at: (0.12, 0.42, 0),
+            position: (0.12, 0.42, 0),
             PrototypeBlock3D mesh {
                 shape: capsule,
                 size: (0.17, 0.84, 0.17),
                 material: "slate",
-                collide: false,
+                collision: false,
             },
         },
     },
     entity Pivot {
-        at: (0, 1.65, 0),
+        position: (0, 1.65, 0),
         SpringArm3D arm {
             length: 4,
             radius: 0.2,

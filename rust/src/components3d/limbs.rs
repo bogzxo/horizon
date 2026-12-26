@@ -11,7 +11,7 @@ use crate::scene::{Component, Context, EntityId, World};
 
 use crate::assets3d::AssetPath;
 
-use super::{Anatomy, Animator3D, BoneAttachment3D, NaniteMesh3D, Poses, Rigs3D, attach_to_bone};
+use super::{Anatomy, Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
 
 /// Seconds in which a bone begins and ends to do what a script wants of it.
 const EASE: f32 = 0.2;
@@ -51,18 +51,18 @@ pub struct FootPlacement3D {
     /// The bone of the right ankle.
     pub right: String,
     /// How far above and below its own height the ground may be, in metres.
-    pub reach: f32,
+    pub max_offset: f32,
     /// How fast a foot finds its height. 15 is usual, and half of it takes twice as long.
     pub speed: f32,
     /// How much a foot is laid on a slope, from 0 for as in the clip to 1.
-    pub tilt: f32,
+    pub slope_weight: f32,
     /// The layers of the colliders it stands on.
     pub layer: u32,
 }
 
 impl Default for FootPlacement3D {
     fn default() -> Self {
-        Self { left: String::new(), right: String::new(), reach: 0.4, speed: 15.0, tilt: 1.0, layer: ALL_LAYERS }
+        Self { left: String::new(), right: String::new(), max_offset: 0.4, speed: 15.0, slope_weight: 1.0, layer: ALL_LAYERS }
     }
 }
 
@@ -386,7 +386,7 @@ fn settle(world: &mut World, id: EntityId, wants_feet: bool, dt: f32) {
 
 fn settled(world: &World, id: EntityId, wants_feet: bool, dt: f32) -> Option<Limbs> {
     let animator = world.get::<Animator3D>(id)?;
-    let (rigs, asset) = (world.resources.get::<Rigs3D>()?, &world.get::<NaniteMesh3D>(id)?.asset);
+    let (rigs, asset) = (world.resources.get::<Rigs3D>()?, &world.get::<Mesh3D>(id)?.asset);
     let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let matrix = Affine3A::from(world.world_matrix(id)?);
     if matrix.matrix3.determinant().abs() < 1e-12 {
@@ -488,7 +488,7 @@ impl<'a> Ground<'a> {
 
     /// The height of the ground at a place, from the entity's own, and how it lies.
     fn at(&self, place: Vec3) -> Option<(f32, Vec3)> {
-        let reach = self.component?.reach.clamp(0.0, 10.0);
+        let reach = self.component?.max_offset.clamp(0.0, 10.0);
         let from = Vec3::new(place.x, self.matrix.translation.y + reach, place.z);
         let hit = self.physics?.raycast(from, Vec3::NEG_Y, reach * 2.0, self.filter)?;
         // A ray that begins inside of something says nothing about its top.
@@ -528,7 +528,7 @@ impl<'a> Ground<'a> {
         let is_new = was.is_none_or(|was| was.each.map(|foot| foot.joint) != feet.each.map(|foot| foot.joint));
         let speed = self.component.map_or(15.0, |component| component.speed);
         let near = if is_new || !speed.is_finite() { 1.0 } else { 1.0 - (-speed.max(0.0) * dt).exp() };
-        let tilt = self.component.map_or(0.0, |component| component.tilt.clamp(0.0, 1.0));
+        let tilt = self.component.map_or(0.0, |component| component.slope_weight.clamp(0.0, 1.0));
         // Metres in the units of the model.
         let up = self.inverse.transform_vector3(Vec3::Y).y;
         let mut lowest: Option<f32> = None;
@@ -621,7 +621,7 @@ pub(super) struct Soles {
 
 /// `None` for a model without two feet, and until its file is read.
 pub(super) fn soles(world: &World, id: EntityId) -> Option<Soles> {
-    let asset = &world.get::<NaniteMesh3D>(id)?.asset;
+    let asset = &world.get::<Mesh3D>(id)?.asset;
     let rigs = world.resources.get::<Rigs3D>()?;
     let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let none = String::new();
@@ -634,7 +634,7 @@ impl Soles {
     /// Where each ankle is in the world as the clips have it, and how many metres above its height at rest. `None` once the
     /// model is another one.
     pub fn now(&self, world: &World, id: EntityId) -> Option<[(Vec3, f32); 2]> {
-        let mesh = world.get::<NaniteMesh3D>(id).filter(|mesh| mesh.asset == self.asset)?;
+        let mesh = world.get::<Mesh3D>(id).filter(|mesh| mesh.asset == self.asset)?;
         let rig = world.resources.get::<Rigs3D>()?.get(&mesh.asset)?;
         let matrix = Affine3A::from(world.world_matrix(id)?);
         let mut made = Poses::default();
@@ -788,13 +788,13 @@ mod tests {
         let mut world = World::new();
         for (at, size, rotation) in ground {
             let id = world.spawn("ground");
-            world.set_spatial(id, Spatial::D3(Transform3D { rotation: *rotation, ..Transform3D::at(*at) }));
+            world.set_spatial(id, Spatial::D3(Transform3D { rotation: *rotation, ..Transform3D::position(*at) }));
             world.add(id, Collider3D { size: *size, ..Default::default() });
         }
         let hero = world.spawn("Hero");
         world.set_spatial(hero, Spatial::D3(Transform3D::default()));
         let asset = AssetPath::new("hero.glb");
-        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(hero, Animator3D::default());
         world.add(hero, FootPlacement3D::default());
         provide_rig(&mut world, &asset, Some(&rig()));
@@ -979,7 +979,7 @@ mod tests {
         let place = Vec3::new(0.3, 1.5, -0.3);
         world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = Vec3::X * 5.0;
         let animator = world.get_mut::<Animator3D>(hero).unwrap();
-        animator.reach("mixamorig:RightHand", place + Vec3::X * 5.0, 1.0);
+        animator.ik_to("mixamorig:RightHand", place + Vec3::X * 5.0, 1.0);
         animator.look_at("mixamorig:Head", Vec3::new(8.0, 1.6, 0.0), 1.0);
         go_on(&mut world, 5);
         let on_its_way = bone(&world, hero, "RightHand").0;
@@ -992,8 +992,8 @@ mod tests {
         let looks = bone(&world, hero, "Head").1 * Vec3::NEG_Z;
         assert!(looks.x > 0.9 && looks.y.abs() < 0.05, "{looks}");
         let animator = world.get_mut::<Animator3D>(hero).unwrap();
-        animator.release("mixamorig:RightHand");
-        animator.release("mixamorig:Head");
+        animator.release_bone("mixamorig:RightHand");
+        animator.release_bone("mixamorig:Head");
         go_on(&mut world, 30);
         assert!(bone(&world, hero, "Head").1.angle_between(Quat::IDENTITY) < 1e-3);
         assert!(bone(&world, hero, "RightHand").0.distance(Vec3::new(0.2, 0.8, 0.0)) < 1e-3);

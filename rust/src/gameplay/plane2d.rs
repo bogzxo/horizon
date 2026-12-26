@@ -205,7 +205,7 @@ pub(super) const QUERIES: [&str; 4] = [
 pub(super) fn asks(sources: &[ScriptSource]) -> bool {
     sources.iter().any(|source| {
         let text = &source.text;
-        text.contains(".place(") || text.contains(".project(") || mentions(text, "physics2d", '.')
+        text.contains(".screen_to_world(") || text.contains(".world_to_screen(") || mentions(text, "physics2d", '.')
     })
 }
 

@@ -5,9 +5,9 @@ settings {
     clear: 0x14131b,
     tick_rate: 60,
 }
-entity Hero: prefabs.Player { at: (100, 50) }
+entity Hero: prefabs.Player { position: (100, 50) }
 entity Hazard {
-    at: (100, 50),
+    position: (100, 50),
     Hitbox2D claw {
         size: (20, 20),
         layer: 1,

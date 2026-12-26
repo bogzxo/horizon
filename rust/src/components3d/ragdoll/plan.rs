@@ -490,13 +490,13 @@ impl Plan {
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is
-    /// what moves all of it, and no part turns faster than `most_spin`.
+    /// what moves all of it, and no part turns faster than `max_angular_velocity`.
     pub fn start(
         &self,
         rig: &Rig,
         matrix: &Affine3A,
         poses: [&Pose; 2],
-        (speed, most_spin): (Vec3, f32),
+        (speed, max_angular_velocity): (Vec3, f32),
         dt: f32,
     ) -> Vec<RagdollPart3D> {
         let size = matrix.matrix3.determinant().abs().cbrt();
@@ -523,7 +523,7 @@ impl Plan {
                 position,
                 rotation,
                 velocity,
-                spin: (turned.to_scaled_axis() / dt.max(1.0e-3)).clamp_length_max(most_spin.max(0.0)),
+                spin: (turned.to_scaled_axis() / dt.max(1.0e-3)).clamp_length_max(max_angular_velocity.max(0.0)),
                 weight: planned.weight,
                 ends: planned.ends.map(|end| own * (end - from) * size),
                 radius: planned.radius * size,

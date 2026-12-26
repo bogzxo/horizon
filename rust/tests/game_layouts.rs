@@ -86,8 +86,8 @@ impl Project {
         let at = if dimension == "3d" { "(0, 0, 0)" } else { "(0, 0)" };
         let camera = if dimension == "3d" { "Camera3D view { }" } else { "Camera2D view { }" };
         let scene = format!(
-            "scene {dimension}\nentity Hero {{ at: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
-             entity Coin {{ at: {at}, tag: coin }}\nentity View {{ at: {at}, {camera} }}\n\
+            "scene {dimension}\nentity Hero {{ position: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
+             entity Coin {{ position: {at}, tag: coin }}\nentity View {{ position: {at}, {camera} }}\n\
              entity Hud {{ CanvasLayer layer {{ layout: \"{HUD}\", order: 10 }} }}\n"
         );
         fs::write(root.join("project.hor"), PROJECT).unwrap();

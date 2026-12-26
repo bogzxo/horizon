@@ -142,7 +142,7 @@ impl Twins {
         if random.once_in(8) {
             return id;
         }
-        self.world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::X * random.below(9) as f32)));
+        self.world.set_spatial(id, Spatial::D3(Transform3D::position(Vec3::X * random.below(9) as f32)));
         self.equip(id, random);
         id
     }
@@ -155,7 +155,7 @@ impl Twins {
             7 => drop(world.add(id, OmniLight3D { range: random.below(5) as f32, ..Default::default() })),
             8 => drop(world.add(id, DirectionalLight3D { illuminance: random.below(5) as f32, ..Default::default() })),
             9 => drop(world.add(id, ReflectionProbe3D::default())),
-            10 => drop(world.add(id, WorldEnvironment3D { fog_density: random.below(5) as f32, ..Default::default() })),
+            10 => drop(world.add(id, Environment3D { fog_density: random.below(5) as f32, ..Default::default() })),
             _ => drop(world.add(id, Camera3D { active: random.once_in(2), ..Default::default() })),
         }
     }
@@ -201,14 +201,14 @@ impl Twins {
             15 => drop(part.map(|part| world.move_component(part, other))),
             // Another one of the same kind in its place, which is what an editor does.
             16 => {
-                if let Some(old) = world.get::<NaniteMesh3D>(id).cloned() {
+                if let Some(old) = world.get::<Mesh3D>(id).cloned() {
                     world.remove(part.unwrap());
                     world.add(id, old);
                 }
             }
             17 => {
                 let new = mesh(random);
-                if let Some(old) = world.get_mut::<NaniteMesh3D>(id) {
+                if let Some(old) = world.get_mut::<Mesh3D>(id) {
                     *old = new;
                 }
             }
@@ -290,9 +290,9 @@ impl Twins {
     }
 }
 
-fn mesh(random: &mut Random) -> NaniteMesh3D {
+fn mesh(random: &mut Random) -> Mesh3D {
     let asset = AssetPath::new(["sheet.glb", "tree.glb", "missing.glb", ""][random.below(4).min(random.below(4))]);
-    NaniteMesh3D {
+    Mesh3D {
         asset,
         cast_shadows: random.once_in(2),
         lod_bias: random.below(3) as f32 - 1.0,

@@ -51,7 +51,7 @@ impl CharacterController2D {
         let body = world.create_body(BodyKind::Dynamic, position);
         if let Some(b) = world.body_mut(body) {
             b.material.restitution = 0.0;
-            b.stops_flush = true;
+            b.character_contacts = true;
         }
         let corner = if top_down {
             -size * 0.5

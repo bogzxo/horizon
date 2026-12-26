@@ -68,7 +68,7 @@ pub(super) fn register(registry: &mut Registry) {
             let mut transform = *entity.transform();
             for (key, value) in fields {
                 match key.to_ascii_lowercase().as_str() {
-                    "at" => transform.position = props::read_vec2(value)?,
+                    "position" => transform.position = props::read_vec2(value)?,
                     "rotation" => transform.rotation = props::read_angle(value)?,
                     "scale" => transform.scale = props::read_vec2(value)?,
                     "size" => transform.size = props::read_vec2(value)?,
@@ -197,12 +197,12 @@ pub(super) fn register(registry: &mut Registry) {
                     },
                 )
                 .vec2("Offset", |c| c.0.position, |c, v| c.0.position = v)
-                .float("Radius", |c| c.0.radius, |c, v| c.0.radius = v)
+                .float("Range", |c| c.0.range, |c, v| c.0.range = v)
                 .float("Intensity", |c| c.0.intensity, |c, v| c.0.intensity = v)
                 .angle("Direction", |c| props::degrees_of(c.0.direction), |c, v| c.0.direction = v.to_radians())
-                .angle("Aperture", |c| props::degrees_of(c.0.aperture), |c, v| c.0.aperture = v.to_radians())
+                .angle("OuterAngle", |c| props::degrees_of(c.0.outer_angle), |c, v| c.0.outer_angle = v.to_radians())
                 .float("ConeSoftness", |c| c.0.cone_softness, |c, v| c.0.cone_softness = v)
-                .float("Reach", |c| c.0.reach, |c, v| c.0.reach = v)
+                .float("ShadowDistance", |c| c.0.shadow_distance, |c, v| c.0.shadow_distance = v)
                 .float("Height", |c| c.0.height, |c, v| c.0.height = v)
                 // The size of the lamp, which is what makes the edge of a shadow soft.
                 .float("Softness", |c| c.0.size, |c, v| c.0.size = v)

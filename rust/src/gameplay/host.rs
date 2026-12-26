@@ -334,7 +334,7 @@ struct Slots {
     scale: usize,
     enabled: usize,
     tag: usize,
-    at: usize,
+    pose_position: usize,
     pose_rotation: usize,
     pose_scale: usize,
 }
@@ -639,7 +639,7 @@ struct Globals {
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
     pipeline: Handle<Object>,
-    /// `pipeline3d`, the view of the scene's `WorldEnvironment3D`, in a 3D project.
+    /// `pipeline3d`, the view of the scene's `Environment3D`, in a 3D project.
     #[cfg(feature = "nanite")]
     pipeline3d: Option<Handle<Object>>,
     /// `weather`, the weather of the scene as it is now, in a 3D project.
@@ -789,9 +789,9 @@ impl Named {
 struct Named3D {
     pipeline: bool,
     weather: bool,
-    /// The weight of a body.
-    weight: bool,
-    made_of: bool,
+    /// `total_mass` of a body.
+    total_mass: bool,
+    surface: bool,
 }
 
 #[cfg(feature = "nanite")]
@@ -799,7 +799,7 @@ impl Named3D {
     fn of(sources: &[ScriptSource]) -> Self {
         let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         let named = |name| sources.iter().any(|source| source.text.contains(name));
-        Self { pipeline: used("pipeline3d"), weather: used("weather"), weight: named("weight"), made_of: named("made_of") }
+        Self { pipeline: used("pipeline3d"), weather: used("weather"), total_mass: named("total_mass"), surface: named("surface") }
     }
 }
 
@@ -1415,7 +1415,7 @@ impl GameplayHost {
         let space = Space::default();
         #[cfg(feature = "nanite")]
         if is_3d {
-            space.hands.borrow_mut().tells_kinds = named.space.made_of;
+            space.hands.borrow_mut().tells_kinds = named.space.surface;
             space.hands.borrow_mut().set_layers(layers.as_slice().into());
             physics3d::install(&mut vm)?;
         }
@@ -2237,7 +2237,7 @@ impl GameplayHost {
             && let Some(view) = self.state.views.get(&id)
             && !view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Environment))
         {
-            self.add_component_view(world, id, "environment", "Horizon.Rendering.WorldEnvironment3D")?;
+            self.add_component_view(world, id, "environment", "Horizon.Rendering.Environment3D")?;
         }
         Ok(())
     }
@@ -2481,7 +2481,7 @@ impl GameplayHost {
     /// Copies what the world changed since the last tick into the views. An entity nothing
     /// happened to costs a comparison: no heap write and no allocation.
     ///
-    /// `at`, `rotation` and `scale` are the entity's own, relative to its parent, because
+    /// `position`, `rotation` and `scale` are the entity's own, relative to its parent, because
     /// that is what [`writeback`](Self::writeback) sets. `world_position` is the resolved one.
     fn refresh_views(&mut self, world: &World) -> Result<(), ScriptFault> {
         if self.everything {
@@ -2554,8 +2554,8 @@ impl GameplayHost {
                 };
                 if !same_vec(shadow.position, local.position) {
                     let v = vec2(local.position);
-                    put(heap, handle, &mut slots.position, "at", v.clone())?;
-                    put(heap, pose, &mut slots.at, "at", v)?;
+                    put(heap, handle, &mut slots.position, "position", v.clone())?;
+                    put(heap, pose, &mut slots.pose_position, "position", v)?;
                     shadow.position = local.position;
                 }
                 if !same_vec(shadow.world_position, world_position) {
@@ -2602,14 +2602,14 @@ impl GameplayHost {
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
                 #[cfg(feature = "nanite")]
-                if self.named.space.weight
+                if self.named.space.total_mass
                     && comp.ty.kind3d == Some(Kind3D::Rigid)
                     && let Some(physics) = world.resources.get::<Physics3D>()
                 {
                     restless = true;
                     let now = physics.weight(id).unwrap_or(0.0);
-                    if heap.object(comp.handle)?.get("weight").and_then(read_f32) != Some(now) {
-                        heap.set_field(comp.handle, "weight", Value::F32(now))?;
+                    if heap.object(comp.handle)?.get("total_mass").and_then(read_f32) != Some(now) {
+                        heap.set_field(comp.handle, "total_mass", Value::F32(now))?;
                     }
                 }
                 #[cfg(feature = "nanite")]
@@ -2759,7 +2759,7 @@ impl GameplayHost {
                     "clip" => *value = Doc::String(clip.clone()),
                     "playing" => *value = Doc::Bool(true),
                     "blend" => *value = Doc::String(String::new()),
-                    "blend_share" => *value = Doc::Number(0.0),
+                    "blend_weight" => *value = Doc::Number(0.0),
                     _ => {}
                 }
             }
@@ -2835,8 +2835,8 @@ impl GameplayHost {
             }
             Some(now).filter(|now| !same_vec(*now, was))
         };
-        let at = pose.and_then(|p| peek(p, &mut slots.at, "at"));
-        let position = peek(fields, &mut slots.position, "at");
+        let at = pose.and_then(|p| peek(p, &mut slots.pose_position, "position"));
+        let position = peek(fields, &mut slots.position, "position");
         if let Some(v) = changed_vec([at, position], shadow.position) {
             next_position = v;
         }
@@ -3010,8 +3010,8 @@ impl GameplayHost {
         shadow.scale = next_scale;
         if pos_changed {
             let v = vec2(next_position);
-            let _ = put(heap, handle, &mut slots.position, "at", v.clone());
-            let _ = put(heap, pose, &mut slots.at, "at", v);
+            let _ = put(heap, handle, &mut slots.position, "position", v.clone());
+            let _ = put(heap, pose, &mut slots.pose_position, "position", v);
         }
         if pos_changed || wpos_changed {
             shadow.world_position = world.world_position(id).unwrap_or(next_world_position);
@@ -3248,8 +3248,8 @@ impl GameplayHost {
                 let View { handle, pose, slots, .. } = view;
                 let heap = vm.heap_mut();
                 let at = vec2(local);
-                let _ = put(heap, *handle, &mut slots.position, "at", at.clone());
-                let _ = put(heap, *pose, &mut slots.at, "at", at);
+                let _ = put(heap, *handle, &mut slots.position, "position", at.clone());
+                let _ = put(heap, *pose, &mut slots.pose_position, "position", at);
                 let _ = put(heap, *handle, &mut slots.world_position, "world_position", vec2(place));
                 let _ = heap.set_field(body, "velocity", vec2(velocity));
                 let _ = heap.set_field(body, "_grounded", Value::Bool(floor));
@@ -3771,7 +3771,7 @@ impl GameplayHost {
                     heap.set_field(event, "knockback", vec2(hit.knockback))?;
                     let source = self.state.views.get(&hit.source).map(|view| Value::Object(view.handle));
                     heap.set_field(event, "source", source.unwrap_or(Value::Null))?;
-                    close(heap, event, "Strike2D")?;
+                    close(heap, event, "HitInfo2D")?;
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
@@ -3861,7 +3861,7 @@ impl GameplayHost {
         side: f32,
     ) -> Result<(), Halt> {
         let fields = |host: &Self| [
-            ("made_of", host.space.hands.borrow().made_of(world, other, contact.point)),
+            ("surface", host.space.hands.borrow().made_of(world, other, contact.point)),
             ("began", Value::Bool(contact.phase == ContactPhase3D::Began)),
             ("sensor", Value::Bool(contact.sensor)),
             ("point", view3d::vec3(contact.point)),
@@ -3924,7 +3924,7 @@ impl GameplayHost {
     }
 
     /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
-    /// fell or got up, in their `on_limp`.
+    /// fell or got up, in their `on_ragdoll`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -3938,7 +3938,7 @@ impl GameplayHost {
         }
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<RagdollChanges3D>() {
-            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_limp", state.name().to_owned())));
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_ragdoll", state.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)
@@ -4059,7 +4059,7 @@ impl GameplayHost {
         ran
     }
 
-    /// Resumes every `await wait(..)` / `await next_tick` whose time has come, in the order
+    /// Resumes every `await 2s` / `await next_tick` whose time has come, in the order
     /// the waits were made. Coroutines of destroyed entities are cancelled instead.
     fn resume_ready(&mut self, world: &World) -> Result<(), Halt> {
         let ready: Vec<_> = self.vm.ready_timers().collect();
@@ -4625,7 +4625,7 @@ impl GameplayHost {
         self.named = named;
         #[cfg(feature = "nanite")]
         {
-            self.space.hands.borrow_mut().tells_kinds = named.space.made_of;
+            self.space.hands.borrow_mut().tells_kinds = named.space.surface;
         }
     }
 

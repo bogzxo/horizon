@@ -8,7 +8,7 @@
 //! | `Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent` | [`SpriteAnimator`] | `Speed`, `Playing` |
 //! | `Horizon.Rendering.Animator2D` | [`Animator2D`] | `Clip`, `Speed`, `Loop`, `Playing` |
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
-//! | `Horizon.Rendering.NaniteMesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
+//! | `Horizon.Rendering.Mesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
 //! | `Horizon.Physics.PhysicsBodyComponent2D` | `RigidBody2D` (feature `gameplay`) | `SimulationType`, `Mass`, `Restitution`, `LinearDrag`, `GravityScale`, `MaxFallSpeed`, `StopsFlush`, `Friction`, `ContinuousCollision`, `PassesOneWay`, `CollisionGroup`, `CollisionLayer`, `CollisionMask` |
 
 use glam::Vec2;
@@ -560,7 +560,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b| b.max_fall_speed,
             |b, v| b.max_fall_speed = v,
         )
-        .bool("StopsFlush", |b| b.stops_flush, |b, v| b.stops_flush = v)
+        .bool("CharacterContacts", |b| b.character_contacts, |b, v| b.character_contacts = v)
         .float("Friction", |b| b.friction, |b, v| b.friction = v)
         .bool(
             "Continuous",
@@ -568,9 +568,9 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b, v| b.continuous_collision = v,
         )
         .bool(
-            "PassesOneWay",
-            |b| b.passes_one_way,
-            |b, v| b.passes_one_way = v,
+            "IgnoreOneWay",
+            |b| b.ignore_one_way,
+            |b, v| b.ignore_one_way = v,
         )
         .int(
             "CollisionGroup",
@@ -831,10 +831,10 @@ mod tests {
         }
         #[cfg(feature = "nanite")]
         for name in [
-            "NaniteMesh3D", "Animator3D", "BoneAttachment3D", "PrototypeBlock3D", "Material3D", "Ground3D", "GroundLayer3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
-            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
+            "Mesh3D", "Animator3D", "BoneAttachment3D", "PrototypeBlock3D", "Material3D", "Terrain3D", "TerrainLayer3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
+            "Environment3D", "ReflectionProbe3D", "LightProbeVolume3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
             "Joint3D",
-            "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D", "Footsteps3D", "StepSound3D", "Ragdoll3D", "Water3D", "River3D", "Weather",
+            "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D", "Footsteps3D", "FootstepSound3D", "Ragdoll3D", "Water3D", "River3D", "Weather",
         ] {
             assert!(registry.is_registered(name), "{name} does not resolve");
         }
@@ -1018,7 +1018,7 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
     use crate::components2d::{ParticleEmitter, ParticleSpace};
     ComponentType::new(name, || ParticleEmitter::new(1024))
         .category("Particles")
-        .accepts("Maximum", PropertyKind::Int)
+        .accepts("MaxParticles", PropertyKind::Int)
         .accepts("Seed", PropertyKind::Int)
         .accepts("Asset", PropertyKind::Text)
         .float(
@@ -1100,12 +1100,12 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             |s, v| s.blend = blend_from(v),
         )
         .finish(|s, ctx, p| {
-            let capacity = props::find(p, "Maximum")
+            let capacity = props::find(p, "MaxParticles")
                 .map(props::read_uint)
                 .transpose()?
                 .unwrap_or(1024) as usize;
             if !(1..=1_048_576).contains(&capacity) {
-                return Err("Maximum must be between 1 and 1048576 particles".into());
+                return Err("'max_particles' must be between 1 and 1048576 particles".into());
             }
             let seed = match props::find(p, "Seed") {
                 Some(Value::Number(n)) if n.fract() == 0. && (0. ..=MOST_SEED as f64).contains(n) => *n as u64,
@@ -1132,7 +1132,7 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
         })
         .extra(|_, _, s, out| {
             out.push((
-                "Maximum".into(),
+                "MaxParticles".into(),
                 Value::Number(s.simulator().maximum() as f64),
             ));
             out.push(("Seed".into(), Value::Number((s.seed() & MOST_SEED) as f64)));

@@ -13,14 +13,14 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
-    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Terrain3D, GroundMasks3D, LightProbeVolume3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
     collider_made_of, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Clouds, MadeOf, Outside, River3D, Water3D, Weather, WeatherNow};
+use crate::nature::{Clouds, SurfaceType, Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::cover::Cover;
 use crate::render3d::debug::MARKED;
@@ -102,7 +102,7 @@ const REACH: f32 = 0.05;
 pub struct Detail3D {
     pub threshold_px: f32,
     pub triangle_budget: u32,
-    pub detail_distance: f32,
+    pub lod_distance: f32,
 }
 
 /// How a view is drawn, and from where.
@@ -153,7 +153,7 @@ impl Default for ViewRequest3D {
 /// What a slot was made from, to see when it changes.
 #[derive(Clone, PartialEq)]
 enum Shape {
-    Mesh(NaniteMesh3D),
+    Mesh(Mesh3D),
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
 }
@@ -184,7 +184,7 @@ struct Slot {
     overrides: Vec<Material3D>,
     ground: Option<Box<GroundLook>>,
     /// What the collider said when the materials were made.
-    made_of: Option<MadeOf>,
+    made_of: Option<SurfaceType>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -999,7 +999,7 @@ impl Extractor3D {
         let new: Vec<(Vec3, EntityId)> = ids
             .filter(|id| self.heads.get(id.index()).is_none_or(|head| *head == NONE))
             .filter_map(|id| {
-                let shown = [TypeId::of::<NaniteMesh3D>(), TypeId::of::<PrototypeBlock3D>()];
+                let shown = [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>()];
                 walk.world.entity(id)?.component_infos().find(|info| shown.contains(&info.type_id))?;
                 Some((walk.matrix(id)?.translation, id))
             })
@@ -1027,8 +1027,8 @@ impl Extractor3D {
         let (mut drawn, mut listed) = (false, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
-            if kind == TypeId::of::<NaniteMesh3D>() {
-                let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<NaniteMesh3D>(info.id), place())
+            if kind == TypeId::of::<Mesh3D>() {
+                let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<Mesh3D>(info.id), place())
                 else {
                     continue;
                 };
@@ -1116,7 +1116,7 @@ impl Extractor3D {
         id: EntityId,
         entity: &'w Entity,
         environment: &mut GpuEnvironment,
-        look: &mut Option<&'w WorldEnvironment3D>,
+        look: &mut Option<&'w Environment3D>,
     ) {
         // Found once an entity, and only if it has something to show.
         let mut place = None;
@@ -1242,10 +1242,10 @@ impl Extractor3D {
                 }
             } else if kind == TypeId::of::<CharacterBody3D>() && walk.world.hierarchy_enabled(id) {
                 self.tracks.listed.push(id);
-            } else if kind == TypeId::of::<WorldEnvironment3D>()
+            } else if kind == TypeId::of::<Environment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
-                && let Some(from) = walk.world.component::<WorldEnvironment3D>(info.id)
+                && let Some(from) = walk.world.component::<Environment3D>(info.id)
             {
                 *look = Some(from);
                 *environment = GpuEnvironment {
@@ -1422,7 +1422,7 @@ impl Extractor3D {
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 slot.made_of = collider_made_of(entity);
                 if slot.ground.is_some()
-                    && let Some(fault) = Ground3D::fault(entity)
+                    && let Some(fault) = Terrain3D::fault(entity)
                 {
                     crate::core::log_warning!("{}: {fault}.", entity.name);
                 }
@@ -1456,8 +1456,8 @@ impl Extractor3D {
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
                     let over = slot.overrides.iter().rfind(named);
-                    let by_name = || if count > 1 { MadeOf::of_name(name) } else { None };
-                    let of = over.and_then(|from| from.made_of.known()).filter(|_| count > 1).or_else(by_name).or(whole);
+                    let by_name = || if count > 1 { SurfaceType::of_name(name) } else { None };
+                    let of = over.and_then(|from| from.surface.known()).filter(|_| count > 1).or_else(by_name).or(whole);
                     let dressed = if let Some(look) = slot.ground.as_ref().filter(on) {
                         return ground(look, &mut self.textures, &mut self.used);
                     } else if let Some(from) = over {
@@ -1825,7 +1825,7 @@ pub fn instance_of(model: &ReadyMesh3D, materials: &[GpuMaterial], wind: WindKin
         |slot| share_of(&model.materials, slot, sways),
     );
     let glass = materials.iter().any(|material| material.shader_class == CLASS_GLASS);
-    let (tint, finer, coarser) = look_of(&Shape::Mesh(NaniteMesh3D::default()));
+    let (tint, finer, coarser) = look_of(&Shape::Mesh(Mesh3D::default()));
     let mut flags = INSTANCE_VISIBLE | coarser | drawn_as(raster, glass, &place);
     if sways && !glass {
         flags |= INSTANCE_SWAYS | phase(t.into()) << INSTANCE_PHASE_SHIFT | turn(&place) << INSTANCE_TURN_SHIFT;
@@ -1840,7 +1840,7 @@ fn turn(matrix: &Affine3) -> u32 {
     (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
 }
 
-fn sky_flags(from: &WorldEnvironment3D) -> u32 {
+fn sky_flags(from: &Environment3D) -> u32 {
     match from.sky {
         Sky3D::None => SKY_NONE,
         Sky3D::Atmosphere => SKY_ATMOSPHERE,
@@ -1848,7 +1848,7 @@ fn sky_flags(from: &WorldEnvironment3D) -> u32 {
     }
 }
 
-fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
+fn environment_of(from: &Environment3D) -> GpuEnvironment {
     GpuEnvironment {
         sky_intensity: from.sky_intensity,
         // The renderer counts in the radiance that comes from each direction.
@@ -1874,7 +1874,7 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
 /// The one place that says how a view is drawn, for the running game, the published one and an editor alike. Each goes
 /// before the ones in front of it: what the host has, the quality for the card, the scene's quality and its single values,
 /// the quality a player or a script chose, their single values, and what an editor tries out.
-fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Settings3D {
+fn settings_of(request: &ViewRequest3D, look: Option<&Environment3D>) -> Settings3D {
     let mut settings = request.settings.clone();
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
     let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
@@ -1888,15 +1888,15 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
     }
     request.by_hand.apply(&mut settings);
     settings.foliage *= look.map_or(1.0, |look| look.foliage_amount.max(0.0));
-    if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
-        settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
+    if let Some(Detail3D { threshold_px, triangle_budget, lod_distance }) = request.detail {
+        settings = Settings3D { threshold_px, triangle_budget, lod_distance, ..settings };
     }
     if cfg!(target_arch = "wasm32") { settings.in_a_browser() } else { settings }
 }
 
 /// What the scene decides although it is a setting of the view. When the player has `chosen` a quality, a scene may ask
 /// for less than that and not for more, because it doesn't know their card.
-fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Settings3D) {
+fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D) {
     let is_free = chosen == Quality3D::Auto;
     let of = |wanted: Quality3D| if is_free { wanted } else { wanted.min(chosen) };
     ByHand3D { shadows: of(look.shadows), textures: of(look.textures), foliage: of(look.foliage), ..Default::default() }
@@ -1916,16 +1916,16 @@ fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Setti
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
     // The renderer divides by these, and code can set what a document can't.
-    if let Some(error) = look.detail_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
+    if let Some(error) = look.lod_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
         settings.threshold_px = error;
     }
     let fewer = |budget: &u32| *budget > 0 && (is_free || settings.triangle_budget == 0 || *budget < settings.triangle_budget);
     if let Some(budget) = look.triangle_budget.filter(fewer) {
         settings.triangle_budget = budget;
     }
-    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.detail_distance <= 0.0 || *metres < settings.detail_distance);
-    if let Some(metres) = look.detail_distance.filter(nearer) {
-        settings.detail_distance = metres;
+    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.lod_distance <= 0.0 || *metres < settings.lod_distance);
+    if let Some(metres) = look.lod_distance.filter(nearer) {
+        settings.lod_distance = metres;
     }
 }
 
@@ -1937,21 +1937,21 @@ mod look_tests {
 
     #[test]
     fn single_values_of_a_scene_go_before_its_quality_and_a_player_may_ask_for_less() {
-        let after = |look: &WorldEnvironment3D, chosen: Quality3D, settings: Settings3D| {
+        let after = |look: &Environment3D, chosen: Quality3D, settings: Settings3D| {
             let mut settings = settings;
             apply_look(look, chosen, &mut settings);
-            (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
+            (settings.threshold_px, settings.triangle_budget, settings.lod_distance)
         };
-        let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
-        let look = WorldEnvironment3D { detail_error: Some(2.0), triangle_budget: Some(500), detail_distance: Some(40.0), ..Default::default() };
+        let of = |threshold_px, triangle_budget, lod_distance| Settings3D { threshold_px, triangle_budget, lod_distance, ..Default::default() };
+        let look = Environment3D { lod_error: Some(2.0), triangle_budget: Some(500), lod_distance: Some(40.0), ..Default::default() };
         for chosen in [Quality3D::Auto, Quality3D::Balanced] {
-            assert_eq!(after(&WorldEnvironment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
+            assert_eq!(after(&Environment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
             assert_eq!(after(&look, chosen, of(1.0, 0, 0.0)), (2.0, 500, 40.0));
         }
         assert_eq!(after(&look, Quality3D::Auto, of(4.0, 300, 20.0)), (2.0, 500, 40.0));
         assert_eq!(after(&look, Quality3D::Balanced, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
 
-        let rich = WorldEnvironment3D {
+        let rich = Environment3D {
             quality: Quality3D::Performance,
             shadows: Quality3D::Quality,
             textures: Quality3D::Balanced,
@@ -2025,7 +2025,7 @@ mod look_tests {
 
         let of = |quality, scene| {
             let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
-            settings_of(&request, Some(&WorldEnvironment3D { quality: scene, ..Default::default() }))
+            settings_of(&request, Some(&Environment3D { quality: scene, ..Default::default() }))
         };
         let room = |mesh_room, quality| settings_of(&ViewRequest3D { mesh_room, quality, ..Default::default() }, None).geometry_heap_bytes;
         assert_eq!([0, 512 << 20].map(|more| room(more, Quality3D::Balanced)), [256 << 20, 512 << 20]);
@@ -2045,7 +2045,7 @@ mod look_tests {
         let host = Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..Default::default() };
         let of = |script, scene: Option<Quality3D>| {
             let request = ViewRequest3D { settings: host.clone(), quality: script, ..Default::default() };
-            settings_of(&request, scene.map(|quality| WorldEnvironment3D { quality, ..Default::default() }).as_ref())
+            settings_of(&request, scene.map(|quality| Environment3D { quality, ..Default::default() }).as_ref())
         };
         assert_eq!(of(Quality3D::Auto, None), host);
         assert_eq!(of(Quality3D::Auto, Some(Quality3D::Auto)), host);
@@ -2058,17 +2058,17 @@ mod look_tests {
         same(of(Quality3D::Quality, Some(Quality3D::Performance)), high);
         same(of(Quality3D::Balanced, None), Settings3D::balanced());
 
-        let look = WorldEnvironment3D {
+        let look = Environment3D {
             quality: Quality3D::Quality,
             ambient_occlusion: Switch3D::Off,
             antialiasing: false,
             reflections: Switch3D::Off,
             ..Default::default()
         };
-        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, detail_distance: 9.0 });
+        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, lod_distance: 9.0 });
         let settings = settings_of(&ViewRequest3D { detail, ..Default::default() }, Some(&look));
         assert!(!settings.gtao && !settings.taa && !settings.reflections);
-        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.detail_distance), (5.0, 7, 9.0));
+        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.lod_distance), (5.0, 7, 9.0));
         assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
     }
 }

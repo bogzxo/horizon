@@ -483,7 +483,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
                 continue;
             }
             let known = LOOPS.iter().position(|head| code.trim().starts_with(head));
-            seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked at: {line}", pass.entry))] = true;
+            seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked position: {line}", pass.entry))] = true;
             if let Some(word) = code.trim().strip_prefix("while ").and_then(|rest| rest.strip_suffix(" != 0u {")) {
                 let takes = format!("{word} &= {word} - 1u;");
                 let body = lines[at + 1..].iter().take(2).any(|line| line.trim() == takes);

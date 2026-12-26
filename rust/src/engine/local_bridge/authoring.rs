@@ -595,14 +595,14 @@ mod tests {
         let mut world = World::new();
         let solid = world.spawn("solid");
         let flat = world.spawn("flat");
-        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
+        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::position(Vec3::Y)));
         let registry = crate::assets2d::Registry::standard();
         let mut set = |id, component, fields| set_component(&registry, &mut world, id, component, fields);
         set(solid, "Transform3D", "rotation: (0, 90, 0)").unwrap();
-        set(flat, "Transform2D", "at: (1, 2)").unwrap();
+        set(flat, "Transform2D", "position: (1, 2)").unwrap();
         // The wrong kind of pose is refused, and takes nothing away.
-        assert!(set(solid, "Transform2D", "at: (1, 2)").is_err());
-        assert!(set(flat, "Transform3D", "at: (1, 2, 3)").is_err());
+        assert!(set(solid, "Transform2D", "position: (1, 2)").is_err());
+        assert!(set(flat, "Transform3D", "position: (1, 2, 3)").is_err());
 
         let whole = |id| Authoring::default().properties(&world, id, None).unwrap();
         let (solid, flat) = (whole(solid), whole(flat));
@@ -622,7 +622,7 @@ mod tests {
         // As the bridge makes one for an entity that is new in the scene.
         let id = world.spawn("lamp");
         let mut set = |component, fields| set_component(&registry, &mut world, id, component, fields);
-        set("Transform3D", "at: (1, 2, 3)\nscale: (2, 2, 2)").unwrap();
+        set("Transform3D", "position: (1, 2, 3)\nscale: (2, 2, 2)").unwrap();
         set("OmniLight3D", "range: 7").unwrap();
         set("OmniLight3D", "intensity: 90\ncolor: 0xFF0000").unwrap();
         // The second material is the second one, before and after it is there.
@@ -646,7 +646,7 @@ mod tests {
     fn only_what_changed_is_reported() {
         let mut world = World::new();
         let ids: Vec<_> = (0..3).map(|i| world.spawn(format!("e{i}"))).collect();
-        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
+        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::position(Vec3::Y)));
         let registry = crate::assets2d::Registry::standard();
         set_component(&registry, &mut world, ids[1], "Light2D", "radius: 50").unwrap();
         let mut authoring = Authoring { registry: Some(registry), ..Authoring::default() };
@@ -657,7 +657,7 @@ mod tests {
         };
         assert!(told(&authoring, &world).is_empty());
 
-        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::X)));
+        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::position(Vec3::X)));
         set_component(authoring.registry.as_ref().unwrap(), &mut world, ids[1], "Light2D", "radius: 70").unwrap();
         world.destroy(ids[2]);
         let new = world.spawn("spark");
@@ -684,8 +684,8 @@ mod tests {
         for i in 0..2_600 {
             let id = world.spawn(format!("part {i}"));
             let mut set = |component, fields| set_component(&registry, &mut world, id, component, fields).unwrap();
-            set("Transform3D", "at: (1, 2, 3)");
-            set("NaniteMesh3D", "asset: \"a.glb\"");
+            set("Transform3D", "position: (1, 2, 3)");
+            set("Mesh3D", "asset: \"a.glb\"");
             set("Material3D", "roughness: 0.4");
             set("Collider3D", "shape: mesh");
         }

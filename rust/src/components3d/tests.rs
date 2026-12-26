@@ -3,7 +3,7 @@ use glam::{Quat, Vec2, Vec3, Vec4};
 use super::*;
 use crate::assets2d::{EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
 use crate::components2d::{Hurtbox2D, SpriteRenderer};
-use crate::nature::MadeOf;
+use crate::nature::SurfaceType;
 use crate::physics3d::{Filter, Hit3D};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{EntityId, SnapshotError, Spatial, Transform3D, World};
@@ -25,7 +25,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
     }
     let color = |r: f32| Color::rgba(r, 0.25, 0.75, 0.5);
     each!(
-        NaniteMesh3D {
+        Mesh3D {
             asset: AssetPath::new("assets/models/arch.glb"),
             cast_shadows: false,
             visible: false,
@@ -38,7 +38,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             shape: BlockKind3D::CurvedStairs,
             size: Vec3::new(3.0, 2.4, 3.1),
             material: "orange".into(),
-            collide: false,
+            collision: false,
             steps: 14,
             open_below: true,
             sides: 48,
@@ -52,7 +52,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
-            made_of: MadeOf::Wood,
+            surface: SurfaceType::Wood,
         },
         Material3D {
             slot: "Trim".into(),
@@ -78,9 +78,9 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
             emissive_map: AssetPath::new("d.png"),
-            made_of: MadeOf::Glass,
+            surface: SurfaceType::Glass,
         },
-        Ground3D {
+        Terrain3D {
             slot: "earth".into(),
             mask: AssetPath::new("mask.png"),
             size: Vec2::new(30.0, 40.0),
@@ -88,12 +88,12 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             sharpness: 0.4,
             vertex_colors: true,
         },
-        GroundLayer3D {
+        TerrainLayer3D {
             paint: GroundPart3D::Green,
             base_color: Vec4::new(0.4, 0.3, 0.2, 1.0),
             roughness: 0.7,
             normal_strength: 0.8,
-            metres: 3.5,
+            tile_size: 3.5,
             height: 0.5,
             variation: 0.6,
             scatter: false,
@@ -101,7 +101,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
             height_map: AssetPath::new("d.png"),
-            made_of: MadeOf::Gravel,
+            surface: SurfaceType::Gravel,
         },
         DirectionalLight3D { color: color(0.2), illuminance: 12_000.0, angular_size: 1.5, cast_shadows: false },
         OmniLight3D { color: color(0.3), intensity: 90.0, range: 7.0, source_radius: 0.3, cast_shadows: true },
@@ -114,7 +114,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             inner_angle: 11.0,
             outer_angle: 22.0,
         },
-        WorldEnvironment3D {
+        Environment3D {
             sky: Sky3D::Color,
             sky_color: color(0.5),
             sky_intensity: 0.6,
@@ -136,7 +136,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             bloom: false,
             bloom_intensity: 0.4,
             bloom_threshold: 1.2,
-            detail_error: Some(1.5),
+            lod_error: Some(1.5),
             quality: Quality3D::Balanced,
             shadows: Quality3D::Performance,
             textures: Quality3D::Cinematic,
@@ -146,7 +146,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             antialiasing: false,
             reflections: Switch3D::Off,
             triangle_budget: Some(2_000_000),
-            detail_distance: Some(60.0),
+            lod_distance: Some(60.0),
         },
         ReflectionProbe3D {
             size: Vec3::new(24.0, 4.0, 16.0),
@@ -158,25 +158,25 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
-            reach: 0.3,
+            max_offset: 0.3,
             speed: 10.0,
-            tilt: 0.5,
+            slope_weight: 0.5,
             layer: 5,
         },
         PlantKind3D {
             asset: AssetPath::new("assets/plants/fern.glb"),
             density: 0.25,
             spacing: 0.4,
-            share: 0.75,
+            weight: 0.75,
             scale: 1.5,
             scale_spread: 0.5,
             slope_limit: 25.0,
-            lean: 12.0,
-            sink: 0.02,
-            reach: 45.0,
+            random_tilt: 12.0,
+            ground_offset: 0.02,
+            draw_distance: 45.0,
             wind: WindKind3D::Bush,
             cast_shadows: false,
-            thins_out: false,
+            scales_with_quality: false,
             painted: "bcEBAAAAgCD".into(),
         },
         PlantField3D {
@@ -190,10 +190,10 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             leaf_share: 0.25,
             blade_height: 0.5,
             blade_width: 0.013,
-            full: 6.0,
-            reach: 60.0,
-            root: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
-            tip: Color { r: 0.5, g: 1.0, b: 0.25, a: 1.0 },
+            full_density_distance: 6.0,
+            draw_distance: 60.0,
+            root_color: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
+            tip_color: Color { r: 0.5, g: 1.0, b: 0.25, a: 1.0 },
             ground_color: 0.25,
             painted: "Y2BgYAAA".into(),
         },
@@ -205,7 +205,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             duration: 3.0,
             lifetime: 4.0,
             lifetime_spread: 0.5,
-            warm: true,
+            prewarm: true,
             shape: ParticleShape3D::Disc,
             size: Vec3::new(2.0, 0.5, 2.0),
             direction: Vec3::new(1.0, 0.5, 0.0),
@@ -217,13 +217,13 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             wind: 0.5,
             turbulence: 0.25,
             turbulence_size: 3.0,
-            look: ParticleLook3D::Smoke,
+            sprite: ParticleLook3D::Smoke,
             asset: AssetPath::new("leaf.png"),
             start_size: 0.25,
             end_size: 1.5,
             size_spread: 0.5,
             stretch: 0.125,
-            turn: 45.0,
+            max_spin_speed: 45.0,
             start_color: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
             end_color: Color { r: 0.5, g: 1.0, b: 0.25, a: 0.5 },
             start_emissive_strength: 8.0,
@@ -233,19 +233,19 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             lit: 0.5,
             blend_mode: ParticleBlend3D::Additive,
             softness: 0.75,
-            lands: ParticleLands3D::Bounces,
+            collision: ParticleLands3D::Bounces,
             bounce: 0.25,
             layer: 0b110,
             space: crate::components2d::ParticleSpace::Local,
             follows_camera: true,
-            maximum: 2048,
+            max_particles: 2048,
             seed: 7,
         },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0 },
         {
             let mut animator = Animator3D::new("walk");
-            (animator.blend, animator.blend_share, animator.root_motion) = ("run".into(), 0.4, true);
+            (animator.blend, animator.blend_weight, animator.root_motion) = ("run".into(), 0.4, true);
             (animator.speed, animator.looping, animator.playing) = (-1.5, false, false);
             animator
         },
@@ -277,13 +277,13 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             motor_force: 40.0,
             spring: 5.0,
             damping: 6.0,
-            collide: true,
+            collision: true,
         },
         CharacterBody3D {
             slope_limit: 40.0,
             step_height: 0.4,
             snap_distance: 0.3,
-            skin: 0.03,
+            skin_width: 0.03,
             push_force: 50.0,
             inherit_platform: false,
             velocity: Vec3::new(0.0, -1.0, 0.5),
@@ -298,7 +298,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             enabled: false,
             layer: 1 << 31,
             mask: 0b101,
-            made_of: MadeOf::Cloth,
+            surface: SurfaceType::Cloth,
             // No field of a document.
             geometry: None,
         },
@@ -315,8 +315,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             rolloff: AudioRolloff3D::Logarithmic,
             fade_in: 0.5,
             cone_angle: 90.0,
-            walls: 0.4,
-            echo: 0.2,
+            occlusion: 0.4,
+            reverb: 0.2,
         },
         AudioListener3D { active: false },
         Footsteps3D {
@@ -329,13 +329,13 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             max_distance: 30.0,
             layer: 0b11,
         },
-        StepSound3D { ground: MadeOf::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
+        FootstepSound3D { ground: SurfaceType::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
         {
             let mut ragdoll = Ragdoll3D::default();
-            (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
+            (ragdoll.active, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
             (ragdoll.up_from_back, ragdoll.up_from_front) = ("up".into(), "up_too".into());
-            (ragdoll.muscles, ragdoll.friction, ragdoll.brace) = (0.25, 0.9, 0.35);
-            (ragdoll.tone, ragdoll.tone_fade, ragdoll.damping, ragdoll.most_spin) = (0.6, 0.9, 1.5, 7.0);
+            (ragdoll.motor_strength, ragdoll.friction, ragdoll.brace_strength) = (0.25, 0.9, 0.35);
+            (ragdoll.settle_strength, ragdoll.settle_time, ragdoll.damping, ragdoll.max_angular_velocity) = (0.6, 0.9, 1.5, 7.0);
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
             ragdoll
         },
@@ -372,11 +372,11 @@ fn state(world: &World) -> Vec<(String, String)> {
         };
     }
     for (_id, entity) in world.iter() {
-        add!(_id, entity; NaniteMesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Ground3D,
-            GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+        add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
+            TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D, Water3D, River3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Water3D, River3D);
     }
     out
 }
@@ -406,7 +406,7 @@ fn below(world: &World, x: f32, z: f32) -> Option<Hit3D> {
 }
 
 fn place_at(world: &mut World, id: EntityId, position: Vec3) {
-    world.set_spatial(id, Spatial::D3(Transform3D::at(position)));
+    world.set_spatial(id, Spatial::D3(Transform3D::position(position)));
 }
 
 /// A floor of `n` by `n` squares.
@@ -463,10 +463,10 @@ fn every_3d_component_round_trips_through_a_document() {
 #[test]
 fn ambient_light_keeps_its_intensity_and_has_one_without_being_told() {
     for (written, lux) in [("", 10_000.0), ("ambient_intensity: 350", 350.0), ("ambient_intensity: 0", 0.0)] {
-        let document = format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ ambient: 0xffffff, {written} }} }}");
+        let document = format!("scene 3d entity Sky {{ Environment3D world {{ ambient: 0xffffff, {written} }} }}");
         let (world, report) = load(&document);
         assert!(report.is_clean(), "{report:?}");
-        let light = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().ambient_intensity;
+        let light = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().ambient_intensity;
         assert_eq!(light(&world), lux, "{written}");
         let (again, report) = load(&save(&world));
         assert!(report.is_clean(), "{report:?}");
@@ -481,10 +481,10 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
         ("white_temperature: 3200", (3200.0, 0.0)),
         ("white_temperature: 7500, white_tint: -0.25", (7500.0, -0.25)),
     ] {
-        let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
+        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ {written} }} }}"));
         assert!(report.is_clean(), "{report:?}");
         let point = |world: &World| {
-            let sky = world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap();
+            let sky = world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap();
             (sky.white_temperature, sky.white_tint)
         };
         assert_eq!(point(&world), white, "{written}");
@@ -497,9 +497,9 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
 #[test]
 fn the_exposure_of_a_camera_is_kept_and_is_for_full_sun_without_being_told() {
     for (written, ev100) in [("", 15.0), ("exposure: manual, exposure_ev100: 6.5", 6.5), ("exposure_ev100: -2", -2.0)] {
-        let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
+        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ {written} }} }}"));
         assert!(report.is_clean(), "{report:?}");
-        let exposure = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().exposure_ev100;
+        let exposure = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().exposure_ev100;
         assert_eq!(exposure(&world), ev100, "{written}");
         let (again, report) = load(&save(&world));
         assert!(report.is_clean(), "{report:?}");
@@ -539,7 +539,7 @@ fn documents_use_the_names_of_the_plan() {
     let (world, report) = load(
         r#"scene 3d
 entity Environment {
-  WorldEnvironment3D world { sky: atmosphere, gi: probes, ambient_occlusion: off, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
+  Environment3D world { sky: atmosphere, gi: probes, ambient_occlusion: off, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
 }
 entity Stairs {
   PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
@@ -554,7 +554,7 @@ entity Fountain {
     );
     assert!(report.is_clean(), "{report:?}");
     let find = |name: &str| world.find(name).unwrap();
-    let environment = world.get::<WorldEnvironment3D>(find("Environment")).unwrap();
+    let environment = world.get::<Environment3D>(find("Environment")).unwrap();
     assert_eq!((environment.gi, environment.tonemap), (Gi3D::Probes, ToneMap3D::Agx));
     assert_eq!((environment.ambient_occlusion, environment.reflections), (Switch3D::Off, Switch3D::Auto));
     let block = world.get::<PrototypeBlock3D>(find("Stairs")).unwrap();
@@ -701,10 +701,10 @@ fn a_block_keeps_its_collider_up_to_date() {
         world.fixed_update(DT);
         world.get::<BlockCollider3D>(id).is_none() && top(world).is_none()
     };
-    world.component_mut::<PrototypeBlock3D>(block).unwrap().collide = false;
+    world.component_mut::<PrototypeBlock3D>(block).unwrap().collision = false;
     assert!(gone(&mut world));
     let edit = world.component_mut::<PrototypeBlock3D>(block).unwrap();
-    (edit.collide, edit.csg) = (true, BlockCsg3D::Subtract);
+    (edit.collision, edit.csg) = (true, BlockCsg3D::Subtract);
     assert!(gone(&mut world));
     world.component_mut::<PrototypeBlock3D>(block).unwrap().csg = BlockCsg3D::None;
     assert!(!gone(&mut world));
@@ -732,12 +732,12 @@ fn a_block_that_cannot_be_built_is_reported_once() {
 /// A wall across the Z axis, with a door in the middle, a lintel over it and a pillar at the side.
 const WALL: &str = "scene 3d
 entity Wall {
-  at: (10, 0, 0),
+  position: (10, 0, 0),
   PrototypeBlock3D b { size: (8, 4, 1) },
-  entity Door { at: (0, -1, 0), PrototypeBlock3D b { size: (2, 2, 2), csg: subtract } },
-  entity Pillar { at: (3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union } },
-  entity Curtain { at: (-3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union, collide: false } },
-  entity Lamp { at: (0, 6, 0), PrototypeBlock3D b {} },
+  entity Door { position: (0, -1, 0), PrototypeBlock3D b { size: (2, 2, 2), csg: subtract } },
+  entity Pillar { position: (3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union } },
+  entity Curtain { position: (-3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union, collision: false } },
+  entity Lamp { position: (0, 6, 0), PrototypeBlock3D b {} },
 }";
 
 /// How far into the wall a ray along Z comes.
@@ -803,11 +803,11 @@ fn a_part_can_have_parts_and_a_mesh_collider_takes_the_cut_shape() {
     let (mut world, report) = load(
         "scene 3d
 entity Block {
-  PrototypeBlock3D b { size: (4, 4, 4), collide: false },
+  PrototypeBlock3D b { size: (4, 4, 4), collision: false },
   Collider3D hull { shape: mesh },
   entity Hole {
     PrototypeBlock3D b { size: (2, 2, 8), csg: subtract },
-    entity Bar { PrototypeBlock3D b { size: (0.5, 4, 4), csg: subtract, collide: false } },
+    entity Bar { PrototypeBlock3D b { size: (0.5, 4, 4), csg: subtract, collision: false } },
   },
 }",
     );
@@ -878,19 +878,19 @@ fn no_shape_is_forgotten_when_something_changes() {
         let block = |random: usize| PrototypeBlock3D {
             size: Vec3::new(4.0 / (1 + random / 9) as f32, 1.0 + (random / 27) as f32, 2.0),
             csg: [BlockCsg3D::None, BlockCsg3D::Subtract, BlockCsg3D::Union][random % 3],
-            collide: !random.is_multiple_of(9),
+            collision: !random.is_multiple_of(9),
             ..Default::default()
         };
         if alive.len() < 25 {
             let id = world.spawn("thing");
-            world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::X * below(3) as f32)));
+            world.set_spatial(id, Spatial::D3(Transform3D::position(Vec3::X * below(3) as f32)));
             if below(2) == 0 && !alive.is_empty() {
                 world.set_parent(id, Some(alive[below(alive.len())])).unwrap();
             }
             if below(4) > 0 {
                 world.add(id, block(below(81)));
             } else {
-                world.add(id, NaniteMesh3D { asset: assets[below(2)].clone(), ..Default::default() });
+                world.add(id, Mesh3D { asset: assets[below(2)].clone(), ..Default::default() });
             }
             if below(3) == 0 {
                 world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
@@ -994,10 +994,10 @@ fn speed_of_cut_colliders() {
 fn a_mesh_collider_joins_when_its_mesh_is_cooked() {
     let (mut world, report) = load(
         r#"scene 3d
-entity Ground { NaniteMesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
+entity Ground { Mesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
 entity Ramp {
-  at: (30, 0, 0),
-  PrototypeBlock3D block { shape: wedge, collide: false },
+  position: (30, 0, 0),
+  PrototypeBlock3D block { shape: wedge, collision: false },
   Collider3D hull { shape: convex },
 }"#,
     );
@@ -1025,14 +1025,14 @@ entity Ramp {
 fn playground(squares: u32) -> World {
     let (mut world, report) = load(
         r#"scene 3d
-entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Stairs { at: (4, 0, 0), PrototypeBlock3D block { shape: linear_stairs, size: (2, 1.7, 2.8), steps: 10 } }
-entity Ground { at: (0, 0.1, 0), NaniteMesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
+entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Stairs { position: (4, 0, 0), PrototypeBlock3D block { shape: linear_stairs, size: (2, 1.7, 2.8), steps: 10 } }
+entity Ground { position: (0, 0.1, 0), Mesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
 entity Hero {
-  at: (-3, 1.2, 0),
+  position: (-3, 1.2, 0),
   CharacterBody3D body { velocity: (1, 0, 0) },
   Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 },
-  entity Pivot { at: (0, 0.7, 0), SpringArm3D arm {} },
+  entity Pivot { position: (0, 0.7, 0), SpringArm3D arm {} },
 }"#,
     );
     assert!(report.is_clean(), "{report:?}");
@@ -1090,7 +1090,7 @@ fn snapshot_restores_components() {
     assert!(world.snapshot(&codecs).unwrap() == end, "the second run went another way");
     // Blocks are still looked after.
     let stairs = world.find("Stairs").unwrap();
-    world.get_mut::<PrototypeBlock3D>(stairs).unwrap().collide = false;
+    world.get_mut::<PrototypeBlock3D>(stairs).unwrap().collision = false;
     run(&mut world, 1);
     assert!(world.get::<BlockCollider3D>(stairs).is_none());
 }

@@ -20,7 +20,7 @@ behaviour Walker(speed: int = 2) {
     var count: int = 0;
     var late: int = 0;
     on ready {
-        await wait(5fr);
+        await 5fr;
         this.late = this.count;
     }
     on fixed_tick(dt) {
