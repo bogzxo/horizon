@@ -1024,7 +1024,9 @@ fn what_the_host_folds_is_shown_by_the_host() {
     let mut ed = CodeEditor::new("a\nb\nc\nd");
     ed.set_folding(false);
     ed.fold_lines(&[(0, 2)]);
-    assert_eq!(shapes(&ed), shapes(&CodeEditor::new("a\nd")), "two lines with their numbers");
+    let mut two = CodeEditor::new("a\nd");
+    two.set_folding(false);
+    assert_eq!(shapes(&ed), shapes(&two), "two lines with their numbers");
     ed.set_folding(true);
     assert!(ed.is_folded(0) && shapes(&ed) > shapes(&CodeEditor::new("a\nd")));
 }
