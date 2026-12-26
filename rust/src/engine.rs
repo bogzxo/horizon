@@ -14,6 +14,7 @@ use crate::core::{
 use crate::graphics::Canvas;
 use crate::input::{InputEvent, InputScript, InputState, KeyboardGamepad, ScriptPlayer};
 use crate::presentation::{Presentation2D, Transition2D, TransitionSpec2D};
+use crate::refused::{self, RefusedFrames, TellsReasons};
 use crate::scene::{Resources, World};
 use glam::{Affine2, Vec2};
 #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -2471,6 +2472,12 @@ impl GameEngine {
                 loading.scene_drawn();
             }
             loading.draw(&mut frame);
+        }
+        // Over the loading screen too, which would wait for a scene that can't be drawn.
+        let words = self.resources.get::<RefusedFrames>().and_then(|refused| refused.says(self.resources.get::<TellsReasons>()));
+        if let Some(words) = words {
+            let font = &self.resources.get_or_default::<refused::WordsFont>().0;
+            refused::draw(&mut frame.ui_canvas, frame.viewport, font, &words);
         }
         // The cover goes over everything, drawn by the pipeline on the finished frame.
         if let Some(fade) = &self.scenes.fade {
