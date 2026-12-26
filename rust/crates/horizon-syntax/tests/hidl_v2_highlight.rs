@@ -101,6 +101,31 @@ fn once_and_when_have_their_colour_only_where_they_are_no_names() {
     }
 }
 
+/// `change` belongs to the language only between `on` and the name of a variable.
+#[test]
+fn change_has_its_colour_only_behind_on() {
+    let registry = LanguageRegistry::new();
+    let mut highlight = registry.textmate_for_file("a.hor", None).unwrap();
+    let source = [
+        "    on change health(old) { }",
+        "    on change { }",
+        "    var change = 1;",
+        "    this.button change health;",
+        "    weather.change(rain: 1);",
+    ];
+    let spans = highlight.read_lines(&source);
+    for (line, word, kind) in [
+        (0, "on", SyntaxKind::Control),
+        (0, "change", SyntaxKind::Control),
+        (1, "change", SyntaxKind::Name),
+        (2, "change", SyntaxKind::Declaration),
+        (3, "change", SyntaxKind::Name),
+        (4, "change", SyntaxKind::Call),
+    ] {
+        assert_eq!(kind_at(&spans[line], source[line], word), kind, "line {line} {word}");
+    }
+}
+
 #[test]
 fn packaged_hidl_incremental_matches_fresh_after_edit_inside_interpolation() {
     let registry = LanguageRegistry::new();

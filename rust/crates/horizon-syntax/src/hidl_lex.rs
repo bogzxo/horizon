@@ -730,6 +730,12 @@ fn begins_once(following: &str) -> bool {
     }
 }
 
+/// Whether `change` stands in `on change health(old)` here, which names a variable.
+fn is_behind_on(before: &str, following: &str) -> bool {
+    before.trim_end().strip_suffix("on").is_some_and(|start| !start.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+        && following.starts_with(|c: char| c.is_alphabetic() || c == '_')
+}
+
 fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKind, Prev) {
     let following = line[after..].trim_start();
     let key = following.starts_with(':');
@@ -738,7 +744,7 @@ fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKin
         if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
             return (SyntaxKind::Keyword, Prev::None);
         }
-        if word == "once" && begins_once(following) {
+        if word == "once" && begins_once(following) || word == "change" && is_behind_on(&line[..after - word.len()], following) {
             return (SyntaxKind::Control, Prev::None);
         }
         if word == "when" && following.starts_with(['=', '.', ';', ',', ')']) {
