@@ -689,7 +689,7 @@ mod tests {
 
     fn field(world: &mut World, field: PlantField3D) -> EntityId {
         let id = world.spawn("grass");
-        world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::position(Vec3::ZERO)));
+        world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::at(Vec3::ZERO)));
         world.add(id, field);
         id
     }
@@ -851,7 +851,7 @@ mod tests {
         let first = sown(&mut world, id);
         assert!(!first.places.is_empty());
         let move_to = |world: &mut World, at: Vec3| {
-            world.set_spatial(inside, crate::scene::Spatial::D3(Transform3D::position(at)));
+            world.set_spatial(inside, crate::scene::Spatial::D3(Transform3D::at(at)));
             let mut changed = false;
             for _ in 0..100 {
                 Plants3D::find_ground(world);

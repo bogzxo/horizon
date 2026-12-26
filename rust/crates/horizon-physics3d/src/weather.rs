@@ -198,7 +198,7 @@ mod tests {
 
     fn put(world: &mut World, name: &str, at: Vec3, collider: Collider3D) -> EntityId {
         let id = world.spawn(name);
-        world.set_spatial(id, Spatial::D3(Transform3D::position(at)));
+        world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
         world.add(id, collider);
         id
     }

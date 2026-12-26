@@ -509,10 +509,10 @@ mod tests {
     fn world(feet: f32) -> (World, EntityId, EntityId) {
         let mut world = World::new();
         let ground = world.spawn("ground");
-        world.set_spatial(ground, Spatial::D3(Transform3D::position(Vec3::NEG_Y * 0.5)));
+        world.set_spatial(ground, Spatial::D3(Transform3D::at(Vec3::NEG_Y * 0.5)));
         world.add(ground, Collider3D { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
         let hero = world.spawn("Hero");
-        world.set_spatial(hero, Spatial::D3(Transform3D::position(Vec3::Y * feet)));
+        world.set_spatial(hero, Spatial::D3(Transform3D::at(Vec3::Y * feet)));
         world.add(hero, CharacterBody3D::default());
         let shape = ColliderShape3D::Capsule;
         let offset = Vec3::Y * 0.9;

@@ -867,7 +867,7 @@ mod tests {
         let model = AssetPath::new("ground.glb");
         let mut world = World::new();
         let floor = world.spawn("Floor");
-        world.set_spatial(floor, Spatial::D3(Transform3D::position(Vec3::X * 100.0)));
+        world.set_spatial(floor, Spatial::D3(Transform3D::at(Vec3::X * 100.0)));
         world.add(floor, Mesh3D { asset: model.clone(), ..Default::default() });
         world.add(floor, Terrain3D { vertex_colors: true, ..Default::default() });
         for paint in [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green] {

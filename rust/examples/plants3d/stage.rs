@@ -211,7 +211,7 @@ impl Stage {
         for lamp in &scene.lamps {
             let (color, intensity) = parted(lamp.color.into());
             let (range, source_radius, cast_shadows) = (lamp.range, lamp.source_radius, lamp.shadow != 0);
-            let at = Transform3D::position(lamp.position.into());
+            let at = Transform3D::at(lamp.position.into());
             if lamp.kind == LIGHT_SPOT {
                 let id = spawn(&mut entities, "lamp", Transform3D { rotation: towards(lamp.direction.into()), ..at });
                 let [inner_angle, outer_angle] = [lamp.cos_inner, lamp.cos_outer].map(|cos| cos.acos().to_degrees());
@@ -235,12 +235,12 @@ impl Stage {
         entities.add(surroundings, Weather::default());
         let probes = options.probes.unwrap_or(!scene.light_probes.is_empty());
         for volume in scene.light_probes.iter().filter(|_| probes) {
-            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::position(volume.at) };
+            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) };
             let id = spawn(&mut entities, "light probes", at);
             entities.add(id, volume.component());
         }
         for mirrored in &scene.boxes {
-            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::position(mirrored.at) };
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
             let id = spawn(&mut entities, "reflections", at);
             entities.add(id, mirrored.component());
         }

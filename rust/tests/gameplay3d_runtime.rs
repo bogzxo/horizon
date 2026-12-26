@@ -1016,7 +1016,7 @@ behaviour Boss {
         weather.change(CHANGE);
         weather.clouds = 0.75;
         let below = physics3d.raycast(vec3(40, 5, 0), vec3(0, -1, 0), 9);
-        told = $"{water3d.surface(vec3(1, 7, 0)) != null} {below?.surface}";
+        told = $"{water3d.surface_height(vec3(1, 7, 0)) != null} {below?.surface}";
     }
 }
 behaviour Probe {
@@ -1188,7 +1188,7 @@ fn a_script_asks_the_water_and_the_open_sky() {
         let deep = water3d.at(vec3(1, -2, 0));
         let over = water3d.at(vec3(1, 1, 0));
         this.log = $"{deep?.entity.name} {deep != null && abs(deep.depth - 2) < 0.01} {over == null}";
-        this.log += $" {abs((water3d.surface(vec3(1, 7, 0)) ?? 99) - 0) < 0.01} {water3d.surface(vec3(50, 0, 0)) == null}";
+        this.log += $" {abs((water3d.surface_height(vec3(1, 7, 0)) ?? 99) - 0) < 0.01} {water3d.surface_height(vec3(50, 0, 0)) == null}";
         this.log += $" {weather.reaches(vec3(1, 1, 0))} {weather.reaches(vec3(30, 1, 0))}";
     }
 }"#,

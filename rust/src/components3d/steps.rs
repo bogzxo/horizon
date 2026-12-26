@@ -96,7 +96,7 @@ pub struct FootstepSound3D {
     /// The ground it is for, by what that is made of, `any` for wherever nothing else fits. What is walked on says that with its
     /// own `surface`, or with a word in its name or that of the painted layer. Brick sounds like stone where nobody has a
     /// sound for brick.
-    pub ground: SurfaceType,
+    pub surface: SurfaceType,
     /// The sound of a step on it.
     pub audio: AssetPath,
 }
@@ -181,7 +181,7 @@ fn step(world: &mut World, dt: f32) {
 fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (SurfaceType, &'a AssetPath)> {
     let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<FootstepSound3D>);
     std::iter::once((SurfaceType::Auto, &from.audio))
-        .chain(others.map(|sound| (sound.ground, &sound.audio)))
+        .chain(others.map(|sound| (sound.surface, &sound.audio)))
         .filter(|(_, audio)| !audio.as_str().is_empty())
 }
 
@@ -329,13 +329,13 @@ mod tests {
         let mut world = World::new();
         let ground = world.spawn(floor);
         world.entity_mut(ground).unwrap().tags = vec![tag.into()];
-        world.set_spatial(ground, Spatial::D3(Transform3D::position(Vec3::new(0.0, -0.5, 0.0))));
+        world.set_spatial(ground, Spatial::D3(Transform3D::at(Vec3::new(0.0, -0.5, 0.0))));
         world.add(ground, Collider3D { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
         let hero = world.spawn("Hero");
-        world.set_spatial(hero, Spatial::D3(Transform3D::position(Vec3::new(-19.0, 0.0, 0.0))));
+        world.set_spatial(hero, Spatial::D3(Transform3D::at(Vec3::new(-19.0, 0.0, 0.0))));
         world.add(hero, Footsteps3D { audio: AssetPath::new("stone.wav"), variation: 0.0, ..Default::default() });
-        for (ground, audio) in [(SurfaceType::Gravel, "gravel1.wav"), (SurfaceType::Gravel, "gravel2.wav"), (SurfaceType::Wood, "wood.wav")] {
-            world.add(hero, FootstepSound3D { ground, audio: AssetPath::new(audio) });
+        for (surface, audio) in [(SurfaceType::Gravel, "gravel1.wav"), (SurfaceType::Gravel, "gravel2.wav"), (SurfaceType::Wood, "wood.wav")] {
+            world.add(hero, FootstepSound3D { surface, audio: AssetPath::new(audio) });
         }
         (world, hero)
     }

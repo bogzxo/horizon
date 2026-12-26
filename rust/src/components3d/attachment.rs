@@ -116,10 +116,10 @@ mod tests {
     fn a_sword_goes_with_the_hand() {
         let mut world = World::new();
         let hero = world.spawn("Hero");
-        world.set_spatial(hero, Spatial::D3(Transform3D::position(Vec3::X * 10.0)));
+        world.set_spatial(hero, Spatial::D3(Transform3D::at(Vec3::X * 10.0)));
         let asset = AssetPath::new("hero.glb");
         let sword = world.spawn_child(hero, "Sword").unwrap();
-        world.set_spatial(sword, Spatial::D3(Transform3D { scale: Vec3::splat(3.0), ..Transform3D::position(Vec3::Z) }));
+        world.set_spatial(sword, Spatial::D3(Transform3D { scale: Vec3::splat(3.0), ..Transform3D::at(Vec3::Z) }));
         world.add(sword, BoneAttachment3D { bone: "Hand".into() });
         world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(hero, Animator3D::new("Swing"));

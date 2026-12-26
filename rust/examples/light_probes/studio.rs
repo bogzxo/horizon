@@ -110,7 +110,7 @@ pub fn run() -> Outcome<()> {
     let lit = show.lamps.iter().filter(|lamp| lamp.light.as_ref().is_none_or(|name| *name == light) && hour.lamps > 0.0);
     for lamp in lit {
         let rotation = lamp.towards.map_or(Quat::IDENTITY, towards);
-        let id = spawn(&mut world, "lamp", Transform3D { rotation, ..Transform3D::position(lamp.at) });
+        let id = spawn(&mut world, "lamp", Transform3D { rotation, ..Transform3D::at(lamp.at) });
         let (color, range, source_radius) = (lamp.color(), lamp.range, lamp.radius);
         let (intensity, cast_shadows) = (lamp.candela() * hour.lamps, hour.lamp_shadows && lamp.shadows);
         if lamp.towards.is_some() {
@@ -129,7 +129,7 @@ pub fn run() -> Outcome<()> {
     let boxes: Vec<_> = volumes
         .iter()
         .map(|v| {
-            let id = spawn(&mut world, "light", Transform3D { rotation: v.rotation(), ..Transform3D::position(v.at) });
+            let id = spawn(&mut world, "light", Transform3D { rotation: v.rotation(), ..Transform3D::at(v.at) });
             world.add(id, v.component());
             id
         })
@@ -137,7 +137,7 @@ pub fn run() -> Outcome<()> {
 
     let mut mirrored = vec![];
     for one in &show.boxes {
-        let id = spawn(&mut world, "reflections", Transform3D { rotation: one.rotation(), ..Transform3D::position(one.at) });
+        let id = spawn(&mut world, "reflections", Transform3D { rotation: one.rotation(), ..Transform3D::at(one.at) });
         world.add(id, one.component());
         mirrored.push(id);
     }

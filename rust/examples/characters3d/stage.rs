@@ -54,7 +54,7 @@ fn towards(way: Vec3) -> Quat {
 impl Options {
     fn actor(&self, at: Vec3) -> Transform3D {
         let rotation = Quat::from_rotation_y(if self.turned { std::f32::consts::PI } else { 0.0 });
-        Transform3D { scale: Vec3::splat(self.scale), rotation, ..Transform3D::position(at) }
+        Transform3D { scale: Vec3::splat(self.scale), rotation, ..Transform3D::at(at) }
     }
 }
 
@@ -168,7 +168,7 @@ impl Stage {
         let sky = spawn(&mut world, "sky", Transform3D::default());
         world.add(sky, Environment3D::default());
         let block = |world: &mut World, at: Vec3, size: Vec3, material: &str| {
-            let id = spawn(world, "block", Transform3D::position(at));
+            let id = spawn(world, "block", Transform3D::at(at));
             world.add(id, PrototypeBlock3D { size, material: material.into(), ..Default::default() });
         };
         block(&mut world, Vec3::new(0.0, -0.25, 10.0), Vec3::new(40.0, 0.5, 80.0), "slate");

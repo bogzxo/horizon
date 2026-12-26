@@ -788,7 +788,7 @@ mod tests {
         let mut world = World::new();
         for (at, size, rotation) in ground {
             let id = world.spawn("ground");
-            world.set_spatial(id, Spatial::D3(Transform3D { rotation: *rotation, ..Transform3D::position(*at) }));
+            world.set_spatial(id, Spatial::D3(Transform3D { rotation: *rotation, ..Transform3D::at(*at) }));
             world.add(id, Collider3D { size: *size, ..Default::default() });
         }
         let hero = world.spawn("Hero");

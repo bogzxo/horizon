@@ -238,7 +238,7 @@ pub(super) const QUERIES: [&str; 12] = [
     "__camera_ray",
     "__camera_project",
     "water3d.at",
-    "water3d.surface",
+    "water3d.surface_height",
     // For `change`, `wind_at` and `reaches` of `weather`.
     "__weather_there",
     "__wind_at",

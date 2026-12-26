@@ -598,7 +598,7 @@ mod tests {
         let mut world = World::new();
         let solid = world.spawn("solid");
         let flat = world.spawn("flat");
-        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::position(Vec3::Y)));
+        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
         let registry = crate::assets2d::Registry::standard();
         let mut set = |id, component, fields| set_component(&registry, &mut world, id, component, fields);
         set(solid, "Transform3D", "rotation: (0, 90, 0)").unwrap();
@@ -649,7 +649,7 @@ mod tests {
     fn only_what_changed_is_reported() {
         let mut world = World::new();
         let ids: Vec<_> = (0..3).map(|i| world.spawn(format!("e{i}"))).collect();
-        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::position(Vec3::Y)));
+        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
         let registry = crate::assets2d::Registry::standard();
         set_component(&registry, &mut world, ids[1], "Light2D", "radius: 50").unwrap();
         let mut authoring = Authoring { registry: Some(registry), ..Authoring::default() };
@@ -660,7 +660,7 @@ mod tests {
         };
         assert!(told(&authoring, &world).is_empty());
 
-        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::position(Vec3::X)));
+        world.set_spatial(ids[0], Spatial::D3(horizon_scene::Transform3D::at(Vec3::X)));
         set_component(authoring.registry.as_ref().unwrap(), &mut world, ids[1], "Light2D", "radius: 70").unwrap();
         world.destroy(ids[2]);
         let new = world.spawn("spark");

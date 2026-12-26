@@ -329,7 +329,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             max_distance: 30.0,
             layer: 0b11,
         },
-        FootstepSound3D { ground: SurfaceType::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
+        FootstepSound3D { surface: SurfaceType::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
         {
             let mut ragdoll = Ragdoll3D::default();
             (ragdoll.active, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
@@ -406,7 +406,7 @@ fn below(world: &World, x: f32, z: f32) -> Option<Hit3D> {
 }
 
 fn place_at(world: &mut World, id: EntityId, position: Vec3) {
-    world.set_spatial(id, Spatial::D3(Transform3D::position(position)));
+    world.set_spatial(id, Spatial::D3(Transform3D::at(position)));
 }
 
 /// A floor of `n` by `n` squares.
@@ -883,7 +883,7 @@ fn no_shape_is_forgotten_when_something_changes() {
         };
         if alive.len() < 25 {
             let id = world.spawn("thing");
-            world.set_spatial(id, Spatial::D3(Transform3D::position(Vec3::X * below(3) as f32)));
+            world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::X * below(3) as f32)));
             if below(2) == 0 && !alive.is_empty() {
                 world.set_parent(id, Some(alive[below(alive.len())])).unwrap();
             }

@@ -456,7 +456,7 @@ fn step_sound() -> ComponentType<FootstepSound3D> {
         names[0] = "any";
         names
     };
-    sound.choice("ground", &NAMES, |c| c.ground as usize, |c, at| c.ground = SurfaceType::ALL[at])
+    sound.choice("surface", &NAMES, |c| c.surface as usize, |c, at| c.surface = SurfaceType::ALL[at])
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {

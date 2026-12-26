@@ -127,7 +127,7 @@ mod tests {
         let mut world = World::new();
         let mut put = |at: Vec3| {
             let id = world.spawn("thing");
-            world.set_spatial(id, Spatial::D3(Transform3D::position(at)));
+            world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
             id
         };
         let (floor, walker) = (put(Vec3::NEG_Y * 0.5), put(Vec3::Y * 0.02));

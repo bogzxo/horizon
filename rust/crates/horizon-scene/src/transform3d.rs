@@ -23,7 +23,7 @@ impl Default for Transform3D {
 }
 
 impl Transform3D {
-    pub fn position(position: Vec3) -> Self {
+    pub fn at(position: Vec3) -> Self {
         Self { position, ..Self::default() }
     }
 
@@ -136,7 +136,7 @@ impl Pose3D {
         self.captured = 0;
     }
 
-    pub(crate) fn position(&self, alpha: f32) -> Transform3D {
+    pub(crate) fn at(&self, alpha: f32) -> Transform3D {
         match self.captured {
             0 => self.local,
             1 => self.current,
@@ -200,7 +200,7 @@ impl World {
     /// The matrix to draw with, `alpha` of the way between the last two calls of
     /// [`capture_transforms`](Self::capture_transforms).
     pub fn interpolated_matrix(&self, id: EntityId, alpha: f32) -> Option<Affine3> {
-        self.compose(id, |pose| pose.position(alpha))
+        self.compose(id, |pose| pose.at(alpha))
     }
 
     /// Where the entity is, in the kind of world it is in.

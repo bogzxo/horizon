@@ -1143,7 +1143,7 @@ entity Character {
         assert!(head.translation.abs_diff_eq(Vec3::new(0.0, 1.7, 4.0), 1e-6));
 
         // Read again over the running scene, only what the document places is put back.
-        let moved = Transform3D::position(Vec3::splat(5.0));
+        let moved = Transform3D::at(Vec3::splat(5.0));
         for name in ["Crate", "Hall"] {
             world.set_spatial(world.find(name).unwrap(), Spatial::D3(moved));
         }

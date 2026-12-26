@@ -384,7 +384,7 @@ impl Viewer {
         drop(library);
         for lamp in &self.show.lamps {
             let rotation = lamp.towards.map_or(Quat::IDENTITY, |towards| Fly::towards(Vec3::ZERO, towards).rotation());
-            let id = place(world, "lamp", Transform3D { rotation, ..Transform3D::position(lamp.at) });
+            let id = place(world, "lamp", Transform3D { rotation, ..Transform3D::at(lamp.at) });
             let (color, range, source_radius) = (lamp.color(), lamp.range, lamp.radius);
             if lamp.towards.is_some() {
                 let (inner_angle, outer_angle) = (lamp.angle * 0.6, lamp.angle);
@@ -405,16 +405,16 @@ impl Viewer {
         world.add(camera, Camera3D { fov: self.lens.0, ..Default::default() });
         (self.sun, self.environment, self.camera) = (Some(sun), Some(environment), Some(camera));
         if let Some(volume) = self.show.room.as_ref().and_then(Room::light_probes) {
-            let id = place(world, "light probes", Transform3D::position(volume.position));
+            let id = place(world, "light probes", Transform3D::at(volume.position));
             let (size, spacing, blend) = (volume.half_extent * 2.0, volume.spacing, volume.blend);
             world.add(id, LightProbeVolume3D { size, spacing, blend, priority: volume.priority });
         }
         for volume in &self.show.light_probes {
-            let id = place(world, "light probes", Transform3D { rotation: volume.rotation(), ..Transform3D::position(volume.at) });
+            let id = place(world, "light probes", Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) });
             world.add(id, volume.component());
         }
         for mirrored in &self.show.boxes {
-            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::position(mirrored.at) };
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
             let id = place(world, "reflections", at);
             world.add(id, mirrored.component());
         }

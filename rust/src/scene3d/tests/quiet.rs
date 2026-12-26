@@ -142,7 +142,7 @@ impl Twins {
         if random.once_in(8) {
             return id;
         }
-        self.world.set_spatial(id, Spatial::D3(Transform3D::position(Vec3::X * random.below(9) as f32)));
+        self.world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::X * random.below(9) as f32)));
         self.equip(id, random);
         id
     }
