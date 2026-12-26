@@ -47,12 +47,19 @@ pub enum RunError {
     DeviceLost(String),
     #[error("stock player: {0}")]
     StockPlayer(String),
+    /// Frames that were asked for in files can't be made, see [`GameEngine::render`].
+    #[error("{0}")]
+    Render(String),
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod early;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use early::prepare_graphics;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+mod render;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub use render::{RenderJob, Rendered};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use early::prepare_3d;
 mod gpu_probe;
@@ -348,7 +355,8 @@ pub struct Presenter {
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
-    window: Arc<Window>,
+    /// None for frames that go into files, see [`GameEngine::render`].
+    window: Option<Arc<Window>>,
     readbacks: Readbacks,
     stats: Pipeline2DStats,
     detached: bool,
@@ -424,6 +432,9 @@ impl CaptureTarget {
 }
 
 impl Presenter {
+    /// The format that a window's surface has on nearly every computer.
+    const USUAL: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+
     /// Has the presenter time submitting and presenting into `diagnostics`, as
     /// [`FrameStage::Submit`] and [`FrameStage::Present`] of the frame the host has open.
     pub fn set_diagnostics(&mut self, diagnostics: Option<Arc<EngineDiagnostics>>) {
@@ -458,7 +469,7 @@ impl Presenter {
             let surface = instance.create_surface(window.clone())?;
             // Made without knowing the window, so it can be a card that doesn't reach its screen.
             if gpu.adapter.is_surface_supported(&surface) {
-                return Self::on_device(instance, surface, gpu, window, vsync, enabled, wake);
+                return Self::on_device(instance, Some((surface, window)), gpu, vsync, enabled, wake);
             }
         }
         let instance = Self::device_instance();
@@ -495,7 +506,7 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         let gpu = Self::device(&instance, Some(&surface)).await?;
         StartupTrace::mark("graphics device made");
-        Self::on_device(instance, surface, gpu, window, vsync, enabled, wake)
+        Self::on_device(instance, Some((surface, window)), gpu, vsync, enabled, wake)
     }
 
     /// The device for the scenes of a program.
@@ -516,9 +527,8 @@ impl Presenter {
 
     fn on_device(
         instance: wgpu::Instance,
-        surface: wgpu::Surface<'static>,
+        shown: Option<(wgpu::Surface<'static>, Arc<Window>)>,
         gpu: GraphicsDevice,
-        window: Arc<Window>,
         vsync: bool,
         enabled: bool,
         wake: Option<Box<dyn Fn() + Send + Sync>>,
@@ -554,7 +564,7 @@ impl Presenter {
                 crate::core::log_error!("{line}");
             }
         }));
-        let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
+        let mut presenter = Self::configure(instance, shown, gpu, vsync, lost)?;
         presenter.errors = errors;
         #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
         {
@@ -573,24 +583,41 @@ impl Presenter {
         vsync: bool,
     ) -> Result<Self, RunError> {
         let surface = instance.create_surface(window.clone())?;
-        Self::configure(instance, surface, gpu, window, vsync, Default::default())
+        Self::configure(instance, Some((surface, window)), gpu, vsync, Default::default())
     }
     fn configure(
         instance: wgpu::Instance,
-        surface: wgpu::Surface<'static>,
+        shown: Option<(wgpu::Surface<'static>, Arc<Window>)>,
         gpu: GraphicsDevice,
-        window: Arc<Window>,
         vsync: bool,
         lost: Arc<Mutex<Option<String>>>,
     ) -> Result<Self, RunError> {
-        let size = crate::mobile::surface_size(&window);
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .ok_or(RunError::UnsupportedDisplay)?;
-        let caps = surface.get_capabilities(&gpu.adapter);
-        if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
-            config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
-        }
+        let mut config = match &shown {
+            Some((surface, window)) => {
+                let size = crate::mobile::surface_size(window);
+                let mut config = surface
+                    .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+                    .ok_or(RunError::UnsupportedDisplay)?;
+                let caps = surface.get_capabilities(&gpu.adapter);
+                if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+                    config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+                }
+                config
+            }
+            None => wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: Self::USUAL,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width: 1,
+                height: 1,
+                present_mode: wgpu::PresentMode::AutoNoVsync,
+                desired_maximum_frame_latency: 1,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: vec![],
+            },
+        };
+        let detached = shown.is_none();
+        let (surface, window) = shown.unzip();
         config.desired_maximum_frame_latency = 1;
         config.present_mode = if vsync {
             wgpu::PresentMode::AutoVsync
@@ -606,13 +633,13 @@ impl Presenter {
             color_report: crate::desktop::DisplayColorInfo::SDR,
             hdr_override: std::env::var("HORIZON_HDR").ok(),
             instance,
-            surface: Some(surface),
+            surface,
             config,
             configured: false,
             window,
             readbacks: Readbacks::default(),
             stats: Pipeline2DStats::default(),
-            detached: false,
+            detached,
             recovery: SurfaceRecovery::default(),
             detached_target: None,
             capture_target: None,
@@ -687,8 +714,10 @@ impl Presenter {
         // `ResizeBuffers` fast path and ignores a changed `DXGI_ALPHA_MODE`. Recreating the
         // surface ensures the swapchain is actually rebuilt with the new alpha mode.
         #[cfg(target_os = "windows")]
-        if alpha_changed && self.configured && !self.detached && self.surface.is_some() {
-            if let Ok(surface) = self.instance.create_surface(self.window.clone()) {
+        if alpha_changed && self.configured && !self.detached && self.surface.is_some()
+            && let Some(window) = &self.window
+        {
+            if let Ok(surface) = self.instance.create_surface(window.clone()) {
                 let _ = self.replace_surface(surface);
                 self.reconfigure();
                 return;
@@ -722,12 +751,12 @@ impl Presenter {
     pub fn resume(&mut self, window: Arc<Window>) -> Result<(), RunError> {
         self.suspended = false;
         if self.detached {
-            self.window = window;
+            self.window = Some(window);
             return Ok(());
         }
         self.replace_surface(self.instance.create_surface(window.clone())?)?;
-        self.window = window;
-        let size = crate::mobile::surface_size(&self.window);
+        let size = crate::mobile::surface_size(&window);
+        self.window = Some(window);
         self.resize([size.width, size.height]);
         Ok(())
     }
@@ -795,6 +824,9 @@ impl Presenter {
     }
 
     fn command(&mut self, request: SurfaceCommand) -> Result<(), String> {
+        let Some(window) = &self.window else {
+            return Err("the frames go into files and have no window".into());
+        };
         match request {
             SurfaceCommand::Detach => {
                 self.reset_color();
@@ -818,12 +850,12 @@ impl Presenter {
             SurfaceCommand::Reattach if self.detached => {
                 let surface = self
                     .instance
-                    .create_surface(self.window.clone())
+                    .create_surface(window.clone())
                     .map_err(|e| e.to_string())?;
+                let size = crate::mobile::surface_size(window);
                 self.replace_surface(surface).map_err(|e| e.to_string())?;
                 self.detached = false;
                 self.detached_target = None;
-                let size = crate::mobile::surface_size(&self.window);
                 self.resize([size.width, size.height]);
             }
             SurfaceCommand::Reattach => {}
@@ -988,7 +1020,9 @@ impl Presenter {
         }
         while let Some((id, command)) = engine.scenes.commands.surface_requests.pop_front() {
             let error = self.command(command).err();
-            engine.resize(self.size(), self.window.scale_factor() as f32);
+            if let Some(window) = &self.window {
+                engine.resize(self.size(), window.scale_factor() as f32);
+            }
             self.publish_status(engine);
             let status = engine.resources.get_mut::<SurfaceStatus>().unwrap();
             status.error = error;
@@ -1061,7 +1095,9 @@ impl Presenter {
         if self.config.width == 0 || self.config.height == 0 || self.suspended {
             return Ok(false);
         }
-        if !self.detached && self.surface.is_none() {
+        if !self.detached && self.surface.is_none()
+            && let Some(window) = &self.window
+        {
             if !self.recovery.should_retry() {
                 return Ok(false);
             }
@@ -1069,7 +1105,7 @@ impl Presenter {
             // device errors follow their normal paths, including fatal errors.
             let replacement = self
                 .instance
-                .create_surface(self.window.clone())
+                .create_surface(window.clone())
                 .map_err(RunError::Surface)
                 .and_then(|surface| self.replace_surface(surface));
             match replacement {
@@ -1274,7 +1310,9 @@ impl Presenter {
             );
         }
         if let Some(texture) = texture {
-            self.window.pre_present_notify();
+            if let Some(window) = &self.window {
+                window.pre_present_notify();
+            }
             let _presenting = stage(FrameStage::Present);
             self.gpu.queue.present(texture);
             #[cfg(feature = "nanite")]

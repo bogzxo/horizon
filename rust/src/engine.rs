@@ -1331,6 +1331,10 @@ pub struct GameEngine {
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
+    /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
+    stands_still: bool,
+    /// Whether the last frame was held because its 3D scene isn't whole yet.
+    pub(crate) waited: bool,
     /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
     pub(crate) refresh: Option<f64>,
     even: crate::even::EvenPicture,
@@ -1429,6 +1433,8 @@ impl GameEngine {
             },
             inactive,
             physics,
+            stands_still: false,
+            waited: false,
             refresh: None,
             even: Default::default(),
             #[cfg(all(feature = "nanite", feature = "audio"))]
@@ -2268,6 +2274,50 @@ impl GameEngine {
         })
     }
 
+    /// A frame that shows the same moment as the last one. Nothing of the game runs, only what was loaded meanwhile comes in.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub(crate) fn tick_still(&mut self) -> &Frame {
+        self.stands_still = true;
+        self.tick(0.);
+        self.stands_still = false;
+        &self.frame
+    }
+
+    /// Every frame counts as `step` seconds from now on, and mixes the sound that belongs to it. That goes into `sound` as soon as
+    /// `capture` says that the film has begun.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub(crate) fn begin_film(&mut self, step: f64, sound: std::path::PathBuf) {
+        self.config.max_delta = self.config.max_delta.max(step as f32 * 1.01);
+        // As many steps of the physics as fit into a long frame, or the game would be slower than its film.
+        let steps = (f64::from(self.config.physics_hz) * step).ceil() as usize + 1;
+        self.config.max_catch_up = self.config.max_catch_up.max(steps);
+        self.physics = steps_of(&self.config);
+        self.capture = Schedule::new(CaptureOptions { frame_time: Some(step), ..Default::default() });
+        self.capture.is_before = true;
+        #[cfg(feature = "audio")]
+        {
+            self.film_sound = Some(crate::film_sound::FilmSound::new(sound));
+        }
+        #[cfg(not(feature = "audio"))]
+        let _ = sound;
+    }
+
+    /// The scene in 3D that the last frame showed.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn seen_3d(&mut self) -> Option<&crate::scene3d::Extractor3D> {
+        let layer = self.layer_in_3d()?;
+        Some(&self.scenes.layers[layer].scene3d)
+    }
+
+    /// Doesn't hold the game any longer because its 3D scene lacks something.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub(crate) fn show_as_it_is(&mut self) {
+        #[cfg(feature = "nanite")]
+        if self.resources.remove::<crate::scene3d::StartWithRenderer3D>().is_some() {
+            self.scenes.starts_with_3d = true;
+        }
+    }
+
     /// Takes up an interface size a scene asked for since the last frame.
     fn apply_interface_scale(&mut self) {
         let wanted = self.scenes.commands.interface_scale();
@@ -2284,7 +2334,7 @@ impl GameEngine {
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
         let real = if elapsed.is_finite() { elapsed.max(0.) } else { 0. };
-        let elapsed = self.capture.options().frame_time.map_or(real, |fixed| fixed as f32);
+        let elapsed = self.capture.options().frame_time.filter(|_| !self.stands_still).map_or(real, |fixed| fixed as f32);
         self.runtime += elapsed as f64;
         let dt = elapsed.min(self.config.max_delta.max(0.));
         let _gesture = haptics::Scope::enter(false);
@@ -2318,8 +2368,9 @@ impl GameEngine {
         let waits = !single && self.waits_for_3d(real);
         #[cfg(not(feature = "nanite"))]
         let waits = false;
-        let paused = self.scenes.paused || waits;
-        if paused && !single {
+        self.waited = waits;
+        let paused = self.scenes.paused || waits || self.stands_still;
+        if paused && !single && !self.stands_still {
             // Nothing runs, so nothing is to be covered. There may be a menu.
             self.stop_running_ahead();
         }
@@ -2453,7 +2504,9 @@ impl GameEngine {
         frame.viewport = self.viewport;
         frame.scale_factor = self.scale_factor;
         frame.clear_color = self.clear_override.unwrap_or(self.config.clear_color);
-        frame.interpolation = if paused || single {
+        frame.interpolation = if self.stands_still && !waits {
+            frame.interpolation
+        } else if paused || single {
             1.
         } else {
             self.physics.alpha_at(self.last_later)

@@ -306,6 +306,8 @@ pub(crate) struct Schedule {
     next_at: f64,
     /// The picture of this frame belongs to the film, whether it is saved or lies between two that are.
     is_filmed: bool,
+    /// The film hasn't begun yet. Whoever renders the frames without a window says when.
+    pub(crate) is_before: bool,
 }
 impl Schedule {
     pub(crate) fn new(options: CaptureOptions) -> Self {
@@ -315,6 +317,7 @@ impl Schedule {
             taken: 0,
             next_at,
             is_filmed: false,
+            is_before: false,
         }
     }
     pub(crate) fn options(&self) -> &CaptureOptions {
@@ -359,7 +362,7 @@ impl Schedule {
                 commands.exit();
             }
         }
-        self.is_filmed = !is_over && (self.taken > 0 || self.options.screenshots.is_none());
+        self.is_filmed = !is_over && !self.is_before && (self.taken > 0 || self.options.screenshots.is_none());
         if self
             .options
             .quit_after

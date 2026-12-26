@@ -12,10 +12,6 @@ use std::thread::JoinHandle;
 
 type Found = Result<(wgpu::Instance, GraphicsDevice), RunError>;
 
-/// The format that a window's surface has on nearly every computer. The device doesn't know its window yet, and a
-/// wrong guess costs a pipeline that nobody uses.
-const USUAL: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
-
 #[cfg(feature = "nanite")]
 static BEGUN_3D: Mutex<Begun3D> = Mutex::new(Begun3D { wanted: false, device: None, making: None });
 
@@ -75,11 +71,12 @@ pub fn prepare_graphics() {
                 StartupTrace::mark("graphics device made");
                 #[cfg(feature = "nanite")]
                 Begun3D::change(|begun| begun.device = Some(gpu.clone()));
-                // Not on this thread, because the window waits for it.
+                // Not on this thread, because the window waits for it. The device doesn't know its window yet, and a wrong guess of
+                // its format costs a pipeline that nobody uses.
                 let warm = gpu.clone();
                 let _ = std::thread::Builder::new()
                     .name("canvas start".to_owned())
-                    .spawn(move || warm.warm_canvas(USUAL));
+                    .spawn(move || warm.warm_canvas(super::Presenter::USUAL));
                 Ok((instance, gpu))
             })
             .ok();

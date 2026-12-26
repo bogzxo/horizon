@@ -300,6 +300,10 @@ name = "horizon_player_v2"
 required-features = ["nanite"]
 
 [[test]]
+name = "render_films"
+required-features = ["nanite"]
+
+[[test]]
 name = "scene_tests"
 required-features = ["nanite"]
 
