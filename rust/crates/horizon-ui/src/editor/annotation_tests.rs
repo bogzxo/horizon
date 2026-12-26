@@ -201,6 +201,35 @@ fn a_level_or_all_inside_of_one_range_is_folded() {
 }
 
 #[test]
+fn all_but_the_range_with_the_caret_is_folded_and_opened() {
+    let text = "{\n  \"a\": {\n    \"b\": {\n      \"c\": 1\n    }\n  },\n  \"d\": {\n    \"e\": 2\n  }\n}\n";
+    let mut ed = CodeEditor::new(text);
+    ed.set_language(Language::Json);
+    ed.doc.move_to(pos(1, 4), false);
+    ed.fold_all_but_here();
+    assert_eq!(ed.folded_lines(), [6], "what is around it and in it stays");
+    ed.unfold_all();
+    ed.fold_level(3);
+    ed.fold_level(2);
+    assert_eq!(ed.folded_lines(), [2, 6]);
+    ed.unfold_all_but_here();
+    assert_eq!(ed.folded_lines(), [2]);
+}
+
+#[test]
+fn the_caret_goes_out_from_fold_to_fold() {
+    let text = "{\n  \"a\": {\n    \"b\": {\n      \"c\": 1\n    }\n  }\n}\n";
+    let mut ed = CodeEditor::new(text);
+    ed.set_language(Language::Json);
+    ed.doc.move_to(pos(3, 8), false);
+    for at in [pos(2, 4), pos(1, 2), pos(0, 0)] {
+        assert!(ed.go_to_parent_fold());
+        assert_eq!(ed.doc.caret(), at);
+    }
+    assert!(!ed.go_to_parent_fold());
+}
+
+#[test]
 fn wrapped_text_and_lenses_keep_their_own_rows() {
     let mut ed =
         CodeEditor::new("a long line of words that must wrap several times before ending\nnext");
