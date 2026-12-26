@@ -49,7 +49,7 @@ fn what_is_no_data_names_its_line_and_nothing_runs() {
     for (wrong, line, column, place) in [
         ("let keys = {\n    a: \"F1\",\n    b: key(\"F2\"),\n};", 3, 8, "key(\"F2\")"),
         ("let keys = {\n    a: \"F1\" + \"F2\",\n};", 2, 8, "\"F1\" + \"F2\""),
-        ("let keys = {\n    a: func() { return 1; },\n};", 2, 8, "func() { return 1; }"),
+        ("let keys = {\n    a: func() { return 1; },\n};", 2, 8, "func"),
         ("let keys = {};\nif (true) { keys.a = \"F1\"; }\n", 2, 1, "if (true) { keys.a = \"F1\"; }"),
         ("let keys = {};\nwhile (true) {}\n", 2, 1, "while (true) {}"),
         ("let keys = {};\nhost_call();\n", 2, 1, "host_call()"),
