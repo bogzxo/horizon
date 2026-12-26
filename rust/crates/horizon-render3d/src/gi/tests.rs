@@ -1770,8 +1770,22 @@ fn stopped_light_goes_on_at_the_next_start() {
             }
             panic!("{} probes are left", stage.passes.gi.probes_left());
         };
+        // The last ones have had their second turn a moment ago, and what they show goes over to their light for 20 frames after it.
+        let rest = |stage: &mut Stage| {
+            // The share of its light is behind the point, whole numbers are probes that show all of it or never count.
+            let still = |stage: &Stage| {
+                let (places, _) = found(&rig, stage, stage.passes.gi.field.as_ref().unwrap());
+                places.iter().filter(|place| place[3].fract() != 0.0).count()
+            };
+            let before = still(stage);
+            run(&rig, stage, 25);
+            let after = still(stage);
+            println!("{:6} {before} probes still fade in when all are drawn, and {after} after 25 frames", rig.name);
+            assert_eq!(after, 0, "probes that never show all of their light");
+        };
         let mut whole = paper.stage(&rig, camera);
         let all = go(&mut whole, u32::MAX);
+        rest(&mut whole);
         let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
 
         let (mut starts, mut sum) = (0, 0);
@@ -1783,7 +1797,7 @@ fn stopped_light_goes_on_at_the_next_start() {
             starts += 1;
             assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
             if stage.passes.gi.probes_left() == 0 {
-                run(&rig, &mut stage, 10);
+                rest(&mut stage);
                 break stage;
             }
         };
