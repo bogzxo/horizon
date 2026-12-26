@@ -149,6 +149,11 @@ impl Factors {
         self.0.iter().zip(light).map(|(factor, light)| brightness(factor) * light).sum()
     }
 
+    /// How bright the sun, the sky and the ambient light are together, without lamps.
+    pub fn outdoors(&self) -> f32 {
+        self.sum(&[0.0, 1.0, 1.0, 1.0])
+    }
+
     /// How much each part counts beside the one that counts most, a byte for each.
     pub fn bytes(&self) -> u32 {
         let counts: [f32; PARTS] = std::array::from_fn(|part| self.sum(&std::array::from_fn(|other| f32::from(u8::from(other == part)))));
