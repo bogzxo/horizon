@@ -14,6 +14,9 @@ bundled-grammars = []
 rustc-hash = "2"
 # Reads and writes the colours of style sheets in every notation of CSS Color 4.
 csscolorparser = "0.9"
+# Which characters look like another one or like nothing, from the tables of Unicode's report on security (UTS 39).
+unicode-security = "0.1"
+unicode-script = "0.5"
 
 [[bench]]
 name = "highlight"

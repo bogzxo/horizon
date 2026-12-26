@@ -20,6 +20,7 @@ pub mod textmate;
 mod textmate_regex;
 mod tm_engine;
 mod unicode_props;
+mod unusual;
 
 pub use css_colors::{css_color_like, extract_css_swatches_lines};
 pub use guides::{
@@ -38,6 +39,7 @@ pub use textmate::{
     ReadPart, RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter,
     UnreadPart, UnsupportedPattern,
 };
+pub use unusual::{Unusual, UnusualCharacter, unusual_characters};
 
 /// Byte span within a single line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

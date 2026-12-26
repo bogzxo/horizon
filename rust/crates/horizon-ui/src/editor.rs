@@ -26,6 +26,7 @@ mod reading;
 mod shaped;
 mod trail;
 mod twin;
+mod unusual;
 pub use marks::SymbolMark;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
@@ -285,6 +286,7 @@ pub struct CodeEditor {
     bracket_scope_guides: bool,
     column_selection: bool,
     highlight_todos: bool,
+    unicode_highlight: bool,
     in_a_field: bool,
     linked_editing: bool,
     lenses: Vec<CodeLensItem>,
@@ -577,6 +579,7 @@ impl CodeEditor {
             bracket_scope_guides: true,
             column_selection: false,
             highlight_todos: true,
+            unicode_highlight: false,
             in_a_field: false,
             linked_editing: true,
             lenses: Vec::new(),
@@ -3810,6 +3813,10 @@ impl Widget for CodeEditor {
                             row_h,
                             theme,
                         );
+                    }
+
+                    if self.unicode_highlight {
+                        self.paint_unusual(c, line_text, vis_start..vis_end, &merged_spans, &row, (y, row_h), theme);
                     }
 
                     // Logical source coordinates survive scrolling and selection.
