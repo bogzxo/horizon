@@ -403,6 +403,21 @@ fn map_inside(old: &str, new: &str, offset: usize) -> (usize, bool) {
     }
     (head + line_start + column, true)
 }
+
+/// The first line of a change and how many lines behind it stay, for `old` lines at `start` of `count` that `new`
+/// lines take the place of. A range from its first line to its last can't say that there is none, so where whole
+/// lines come or go the line below them belongs to it, or the one above at the end of the text.
+fn with_a_line(start: usize, old: usize, new: usize, count: usize) -> (usize, usize) {
+    let below = count.saturating_sub(start + old);
+    if old > 0 && new > 0 {
+        (start, below)
+    } else if below > 0 {
+        (start, below - 1)
+    } else {
+        (start.saturating_sub(1), 0)
+    }
+}
+
 impl TextDocument {
     pub fn new() -> Self {
         Self {
@@ -1048,10 +1063,10 @@ impl TextDocument {
             new_count as isize - old_count as isize,
         );
         let cur_len = self.lines.len();
-        let tail = cur_len.saturating_sub(start_line + old_count);
+        let (first, tail) = with_a_line(start_line, old_count, new_count, cur_len);
         self.pending_edit = Some(match self.pending_edit {
-            Some((ms, mt, init)) => (ms.min(start_line), mt.min(tail), init),
-            None => (start_line, tail, cur_len),
+            Some((ms, mt, init)) => (ms.min(first), mt.min(tail), init),
+            None => (first, tail, cur_len),
         });
     }
     fn note_edit(&mut self, start_line: usize, old_end_line: usize, new_end_line: usize) {
@@ -1562,18 +1577,22 @@ impl TextDocument {
         lines: &mut Vec<String>,
         deltas: &[LineDelta],
         mut inverse: Option<&mut Vec<LineDelta>>,
-    ) -> EditRange {
+    ) -> (EditRange, usize) {
         if deltas.is_empty() {
             let end = lines.len().saturating_sub(1);
-            return EditRange {
+            let all = EditRange {
                 start_line: 0,
                 old_end_line: end,
                 new_end_line: end,
             };
+            return (all, end);
         }
         let initial_len = lines.len();
         let mut min_start = usize::MAX;
         let mut min_tail = usize::MAX;
+        // The same without the line beside whole lines that come or go.
+        let mut bare_start = usize::MAX;
+        let mut bare_tail = usize::MAX;
 
         for delta in deltas.iter().rev() {
             let start = delta.start_line;
@@ -1581,9 +1600,11 @@ impl TextDocument {
             let old_lines = &delta.old_lines;
 
             let cur_len = lines.len();
-            let tail = cur_len.saturating_sub(start + new_count);
-            min_start = min_start.min(start);
+            let (first, tail) = with_a_line(start, new_count, old_lines.len(), cur_len);
+            min_start = min_start.min(first);
             min_tail = min_tail.min(tail);
+            bare_start = bare_start.min(start);
+            bare_tail = bare_tail.min(cur_len.saturating_sub(start + new_count));
 
             if let Some(inv) = inverse.as_deref_mut() {
                 let current = if new_count == 0 {
@@ -1611,17 +1632,15 @@ impl TextDocument {
             }
         }
 
-        if min_start == usize::MAX {
-            min_start = 0;
-            min_tail = lines.len().saturating_sub(1);
-        }
         let old_end = initial_len.saturating_sub(1 + min_tail).max(min_start);
         let new_end = lines.len().saturating_sub(1 + min_tail).max(min_start);
-        EditRange {
+        let range = EditRange {
             start_line: min_start,
             old_end_line: old_end,
             new_end_line: new_end,
-        }
+        };
+        let after = initial_len.min(lines.len()).saturating_sub(bare_tail).max(bare_start);
+        (range, after.saturating_sub(1))
     }
 
     pub fn undo(&mut self) {
@@ -1630,7 +1649,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let redo = Snapshot {
             step_id: step.step_id,
@@ -1656,7 +1675,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
@@ -1667,7 +1686,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let undo = Snapshot {
             step_id: step.step_id,
@@ -1693,7 +1712,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);

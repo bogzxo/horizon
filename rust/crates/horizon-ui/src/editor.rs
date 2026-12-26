@@ -5674,6 +5674,32 @@ mod tests {
         }
     }
     #[test]
+    fn the_lines_below_a_copied_one_keep_their_own_colours() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(80));
+        ed.ensure_highlight_through(80);
+        ed.set_block_space("peek", 4, false, 40.0);
+        let steps: [(&str, fn(&mut CodeEditor), usize); 5] = [
+            ("copied down", |ed| ed.doc.copy_lines_dir(1), 5),
+            ("undone", |ed| ed.doc.undo(), 4),
+            ("done again", |ed| ed.doc.redo(), 5),
+            ("copied up", |ed| ed.doc.copy_lines_dir(-1), 6),
+            ("duplicated", |ed| ed.doc.duplicate(), 7),
+        ];
+        ed.doc.move_to(TextPosition::new(3, 0), false);
+        for (what, step, peek) in steps {
+            step(&mut ed);
+            ed.ensure_highlight();
+            let mut fresh = CodeEditor::new("");
+            fresh.set_text(ed.doc.text());
+            fresh.ensure_highlight_through(90);
+            for line in 0..ed.doc.line_count() {
+                assert_eq!(ed.line_spans(line), fresh.line_spans(line), "line {line}, {what}");
+            }
+            assert_eq!(ed.block_spaces()[0].line, peek, "{what}");
+        }
+    }
+    #[test]
     fn what_a_thread_read_is_what_the_frames_would_have() {
         let mut ed = CodeEditor::new("");
         ed.set_text(long_text(20_000));
