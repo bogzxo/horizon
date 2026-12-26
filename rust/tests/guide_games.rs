@@ -265,11 +265,13 @@ fn the_test_of_the_2d_game_plays_it() {
         let mut game = Game::new(name, files);
         game.host.run_test("test_the_hero_takes_a_coin").unwrap();
         for _ in 0..240 {
-            game.step(&TickInput::default());
+            // A test that throws ends the tick with a fault, and its end says what it threw.
+            let ran = game.host.step(&mut game.world, DT, &TickInput::default());
             if let Some(end) = game.host.test_end(&game.world) {
                 assert!((60..=62).contains(&game.host.tick()), "{} ticks", game.host.tick());
                 return end;
             }
+            ran.unwrap_or_else(|fault| panic!("{fault}"));
         }
         panic!("the test doesn't end")
     };

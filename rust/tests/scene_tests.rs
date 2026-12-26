@@ -158,9 +158,9 @@ fn a_test_says_why_it_failed_and_where() {
     let thrown = fails("let n = 3;\nif n != 1 { throw $\"{n} doors, not 1\"; }\nreturn true;", "60s");
     assert_eq!(thrown, ("3 doors, not 1".into(), line(tests, 5)));
     let after = fails("await 5fr;\nscene.Door.door.open(0);\nreturn true;", "60s");
-    assert_eq!(after, ("the door is stuck".into(), line("scripts/Game.hor", 17)));
+    assert_eq!(after, ("the door is stuck".into(), line("scripts/Game.hor", 16)));
     let (why, at) = fails("scene.Door.door.slam();\nreturn true;", "60s");
-    assert!(at == line("scripts/Game.hor", 20) && !why.starts_with('V'), "{why} {at}");
+    assert!(at == line("scripts/Game.hor", 19) && !why.starts_with('V'), "{why} {at}");
     let (why, at) = fails("return scene.Door.door.is_open;", "60s");
     assert!(at.is_null() && why.starts_with("returned false. `throw"), "{why}");
     // Nobody waits for it, so a game would go on.
@@ -173,7 +173,12 @@ fn a_test_says_why_it_failed_and_where() {
 fn a_test_that_does_not_end_fails_at_its_line() {
     let at = |line: u32| json!({ "file": "scripts/Tests.hor", "line": line });
     assert_eq!(fails("var n = 0;\nawait 700ms;\nreturn true;", "500ms"), ("not done after 0.5 s, it waits".into(), at(5)));
-    let (why, place) = fails("var n = 0;\nwhile n >= 0 { n = 1 - n; }\nreturn true;", "500ms");
+    // A tick that has run so much would never end, and that is known long before the time is over.
+    let (why, place) = fails("var n = 0;\nwhile n >= 0 { n = 1 - n; }\nreturn true;", "60s");
+    assert_eq!((why.as_str(), place), ("Step budget of 100000000 instructions exceeded: is there an infinite loop?", at(5)));
+    // One that has long to do with little of a script takes its time.
+    let sorts = "let all: list<int> = []; for i in 0..100_000 { all.push(i * 7919 % 100_003); }\nwhile all.length > 0 { core.list.sort(all); }\nreturn true;";
+    let (why, place) = fails(sorts, "500ms");
     assert_eq!((why.as_str(), place), ("not done after 0.5 s, it runs", at(5)));
     passes("await 400ms; return true;");
 }

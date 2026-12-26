@@ -494,7 +494,7 @@ fn host_binds_every_schema_entry() {
 /// out of a list, or was handed on, is called with what stands there, so the prelude has to have the rest itself.
 #[test]
 fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
-    let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\n"), 0);
+    let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\nentity Floor {}\n"), 0);
     for component in components_here() {
         let name = component.name;
         let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), {name} part {{}} }}");
@@ -1029,10 +1029,12 @@ fn a_paused_task_holds_the_change_of_the_weather() {
     let log = game.text("log");
     assert!(log.starts_with("true 5"), "{log}");
     game.host.rewind_to_tick(&mut game.world, 20).unwrap();
-    for rain in &rain[20..] {
+    let mut again = vec![];
+    for _ in 20..70 {
         game.step();
-        assert_eq!(game.number("rain"), *rain);
+        again.push(game.number("rain"));
     }
+    assert_eq!(again, rain[20..]);
     assert_eq!(game.text("log"), log);
 }
 
@@ -1901,7 +1903,7 @@ const WALLED: &str = "
 entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (24, 1, 24) } }
 entity Wall { position: (0, 1.5, 2), PrototypeBlock3D block { size: (1, 3, 20) } }
 entity Ground { position: (0, 2, 0), NavMesh3D nav_mesh { size: (24, 8, 24) } }
-entity Wolf {
+entity Probe {
     position: (-4, 0, 4),
     CharacterBody3D body {},
     Collider3D hull { shape: capsule, radius: 0.35, height: 1.8, offset: (0, 0.9, 0) },
@@ -1926,7 +1928,7 @@ fn a_script_sends_a_figure_somewhere_and_waits_for_it() {
         this.log += $"{up} {me.agent.state == "stuck"} ";
         let last = me.agent.move_to(vec3(-4.0, 0.0, 4.0));
         await 500ms;
-        last.cancel();
+        last.stop();
         await 500ms;
         this.log += $"{me.agent.state == "standing"} {me.agent.goal == null}";
     }
@@ -2005,14 +2007,14 @@ fn a_walk_goes_on_the_same_way_after_going_back() {
     let mut places = Vec::new();
     for _ in 0..700 {
         game.step();
-        places.push(game.at("Wolf").to_array().map(f32::to_bits));
+        places.push(game.at("Probe").to_array().map(f32::to_bits));
     }
     assert_eq!(game.text("there"), "true");
     game.host.rewind_to_tick(&mut game.world, 200).unwrap();
     assert_eq!(game.text("there"), "");
     for (tick, place) in places.iter().enumerate().skip(200) {
         game.step();
-        assert_eq!(game.at("Wolf").to_array().map(f32::to_bits), *place, "tick {tick}");
+        assert_eq!(game.at("Probe").to_array().map(f32::to_bits), *place, "tick {tick}");
     }
     assert_eq!(game.text("there"), "true");
 }
@@ -2051,7 +2053,7 @@ fn a_script_orders_somebody_to_walk_and_waits_for_it() {
         this.log += $"stopped {await first} ";
         let second = walks.walk_to(vec3(-9, 0, 0));
         await 10fr;
-        second.cancel();
+        second.stop();
         await 60fr;
         this.x = nodes.Guard.world_position.x;
         this.log += $"{walks.state} ";
