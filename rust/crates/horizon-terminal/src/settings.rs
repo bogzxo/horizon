@@ -147,7 +147,7 @@ impl TerminalSettingInfo {
 }
 
 /// The keys of every setting, in the order they are written.
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "theme",
     "profile",
     "text_scale",

@@ -44,9 +44,9 @@ pub fn literal_pattern(query: &str) -> String {
     regex::escape(query).replace("\r\n", "\n").replace(['\r', '\n'], "\\n").replace('\t', "\\t")
 }
 
-/// Whether a regular expression names the end of a line, and the same one with every line ending in one character, as the
-/// lines do here, whatever the file has on the disk.
-fn over_lines(query: &str) -> (String, bool) {
+/// The regular expression for all lines as one text when it names the end of a line, `None` when a match stays in one. Every
+/// line ends in one character there, whatever the file has on the disk.
+pub fn pattern_over_lines(query: &str) -> Option<String> {
     let (mut pattern, mut over) = (String::with_capacity(query.len()), query.contains('\n'));
     let mut rest = query;
     while let Some(at) = rest.find('\\') {
@@ -63,7 +63,30 @@ fn over_lines(query: &str) -> (String, bool) {
         };
     }
     pattern.push_str(rest);
-    (pattern, over)
+    over.then_some(pattern)
+}
+
+/// What a replacement after a regular expression says, with `\n` for a new line, `\t` for a tab and `\\` for a backslash.
+pub fn unescaped(with: &str) -> Cow<'_, str> {
+    if !with.contains('\\') {
+        return Cow::Borrowed(with);
+    }
+    let mut out = String::with_capacity(with.len());
+    let mut chars = with.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let meant = match (ch, chars.peek()) {
+            ('\\', Some('n')) => '\n',
+            ('\\', Some('t')) => '\t',
+            ('\\', Some('\\')) => '\\',
+            _ => {
+                out.push(ch);
+                continue;
+            }
+        };
+        chars.next();
+        out.push(meant);
+    }
+    Cow::Owned(out)
 }
 
 fn is_word(ch: char) -> bool {
@@ -83,12 +106,10 @@ fn is_whole_word(text: &str, start: usize, end: usize) -> bool {
 impl Finder {
     /// The search for `query`, or what is wrong with it.
     pub fn new(query: &str, options: FindOptions) -> Result<Self, String> {
-        let (pattern, over_lines) = if options.regex {
-            over_lines(query)
-        } else {
-            (regex::escape(query), query.contains('\n'))
-        };
-        let regex = RegexBuilder::new(&pattern)
+        let plain = if options.regex { Cow::Borrowed(query) } else { Cow::Owned(regex::escape(query)) };
+        let pattern = pattern_over_lines(&plain);
+        let over_lines = pattern.is_some();
+        let regex = RegexBuilder::new(pattern.as_deref().unwrap_or(&plain))
             .case_insensitive(!options.match_case)
             .multi_line(over_lines)
             .build()
@@ -119,27 +140,9 @@ impl Finder {
         })
     }
 
-    /// `with` as it is put in. After a regular expression `\n` is a new line and `\t` a tab.
+    /// `with` as it is put in.
     fn replacement<'a>(&self, with: &'a str) -> Cow<'a, str> {
-        if !self.options.regex || !with.contains('\\') {
-            return Cow::Borrowed(with);
-        }
-        let mut out = String::with_capacity(with.len());
-        let mut chars = with.chars().peekable();
-        while let Some(ch) = chars.next() {
-            let meant = match (ch, chars.peek()) {
-                ('\\', Some('n')) => '\n',
-                ('\\', Some('t')) => '\t',
-                ('\\', Some('\\')) => '\\',
-                _ => {
-                    out.push(ch);
-                    continue;
-                }
-            };
-            chars.next();
-            out.push(meant);
-        }
-        Cow::Owned(out)
+        if self.options.regex { unescaped(with) } else { Cow::Borrowed(with) }
     }
 
     /// What takes the place of a match, with the groups filled in.
@@ -305,8 +308,10 @@ mod tests {
         assert_eq!(document.find_all(r"\n.*\{", regex()), [(at(4, 0), at(5, 6))]);
         // Without a word on the end of a line each of them is searched alone, and a backslash before an n is no such word.
         assert!(document.find_all(r"\{\s+", regex()).is_empty());
-        assert_eq!(over_lines(r"a\\n"), (r"a\\n".to_owned(), false));
-        assert_eq!(over_lines(r"\\\r\nä\"), (r"\\\nä\".to_owned(), true));
+        assert_eq!(pattern_over_lines(r"a\\n"), None);
+        assert_eq!(pattern_over_lines(r"\\\r\nä\").as_deref(), Some(r"\\\nä\"));
+        // A backslash and an n in plain text aren't one either.
+        assert!(!Finder::new(r"\n", FindOptions::default()).expect("a search").goes_over_lines());
     }
 
     #[test]
