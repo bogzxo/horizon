@@ -16,8 +16,11 @@ const DECLINATION: f32 = 10.0;
 const MOONRISE: f32 = -10.0;
 /// And at which the moon has its full light.
 const FULL_MOON: f32 = -14.0;
-/// Lux. The real one has 0.3 at most, which leaves half of a screen black.
-const MOON_LUX: f32 = 1.0;
+/// Lux of the full moon where it takes over from the twilight, about as much as the real one has.
+const RISING_LUX: f32 = 0.25;
+/// And high in the night, ten times the real one. A game is played by this light: with less of it the ground is black, and a
+/// lamp is so much brighter that it burns out what it lights.
+const MOON_LUX: f32 = 3.0;
 /// Degrees of the sun between which it is dusk or dawn. Lamps go on in there.
 const TWILIGHT: [f32; 2] = [-6.0, 3.0];
 
@@ -107,7 +110,7 @@ pub fn lamp(hours: f32, sky: &EnvironmentSky3D) -> SkyLamp {
         let light = [color.r, color.g, color.b].map(|part| part * sky.sun_intensity * past);
         return SkyLamp { to, light, size: 0.53, is_moon: false };
     }
-    let light = MOON_LUX * (0.25 + 0.75 * smooth(MOONRISE, FULL_MOON, up));
+    let light = RISING_LUX + (MOON_LUX - RISING_LUX) * smooth(MOONRISE, FULL_MOON, up);
     SkyLamp { to: -to, light: [0.72, 0.84, 1.0].map(|part| part * light), size: 1.1, is_moon: true }
 }
 
@@ -189,7 +192,7 @@ mod tests {
             let now = lamp(12.0 + minute as f32 / 60.0, &sky);
             assert!(!now.is_moon || now.to.y > 0.1, "{minute}");
             if now.is_moon && !was {
-                assert!(now.light[2] < 0.3 * MOON_LUX);
+                assert!(now.light[2] < 1.5 * RISING_LUX, "{minute}: {:?}", now.light);
             }
             was = now.is_moon;
         }
