@@ -1,7 +1,7 @@
 //! Ways over a ground.
 use glam::Vec3;
 use navmesh_rs::crowd::PathCorridor;
-use navmesh_rs::detour::{DefaultFilter, NavMeshQuery, StraightPathPoint};
+use navmesh_rs::detour::{DefaultFilter, NavMeshQuery, STRAIGHTPATH_END, StraightPathPoint};
 use navmesh_rs::{Error, Limits, Workspace};
 use serde::{Deserialize, Serialize};
 
@@ -198,15 +198,18 @@ impl<'a> Finder<'a> {
             return Ok(None);
         }
         self.corners.clear();
-        corridor.find_corners(&self.near, &mut self.corners, 2)?;
+        // The place where they are counts as one of the three, and so does a corner that they have just reached. Both are left out
+        // of what comes back.
+        corridor.find_corners(&self.near, &mut self.corners, 3)?;
         if let Some(next) = self.corners.first() {
             corridor.optimize_visibility(next.pos, figure.radius * AHEAD, &mut self.near, &self.filter)?;
         }
         way.pieces.clear();
         way.pieces.extend_from_slice(corridor.path());
         way.at = on;
-        let is_last = self.corners.len() <= 1;
-        let to = self.corners.first().map_or(way.end, |corner| Vec3::from_array(corner.pos));
+        let next = self.corners.first();
+        let is_last = next.is_none_or(|corner| corner.flags & STRAIGHTPATH_END != 0);
+        let to = next.map_or(way.end, |corner| Vec3::from_array(corner.pos));
         Ok(Some(Step { to, is_last, on }))
     }
 }
