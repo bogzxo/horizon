@@ -4053,11 +4053,15 @@ impl GameplayHost {
         while self.vm.deliver_started() {
             let ran = self.resume_tasks();
             self.or_later(ran, || Todo::Started)?;
-            // Those that lost or were late wait for nothing more.
-            let vm = &self.vm;
-            self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
+            self.forget_ended();
         }
         Ok(())
+    }
+
+    /// Takes out what waits for nothing more, as it lost in a `race` or was late.
+    pub(super) fn forget_ended(&mut self) {
+        let vm = &self.vm;
+        self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
     }
 
     /// Resumes what waited for the tasks that were delivered, in the order of the tasks.

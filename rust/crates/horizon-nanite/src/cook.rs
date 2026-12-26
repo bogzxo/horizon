@@ -1057,7 +1057,8 @@ mod tests {
         impl Told {
             fn goes_to(&self, share: f32, steps: usize) {
                 let mut shares = self.shares.lock().unwrap();
-                assert!(share >= shares.0, "from {} back to {share}", shares.0);
+                // Where a round begins is worked out in two ways, and the last digit may differ.
+                assert!(share >= shares.0 - 1.0e-6, "from {} back to {share}", shares.0);
                 let mut largest = self.largest.lock().unwrap();
                 *largest = largest.max((share - shares.0) / steps as f32);
                 shares.0 = share;
