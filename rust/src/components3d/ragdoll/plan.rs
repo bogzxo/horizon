@@ -58,6 +58,8 @@ pub struct Plan {
     pub head: Option<u32>,
     /// The two thighs, and how far they lean from each other at most, in radians.
     pub thighs: Option<([u8; 2], f32)>,
+    /// The upper arms, and the forearm on each of them. Nobody on four legs has any.
+    pub arms: [Option<(u8, Option<u8>)>; 2],
 }
 
 /// What a bone is, as far as its name says.
@@ -273,7 +275,7 @@ impl Room {
 
 impl Plan {
     pub fn of(rig: &Rig, anatomy: &Anatomy) -> Self {
-        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None };
+        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None, arms: [None; 2] };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -478,7 +480,13 @@ impl Plan {
         let mut legs = (0..).zip(&parts).filter(|(_, part)| limb(part) == Limb::Thigh);
         let thighs = legs.next().zip(legs.next()).filter(|((_, one), (_, other))| one.parent == other.parent);
         let thighs = thighs.map(|((one, _), (other, _))| ([one, other], SPLITS.to_radians()));
-        Self { parts, front, head, thighs }
+        let has_arms = !anatomy.four_legs;
+        let mut arms = (0..).zip(&parts).filter(|(_, part)| has_arms && limb(part) == Limb::UpperArm).map(|(upper, _)| {
+            let is_fore = |part: &Planned| part.parent == Some(upper) && limb(part) == Limb::Forearm;
+            (upper, (0..).zip(&parts).find(|(_, part)| is_fore(part)).map(|(fore, _)| fore))
+        });
+        let arms = [arms.next(), arms.next()];
+        Self { parts, front, head, thighs, arms }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is

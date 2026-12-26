@@ -85,6 +85,9 @@ pub struct Ragdoll3D {
     pub tone: f32,
     /// Seconds in which its muscles give way.
     pub tone_fade: f32,
+    /// How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. Set it to 0 for somebody
+    /// who can't any more.
+    pub brace: f32,
     /// How quickly its joints stop turning, by the second. With less of it the arms and legs fly about.
     pub damping: f32,
     /// How fast a limb turns at most when it goes limp, in radians a second. The clip may have moved it faster.
@@ -164,6 +167,7 @@ impl Default for Ragdoll3D {
             muscles: 0.0,
             tone: 0.25,
             tone_fade: 0.5,
+            brace: 0.2,
             damping: 8.0,
             most_spin: 10.0,
             friction: 0.6,
@@ -355,6 +359,8 @@ fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup,
         friction: ragdoll.friction,
         tone: ragdoll.tone,
         tone_fade: ragdoll.tone_fade,
+        brace: ragdoll.brace,
+        arms: plan.arms,
         damping: ragdoll.damping,
         layer: ragdoll.layer,
         mask: ragdoll.mask,
@@ -863,6 +869,37 @@ mod tests {
         };
         let (limp, stiff) = (folds(0.0), folds(1.0));
         assert!(stiff < limp * 0.4, "stiff {stiff}, limp {limp}");
+    }
+
+    #[test]
+    fn somebody_who_falls_reaches_for_the_ground_with_their_arms() {
+        let rig = rig();
+        let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+        let [chest, arms, hands] = [["Spine2"; 2], ["LeftArm", "RightArm"], ["LeftHand", "RightHand"]].map(|names| names.map(named));
+        // On the back, on the belly and to a side. Says how far the hands were ahead of the shoulders on the way down.
+        let ahead = |push: Vec3, brace: f32| {
+            let (mut world, _, figure) = world(0.0);
+            go_on(&mut world, 20);
+            let ragdoll = self::ragdoll(&mut world, figure);
+            (ragdoll.limp, ragdoll.brace) = (true, brace);
+            ragdoll.push(push * 70.0, Some(Vec3::Y * 1.4));
+            let mut most = f32::MIN;
+            for tick in 0..90 {
+                go_on(&mut world, 1);
+                let now = joints(&world, figure, 1.0);
+                if now[chest[0]].y < 0.5 {
+                    return most;
+                }
+                let way = |side: usize| (now[hands[side]] - now[arms[side]]).dot((push + Vec3::NEG_Y).normalize());
+                most = if tick < 20 { most } else { most.max((way(0) + way(1)) * 0.5) };
+            }
+            panic!("pushed by {push} it doesn't fall");
+        };
+        for push in [Vec3::Z, Vec3::NEG_Z, Vec3::new(0.8, 0.0, 0.6)] {
+            let [limp, braces] = [0.0, 0.2].map(|brace| ahead(push, brace));
+            println!("pushed by {push} the hands are {limp} m ahead when it is limp, and {braces} m when it braces itself");
+            assert!(braces > limp + 0.1 && braces > 0.25, "pushed by {push}: {limp} m limp, {braces} m braced");
+        }
     }
 
     #[test]
