@@ -17,12 +17,13 @@ use rapier3d::dynamics::{CoefficientCombineRule, RigidBody, RigidBodyBuilder, Ri
 use rapier3d::geometry::{Aabb, Collider, ColliderBuilder, ColliderHandle, Group as Layers, InteractionGroups};
 use rapier3d::math::Pose;
 use rapier3d::parry::bounding_volume::BoundingVolume;
-use rapier3d::parry::query::{ShapeCastOptions, cast_shapes, distance};
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::pipeline::{ActiveEvents, QueryFilter};
 
 use crate::character::MASS;
 use crate::convert::{quat, vec3, vector};
 use crate::floats::{Afloat, Part};
+use crate::scaled::{cast_shapes, distance};
 use crate::shapes::{Built, Fragments3D, ShapeRegistry, SharedData};
 use crate::solver::{Kind, Record, Source, State, rapier};
 use crate::{ALL_LAYERS, Physics3D, ShapeKey};
@@ -325,6 +326,7 @@ impl Breakable {
                     scale: broken.scale,
                     hull: true,
                     carried: false,
+                    of_body: false,
                     piece: Some(piece as u16),
                 };
                 Some(((*handle)?, built))
@@ -753,7 +755,7 @@ impl State {
                     };
                     let cast = rapier(|| {
                         let (from, to) = (vector(velocity), vector(their));
-                        cast_shapes(&position, from, collider.shape(), hit.position(), to, hit.shape(), options)
+                        cast_shapes((&position, from, collider.shape()), (hit.position(), to, hit.shape()), options)
                     });
                     let Ok(Some(cast)) = cast else { continue };
                     let way = vec3(position.rotation * cast.normal1);
@@ -852,7 +854,7 @@ impl State {
                     compute_impact_geometry_on_penetration: true,
                 };
                 let still = vector(Vec3::ZERO);
-                let cast = rapier(|| cast_shapes(&position, vector(wanted), collider.shape(), hit.position(), still, hit.shape(), options));
+                let cast = rapier(|| cast_shapes((&position, vector(wanted), collider.shape()), (hit.position(), still, hit.shape()), options));
                 let Ok(Some(cast)) = cast else { continue };
                 let way = vec3(position.rotation * cast.normal1);
                 let at = vec3(position * cast.witness1);
@@ -1359,7 +1361,7 @@ impl State {
         let holds = |shape: &rapier3d::geometry::SharedShape| {
             let space = shape.compute_aabb(&pose).loosened(HELD);
             queries.intersect_aabb_conservative(space).any(|(_, other)| {
-                distance(&pose, &**shape, other.position(), other.shape()).is_ok_and(|far| far.distance <= HELD)
+                distance((&pose, &**shape), (other.position(), other.shape())).is_ok_and(|far| far <= HELD)
             })
         };
         rapier(|| shapes.iter().map(|shape| shape.as_ref().is_some_and(holds)).collect())

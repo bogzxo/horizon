@@ -22,12 +22,13 @@ use rapier3d::geometry::{Collider, ColliderHandle, InteractionGroups, Ray};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::na::ComplexField;
 use rapier3d::parry::bounding_volume::BoundingVolume;
-use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastHit};
+use rapier3d::parry::query::ShapeCastHit;
 use rapier3d::parry::shape::{Capsule, Shape};
 use rapier3d::pipeline::QueryFilter;
 
 use crate::convert::{quat, vec3, vector};
 use crate::near::Near;
+use crate::scaled::Shapes;
 use crate::solver::{Sim, State, cast_to, rapier};
 use crate::{CharacterBody3D, CharacterState3D};
 
@@ -646,7 +647,7 @@ impl State {
             let only = |other: ColliderHandle, _: &Collider| other == hit.handle;
             let sim = &mut self.sim;
             let mut queries = sim.broad.as_query_pipeline_mut(
-                &DefaultQueryDispatcher,
+                &Shapes,
                 &mut sim.bodies,
                 &mut sim.colliders,
                 QueryFilter::default().predicate(&only),

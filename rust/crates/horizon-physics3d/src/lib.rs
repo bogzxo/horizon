@@ -35,6 +35,7 @@ mod query;
 mod quiet_tests;
 mod ragdoll;
 mod round;
+mod scaled;
 mod scene;
 mod shapes;
 mod snapshot;
