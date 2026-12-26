@@ -386,14 +386,16 @@ fn sources(source: &Stand, body: &Body, target: &Stand, own: &Body) -> BTreeMap<
     found
 }
 
-/// Holds each foot still for as long as it stands, and lets it go again within a moment.
+/// Holds each foot still for as long as it stands, and lets it go again within a moment. With the heel up it stands on the
+/// toes, and the ankle goes on.
 fn hold_feet(frames: &mut [Frame], apart: f32, target: &Stand) {
     for side in 0..2 {
-        let mut feet: Vec<Vec3> = frames.iter().map(|frame| frame.feet[side]).collect();
+        let tip = |frame: &Frame| frame.tips[side].map_or(Vec3::ZERO, |(way, share)| way * share);
+        let mut feet: Vec<Vec3> = frames.iter().map(|frame| frame.feet[side] + tip(frame)).collect();
         let low = target.ground + target.ankle + LOW * target.leg;
         let stands: Vec<bool> = (0..feet.len()).map(|at| is_slow(&feet, at, apart, target) && feet[at].y < low).collect();
         hold(&mut feet, &stands, apart);
-        frames.iter_mut().zip(feet).for_each(|(frame, foot)| frame.feet[side] = foot);
+        frames.iter_mut().zip(feet).for_each(|(frame, foot)| frame.feet[side] = foot - tip(frame));
     }
 }
 
