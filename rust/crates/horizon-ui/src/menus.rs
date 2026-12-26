@@ -2181,6 +2181,12 @@ impl CommandPalette {
         n.clamp(1, self.max_visible)
     }
 
+    /// The part of its place that it fills: as tall as its rows, whatever room it was given.
+    fn panel(&self, bounds: Rect) -> Rect {
+        let height = 56.0 + self.visible_rows() as f32 * self.row_h;
+        Rect::new(bounds.x, bounds.y, bounds.width, height.min(bounds.height))
+    }
+
     fn list_rect(&self, bounds: Rect) -> Rect {
         let top = bounds.y + 48.0;
         let h = self.visible_rows() as f32 * self.row_h;
@@ -2469,7 +2475,7 @@ impl Widget for CommandPalette {
         if alpha <= 0.0 {
             return;
         }
-        let b = ctx.bounds;
+        let b = self.panel(ctx.bounds);
         let middle = b.center();
         let matrix = glam::Affine2::from_scale_angle_translation(
             Vec2::splat(scale),
@@ -2765,7 +2771,7 @@ impl Widget for CommandPalette {
                     ctx.focus();
                     ctx.consume();
                     ctx.redraw();
-                } else if !rect_contains(ctx.bounds, p.position) {
+                } else if !rect_contains(self.panel(ctx.bounds), p.position) {
                     self.close();
                     ctx.emit(Action::Custom("dismiss".into()));
                     ctx.consume();

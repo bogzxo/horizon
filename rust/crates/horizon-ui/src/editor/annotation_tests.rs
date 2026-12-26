@@ -56,6 +56,33 @@ fn inks_above(ed: &CodeEditor, bounds: Rect, y: f32) -> std::collections::BTreeS
         .map(|l| part(l, "start: ["))
         .collect()
 }
+/// How many shapes go from one side of the editor to the other.
+fn as_wide_as_the_editor(ed: &CodeEditor) -> usize {
+    let mut canvas = Canvas::new();
+    ed.paint(&mut Paint {
+        canvas: &mut canvas,
+        font: &Font::mono(),
+        theme: &crate::Theme::dark(),
+        bounds: view(),
+        viewport: view(),
+        scale: 1.,
+        focused: true,
+        hovered: false,
+        pressed: false,
+        enabled: true,
+    });
+    canvas.quad_geometry().filter(|(_, quad)| quad.width > view().width * 0.9).count()
+}
+#[test]
+fn an_editor_in_a_field_has_no_frame_of_its_own() {
+    let mut ed = CodeEditor::new("one line");
+    ed.line_numbers = false;
+    ed.set_minimap(false);
+    ed.set_gutter_interactive(false);
+    assert!(as_wide_as_the_editor(&ed) > 1);
+    ed.set_in_a_field(true);
+    assert_eq!(as_wide_as_the_editor(&ed), 1, "only the background is left");
+}
 fn pointer(ed: &mut CodeEditor, phase: Phase, point: Vec2) {
     ed.event(
         &mut context(view()),

@@ -226,3 +226,21 @@ fn disabled_neighbors_and_page_navigation_use_the_same_rows_as_clicks() {
     rig.click(at);
     assert!(rig.actions().contains(&Action::Command(9)));
 }
+
+/// Three rows in a place for ten: what is below them isn't part of the list, neither to look at nor to press on.
+#[test]
+fn a_list_with_few_rows_is_only_as_tall_as_they_are() {
+    let rows = ["Undo", "Redo", "Cut"].map(|name| Choice::new(name, name));
+    let mut rig = Rig::new(CommandPalette::new("Edit", rows.to_vec()), Vec2::new(500., 400.));
+    rig.ui.set_modal(rig.id, true);
+    for _ in 0..60 {
+        rig.ui.update(&InputState::default(), SCREEN, DT);
+    }
+    let corner = rig.ui.bounds(rig.id).unwrap().min();
+    let list = rig.ui.get::<CommandPalette>(rig.id).unwrap();
+    assert_eq!(list.shown().count(), 3);
+    rig.click(corner + Vec2::new(200., 48. + 3. * 36. + 4.));
+    assert_eq!(rig.actions(), [], "the lower edge belongs to the list");
+    rig.click(corner + Vec2::new(200., 48. + 3. * 36. + 40.));
+    assert!(rig.actions().contains(&Action::Custom("dismiss".into())));
+}

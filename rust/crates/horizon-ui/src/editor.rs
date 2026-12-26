@@ -285,6 +285,7 @@ pub struct CodeEditor {
     bracket_scope_guides: bool,
     column_selection: bool,
     highlight_todos: bool,
+    in_a_field: bool,
     lenses: Vec<CodeLensItem>,
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
     lines_under_lenses: Vec<usize>,
@@ -575,6 +576,7 @@ impl CodeEditor {
             bracket_scope_guides: true,
             column_selection: false,
             highlight_todos: true,
+            in_a_field: false,
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
             hovered_lens: None,
@@ -1143,6 +1145,11 @@ impl CodeEditor {
     }
     pub fn set_highlight_todos(&mut self, enabled: bool) {
         self.highlight_todos = enabled;
+    }
+    /// For a field with a frame of its own, such as the one of a message: no second frame inside it, and no light band
+    /// behind the line of the caret.
+    pub fn set_in_a_field(&mut self, in_a_field: bool) {
+        self.in_a_field = in_a_field;
     }
     pub fn tab_size(&self) -> usize {
         self.tab_size
@@ -3326,7 +3333,9 @@ impl Widget for CodeEditor {
                 });
             }
         }
-        ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+        if !self.in_a_field {
+            ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+        }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
         let visible_count =
@@ -3442,7 +3451,7 @@ impl Widget for CodeEditor {
                             && line <= d.range.end.line
                     });
                 let told = self.problem_text && error_line != Some(line + 1);
-                if line == caret.line && (!has_error_diag || told) {
+                if line == caret.line && !self.in_a_field && (!has_error_diag || told) {
                     canvas.fill_rect(
                         Rect::new(origin_x, y, text_viewport.width, row_h),
                         theme.text.with_alpha(0.035),
