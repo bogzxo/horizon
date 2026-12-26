@@ -5,7 +5,9 @@
 use regex::RegexBuilder;
 use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
+mod carets;
 mod lines;
 mod typing;
 pub use lines::LetterCase;
@@ -227,9 +229,34 @@ pub struct TextDocument {
     dirty_from_line: Option<usize>,
     dirty_tracker: Option<(usize, usize, usize)>, // (min_start, min_tail, initial_lines)
     pending_edit: Option<(usize, usize, usize)>,  // (min_start, min_tail, initial_lines)
-    box_from: TextPosition,
-    box_to: TextPosition,
+    box_from: BoxCorner,
+    box_to: BoxCorner,
+    /// The caret and how many others there are, while they are those of the box.
     box_made: Option<(TextPosition, usize)>,
+}
+
+/// A corner of a box that is selected. Its column is the one that is seen, so tabs and wide letters count as what they
+/// take, and it can lie to the right of where a line ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoxCorner {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// The column after `letter`, which is seen at `column`.
+fn after(column: usize, letter: &str, tab_size: usize) -> usize {
+    match letter {
+        "\t" => column + tab_size - column % tab_size,
+        _ => column + letter.width().clamp(1, 2),
+    }
+}
+
+/// How many columns `text` takes from the start of a line.
+fn columns_of(text: &str, tab_size: usize) -> usize {
+    if text.bytes().all(|byte| byte.is_ascii() && byte != b'\t') {
+        return text.len();
+    }
+    text.graphemes(true).fold(0, |column, letter| after(column, letter, tab_size))
 }
 
 impl Default for TextDocument {
@@ -403,6 +430,21 @@ fn map_inside(old: &str, new: &str, offset: usize) -> (usize, bool) {
     }
     (head + line_start + column, true)
 }
+
+/// The first line of a change and how many lines behind it stay, for `old` lines at `start` of `count` that `new`
+/// lines take the place of. A range from its first line to its last can't say that there is none, so where whole
+/// lines come or go the line below them belongs to it, or the one above at the end of the text.
+fn with_a_line(start: usize, old: usize, new: usize, count: usize) -> (usize, usize) {
+    let below = count.saturating_sub(start + old);
+    if old > 0 && new > 0 {
+        (start, below)
+    } else if below > 0 {
+        (start, below - 1)
+    } else {
+        (start.saturating_sub(1), 0)
+    }
+}
+
 impl TextDocument {
     pub fn new() -> Self {
         Self {
@@ -437,8 +479,8 @@ impl TextDocument {
             dirty_from_line: None,
             dirty_tracker: None,
             pending_edit: None,
-            box_from: TextPosition::default(),
-            box_to: TextPosition::default(),
+            box_from: BoxCorner::default(),
+            box_to: BoxCorner::default(),
             box_made: None,
         }
     }
@@ -1048,10 +1090,10 @@ impl TextDocument {
             new_count as isize - old_count as isize,
         );
         let cur_len = self.lines.len();
-        let tail = cur_len.saturating_sub(start_line + old_count);
+        let (first, tail) = with_a_line(start_line, old_count, new_count, cur_len);
         self.pending_edit = Some(match self.pending_edit {
-            Some((ms, mt, init)) => (ms.min(start_line), mt.min(tail), init),
-            None => (start_line, tail, cur_len),
+            Some((ms, mt, init)) => (ms.min(first), mt.min(tail), init),
+            None => (first, tail, cur_len),
         });
     }
     fn note_edit(&mut self, start_line: usize, old_end_line: usize, new_end_line: usize) {
@@ -1490,6 +1532,12 @@ impl TextDocument {
         }
         self.group_depth += 1;
     }
+    /// Like [`begin_undo_group`](Self::begin_undo_group), but the changes belong to the step that was made last, as the
+    /// next part of a drag that writes a value again and again. A new step where there is none, or right after an undo.
+    pub fn continue_undo_group(&mut self) {
+        self.begin_undo_group();
+        self.group_recorded |= !self.undo.is_empty() && self.redo.is_empty();
+    }
     pub fn end_undo_group(&mut self) {
         self.group_depth = self.group_depth.saturating_sub(1);
         if self.group_depth == 0 {
@@ -1497,12 +1545,13 @@ impl TextDocument {
             self.last_kind = EditKind::Other;
         }
     }
-    fn record(&mut self, kind: EditKind) {
+    /// Begins a step of undo, unless the change belongs to the last one. Returns whether it did.
+    fn record(&mut self, kind: EditKind) -> bool {
         if self.batching || self.group_recorded {
-            return;
+            return false;
         }
         if kind != EditKind::Other && kind == self.last_kind && !self.undo.is_empty() {
-            return;
+            return false;
         }
         self.group_recorded = self.group_depth > 0;
         self.undo.push(Snapshot {
@@ -1518,6 +1567,7 @@ impl TextDocument {
         }
         self.redo.clear();
         self.last_kind = kind;
+        true
     }
 
     fn record_single_line(&mut self, line: usize) {
@@ -1562,18 +1612,22 @@ impl TextDocument {
         lines: &mut Vec<String>,
         deltas: &[LineDelta],
         mut inverse: Option<&mut Vec<LineDelta>>,
-    ) -> EditRange {
+    ) -> (EditRange, usize) {
         if deltas.is_empty() {
             let end = lines.len().saturating_sub(1);
-            return EditRange {
+            let all = EditRange {
                 start_line: 0,
                 old_end_line: end,
                 new_end_line: end,
             };
+            return (all, end);
         }
         let initial_len = lines.len();
         let mut min_start = usize::MAX;
         let mut min_tail = usize::MAX;
+        // The same without the line beside whole lines that come or go.
+        let mut bare_start = usize::MAX;
+        let mut bare_tail = usize::MAX;
 
         for delta in deltas.iter().rev() {
             let start = delta.start_line;
@@ -1581,9 +1635,11 @@ impl TextDocument {
             let old_lines = &delta.old_lines;
 
             let cur_len = lines.len();
-            let tail = cur_len.saturating_sub(start + new_count);
-            min_start = min_start.min(start);
+            let (first, tail) = with_a_line(start, new_count, old_lines.len(), cur_len);
+            min_start = min_start.min(first);
             min_tail = min_tail.min(tail);
+            bare_start = bare_start.min(start);
+            bare_tail = bare_tail.min(cur_len.saturating_sub(start + new_count));
 
             if let Some(inv) = inverse.as_deref_mut() {
                 let current = if new_count == 0 {
@@ -1611,17 +1667,15 @@ impl TextDocument {
             }
         }
 
-        if min_start == usize::MAX {
-            min_start = 0;
-            min_tail = lines.len().saturating_sub(1);
-        }
         let old_end = initial_len.saturating_sub(1 + min_tail).max(min_start);
         let new_end = lines.len().saturating_sub(1 + min_tail).max(min_start);
-        EditRange {
+        let range = EditRange {
             start_line: min_start,
             old_end_line: old_end,
             new_end_line: new_end,
-        }
+        };
+        let after = initial_len.min(lines.len()).saturating_sub(bare_tail).max(bare_start);
+        (range, after.saturating_sub(1))
     }
 
     pub fn undo(&mut self) {
@@ -1630,7 +1684,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let redo = Snapshot {
             step_id: step.step_id,
@@ -1656,7 +1710,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
@@ -1667,7 +1721,7 @@ impl TextDocument {
             return;
         };
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
-        let range =
+        let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
         let undo = Snapshot {
             step_id: step.step_id,
@@ -1693,7 +1747,7 @@ impl TextDocument {
         self.splices = None;
         self.record_line_change(
             self.version,
-            range.old_end_line.min(range.new_end_line),
+            after,
             range.new_end_line as isize - range.old_end_line as isize,
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
@@ -1965,9 +2019,18 @@ impl TextDocument {
         self.touch();
     }
 
+    /// Whether the caret stands where the text ends in the direction of `to`. A key that deletes does nothing there, and
+    /// makes no step to undo either, which would end what can be redone.
+    fn has_nothing_to_delete(&self, to: TextPosition) -> bool {
+        to == self.caret && !self.has_selection()
+    }
+
     pub fn backspace(&mut self) {
         if !self.extra_carets.is_empty() && !self.batching {
             self.backspace_at_every();
+            return;
+        }
+        if self.has_nothing_to_delete(self.step(self.caret, -1)) {
             return;
         }
         self.record(EditKind::Deleting);
@@ -2018,6 +2081,9 @@ impl TextDocument {
             self.delete_at_every();
             return;
         }
+        if self.has_nothing_to_delete(self.step(self.caret, 1)) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let to = self.step(self.caret, 1);
@@ -2045,6 +2111,9 @@ impl TextDocument {
         self.delete_word_to(self.word_end_from(self.caret));
     }
     fn delete_word_to(&mut self, target: TextPosition) {
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let (from, to) = if target < self.caret {
@@ -2067,15 +2136,14 @@ impl TextDocument {
             self.edit_at_every(EditKind::Deleting, |d| d.delete_to_line_edge(forward));
             return;
         }
+        let line = self.caret.line;
+        let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
+        let target = if edge == self.caret { self.step(self.caret, if forward { 1 } else { -1 }) } else { edge };
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Other);
         if !self.delete_selection_raw() {
-            let line = self.caret.line;
-            let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
-            let target = if edge == self.caret {
-                self.step(self.caret, if forward { 1 } else { -1 })
-            } else {
-                edge
-            };
             let (from, to) = (target.min(self.caret), target.max(self.caret));
             self.delete_raw(from, to);
             self.caret = from;
@@ -2086,7 +2154,6 @@ impl TextDocument {
         self.touch();
     }
     pub fn kill_to_line_end(&mut self) -> String {
-        self.record(EditKind::Other);
         let line_len = self.lines[self.caret.line].len();
         let to = if self.caret.column < line_len {
             TextPosition::new(self.caret.line, line_len)
@@ -2095,6 +2162,7 @@ impl TextDocument {
         };
         let killed = self.text_between(self.caret, to);
         if !killed.is_empty() {
+            self.record(EditKind::Other);
             self.delete_raw(self.caret, to);
             self.anchor = self.caret;
             self.preferred_column = self.grapheme_column(self.caret);
@@ -2103,7 +2171,12 @@ impl TextDocument {
         }
         killed
     }
+    /// Swaps the letters on both sides of every caret.
     pub fn transpose(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Other, Self::transpose);
+            return;
+        }
         let line_idx = self.caret.line;
         let line = &self.lines[line_idx];
         let col = self.caret.column;
@@ -3307,7 +3380,8 @@ impl TextDocument {
     }
 
     fn edit_at_every(&mut self, kind: EditKind, mut f: impl FnMut(&mut TextDocument)) {
-        self.record(kind);
+        let (last_kind, redo) = (self.last_kind, std::mem::take(&mut self.redo));
+        let is_new = self.record(kind);
         let mut all = self.all_carets_with_primary();
         all.sort_by(|a, b| {
             b.0.start()
@@ -3389,6 +3463,16 @@ impl TextDocument {
 
         self.set_carets_preserving_primary(placed);
         self.preferred_column = self.grapheme_column(self.caret);
+        if self.pending_edit.is_none() {
+            // None of them found anything to change, so there is nothing to undo either.
+            if is_new {
+                self.undo.pop();
+                self.group_recorded = false;
+            }
+            self.redo = redo;
+            self.last_kind = last_kind;
+            return;
+        }
         self.last_kind = kind;
         self.touch();
     }
@@ -3652,57 +3736,77 @@ impl TextDocument {
         self.preferred_column = self.grapheme_column(self.caret);
     }
 
-    pub fn select_column(&mut self, from: TextPosition, to: TextPosition) {
-        // Project the raw byte columns to every row before snapping. Pre-clamping
-        // the far corner to a char boundary can collapse a non-empty box.
-        let limit = |p: TextPosition| {
-            let line = p.line.min(self.lines.len() - 1);
-            TextPosition::new(line, p.column.min(self.lines[line].len()))
-        };
-        self.box_select(limit(from), limit(to));
+    /// Where `at` is seen.
+    pub fn corner_of(&self, at: TextPosition, tab_size: usize) -> BoxCorner {
+        let at = self.snap_grapheme(at, false);
+        BoxCorner { line: at.line, column: columns_of(&self.lines[at.line][..at.column], tab_size.max(1)) }
     }
 
-    pub fn extend_box(&mut self, down: i32, across: i32) {
-        if self.box_made != Some((self.caret, self.extra_carets.len())) {
-            self.box_from = self.anchor;
-            self.box_to = self.caret;
+    /// The place in the text that is seen nearest to a corner.
+    fn at_corner(&self, corner: BoxCorner, tab_size: usize) -> TextPosition {
+        let line = &self.lines[corner.line];
+        let mut column = 0;
+        for (at, letter) in line.grapheme_indices(true) {
+            let next = after(column, letter, tab_size);
+            if next > corner.column {
+                let is_nearer = corner.column - column > next - corner.column;
+                return TextPosition::new(corner.line, at + if is_nearer { letter.len() } else { 0 });
+            }
+            column = next;
         }
-        let line =
-            ((self.box_to.line as isize + down as isize).max(0) as usize).min(self.lines.len() - 1);
-        let lo = self.box_from.line.min(line);
-        let hi = self.box_from.line.max(line);
-        let mut longest = 0usize;
-        for at in lo..=hi {
-            longest = longest.max(self.lines[at].len());
+        TextPosition::new(corner.line, line.len())
+    }
+
+    /// Selects the same columns in every line from `from` to `to`, with a caret on the side of `to`. A line that ends
+    /// before the box is left out, unless all of them do.
+    pub fn select_box(&mut self, from: BoxCorner, to: BoxCorner, tab_size: usize) {
+        let (tab_size, last) = (tab_size.max(1), self.lines.len() - 1);
+        let from = BoxCorner { line: from.line.min(last), ..from };
+        let to = BoxCorner { line: to.line.min(last), ..to };
+        let left = from.column.min(to.column);
+        let lines = from.line.min(to.line)..=from.line.max(to.line);
+        let reach = |line: &usize| left == 0 || columns_of(&self.lines[*line], tab_size) >= left;
+        let mut all: Vec<_> = lines.clone().filter(reach).collect();
+        if all.is_empty() {
+            all.extend(lines);
         }
-        let max_col = longest.max(self.box_from.column);
-        let col = ((self.box_to.column as isize + across as isize).max(0) as usize).min(max_col);
-        self.box_to = TextPosition::new(line, col);
-        self.box_select(self.box_from, self.box_to);
+        if to.line < from.line {
+            all.reverse();
+        }
+        let row = |line| {
+            let (caret, anchor) = (self.at_corner(BoxCorner { line, ..to }, tab_size), self.at_corner(BoxCorner { line, ..from }, tab_size));
+            TextSelection::new(caret, anchor)
+        };
+        let mut all: Vec<_> = all.into_iter().map(row).collect();
+        let Some(main) = all.pop() else { return };
+        (self.caret, self.anchor, self.extra_carets) = (main.caret, main.anchor, all);
+        self.preferred_column = self.grapheme_column(self.caret);
+        (self.box_from, self.box_to) = (from, to);
         self.box_made = Some((self.caret, self.extra_carets.len()));
     }
 
-    fn box_select(&mut self, from: TextPosition, to: TextPosition) {
-        self.extra_carets.clear();
-        let step: isize = if to.line >= from.line { 1 } else { -1 };
-        let mut line = from.line as isize;
-        let target = to.line as isize;
-        while line != target {
-            let l = line as usize;
-            let len = self.lines[l].len();
-            let (c, a) = self.snap_selection(
-                TextPosition::new(l, to.column.min(len)),
-                TextPosition::new(l, from.column.min(len)),
-            );
-            self.extra_carets.push(TextSelection::new(c, a));
-            line += step;
+    /// The box that is selected, from where it started to where the carets are. What is selected otherwise counts as the
+    /// box between its two ends.
+    pub fn selected_box(&self, tab_size: usize) -> (BoxCorner, BoxCorner) {
+        if self.box_made == Some((self.caret, self.extra_carets.len())) {
+            return (self.box_from, self.box_to);
         }
-        let last_len = self.lines[to.line].len();
-        (self.caret, self.anchor) = self.snap_selection(
-            TextPosition::new(to.line, to.column.min(last_len)),
-            TextPosition::new(to.line, from.column.min(last_len)),
-        );
-        self.preferred_column = self.grapheme_column(self.caret);
+        (self.corner_of(self.anchor, tab_size), self.corner_of(self.caret, tab_size))
+    }
+
+    /// Makes the box higher by `down` lines and wider by `across` columns, on the side where the carets are.
+    pub fn extend_box(&mut self, down: isize, across: isize, tab_size: usize) {
+        let tab_size = tab_size.max(1);
+        let (from, to) = self.selected_box(tab_size);
+        let line = to.line.saturating_add_signed(down).min(self.lines.len() - 1);
+        let mut column = to.column;
+        if across != 0 {
+            // No further than the longest line of the box goes.
+            let lines = &self.lines[from.line.min(line)..=from.line.max(line)];
+            let longest = lines.iter().map(|text| columns_of(text, tab_size)).max().unwrap_or(0);
+            column = column.saturating_add_signed(across).min(longest.max(from.column));
+        }
+        self.select_box(from, BoxCorner { line, column }, tab_size);
     }
 
     pub fn selected_text_of_every(&self) -> String {
@@ -4232,6 +4336,37 @@ mod tests {
         assert_eq!(d.text(), "damage: 1, damage: 2");
     }
 
+    /// Backspace at the start of a file ended what could be redone.
+    #[test]
+    fn a_key_that_deletes_nothing_is_no_step() {
+        let keys: [(&str, fn(&mut TextDocument)); 6] = [
+            ("backspace", TextDocument::backspace),
+            ("the word before", |text| text.delete_word(-1)),
+            ("to the start of the line", |text| text.delete_to_line_edge(false)),
+            ("delete", TextDocument::delete),
+            ("the word after", |text| text.delete_word(1)),
+            ("to the end of the line", |text| drop(text.kill_to_line_end())),
+        ];
+        for (at, (name, key)) in keys.into_iter().enumerate() {
+            let mut text = TextDocument::from_text("one\ntwo");
+            text.type_char('x');
+            text.undo();
+            let edge = if at < 3 { TextPosition::new(0, 0) } else { TextPosition::new(1, 3) };
+            text.move_to(edge, false);
+            let version = text.version();
+            key(&mut text);
+            assert_eq!((text.text().as_str(), text.version()), ("one\ntwo", version), "{name}");
+            assert!(!text.can_undo() && text.can_redo(), "{name}");
+            // What is selected goes there too.
+            text.move_to(TextPosition::new(0, 3), false);
+            text.move_to(edge, true);
+            if at != 5 {
+                key(&mut text);
+                assert_eq!(text.text(), if at < 3 { "\ntwo" } else { "one" }, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn typing_goes_in_at_every_caret_and_one_undo_takes_it_all_back() {
         let mut d = doc("jab: 5,\nkick: 7,\nsweep: 9,", 0, 3);
@@ -4291,7 +4426,7 @@ mod tests {
         type_text(&mut d, ";");
         assert_eq!(d.text(), "a;\nbb;\nccc;");
 
-        d.select_column(TextPosition::new(0, 0), TextPosition::new(2, 1));
+        d.select_box(BoxCorner { line: 0, column: 0 }, BoxCorner { line: 2, column: 1 }, 4);
         type_text(&mut d, "#");
         assert_eq!(d.text(), "#;\n#b;\n#cc;");
     }

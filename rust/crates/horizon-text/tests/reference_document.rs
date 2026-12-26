@@ -15,12 +15,16 @@
 //! - Soft wrap is not a document concern in Rust; see `horizon-ui/tests/reference_editor.rs`.
 
 use horizon_text::{
-    EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextMatch, TextPosition,
+    BoxCorner, EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextMatch, TextPosition,
     TextSelection,
 };
 
 fn pos(line: usize, column: usize) -> TextPosition {
     TextPosition::new(line, column)
+}
+
+fn corner(line: usize, column: usize) -> BoxCorner {
+    BoxCorner { line, column }
 }
 
 /// C# `Doc(text, line, column)`.
@@ -447,7 +451,7 @@ fn a_selection_split_into_line_ends_and_a_column_each_type_on_every_line() {
     type_text(&mut d, ";");
     assert_eq!(d.text(), "a;\nbb;\nccc;");
 
-    d.select_column(pos(0, 0), pos(2, 1));
+    d.select_box(corner(0, 0), corner(2, 1), 4);
     type_text(&mut d, "#");
     assert_eq!(d.text(), "#;\n#b;\n#cc;");
 }
@@ -799,11 +803,56 @@ fn vertical_moves_and_box_selections_preserve_valid_carets() {
     d.move_vertically(1, false);
     // Two graphemes in: 'a' (1 byte) and 👍🏽 (8 bytes).
     assert_eq!(d.caret(), pos(1, 9));
-    d.select_column(pos(0, 1), pos(1, 3));
+    d.select_box(corner(0, 1), corner(1, 3), 4);
     assert_eq!(d.selected_text(), "👍🏽");
     assert_eq!(d.extra_carets().len(), 1);
     d.backspace();
     assert_eq!(d.text(), "a\naz");
+}
+
+#[test]
+fn a_box_takes_the_columns_that_are_seen() {
+    // With tabs of four, every `=` is seen at the ninth column, and each is at another byte.
+    let mut d = TextDocument::from_text("name\t= 1\ngrößen\t= 2\nx\t\t= 3\n漢字漢\t= 4");
+    d.select_box(corner(0, 8), corner(3, 9), 4);
+    assert_eq!(d.selected_text_of_every(), "=\n=\n=\n=");
+    type_text(&mut d, ":");
+    assert_eq!(d.text(), "name\t: 1\ngrößen\t: 2\nx\t\t: 3\n漢字漢\t: 4");
+}
+
+#[test]
+fn a_line_that_ends_before_the_box_is_left_out_of_it() {
+    let mut d = TextDocument::from_text("longer\nno\nlonger");
+    d.select_box(corner(0, 4), corner(2, 9), 4);
+    assert_eq!((d.caret_count(), d.caret()), (2, pos(2, 6)));
+    d.backspace();
+    assert_eq!(d.text(), "long\nno\nlong");
+    // Where no line reaches the box, each has a caret at its end.
+    d.select_box(corner(0, 9), corner(2, 9), 4);
+    type_text(&mut d, ";");
+    assert_eq!(d.text(), "long;\nno;\nlong;");
+}
+
+#[test]
+fn a_box_grows_with_the_keys_and_keeps_its_column_over_short_lines() {
+    let mut d = doc("abcdef\n\nabcdef\nabcdef", 0, 2);
+    d.extend_box(0, 2, 4);
+    assert_eq!(d.selected_text(), "cd");
+    d.extend_box(1, 0, 4);
+    d.extend_box(1, 0, 4);
+    assert_eq!((d.caret_count(), d.caret()), (2, pos(2, 4)), "the empty line has none");
+    d.extend_box(0, -1, 4);
+    assert_eq!(d.selected_text_of_every(), "c\nc");
+    d.extend_box(-2, 0, 4);
+    assert_eq!((d.caret_count(), d.selected_text().as_str()), (1, "c"));
+    // It goes no further than the longest line, so the way back starts at once.
+    d.extend_box(0, 40, 4);
+    d.extend_box(0, -1, 4);
+    assert_eq!(d.selected_text(), "cde");
+    // After another move the box starts anew.
+    d.move_to(pos(3, 1), false);
+    d.extend_box(-1, 1, 4);
+    assert_eq!(d.selected_text_of_every(), "b\nb");
 }
 
 #[test]
@@ -1041,4 +1090,151 @@ fn views_of_the_same_text_change_places() {
     a.swap_view(&mut b);
     assert_eq!((a.caret(), a.anchor()), (pos(2, 4), pos(1, 0)));
     assert_eq!(b.caret(), pos(0, 1));
+}
+
+/// What a text says about its change from `old`, at version `since`: the lines outside of the range are as they were,
+/// and a place that is followed line by line ends up at the same text.
+fn assert_told(d: &TextDocument, old: &[String], since: u64, what: &str) {
+    let new = d.lines();
+    let all = d.lines_changed_since(since, old.len());
+    let last = d.recent_edit().filter(|_| d.version() == since + 1);
+    assert!(all.is_some() || d.version() == since, "{what}: nothing is said");
+    for edit in all.into_iter().chain(last).filter(|_| d.version() != since) {
+        let EditRange { start_line, old_end_line, new_end_line } = edit;
+        assert!(start_line <= old_end_line && start_line <= new_end_line, "{what}: {edit:?}");
+        assert!(old_end_line < old.len() && new_end_line < new.len(), "{what}: {edit:?}");
+        assert_eq!(old[..start_line], new[..start_line], "{what}: {edit:?} above");
+        assert_eq!(old[old_end_line + 1..], new[new_end_line + 1..], "{what}: {edit:?} below");
+        for line in (0..start_line).chain(old_end_line + 1..old.len()) {
+            let mut place = line;
+            for (after, by) in d.line_changes_since(since).expect("a short history") {
+                if place > after {
+                    place = place.saturating_add_signed(by).max(after);
+                }
+            }
+            assert_eq!(new.get(place), Some(&old[line]), "{what}: line {line} is followed to {place}");
+        }
+    }
+}
+
+/// Lines that were copied whole told the editor of one line too few, so every line below them kept the colours of
+/// its neighbour.
+#[test]
+fn every_command_tells_which_lines_it_changed() {
+    type Command = (&'static str, fn(&mut TextDocument));
+    let commands: [Command; 29] = [
+        ("duplicate", |d| d.duplicate()),
+        ("copy down", |d| d.copy_lines_dir(1)),
+        ("copy up", |d| d.copy_lines_dir(-1)),
+        ("move down", |d| d.move_lines(1)),
+        ("move up", |d| d.move_lines(-1)),
+        ("delete lines", |d| d.delete_lines()),
+        ("join", |d| d.join_lines()),
+        ("new line", |d| d.new_line()),
+        ("line above", |d| d.new_line_above()),
+        ("line below", |d| d.new_line_below()),
+        ("open line", |d| d.open_line()),
+        ("comment", |d| d.toggle_comment()),
+        ("block comment", |d| d.toggle_block_comment()),
+        ("indent", |d| d.indent_lines()),
+        ("indent whole", |d| d.indent_whole_lines()),
+        ("outdent", |d| d.outdent()),
+        ("transpose", |d| d.transpose()),
+        ("kill", |d| {
+            d.kill_to_line_end();
+        }),
+        ("delete to the start", |d| d.delete_to_line_edge(false)),
+        ("backspace", |d| d.backspace()),
+        ("delete", |d| d.delete()),
+        ("delete word", |d| d.delete_word(1)),
+        ("insert", |d| d.insert("x\ny\n")),
+        ("type", |d| d.type_char('(')),
+        ("sort", |d| {
+            d.sort_lines(false);
+        }),
+        ("double lines", |d| {
+            d.remove_double_lines();
+        }),
+        ("reverse", |d| {
+            d.reverse_lines();
+        }),
+        ("trim", |d| {
+            d.trim_line_ends();
+        }),
+        ("copy and move", |d| {
+            d.copy_lines_dir(1);
+            d.move_lines(1);
+        }),
+    ];
+    let text = "fn a() {\n    one(1);  \n    two(2);\n    two(2);\n}\n\nlast";
+    let selections = [
+        (pos(0, 0), pos(0, 0)),
+        (pos(1, 6), pos(1, 6)),
+        (pos(3, 11), pos(3, 11)),
+        (pos(6, 4), pos(6, 4)),
+        (pos(1, 4), pos(1, 7)),
+        (pos(1, 0), pos(3, 0)),
+        (pos(3, 3), pos(1, 2)),
+        (pos(4, 1), pos(6, 4)),
+        (pos(0, 0), pos(6, 4)),
+    ];
+    for (name, command) in commands {
+        for (caret, anchor) in selections {
+            for more in [false, true] {
+                let what = format!("{name} at {caret:?} {anchor:?} {more}");
+                let mut d = doc(text, 0, 0);
+                d.set_caret(caret, anchor);
+                if more {
+                    d.add_caret(pos(5, 0));
+                }
+                d.clear_dirty();
+                let first = d.lines().to_vec();
+                for step in ["", ", undone", ", done again"] {
+                    let (old, since) = (d.lines().to_vec(), d.version());
+                    match step {
+                        "" => command(&mut d),
+                        ", undone" => d.undo(),
+                        _ => d.redo(),
+                    }
+                    assert_told(&d, &old, since, &format!("{what}{step}"));
+                    if d.dirty_from_line().is_some() {
+                        let edit = d.last_edit().expect("an edit");
+                        let (old, new) = (&first, d.lines());
+                        assert_eq!(old[..edit.start_line], new[..edit.start_line], "{what}{step}, all of it above");
+                        assert_eq!(old[edit.old_end_line + 1..], new[edit.new_end_line + 1..], "{what}{step}, all of it below");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_command_that_changes_nothing_at_any_caret_is_no_step_of_undo() {
+    let mut d = doc("one\ntwo\nthree", 0, 3);
+    d.type_char('!');
+    d.undo();
+    d.set_caret(pos(0, 0), pos(0, 0));
+    d.add_caret(pos(1, 0));
+    let version = d.version();
+    d.outdent();
+    assert_eq!((d.version(), d.extra_carets().len()), (version, 1));
+    // What was undone before can still be done again.
+    d.redo();
+    assert_eq!(d.text(), "one!\ntwo\nthree");
+    d.undo();
+    assert_eq!(d.text(), "one\ntwo\nthree");
+}
+
+#[test]
+fn a_closed_fold_below_a_copied_line_stays_around_its_lines() {
+    let mut d = doc("a\nb\nfn c() {\n    d\n}\ne", 1, 0);
+    let fold = |start_line| FoldRange { start_line, end_line: start_line + 2, collapsed: true };
+    d.fold(fold(2));
+    d.copy_lines_dir(1);
+    assert_eq!(d.folds(), [fold(3)]);
+    d.undo();
+    assert_eq!(d.folds(), [fold(2)]);
+    d.redo();
+    assert_eq!(d.folds(), [fold(3)]);
 }

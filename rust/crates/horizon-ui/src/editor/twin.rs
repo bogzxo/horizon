@@ -51,7 +51,7 @@ impl CodeEditor {
             {
                 for (at, delta) in changes {
                     if at < first {
-                        first = first.saturating_add_signed(delta);
+                        first = first.saturating_add_signed(delta).max(at);
                     }
                 }
                 self.show_first_line(first, rest);

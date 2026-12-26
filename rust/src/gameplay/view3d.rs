@@ -142,12 +142,12 @@ impl View3D {
         self.shown = Some(now);
         let Self { view, pose, transform, slots, .. } = self;
         let (view, pose, transform) = (*view, *pose, *transform);
-        let [at, turn, orientation, size, forward, right, up, matrix] = &mut slots.transform;
+        let [place, turn, orientation, size, forward, right, up, matrix] = &mut slots.transform;
         if parts.position {
             let v = vec3(now.local.position);
-            put(heap, transform, at, "at", v.clone())?;
-            put(heap, pose, &mut slots.pose[0], "at", v.clone())?;
-            put(heap, view, &mut slots.position, "at", v)?;
+            put(heap, transform, place, "position", v.clone())?;
+            put(heap, pose, &mut slots.pose[0], "position", v.clone())?;
+            put(heap, view, &mut slots.position, "position", v)?;
         }
         if parts.rotation {
             let q = now.local.rotation.to_array();
@@ -228,7 +228,7 @@ impl View3D {
             return (now, changed, changed);
         };
         let slots = &mut self.slots;
-        let [at, turn, orientation, size, forward, right, up, _] = &mut slots.transform;
+        let [place, turn, orientation, size, forward, right, up, _] = &mut slots.transform;
         // `was` with each axis that has another value under one of these names, the first of them first, unless there is
         // none, and whether all of them have just that one.
         let look = |names: [Option<&Value>; 3], was: Vec3| {
@@ -245,9 +245,9 @@ impl View3D {
             (Some(now).filter(|now| !same_vec(*now, was)), false)
         };
         let position = [
-            peek(transform, at, "at"),
-            peek(pose, &mut slots.pose[0], "at"),
-            peek(view, &mut slots.position, "at"),
+            peek(transform, place, "position"),
+            peek(pose, &mut slots.pose[0], "position"),
+            peek(view, &mut slots.position, "position"),
         ];
         let (position, same_position) = look(position, was.local.position);
         if let Some(position) = position {

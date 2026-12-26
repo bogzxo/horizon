@@ -8,7 +8,7 @@ use std::sync::Arc;
 use horizon_nanite::gpu::GpuWeather;
 
 use crate::RenderWorld3D;
-use crate::cover::{CELLS, Cover, LEVELS, REACH, SIDE};
+use crate::cover::{Above, CELLS, Cover, LEVELS, REACH, SIDE};
 use crate::resources::{Gpu, SceneResources};
 
 /// The seconds that shaders get start again after so many, because an `f32` gets coarser the larger it is.
@@ -50,7 +50,7 @@ impl Weather3D {
 pub struct CoverMap {
     made: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// What the texture holds.
-    holds: Vec<f32>,
+    holds: Vec<Above>,
 }
 
 impl CoverMap {
@@ -68,7 +68,7 @@ impl CoverMap {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R32Float,
+                format: wgpu::TextureFormat::Rg32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -82,7 +82,7 @@ impl CoverMap {
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
                 bytemuck::cast_slice(&cover.heights()[rows.start * SIDE..rows.end * SIDE]),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32 * 4), rows_per_image: None },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((SIDE * size_of::<Above>()) as u32), rows_per_image: None },
                 wgpu::Extent3d { width: SIDE as u32, height: rows.len() as u32, depth_or_array_layers: 1 },
             );
         }
@@ -95,7 +95,7 @@ impl CoverMap {
 }
 
 /// Runs of rows that differ. All of them if `old` holds nothing yet.
-fn changed_rows(old: &[f32], new: &[f32]) -> Vec<std::ops::Range<usize>> {
+fn changed_rows(old: &[Above], new: &[Above]) -> Vec<std::ops::Range<usize>> {
     let mut runs: Vec<std::ops::Range<usize>> = vec![];
     for (at, row) in new.chunks_exact(SIDE).enumerate() {
         if old.get(at * SIDE..(at + 1) * SIDE) == Some(row) {
@@ -136,10 +136,10 @@ mod tests {
 
     #[test]
     fn only_rows_that_changed_go_to_the_card() {
-        let old = vec![0.0; SIDE * 6];
+        let old = vec![Above::default(); SIDE * 6];
         let mut new = old.clone();
         assert!(changed_rows(&old, &new).is_empty());
-        (new[SIDE], new[SIDE * 3 - 1], new[SIDE * 5]) = (1.0, 2.0, 3.0);
+        (new[SIDE].solid, new[SIDE * 3 - 1].water, new[SIDE * 5].solid) = (1.0, 2.0, 3.0);
         assert_eq!(changed_rows(&old, &new), [1..3, 5..6]);
         assert_eq!(changed_rows(&[], &new), [0..6]);
     }

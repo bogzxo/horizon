@@ -7,6 +7,7 @@ exclude = ["vendor"]
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -74,6 +75,44 @@ debug = 0
 [profile.dev.package.horizon-nanite]
 opt-level = 2
 
+# The grammars read a line again at every keystroke, five times slower without this. Their checks stay on.
+[profile.dev.package.horizon-syntax]
+opt-level = 2
+
+# The scripts' interpreter runs millions of steps in some tests, and Cranelift makes machine code of many programs. Unoptimised both took most of the
+# time of those tests. Their checks stay on.
+[profile.dev.package.hidl-runtime]
+opt-level = 1
+
+[profile.dev.package.hidl-native]
+opt-level = 1
+
+# The physics in 3D, which the tests of the history replay a hundred thousand ticks of. Measured on
+# `a_figure_that_falls_is_as_it_was_in_every_tick`, 72 s in place of more than 110.
+[profile.dev.package.rapier3d]
+opt-level = 2
+
+[profile.dev.package.parry3d]
+opt-level = 2
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1
@@ -97,11 +136,12 @@ name = "horizon"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
+scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -209,6 +249,8 @@ rayon = "1.12"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+# Tells the player which files of a game were saved while it runs.
+notify = { version = "9", optional = true }
 base64 = { version = "0.22", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 # Makes BC7 and BC5 textures, see src/assets3d/blocks.rs.

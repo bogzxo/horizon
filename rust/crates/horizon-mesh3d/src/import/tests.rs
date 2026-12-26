@@ -625,6 +625,18 @@ fn materials_and_textures_are_read() {
     assert!((mesh.mesh.uvs[corner] - Vec2::new(2.5, -2.0)).length() < 1e-5);
 }
 
+/// An avatar says that it needs no light to programs that don't know how it is shaded, and by day it would be black.
+#[test]
+fn light_falls_on_avatars() {
+    let (mut json, blob) = textured(&png(3, 2, [10, 20, 30, 40]));
+    json["materials"] = json!([{"extensions": {"KHR_materials_unlit": {}}}]);
+    for (used, unlit) in [("KHR_materials_unlit", true), ("VRM", false), ("VRMC_vrm", false)] {
+        json["extensionsUsed"] = json!(["KHR_materials_unlit", used]);
+        let model = import("avatar.glb", &glb(&json, &blob), &NoFiles).unwrap();
+        assert_eq!(model.materials[0].unlit, unlit, "{used}");
+    }
+}
+
 /// Nobody has to call a leaf one. What the file says comes first, then what it looks like, and the name only where there are no holes.
 #[test]
 fn light_comes_through_leaves_whatever_their_name_is() {

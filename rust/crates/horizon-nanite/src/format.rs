@@ -34,7 +34,7 @@ use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS,
 use crate::mesh3d::RasterClass;
 use crate::mesh3d::rig::Rig;
 use crate::page::is_root;
-use crate::payload::{BRICK_TRIANGLES, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
+use crate::payload::{BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
 use crate::{
     Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
     ROOT_ERROR, SdfVolume,
@@ -523,10 +523,10 @@ fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result
     }
     if header.layout_bits & CLUSTER_BRICKS != 0 {
         let end = words_of(header);
-        let bricks = words.get(end - cluster.triangle_count() / BRICK_TRIANGLES * 4..end).unwrap_or_default();
-        let is_there = |brick: &[u32; 4]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
+        let bricks = words.get(end - cluster.triangle_count() / BRICK_TRIANGLES * BRICK_WORDS..end).unwrap_or_default();
+        let is_there = |brick: &[u32; BRICK_WORDS]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
         let limit = |at: usize| u32::from(cluster.triangle(at * BRICK_TRIANGLES).material_slot) < 16;
-        if (0..).zip(bricks.as_chunks::<4>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
+        if (0..).zip(bricks.as_chunks::<BRICK_WORDS>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
             return Err("has a brick with a material slot that is not there");
         }
     }

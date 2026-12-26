@@ -88,7 +88,7 @@ fn exits_follow_the_enters_and_stays_of_the_step() {
     // later and is in contact only every other step (as in C#), which would make the others
     // exit as well. Flush boxes rest on the floor and are in contact on every step.
     for &body in &boxes {
-        set_stops_flush(&mut world, body, true);
+        set_character_contacts(&mut world, body, true);
     }
     for _ in 0..3 {
         world.step(STEP);

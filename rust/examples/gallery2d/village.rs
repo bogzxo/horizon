@@ -356,8 +356,8 @@ impl Village {
         let m = hud.module_mut(module).unwrap();
         let layout = UiLayout::load(
             &mut m.ui,
-            include_str!("../../../Horizon.Testing/Assets/examples/ui/village_hud.hor"),
-            "village_hud.hor",
+            include_str!("../../../Horizon.Testing/Assets/examples/ui/village_hud.layout.hor"),
+            "village_hud.layout.hor",
         )?;
         layout.apply(m);
         let part = |name: &str| {

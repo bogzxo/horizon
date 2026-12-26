@@ -53,7 +53,7 @@ pub struct GpuWeather {
 /// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `gusts.wgsl` reads it.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuWind {
-    /// x is how many 64ths of a cell of `gusts` a metre has. The rest is 0.
+    /// How many 64ths of a cell of `gusts` a metre has, what makes the number of a usual gust 1, and metres a second on average.
     pub about: [f32; 4],
     /// By phase, and from 64 on for large plants, which are slower. Two numbers of 16 bits in each: how far a full gust leans a
     /// stem, and how a branch swings in a breeze. How it swings in a full gust, and how a leaf flutters in a breeze. How it does

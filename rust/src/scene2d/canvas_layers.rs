@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use horizon_scene::ComponentId;
-use horizon_ui::layout_script::LayoutView;
+use horizon_ui::layout_script::{Design, LayoutView};
 use horizon_ui::skin::AssetResolver;
 
 use crate::ui::{Keys, Ui};
@@ -18,6 +18,8 @@ struct Layer {
     view: Option<LayoutView>,
     revision: u64,
     menu: bool,
+    /// The screen it is made for, if it says so.
+    design: Option<Design>,
 }
 
 #[derive(Default)]
@@ -40,8 +42,10 @@ impl CanvasLayers {
                 view: None,
                 revision: 0,
                 menu: false,
+                design: None,
             });
             layer.menu = now.menu;
+            layer.design = now.tree.design;
             if layer.revision != now.revision {
                 layer.revision = now.revision;
                 let shown = match &mut layer.view {
@@ -68,7 +72,7 @@ impl CanvasLayers {
                 None if stands_still => Keys::All,
                 None => Keys::OverAGame,
             });
-            ctx.update_ui(&mut layer.ui, dt);
+            ctx.update_ui_made_for(&mut layer.ui, layer.design, dt);
             SceneLayouts::note_used(ctx.world, &layer.ui);
             let actions: Vec<_> = layer.ui.drain_actions().collect();
             let Some(view) = layer.view.as_ref().filter(|_| !deaf) else { continue };
@@ -82,7 +86,7 @@ impl CanvasLayers {
 
     pub(super) fn draw(&mut self, frame: &mut Frame) {
         for layer in &mut self.0 {
-            frame.draw_ui(&mut layer.ui);
+            frame.draw_ui_made_for(&mut layer.ui, layer.design);
         }
     }
 

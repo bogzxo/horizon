@@ -1,0 +1,10 @@
+/// Goes on straight ahead, the way it looks.
+behaviour Walker(speed: f32 = 4) for prefabs.walker {
+    expects { body: CharacterBody3D }
+
+    on fixed_tick(dt) {
+        let ahead = me.transform.forward;
+        let falls = me.body.on_floor() ? 0.0 : me.body.velocity.y - 20 * dt;
+        me.body.velocity = vec3(ahead.x * this.speed, falls, ahead.z * this.speed);
+    }
+}

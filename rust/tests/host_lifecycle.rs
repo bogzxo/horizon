@@ -1,5 +1,9 @@
 //! Opt-in main-thread Windows smoke test. See docs/coverage/native-host.md.
 fn main() {
+    // A test runner asks for a list of tests first, and this program has none by name.
+    if std::env::args().any(|word| word == "--list") {
+        return;
+    }
     #[cfg(windows)]
     if let Some(dir) = std::env::var_os("HORIZON_HOST_LIFECYCLE_DIR") {
         windows_host::run(dir.into());

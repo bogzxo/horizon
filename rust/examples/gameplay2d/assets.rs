@@ -13,7 +13,7 @@ use horizon::content::{ContentStore, MemorySource};
 pub const MAP: &str = "Assets/examples/dungeon/dungeon.tmx";
 pub const SPRITES: &str = "Assets/examples/dungeon/sprites.png";
 pub const SCENE: &str = "Assets/examples/gameplay2d/dungeon.scene.hor";
-pub const HUD: &str = "Assets/examples/ui/dungeon_hud.hor";
+pub const HUD: &str = "Assets/examples/ui/dungeon_hud.layout.hor";
 
 /// Where a path of the map or a document is in the repository, and so what is packed under its name.
 const FILES: &[(&str, &[u8])] = &[
@@ -40,7 +40,7 @@ const FILES: &[(&str, &[u8])] = &[
     (SCENE, include_bytes!("dungeon.scene.hor")),
     (
         HUD,
-        include_bytes!("../../../Horizon.Testing/Assets/examples/ui/dungeon_hud.hor"),
+        include_bytes!("../../../Horizon.Testing/Assets/examples/ui/dungeon_hud.layout.hor"),
     ),
 ];
 

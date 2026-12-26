@@ -7,6 +7,26 @@ pub struct BlockSpace {
     pub line: usize,
     pub above: bool,
     pub height: f32,
+    /// Whole rows at any size of the text, in place of `height`. 0 for none.
+    pub rows: usize,
+}
+
+/// Rows without a line in them, so that what follows is level with the text beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlankRows {
+    pub line: usize,
+    pub above: bool,
+    pub rows: usize,
+}
+
+/// A line that hasn't exactly one row, without word wrap.
+pub(super) struct Uneven {
+    pub(super) line: usize,
+    /// The first of its rows, with those over the text.
+    pub(super) row: usize,
+    pub(super) rows: usize,
+    /// The next line that isn't folded away.
+    pub(super) next: usize,
 }
 
 impl BlockSpace {
@@ -17,6 +37,10 @@ impl BlockSpace {
         ((height / line_height - 0.001).ceil() as usize).clamp(1, i32::MAX as usize)
     }
 
+    fn rows_at(&self, line_height: f32) -> usize {
+        if self.rows > 0 { self.rows } else { Self::rows_for(self.height, line_height) }
+    }
+
     fn attaches(&self, line: usize, last: usize) -> bool {
         self.line == line || (!self.above && self.line > line && self.line <= last)
     }
@@ -24,6 +48,7 @@ impl BlockSpace {
 
 #[derive(Clone, Default)]
 pub(super) struct Blocks {
+    /// By their lines. Those of one line keep the order they came in.
     spaces: Vec<BlockSpace>,
     version: u64,
     reveal: Option<String>,
@@ -38,7 +63,8 @@ impl CodeEditor {
             return;
         }
         let recent = self.doc.version() == b.version.wrapping_add(1);
-        b.version = self.doc.version();
+        let (was, now) = (b.version, self.doc.version());
+        b.version = now;
         if b.spaces.is_empty() {
             return;
         }
@@ -47,13 +73,20 @@ impl CodeEditor {
         } else {
             self.doc.last_edit()
         };
+        // Whole lines came in or went above the first line of the edit, which is as it was.
+        let whole = recent
+            && edit.is_some_and(|edit| {
+                let mut changes = self.doc.line_changes_since(was).into_iter().flatten();
+                changes.next().is_some_and(|(after, _)| after < edit.start_line)
+            });
         let count = self.doc.line_count();
         for space in &mut b.spaces {
             if let Some(e) = edit {
                 let delta = e.new_end_line as isize - e.old_end_line as isize;
                 let blank =
                     e.start_line < count && self.doc.line_at(e.start_line).trim().is_empty();
-                if space.line > e.old_end_line || (delta > 0 && space.line == e.start_line && blank)
+                if space.line > e.old_end_line
+                    || (delta > 0 && space.line == e.start_line && (blank || whole))
                 {
                     space.line = space.line.saturating_add_signed(delta);
                 } else if delta < 0 && space.line > e.new_end_line {
@@ -62,6 +95,7 @@ impl CodeEditor {
             }
             space.line = space.line.min(count.saturating_sub(1));
         }
+        b.spaces.sort_by_key(|space| space.line);
         b.changed = true;
     }
 
@@ -126,10 +160,84 @@ impl CodeEditor {
                 line,
                 above,
                 height,
+                rows: 0,
             });
         }
+        b.spaces.sort_by_key(|space| space.line);
         b.changed = true;
         self.hold_anchor(anchor);
+    }
+
+    /// All the blank rows of `owner`, in place of those it had. The rest of the text stays where it is on the screen.
+    pub fn set_blank_rows(&mut self, owner: &str, places: &[BlankRows]) {
+        self.sync_blocks();
+        let of = |space: &BlockSpace| BlankRows { line: space.line, above: space.above, rows: space.rows };
+        if self.blocks.get_mut().spaces.iter().filter(|space| space.owner == owner).map(of).eq(places.iter().copied()) {
+            return;
+        }
+        let anchor = self.block_anchor();
+        let b = self.blocks.get_mut();
+        b.spaces.retain(|space| space.owner != owner);
+        b.spaces.extend(places.iter().filter(|place| place.rows > 0).map(|place| BlockSpace {
+            owner: owner.into(),
+            line: place.line,
+            above: place.above,
+            height: 0.0,
+            rows: place.rows,
+        }));
+        b.spaces.sort_by_key(|space| space.line);
+        b.changed = true;
+        self.hold_anchor(anchor);
+    }
+
+    /// The blank rows of `owner` that were in view when the editor was painted last, each with the place it has, from the edge of
+    /// the code to the right.
+    pub fn blank_rows_shown(&self, owner: &str) -> Vec<(BlankRows, Rect)> {
+        let Some((bounds, font)) = &self.painted() else { return Vec::new() };
+        let bounds = *bounds;
+        let h = self.effective_line_height(font);
+        let first = (self.scroll.get().y / h).floor().max(0.0) as usize;
+        let (_, rows) = self.visible_rows_in_window(bounds, font, first, (bounds.height / h).ceil() as usize + 1);
+        let (Some(top), Some(end)) = (rows.first(), rows.last()) else { return Vec::new() };
+        let lines = top.line..self.next_visible_line_after(end.line);
+        drop(rows);
+        let spaces = self.block_spaces();
+        let from = spaces.partition_point(|space| space.line < lines.start);
+        let to = spaces.partition_point(|space| space.line < lines.end);
+        let ours = (from..to).filter(|&at| spaces[at].owner == owner);
+        let shown = ours.filter_map(|at| {
+            let place = self.space_bounds(&spaces, at, bounds, font)?;
+            let BlockSpace { line, above, rows, .. } = spaces[at];
+            (place.y < bounds.bottom() && place.bottom() > bounds.y).then_some((BlankRows { line, above, rows }, place))
+        });
+        shown.collect()
+    }
+
+    /// The lines that have more rows than one or folded ones under them, without word wrap. Every other one is a row.
+    pub(super) fn uneven_lines(&self, h: f32) -> Vec<Uneven> {
+        let previewed = self.prediction.iter().flat_map(|prediction| prediction.rows.keys().copied());
+        let mut lines: Vec<usize> = self.folded.iter().map(|fold| fold.0).chain(previewed).collect();
+        lines.extend(self.block_spaces().iter().map(|space| space.line));
+        lines.extend_from_slice(&self.lines_under_lenses);
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        let count = self.doc.line_count();
+        let mut uneven = Vec::with_capacity(lines.len());
+        let (mut row, mut next) = (0, 0);
+        for line in lines {
+            if line < next || line >= count {
+                continue;
+            }
+            row += line - next;
+            next = self.next_visible_line_after(line);
+            let rows = self.rows_for_visible_line(line, &[], h);
+            uneven.push(Uneven { line, row, rows, next });
+            row += rows;
+        }
+        uneven
     }
 
     pub fn clear_block_space(&mut self, owner: &str) {
@@ -175,9 +283,10 @@ impl CodeEditor {
         }
         let last = self.next_visible_line_after(line) - 1;
         let mut counts = (0, 0);
-        for s in &spaces.spaces {
+        let first = spaces.spaces.partition_point(|space| space.line < line);
+        for s in spaces.spaces[first..].iter().take_while(|space| space.line <= last) {
             if s.attaches(line, last) {
-                let n = BlockSpace::rows_for(s.height, h);
+                let n = s.rows_at(h);
                 if s.above {
                     counts.0 += n;
                 } else {
@@ -195,7 +304,7 @@ impl CodeEditor {
             .filter(|s| {
                 s.line < self.doc.line_count() && (!s.above || !self.is_line_folded_hidden(s.line))
             })
-            .map(|s| BlockSpace::rows_for(s.height, h))
+            .map(|s| s.rows_at(h))
             .sum()
     }
 
@@ -203,6 +312,10 @@ impl CodeEditor {
     pub fn block_space_bounds(&self, owner: &str, bounds: Rect, font: &Font) -> Option<Rect> {
         let spaces = self.block_spaces();
         let i = spaces.iter().position(|s| s.owner == owner)?;
+        self.space_bounds(&spaces, i, bounds, font)
+    }
+
+    fn space_bounds(&self, spaces: &[BlockSpace], i: usize, bounds: Rect, font: &Font) -> Option<Rect> {
         let space = &spaces[i];
         if space.line >= self.doc.line_count() {
             return None;
@@ -231,7 +344,7 @@ impl CodeEditor {
         let offset: usize = spaces[..i]
             .iter()
             .filter(|s| s.above == space.above && s.attaches(line, last))
-            .map(|s| BlockSpace::rows_for(s.height, h))
+            .map(|s| s.rows_at(h))
             .sum();
         let left = self.text_origin_x(bounds, font);
         let right =
@@ -240,7 +353,7 @@ impl CodeEditor {
             left,
             bounds.y + (group + offset) as f32 * h - self.scroll.get().y,
             (right - left).max(0.),
-            BlockSpace::rows_for(space.height, h) as f32 * h,
+            space.rows_at(h) as f32 * h,
         ))
     }
 

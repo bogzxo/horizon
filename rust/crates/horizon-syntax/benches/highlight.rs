@@ -2,6 +2,9 @@
 //! a change of the engine colors nothing differently.
 //!
 //! `cargo bench -p horizon-syntax --bench highlight -- [--runs 10] [part of a name ...]`
+//!
+//! With `--file <path>`, such as `tests/shapes.cpp`, as often as wanted, it reads those files instead and says how many of their lines the grammar
+//! gave up on.
 
 use std::path::Path;
 use std::time::Instant;
@@ -20,12 +23,53 @@ fn add_spans(sum: &mut u64, reader: &TextMateHighlighter, lines: usize) {
     }
 }
 
+fn read_own_files(registry: &LanguageRegistry, paths: &[String]) {
+    println!(
+        "{:>12} {:>7} {:>9} {:>12}  file",
+        "us a line", "lines", "given up", "slowest line"
+    );
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            println!("no {path}");
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let Some(mut reader) = registry.textmate_for_file(path, lines.first().copied()) else {
+            println!("no grammar for {path}");
+            continue;
+        };
+        // The first one builds the patterns.
+        reader.read_window(&lines, 1, lines.len());
+        reader.read_window(&lines, 2, 0);
+        let (mut all, mut slowest) = (0.0, (0.0, 0));
+        for line in 0..lines.len() {
+            let began = Instant::now();
+            reader.ensure_through(&lines, line + 1);
+            let took = began.elapsed().as_secs_f64() * 1e6;
+            all += took;
+            if took > slowest.0 {
+                slowest = (took, line + 1);
+            }
+        }
+        let cut = reader.truncated_lines();
+        println!(
+            "{:>12.1} {:>7} {:>9} {:>12}  {path}  {:?}",
+            all / lines.len().max(1) as f64,
+            lines.len(),
+            cut.len(),
+            format!("{:.0} ({})", slowest.0, slowest.1),
+            cut.iter().map(|l| l + 1).take(12).collect::<Vec<_>>()
+        );
+    }
+}
+
 fn main() {
-    let (mut runs, mut wanted) = (10_usize, Vec::<String>::new());
+    let (mut runs, mut wanted, mut own) = (10_usize, Vec::<String>::new(), Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--runs" => runs = args.next().and_then(|n| n.parse().ok()).unwrap_or(10),
+            "--file" => own.extend(args.next()),
             "--bench" => {}
             part => wanted.push(part.to_owned()),
         }
@@ -48,6 +92,10 @@ fn main() {
         ),
     ];
     let registry = LanguageRegistry::new();
+    if !own.is_empty() {
+        read_own_files(&registry, &own);
+        return;
+    }
     println!(
         "{:<16} {:>7} {:>12} {:>12}  spans",
         "us a line", "lines", "best", "middle"

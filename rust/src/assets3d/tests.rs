@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
+use crate::components3d::{Collider3D, ColliderShape3D, Mesh3D, RigidBody3D, somebody_for_tests};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -22,7 +22,7 @@ use crate::render3d::api::{CookedTexture, TextureFormat3D, TexturePart};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
-use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track};
+use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Joint, Keys, Track};
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
@@ -63,6 +63,17 @@ impl Drop for Project {
     fn drop(&mut self) {
         _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn a_model_counts_by_the_size_of_its_files() {
+    let project = Project::new();
+    project.write("props/cup.glb", vec![0; 100_000]);
+    project.write("props/tree.gltf", vec![0; 100_000]);
+    project.write("props/tree.bin", vec![0; 2_000_000]);
+    let service = project.service();
+    let effort = |path: &str| service.effort(&MeshSource::File(AssetPath::new(path)));
+    assert_eq!(["props/cup.glb", "props/cup.glb#Handle", "props/tree.gltf", "gone.glb"].map(effort), [2.0, 2.0, 22.0, 1.0]);
 }
 
 fn file(path: &str) -> MeshSource {
@@ -769,9 +780,10 @@ fn requests_share_a_cook_until_the_last_one_gives_up() {
     project.write("b.obj", field(8, 0.1, ""));
     let mut service = project.service();
     let gate = keep_busy(service.work());
+    assert!(!service.is_at_work());
     let mut ask = |path| service.request(file(path), CookOptions::default());
     let [a, b, c, d] = [ask("a.obj"), ask("a.obj"), ask("b.obj"), ask("b.obj")];
-    assert!(matches!(service.state(a), Some(CookState::Waiting)));
+    assert!(matches!(service.state(a), Some(CookState::Waiting)) && service.is_at_work());
     service.cancel(a);
     service.release(c);
     service.release(d);
@@ -783,6 +795,7 @@ fn requests_share_a_cook_until_the_last_one_gives_up() {
     let late = service.request(file("b.obj"), CookOptions::default());
     cooked(&service, late).unwrap();
     assert_eq!(service.stats().meshes_cooked, 2);
+    wait("resting", || (!service.is_at_work()).then_some(()));
 
     // Nobody can ask a service that is gone, so it stops.
     let work = service.work().clone();
@@ -948,7 +961,7 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
     let mut world = World::new();
     for (x, scale) in [(0.0, 1.0), (100.0, 2.0)] {
         let id = world.spawn("Land");
-        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
         let place = Transform3D { position: Vec3::X * x, scale: Vec3::splat(scale), ..Default::default() };
         world.set_spatial(id, Spatial::D3(place));
@@ -956,7 +969,7 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
     // One that falls gets the hull.
     let mut other = World::new();
     let id = other.spawn("Raft");
-    other.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+    other.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
     other.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
     other.add(id, RigidBody3D::default());
     other.set_spatial(id, Spatial::D3(Transform3D::default()));
@@ -991,7 +1004,7 @@ fn a_cooked_mesh_collides_and_still_does_after_a_recook() {
     let world = || {
         let mut world = World::new();
         let id = world.spawn("Floor");
-        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
         world
     };
@@ -1106,14 +1119,43 @@ fn what_lies_in_a_hole_is_never_seen_beside_it() {
             let off = [90, 160, 40].iter().zip(texel).map(|(wanted, found): (&u8, _)| wanted.abs_diff(*found)).max();
             assert!(off <= Some(2), "level {level}: {texel:?}");
         }
-        let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
-        let changed = alphas(mip).iter().zip(alphas(&plain[level])).map(|(a, b)| a.abs_diff(b)).max();
-        assert!(changed <= Some(1), "the holes of level {level} are others");
     }
+    let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+    assert_eq!(alphas(&mips[0]), alphas(&plain[0]), "the largest level keeps its holes");
     assert!(plain[6][1] < 110, "this is what it was like, {:?}", &plain[6][..4]);
     // A picture that says all of it is a hole stays as it is, somebody forgot the alpha.
     let forgotten = picture(512, 512, |_, _| [90, 160, 40, 0]);
     assert_eq!(make(&forgotten, TextureKind::Holes), make(&forgotten, TextureKind::Color));
+}
+
+/// The mean of a thin leaf and the hole beside it is below the cutoff of the alpha test. So a crown got thin with the distance.
+#[test]
+fn small_levels_have_as_many_leaves() {
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // The part that passes the test, looked up between the texels as the GPU does it.
+    let seen = |mip: &[u8]| {
+        let side = ((mip.len() / 4) as f32).sqrt() as usize;
+        let alpha = |x: usize, y: usize| f32::from(mip[(y % side * side + x % side) * 4 + 3]) / 255.0;
+        let places = (0..side * 8).map(|at| (at as f32 + 0.5) / 8.0 + side as f32 - 0.5);
+        let across = places.clone().flat_map(|y| places.clone().map(move |x| (x, y)));
+        let passes = across.filter(|(x, y)| {
+            let row = |down: usize| {
+                let (left, y) = (*x as usize, *y as usize + down);
+                alpha(left, y) * (1.0 - x.fract()) + alpha(left + 1, y) * x.fract()
+            };
+            row(0) * (1.0 - y.fract()) + row(1) * y.fract() >= 0.5
+        });
+        passes.count() as f32 / (side * side * 64) as f32
+    };
+    // Leaves three texels wide and gaps of thirteen.
+    let thin = picture(512, 512, |x, _| if x % 16 < 3 { [90, 160, 40, 255] } else { [0, 0, 0, 0] });
+    let (kept, plain) = (make(&thin, TextureKind::Holes), make(&thin, TextureKind::Color));
+    let shares: Vec<_> = kept.iter().zip(&plain).take(4).map(|(kept, plain)| (seen(kept), seen(plain))).collect();
+    println!("{shares:.3?} of each level pass, with their coverage and without");
+    for (level, (share, _)) in shares.iter().enumerate() {
+        assert!((share - 3.0 / 16.0).abs() < 0.03, "{share} of level {level}");
+    }
+    assert!(shares[3].1 < 0.05, "this is what it was like, {shares:?}");
 }
 
 /// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.
@@ -1768,7 +1810,115 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 6", "b8e7c05e664b9d6c"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 8", "b8e7c05e664b9d6c"));
+}
+
+/// Somebody made of a box for each bone, as a text file of glTF with its numbers beside it.
+fn write_somebody(project: &Project, name: &str) {
+    let rig = somebody_for_tests();
+    let (mut places, mut joints, mut weights, mut indices, mut binds) = (vec![], vec![], vec![], vec![], vec![]);
+    let cube = primitives::cuboid(Vec3::ONE);
+    for (at, bone) in rig.bones.iter().enumerate() {
+        let first = (places.len() / 3) as u16;
+        let middle = (bone.low + bone.high) * 0.5;
+        for place in &cube.positions {
+            places.extend((middle + *place * (bone.high - bone.low)).to_array());
+            joints.extend([at as u16, 0, 0, 0]);
+            weights.extend([1.0f32, 0.0, 0.0, 0.0]);
+        }
+        indices.extend(cube.indices.iter().flatten().map(|index| first + *index as u16));
+        binds.extend(glam::Mat4::from(bone.bind).to_cols_array());
+    }
+    let count = places.len() / 3;
+    let parts: [&[u8]; 5] = [
+        bytemuck::cast_slice(&places),
+        bytemuck::cast_slice(&weights),
+        bytemuck::cast_slice(&binds),
+        bytemuck::cast_slice(&joints),
+        bytemuck::cast_slice(&indices),
+    ];
+    let mut views = vec![];
+    let mut bytes = vec![];
+    for part in parts {
+        views.push(serde_json::json!({"buffer": 0, "byteOffset": bytes.len(), "byteLength": part.len()}));
+        bytes.extend_from_slice(part);
+    }
+    let (low, high) = rig.bones.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), bone| (low.min(bone.low), high.max(bone.high)));
+    let node = |(at, joint): (usize, &Joint)| {
+        let below: Vec<usize> = (0..rig.joints.len()).filter(|other| rig.joints[*other].parent == Some(at as u32)).collect();
+        let mut node = serde_json::json!({
+            "name": joint.name,
+            "translation": joint.rest.translation.to_array(),
+            "scale": joint.rest.scale.to_array(),
+        });
+        if !below.is_empty() {
+            node["children"] = below.into();
+        }
+        node
+    };
+    let mut nodes: Vec<_> = rig.joints.iter().enumerate().map(node).collect();
+    nodes.push(serde_json::json!({"name": "Skin", "mesh": 0, "skin": 0}));
+    let bones: Vec<u32> = rig.bones.iter().map(|bone| bone.joint).collect();
+    let json = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": format!("{}.bin", name.rsplit('/').next().unwrap()), "byteLength": bytes.len()}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3", "min": low.to_array(), "max": high.to_array()},
+            {"bufferView": 1, "componentType": 5126, "count": count, "type": "VEC4"},
+            {"bufferView": 2, "componentType": 5126, "count": bones.len(), "type": "MAT4"},
+            {"bufferView": 3, "componentType": 5123, "count": count, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5123, "count": indices.len(), "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "WEIGHTS_0": 1, "JOINTS_0": 3}, "indices": 4}]}],
+        "skins": [{"inverseBindMatrices": 2, "joints": bones}],
+        "nodes": nodes,
+        "scenes": [{"nodes": [0, rig.joints.len()]}],
+        "scene": 0,
+    });
+    project.write(&format!("{name}.bin"), bytes);
+    project.write(&format!("{name}.gltf"), json.to_string());
+}
+
+#[test]
+fn a_model_goes_by_the_rig_file_beside_it() {
+    let project = Project::new();
+    write_somebody(&project, "art/giant");
+    // How often it was read, and what came of it.
+    let cooked = || {
+        let mut service = project.service();
+        let cooked = cook(&mut service, file("art/giant.gltf")).unwrap();
+        (service.stats().imported, cooked)
+    };
+    let (read, plain) = cooked();
+    assert_eq!((read, plain.rig_file.clone(), plain.warnings.len()), (1, None, 0), "{:?}", plain.warnings);
+    // The node of the mesh is one too.
+    assert_eq!(plain.mesh.rig().unwrap().joints.len(), somebody_for_tests().joints.len() + 1);
+
+    let text = "let rig = { ragdoll: { colliders: { head: { radius: 0.21 }, Tail: { radius: 1 } } } };";
+    project.write("art/giant.rig.hor", text);
+    for times in [1, 0] {
+        let (read, rigged) = cooked();
+        assert_eq!(read, times, "the second time it comes from the cache");
+        assert_eq!(rigged.rig_file.as_deref(), Some(&RigFile::read(text).unwrap()));
+        assert_eq!(*rigged.warnings, ["art/giant.rig.hor: colliders: the model has no bone Tail.".to_string()]);
+        assert_eq!(rigged.id, plain.id, "the mesh is the same");
+    }
+
+    // A forearm that somebody takes for nothing.
+    let text = "let rig = { bones: { left_lower_arm: \"\" } };";
+    project.write("art/giant.rig.hor", text);
+    let (read, other) = cooked();
+    assert_eq!((read, other.rig_file.as_deref()), (1, Some(&RigFile::read(text).unwrap())));
+
+    project.write("art/giant.rig.hor", "let rig = {");
+    let (_, broken) = cooked();
+    assert_eq!(broken.rig_file, None);
+    assert!(broken.warnings[0].contains("The model goes by what the engine finds."), "{:?}", broken.warnings);
+
+    std::fs::remove_file(project.0.join("art/giant.rig.hor")).unwrap();
+    let (_, again) = cooked();
+    assert_eq!((again.rig_file, again.warnings.len()), (None, 0));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

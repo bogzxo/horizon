@@ -169,12 +169,81 @@ fn vs_fog(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 
+/// The opacity of the densest rain shaft, and metres to the nearest of the three layers that they are rendered in.
+const RAIN_SHAFT_OPACITY = 0.8;
+const RAIN_SHAFT_DISTANCE = 55.0;
+/// Metres a second in which drops fall, as `RAIN` of the engine has it.
+const RAIN_FALL_SPEED = 11.0;
+/// How far up the sky they are seen, as a sine, and where the last of them is gone. Higher up they would hang before the clouds.
+const RAIN_SHAFT_ELEVATION_FADE = vec2<f32>(0.12, 0.4);
+/// The gusts at a place on the ground, from 0 to 1, as grass has them.
+fn rain_shaft_gust(place: vec2<f32>) -> f32 {
+    let at = place * view.wind.about.x / 64.0;
+    let low = floor(at);
+    let f = at - low;
+    var sum = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let corner = vec2<u32>(i & 1u, i >> 1u);
+        let cell = vec2<u32>(vec2<i32>(low) + vec2<i32>(corner)) & vec2<u32>(31u);
+        let number = cell.y * 32u + cell.x;
+        let part = mix(1.0 - f, f, vec2<f32>(corner));
+        sum += f32((view.wind.gusts[number >> 2u][number & 3u]) & 2047u) / 2047.0 * part.x * part.y;
+    }
+    // Without wind the map is empty, and rain has shafts in calm air as well. They change over while the wind gets up to 2 m/s.
+    return mix(0.5, sum, min(view.wind.about.z * 0.5, 1.0));
+}
+/// Rain shafts, for rain so far away that no drop is seen. They move with the gusts and lean with the wind. Returns their opacity.
+fn rain_shafts(way: vec3<f32>, far: f32) -> f32 {
+    let rain = view.weather.rain;
+    if rain <= 0.0 || far < RAIN_SHAFT_DISTANCE { return 0.0; }
+    let gone = view.clouds.gone / max(view.clouds.per_metre, 1.0e-6);
+    let around = atan2(way.x, way.z);
+    let level = 1.0 - smoothstep(RAIN_SHAFT_ELEVATION_FADE.x, RAIN_SHAFT_ELEVATION_FADE.y, abs(way.y));
+    if level <= 0.0 { return 0.0; }
+    // They lean as the drops do in the wind that there is on average. If they followed each gust, a whole shaft would swing.
+    let lean = view.wind.about.z / RAIN_FALL_SPEED;
+    // How far a thread is carried across the view for each metre that it falls.
+    let across = dot(view.clouds.from_wind, vec2<f32>(cos(around), -sin(around))) * lean;
+    var left = 1.0;
+    var there = RAIN_SHAFT_DISTANCE;
+    for (var i = 0u; i < 3u; i++) {
+        let seen = smoothstep(there, there * 1.35, far);
+        if seen <= 0.0 { break; }
+        let p = way * there + view.camera_pos;
+        let place = p.xz - view.clouds.from_wind * (p.y * lean);
+        let wide = cloud_noise((place - gone * 0.6) / (there * 0.35), 4u).x;
+        let gust = rain_shaft_gust(place);
+        // As many threads around the camera as this layer of the pattern has cells, so that it closes without a seam.
+        let threads = f32(256u << i) / 6.2831853;
+        let beside = (around - across * p.y / there) * threads;
+        let thread = cloud_noise(vec2<f32>(beside, (p.y + view.weather.seconds * 9.0) / 18.0), 2u + i).x;
+        let thick = smoothstep(0.35, 0.95, wide * 0.65 + gust * 0.6) * (0.5 + thread);
+        left *= 1.0 - clamp(RAIN_SHAFT_OPACITY * rain * thick * seen * level, 0.0, 0.9);
+        there *= 2.5;
+    }
+    return 1.0 - left;
+}
+
 @fragment
 fn fs_fog(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let ndc = at.xy * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     // The sky has depth 0, which is no distance at all, so it is taken as something very far away.
     let far = view.inv_view_proj * vec4<f32>(ndc, max(textureLoad(depth, vec2<u32>(at.xy), 0), 1.0e-7), 1.0);
     var p = far.xyz / far.w;
-    p *= min(FOG_LONGEST / max(length(p), 1.0e-4), 1.0);
-    return fog_seen(p);
+    let away = length(p);
+    p *= min(FOG_LONGEST / max(away, 1.0e-4), 1.0);
+    var seen = fog_seen(p);
+    let way = p / max(length(p), 1.0e-4);
+    var hidden = rain_shafts(way, away);
+    if hidden > 0.0 {
+        // They have the light of the fog around them, which is the fog behind the distance where they begin. Lamps nearer than that light
+        // the fog in front of them. With the light of all the fog a house far away would glow behind the lamps of a street.
+        let front = fog_seen(way * RAIN_SHAFT_DISTANCE);
+        let around = seen.a - front.a;
+        hidden *= smoothstep(1.0e-4, 1.0e-3, around);
+        let light = max(seen.rgb - front.rgb, vec3<f32>(0.0));
+        let rain = light / max(around, 1.0e-4) * (1.0 - front.a);
+        seen = vec4<f32>(min(front.rgb + mix(light, rain, hidden), vec3<f32>(FOG_BRIGHTEST)), 1.0 - (1.0 - seen.a) * (1.0 - hidden));
+    }
+    return seen;
 }

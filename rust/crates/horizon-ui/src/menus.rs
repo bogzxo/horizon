@@ -1930,6 +1930,11 @@ impl CommandPalette {
         self.changed = true;
     }
 
+    /// The rows that fit to what is typed, in their order.
+    pub fn shown(&self) -> impl Iterator<Item = &Choice> {
+        self.chooser.filtered_items()
+    }
+
     /// Current placeholder text shown in the palette input box.
     #[must_use]
     pub fn placeholder(&self) -> &str {

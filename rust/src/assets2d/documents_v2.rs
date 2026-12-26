@@ -1,7 +1,11 @@
 //! Comment-preserving source documents and prefab expansion for declarative scenes.
-use std::collections::HashSet;
+use std::fmt;
 
-use horizon_hidl::{SyntaxToken, TokenKind, Unit, Value, lex_lenient};
+use horizon_hidl::{
+    TokenKind, Value,
+    documents::{self, Item, Span, Written},
+    lex_lenient,
+};
 
 use super::registry::Registry;
 use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
@@ -33,25 +37,41 @@ struct Node {
     edits: Vec<Edit>,
 }
 
-/// Where a change of something inside an entity stands, and what is wrong with its value if it is one of the known names.
-#[derive(Clone, Debug)]
-struct Written {
-    place: String,
-    quoted: Option<String>,
+/// A line and a column, both counted from 1.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    line: usize,
+    column: usize,
 }
 
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.line, self.column)
+    }
+}
+
+/// Each with the place where it stands.
 #[derive(Clone, Debug)]
 enum Edit {
-    Field(String, Value, Written),
+    Field {
+        /// `["body", "mass"]` for `body.mass`.
+        path: Vec<String>,
+        value: Value,
+        place: Place,
+        /// What is wrong with the quotes in the value if it is one of the known names. Only of a field of something
+        /// inside the entity, which nobody knows before its prefab is read.
+        quoted: Option<String>,
+    },
     Component {
         kind: String,
         name: String,
         fields: Fields,
+        place: Place,
         /// The fields that are a name in quotes, with what is wrong if it is one of the known names. Only of a
         /// component the engine doesn't know, for whoever knows it.
         quoted: Vec<(String, String)>,
     },
-    Remove(String),
+    Remove(String, Place),
     Child(Node),
 }
 
@@ -166,404 +186,123 @@ fn format_source(source: &str) -> String {
     formatted
 }
 
-struct Parser<'a> {
-    source: &'a str,
-    tokens: Vec<SyntaxToken>,
-    at: usize,
-    budget: usize,
-    in_3d: bool,
-    /// The fields of the last component that are a name in quotes.
-    quoted: Vec<(String, String)>,
+/// The first known name in quotes, and what is wrong with it.
+fn quoted(item: &Item) -> Option<(Span, String)> {
+    match &item.value {
+        Written::Text(text) => Some((item.span, quoted_name(text)?)),
+        Written::List(items) => items.iter().find_map(quoted),
+        Written::Block(entries) => entries.iter().find_map(|entry| quoted(&entry.item)),
+        _ => None,
+    }
 }
 
-impl<'a> Parser<'a> {
-    fn new(source: &'a str) -> Self {
-        let tokens = lex_lenient(source).into_iter().filter(|t| t.kind != TokenKind::Comment);
-        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false, quoted: Vec::new() }
+/// Makes nodes of what the language has read, and refuses names that the engine has another one for.
+struct Reader<'a> {
+    source: &'a str,
+    /// Where each line starts.
+    lines: Vec<usize>,
+    in_3d: bool,
+}
+
+impl Reader<'_> {
+    fn place(&self, span: Span) -> Place {
+        let line = self.lines.partition_point(|&start| start <= span.start);
+        let before = &self.source[self.lines[line - 1]..span.start];
+        Place { line, column: before.chars().count() + 1 }
     }
 
-    fn token(&self) -> &SyntaxToken {
-        &self.tokens[self.at]
+    fn wrong(&self, span: Span, message: impl fmt::Display) -> String {
+        format!("{}: {message}", self.place(span))
     }
 
-    fn raw(&self) -> &str {
-        let t = self.token();
-        &self.source[t.index..t.index + t.length]
+    fn value(&self, item: &Item) -> Result<Value, String> {
+        documents::value(self.source, item).map_err(with_place)
     }
 
-    fn error(&self, message: impl std::fmt::Display) -> String {
-        format!("{}: {message}", self.place(self.at))
-    }
-
-    fn place(&self, at: usize) -> String {
-        format!("{}:{}", self.tokens[at].line, self.tokens[at].column)
-    }
-
-    /// The first known name in quotes from `start` to here, and what is wrong with it.
-    fn quoted(&self, start: usize) -> Option<(usize, String)> {
-        let mut texts = (start..self.at).filter(|&at| self.tokens[at].kind == TokenKind::TextLiteral);
-        texts.find_map(|at| Some((at, quoted_name(&self.tokens[at].text)?)))
-    }
-
-    /// The value of a field, which has no quotes if it is one of the known names.
-    fn value_of(&mut self, field: &str, of: Option<EngineFields>, depth: usize) -> Result<Value, String> {
-        let (name, start) = (self.at.saturating_sub(2), self.at);
-        let named = of.map_or(Ok(false), |of| of.takes_names(field));
-        let named = named.map_err(|error| format!("{}: {error}", self.place(name)))?;
-        let value = self.value(depth)?;
-        match named.then(|| self.quoted(start)).flatten() {
-            Some((at, error)) => Err(format!("{}: {error}", self.place(at))),
-            None => Ok(value),
+    /// The value of the field `name` at `span`, which has no quotes if it is one of the known names.
+    fn value_of(&self, name: &str, span: Span, item: &Item, of: Option<EngineFields>) -> Result<Value, String> {
+        let named = of.map_or(Ok(false), |of| of.takes_names(name)).map_err(|error| self.wrong(span, error))?;
+        match named.then(|| quoted(item)).flatten() {
+            Some((span, error)) => Err(self.wrong(span, error)),
+            None => self.value(item),
         }
     }
 
-    fn take(&mut self, raw: &str) -> bool {
-        if self.raw() == raw && self.token().kind != TokenKind::TextLiteral {
-            self.at += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, raw: &str) -> Result<(), String> {
-        self.take(raw)
-            .then_some(())
-            .ok_or_else(|| self.error(format!("expected '{raw}'")))
-    }
-
-    /// The end of an entry between brackets. `true` if the bracket closes here.
-    fn ends_entry(&mut self, close: &str) -> Result<bool, String> {
-        if self.take(",") {
-            return Ok(self.take(close));
-        }
-        if self.take(close) {
-            return Ok(true);
-        }
-        // The comma belongs to the end of the line before.
-        let last = &self.tokens[self.at.saturating_sub(1)];
-        let written = last.text.chars().count().max(last.length);
-        let place = format!("{}:{}", last.line, last.column + written);
-        Err(match self.raw() {
-            ";" => self.error("expected ',' and not ';'"),
-            "" => format!("{place}: expected '{close}'"),
-            next => format!("{place}: expected ',' before '{next}'"),
+    fn node(&self, entity: &documents::Entity) -> Result<Node, String> {
+        Ok(Node {
+            name: entity.name.text.to_string(),
+            base: entity.base.as_ref().map(|base| self.base(base)),
+            edits: entity.edits.iter().map(|edit| self.edit(edit)).collect::<Result<_, _>>()?,
         })
     }
 
-    fn name(&mut self) -> Result<String, String> {
-        let token = self.token();
-        if token.kind != TokenKind::TextLiteral
-            && !self
-                .raw()
-                .starts_with(|c: char| c.is_alphabetic() || c == '_')
-        {
-            return Err(self.error("expected a name"));
-        }
-        let name = token.text.clone();
-        if name.is_empty() {
-            return Err(self.error("empty name"));
-        }
-        self.at += 1;
-        Ok(name)
+    /// `prefabs.coin`, or the path of a file, which ends with `.hor`.
+    fn base(&self, base: &documents::Name) -> String {
+        let is_file = self.source[base.span.start..].starts_with('"') && !base.text.ends_with(".hor");
+        if is_file { format!("{}.prefab.hor", base.text.replace('.', "/")) } else { base.text.to_string() }
     }
 
-    fn path(&mut self) -> Result<String, String> {
-        let mut path = self.name()?;
-        while self.take(".") {
-            path.push('.');
-            path.push_str(&self.name()?);
-        }
-        Ok(path)
-    }
-
-    /// What stands behind `remove`: a component or a child of the entity it is written in, and nothing further down.
-    fn removed(&mut self) -> Result<String, String> {
-        let start = self.at;
-        let mut inside = Vec::new();
-        let mut name = self.name()?;
-        while self.take(".") {
-            inside.push(std::mem::replace(&mut name, self.name()?));
-        }
-        if inside.is_empty() {
-            return Ok(name);
-        }
-        let mut nested = format!("remove {},", name_literal(&name));
-        for entity in inside.iter().rev() {
-            nested = format!("entity {} {{ {nested} }}", name_literal(entity));
-        }
-        Err(format!("{}: `remove` takes one name. Write `{nested}`.", self.place(start)))
-    }
-
-    fn fields(&mut self, depth: usize, of: Option<EngineFields>) -> Result<Fields, String> {
-        self.expect("{")?;
-        let mut fields = Fields::new();
-        let mut done = self.take("}");
-        while !done {
-            let name = self.name()?;
-            if fields.iter().any(|(key, _)| *key == name) {
-                return Err(self.error(format!("duplicate field '{name}'")));
-            }
-            self.expect(":")?;
-            let start = self.at;
-            let value = self.value_of(&name, of, depth + 1)?;
-            if depth == 0
-                && of.is_none()
-                && let Some((_, error)) = self.quoted(start)
-            {
-                self.quoted.push((name.clone(), error));
-            }
-            fields.push((name, value));
-            done = self.ends_entry("}")?;
-        }
-        Ok(fields)
-    }
-
-    /// The unit that stands right behind a number which ends at `end`.
-    fn unit_at(&self, end: usize) -> Option<Unit> {
-        (self.token().index == end).then(|| Unit::of(self.raw())).flatten()
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_DEPTH {
-            return Err(self.error("value nesting limit reached"));
-        }
-        if self.raw() == "{" {
-            return Ok(Value::Object(self.fields(depth, None)?));
-        }
-        if self.take("[") {
-            let mut values = Vec::new();
-            while !self.take("]") {
-                values.push(self.value(depth + 1)?);
-                if !self.take(",") {
-                    self.expect("]")?;
-                    break;
-                }
-            }
-            return Ok(Value::Array(values));
-        }
-        if self.raw() == "vec" && self.tokens.get(self.at + 1).is_some_and(|next| next.text == "(") {
-            return Err(self.error("a vector is written without 'vec', as (1, 2)"));
-        }
-        if self.take("(") {
-            let mut values = Vec::new();
-            loop {
-                let n = self
-                    .value(depth + 1)?
-                    .as_f64()
-                    .filter(|n| (*n as f32).is_finite())
-                    .ok_or_else(|| self.error("expected a finite vector coordinate"))?;
-                values.push(n as f32);
-                if !self.take(",") {
-                    break;
-                }
-                if values.len() == 4 {
-                    return Err(self.error("a vector holds at most four coordinates"));
-                }
-            }
-            self.expect(")")?;
-            return Ok(Value::Vector(values));
-        }
-        if self.take("true") {
-            return Ok(Value::Bool(true));
-        }
-        if self.take("false") {
-            return Ok(Value::Bool(false));
-        }
-        if self.take("null") {
-            return Ok(Value::Null);
-        }
-        let negative = self.take("-");
-        if self.token().kind == TokenKind::Number {
-            let start = self.token().index;
-            let mut end = start + self.token().length;
-            self.at += 1;
-            if self.source[start..].starts_with("0x") && self.token().index == end {
-                end += self.token().length;
-                self.at += 1;
-                let n = u32::from_str_radix(&self.source[start + 2..end], 16)
-                    .map_err(|_| self.error("invalid hexadecimal literal"))?;
-                return Ok(Value::Number(if negative {
-                    -f64::from(n)
-                } else {
-                    f64::from(n)
-                }));
-            }
-            // Without a space between, as in `90deg`.
-            let mut unit = self.unit_at(end);
-            if unit.is_none() && self.token().index == end && self.raw().starts_with(['e', 'E']) {
-                end += self.token().length;
-                self.at += 1;
-                if self
-                    .source
-                    .as_bytes()
-                    .get(end - 1)
-                    .is_some_and(|c| matches!(c, b'e' | b'E'))
-                    && self.token().index == end
-                    && matches!(self.raw(), "+" | "-")
-                {
-                    end += self.token().length;
-                    self.at += 1;
-                }
-                if self.token().kind == TokenKind::Number && self.token().index == end {
-                    end += self.token().length;
-                    self.at += 1;
-                }
-                unit = self.unit_at(end);
-            }
-            let n = self.source[start..end]
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite())
-                .ok_or_else(|| self.error("invalid numeric literal"))?;
-            let n = if negative { -n } else { n };
-            return Ok(match unit {
-                Some(unit) => {
-                    self.at += 1;
-                    Value::Measure(n, unit)
-                }
-                None => Value::Number(n),
-            });
-        }
-        if negative {
-            return Err(self.error("expected a number"));
-        }
-        if self.token().kind == TokenKind::TextLiteral {
-            if !self.raw().ends_with('"') || self.raw().len() < 2 {
-                return Err(self.error("unterminated string"));
-            }
-            let text = self.token().text.clone();
-            self.at += 1;
-            return Ok(Value::String(text));
-        }
-        self.path().map(Value::String)
-    }
-
-    fn node(&mut self, depth: usize) -> Result<Node, String> {
-        if depth > MAX_DEPTH || self.budget == 0 {
-            return Err(self.error("entity nesting or count limit reached"));
-        }
-        self.budget -= 1;
-        let name = self.name()?;
-        let base = self.take(":").then(|| self.path()).transpose()?;
-        self.expect("{")?;
-        let mut edits = Vec::new();
-        let mut siblings = HashSet::new();
-        let mut instances = HashSet::new();
-        let mut done = self.take("}");
-        while !done {
-            if self.take("entity") {
-                let child = self.node(depth + 1)?;
-                if !siblings.insert(child.name.clone()) {
-                    return Err(self.error(format!("duplicate sibling '{}'", child.name)));
-                }
-                edits.push(Edit::Child(child));
-            } else if self.take("remove") {
-                edits.push(Edit::Remove(self.removed()?));
-            } else {
-                let start = self.at;
-                let field = self.path()?;
-                if self.take(":") {
-                    not_of_an_entity(&field).map_err(|error| format!("{}: {error}", self.place(start)))?;
-                    let (inside, value_at) = (field.contains('.'), self.at);
-                    let of = (!inside).then(|| EngineFields::of_entity(self.in_3d));
-                    let value = self.value_of(&field, of, 0)?;
-                    let quoted = if inside { self.quoted(value_at).map(|(_, error)| error) } else { None };
-                    edits.push(Edit::Field(field, value, Written { place: self.place(start), quoted }));
-                } else {
-                    let of = EngineFields::of_component(self.in_3d, &field);
-                    let of = of.map_err(|error| format!("{}: {error}", self.place(start)))?;
-                    let name = self.name()?;
-                    self.quoted.clear();
-                    if !instances.insert(name.clone()) {
-                        return Err(self.error(format!("duplicate component instance '{name}'")));
+    fn edit(&self, edit: &documents::Edit) -> Result<Edit, String> {
+        Ok(match edit {
+            documents::Edit::Field(path, item) => {
+                let span = path[0].span;
+                let (of, quoted) = match &path[..] {
+                    [only] => {
+                        not_of_an_entity(&only.text).map_err(|error| self.wrong(span, error))?;
+                        (Some(EngineFields::of_entity(self.in_3d)), None)
                     }
-                    edits.push(Edit::Component {
-                        kind: field,
-                        name,
-                        fields: self.fields(0, of)?,
-                        quoted: std::mem::take(&mut self.quoted),
-                    });
+                    _ => (None, quoted(item).map(|(_, error)| error)),
+                };
+                let value = self.value_of(&path[0].text, span, item, of)?;
+                let path = path.iter().map(|name| name.text.to_string()).collect();
+                Edit::Field { path, value, place: self.place(span), quoted }
+            }
+            documents::Edit::Component { kind, name, fields } => {
+                let of = EngineFields::of_component(self.in_3d, &kind.text).map_err(|error| self.wrong(kind.span, error))?;
+                let value = |field: &documents::Entry| {
+                    let value = self.value_of(&field.key, field.key_span, &field.item, of)?;
+                    Ok::<_, String>((field.key.to_string(), value))
+                };
+                let unknown = fields.iter().filter(|_| of.is_none());
+                Edit::Component {
+                    kind: kind.text.to_string(),
+                    name: name.text.to_string(),
+                    fields: fields.iter().map(value).collect::<Result<_, _>>()?,
+                    place: self.place(kind.span),
+                    quoted: unknown.filter_map(|field| Some((field.key.to_string(), quoted(&field.item)?.1))).collect(),
                 }
             }
-            done = self.ends_entry("}")?;
-        }
-        Ok(Node { name, base, edits })
+            documents::Edit::Remove(name) => Edit::Remove(name.text.to_string(), self.place(name.span)),
+            documents::Edit::Child(child) => Edit::Child(self.node(child)?),
+        })
     }
+}
+
+fn with_place(error: horizon_hidl::DataError) -> String {
+    format!("{}:{}: {error}", error.line, error.column)
 }
 
 /// Reads what an editor sends for a component, a line for each `name: value`.
 #[cfg(any(feature = "tools", feature = "scripting"))]
 pub fn parse_fields(source: &str) -> Result<Fields, String> {
-    let mut parser = Parser::new(source);
-    let mut fields = Fields::new();
-    while parser.token().kind != TokenKind::EndOfFile {
-        let name = parser.name()?;
-        parser.expect(":")?;
-        put(&mut fields, name, parser.value(1)?);
-        let line = parser.tokens[parser.at - 1].line;
-        if !parser.take(",") && parser.token().kind != TokenKind::EndOfFile && parser.token().line == line {
-            return Err(parser.error("expected ',' or a new line"));
-        }
-    }
-    Ok(fields)
+    documents::read_fields(source).map_err(with_place)
 }
 
 impl DocumentV2 {
+    /// Reads a scene or a prefab as `hidl check` does, so that both refuse the same ones.
     pub fn parse(source: &str) -> Result<Self, String> {
-        let mut parser = Parser::new(source);
-        let kind = if parser.take("scene") {
-            DocumentKind::Scene
-        } else {
-            if !parser.take("prefab") {
-                return Err(parser.error("a document starts with 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d'"));
-            }
-            DocumentKind::Prefab
-        };
-        let in_3d = parser.take("3");
-        parser.in_3d = in_3d;
-        if !(in_3d || parser.take("2")) || !parser.take("d") {
-            let word = if kind == DocumentKind::Scene { "scene" } else { "prefab" };
-            return Err(parser.error(format!("expected '{word} 2d' or '{word} 3d'")));
-        }
-        let wrapped = parser.take("{");
-        let namespace = if parser.take("namespace") {
-            let namespace = parser.path()?;
-            parser.expect(";")?;
-            namespace
-        } else {
-            String::new()
-        };
-        let settings = if parser.take("settings") {
-            parser.fields(0, None)?
-        } else {
-            Fields::new()
-        };
-        let mut roots = Vec::new();
-        let mut names = HashSet::new();
-        while parser.take("entity") {
-            let root = parser.node(0)?;
-            if !names.insert(root.name.clone()) {
-                return Err(parser.error(format!("duplicate root '{}'", root.name)));
-            }
-            roots.push(root);
-        }
-        if wrapped {
-            parser.expect("}")?;
-        }
-        if parser.token().kind != TokenKind::EndOfFile {
-            return Err(parser.error("expected an entity"));
-        }
-        if kind == DocumentKind::Prefab && roots.len() != 1 {
-            return Err("a prefab requires exactly one root entity".into());
-        }
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let document = documents::read(source).map_err(with_place)?;
+        let after_breaks = source.match_indices('\n').map(|(at, _)| at + 1);
+        let reader = Reader { source, lines: std::iter::once(0).chain(after_breaks).collect(), in_3d: document.is_3d };
+        let setting = |entry: &documents::Entry| Ok::<_, String>((entry.key.to_string(), reader.value(&entry.item)?));
         Ok(Self {
-            kind,
-            in_3d,
+            kind: if document.is_prefab { DocumentKind::Prefab } else { DocumentKind::Scene },
+            in_3d: document.is_3d,
             source: source.to_owned(),
-            namespace,
-            settings,
-            roots,
+            namespace: document.namespace.into_owned(),
+            settings: document.settings.iter().map(setting).collect::<Result<_, _>>()?,
+            roots: document.entities.iter().map(|entity| reader.node(entity)).collect::<Result<_, _>>()?,
         })
     }
 
@@ -687,14 +426,14 @@ fn not_of_an_entity(field: &str) -> Result<(), String> {
     ))
 }
 
-fn put_path(fields: &mut Fields, path: &[&str], value: Value) -> Result<(), String> {
+fn put_path(fields: &mut Fields, path: &[String], value: Value) -> Result<(), String> {
     if let [key] = path {
-        put(fields, (*key).into(), value);
+        put(fields, key.clone(), value);
         return Ok(());
     }
-    let key = path[0];
+    let key = &path[0];
     if !fields.iter().any(|(name, _)| name == key) {
-        fields.push((key.into(), Value::Object(Vec::new())));
+        fields.push((key.clone(), Value::Object(Vec::new())));
     }
     let Some((_, Value::Object(child))) = fields.iter_mut().find(|(name, _)| name == key) else {
         return Err(format!("'{key}' is not an object"));
@@ -707,7 +446,7 @@ impl Resolved {
         self.children.iter_mut().find(|child| child.name == name)
     }
 
-    fn set(&mut self, path: &[&str], value: Value, quoted: Option<&str>, in_3d: bool) -> Result<(), String> {
+    fn set(&mut self, path: &[String], value: Value, quoted: Option<&str>, in_3d: bool) -> Result<(), String> {
         let refused = |of: Option<EngineFields>, name: &str| {
             let named = of.map_or(Ok(false), |of| of.takes_names(name))?;
             quoted.filter(|_| named).map_or(Ok(()), |error| Err(error.to_owned()))
@@ -716,21 +455,21 @@ impl Resolved {
             not_of_an_entity(key)?;
             refused(Some(EngineFields::of_entity(in_3d)), key)?;
             super::documents::check_pose(key, &value, in_3d)?;
-            return put_path(&mut self.fields, &[*key], value);
+            return put_path(&mut self.fields, path, value);
         }
-        if let Some(child) = self.child_mut(path[0]) {
+        if let Some(child) = self.child_mut(&path[0]) {
             return child.set(&path[1..], value, quoted, in_3d);
         }
         if let Some((_, kind, fields)) = self
             .components
             .iter_mut()
-            .find(|(name, _, _)| name == path[0])
+            .find(|(name, _, _)| *name == path[0])
         {
             let of = EngineFields::of_component(in_3d, kind)?;
-            refused(of, path[1])?;
-            self.quoted.retain(|(component, field, _)| component != path[0] || field != path[1]);
+            refused(of, &path[1])?;
+            self.quoted.retain(|(component, field, _)| *component != path[0] || *field != path[1]);
             if let Some(error) = quoted.filter(|_| of.is_none()) {
-                self.quoted.push((path[0].to_owned(), path[1].to_owned(), error.to_owned()));
+                self.quoted.push((path[0].clone(), path[1].clone(), error.to_owned()));
             }
             return put_path(fields, &path[1..], value);
         }
@@ -749,17 +488,15 @@ impl Resolved {
     }
 
     fn into_value(self, in_3d: bool) -> Value {
-        let own_pose = if in_3d { "Transform3D" } else { "Transform2D" };
         let mut entity = vec![("name".into(), Value::String(self.name))];
         let mut transform = Fields::new();
         let mut properties = Fields::new();
         for (key, value) in self.fields {
             match key.as_str() {
-                "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                "tags" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
-                "at" => put(&mut transform, "pos".into(), value),
-                "rotation" | "size" | "scale" | "origin" | "z_offset" => {
+                "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent" => {
                     put(&mut transform, key, value)
                 }
                 _ => properties.push((key, value)),
@@ -769,19 +506,12 @@ impl Resolved {
         for (instance, kind, fields) in self.components {
             let quoted = self.quoted.iter().filter(|(component, ..)| *component == instance);
             let quoted: Fields = quoted.map(|(_, field, error)| (field.clone(), Value::String(error.clone()))).collect();
-            if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
-                for (key, value) in fields {
-                    let key = if key == "at" { "pos".into() } else { key };
-                    put(&mut transform, key, value);
-                }
-            } else {
-                components.push(Value::Object(vec![
-                    ("type".into(), Value::String(kind)),
-                    ("name".into(), Value::String(instance)),
-                    ("properties".into(), Value::Object(fields)),
-                    ("quoted".into(), Value::Object(quoted)),
-                ]));
-            }
+            components.push(Value::Object(vec![
+                ("type".into(), Value::String(kind)),
+                ("name".into(), Value::String(instance)),
+                ("properties".into(), Value::Object(fields)),
+                ("quoted".into(), Value::Object(quoted)),
+            ]));
         }
         // Every entity of a 3D document is in 3D, also where it leaves its pose out.
         let nowhere = entity.iter().any(|(key, value)| key == "spatial" && value.as_str() == Some("none"));
@@ -842,20 +572,19 @@ where
         result.name.clone_from(&node.name);
         for edit in &node.edits {
             match edit {
-                Edit::Field(key, value, Written { place, quoted }) => {
-                    let path = key.split('.').collect::<Vec<_>>();
-                    let set = result.set(&path, value.clone(), quoted.as_deref(), self.in_3d);
+                Edit::Field { path, value, place, quoted } => {
+                    let set = result.set(path, value.clone(), quoted.as_deref(), self.in_3d);
                     if is_whole {
                         set.map_err(|error| format!("{place}: {error}"))?;
                     }
                 }
-                Edit::Remove(key) => {
+                Edit::Remove(key, place) => {
                     let removed = result.remove(key);
                     if is_whole {
-                        removed?;
+                        removed.map_err(|error| format!("{place}: {error}"))?;
                     }
                 }
-                Edit::Component { kind, name, fields, quoted } => {
+                Edit::Component { kind, name, fields, place, quoted } => {
                     let given = |field: &String| fields.iter().any(|(key, _)| key == field);
                     result.quoted.retain(|(component, field, _)| component != name || !given(field));
                     let quoted = quoted.iter().map(|(field, error)| (name.clone(), field.clone(), error.clone()));
@@ -865,7 +594,7 @@ where
                     {
                         if inherited != kind {
                             return Err(format!(
-                                "component '{name}' already has type '{inherited}'"
+                                "{place}: component '{name}' already has type '{inherited}'"
                             ));
                         }
                         for (key, value) in fields {
@@ -993,7 +722,6 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                 ("transform_2d" | "transform_3d", Value::Object(fields)) => {
                     for (key, value) in fields {
                         match key.as_str() {
-                            "pos" => write_field(out, &inner, "at", &value),
                             "origin" => write_name(out, &inner, "origin", &value),
                             _ => write_field(out, &inner, &key, &value),
                         }
@@ -1003,7 +731,7 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
-                ("tag" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
+                ("tags" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
             }
         }
@@ -1014,7 +742,8 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
             "" => format!("component_{index}"),
             name => name_literal(name),
         };
-        let _ = writeln!(out, "{inner}{} {name} {{", name_literal(ty));
+        let ty: Vec<_> = ty.split('.').map(name_literal).collect();
+        let _ = writeln!(out, "{inner}{} {name} {{", ty.join("."));
         for (key, value) in &component.properties {
             let write = if registry.takes_names(&component.type_name, key) { write_name } else { write_field };
             // The fields of a script keep their names as they are.
@@ -1098,25 +827,36 @@ mod tests {
         assert_eq!(DocumentV2::parse(&saved).unwrap().serialize_v2(), saved);
     }
 
+    /// What the language refuses is tested where its reader is. Here it is only that a game says it with the place.
     #[test]
-    fn remove_takes_one_name_and_says_how_to_write_what_is_further_down() {
+    fn what_the_check_refuses_a_game_refuses() {
         let error = |text: &str| DocumentV2::parse(text).err().unwrap();
         assert_eq!(
-            error("scene 2d\nentity Actor: variant {\n    remove Arm.hand,\n}"),
-            "3:12: `remove` takes one name. Write `entity Arm { remove hand, }`."
+            error("prefab 2d\nentity Coin { }\nentity Shine { }"),
+            "3:8: A prefab has one entity at its top, and 'Shine' is another one. Put it below 'Coin', between its braces"
         );
-        let deeper = error("scene 2d entity Actor: variant { remove Arm.Lower.hand }");
-        assert!(deeper.contains("`entity Arm { entity Lower { remove hand, } }`"), "{deeper}");
+        assert!(error("scene 2d\nentity A: prefabs.b {\n    remove Arm.hand,\n}").starts_with("3:"));
         assert!(DocumentV2::parse("scene 2d entity Actor: variant { entity Arm { remove hand, }, remove leg }").is_ok());
-    }
-
-    #[test]
-    fn refuses_duplicates_and_prefab_cycles() {
         assert!(DocumentV2::parse("scene 2d entity x {} entity x {}").is_err());
         assert!(DocumentV2::parse("scene 2d entity x { Text2D a {}, Text2D a {} }").is_err());
+        assert!(DocumentV2::parse("scene 2d { entity x {} }").is_err());
         for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}", "prefab entity a {}", "scene 2d; entity a {}"] {
             assert!(DocumentV2::parse(not_a_dimension).is_err(), "{not_a_dimension}");
         }
+    }
+
+    #[test]
+    fn a_line_finds_what_a_name_with_a_dot_in_it_has() {
+        let base = "prefab 2d entity Base { Mine \"part 1.5\" { speed: 1 } }";
+        let load = |_: &str, _: &str| Ok(("b".into(), DocumentV2::parse(base)?));
+        let doc = DocumentV2::parse("scene 2d entity a: b { \"part 1.5\".speed: 2 }").unwrap();
+        let scene = doc.scene("a", load).unwrap();
+        assert_eq!(scene.entities[0].components[0].properties, [("speed".into(), Value::Number(2.0))]);
+        assert_eq!(DocumentV2::parse("scene 2d\nnamespace \"my hall\";").unwrap().scene("", no_prefab).unwrap().name, "my hall");
+    }
+
+    #[test]
+    fn refuses_prefab_cycles() {
         assert!(!DocumentV2::parse("prefab 2d entity a {}").unwrap().is_3d());
         let doc = DocumentV2::parse("prefab 2d entity a: loop {}").unwrap();
         assert!(
@@ -1139,23 +879,23 @@ mod tests {
     #[cfg(feature = "scripting")]
     fn names_are_written_as_the_check_wants_them() {
         let prefab = |body: &str| format!("prefab 2d entity Base {{ {body} }}");
-        let base = prefab("tag: hero, Sprite2D look { blend_mode: additive }, entity Arm {}");
+        let base = prefab("tags: [hero], Sprite2D look { blend_mode: additive }, entity Arm {}");
         for (body, says) in [
-            ("tag: hero, layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
+            ("tags: [hero], layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
             ("Horizon.Engine.Sprite2D look { tint: 0 }, Mine own { Speed: 1, kind: \"fast\" }", ""),
-            ("tag: \"two words\", Text2D words { text: \"center\" }", ""),
-            ("tag: \"hero\"", "1:28: One of the known names is written without quotes, `hero`."),
-            ("Tag: hero", "1:23: 'Tag' is called 'tag'"),
+            ("tags: [\"two words\"], Text2D words { text: \"center\" }", ""),
+            ("tags: [\"hero\"]", "1:30: One of the known names is written without quotes, `hero`."),
+            ("Tags: [hero]", "1:23: 'Tags' is called 'tags'"),
             ("sprite2d look {}", "1:23: 'sprite2d' is called 'Sprite2D'"),
             ("Sprite2D look { BlendMode: additive }", "'BlendMode' is called 'blend_mode'"),
             ("Sprite2D look { color: 0 }", "'color' is called 'tint'"),
             ("Sprite2D look { blend_mode: \"additive\" }", "without quotes, `additive`"),
             ("RigidBody2D body { mask: [1, \"hero\"] }", "without quotes, `hero`"),
-            ("look.blend_mode: multiply, Arm.tag: hero", ""),
+            ("look.blend_mode: multiply, Arm.tags: [hero]", ""),
             ("look.blend_mode: \"multiply\"", "1:24: One of the known names"),
             ("look.BlendMode: multiply", "1:24: 'BlendMode' is called"),
-            ("Arm.tag: \"hero\"", "1:24: One of the known names"),
-            ("Arm.position: (1, 1)", "1:24: 'position' is called 'at'"),
+            ("Arm.tags: [\"hero\"]", "1:24: One of the known names"),
+            ("Arm.at: (1, 1)", "1:24: 'at' is called 'position'"),
         ] {
             let document = if body.contains("Arm.") || body.starts_with("look.") {
                 format!("scene 2d entity a: b {{ {body} }}")
@@ -1172,8 +912,10 @@ mod tests {
 
     #[test]
     fn the_form_of_the_old_engine_is_refused() {
-        for old in ["let scene = { name: \"a\", entities: [] };", "#define scene\nlet prefab = {};", ""] {
-            assert!(DocumentV2::parse(old).unwrap_err().contains("a document starts with 'scene 2d'"), "{old}");
+        assert!(DocumentV2::parse("#define scene\nlet prefab = {};").is_err());
+        for old in ["let scene = { name: \"a\", entities: [] };", ""] {
+            let error = DocumentV2::parse(old).unwrap_err();
+            assert!(error.starts_with("1:1: A document starts with 'scene 2d'"), "{old}: {error}");
         }
     }
 
@@ -1210,14 +952,14 @@ mod tests {
     #[test]
     fn an_entry_ends_with_a_comma() {
         for (body, says) in [
-            ("at: (0, 0) size: (1, 1)", "1:31: expected ',' before 'size'"),
-            ("at: (0, 0); size: (1, 1)", "and not ';'"),
-            ("Sprite2D a { visible: true tint: 0 }", "before 'tint'"),
-            ("entity b {} entity c {}", "before 'entity'"),
-            ("at: vec(0, 0)", "without 'vec'"),
-            ("position: (0, 0)", "1:21: 'position' is called 'at'"),
-            ("tag: hero", ""),
-            ("tag: hero, Sprite2D a { visible: true, }, entity b {},", ""),
+            ("position: (0, 0) size: (1, 1)", "1:37: Expected ','"),
+            ("position: (0, 0); size: (1, 1)", "1:37: "),
+            ("Sprite2D a { visible: true tint: 0 }", "1:47: Expected ','"),
+            ("entity b {} entity c {}", "1:32: Expected ','"),
+            ("position: vec(0, 0)", "1:31: "),
+            ("at: (0, 0)", "1:21: 'at' is called 'position'"),
+            ("tags: [hero]", ""),
+            ("tags: [hero], Sprite2D a { visible: true, }, entity b {},", ""),
         ] {
             let read = DocumentV2::parse(&format!("scene 2d entity a {{ {body} }}"));
             match read {
@@ -1235,7 +977,7 @@ settings {
 }
 
 entity World {
-  WorldEnvironment3D environment {
+  Environment3D environment {
     sky: atmosphere,
     sky_intensity: 1,
     gi: probes,
@@ -1264,11 +1006,11 @@ entity Sun {
 
 entity Hall {
   entity Floor {
-    at: (0, -0.1, 0),
+    position: (0, -0.1, 0),
     PrototypeBlock3D block { shape: box, size: (24, 0.2, 16), material: "slate" },
   },
   entity SouthWall {
-    at: (0, 2, 8),
+    position: (0, 2, 8),
     PrototypeBlock3D block {
       shape: doorway_wall,
       size: (24, 4, 0.3),
@@ -1277,29 +1019,29 @@ entity Hall {
     },
   },
   entity Stairs {
-    at: (-8, 0, -4),
+    position: (-8, 0, -4),
     PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
   },
   entity Lantern {
-    at: (4, 3.2, 1),
+    position: (4, 3.2, 1),
     OmniLight3D light { color: 0xffb46b, intensity: 900, range: 9, source_radius: 0.08, cast_shadows: true },
   },
   entity Spot {
-    at: (-4, 3.6, 0),
+    position: (-4, 3.6, 0),
     rotation: (-90, 0, 0),
     SpotLight3D light { color: 0xdfe9ff, intensity: 2400, range: 12, inner_angle: 18deg, outer_angle: 32deg },
   },
   entity Reflections {
-    at: (0, 2, 0),
+    position: (0, 2, 0),
     ReflectionProbe3D probe { size: (24, 4, 16), blend: 1, refresh: once },
   },
 }
 
 entity Statue {
-  at: (0, 0, 14),
+  position: (0, 0, 14),
   rotation: (0, 180, 0),
   scale: (1.2, 1.2, 1.2),
-  NaniteMesh3D mesh {
+  Mesh3D mesh {
     asset: "assets/models/guardian.glb",
     cast_shadows: true,
     lod_bias: 0,
@@ -1315,14 +1057,14 @@ entity Statue {
 }
 
 entity Crate {
-  at: (3, 1, 2),
-  PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8), material: "blue", collide: false },
+  position: (3, 1, 2),
+  PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8), material: "blue", collision: false },
   RigidBody3D body { mass: 25, friction: 0.6, restitution: 0.1 },
   Collider3D hull { shape: box, size: (0.8, 0.8, 0.8) },
 }
 
 entity Fountain {
-  at: (0, 0.4, 26),
+  position: (0, 0.4, 26),
   AudioSource3D water {
     audio: "assets/audio/fountain.ogg",
     loop: true,
@@ -1333,13 +1075,13 @@ entity Fountain {
 }
 
 entity Overview {
-  at: (0, 14, 30),
+  position: (0, 14, 30),
   rotation: (-28, 0, 0),
   Camera3D camera { fov: 55deg, near: 0.05, active: false },
 }
 
 entity Hero : prefabs.character_controller_3d {
-  at: (0, 0.1, 4),
+  position: (0, 0.1, 4),
   controller.sprint_speed: 8,
 }
 
@@ -1353,7 +1095,7 @@ entity Character {
   scale: (1, 1, 1),
   CharacterBody3D body { step_height: 0.35 },
   Script controller { sprint_speed: 6 },
-  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70deg } },
+  entity Head { position: (0, 1.6, 0), Camera3D camera { fov: 70deg } },
 }";
 
     fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {
@@ -1411,9 +1153,23 @@ entity Character {
     }
 
     #[test]
+    fn the_colour_behind_a_scene_is_written_like_every_other() {
+        use horizon_core::Color;
+
+        let clear = |settings: &str| {
+            let doc = DocumentV2::parse(&format!("scene 2d\nsettings {{ {settings} }}")).unwrap();
+            doc.scene("scenes/level.scene.hor", loads(HERO)).unwrap().clear_color()
+        };
+        assert_eq!(clear("tick_rate: 60"), Ok(None));
+        assert_eq!(clear("clear: 0xff8000"), Ok(Some(Color::rgb8(255, 128, 0))));
+        assert_eq!(clear("clear: (0.25, 0.5, 1)"), Ok(Some(Color::rgba(0.25, 0.5, 1.0, 1.0))));
+        assert!(clear("clear: (0.25, 0.5)").unwrap_err().starts_with("clear: "));
+    }
+
+    #[test]
     fn a_scene_can_be_shown_without_a_prefab_that_is_broken() {
         let source = "scene 3d entity Floor { PrototypeBlock3D block {} } \
-                      entity Player : prefabs.player { at: (1, 2, 3), nodes.Pivot.at: (0, 1, 0), Sprite2D hat {} }";
+                      entity Player : prefabs.player { position: (1, 2, 3), nodes.Pivot.position: (0, 1, 0), Sprite2D hat {} }";
         let doc = DocumentV2::parse(source).unwrap();
         let broken = |_: &str, _: &str| Err::<(String, DocumentV2), _>("the prefab is broken".to_owned());
         assert_eq!(doc.scene("a", broken).unwrap_err(), "the prefab is broken");
@@ -1450,7 +1206,7 @@ entity Character {
     fn a_3d_entity_takes_three_numbers_and_has_no_size() {
         let read = |fields: &str| SceneSpec::parse(&format!("scene 3d entity Box {{ {fields} }}"));
         for (fields, says) in [
-            ("at: (1, 2)", "three numbers"),
+            ("position: (1, 2)", "three numbers"),
             ("rotation: 90", "'rotation'"),
             ("scale: (1, 2, 3, 4)", "three numbers"),
             ("size: (1, 2, 3)", "'size'"),
@@ -1460,10 +1216,10 @@ entity Character {
             // A value that can't be is found where it is written, and a name that isn't there in the entity.
             assert!((error.starts_with("1:") || error.contains("'Box'")) && error.contains(says), "{error}");
         }
-        let spec = read("Transform3D pose { at: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
+        let spec = read("position: (1, 2, 3), scale: (2, 2, 2)").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
-        assert!(read("position: (1, 2, 3)").unwrap_err().contains("called 'at'"));
+        assert!(read("at: (1, 2, 3)").unwrap_err().contains("called 'position'"));
         assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

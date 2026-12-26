@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_4, PI};
 use std::rc::Rc;
 
 use glam::{Quat, Vec3};
-use horizon_nature::{Happening, Happenings, MadeOf, River3D, Water3D, Waters, Weather, WeatherNow, What};
+use horizon_nature::{Happening, Happenings, Path3D, River3D, SurfaceType, Water3D, Waters, Weather, WeatherNow, What};
 use horizon_scene::{Component, EntityId, SnapshotCodecs, Spatial, Transform3D, World};
 
 use crate::*;
@@ -293,14 +293,14 @@ fn what_has_no_size_or_no_weight_makes_no_nonsense() {
 #[test]
 fn wood_floats_and_stone_does_not() {
     let mut world = pool(40.0, 0.0);
-    let of = |world: &mut World, x: f32, made_of: MadeOf, hollow: f32| {
+    let of = |world: &mut World, x: f32, made_of: SurfaceType, hollow: f32| {
         let id = put(world, "Thing", Vec3::new(x, 0.5, 0.0));
         world.add(id, RigidBody3D { hollow, ..Default::default() });
-        world.add(id, Collider3D { made_of, ..block(Vec3::new(1.0, 0.4, 1.0)) });
+        world.add(id, Collider3D { surface: made_of, ..block(Vec3::new(1.0, 0.4, 1.0)) });
         id
     };
-    let (wood, stone) = (of(&mut world, 0.0, MadeOf::Wood, 0.0), of(&mut world, 4.0, MadeOf::Stone, 0.0));
-    let ship = of(&mut world, 8.0, MadeOf::Metal, 0.95);
+    let (wood, stone) = (of(&mut world, 0.0, SurfaceType::Wood, 0.0), of(&mut world, 4.0, SurfaceType::Stone, 0.0));
+    let ship = of(&mut world, 8.0, SurfaceType::Metal, 0.95);
     go_on(&mut world, 12.0);
     assert!(height(&world, wood).abs() < 0.2 && height(&world, ship).abs() < 0.2 && height(&world, stone) < -3.7);
 }
@@ -467,7 +467,9 @@ fn limbs(at: Vec3) -> Ragdoll3DSetup {
         apart: 0,
     };
     let parts = (0..3).map(part).collect();
-    Ragdoll3DSetup { parts, mass: 70.0, friction: 0.6, tone: 0.0, tone_fade: 0.0, damping: 2.0, layer: 1, mask: ALL_LAYERS, pair: None, carrier: None }
+    let (tone, settle_time, brace, arms, damping) = (0.0, 0.0, 0.0, [None; 2], 2.0);
+    let (mass, friction, layer, mask) = (70.0, 0.6, 1, ALL_LAYERS);
+    Ragdoll3DSetup { parts, mass, friction, settle_strength: tone, settle_time, brace_strength: brace, arms, damping, layer, mask, pair: None, carrier: None }
 }
 
 #[test]
@@ -478,7 +480,8 @@ fn somebody_limp_floats_and_lies_still() {
     thing(&mut world, Vec3::X * 10.0, block(Vec3::ONE), 500.0);
     world.resources.get_or_default::<Physics3D>().set_ragdoll(figure, &limbs(Vec3::Y));
     let (mut all, mut parts) = (Vec::new(), Vec::new());
-    // It goes in feet first and comes up again, and then it falls over.
+    // It goes in feet first and comes up again. All of it is one straight line, so nothing makes it fall over to any side, and its
+    // limbs of half a metre hang below each other in the end.
     for second in 1..=60 {
         all.extend(listen(&mut world, (1.0 / DT).round() as u32));
         let physics = world.resources.get::<Physics3D>().unwrap();
@@ -492,7 +495,7 @@ fn somebody_limp_floats_and_lies_still() {
     let physics = world.resources.get::<Physics3D>().unwrap();
     let heights: Vec<_> = parts.iter().map(|part| part.position.y).collect();
     // Flesh is nearly as heavy as water, so what hangs down may stay there. But somebody is up at the surface.
-    assert!(heights.iter().all(|y| (-0.8..0.2).contains(y)) && heights.iter().any(|y| *y > -0.15), "the limbs are at {heights:?}");
+    assert!(heights.iter().all(|y| (-1.1..0.2).contains(y)) && heights.iter().any(|y| *y > -0.15), "the limbs are at {heights:?}");
     assert!(physics.ragdoll_rests(figure));
 }
 
@@ -534,7 +537,8 @@ fn river() -> World {
     let mut world = World::new();
     let river = put(&mut world, "River", Vec3::ZERO);
     let points = vec![Vec3::ZERO, Vec3::new(60.0, -1.0, 0.0)];
-    world.add(river, River3D { points, width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    world.add(river, Path3D { points, width: 8.0, ..Default::default() });
+    world.add(river, River3D { depth: 2.0, speed: 1.5, ..Default::default() });
     world
 }
 
@@ -578,7 +582,8 @@ fn below_and_beside_a_river_it_is_dry() {
 fn what_leaves_a_river_goes_on_in_the_lake() {
     let mut world = World::new();
     let river = put(&mut world, "River", Vec3::ZERO);
-    world.add(river, River3D { points: vec![Vec3::new(-40.0, 0.4, 0.0), Vec3::ZERO], width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    world.add(river, Path3D { points: vec![Vec3::new(-40.0, 0.4, 0.0), Vec3::ZERO], width: 8.0, ..Default::default() });
+    world.add(river, River3D { depth: 2.0, speed: 1.5, ..Default::default() });
     let lake = put(&mut world, "Lake", Vec3::new(20.0, 0.0, 0.0));
     world.add(lake, Water3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
     let id = thing(&mut world, Vec3::new(-6.0, 0.05, 0.0), block(Vec3::new(1.0, 0.4, 1.0)), 500.0);

@@ -22,19 +22,19 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         };
     }
     components!(
-        "nanite-mesh-3d": NaniteMesh3D,
+        "nanite-mesh-3d": Mesh3D,
         "animator-3d": Animator3D,
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
-        "ground-3d": Ground3D,
-        "ground-layer-3d": GroundLayer3D,
+        "ground-3d": Terrain3D,
+        "ground-layer-3d": TerrainLayer3D,
         "directional-light-3d": DirectionalLight3D,
         "omni-light-3d": OmniLight3D,
         "spot-light-3d": SpotLight3D,
-        "world-environment-3d": WorldEnvironment3D,
+        "world-environment-3d": Environment3D,
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
         "plant-field-3d": PlantField3D,
@@ -50,7 +50,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "audio-source-3d": AudioSource3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
-        "step-sound-3d": StepSound3D,
+        "step-sound-3d": FootstepSound3D,
         "walk-area-3d": WalkArea3D,
         "walker-3d": Walker3D,
     );

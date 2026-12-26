@@ -62,7 +62,7 @@ mod store;
 
 pub use builtins::{
     ANIMATOR_2D, AUDIO_LISTENER, AUDIO_SOURCE, CAMERA_CONTROLLER, FontSource, PARTICLE_EMITTER,
-    PARTICLE_RENDERER, PHYSICS_BODY, SPAWN_POINT, SPRITE_ANIMATOR, RENDER_PIPELINE, SPRITE_RENDERER,
+    PHYSICS_BODY, SPAWN_POINT, SPRITE_ANIMATOR, RENDER_PIPELINE, SPRITE_RENDERER,
     SpriteSource, TEXT_2D, TILE_MAP,
 };
 pub(crate) use builtins::load_sprite_maps;
@@ -76,7 +76,7 @@ pub use documents::{
     Transform3DSpec, TransformSpec,
 };
 pub use error::{AssetError, AssetKind};
-pub use layers::project_layers;
+pub use layers::{project_layers, project_tags};
 pub use names::ComponentNames;
 pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
@@ -89,4 +89,6 @@ pub use scope::SceneAssets;
 pub use serialize::Captured;
 pub use sheets::{SpriteSheet2D, SpriteView};
 pub use spawn_point::SpawnPoint2D;
+#[cfg(feature = "gameplay")]
+pub(crate) use store::hor_files;
 pub use store::{Assets2D, MAX_ASSET_BYTES, MAX_STRIP_SIZE, ReleaseReport};

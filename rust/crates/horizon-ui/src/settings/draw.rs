@@ -873,6 +873,7 @@ impl SettingsPage {
         );
         if caret {
             let cx = x + line.caret_x(font, px);
+            self.caret_at.set(Some(Rect::new(cx, rect.y, 1.5, rect.height)));
             c.clipped(
                 Rect::new(rect.x - 2.0, rect.y, rect.width + 4.0, rect.height),
                 |c| {

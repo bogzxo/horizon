@@ -221,6 +221,7 @@ item_from! {
     f64 => |v| Item::Value(Value::Number(v)),
     i32 => |v| Item::Value(Value::Number(f64::from(v))),
     bool => |v| Item::Value(Value::Bool(v)),
+    Vec<String> => |v| Item::Value(Value::Array(v.into_iter().map(Value::String).collect::<Vec<_>>().into())),
 }
 
 #[derive(Clone, Debug, PartialEq)]

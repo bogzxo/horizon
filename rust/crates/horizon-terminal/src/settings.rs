@@ -3,7 +3,7 @@
 //! The settings are kept in the terminal section of `settings.hor`, a HIDL file anyone can read and edit
 //! (`let settings = { terminal: { theme: "horizon", ... } };`, see `SettingsSections`), shared by Dusk and Hex's
 //! terminal page. A missing or invalid file means every setting has its default value, and so does a missing key. An
-//! unknown key is kept and written back as it was, for a newer program or a plugin's own settings.
+//! unknown key is kept and written back as it was, for a newer program.
 //!
 //! Nothing here touches the disk, the environment or a window. Where the C# class is told things by statics (the
 //! platform, the editor's palette, the skin's themes, the program's usual theme) the Rust one is told them as
@@ -20,7 +20,7 @@
 //! the terminal's; [`TerminalSettings::write_file`] does the same for a program without `horizon-ui`.
 //!
 //! Differences from C#, on purpose:
-//! - Sets (`plain_profiles`, `completion_tools`, `disabled_plugins`) are [`NameSet`]s, compared without regard to ASCII
+//! - Sets (`plain_profiles`, `completion_tools`) are [`NameSet`]s, compared without regard to ASCII
 //!   case and not to the case of other scripts, where C# compares `OrdinalIgnoreCase`.
 //! - A kept unknown value that is a function is not kept (it could not be written back).
 //! - There is no static `MatchTheme` / `MatchedPaletteChanged`: see [`TerminalSettings::theme`] and
@@ -147,7 +147,7 @@ impl TerminalSettingInfo {
 }
 
 /// The keys of every setting, in the order they are written.
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 27] = [
     "theme",
     "profile",
     "text_scale",
@@ -175,7 +175,6 @@ pub const KEYS: [&str; 28] = [
     "right_click_paste",
     "bell",
     "quake_key",
-    "disabled_plugins",
 ];
 
 /// Whether a key is one of the settings.
@@ -383,11 +382,10 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
                 )
             },
         ),
-        info("disabled_plugins", List, "[]", "The plugins of the user's that are switched off, by the name of their folder. The ones the terminal comes with are always on.".to_owned()),
     ]
 }
 
-/// A set of names compared without regard to (ASCII) case, the first spelling kept: the profiles and tools and plugins a
+/// A set of names compared without regard to (ASCII) case, the first spelling kept: the profiles and tools a
 /// setting lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NameSet(Vec<String>);
@@ -509,8 +507,6 @@ pub struct TerminalSettings {
     pub bell: String,
     /// The key that drops Dusk's window from the top of the screen and takes it back up, empty for none.
     pub quake_key: String,
-    /// The plugins that are switched off, by the name of their folder.
-    pub disabled_plugins: NameSet,
     #[cfg(feature = "hidl")]
     extra: Vec<(String, horizon_hidl::Value)>,
 }
@@ -562,7 +558,6 @@ impl TerminalSettings {
             right_click_paste: false,
             bell: "flash".to_owned(),
             quake_key: String::new(),
-            disabled_plugins: NameSet::new(),
             #[cfg(feature = "hidl")]
             extra: Vec::new(),
         }
@@ -629,12 +624,12 @@ impl TerminalSettings {
 #[cfg(feature = "hidl")]
 pub use hidl_values::{SettingsReadError, TERMINAL_SECTION, own_help, read_settings_text, section_of};
 
-/// The settings read from and written as HIDL values: what a settings file has, what a plugin gets and sets, the
-/// unknown keys that are kept.
+/// The settings read from and written as HIDL values: what a settings file has and the unknown
+/// keys that are kept.
 #[cfg(feature = "hidl")]
 mod hidl_values {
     use super::{KEYS, NameSet, Platform, TerminalSettings, described, is_key};
-    use horizon_hidl::{Value, run_with_host};
+    use horizon_hidl::{DataError, Value, read_declarations};
 
     /// The name of the terminal's section in the settings file.
     pub const TERMINAL_SECTION: &str = "terminal";
@@ -661,8 +656,9 @@ mod hidl_values {
 
     impl std::error::Error for SettingsReadError {}
 
-    fn run(text: &str) -> Result<Vec<(String, Value)>, horizon_hidl::Error> {
-        run_with_host(text, |name, _| Err(format!("a settings file can't call {name}")))
+    /// The file is data, and nothing in it runs.
+    fn declared(text: &str) -> Result<Vec<(String, Value)>, DataError> {
+        read_declarations("settings", text)
     }
 
     fn is_sectioned(settings: &[(String, Value)]) -> bool {
@@ -672,7 +668,7 @@ mod hidl_values {
     }
 
     fn unwrapped(text: &str) -> Option<Vec<(String, Value)>> {
-        let globals = run(&format!("let settings = {{\n{text}\n}};")).ok()?;
+        let globals = declared(&format!("let settings = {{\n{text}\n}};")).ok()?;
         match globals.into_iter().find(|(name, _)| name == "settings") {
             Some((_, Value::Object(settings))) if is_sectioned(&settings) => Some(settings),
             _ => None,
@@ -683,9 +679,9 @@ mod hidl_values {
     /// round it is read too: sections declared at the top, or only the inside of the object.
     ///
     /// # Errors
-    /// Says what is wrong when the text declares no settings.
+    /// Says what is wrong when the text declares no settings or has something in it that isn't data, with the place.
     pub fn read_settings_text(text: &str) -> Result<Vec<(String, Value)>, SettingsReadError> {
-        let globals = match run(text) {
+        let globals = match declared(text) {
             Ok(globals) => globals,
             Err(error) => {
                 return unwrapped(text).ok_or(SettingsReadError {
@@ -824,9 +820,6 @@ mod hidl_values {
             if let Some(set) = list_of(values, "completion_tools", |name| !name.is_empty()) {
                 self.completion_tools = set;
             }
-            if let Some(set) = list_of(values, "disabled_plugins", |_| true) {
-                self.disabled_plugins = set;
-            }
             for (key, value) in values {
                 if is_key(key) || matches!(value, Value::Function(_)) {
                     continue;
@@ -841,7 +834,7 @@ mod hidl_values {
         /// Reads the terminal's section of a settings file's text. Nothing changes when it doesn't read.
         ///
         /// # Errors
-        /// The text declares no settings, or isn't HIDL.
+        /// The text declares no settings, or something in it isn't data.
         pub fn read_text(&mut self, text: &str) -> Result<(), SettingsReadError> {
             let settings = read_settings_text(text)?;
             self.read(&section_of(&settings, TERMINAL_SECTION));
@@ -864,7 +857,7 @@ mod hidl_values {
             }
         }
 
-        /// One setting by its key, as a plugin asks for it, or a kept unknown key's value; `None` for neither.
+        /// One setting by its key, or a kept unknown key's value; `None` for neither.
         #[must_use]
         pub fn get(&self, key: &str) -> Option<Value> {
             Some(match key {
@@ -895,12 +888,11 @@ mod hidl_values {
                 "right_click_paste" => Value::Bool(self.right_click_paste),
                 "bell" => Value::String(self.bell.clone()),
                 "quake_key" => Value::String(self.quake_key.clone()),
-                "disabled_plugins" => names(&self.disabled_plugins),
                 _ => return self.extra.iter().find(|(have, _)| have == key).map(|(_, value)| value.clone()),
             })
         }
 
-        /// One setting set by its key, as a plugin does it; `false` for a key that isn't a setting.
+        /// One setting set by its key; `false` for a key that isn't a setting.
         pub fn set(&mut self, key: &str, value: Value) -> bool {
             if !is_key(key) {
                 return false;

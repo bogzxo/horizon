@@ -1227,6 +1227,9 @@ fn an_old_file_is_read_as_the_terminal_and_written_in_sections() {
     let broken =
         SettingsSections::read_text("let settings = {\n    editor: { tab_size: ").unwrap_err();
     assert!(broken.line > 0, "{broken}");
+    // The file is data and nothing in it runs
+    let called = SettingsSections::read_text("let settings = {\n    editor: { tab_size: size(4) },\n};").unwrap_err();
+    assert_eq!((called.line, called.column), (2, 25), "{called}");
     assert!(SettingsSections::read(&Files::default(), Path::new("nothing.hor")).is_none());
     assert!(matches!(
         SettingsSections::try_read(&Files::default(), Path::new("nothing.hor")),
@@ -1902,6 +1905,32 @@ fn a_file_that_does_not_read_is_left_alone_and_the_change_is_written_on_top_of_t
         Some(Value::Number(500.0)),
         value_in(&section_of(&files, &path, "terminal"), "scrollback")
     );
+}
+
+/// A program starts with what can be read of a file with a mistake, whichever of its forms it has.
+#[test]
+fn what_can_be_read_of_a_file_with_a_mistake_is_given_with_the_place_of_the_mistake() {
+    let number = |text: &str, section: &str, key: &str| {
+        let (settings, wrong) = SettingsSections::read_some_text(text);
+        (value_in(&SettingsSections::section(&settings, section), key), wrong.map(|wrong| wrong.line))
+    };
+    let eight = Some(Value::Number(8.0));
+    for (text, line) in [
+        ("let settings = {\n    editor: {\n        tab_size: 4,\n        tab_size: 8,\n    },\n};\n", Some(4)),
+        ("let settings = {\n    editor: { tab_size: 8 },\n    editor: { wrap_code: true },\n};\n", Some(3)),
+        ("let settings = {\n    terminal: { scrollback: more() },\n    editor: { tab_size: 8 },\n};\n", Some(2)),
+        ("let editor = { tab_size: 8 };\nlet terminal = { a: 1, a: 2 };\n", Some(2)),
+        ("editor: {\n    tab_size: 8,\n    tab_size: 8,\n},\n", Some(3)),
+        ("let settings = { editor: { tab_size: 8 } };\n", None),
+    ] {
+        assert_eq!(number(text, "editor", "tab_size"), (eight.clone(), line), "{text}");
+        assert_eq!(SettingsSections::read_text(text).is_ok(), line.is_none(), "{text}");
+    }
+    let (nothing, wrong) = SettingsSections::read_some_text("}}} not settings");
+    assert!(nothing.is_empty() && wrong.is_some());
+
+    let (path, files) = (PathBuf::from("settings.hor"), Files::default());
+    assert_eq!(SettingsSections::try_read_some(&files, &path), (None, None));
 }
 
 /// A write that is refused keeps the change; when the file was edited by hand meanwhile, the change goes on top of the
@@ -2707,4 +2736,71 @@ fn dependent_indent_status_action_funnel_dedup_and_reveal_before_layout() {
         .expect("help card");
     assert!(card.x >= driver.bounds.x - 0.5 && card.right() <= driver.bounds.right() + 0.5);
     assert!(card.y >= driver.bounds.y - 0.5 && card.bottom() <= driver.bounds.bottom() + 0.5);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A page built again under somebody's hands
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The page built again with a section in front of the old ones, as when the settings of an extension come in.
+fn with_a_section_in_front() -> SettingsPage {
+    let mut page = SettingsPage::new();
+    let first = setting("shown", "Added · First", SettingKind::Flag, "Stands over all others");
+    let defaults = vec![("shown".to_owned(), Value::Bool(true))];
+    page.add_source(Box::new(MemorySource::new("added", vec![first], defaults)));
+    let rows = keyed_page().settings().to_vec();
+    let values = rows.iter().map(|row| (row.key.clone(), Value::String("mono".to_owned()))).collect();
+    page.add_source(Box::new(MemorySource::new("editor", rows, values)));
+    page
+}
+
+#[test]
+fn a_page_built_again_keeps_the_search_and_the_keyboard_in_it() {
+    let mut driver = Driver::new(keyed_page());
+    driver.page.focus_search();
+    driver.type_text("fo");
+    assert!(driver.page.accepts_text());
+    let mut anew = with_a_section_in_front();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.search_text(), "fo");
+    assert!(driver.page.search_has_keyboard());
+    driver.type_text("nt");
+    assert_eq!(driver.page.search_text(), "font");
+    assert_eq!(driver.page.keys_shown(), keys(&["font"]));
+}
+
+#[test]
+fn a_page_built_again_keeps_a_value_that_is_being_typed() {
+    let mut driver = Driver::new(keyed_page());
+    go_to(&mut driver, "font");
+    driver.press(Key::Enter);
+    driver.type_text("Fira");
+    assert!(driver.page.is_busy() && driver.page.accepts_text());
+    let mut anew = with_a_section_in_front();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.focused_key(), Some("font"));
+    assert_eq!(driver.page.editing_key(), Some("font"));
+    driver.type_text(" Code");
+    driver.press(Key::Enter);
+    assert_eq!(driver.page.value_of("font"), Some(&Value::String("Fira Code".to_owned())));
+}
+
+#[test]
+fn a_page_built_again_stands_where_it_was() {
+    let mut driver = Driver::sized(long_page(), Rect::new(0.0, 0.0, 1040.0, 300.0));
+    let last = driver.page.sections().last().cloned().expect("a section");
+    assert!(driver.page.go_to(&last));
+    driver.tick(0.016);
+    let before = driver.page.scroll_offset();
+    assert!(before > 0.0);
+    let mut anew = long_page();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.scroll_offset(), before);
+    assert!(!driver.page.is_busy());
 }

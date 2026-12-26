@@ -19,7 +19,7 @@ use hidl_runtime::{
     vm::{Checkpoint, LineCount},
 };
 use horizon_hidl::Value;
-use horizon_scene::{EntityId, KeptWorld, Passes, World};
+use horizon_scene::{EntityId, KeptWorld, Passes, World, shelf::Shelf};
 use web_time::Instant;
 
 use crate::{components2d::Hit2DEvent, nature::Happenings, scene2d::EditedByHand};
@@ -680,7 +680,7 @@ impl GameplayHost {
                 self.restore_whole(world, &whole)?;
                 self.set_sounds(whole.sounds.clone());
             } else {
-                self.play_on(world, tick)?;
+                self.play_layer(world, tick)?;
             }
             if tick >= from {
                 seen(tick, world);
@@ -690,7 +690,7 @@ impl GameplayHost {
     }
 
     /// Plays `tick`, which is the next one. If it is kept as a whole the game is that afterwards.
-    fn play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+    fn play_layer(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let ran = self.try_play_on(world, tick);
         if ran.is_err() && self.ring().is_exact(tick) {
             // It didn't fail the first time.
@@ -718,14 +718,27 @@ impl GameplayHost {
     /// Whether the game is now what it was in `tick`, which it is in any case afterwards.
     fn compare(&mut self, world: &mut World, was: &Whole, tick: u64) -> Result<(), GameplayError> {
         self.land(world)?;
-        let played = self.state_digest(world)?;
-        self.restore_whole(world, was)?;
-        if played == self.state_digest(world)? {
+        let played = self.capture(world)?;
+        // With one shelf open for both, a picture, a font or a map that both of them have is a number and isn't written out.
+        let mut is_same = Shelf::fill(|| self.becomes_the_same(world, was)).0?;
+        if !is_same {
+            // Something that was made anew has another number, such as a map that a script painted, and can still be the same.
+            self.restore_whole(world, &played)?;
+            is_same = self.becomes_the_same(world, was)?;
+        }
+        if is_same {
             self.ring_mut().set_checked(tick - 1);
         } else {
             self.ring_mut().note_difference(tick);
         }
         Ok(())
+    }
+
+    /// Goes back to `was` and gives whether the game was that already.
+    fn becomes_the_same(&mut self, world: &mut World, was: &Whole) -> Result<bool, GameplayError> {
+        let here = self.state_digest(world)?;
+        self.restore_whole(world, was)?;
+        Ok(here == self.state_digest(world)?)
     }
 
     /// Plays on from `tick`, where the game is, to the next whole state, unless that was done before, and comes back.
@@ -745,7 +758,7 @@ impl GameplayHost {
             (None, None) => return Ok(()),
         };
         let here = self.capture(world)?;
-        let ran = (tick + 1..=to).try_for_each(|tick| self.play_on(world, tick));
+        let ran = (tick + 1..=to).try_for_each(|tick| self.play_layer(world, tick));
         match (ran, end) {
             // That is noted already.
             (Err(_), _) => {}

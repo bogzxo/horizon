@@ -295,6 +295,13 @@ impl Render3D {
         }
     }
 
+    /// The GPU refused what the last [`encode`](Self::encode) recorded. Whoever submits it says so, as nobody else can know.
+    pub fn frame_was_refused(&mut self) {
+        if let Some((_, passes)) = &mut self.scene {
+            passes.begin_again();
+        }
+    }
+
     /// Whether some light probes have no light at all yet, and what they light is still dark.
     pub fn is_dark(&self) -> bool {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.is_starting())
@@ -1467,6 +1474,10 @@ const PAINT: PassDesc = PassDesc {
     ],
 };
 
+/// The passes that aren't in the lists of the folders.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const OWN_PASSES: [&PassDesc; 2] = [&PICK, &PAINT];
+
 const PAINT_WGSL: &str = "
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
@@ -1962,7 +1973,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
         use wgpu::naga::{front::wgsl, valid};
-        for pass in [&PICK, &PAINT] {
+        for pass in OWN_PASSES {
             let source = pass.source();
             let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
@@ -1982,7 +1993,7 @@ mod tests {
     }
 
     /// Runs with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d renderer -- --ignored`, on the backend
-    /// that `WGPU_BACKEND` names, DX12 on Windows if there is none.
+    /// that `HORIZON_RASTER_TEST_BACKEND` names as in all other tests, DX12 on Windows if there is none.
     #[cfg(not(target_arch = "wasm32"))]
     mod on_a_device {
         use super::*;
@@ -2001,7 +2012,11 @@ mod tests {
             /// A row of sheets, 100 units from one to the next, and the camera above the first one.
             fn new(instances: u32) -> Self {
                 assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
-                let instance = GraphicsDevice::instance_3d();
+                let instance = match std::env::var("HORIZON_RASTER_TEST_BACKEND").as_deref() {
+                    Ok("Vulkan") => GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN),
+                    Ok("Metal") => GraphicsDevice::instance_3d_on(wgpu::Backends::METAL),
+                    _ => GraphicsDevice::instance_3d(),
+                };
                 let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
                 println!("{:?}", device.adapter.get_info());
                 let render = Render3D::new(&device, caps, Arc::new(InlineJobs));
@@ -2282,10 +2297,11 @@ mod tests {
         #[test]
         #[ignore = "needs a GPU"]
         fn steps_that_share_a_pass_draw_the_same_picture() {
-            // The last two also have their commands closed in parts.
-            let pictures = [[0.0, 0.0], [1.0, 0.0], [0.0, 20.0], [1.0, 20.0]].map(|[few, apart]| {
+            // From the third on their commands are closed in parts, and those of the last two go to the card one after the other.
+            let pictures = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 20.0, 0.0], [1.0, 20.0, 0.0], [0.0, 20.0, 1.0], [1.0, 20.0, 1.0]].map(|[few, apart, early]| {
                 crate::trial::FEW_PASSES.set(few);
                 crate::trial::CLOSE_APART.set(apart);
+                crate::trial::HAND_EARLY.set(early);
                 let mut rig = Rig::new(2);
                 let world = &mut rig.world;
                 world.instances[1] = instance_at(0, 2.0);
@@ -2305,15 +2321,16 @@ mod tests {
                     rig.draw();
                 }
                 let parts = rig.render.closing.parts_before;
-                println!("few_passes {few}, close_apart {apart}: {parts} parts");
+                println!("few_passes {few}, close_apart {apart}, hand_early {early}: {parts} parts");
                 assert!(if apart > 0.0 { parts > 2 } else { parts == 0 });
                 rig.picture()
             });
             crate::trial::FEW_PASSES.set(crate::trial::FEW_PASSES.usual);
             crate::trial::CLOSE_APART.set(crate::trial::CLOSE_APART.usual);
+            crate::trial::HAND_EARLY.set(crate::trial::HAND_EARLY.usual);
             assert!(pictures[0].chunks(4).any(|pixel| pixel != &pictures[0][..4]), "nothing was drawn");
-            let others = [1, 2, 3].map(|way: usize| pictures[0].iter().zip(&pictures[way]).filter(|(one, two)| one != two).count());
-            assert_eq!(others, [0; 3], "bytes of {}", pictures[0].len());
+            let others = [1, 2, 3, 4, 5].map(|way: usize| pictures[0].iter().zip(&pictures[way]).filter(|(one, two)| one != two).count());
+            assert_eq!(others, [0; 5], "bytes of {}", pictures[0].len());
         }
 
         /// The line is the same whether the scene was drawn for it or not, and it goes without a trace.

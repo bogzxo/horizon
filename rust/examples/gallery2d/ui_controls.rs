@@ -12,7 +12,7 @@ use horizon_ui::layout_script::UiLayout;
 use horizon_ui::layout_script::{LayoutOptions, ScriptedLayout};
 use horizon_ui::prelude::*;
 
-const GALLERY_HOR: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/gallery.hor");
+const GALLERY_HOR: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/gallery.layout.hor");
 
 const DESIGN_SIZE: Vec2 = Vec2::new(1600.0, 900.0);
 const DEFAULT_ROWS: usize = 14;
@@ -49,7 +49,7 @@ pub struct UiControlsScene {
     row_count: usize,
 }
 
-/// The parts of the screen the scene drives, by the names of `gallery.hor`.
+/// The parts of the screen the scene drives, by the names of `gallery.layout.hor`.
 struct Parts {
     panel_status: WidgetId,
     tabs_id: WidgetId,
@@ -75,14 +75,14 @@ struct Parts {
 }
 
 impl UiControlsScene {
-    /// The screen as the layout file `gallery.hor` makes it, the way the C# example loads it. `Err` says why not.
+    /// The screen as the layout file `gallery.layout.hor` makes it, the way the C# example loads it. `Err` says why not.
     fn from_hor(ui: &mut Ui) -> Result<(Parts, UiLayout), String> {
         let layout =
-            ScriptedLayout::load(ui, GALLERY_HOR, "gallery.hor", LayoutOptions::default())?;
+            ScriptedLayout::load(ui, GALLERY_HOR, "gallery.layout.hor", LayoutOptions::default())?;
         let part = |name: &str| {
             layout
                 .get(name)
-                .ok_or_else(|| format!("gallery.hor has no `{name}`"))
+                .ok_or_else(|| format!("gallery.layout.hor has no `{name}`"))
         };
         let cell_ids = (1..=6)
             .map(|n| part(&format!("cell_{n}")))
@@ -141,22 +141,22 @@ impl UiControlsScene {
             menu_id,
         } = parts;
 
-        let template = include_str!("../../../Horizon.Testing/Assets/examples/ui/gallery_row.hor");
+        let template = include_str!("../../../Horizon.Testing/Assets/examples/ui/gallery_row.layout.hor");
         let mut row_ids = Vec::with_capacity(row_count);
         for (i, item) in layout
             .populate(&mut ui, rows_parent, template, row_count, None)?
             .into_iter()
             .enumerate()
         {
-            let id = item.get("row").ok_or("gallery_row.hor has no row")?;
+            let id = item.get("row").ok_or("gallery_row.layout.hor has no row")?;
             ui.get_mut::<Button>(id)
-                .ok_or("gallery_row.hor row is not a button")?
+                .ok_or("gallery_row.layout.hor row is not a button")?
                 .label = format!("Row {:02}", i + 1);
             row_ids.push(id);
         }
-        let scroll_id = layout.get("scroll").ok_or("gallery.hor has no scroll")?;
+        let scroll_id = layout.get("scroll").ok_or("gallery.layout.hor has no scroll")?;
         ui.get_mut::<ScrollPanel>(scroll_id)
-            .ok_or("gallery.hor scroll is not a scroll panel")?
+            .ok_or("gallery.layout.hor scroll is not a scroll panel")?
             .set_content_height(row_count as f32 * 36. + 8.);
         // The on screen keyboard goes under the text boxes, and types into the first one
         let mut osk = OnScreenKeyboard::new();
@@ -404,7 +404,7 @@ impl UiControlsScene {
 
     pub fn draw_hud(&self, canvas: &mut Canvas, font: &Font, viewport: Rect, ui_cache: bool) {
         let info = format!(
-            "ui-controls [C# UIControlsExample / gallery.hor] | scroll rows: {} | Q/E tabs | ui-cache: {}",
+            "ui-controls [C# UIControlsExample / gallery.layout.hor] | scroll rows: {} | Q/E tabs | ui-cache: {}",
             self.row_count,
             if ui_cache { "on" } else { "off" }
         );

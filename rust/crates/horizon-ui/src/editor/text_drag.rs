@@ -23,11 +23,12 @@ pub(super) struct TextDrag {
 }
 
 impl CodeEditor {
-    /// Takes hold of the selected text when the press at `at` is on it.
+    /// Takes hold of the selected text when the press at `at` is on it. While every drag selects columns, one that begins
+    /// there does as well.
     pub(super) fn hold_text(&mut self, at: TextPosition, pressed: Vec2) -> bool {
         let (start, end) = (self.doc.selection_start(), self.doc.selection_end());
         let on_it = start < end && at >= start && at < end;
-        if self.read_only || self.doc.has_extra_carets() || !on_it {
+        if self.read_only || self.column_selection || self.doc.has_extra_carets() || !on_it {
             return false;
         }
         self.text_drag = Some(TextDrag { pressed, at, lands: None, version: self.doc.version() });
@@ -90,7 +91,11 @@ impl CodeEditor {
 
 #[cfg(test)]
 mod tests {
+    use horizon_graphics::Font;
+    use horizon_input::{Event, InputEvent, Modifiers, MouseButton, Phase, Pointer};
+
     use super::*;
+    use crate::{EventCtx, Widget};
 
     fn at(line: usize, column: usize) -> TextPosition {
         TextPosition::new(line, column)
@@ -127,6 +132,33 @@ mod tests {
         assert!(!editor.is_pulling_text());
         assert!(!editor.drop_text(false));
         assert_eq!(editor.document().text(), "new\none two\nthree");
+    }
+
+    #[test]
+    fn a_drag_that_is_cancelled_is_over() {
+        let bounds = Rect::new(0.0, 0.0, 800.0, 400.0);
+        let mut ctx = EventCtx::new(bounds, bounds, true, false, false, true, Font::mono());
+        let mut send = |editor: &mut CodeEditor, phase, at| {
+            let event = InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left));
+            editor.event(&mut ctx, &Event { time: 0.0, event, modifiers: Modifiers::default(), mouse: at });
+        };
+        for carried in [true, false] {
+            let mut editor = CodeEditor::new("a row of words\n".repeat(10));
+            let text = editor.document().text();
+            if carried {
+                editor.document_mut().select_all();
+            }
+            let from = Vec2::new(150.0, 100.0);
+            send(&mut editor, Phase::Down, from);
+            assert_eq!(editor.text_drag.is_some(), carried);
+            send(&mut editor, Phase::Move, from + Vec2::new(0.0, 40.0));
+            let chosen = (editor.document().anchor(), editor.document().caret());
+            send(&mut editor, Phase::Cancel, from + Vec2::new(0.0, 40.0));
+            send(&mut editor, Phase::Move, from + Vec2::new(0.0, 80.0));
+            send(&mut editor, Phase::Up, from + Vec2::new(0.0, 80.0));
+            assert_eq!((editor.document().anchor(), editor.document().caret()), chosen, "carried {carried}");
+            assert_eq!(editor.document().text(), text);
+        }
     }
 
     #[test]

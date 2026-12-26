@@ -268,7 +268,7 @@ pub fn registry(textures: &Rc<Textures>) -> Registry {
         let defaults = Light2D::default();
         let light = Light2D {
             color: triple(props, "color", defaults.color),
-            radius: number(props, "radius", defaults.radius),
+            range: number(props, "range", defaults.range),
             intensity: number(props, "intensity", defaults.intensity),
             size: number(props, "size", defaults.size),
             flicker: number(props, "flicker", defaults.flicker),

@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::{SuggestionKind, ToolCompletion, complete_for_tool, describe_tool_token, tool_name};
@@ -60,6 +60,21 @@ pub trait ToolRunner: Send + Sync {
 
     /// Runs `work` away from the caller, false where the target has nothing to run it on.
     fn spawn(&self, work: Box<dyn FnOnce() + Send>) -> bool;
+}
+
+static RUNNER: LazyLock<Mutex<Arc<dyn ToolRunner>>> =
+    LazyLock::new(|| Mutex::new(Arc::new(SystemToolRunner::new())));
+
+/// The program that holds the terminals starts the tools in its own way from here on. Shells that
+/// are open already keep the way they have.
+pub fn run_tools_with(runner: Arc<dyn ToolRunner>) {
+    *lock(&RUNNER) = runner;
+}
+
+/// What a new shell asks its tools with.
+#[must_use]
+pub fn tool_runner() -> Arc<dyn ToolRunner> {
+    Arc::clone(&lock(&RUNNER))
 }
 
 /// Whether an argument is one a tool is run with: a word or a flag and nothing a shell would read
@@ -177,9 +192,11 @@ impl ToolRunner for SystemToolRunner {
             horizon_tooling::process::hidden(&program)
         };
         command.args(&spec.arguments);
-        if let Some(folder) = spec.folder.as_deref().filter(|f| Path::new(f).is_dir()) {
-            command.current_dir(folder);
-        }
+        // A question about no folder in particular isn't asked in the one this program was started in.
+        match spec.folder.as_deref().map(Path::new).filter(|folder| folder.is_dir()) {
+            Some(folder) => command.current_dir(folder),
+            None => command.current_dir(std::env::temp_dir()),
+        };
         for (key, value) in &spec.environment {
             command.env(key, value);
         }

@@ -9,14 +9,16 @@ use glam::{Quat, Vec3};
 use super::extract::{Extractor3D, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
-use super::meshes::Meshes3D;
-use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D};
+use super::meshes::{Meshes3D, ReadyMesh3D};
+use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D, instance_of, material_of};
 use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::grass::gives;
-use crate::render3d::nanite::fixtures;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::render3d::nanite::mesh3d::primitives;
+use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
 use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
 use crate::scene::{EntityId, World};
 use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
@@ -52,7 +54,7 @@ impl Stage {
 
     fn mesh(&mut self, at: Vec3) -> EntityId {
         let id = place(&mut self.world, at);
-        self.world.add(id, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+        self.world.add(id, Mesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
         id
     }
 
@@ -106,6 +108,52 @@ fn it_stays_dry_under_a_roof() {
     assert_eq!(after[2], 1.0, "the roof is still there");
 }
 
+/// Rain that falls on a lake stays on its surface. The bed below gets no film of water, no puddles and no rings of drops, and the
+/// map follows a lake that rises, moves or goes.
+#[test]
+fn rain_does_not_reach_the_bed_of_a_lake() {
+    use crate::nature::{Water3D, Weather};
+    use crate::physics3d::Collider3D;
+    let mut stage = Stage::new();
+    let ground = place(&mut stage.world, Vec3::NEG_Y * 3.5);
+    stage.world.add(ground, Collider3D { size: Vec3::new(200.0, 1.0, 200.0), ..Default::default() });
+    // A jetty that lies over the water, so that whoever is higher counts.
+    let jetty = place(&mut stage.world, Vec3::new(0.0, 1.0, 6.0));
+    stage.world.add(jetty, Collider3D { size: Vec3::new(4.0, 0.2, 3.0), ..Default::default() });
+    let lake = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(lake, Water3D { size: Vec3::new(16.0, 3.0, 16.0), ..Default::default() });
+    let sky = stage.world.spawn("Sky");
+    stage.world.add(sky, Weather { clouds: 1.0, rain: 1.0, ..Default::default() });
+    let open = |stage: &mut Stage, frames: usize, places: [Vec3; 5]| {
+        for _ in 0..frames {
+            stage.world.fixed_update(1.0 / 60.0);
+            stage.frame();
+        }
+        let frame = stage.frame();
+        let cover = frame.weather.as_ref().unwrap().cover.clone().unwrap();
+        places.map(|place| cover.open(place))
+    };
+    let bed = Vec3::NEG_Y * 3.0;
+    let places = [bed, Vec3::ZERO, Vec3::X * 12.0 + bed, Vec3::Z * 6.0, Vec3::new(0.0, 1.1, 6.0)];
+    // Until all of the map is known.
+    let first = open(&mut stage, 400, places);
+    assert_eq!(first, [0.0, 1.0, 1.0, 0.0, 1.0], "the bed, the surface, the ground beside it, under the jetty and on it");
+    // It rises by less at once than anybody would ask again for, and in the end by a metre.
+    for _ in 0..100 {
+        let at = stage.world.entity(lake).unwrap().transform3d().unwrap().position;
+        stage.move_to(lake, at + Vec3::Y * 0.01);
+        open(&mut stage, 1, places);
+    }
+    let risen = open(&mut stage, 60, places);
+    assert_eq!(risen, [0.0, 0.0, 1.0, 0.0, 1.0], "what was the surface is below it now");
+    stage.move_to(lake, Vec3::X * 16.0);
+    let moved = open(&mut stage, 60, places);
+    assert_eq!(moved, [1.0, 1.0, 0.0, 0.0, 1.0], "the lake lies elsewhere");
+    stage.world.destroy(lake);
+    let gone = open(&mut stage, 60, places);
+    assert_eq!(gone, [1.0, 1.0, 1.0, 0.0, 1.0], "nothing is left of it");
+}
+
 fn x_of(rows: [[f32; 4]; 3]) -> f32 {
     rows[0][3]
 }
@@ -114,6 +162,55 @@ fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
     let shown = |i: &(usize, &GpuInstance)| i.1.flags & INSTANCE_VISIBLE != 0 && i.1.entity == id.index() as u32;
     let (at, instance) = frame.instances.iter().enumerate().find(shown).expect("the entity is drawn");
     (at, *instance)
+}
+
+/// Programs that measure and show models without a scene take [`material_of`] and [`instance_of`], and what they draw has to be what a
+/// game draws.
+#[test]
+fn a_model_without_a_scene_is_drawn_as_in_one() {
+    let leaf = ImportedMaterial { two_sided: true, alpha_cutout: 0.5, translucency: 0.6, share: 0.8, ..Default::default() };
+    let looks = [
+        ("stone", ImportedMaterial { base_color: glam::Vec4::new(0.2, 0.3, 0.4, 1.0), roughness: 0.7, metallic: 0.1, ..Default::default() }),
+        ("varnish", ImportedMaterial { clearcoat: 1.0, clearcoat_roughness: 0.1, ..Default::default() }),
+        ("a leaf", leaf.clone()),
+        ("a varnished leaf", ImportedMaterial { clearcoat: 1.0, ..leaf.clone() }),
+        ("a net at a window", ImportedMaterial { share: 0.02, ..leaf.clone() }),
+        ("needles", ImportedMaterial { alpha_cutout: 0.0, ..leaf }),
+        ("a full glass", ImportedMaterial { opacity: 0.2, filled: 1.0, ior: 1.33, ..Default::default() }),
+        ("a pane", ImportedMaterial { opacity: 0.2, two_sided: true, ..Default::default() }),
+        ("a lit sign", ImportedMaterial { unlit: true, emissive: Vec3::ONE, emissive_strength: 3.0, ..Default::default() }),
+    ];
+    let mut seen = HashSet::new();
+    for (name, look) in looks {
+        for wind in [WindKind3D::None, WindKind3D::Bush, WindKind3D::Tree] {
+            for (outlined, scale) in [(false, Vec3::ONE), (true, Vec3::new(-2.0, 1.0, 3.0))] {
+                let shown = Mesh3D { asset: AssetPath::new("sheet.glb"), wind, ..Default::default() };
+                let options = CookOptions { plant: shown.plant(), ..Default::default() };
+                let mesh = cook(&primitives::cuboid(Vec3::new(1.0, 3.0, 1.0)), &options, &SerialJobs).unwrap();
+                assert_eq!(mesh.header().flags & CLUSTER_SWAYS != 0, wind != WindKind3D::None);
+                let mesh = ReadyMesh3D { outlined: [outlined].into(), materials: [Some(look.clone())].into(), slots: ["all".to_string()].into(), ..ready(Arc::new(mesh)) };
+                let mut stage = Stage::new();
+                stage.shelf.lock().unwrap().files.insert(0, mesh.clone());
+                let id = place(&mut stage.world, Vec3::new(3.0, 1.0, -7.0));
+                stage.world.add(id, shown);
+                let transform = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+                (transform.scale, transform.rotation) = (scale, Quat::from_rotation_y(0.7));
+                let frame = stage.frame();
+                let (_, drawn) = instance(&frame, id);
+
+                let own = [material_of(&look)];
+                let rows = glam::Mat3A::from_cols_array_2d(&drawn.world.map(|[x, y, z, _]| [x, y, z]));
+                let at = glam::Affine3A { matrix3: rows.transpose(), translation: Vec3::from(drawn.world.map(|row| row[3])).into() };
+                let alone = instance_of(&mesh, &own, wind, at);
+                let (mesh, material_base, entity) = (drawn.mesh, drawn.material_base, drawn.entity);
+                assert_eq!(GpuInstance { mesh, material_base, entity, ..alone }, drawn, "{name}, {wind:?}, outlined {outlined}");
+                assert_eq!(own[0], frame.materials[frame.instance_materials[material_base as usize] as usize], "{name}");
+                seen.insert(drawn.flags & (INSTANCE_NO_HOLES | INSTANCE_LEAVES | INSTANCE_GLASS | INSTANCE_MIRRORED | INSTANCE_SLOW));
+            }
+        }
+    }
+    let all = seen.iter().fold(0, |all, flags| all | flags);
+    assert_eq!(all, INSTANCE_NO_HOLES | INSTANCE_LEAVES | INSTANCE_GLASS | INSTANCE_MIRRORED | INSTANCE_SLOW, "the looks are too much alike");
 }
 
 /// Grass that was strewn by chance.
@@ -148,7 +245,7 @@ fn many_meshes_that_are_ready_at_once_come_over_several_frames() {
     stage.shelf.lock().unwrap().slow = true;
     for i in 0..300 {
         let id = place(&mut stage.world, Vec3::X * i as f32);
-        stage.world.add(id, NaniteMesh3D { asset: AssetPath::new(&format!("{i}.glb")), ..Default::default() });
+        stage.world.add(id, Mesh3D { asset: AssetPath::new(&format!("{i}.glb")), ..Default::default() });
     }
     let mut renderer = FakeRenderer::default();
     let mut new = |stage: &mut Stage| {
@@ -448,7 +545,7 @@ fn an_instance_keeps_its_place_while_it_lives() {
 fn several_shapes_on_one_entity_each_have_a_place() {
     let mut stage = Stage::new();
     let id = stage.mesh(Vec3::ZERO);
-    let second = stage.world.add(id, NaniteMesh3D { asset: AssetPath::new("b.glb"), ..Default::default() }).unwrap();
+    let second = stage.world.add(id, Mesh3D { asset: AssetPath::new("b.glb"), ..Default::default() }).unwrap();
     let third = stage.world.add(id, PrototypeBlock3D::default()).unwrap();
     let drawn = |frame: &WorldFrame3D| frame.instances.iter().filter(|i| i.flags != 0).count();
     assert_eq!(drawn(&stage.frame()), 3);
@@ -478,7 +575,7 @@ fn what_is_hidden_or_off_is_not_drawn() {
     stage.world.set_enabled(component, false);
     assert!(!shown(&mut stage));
     stage.world.set_enabled(component, true);
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().visible = false;
+    stage.world.get_mut::<Mesh3D>(id).unwrap().visible = false;
     assert!(!shown(&mut stage));
 }
 
@@ -489,7 +586,7 @@ fn an_instance_carries_what_its_component_says() {
     {
         let pose = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
         (pose.scale, pose.rotation) = (Vec3::new(-2.0, 1.0, 3.0), Quat::from_rotation_y(0.5));
-        let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
         (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (false, -1.0, Color::rgb8(255, 0, 0));
     }
     let (_, now) = instance(&stage.frame(), id);
@@ -505,7 +602,7 @@ fn an_instance_carries_what_its_component_says() {
         assert!((a - b).abs() < 1e-6);
     }
     // White is no tint, and a coarser mesh keeps its size.
-    let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+    let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
     (mesh.lod_bias, mesh.tint) = (3.0, Color::WHITE);
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.tint, 0);
@@ -724,7 +821,7 @@ fn a_material_component_replaces_the_slot_it_names() {
 /// Rain makes stone darker than metal, whoever says that it is one.
 #[test]
 fn a_material_knows_how_much_water_it_takes_in() {
-    use crate::nature::MadeOf::{self, Metal, Stone, Wood};
+    use crate::nature::SurfaceType::{self, Metal, Stone, Wood};
     use crate::physics3d::Collider3D;
     let mut stage = Stage::new();
     let wall = place(&mut stage.world, Vec3::Y);
@@ -735,18 +832,18 @@ fn a_material_knows_how_much_water_it_takes_in() {
         let base = instance(&frame, id).1.material_base as usize;
         frame.materials[frame.instance_materials[base + slot] as usize].flags >> MATERIAL_SOAKS_SHIFT
     };
-    let of = |made: MadeOf| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
+    let of = |made: SurfaceType| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
     assert!(of(Stone) > of(Metal));
     assert_eq!([soaks(&mut stage, wall, 0), soaks(&mut stage, model, 0)], [0, 0], "nobody has said anything");
-    let collider = stage.world.add(wall, Collider3D { made_of: Stone, ..Default::default() }).unwrap();
+    let collider = stage.world.add(wall, Collider3D { surface: Stone, ..Default::default() }).unwrap();
     assert_eq!(soaks(&mut stage, wall, 0), of(Stone));
-    stage.world.get_mut::<Collider3D>(wall).unwrap().made_of = Metal;
+    stage.world.get_mut::<Collider3D>(wall).unwrap().surface = Metal;
     assert_eq!(soaks(&mut stage, wall, 0), of(Metal));
     stage.world.remove(collider);
     assert_eq!(soaks(&mut stage, wall, 0), 0);
     // Each material of a model for itself, and the collider for those that say nothing.
-    stage.world.add(model, Collider3D { made_of: Metal, ..Default::default() });
-    stage.world.add(model, Material3D { slot: "right".into(), made_of: Wood, ..Default::default() });
+    stage.world.add(model, Collider3D { surface: Metal, ..Default::default() });
+    stage.world.add(model, Material3D { slot: "right".into(), surface: Wood, ..Default::default() });
     assert_eq!([0, 1].map(|slot| soaks(&mut stage, model, slot)), [Metal, Wood].map(of));
 }
 
@@ -783,11 +880,11 @@ fn a_mesh_shows_when_it_is_ready_and_changes_in_place() {
     drop(frame);
 
     // Another asset is another handle, and one that can't be had is not drawn and not asked for in vain.
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("missing.glb");
+    stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new("missing.glb");
     assert_eq!(stage.frame().instances[0].flags, 0);
     assert!(!stage.extractor.is_loading());
     assert!(stage.shelf.lock().unwrap().tickets[0].is_none(), "nobody uses the first one any more");
-    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("sheet.glb");
+    stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new("sheet.glb");
     let frame = stage.frame();
     assert_eq!((instance(&frame, id).1.mesh, frame.meshes.len()), (first.mesh, 1));
 }
@@ -836,7 +933,7 @@ fn lights_and_surroundings_come_along() {
     stage.world.add(spot, SpotLight3D { color: Color::rgb8(255, 0, 0), ..Default::default() });
     let around = place(&mut stage.world, Vec3::ZERO);
     let white = Color::WHITE;
-    let sky = WorldEnvironment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
+    let sky = Environment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
     stage.world.add(around, sky);
     stage.world.add(around, ReflectionProbe3D::default());
     stage.world.add(around, LightProbeVolume3D { size: Vec3::new(6.0, 3.0, 4.0), ..Default::default() });
@@ -902,7 +999,7 @@ impl Scene for Hall {
             let camera = place(ctx.world, Vec3::Z);
             ctx.world.add(camera, Camera3D::default());
             let sheet = place(ctx.world, Vec3::ZERO);
-            ctx.world.add(sheet, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+            ctx.world.add(sheet, Mesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
         }
     }
     fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
@@ -1075,6 +1172,22 @@ fn grass_has_grown_before_a_game_that_starts_with_its_renderer_goes_on() {
     assert_eq!(engine.total_time, 0.0);
 }
 
+/// A film says how long each of its frames is, while meshes and shaders take as long as they take. Hundreds of frames a second were
+/// a minute of film after a few seconds, and the film began without half of its scene.
+#[test]
+fn a_film_waits_for_its_scene_in_real_time() {
+    let options = crate::CaptureOptions { frame_time: Some(0.25), ..Default::default() };
+    let mut engine = engine_with(Hall { in_3d: true }).with_capture(options);
+    engine.resources.insert(StartWithRenderer3D::default());
+    for _ in 0..300 {
+        engine.tick(0.01);
+    }
+    assert!(engine.resources.contains::<StartWithRenderer3D>(), "three seconds have gone by");
+    engine.tick(StartWithRenderer3D::LONGEST);
+    assert!(!engine.resources.contains::<StartWithRenderer3D>());
+    assert_eq!(engine.total_time, 0.25, "from then on each frame is as long as it says");
+}
+
 #[test]
 fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
     let mut engine = engine_with(Hall { in_3d: true });
@@ -1118,31 +1231,55 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     // With a picture it goes on once nothing is lacking in it, or some seconds after the last thing was loaded.
     let mut start = StartWithRenderer3D::default();
     let (some, none) = ((3, 5), (0, 0));
-    assert!(start.waits(false, some, 0, false, 10.0) && start.waits(true, some, 0, false, 25.0));
-    assert!(start.waits(true, none, 7, false, 4.0) && start.waits(true, none, 7, false, 9.0));
-    assert!(!start.clone().waits(true, none, 7, true, 0.1) && !start.clone().waits(true, none, 7, false, 4.0));
+    assert!(start.waits(false, some, 0, false, false, 10.0) && start.waits(true, some, 0, false, false, 25.0));
+    assert!(start.waits(true, none, 7, false, false, 4.0) && start.waits(true, none, 7, false, false, 9.0));
+    assert!(!start.clone().waits(true, none, 7, true, false, 0.1) && !start.clone().waits(true, none, 7, false, false, 4.0));
     // More pages of geometry are a reason to wait on, but not those that only take the place of others.
-    assert!(!start.clone().waits(true, none, 6, false, 4.0) && start.waits(true, none, 8, false, 4.0));
-    assert!(start.waits(true, none, 7, false, 9.0) && !start.waits(true, none, 8, false, 4.0));
+    assert!(!start.clone().waits(true, none, 6, false, false, 4.0) && start.waits(true, none, 8, false, false, 4.0));
+    assert!(start.waits(true, none, 7, false, false, 9.0) && !start.waits(true, none, 8, false, false, 4.0));
 
     // However slow a computer is, it is waited for as long as something still arrives.
     let mut slow = StartWithRenderer3D::default();
-    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0)));
-    assert!(slow.waits(true, (1, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0));
-    assert!(!slow.waits(true, (1, 5), 0, false, 2.0));
+    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), 0, false, false, StartWithRenderer3D::LONGEST - 1.0)));
+    assert!(slow.waits(true, (1, 5), 0, false, false, StartWithRenderer3D::LONGEST - 1.0));
+    assert!(!slow.waits(true, (1, 5), 0, false, false, 2.0));
+    // While a worker is busy, no news is no reason to start without a large tree. One that hangs doesn't hold the game for ever,
+    // and neither does a computer that can't draw.
+    let mut cooks = StartWithRenderer3D::default();
+    assert!((0..14).all(|_| cooks.waits(true, (1, 0), 0, false, true, StartWithRenderer3D::LONGEST)));
+    assert!(!cooks.clone().waits(true, (1, 0), 0, false, false, 1.0) && !cooks.clone().waits(false, (1, 0), 0, false, true, 1.0));
+    assert!(!cooks.waits(true, (1, 0), 0, false, true, 3.0 * StartWithRenderer3D::LONGEST));
 
     // Who waits for longer reads what for.
     let mut told = StartWithRenderer3D::default();
-    let mut after = |drawn, left| {
-        told.waits(drawn, left, 0, false, 1.0);
-        told.says().unwrap_or_default()
+    let mut after = |drawn, left, work| {
+        told.waits(drawn, left, 0, false, false, 1.0);
+        told.has_left(work);
+        // The work is added up in f32, so the last digits aren't what is asked.
+        (told.says(42).unwrap_or_default(), (told.progress().fraction * 1000.0).round() / 1000.0)
     };
-    assert_eq!(after(false, none), "");
-    assert!(after(false, none).starts_with("Preparing the graphics card"));
-    assert_eq!(after(false, (12, 5)), "Loading models, 0 of 12");
-    assert_eq!(after(true, (4, 9)), "Loading models, 8 of 12");
-    assert_eq!(after(true, (0, 2)), "Loading textures, 7 of 9");
-    assert_eq!(after(true, none), "Almost there");
+    assert_eq!(after(false, none, [0.0; 2]), (String::new(), 0.0));
+    assert_eq!(after(false, none, [0.0; 2]).0, "Compiling shaders, 42 done. This happens once and can take up to a minute.");
+    assert_eq!(after(false, (12, 9), [91.0; 2]), ("Loading models, 0 %".into(), 0.0));
+    // A large one alone is most of the work.
+    assert_eq!(after(true, (1, 9), [81.0, 91.0]), ("Loading models, 10 %".into(), 0.1));
+    assert_eq!(after(true, (1, 9), [41.0, 91.0]), ("Loading models, 54 %".into(), 0.5));
+    // A script asks for more, and nothing goes back.
+    assert_eq!(after(true, (2, 9), [90.0, 140.0]).0, "Loading models, 54 %");
+    assert_eq!(after(true, (2, 0), [0.0, 91.0]).0, "Preparing the shapes for collisions");
+    assert_eq!(after(true, (0, 2), [0.0, 91.0]), ("Loading textures, 7 of 9".into(), 1.0));
+    assert_eq!(after(true, none, [0.0, 91.0]).0, "Almost there");
+    // Nothing is said about cooking before a model takes longer than reading a cooked one does. From then on it stays.
+    let mut told = StartWithRenderer3D::default();
+    let mut after = |left, work, works| {
+        told.waits(true, left, 0, false, works, 2.5);
+        told.has_left([work, 100.0]);
+        told.says(42).unwrap_or_default()
+    };
+    assert_eq!([after((3, 0), 100.0, true), after((3, 0), 100.0, true)], ["Loading models, 0 %"; 2]);
+    assert_eq!(after((3, 0), 88.5, true), "Preparing models, 11 %. The first start takes the longest.");
+    assert_eq!(after((1, 0), 3.0, true), "Preparing models, 97 %. The first start takes the longest.");
+    assert_eq!(after((0, 4), 0.0, true), "Loading textures, 0 of 4");
 
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());

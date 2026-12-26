@@ -34,7 +34,7 @@ behaviour Walker(stride: int = 1) {
     var seen: int = 0;
     on ready {
         this.count = note(this.stride + this.begun);
-        await wait(2fr);
+        await 2fr;
         note(23);
     }
     on enable { note(20); }
@@ -46,10 +46,10 @@ behaviour Walker(stride: int = 1) {
     on fixed_tick(dt) {
         this.count += 1;
         let v = note(this.count) % 5;
-        me.at = me.at + MOVE;
+        me.position = me.position + MOVE;
         if (this.count % 9 == 4) { scene.Lamp.enabled = false; }
         if (this.count % 9 == 7) { scene.Lamp.enabled = true; }
-        if (this.count % 8 == 1 && world.query(drone).length < 4) { spawn(prefabs.Drone, at: me.at); }
+        if (this.count % 8 == 1 && world.query(drone).length < 4) { spawn(prefabs.Drone, at: me.position); }
         if (this.count % 8 == 5) {
             let all = world.query(drone);
             if (all.length > 0) { destroy(all[0]); }
@@ -66,7 +66,7 @@ behaviour Patrol(pace: int = 3) {
     on ready {
         var round = 0;
         while (round < 400) {
-            await wait(2fr);
+            await 2fr;
             round += 1;
             note(round * this.pace);
             let far = await twice(round);
@@ -76,19 +76,46 @@ behaviour Patrol(pace: int = 3) {
     on enable { note(30 + this.pace); }
     on disable { note(40 + this.pace); }
 }
+// Starts what it calls beside itself, which wins, loses or runs out of time.
+behaviour Racer(pace: int = 2) {
+    on ready {
+        var round = 0;
+        while (round < 400) {
+            round += 1;
+            let won = await race(this.walk(round % 4, 80), this.nested(round), 3fr);
+            note(won == null ? 1 : won as int);
+            let (a, b) = await all(this.walk(1, 90), twice(round));
+            note(a as int + b as int);
+            let late = try await this.nested(round) within 2fr else 7;
+            note(late as int);
+        }
+    }
+    func walk(frames: int, what: int): int {
+        for (i in 0..frames) {
+            await 1fr;
+            note(what + i);
+        }
+        what * this.pace
+    }
+    func nested(n: int): int {
+        let one = await race(this.walk(4, n), this.walk(n % 5, n + 3));
+        note(one as int);
+        one as int
+    }
+}
 "#;
 const FLAT: &str = r#"scene 2d
-entity Hero { at: (100, 50), Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
-entity Claw { at: (100, 50), Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
-entity Lamp { Patrol patrol { pace: 5 }, Walker walker {} }
+entity Hero { position: (100, 50), Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
+entity Claw { position: (100, 50), Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
+entity Lamp { Patrol patrol { pace: 5 }, Walker walker {}, Racer racer {} }
 "#;
 const SPACE: &str = r#"scene 3d
-entity Floor { at: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, RigidBody3D body {}, Collider3D hull {} }
-entity Guard { at: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
-entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {} }
+entity Floor { position: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Hero { position: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, RigidBody3D body {}, Collider3D hull {} }
+entity Guard { position: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
+entity Lamp { position: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {}, Racer racer {} }
 "#;
-const DRONE: &str = "prefab 3d\nentity Drone { tag: drone, Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
+const DRONE: &str = "prefab 3d\nentity Drone { tags: [drone], Patrol patrol { pace: 7 }, Walker walker { stride: 4 }, Racer racer { pace: 3 } }\n";
 
 struct Files(BTreeMap<String, Vec<u8>>);
 impl ProjectFiles for Files {
@@ -314,29 +341,30 @@ behaviour Walker(stride: int = 1) {
         if (this.stride == 2) {
             me.marks.count += 1;
             println("here");
-            println($"{world.query(drone).length} {me.tag}");
+            println($"{world.query(drone).length} {drone in me.tags}");
         }
     }
 }
 behaviour Patrol(pace: int = 3) { on ready { } }
+behaviour Racer(pace: int = 2) { on ready { } }
 "#;
     for in_space in [false, true] {
         let mut game = Game::of(in_space, SOURCE);
         (0..3).for_each(|_| game.step());
-        assert!(game.host.take_output().ends_with("here\n0 \n"));
+        assert!(game.host.take_output().ends_with("here\n0 false\n"));
         game.attach();
         game.breakpoints(&[game.line("here")]);
         game.step();
         assert!(game.host.is_stopped());
         let hero = game.world.find("Hero").unwrap();
-        game.world.entity_mut(hero).unwrap().tag = "drone".into();
+        game.world.entity_mut(hero).unwrap().tags = vec!["fast".into(), "drone".into()];
         game.breakpoints(&[]);
         game.ask("continue", json!({"threadId":1}));
         game.step();
         assert!(!game.host.is_stopped());
         game.host.take_output();
         game.step();
-        assert_eq!(game.host.take_output(), "here\n1 drone\n");
+        assert_eq!(game.host.take_output(), "here\n1 true\n");
     }
 }
 
@@ -602,7 +630,7 @@ fn a_tick_that_runs_again_for_its_variables_happens_once() {
 #[test]
 fn a_fault_in_an_older_routine_reloads_nothing() {
     let late = "behaviour Late {
-    on ready { await wait(6fr); let bad = [1, 2][9]; }
+    on ready { await 6fr; let bad = [1, 2][9]; }
     on reload(old) { println(\"reloaded\"); }
 }
 ";
@@ -804,7 +832,7 @@ fn a_stop_says_whose_script_it_is() {
     for in_space in [false, true] {
         let mut game = Game::new(in_space);
         game.attach();
-        game.breakpoints(&[game.line("me.at = me.at + ")]);
+        game.breakpoints(&[game.line("me.position = me.position + ")]);
         let mut whose = vec![];
         for _ in 0..8 {
             game.step();
@@ -831,7 +859,7 @@ fn a_game_stops_where_the_place_of_one_entity_changes() {
     for in_space in [false, true] {
         let mut game = Game::new(in_space);
         game.attach();
-        let moves = game.line("me.at = me.at + ");
+        let moves = game.line("me.position = me.position + ");
         let when = json!([{"line":moves,"condition":"me.name == \"Lamp\""}]);
         game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
         while !game.host.is_stopped() {
@@ -841,7 +869,7 @@ fn a_game_stops_where_the_place_of_one_entity_changes() {
         let locals = game.ask("scopes", json!({"frameId":frame}))["scopes"][0]["variablesReference"].clone();
         let all = game.ask("variables", json!({"variablesReference":locals}));
         let me = all["variables"].as_array().unwrap().iter().find(|v| v["name"] == "me").expect("me").clone();
-        let of = json!({"variablesReference":me["variablesReference"],"name":"at"});
+        let of = json!({"variablesReference":me["variablesReference"],"name":"position"});
         let data = game.ask("dataBreakpointInfo", of)["dataId"].clone();
         let set = game.ask("setDataBreakpoints", json!({"breakpoints":[{"dataId":data,"accessType":"write"}]}));
         assert_eq!(set["breakpoints"][0]["verified"], true);
@@ -1035,11 +1063,11 @@ class Bag { var items: list<int> = [1, 2]; var weight: float = 1.5; }
 component Marks {"#,
         );
         let source = source.replace("var seen: int = 0;", "var seen: int = 0; var bag: Bag = Bag(); var spot: Point = Point {}; var mood: Mood = Mood.angry(3); var friend: dynamic = null;");
-        let source = source.replace("let v = note(this.count) % 5;", "let v = note(this.count) % 5; let place = me.at; let twice_v = (n: int) => n * 2 + v; this.friend = scene.Lamp;");
+        let source = source.replace("let v = note(this.count) % 5;", "let v = note(this.count) % 5; let place = me.position; let twice_v = (n: int) => n * 2 + v; this.friend = scene.Lamp;");
         let source = source.replace("    func on_hit(hit)", "    func reset(n: int): int { this.seen = n; return this.seen; }\n    func on_hit(hit)");
         let mut game = Game::of(in_space, &source);
         game.attach();
-        let when = json!([{"line":game.line("me.at = me.at + "),"condition":"me.name == \"Hero\""}]);
+        let when = json!([{"line":game.line("me.position = me.position + "),"condition":"me.name == \"Hero\""}]);
         game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
         game.step();
         assert!(game.host.is_stopped());
@@ -1138,9 +1166,9 @@ behaviour Guard {
     var order: Order = Order.idle;
     var seen: int = 0;
     on ready {
-        await wait(3fr);
+        await 3fr;
         this.order = Order.go(4);
-        await wait(4fr);
+        await 4fr;
         this.order = Order.home;
     }
     on fixed_tick(dt) {
@@ -1177,7 +1205,7 @@ fn a_debugger_finds_every_kind_of_line() {
     for in_space in [false, true] {
         let (base, place) = if in_space { (SPACE, "(9, 9, 9)") } else { (FLAT, "(9, 9)") };
         let scene = format!(
-            "{base}entity Sentry {{ at: {place}, Guard guard {{}} }}\nentity Post {{ at: {place}, Helper helper {{}} }}\n"
+            "{base}entity Sentry {{ position: {place}, Guard guard {{}} }}\nentity Post {{ position: {place}, Helper helper {{}} }}\n"
         );
         let source = Game::new(in_space).source;
         let mut game = Game::with(in_space, &source, &scene, &[(near, GUARD), (far, HELPER)]);
@@ -1268,7 +1296,7 @@ behaviour Walker(stride: int = 1) {
     var sum: float = 0.0;
     on fixed_tick(dt) {
         this.count += this.stride;
-        me.at = me.at + vec3(0.0001 * (this.count % 7), 0.0, 0.0);
+        me.position = me.position + vec3(0.0001 * (this.count % 7), 0.0, 0.0);
     }
     on tick(dt) {
         var i = 0;
@@ -1282,7 +1310,7 @@ behaviour Walker(stride: int = 1) {
     // Many scripts that do little, and few that do much.
     for (name, many, turns) in [("2000 small ones", 2000, 1), ("20 large ones", 20, 5000)] {
         let source = WORK.replace("TURNS", &turns.to_string());
-        let scene: String = (0..many).map(|n| format!("entity E{n} {{ at: ({n}, 1, 0), Walker walker {{}} }}\n")).collect();
+        let scene: String = (0..many).map(|n| format!("entity E{n} {{ position: ({n}, 1, 0), Walker walker {{}} }}\n")).collect();
         let scene = format!("scene 3d\n{scene}");
         let mut games = [false, true].map(|debugged| {
             let mut game = Game::in_scene(true, &source, &scene);

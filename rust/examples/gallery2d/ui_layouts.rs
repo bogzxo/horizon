@@ -11,7 +11,7 @@ use horizon_ui::layout_script::UiLayout;
 use horizon_ui::layout_script::{LayoutOptions, ScriptedLayout};
 use horizon_ui::prelude::*;
 
-const SETTINGS_HOR: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/settings.hor");
+const SETTINGS_HOR: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/settings.layout.hor");
 
 const DESIGN_SIZE: Vec2 = Vec2::new(1600.0, 900.0);
 const INITIAL_MATES: &[&str] = &["Dave", "Shaz", "Big Tony", "Kev"];
@@ -28,7 +28,7 @@ const EVERYBODY: &[&str] = &[
 ];
 const BOB_HEIGHT: f32 = 8.0;
 const BOB_SPEED: f32 = 2.0;
-const MATE: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/mate.hor");
+const MATE: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/mate.layout.hor");
 
 pub struct UiLayoutsScene {
     compositor: UiCompositor,
@@ -56,7 +56,7 @@ pub struct UiLayoutsScene {
     load_error: Option<String>,
 }
 
-/// The parts of the settings screen the scene drives, by the names of `settings.hor`.
+/// The parts of the settings screen the scene drives, by the names of `settings.layout.hor`.
 struct Parts {
     tabs_id: WidgetId,
     volume_id: WidgetId,
@@ -70,14 +70,14 @@ struct Parts {
 }
 
 impl UiLayoutsScene {
-    /// The screen as the layout file `settings.hor` makes it, the way the C# example loads it. `Err` says why not.
+    /// The screen as the layout file `settings.layout.hor` makes it, the way the C# example loads it. `Err` says why not.
     fn from_hor(ui: &mut Ui) -> Result<(Parts, UiLayout), String> {
         let layout =
-            ScriptedLayout::load(ui, SETTINGS_HOR, "settings.hor", LayoutOptions::default())?;
+            ScriptedLayout::load(ui, SETTINGS_HOR, "settings.layout.hor", LayoutOptions::default())?;
         let part = |name: &str| {
             layout
                 .get(name)
-                .ok_or_else(|| format!("settings.hor has no `{name}`"))
+                .ok_or_else(|| format!("settings.layout.hor has no `{name}`"))
         };
         Ok((
             Parts {
@@ -115,7 +115,7 @@ impl UiLayoutsScene {
         let mates: Vec<String> = INITIAL_MATES.iter().map(|s| (*s).to_owned()).collect();
         let hud_origin = ui
             .style(hud_id)
-            .ok_or("settings.hor HUD has no style")?
+            .ok_or("settings.layout.hor HUD has no style")?
             .position;
         let mut items = Vec::new();
         let mate_ids = bind_mates(&mut ui, &layout, mates_grid_id, &mates, &mut items)?;
@@ -369,7 +369,7 @@ impl UiLayoutsScene {
         if let Some(error) = &self.load_error {
             let _ = canvas.text(
                 font,
-                &format!("mate.hor failed to bind: {error}"),
+                &format!("mate.layout.hor failed to bind: {error}"),
                 Vec2::new(16.0, viewport.bottom() - 48.0),
                 12.0,
                 Color::rgb(1.0, 0.75, 0.4),
@@ -377,7 +377,7 @@ impl UiLayoutsScene {
         }
         let fit = if self.stretch { "stretch" } else { "contain" };
         let info = format!(
-            "ui-layouts [C# UILayoutsExample / settings.hor + mate.hor] | fit: {fit} (S) | frame: {} (F) | mates: {} (+/-) | ui-cache: {}",
+            "ui-layouts [C# UILayoutsExample / settings.layout.hor + mate.layout.hor] | fit: {fit} (S) | frame: {} (F) | mates: {} (+/-) | ui-cache: {}",
             if self.show_frame { "on" } else { "off" },
             self.mates.len(),
             if ui_cache { "on" } else { "off" }
@@ -413,9 +413,9 @@ fn bind_mates(
         .iter()
         .zip(mates)
         .map(|(row, name)| {
-            let id = row.get("mate").ok_or("mate.hor has no mate")?;
+            let id = row.get("mate").ok_or("mate.layout.hor has no mate")?;
             ui.get_mut::<Button>(id)
-                .ok_or("mate.hor mate is not a button")?
+                .ok_or("mate.layout.hor mate is not a button")?
                 .label
                 .clone_from(name);
             Ok(id)

@@ -1,7 +1,7 @@
 //! Port of `Horizon.Testing/Checks/UILayoutCheck.cs` (`check-ui-layout`).
 //!
 //! A grid, something to scroll, a number box and a selector put together in code, and a UI out of the layout files
-//! of `Assets/examples/checks/ui` (`menu.hor`, whose list is filled from the template `item.hor`, and `broken.hor`,
+//! of `Assets/examples/checks/ui` (`menu.layout.hor`, whose list is filled from the template `item.layout.hor`, and `broken.layout.hor`,
 //! wrong on purpose), with a scripted pointer playing the part of the person. The whole UI is scaled while it runs.
 //!
 //! The C# check asserts on exception messages for a part that is not there and a layout that fails. The Rust loader
@@ -16,10 +16,10 @@ use crate::GalleryScene;
 use crate::harness::{Script, at, near};
 use crate::ui_check::{CheckState, UiCheckScene};
 
-const MENU: &str = include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/menu.hor");
-const ITEM: &str = include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/item.hor");
+const MENU: &str = include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/menu.layout.hor");
+const ITEM: &str = include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/item.layout.hor");
 const BROKEN: &str =
-    include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/broken.hor");
+    include_str!("../../../../Horizon.Testing/Assets/examples/checks/ui/broken.layout.hor");
 
 const SCROLL_ROWS: usize = 12;
 const CELLS: usize = 5;
@@ -170,15 +170,15 @@ impl LayoutCheck {
         let mut ui = Ui::new();
         let mut resolver = |name: &str| -> Result<String, String> {
             match name.trim_start_matches("./") {
-                "item.hor" => Ok(ITEM.to_owned()),
+                "item.layout.hor" => Ok(ITEM.to_owned()),
                 other => Err(format!("no layout file called '{other}'")),
             }
         };
         let (layout, load_error) =
-            match UiLayout::load_with_resolver(&mut ui, MENU, "menu.hor", Some(&mut resolver)) {
+            match UiLayout::load_with_resolver(&mut ui, MENU, "menu.layout.hor", Some(&mut resolver)) {
                 Ok(layout) => (Some(layout), None),
                 Err(error) => {
-                    println!("[check-ui-layout] menu.hor did not load: {error}");
+                    println!("[check-ui-layout] menu.layout.hor did not load: {error}");
                     (None, Some(error))
                 }
             };
@@ -229,7 +229,7 @@ impl LayoutCheck {
         let data: Vec<usize> = (0..count).collect();
         let mut resolver = |name: &str| -> Result<String, String> {
             match name.trim_start_matches("./") {
-                "item.hor" => Ok(ITEM.to_owned()),
+                "item.layout.hor" => Ok(ITEM.to_owned()),
                 other => Err(format!("no layout file called '{other}'")),
             }
         };
@@ -594,7 +594,7 @@ pub fn scene() -> impl GalleryScene {
 
     /* Layout files */
 
-    script.check("layout: menu.hor loads", |s| s.layout.is_some());
+    script.check("layout: menu.layout.hor loads", |s| s.layout.is_some());
     script.check("layout: its parts are there by name", |s| {
         s.layout.as_ref().is_some_and(|l| {
             l.parts.len() == 4
@@ -750,7 +750,7 @@ impl LayoutCheck {
         };
         let mut resolver = |name: &str| -> Result<String, String> {
             match name.trim_start_matches("./") {
-                "item.hor" => Ok(ITEM.to_owned()),
+                "item.layout.hor" => Ok(ITEM.to_owned()),
                 other => Err(format!("no layout file called '{other}'")),
             }
         };
@@ -758,7 +758,7 @@ impl LayoutCheck {
             match UiLayout::load_with_resolver(
                 &mut module.ui,
                 MENU,
-                "menu.hor",
+                "menu.layout.hor",
                 Some(&mut resolver),
             ) {
                 Ok(again) => {
@@ -779,6 +779,6 @@ impl LayoutCheck {
             return;
         };
         self.widgets_before = widget_count(&module.ui);
-        self.failed_load = Some(UiLayout::load(&mut module.ui, BROKEN, "broken.hor").map(|_| ()));
+        self.failed_load = Some(UiLayout::load(&mut module.ui, BROKEN, "broken.layout.hor").map(|_| ()));
     }
 }

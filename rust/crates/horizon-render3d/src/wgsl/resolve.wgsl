@@ -160,7 +160,10 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
 fn look_at(h: Hit) -> u32 {
     let first = h.vertices.x;
     let start = heap_vec4(lattice_of(h.cluster, h.data));
-    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((h.local * h.lambda.value - start.xyz) / start.w)));
+    // Where the cell is without the wind. Asked for where it is now, a cell would show another leaf in each frame.
+    var carried_off = vec3<f32>(0.0);
+    if sways(h.cluster, h.instance) { carried_off = h.local[0] - position(h.cluster, h.data, first); }
+    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((h.local * h.lambda.value - carried_off - start.xyz) / start.w)));
     var mixed = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
     mixed = (mixed ^ (mixed >> 15u)) * 0x2c1b3c6du;
     // A leaf seen from its edge covers less than one seen from its face, and is shown by fewer cells.

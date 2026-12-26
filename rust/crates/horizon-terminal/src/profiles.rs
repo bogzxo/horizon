@@ -20,13 +20,10 @@ pub enum ProfileKind {
     /// A command line started in a pseudo terminal, a shell.
     #[default]
     Shell,
-    /// Something the application feeds the terminal itself, with no process behind it, the HIDL REPL in Hex. The panel
+    /// Something the application feeds the terminal itself, with no process behind it. The panel
     /// asks its owner to start one rather than starting a process.
     Embedded,
 }
-
-/// The id of the embedded HIDL REPL profile (`TerminalHost.HIDL_PROFILE`).
-pub const HIDL_PROFILE: &str = "hidl";
 
 /// A shell to open a terminal with, what the new tab menu lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +39,7 @@ pub struct TerminalProfile {
     /// Where it starts, `None` for the terminal's own folder.
     pub working_directory: Option<String>,
     pub kind: ProfileKind,
-    /// Whatever the application wants to keep with it, the plugin that added it say.
+    /// Whatever the application wants to keep with it, what added it say.
     pub tag: Option<String>,
 }
 
@@ -100,14 +97,6 @@ impl TerminalProfile {
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         self.tag = Some(tag.into());
         self
-    }
-
-    /// The embedded HIDL REPL profile Hex adds ([`HIDL_PROFILE`]).
-    pub fn hidl() -> Self {
-        Self::new("HIDL", "")
-            .with_icon("symbol-namespace")
-            .with_id(HIDL_PROFILE)
-            .with_kind(ProfileKind::Embedded)
     }
 
     /// Whether this is a WSL distribution (`wsl:Ubuntu`).
@@ -585,11 +574,6 @@ impl ProfileSet {
             added += 1;
         }
         added
-    }
-
-    /// Adds the embedded HIDL profile when it is not there (`EnsureStarted`).
-    pub fn ensure_hidl(&mut self) -> bool {
-        self.add(TerminalProfile::hidl())
     }
 
     /// Whether the plus has a picker beside it: only while there is more than one profile to pick from.

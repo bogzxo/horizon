@@ -2,7 +2,7 @@
 //! water nothing of this runs.
 
 use glam::{DMat3, DVec2, DVec3, Vec3};
-use horizon_nature::{Basin, Happening, Happenings, MadeOf, Waters, What};
+use horizon_nature::{Basin, Happening, Happenings, SurfaceType, Waters, What};
 use horizon_scene::{EntityId, World};
 use rapier3d::dynamics::{RigidBody, RigidBodyHandle};
 use rapier3d::geometry::ColliderHandle;
@@ -234,7 +234,7 @@ impl State {
                 };
                 let around = shape.compute_local_aabb();
                 let reach = around.mins.abs().max(around.maxs.abs()).length();
-                let flesh = mass / MadeOf::Flesh.facts().density;
+                let flesh = mass / SurfaceType::Flesh.facts().density;
                 let own = shape.mass_properties(1.0).mass();
                 let fills = if own > 0.0 { flesh / own } else { 0.0 };
                 volume += flesh;
@@ -398,7 +398,7 @@ impl State {
     fn splash(&mut self, by: EntityId, on: Option<EntityId>, place: Vec3, volume: f32, strength: f32) {
         // Of a ball that is as large.
         let size = 0.62 * volume.max(0.0).cbrt();
-        self.splashes.push(Happening { what: What::Splash, place, size, strength, made_of: MadeOf::Auto, on, by: Some(by) });
+        self.splashes.push(Happening { what: What::Splash, place, size, strength, made_of: SurfaceType::Auto, on, by: Some(by) });
     }
 
     /// Puts what went in and out among what has happened, if somebody wants to know.

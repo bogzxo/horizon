@@ -5,7 +5,7 @@
 //! after a snapshot looks at all of them, and must find the same.
 
 use glam::{Affine3, Quat, Vec3};
-use horizon_nature::MadeOf;
+use horizon_nature::SurfaceType;
 use horizon_scene::{Component, Entity, EntityId, SeenChanges, World};
 use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType};
 use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
@@ -540,7 +540,7 @@ impl State {
             if let Some(handle) = handle {
                 self.note_ground(handle, record.carried);
             }
-            let own = if let Source::Collider(collider) = &next.source { collider.made_of } else { MadeOf::Auto };
+            let own = if let Source::Collider(collider) = &next.source { collider.surface } else { SurfaceType::Auto };
             let kind = kind_of(world, kinds, id, own);
             next.friction = kind.map_or(USUAL_FRICTION, |kind| kind.facts().friction);
             if record.kind != Kind::Static {
@@ -548,7 +548,7 @@ impl State {
             }
             if record.kind == Kind::Dynamic {
                 // What nobody says the kind of is as light as wood, so that it floats and can be pushed.
-                next.weight = kind.unwrap_or(MadeOf::Wood).facts().density * next.volume;
+                next.weight = kind.unwrap_or(SurfaceType::Wood).facts().density * next.volume;
             }
             let friction = record.friction_of(&next);
             next.handle = Some(self.put_collider(record, &next.source, handle, shape, friction));

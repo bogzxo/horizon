@@ -58,7 +58,7 @@ impl Scene for Yard {
         let camera = place(ctx.world, Vec3::Z * 10.0);
         ctx.world.add(camera, Camera3D::default());
         let floor = place(ctx.world, Vec3::ZERO);
-        ctx.world.add(floor, NaniteMesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
+        ctx.world.add(floor, Mesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
         ctx.world.add(floor, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
     }
     fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
@@ -129,7 +129,7 @@ fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
     let mut stage = Stage::new();
     stage.extractor.set_library(Some(&project.library()));
     let floor = stage.mesh(Vec3::ZERO);
-    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
     let mut renderer = FakeRenderer::default();
     // The map of the floor. No frame may name a texture that the renderer doesn't have.
     let map = |stage: &mut Stage, renderer: &mut FakeRenderer| {
@@ -186,7 +186,7 @@ fn a_texture_in_another_size_moves_nothing() {
     let mut stage = Stage::new();
     stage.extractor.set_library(Some(&project.library()));
     let floor = stage.mesh(Vec3::ZERO);
-    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
     stage.move_to(stage.camera, Vec3::Z * 1000.0);
     let mut renderer = FakeRenderer::default();
     // Where the material is, how large its picture is, and whether the frame counts something as moved.
@@ -247,18 +247,18 @@ fn a_texture_in_another_size_moves_nothing() {
 
 #[test]
 fn painted_ground_shows_at_once_and_goes_over_to_its_file() {
-    use crate::components3d::{Ground3D, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D};
+    use crate::components3d::{Terrain3D, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D};
     use crate::render3d::nanite::gpu::CLASS_GROUND;
     let project = Project::new();
     let library = project.library();
     let mut stage = Stage::new();
     stage.extractor.set_library(Some(&library));
     let floor = stage.mesh(Vec3::ZERO);
-    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
     let path = AssetPath::new("mask.png");
-    stage.world.add(floor, Ground3D { mask: path.clone(), size: glam::Vec2::splat(10.0), ..Default::default() });
-    stage.world.add(floor, GroundLayer3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
-    stage.world.add(floor, GroundLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+    stage.world.add(floor, Terrain3D { mask: path.clone(), size: glam::Vec2::splat(10.0), ..Default::default() });
+    stage.world.add(floor, TerrainLayer3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
+    stage.world.add(floor, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
     let mut renderer = FakeRenderer::default();
     // The handle of the mask, the pixel in its middle and one at a side, and whether something counts as moved.
     let look = |stage: &mut Stage, renderer: &mut FakeRenderer| {
@@ -325,10 +325,10 @@ fn textures_come_in_the_format_that_the_device_reads() {
     let mut stage = Stage::new();
     stage.extractor.set_library(Some(&project.library()));
     let floor = stage.mesh(Vec3::ZERO);
-    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
     // The second floor has its picture from a component.
     let named = stage.mesh(Vec3::X * 20.0);
-    stage.world.get_mut::<NaniteMesh3D>(named).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.get_mut::<Mesh3D>(named).unwrap().asset = AssetPath::new("floor.obj");
     stage.world.add(named, Material3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
 
     // Without a renderer nobody knows which format to load.
@@ -377,7 +377,7 @@ fn the_next_scene_goes_on_with_what_is_on_the_card() {
         stage.extractor.set_library(Some(&library));
         for (at, map) in maps.iter().enumerate() {
             let floor = stage.mesh(Vec3::X * 20.0 * at as f32);
-            stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+            stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
             stage.world.add(floor, Material3D { base_color_map: AssetPath::new(*map), ..Default::default() });
         }
         stage
@@ -430,7 +430,7 @@ fn a_model_gets_its_wind_without_a_gap() {
     let floor = stage.mesh(Vec3::ZERO);
     let mut renderer = FakeRenderer::default();
     let mut wind = |stage: &mut Stage, kind: WindKind3D, sway: f32| {
-        let mesh = stage.world.get_mut::<NaniteMesh3D>(floor).unwrap();
+        let mesh = stage.world.get_mut::<Mesh3D>(floor).unwrap();
         (mesh.asset, mesh.wind, mesh.sway) = (AssetPath::new("floor.obj"), kind, sway);
         let mut shown = false;
         until("the mesh for this wind", || {
@@ -474,8 +474,10 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
         stage.world.add(ground, PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), ..Default::default() });
         let field = place(&mut stage.world, Vec3::X * x);
         stage.world.add(field, PlantField3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
-        stage.world.add(field, PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 40.0, ..Default::default() });
+        stage.world.add(field, PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, draw_distance: 40.0, ..Default::default() });
     }
+    // Textures only come once there is a renderer that says what it reads.
+    let mut renderer = FakeRenderer::default();
     let mut seen_at = |x: f32| {
         stage.move_to(stage.camera, Vec3::X * x);
         let ask = [ViewRequest3D::default()];
@@ -484,6 +486,7 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
             Plants3D::find_ground(&mut stage.world);
             let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
             frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+            renderer.draw(&frame);
             !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
         });
         let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0 && instance.flags & INSTANCE_WHOLE != 0);
@@ -509,7 +512,7 @@ fn plants_of_a_field_are_there_around_the_camera() {
     stage.world.add(ground, PrototypeBlock3D { size: Vec3::new(100.0, 1.0, 100.0), ..Default::default() });
     let field = place(&mut stage.world, Vec3::ZERO);
     stage.world.add(field, PlantField3D { size: Vec3::new(80.0, 4.0, 80.0), ..Default::default() });
-    let plant = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 20.0, ..Default::default() };
+    let plant = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, draw_distance: 20.0, ..Default::default() };
     stage.world.add(field, plant.clone());
     // Textures only come once there is a renderer that says what it reads.
     let mut renderer = FakeRenderer::default();
@@ -550,7 +553,7 @@ fn plants_of_a_field_are_there_around_the_camera() {
     stage.world.add(other, PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), ..Default::default() });
     let dense = place(&mut stage.world, Vec3::new(1000.0, 0.5, 0.0));
     stage.world.add(dense, PlantField3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
-    stage.world.add(dense, PlantKind3D { spacing: 0.1, share: 1.0, reach: 200.0, ..plant.clone() });
+    stage.world.add(dense, PlantKind3D { spacing: 0.1, weight: 1.0, draw_distance: 200.0, ..plant.clone() });
     back = shown(&mut stage, 1.0);
     back.sort_unstable_by_key(|plant| plant.0);
     assert_eq!(back, before);
@@ -572,7 +575,7 @@ fn plants_of_a_field_are_there_around_the_camera() {
     assert_eq!(seen(80.0), 0, "from as far as that nobody sees them");
 
     // A hundred on a square metre up to 40 m away are far too many.
-    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { spacing: 0.1, share: 1.0, reach: 40.0, ..plant.clone() };
+    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { spacing: 0.1, weight: 1.0, draw_distance: 40.0, ..plant.clone() };
     stage.move_to(stage.camera, Vec3::ZERO);
     let around = |plants: &[([u32; 3], f32)]| plants.iter().filter(|(at, reach)| Vec3::from(at.map(f32::from_bits)).length() < *reach).count();
     let crowd = shown(&mut stage, 2.0);
@@ -580,7 +583,7 @@ fn plants_of_a_field_are_there_around_the_camera() {
     assert!((100_000..QUEUE_CAP as usize * 6 / 10).contains(&near), "{near} of {}", crowd.len());
 
     // Bushes that hide somebody stand there from everywhere, in every quality.
-    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { thins_out: false, spacing: 2.0, ..plant };
+    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { scales_with_quality: false, spacing: 2.0, ..plant };
     stage.move_to(stage.camera, Vec3::new(0.0, 0.0, 300.0));
     let bushes = shown(&mut stage, 0.35);
     assert!(bushes.len() > 500 && bushes == shown(&mut stage, 2.0), "{}", bushes.len());
@@ -627,11 +630,11 @@ fn a_tree_moves_in_the_wind_of_its_scene() {
     stage.extractor.set_library(Some(&project.library()));
     stage.move_to(stage.camera, Vec3::new(0.0, 1.5, 6.0));
     let tree = stage.mesh(Vec3::ZERO);
-    stage.world.get_mut::<NaniteMesh3D>(tree).unwrap().asset = AssetPath::new("tree.obj");
+    stage.world.get_mut::<Mesh3D>(tree).unwrap().asset = AssetPath::new("tree.obj");
     let sun = place(&mut stage.world, Vec3::ZERO);
     stage.world.add(sun, DirectionalLight3D { cast_shadows: false, ..Default::default() });
     let sky = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(sky, WorldEnvironment3D::default());
+    stage.world.add(sky, Environment3D::default());
     stage.world.add(sky, Weather::default());
 
     let mut renderer = SceneRenderer3D::on(&device);
@@ -668,7 +671,7 @@ fn a_tree_moves_in_the_wind_of_its_scene() {
         staging.slice(..).get_mapped_range().unwrap().to_vec()
     };
     let mut moved = |stage: &mut Stage, wind: WindKind3D, strength: f32| {
-        stage.world.get_mut::<NaniteMesh3D>(tree).unwrap().wind = wind;
+        stage.world.get_mut::<Mesh3D>(tree).unwrap().wind = wind;
         stage.world.get_mut::<Weather>(sky).unwrap().wind = strength;
         let [first, second] = [1.0, 2.3].map(|seconds| picture(stage, seconds));
         assert!(first.as_chunks::<4>().0.iter().any(|pixel| *pixel != first[..4]), "something is drawn");

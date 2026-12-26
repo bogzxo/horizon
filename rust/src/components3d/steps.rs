@@ -7,7 +7,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
-use crate::nature::{Happening, Happenings, MadeOf, What};
+use crate::nature::{Happening, Happenings, SurfaceType, What};
 use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Filter, Physics3D, place};
 use crate::scene::{Component, Context, Entity, EntityId, World};
 use crate::sound3d::SoundRequests3D;
@@ -43,10 +43,10 @@ const LOOKS: u32 = 30;
 /// moves over the ground.
 ///
 /// With an [`Animator3D`] on it or below it a step is heard when a foot of the model comes down. Without one, as in the first
-/// person, it counts the way. What it stands on says which [`StepSound3D`] beside it is heard.
+/// person, it counts the way. What it stands on says which [`FootstepSound3D`] beside it is heard.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Footsteps3D {
-    /// The sound of a step wherever no `StepSound3D` beside it fits.
+    /// The sound of a step wherever no `FootstepSound3D` beside it fits.
     pub audio: AssetPath,
     /// How loud a step at full speed is, from 0 for silent to 1.
     pub volume: f32,
@@ -92,16 +92,16 @@ impl Component for Footsteps3D {
 /// A sound of [`Footsteps3D`] for one kind of ground. Several for the same ground take turns, so that not every step is the
 /// same.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct StepSound3D {
+pub struct FootstepSound3D {
     /// The ground it is for, by what that is made of, `any` for wherever nothing else fits. What is walked on says that with its
-    /// own `made_of`, or with a word in its name or that of the painted layer. Brick sounds like stone where nobody has a
+    /// own `surface`, or with a word in its name or that of the painted layer. Brick sounds like stone where nobody has a
     /// sound for brick.
-    pub ground: MadeOf,
+    pub surface: SurfaceType,
     /// The sound of a step on it.
     pub audio: AssetPath,
 }
 
-impl Component for StepSound3D {
+impl Component for FootstepSound3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
     }
@@ -178,10 +178,10 @@ fn step(world: &mut World, dt: f32) {
 }
 
 /// All sounds of an entity with the ground they are for. The own one of the component comes first.
-fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (MadeOf, &'a AssetPath)> {
-    let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<StepSound3D>);
-    std::iter::once((MadeOf::Auto, &from.audio))
-        .chain(others.map(|sound| (sound.ground, &sound.audio)))
+fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (SurfaceType, &'a AssetPath)> {
+    let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<FootstepSound3D>);
+    std::iter::once((SurfaceType::Auto, &from.audio))
+        .chain(others.map(|sound| (sound.surface, &sound.audio)))
         .filter(|(_, audio)| !audio.as_str().is_empty())
 }
 
@@ -267,7 +267,7 @@ impl Walk {
         let all: Vec<_> = sounds(world, id, from).collect();
         let on = made_of(world, step.on, Some(step.at));
         let like = on.known().map(|on| on.facts().sounds);
-        let has = |kind: &MadeOf| all.iter().any(|(ground, _)| ground == kind);
+        let has = |kind: &SurfaceType| all.iter().any(|(ground, _)| ground == kind);
         let on = [Some(on), like].into_iter().flatten().find(has).unwrap_or_default();
         let fitting: Vec<_> = all.iter().filter(|(ground, _)| *ground == on).collect();
         let chance = self.chance();
@@ -320,7 +320,7 @@ fn model_of(world: &World, id: EntityId) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components3d::{Ground3D, GroundLayer3D};
+    use crate::components3d::{Terrain3D, TerrainLayer3D};
     use crate::physics3d::Collider3D;
     use crate::scene::{Spatial, Transform3D};
 
@@ -328,14 +328,14 @@ mod tests {
     fn world(floor: &str, tag: &str) -> (World, EntityId) {
         let mut world = World::new();
         let ground = world.spawn(floor);
-        world.entity_mut(ground).unwrap().tag = tag.into();
+        world.entity_mut(ground).unwrap().tags = vec![tag.into()];
         world.set_spatial(ground, Spatial::D3(Transform3D::at(Vec3::new(0.0, -0.5, 0.0))));
         world.add(ground, Collider3D { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
         let hero = world.spawn("Hero");
         world.set_spatial(hero, Spatial::D3(Transform3D::at(Vec3::new(-19.0, 0.0, 0.0))));
         world.add(hero, Footsteps3D { audio: AssetPath::new("stone.wav"), variation: 0.0, ..Default::default() });
-        for (ground, audio) in [(MadeOf::Gravel, "gravel1.wav"), (MadeOf::Gravel, "gravel2.wav"), (MadeOf::Wood, "wood.wav")] {
-            world.add(hero, StepSound3D { ground, audio: AssetPath::new(audio) });
+        for (surface, audio) in [(SurfaceType::Gravel, "gravel1.wav"), (SurfaceType::Gravel, "gravel2.wav"), (SurfaceType::Wood, "wood.wav")] {
+            world.add(hero, FootstepSound3D { surface, audio: AssetPath::new(audio) });
         }
         (world, hero)
     }
@@ -381,14 +381,14 @@ mod tests {
         assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
         let (mut painted, hero) = world("Floor", "wood");
         let ground = painted.find("Floor").unwrap();
-        painted.add(ground, Ground3D::default());
-        painted.add(ground, GroundLayer3D::default());
+        painted.add(ground, Terrain3D::default());
+        painted.add(ground, TerrainLayer3D::default());
         // A layer without a name says nothing.
         let heard = go(&mut painted, hero, Vec3::X * 4.0, 120);
         assert!(heard.len() > 2 && files(&heard).iter().all(|file| *file == "wood.wav"), "{:?}", files(&heard));
         // One that is switched off isn't heard, and that for all other ground takes its place.
         let entity = painted.entity(hero).unwrap();
-        let wood = entity.component_infos().filter(|info| info.type_id == std::any::TypeId::of::<StepSound3D>()).last().unwrap().id;
+        let wood = entity.component_infos().filter(|info| info.type_id == std::any::TypeId::of::<FootstepSound3D>()).last().unwrap().id;
         painted.set_enabled(wood, false);
         let heard = go(&mut painted, hero, Vec3::X * 4.0, 120);
         assert!(heard.len() > 2 && files(&heard).iter().all(|file| *file == "stone.wav"), "{:?}", files(&heard));

@@ -52,7 +52,7 @@ fn kinematic_platform_moves_and_carries_resting_dynamic_body() {
     set_velocity(&mut world, platform, Vec2::new(60.0, 0.0));
 
     let player = create(&mut world, BodyKind::Dynamic, Vec2::new(0.0, 0.5));
-    set_stops_flush(&mut world, player, true);
+    set_character_contacts(&mut world, player, true);
     set_restitution(&mut world, player, 0.0);
     rect(
         &mut world,
@@ -315,7 +315,7 @@ fn friction_and_joints_2d_behave_as_expected() {
     let crate_body = create(&mut world, BodyKind::Dynamic, Vec2::new(0.0, 1.0));
     set_friction(&mut world, crate_body, 0.8);
     set_restitution(&mut world, crate_body, 0.0);
-    set_stops_flush(&mut world, crate_body, true);
+    set_character_contacts(&mut world, crate_body, true);
     rect(
         &mut world,
         crate_body,

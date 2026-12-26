@@ -408,7 +408,7 @@ impl State {
 
         let settings = &c.component;
         // The radius is never so small that nothing is left between the two, see `LEAST_RADIUS` in sync.rs.
-        let skin = settings.skin.clamp(0.001, radius * 0.5);
+        let skin = settings.skin_width.clamp(0.001, radius * 0.5);
         let slim = (radius - skin) * 0.02;
         let limit = (settings.slope_limit.clamp(0.0, 89.0) + SLOPE_SLACK).to_radians();
         let step = settings.step_height.max(0.0);

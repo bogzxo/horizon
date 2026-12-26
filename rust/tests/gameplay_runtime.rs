@@ -113,8 +113,8 @@ project {
         "prefabs/player.prefab.hor",
         r#"prefab 2d
 entity Player {
-  at: (0, 0),
-  tag: player,
+  position: (0, 0),
+  tags: [player],
   layer: actors,
   Sprite2D sprite {
     asset: "assets/sprites/player_idle.png",
@@ -134,7 +134,7 @@ entity Player {
     speed: 180,
   },
   entity Muzzle {
-    at: (18, 12),
+    position: (18, 12),
   },
 }
 "#,
@@ -144,8 +144,8 @@ entity Player {
         "prefabs/coin.prefab.hor",
         r#"prefab 2d
 entity Coin {
-  at: (0, 0),
-  tag: pickup,
+  position: (0, 0),
+  tags: [pickup],
   layer: pickups,
   Sprite2D sprite {
     asset: "assets/sprites/coin.png",
@@ -166,11 +166,11 @@ settings {
   tick_rate: 60,
 }
 entity Camera {
-  at: (0, 0),
+  position: (0, 0),
   Camera2D view {},
 }
 entity Ground {
-  at: (0, -96),
+  position: (0, -96),
   layer: ground,
   Sprite2D sprite {
     asset: "assets/sprites/tiles.png",
@@ -180,17 +180,17 @@ entity Ground {
   },
 }
 entity Hero : prefabs.player {
-  at: (-96, -48),
+  position: (-96, -48),
 }
 entity CoinNear : prefabs.coin {
-  at: (-16, -40),
+  position: (-16, -40),
 }
 entity CoinMid : prefabs.coin {
-  at: (48, -8),
+  position: (48, -8),
   sprite.tint: 0xffe08a,
 }
 entity CoinFar : prefabs.coin {
-  at: (128, -40),
+  position: (128, -40),
 }
 "#,
     );
@@ -206,17 +206,17 @@ component Health {
 }
 
 // Drives the player prefab. The body, sprite and the Muzzle child come from the prefab.
-behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: px = 72px) for prefabs.player {
+behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: f32 = 72) for prefabs.player {
     expects { body: CharacterBody2D, sprite: Sprite2D }
     var ticks: int = 0;
 
     on ready {
         let tint = me.sprite.tint;
-        await wait(1fr);
+        await 1fr;
     }
 
     on fixed_tick(dt) {
-        let muzzle = nodes.Muzzle.pose.at;
+        let muzzle = nodes.Muzzle.pose.position;
         this.ticks += 1;
     }
 }
@@ -265,14 +265,14 @@ fn a_pure_hidl_scene_runs_its_behaviour() {
     // `me.position` moved 300 px/s for 12 ticks.
     let x = world.transform(hero).unwrap().position.x;
     assert!((x - (100.0 + 300.0 * DT * 12.0)).abs() < 0.01, "x = {x}");
-    // `await wait(4fr)` in `on ready` resumed and wrote `this.frames`.
+    // `await 4fr` in `on ready` resumed and wrote `this.frames`.
     let frames = host.script_field(hero, "controller", "frames").unwrap();
     assert!(matches!(frames, horizon::hidl::Value::Number(n) if n >= 1000.0), "{frames:?}");
     // `spawn(prefabs.Coin, at: nodes.Muzzle.world_position)` made a coin at the muzzle.
     let coin = world.find_by_tag("coin").expect("a coin was spawned");
     let at = world.world_position(coin).unwrap();
     assert!((at.y - 54.0).abs() < 0.01, "{at:?}");
-    // The hazard's hitbox hit the hero; `on_hit` replaced the `Health` record.
+    // The hazard's hitbox hit the hero, and `on_hit` took the damage from its `Health`.
     let health = host.script_field(hero, "health", "current").unwrap();
     assert!(matches!(health, horizon::hidl::Value::Number(n) if n < 120.0), "{health:?}");
     let max = host.script_field(hero, "health", "max").unwrap();
@@ -342,7 +342,7 @@ behaviour HeroCtrl(speed: f32 = 180.0) for prefabs.Hero {{
     var ticks: int = 0;{extra}
     on fixed_tick(dt) {{
         this.ticks += {step_delta};
-        me.at = me.at + (this.speed * dt, 0);
+        me.position = me.position + (this.speed * dt, 0);
     }}
 }}
 "#
@@ -511,7 +511,7 @@ behaviour Counter(speed: f32 = 60.0) for prefabs.Unit {{
         this.ticks += 1;
         {body}
         this.score += 2;
-        me.at = me.at + (this.speed * dt, 0);
+        me.position = me.position + (this.speed * dt, 0);
     }}
 }}
 "#
@@ -626,10 +626,10 @@ behaviour Gun() {
     on fixed_tick(dt) {
         this.ticks += 1;
         if this.ticks == 1 {
-            spawn(prefabs.bolt, at: me.at, way: vec2(1, 0), mood: angry);
-            spawn(prefabs.bolt, at: me.at, way: vec2(2, 0), speed: 7);
+            spawn(prefabs.bolt, at: me.position, way: vec2(1, 0), mood: angry);
+            spawn(prefabs.bolt, at: me.position, way: vec2(2, 0), speed: 7);
         }
-        if this.ticks == 3 { spawn(prefabs.bolt, at: me.at); }
+        if this.ticks == 3 { spawn(prefabs.bolt, at: me.position); }
     }
 }
 "#,
@@ -754,7 +754,7 @@ behaviour Orbit(seed: int = 11) for prefabs.player {
     var eased: f32 = 0.0;
 
     on ready {
-        await wait(2fr);
+        await 2fr;
         this.sum += 1000;
     }
 
@@ -762,7 +762,7 @@ behaviour Orbit(seed: int = 11) for prefabs.player {
         this.ticks += 1;
         this.sum = swing(this.sum + this.seed, this.ticks);
         this.eased = ease(dt, this.eased + 1.0);
-        me.at = me.at + (this.eased, 0);
+        me.position = me.position + (this.eased, 0);
     }
 }
 "#,
@@ -1115,7 +1115,7 @@ behaviour TimerFirst() {
     var step: int = 0;
     var total: int = 0;
     on ready {
-        await wait(50ms);
+        await 50ms;
         this.step = 1;
         this.total = await sum_to(100);
         this.step = 2;
@@ -1128,7 +1128,7 @@ behaviour TaskFirst() {
     on ready {
         this.total = await sum_to(10);
         this.step = 1;
-        await wait(50ms);
+        await 50ms;
         this.step = 2;
     }
 }
@@ -1219,7 +1219,7 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
     var count: int = 0;
     on fixed_tick(dt) {
         this.count += 1;
-        me.at = me.at + (this.speed * dt, 0);
+        me.position = me.position + (this.speed * dt, 0);
     }
 }
 "#,
@@ -1280,7 +1280,7 @@ fn pose_at_and_scale_tuple_write_back_to_world_transform() {
         r#"
 behaviour Mover for prefabs.Unit {
     on fixed_tick(dt) {
-        me.pose.at = (me.pose.at.x + 120.0 * dt, 42.0);
+        me.pose.position = (me.pose.position.x + 120.0 * dt, 42.0);
         me.pose.scale = (2.5, 1.5);
         me.pose.rotation = 15deg;
     }
@@ -1304,7 +1304,7 @@ behaviour Mover for prefabs.Unit {
     assert_eq!(t.rotation, 15.0);
 }
 
-/// `me.at` and `me.pose.at` are one place.
+/// `me.position` and `me.pose.position` are one place.
 #[test]
 fn one_axis_set_beside_the_pose_and_one_in_it_both_count() {
     let script = ScriptSource::new(
@@ -1312,8 +1312,8 @@ fn one_axis_set_beside_the_pose_and_one_in_it_both_count() {
         r#"
 behaviour Mover for prefabs.Unit {
     on fixed_tick(dt) {
-        me.at.x += 1;
-        me.pose.at.y = 42;
+        me.position.x += 1;
+        me.pose.position.y = 42;
         me.scale.y = 3;
         me.pose.scale.x = 2;
     }
@@ -1340,11 +1340,11 @@ fn one_part_of_a_place_can_be_changed() {
         r#"
 behaviour Mover for prefabs.Unit {
     var speed: vec2 = vec2(60, 0);
-    on ready { me.at.y = 7; }
+    on ready { me.position.y = 7; }
     on fixed_tick(dt) {
         this.speed.y += 60;
-        me.at.x += this.speed.x * dt;
-        me.at.y -= this.speed.y * dt;
+        me.position.x += this.speed.x * dt;
+        me.position.y -= this.speed.y * dt;
         me.scale.y *= 2;
     }
 }
@@ -1692,7 +1692,7 @@ behaviour Rider for prefabs.Unit {
     var seen_x: f64 = 0.0;
     var seen_y: f64 = 0.0;
     on fixed_tick(dt) {
-        me.at = me.at + (1.0, 0.0);
+        me.position = me.position + (1.0, 0.0);
         me.rotation = me.rotation + 1deg;
         me.scale = me.scale + (0.5, 0.0);
     }
@@ -1802,7 +1802,7 @@ behaviour Narrow(one: f32 = 1.0, half: f32 = 0.5, zero: f32 = 0.0) for prefabs.U
 fn a_steady_tick_does_not_allocate_per_entity() {
     let script = ScriptSource::new(
         "scripts/Mover.hor",
-        "behaviour Mover for prefabs.Unit {\n on fixed_tick(dt) { me.at = me.at + (1.0 * dt, 0.0); }\n}",
+        "behaviour Mover for prefabs.Unit {\n on fixed_tick(dt) { me.position = me.position + (1.0 * dt, 0.0); }\n}",
     );
     let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
     let mut world = World::new();
@@ -1849,7 +1849,7 @@ entity Hero {{
     orm_map: "idle_orm.png",
     roughness: 0.4,
   }},
-  Light2D lamp {{ radius: 90, height: 30, softness: 4, bounce: 0.5, cast_shadows: false }},
+  Light2D lamp {{ range: 90, height: 30, softness: 4, bounce: 0.5, cast_shadows: false }},
   Look look {{}},
 }}
 "#
@@ -2044,7 +2044,7 @@ fn the_cost_of_a_reload() {
              let near = this.plan0(this.speed, 4.0) + this.plan1(2.0, this.heat);\n        \
              let far = this.plan2(near, 1.0) - this.plan3(near, 8.0);\n        \
              if (far > 100.0) {{ this.mode = \"run\"; }} else {{ this.mode = \"idle\"; }}\n        \
-             me.at = me.at + (this.speed * dt, 0);\n    }}\n}}\n"
+             me.position = me.position + (this.speed * dt, 0);\n    }}\n}}\n"
         );
         ScriptSource::new(format!("scripts/Foe{i}.hor"), text)
     };

@@ -5,7 +5,7 @@
 //! moved, pushed or played waits in their views, and [`GameplayHost`] carries it out after the hooks. So every
 //! script of a tick sees the world as the last physics step left it, whatever order they run in.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use glam::{Quat, Vec2, Vec3};
 use hidl_runtime::{
@@ -22,10 +22,10 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, Walker3D, Ways3D, behind_the_pivot, made_of_painted},
+    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, Walker3D, Ways3D, behind_the_pivot, made_of_painted},
     assets2d::SceneSpec,
     hidl::Value as Doc,
-    nature::{MadeOf, Waters, WeatherNow},
+    nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
     render3d::{Camera, Projection3D},
 };
@@ -83,7 +83,7 @@ pub(super) struct Shared {
     pub tells_kinds: bool,
     layers: Rc<[String]>,
     found: Vec<EntityId>,
-    /// The entities with a `Ground3D` that scripts see.
+    /// The entities with a `Terrain3D` that scripts see.
     grounds: Vec<EntityId>,
     /// The grounds as they are while scripts run, and the world's masks.
     asked: Vec<(EntityId, GroundAsked)>,
@@ -101,7 +101,7 @@ impl Shared {
     /// Takes what the questions are about out of the world.
     pub fn take(&mut self, world: &mut World) {
         self.asked.clear();
-        let asked = self.grounds.iter().filter_map(|&id| Some((id, Ground3D::asked(world, id)?)));
+        let asked = self.grounds.iter().filter_map(|&id| Some((id, Terrain3D::asked(world, id)?)));
         self.asked.extend(asked);
         self.looks.clear();
         self.looks.extend(self.cameras.iter().filter_map(|&id| Some((id, camera_of(world, id)?))));
@@ -189,7 +189,7 @@ impl Shared {
         };
         let made = (|| {
             let object = heap.alloc_object()?;
-            heap.set_field(object, "made_of", made_of)?;
+            heap.set_field(object, "surface", made_of)?;
             heap.set_field(object, "point", vec3(hit.point))?;
             heap.set_field(object, "normal", vec3(hit.normal))?;
             heap.set_field(object, "distance", Value::F32(hit.distance))?;
@@ -201,7 +201,7 @@ impl Shared {
     }
 }
 
-fn kind(made_of: MadeOf) -> Value {
+fn kind(made_of: SurfaceType) -> Value {
     made_of.known().map_or(Value::Null, |kind| Value::Text(kind.name().into()))
 }
 
@@ -228,17 +228,17 @@ const RADIUS: (&str, &str) = ("radius", "f32");
 const LAYER: (&str, &str) = ("layer", "dynamic");
 
 /// The names scripts call the queries by. The compiler makes a direct call of each.
-pub(super) const QUERIES: [&str; 14] = [
+pub(super) const QUERIES: [&str; 16] = [
     "physics3d.raycast",
     "physics3d.sweep_sphere",
     "physics3d.sweep_capsule",
     "physics3d.overlap",
-    // Only the prelude calls these, for `under` of a ground, and `ray` and `project` of a camera.
+    // Only the prelude calls these, for `under` of a ground, and `screen_to_ray` and `world_to_screen` of a camera.
     "__ground_under",
     "__camera_ray",
     "__camera_project",
     "water3d.at",
-    "water3d.surface",
+    "water3d.surface_height",
     // For `change`, `wind_at` and `reaches` of `weather`.
     "__weather_there",
     "__wind_at",
@@ -246,6 +246,9 @@ pub(super) const QUERIES: [&str; 14] = [
     // For `path` and `nearest` of a `WalkArea3D`.
     "__walk_path",
     "__walk_nearest",
+    // And these for a path.
+    "__path_position",
+    "__path_distance",
 ];
 
 /// Installs the functions of `physics3d`. They only read the bodies, and a rewind puts those back exactly, so
@@ -256,7 +259,7 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         let done = vm.bindings_mut().install_query(name, params, "dynamic", call);
         done.map_err(|error| GameplayError::Script(format!("{name}: {error:?}")))
     };
-    let [raycast, sphere, capsule, overlap, under, ray, project, water, surface, weather, wind, sky, path, nearest] = QUERIES;
+    let [raycast, sphere, capsule, overlap, under, ray, project, water, surface, weather, wind, sky, path, nearest, position, distance] = QUERIES;
     add(water, &[PLACE], |heap, args| {
         let place = vector(heap, args, 0)?;
         let there = |world: &World| world.resources.get::<Waters>()?.at(place);
@@ -303,6 +306,14 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         let found = |world: &World| walk_area(world, args.first())?.nearest(place, within);
         ask_world(|world| Ok(found(world).map_or(Value::Null, vec3)))
     })?;
+    add(position, &[("path", "dynamic"), ("distance", "f32")], |_, args| {
+        let metres = args.get(1).and_then(read_f32).filter(|metres| metres.is_finite()).ok_or(Error::Argument(1))?;
+        ask_world(|world| Ok(line_of(world, args.first()).map_or(Value::Null, |line| vec3(line.position_at(metres)))))
+    })?;
+    add(distance, &[("path", "dynamic"), ("position", "vec3")], |heap, args| {
+        let place = vector(heap, args, 1)?;
+        ask_world(|world| Ok(line_of(world, args.first()).map_or(Value::Null, |line| Value::F32(line.distance_at(place)))))
+    })?;
     add(ray, &[("camera", "dynamic"), ("point", "vec2")], |heap, args| {
         ask(|hands| {
             let Some(Value::Vec2(point)) = args.get(1) else { return Err(Error::Argument(1)) };
@@ -333,14 +344,14 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
             let Some((_, ground)) = hands.asked.iter().find(|(id, _)| entity_key(*id) == *key as u64) else {
                 return Ok(Value::Null);
             };
-            let Some((name, paint, share)) = ground.under(&hands.masks, place) else { return Ok(Value::Null) };
+            let Some((name, paint, weight)) = ground.under(&hands.masks, place) else { return Ok(Value::Null) };
             let made_of = ground.made_of(&hands.masks, place).unwrap_or_default();
             let made = (|| {
                 let object = heap.alloc_object()?;
-                heap.set_field(object, "made_of", kind(made_of))?;
+                heap.set_field(object, "surface", kind(made_of))?;
                 heap.set_field(object, "name", Value::Text(name.into()))?;
                 heap.set_field(object, "paint", Value::Text(paint.into()))?;
-                heap.set_field(object, "share", Value::F32(share))?;
+                heap.set_field(object, "weight", Value::F32(weight))?;
                 close(heap, object, "GroundUnder")?;
                 Ok(Value::Object(object))
             })();
@@ -416,6 +427,13 @@ fn ray_through(camera: &Camera, point: Vec2) -> (Vec3, Vec3) {
     }
 }
 
+/// The line of the path that a view stands for.
+fn line_of(world: &World, path: Option<&Value>) -> Option<Arc<Line>> {
+    let Some(Value::Int(key)) = path else { return None };
+    let entity = world.query::<Path3D>().map(|(id, _)| id).find(|id| entity_key(*id) == *key as u64)?;
+    Path3D::line(world, entity)
+}
+
 /// Where a place of the world is in the picture, if it is in front of the camera.
 fn point_of(camera: &Camera, place: Vec3) -> Option<Vec2> {
     let seen = camera.rotation.inverse() * (place - camera.position);
@@ -440,6 +458,7 @@ pub(super) enum Kind3D {
     Particles,
     Walker,
     WalkArea,
+    Path,
 }
 
 impl Kind3D {
@@ -452,17 +471,18 @@ impl Kind3D {
             "Horizon.Physics.WalkArea3D" => Self::WalkArea,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
             "Horizon.Rendering.Animator3D" => Self::Animator,
-            "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
-            "Horizon.Rendering.Ground3D" => Self::Ground,
+            "Horizon.Rendering.Environment3D" => Self::Environment,
+            "Horizon.Rendering.Terrain3D" => Self::Ground,
             "Horizon.Rendering.Camera3D" => Self::Camera,
             "Horizon.Rendering.ParticleEmitter3D" => Self::Particles,
+            "Horizon.World.Path3D" => Self::Path,
             _ => return None,
         })
     }
 
     /// Whether its view has to know whose it is, because its functions ask for it by number.
     pub fn asks(self) -> bool {
-        matches!(self, Self::Ground | Self::Camera | Self::Walker | Self::WalkArea)
+        matches!(self, Self::Ground | Self::Camera | Self::Path | Self::Walker | Self::WalkArea)
     }
 
     /// The function of the prelude that makes its view.
@@ -478,6 +498,7 @@ impl Kind3D {
             Self::Particles => "make_particles_view3d",
             Self::Walker => "make_walker_view3d",
             Self::WalkArea => "make_walk_area_view3d",
+            Self::Path => "make_path_view3d",
             Self::Environment => return None,
         })
     }
@@ -526,9 +547,18 @@ pub(super) fn show_animation(
     if shown.replace(now) != Some(now) {
         heap.set_field(view, "time", Value::F32(now))?;
     }
-    let travel = animator.travel();
-    if heap.object(view)?.get("travel").and_then(|was| read_vec3(heap, was)) != Some(travel) {
-        heap.set_field(view, "travel", vec3(travel))?;
+    let moved = animator.root_motion_delta();
+    if heap.object(view)?.get("root_motion_delta").and_then(|was| read_vec3(heap, was)) != Some(moved) {
+        heap.set_field(view, "root_motion_delta", vec3(moved))?;
+    }
+    Ok(())
+}
+
+/// Shows a script how long a path is.
+pub(super) fn show_path(heap: &mut Heap, view: Handle<Object>, world: &World, entity: EntityId) -> Result<(), Trap> {
+    let length = Path3D::line(world, entity).map_or(0.0, |line| line.length());
+    if heap.object(view)?.get("length").and_then(read_f32) != Some(length) {
+        heap.set_field(view, "length", Value::F32(length))?;
     }
     Ok(())
 }
@@ -585,12 +615,12 @@ fn move_bones(heap: &mut Heap, view: Handle<Object>, world: &mut World, entity: 
     for (bone, does, what, share, again) in asked.iter().rev() {
         let place = || read_vec3(heap, what).filter(|place| place.is_finite());
         match (does.as_str(), what) {
-            ("play", Value::Text(clip)) => animator.play_on(bone, clip.as_str(), share.unwrap_or(0.0), *again),
-            ("stop", _) => animator.stop_on(bone, share.unwrap_or(0.0)),
-            ("turn", Value::Quat(by)) => animator.turn(bone, Quat::from_array(**by)),
+            ("play", Value::Text(clip)) => animator.play_layer(bone, clip.as_str(), share.unwrap_or(0.0), *again),
+            ("stop", _) => animator.stop_layer(bone, share.unwrap_or(0.0)),
+            ("turn", Value::Quat(by)) => animator.rotate_bone(bone, Quat::from_array(**by)),
             ("look", _) => place().into_iter().for_each(|place| animator.look_at(bone, place, share.unwrap_or(1.0))),
-            ("reach", _) => place().into_iter().for_each(|place| animator.reach(bone, place, share.unwrap_or(1.0))),
-            ("release", _) => animator.release(bone),
+            ("reach", _) => place().into_iter().for_each(|place| animator.ik_to(bone, place, share.unwrap_or(1.0))),
+            ("release", _) => animator.release_bone(bone),
             _ => {}
         }
     }
@@ -616,7 +646,7 @@ pub(super) fn animate(
                 _ => return Err(Trap::ExpectedReference),
             };
             let fade = asked.get("fade").and_then(seconds).filter(|fade| *fade > 0.0).unwrap_or(0.0);
-            Some((clip, fade, matches!(asked.get("in_step"), Some(Value::Bool(true)))))
+            Some((clip, fade, matches!(asked.get("sync"), Some(Value::Bool(true)))))
         }
         _ => None,
     };
@@ -656,8 +686,8 @@ pub(super) fn carry_out(
         Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
         Kind3D::Particles => ("_burst", Value::Null),
         Kind3D::Audio => return sounds.take_from(heap, view, entity),
-        // What is asked of the last two comes over a list of its own, see `host/walks.rs`.
-        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Walker | Kind3D::WalkArea => return Ok(()),
+        // What is asked of the last two of these comes over a list of its own, see `host/walks.rs`.
+        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::Walker | Kind3D::WalkArea => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) => return Ok(()),
@@ -686,7 +716,7 @@ pub(super) fn carry_out(
             let pushes = pushes.into_iter().rev();
             if kind == Kind3D::Ragdoll {
                 if let Some(ragdoll) = world.get_mut::<Ragdoll3D>(entity) {
-                    pushes.for_each(|(impulse, at)| ragdoll.push(impulse, at));
+                    pushes.for_each(|(impulse, at)| ragdoll.apply_impulse(impulse, at));
                 }
             } else {
                 let physics = world.resources.get_or_default::<Physics3D>();

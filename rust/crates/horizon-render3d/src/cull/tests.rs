@@ -100,9 +100,9 @@ fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D 
             instance.flags |= INSTANCE_LEAVES;
         }
     }
-    let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
+    let lod_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
     let coarser_leaves = random.below(4) == 0;
-    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, coarser_leaves, ..Default::default() }
+    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), lod_distance, coarser_leaves, ..Default::default() }
 }
 
 /// The five sets of pages of the fixture that streaming can leave behind.
@@ -354,7 +354,7 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
         rig.software = 16.0;
         for fade in [0.0, crate::trial::FADE.usual] {
             crate::trial::FADE.set(fade);
-            let mut cubes_drawn = [0usize; 4];
+            let (mut cubes_drawn, mut begin) = ([0usize; 4], [u32::MAX; 4]);
             for step in 0..160u32 {
                 // From well inside the triangles to where only coarse cubes are left, in steps of about 4 %.
                 let away = finest.lod_sphere[3] + (step as f32 * 0.06).exp2();
@@ -363,7 +363,7 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
                 let mut placed = instance(0, Vec3::NEG_Z * away - middle, Quat::IDENTITY, Vec3::ONE);
                 placed.flags |= INSTANCE_NO_CONE;
                 rig.world.instances = vec![placed];
-                let settings = Settings3D { threshold_px: 0.5, detail_distance: 0.0, ..Default::default() };
+                let settings = Settings3D { threshold_px: 0.5, lod_distance: 0.0, ..Default::default() };
                 let mut near_ones: Option<Vec<u32>> = None;
                 for (case, (adjust, asked)) in cases.into_iter().enumerate() {
                     rig.adjust = Some(adjust);
@@ -390,7 +390,11 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
                     found.sort_unstable();
                     let name = format!("{}, fade {fade}, {asked} at {away} m", rig.name);
                     assert_eq!(found, expected, "{name}");
-                    cubes_drawn[case] += found.iter().filter(|id| is_cube(**id)).count();
+                    let drawn = found.iter().filter(|id| is_cube(**id)).count();
+                    cubes_drawn[case] += drawn;
+                    if drawn > 0 {
+                        begin[case] = begin[case].min(step);
+                    }
                     if asked <= 1.0 {
                         let mixed = found.iter().any(|id| is_cube(*id)) && found.iter().any(|id| !is_cube(*id));
                         assert!(!mixed, "{name}: cubes and triangles of one bush are drawn together");
@@ -404,8 +408,9 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
                     assert_eq!([C_TRIANGLES, C_CUBES].map(|slot| counters[slot as usize]), [all, cubes], "{name}: what was counted");
                 }
             }
-            println!("{}, fade {fade}: clusters of cubes drawn {cubes_drawn:?}", rig.name);
-            assert!(cubes_drawn[1] < cubes_drawn[2] && cubes_drawn[2] < cubes_drawn[0] && cubes_drawn[0] < cubes_drawn[3]);
+            println!("{}, fade {fade}: clusters of cubes drawn {cubes_drawn:?}, from step {begin:?} on", rig.name);
+            assert!(cubes_drawn[1] < cubes_drawn[2] && cubes_drawn[2] < cubes_drawn[0], "larger cubes are fewer");
+            assert!(begin[1] == begin[0] && begin[2] == begin[0] && begin[0] < begin[3], "only finer cubes begin farther away");
         }
     }
     crate::trial::FADE.set(crate::trial::FADE.usual);

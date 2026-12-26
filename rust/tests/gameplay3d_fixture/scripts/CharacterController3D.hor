@@ -41,7 +41,7 @@ behaviour CharacterController3D(
 
     on ready {
         this.first_person = this.camera_mode == CameraMode.first_person;
-        this.yaw = me.transform.rotation.y;
+        this.take_turn();
         input.capture_mouse(true);
         this.show_view();
     }
@@ -90,7 +90,18 @@ behaviour CharacterController3D(
         this.turn(wish, asked, dt);
     }
 
+    // Whoever puts the character somewhere may turn the whole of it, as a place to start does. The camera and the figure
+    // take that over, since both turn on their own.
+    func take_turn() {
+        let turned = me.transform.rotation.y;
+        if (turned == 0.0) return;
+        this.yaw = turned;
+        nodes.Mannequin.transform.orientation = me.transform.orientation;
+        me.transform.rotation = vec3(0.0, 0.0, 0.0);
+    }
+
     func look() {
+        this.take_turn();
         if (input.pressed(toggle_view)) {
             this.first_person = !this.first_person;
             this.show_view();
@@ -111,7 +122,7 @@ behaviour CharacterController3D(
         var wanted = input.held(crouch);
         if (this.crouching && !wanted) {
             // Stay down while something is overhead.
-            let head = me.transform.at + vec3(0.0, this.crouch_height, 0.0);
+            let head = me.transform.position + vec3(0.0, this.crouch_height, 0.0);
             let hit = physics3d.raycast(head, vec3(0.0, 1.0, 0.0), this.stand_height - this.crouch_height, world);
             if (hit != null) wanted = true;
         }
@@ -119,7 +130,7 @@ behaviour CharacterController3D(
         let height = move_toward(me.hull.height, wanted ? this.crouch_height : this.stand_height, 6.0 * dt);
         me.hull.height = height;
         me.hull.offset = vec3(0.0, height * 0.5, 0.0);
-        nodes.Pivot.transform.at = vec3(0.0, height - 0.15, 0.0);
+        nodes.Pivot.transform.position = vec3(0.0, height - 0.15, 0.0);
     }
 
     func turn(wish: vec3, asked: f32, dt: f32) {

@@ -30,7 +30,7 @@ pub struct PlantField3D {
     pub slope_limit: f32,
     /// The layers of the colliders it grows on.
     pub layer: u32,
-    /// The layer of a `Ground3D` it grows on, thinner where another one begins. Ground without layers has grass only with
+    /// The layer of a `Terrain3D` it grows on, thinner where another one begins. Ground without layers has grass only with
     /// `Any`, and so has a model whose layers are the colours of its vertices.
     pub grows_on: PlantGround3D,
     /// How much of it there is where nothing was painted, from 0 to 1.
@@ -45,15 +45,15 @@ pub struct PlantField3D {
     /// Metres, at the ground.
     pub blade_width: f32,
     /// Metres up to which every blade is there.
-    pub full: f32,
+    pub full_density_distance: f32,
     /// Metres after which no blade is left.
-    pub reach: f32,
+    pub draw_distance: f32,
     /// The colour of a blade at the ground. As long as it is the one it has from the start, a blade has the colour of real
-    /// ground there: of a `Ground3D` or of a material with a picture, unless that is grey. On blocks and plain colours it has this one.
-    pub root: Color,
+    /// ground there: of a `Terrain3D` or of a material with a picture, unless that is grey. On blocks and plain colours it has this one.
+    pub root_color: Color,
     /// The colour of a blade at its tip. As long as it is the one it has from the start, `ground_color` mixes that of
     /// real ground into it.
-    pub tip: Color,
+    pub tip_color: Color,
     /// How much of the ground's colour goes up to the tips, from 0 to 1. The colours that somebody has chosen are left alone. With
     /// another number than from the start, blocks and plain colours give theirs too.
     pub ground_color: f32,
@@ -74,10 +74,10 @@ impl Default for PlantField3D {
             leaf_share: 0.375,
             blade_height: 0.35,
             blade_width: 0.01,
-            full: 8.0,
-            reach: 80.0,
-            root: Color { r: 48.0 / 255.0, g: 66.0 / 255.0, b: 31.0 / 255.0, a: 1.0 },
-            tip: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
+            full_density_distance: 8.0,
+            draw_distance: 80.0,
+            root_color: Color { r: 48.0 / 255.0, g: 66.0 / 255.0, b: 31.0 / 255.0, a: 1.0 },
+            tip_color: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
             ground_color: 0.7,
             painted: String::new(),
         }
@@ -90,7 +90,7 @@ pub enum PlantGround3D {
     /// All ground, with layers and without.
     #[default]
     Any,
-    /// Only where this layer of a [`Ground3D`] lies.
+    /// Only where this layer of a [`Terrain3D`] lies.
     Base,
     Red,
     Green,
@@ -98,7 +98,7 @@ pub enum PlantGround3D {
 }
 
 impl PlantGround3D {
-    /// Its place in what [`Ground3D::shares`] gives.
+    /// Its place in what [`Terrain3D::shares`] gives.
     fn part(self) -> Option<usize> {
         (self as usize).checked_sub(1)
     }
@@ -318,7 +318,7 @@ pub(super) struct Grown {
     pub(super) ground: Vec<Ground>,
     /// Whose collider that is.
     under: Vec<Option<EntityId>>,
-    /// All of `under`, and what decided about their layers when `shares` and `made_of` were found. `None` once there are others.
+    /// All of `under`, and what decided about their layers when `shares` and `surface` were found. `None` once there are others.
     grounds: Option<Vec<(EntityId, Option<GroundStamp>)>>,
     /// For each place a number in `stands_on`, or [`NO_EARTH`].
     made_of: Arc<[u8]>,
@@ -508,7 +508,7 @@ impl Grown {
         if !self.left.is_empty() {
             return;
         }
-        let stamp = |id: EntityId| (id, Ground3D::reader(world, id).map(|reader| reader.stamp));
+        let stamp = |id: EntityId| (id, Terrain3D::reader(world, id).map(|reader| reader.stamp));
         if self.look.grows_on == on
             && self.grounds.as_ref().is_some_and(|all| all.iter().all(|known| *known == stamp(known.0)))
         {
@@ -520,7 +520,7 @@ impl Grown {
         self.stands_on.clear();
         let mut made_of = Vec::with_capacity(self.under.len());
         for (index, id) in self.under.iter().enumerate() {
-            let reader = id.map(|id| readers.entry(id).or_insert_with(|| Ground3D::reader(world, id)));
+            let reader = id.map(|id| readers.entry(id).or_insert_with(|| Terrain3D::reader(world, id)));
             // Ground without layers is known as a whole, and one whose mask nobody has read isn't yet.
             let shares = match reader {
                 Some(Some(reader)) => reader.shares(self.grid.place(index)),
@@ -565,10 +565,10 @@ impl Grown {
             leaf_share: look.leaf_share,
             blade_height: look.blade_height,
             blade_width: look.blade_width,
-            full: look.full,
-            reach: look.reach,
-            root: look.root,
-            tip: look.tip,
+            full_density_distance: look.full_density_distance,
+            draw_distance: look.draw_distance,
+            root_color: look.root_color,
+            tip_color: look.tip_color,
             ground_color: look.ground_color,
             ..self.look.clone()
         };
@@ -589,8 +589,8 @@ impl Grown {
         let start = PlantField3D::default();
         let same = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) < 0.5 / 255.0;
         let own = [
-            if same(look.root, start.root) { 0.0 } else { 1.0 },
-            if same(look.tip, start.tip) { 1.0 - look.ground_color.clamp(0.0, 1.0) } else { 1.0 },
+            if same(look.root_color, start.root_color) { 0.0 } else { 1.0 },
+            if same(look.tip_color, start.tip_color) { 1.0 - look.ground_color.clamp(0.0, 1.0) } else { 1.0 },
         ];
         self.shown = Some(GrassField {
             origin: Vec2::new(self.grid.corner.x, self.grid.corner.z),
@@ -606,10 +606,10 @@ impl Grown {
             blade_width: look.blade_width.max(0.0),
             blades: look.blades.max(0.0),
             leaves: look.leaf_share.clamp(0.0, 1.0),
-            full: look.full,
-            reach: look.reach,
-            root: colour(look.root),
-            tip: colour(look.tip),
+            full: look.full_density_distance,
+            reach: look.draw_distance,
+            root: colour(look.root_color),
+            tip: colour(look.tip_color),
             own,
         });
         self.look = look.clone();
@@ -801,7 +801,7 @@ mod tests {
         block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0), Vec3::ZERO);
         block(&mut world, Vec3::new(8.0, 0.5, 0.0), Vec3::new(6.0, 1.0, 6.0), Vec3::ZERO);
         let id = field(&mut world, PlantField3D { size: Vec3::new(30.0, 10.0, 30.0), ..PlantField3D::default() });
-        let fern = PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.5, share: 0.25, ..PlantKind3D::default() };
+        let fern = PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.5, weight: 0.25, ..PlantKind3D::default() };
         world.add(id, fern.clone());
         let all = sown(&mut world, id);
         let of = |all: &Sown, amount: f32| all.places.iter().filter(|placed| placed.need < amount).count() as f32;
@@ -826,7 +826,7 @@ mod tests {
 
         // Those that hide somebody are there whatever the quality, and no more of them with a higher one.
         let kind = |world: &mut World, look: PlantKind3D| *world.get_mut::<PlantKind3D>(id).unwrap() = look;
-        kind(&mut world, PlantKind3D { thins_out: false, ..fern.clone() });
+        kind(&mut world, PlantKind3D { scales_with_quality: false, ..fern.clone() });
         let fixed = sown(&mut world, id);
         assert!(fixed.places.len() as f32 == whole && fixed.places.iter().all(|placed| placed.need == 0.0));
 
@@ -874,7 +874,7 @@ mod tests {
                 block(&mut world, Vec3::new(3.0, height - 0.5, 0.0), Vec3::new(6.1, 1.0, 6.1), Vec3::ZERO);
             }
             let id = field(&mut world, PlantField3D { size: Vec3::new(16.0, 20.0, 16.0), ..PlantField3D::default() });
-            world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.2, share: 1.0, ..PlantKind3D::default() });
+            world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.2, weight: 1.0, ..PlantKind3D::default() });
             sown(&mut world, id)
         };
         let floor = count(0.0, 0.0).places.len();
@@ -966,10 +966,10 @@ mod tests {
         world.get_mut::<PlantField3D>(id).unwrap().ground_color = 1.0;
         assert!(grow(&mut world));
         near(own(&world), [0.0, 0.0]);
-        world.get_mut::<PlantField3D>(id).unwrap().tip = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        world.get_mut::<PlantField3D>(id).unwrap().tip_color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
         assert!(grow(&mut world));
         near(own(&world), [0.0, 1.0]);
-        world.get_mut::<PlantField3D>(id).unwrap().root = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        world.get_mut::<PlantField3D>(id).unwrap().root_color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
         assert!(grow(&mut world));
         near(own(&world), [1.0, 1.0]);
     }
@@ -979,9 +979,9 @@ mod tests {
         let mut world = World::new();
         let path = AssetPath::new("paint/meadow.png");
         let floor = block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
-        world.add(floor, Ground3D { mask: path.clone(), size: Vec2::splat(20.0), ..Default::default() });
+        world.add(floor, Terrain3D { mask: path.clone(), size: Vec2::splat(20.0), ..Default::default() });
         for paint in [GroundPart3D::Base, GroundPart3D::Red] {
-            world.add(floor, GroundLayer3D { paint, ..Default::default() });
+            world.add(floor, TerrainLayer3D { paint, ..Default::default() });
         }
         block(&mut world, Vec3::new(-6.0, 0.5, 6.0), Vec3::new(2.0, 1.0, 2.0), Vec3::ZERO);
         let mut paint = PlantPaint::default();
@@ -1025,7 +1025,7 @@ mod tests {
 
         // The layer goes, and what was painted with it is base.
         let layer = |world: &World, part| {
-            world.entity(floor).unwrap().component_ids().find(|id| world.component::<GroundLayer3D>(*id).is_some_and(|layer| layer.paint == part))
+            world.entity(floor).unwrap().component_ids().find(|id| world.component::<TerrainLayer3D>(*id).is_some_and(|layer| layer.paint == part))
         };
         let gone = layer(&world, GroundPart3D::Red).unwrap();
         world.remove(gone);

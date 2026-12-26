@@ -166,7 +166,7 @@ fn catastrophic_regex_line_is_bounded_and_clears_when_fixed() {
         "name": "BudgetTest",
         "scopeName": "source.budgettest",
         "patterns": [
-            { "name": "keyword.bad", "match": "(a+)+$" }
+            { "name": "keyword.bad", "match": "(a+)+\\1$" }
         ]
     }"#;
     let mut editor = CodeEditor::new("");

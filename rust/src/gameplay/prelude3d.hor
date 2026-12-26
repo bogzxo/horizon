@@ -16,10 +16,10 @@ class CharacterView3D { public:
     }
 }
 class RigidView3D { public:
-    var weight: dynamic = 0.0 as f32;
+    var total_mass: dynamic = 0.0 as f32;
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic = null) {
+    func apply_impulse(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -35,7 +35,7 @@ class RagdollView3D { public:
     var face_up: bool = false;
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic = null) {
+    func apply_impulse(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -77,41 +77,41 @@ class AnimatorView3D { public:
     var playing: dynamic = true;
     var time: dynamic = 0.0 as f32;
     var blend: dynamic = "";
-    var blend_share: dynamic = 0.0 as f32;
-    var travel: dynamic = vec3(0.0, 0.0, 0.0);
+    var blend_weight: dynamic = 0.0 as f32;
+    var root_motion_delta: dynamic = vec3(0.0, 0.0, 0.0);
     var _asked: dynamic = null;
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
-    func play(clip: text, fade: dynamic = null, in_step: dynamic = null) {
+    func play(clip: text, fade: dynamic = null, sync: dynamic = null) {
         if (this.playing != true) this.playing = true;
         if (this.clip == clip) return;
         this.clip = clip;
         this.time = 0.0 as f32;
         this.blend = "";
-        this.blend_share = 0.0 as f32;
-        this._asked = new { clip: clip, fade: fade, in_step: in_step };
+        this.blend_weight = 0.0 as f32;
+        this._asked = new { clip: clip, fade: fade, sync: sync };
     }
     func stop() {
         this.playing = false;
     }
-    func play_on(bone: text, clip: text, fade: dynamic = null, again: dynamic = null) {
+    func play_layer(bone: text, clip: text, fade: dynamic = null, again: dynamic = null) {
         this.playing = true;
         this._bones = new { bone: bone, does: "play", what: clip, share: fade, again: again, before: this._bones };
     }
-    func stop_on(bone: text, fade: dynamic = null) {
+    func stop_layer(bone: text, fade: dynamic = null) {
         this._bones = new { bone: bone, does: "stop", what: null, share: fade, again: null, before: this._bones };
     }
-    func turn(bone: text, by: dynamic) {
+    func rotate_bone(bone: text, by: dynamic) {
         this._bones = new { bone: bone, does: "turn", what: by, share: null, again: null, before: this._bones };
     }
-    func look_at(bone: text, place: dynamic, share: dynamic = null) {
-        this._bones = new { bone: bone, does: "look", what: place, share: share, again: null, before: this._bones };
+    func look_at(bone: text, place: dynamic, weight: dynamic = null) {
+        this._bones = new { bone: bone, does: "look", what: place, share: weight, again: null, before: this._bones };
     }
-    func reach(bone: text, place: dynamic, share: dynamic = null) {
-        this._bones = new { bone: bone, does: "reach", what: place, share: share, again: null, before: this._bones };
+    func ik_to(bone: text, place: dynamic, ik_weight: dynamic = null) {
+        this._bones = new { bone: bone, does: "reach", what: place, share: ik_weight, again: null, before: this._bones };
     }
-    func release(bone: text) {
+    func release_bone(bone: text) {
         this._bones = new { bone: bone, does: "release", what: null, share: null, again: null, before: this._bones };
     }
 }
@@ -122,9 +122,16 @@ class GroundView3D { public:
 }
 class CameraView3D { public:
     var _entity: dynamic = null;
-    func ray(point: dynamic): dynamic => __camera_ray(this._entity, point);
-    func project(place: dynamic): dynamic => __camera_project(this._entity, place);
+    func screen_to_ray(point: dynamic): dynamic => __camera_ray(this._entity, point);
+    func world_to_screen(place: dynamic): dynamic => __camera_project(this._entity, place);
 }
+class PathView3D { public:
+    var _entity: dynamic = null;
+    var length: dynamic = 0.0 as f32;
+    func position_at(distance: dynamic): dynamic => __path_position(this._entity, distance);
+    func distance_at(position: dynamic): dynamic => __path_distance(this._entity, position);
+}
+func make_path_view3d(): PathView3D => PathView3D();
 func make_ground_view3d(): GroundView3D => GroundView3D();
 func make_camera_view3d(): CameraView3D => CameraView3D();
 func make_animator_view3d(): AnimatorView3D => AnimatorView3D();
@@ -135,7 +142,7 @@ func make_walker_view3d(): WalkerView3D => WalkerView3D();
 func make_walk_area_view3d(): WalkAreaView3D => WalkAreaView3D();
 func make_particles_view3d(): ParticlesView3D => ParticlesView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
-// The scene's WorldEnvironment3D, and how the picture is made.
+// The scene's Environment3D, and how a frame is rendered.
 class Pipeline3DView { public:
     var gi: dynamic = "probes";
     var exposure_bias: dynamic = 0.0;

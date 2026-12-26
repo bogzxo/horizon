@@ -315,8 +315,8 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
 
 /// Whether each page says how far it lets light through.
 fn says_what_hides() -> bool {
-    use crate::trial::{HIDDEN_CASTERS, HIDDEN_LAMPS, HIDDEN_SUN};
-    HIDDEN_CASTERS.on() || HIDDEN_LAMPS.on() || HIDDEN_SUN.on()
+    use crate::trial::{HIDDEN_CASTERS, HIDDEN_SUN};
+    HIDDEN_CASTERS.on() || HIDDEN_SUN.on()
 }
 
 impl Pool {
@@ -1138,7 +1138,7 @@ impl Shadow {
         sampled[3].light = self.plants.into();
         // Leaves keep their detail far away, and for them this is more than is needed. That only makes their own shade a
         // little brighter.
-        let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
+        let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.lod_distance) } else { 0.0 };
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
         sampled[6].light = kit.pool.hides_from();

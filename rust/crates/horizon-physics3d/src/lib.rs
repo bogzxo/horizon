@@ -53,7 +53,7 @@ pub use scene::{Problem3D, place};
 pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry, SharedData};
 
 /// Says what an entity is made of, at a place on it or as a whole. `Auto` when nobody knows.
-pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::MadeOf;
+pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::SurfaceType;
 
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
 pub const ALL_LAYERS: u32 = u32::MAX;

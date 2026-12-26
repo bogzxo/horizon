@@ -130,6 +130,7 @@ pub enum RequestKind {
     CompletionResolve,
     Hover,
     Definition,
+    Declaration,
     TypeDefinition,
     Implementation,
     References,
@@ -986,6 +987,15 @@ impl LanguageClient {
         )
     }
 
+    pub fn declaration(&mut self, path: &str, line: u32, character: u32) -> Option<RequestId> {
+        self.ask_if(
+            "declarationProvider",
+            RequestKind::Declaration,
+            "textDocument/declaration",
+            position_params(&file_uri(path), line, character),
+        )
+    }
+
     pub fn type_definition(&mut self, path: &str, line: u32, character: u32) -> Option<RequestId> {
         self.ask_if(
             "typeDefinitionProvider",
@@ -1389,7 +1399,11 @@ impl LanguageClient {
         range: LspRange,
         only: Option<&str>,
     ) -> Option<RequestId> {
-        if !self.offers("codeActionProvider") {
+        let offers = match only {
+            Some(kind) => self.session.capabilities().offers_action_kind(kind),
+            None => self.offers("codeActionProvider"),
+        };
+        if !offers {
             return None;
         }
         let uri = file_uri(path);
@@ -1779,7 +1793,10 @@ impl LanguageClient {
                 Answer::CompletionResolved(parse_completion_resolution(value))
             }
             RequestKind::Hover => Answer::Hover(parse_hover(value)),
-            RequestKind::Definition | RequestKind::TypeDefinition | RequestKind::Implementation => {
+            RequestKind::Definition
+            | RequestKind::Declaration
+            | RequestKind::TypeDefinition
+            | RequestKind::Implementation => {
                 Answer::Places(parse_places(value, true))
             }
             RequestKind::References => Answer::Places(parse_places(value, false)),
@@ -1870,6 +1887,7 @@ fn empty_answer(kind: &RequestKind) -> Answer {
         RequestKind::CompletionResolve => Answer::CompletionResolved(None),
         RequestKind::Hover => Answer::Hover(None),
         RequestKind::Definition
+        | RequestKind::Declaration
         | RequestKind::TypeDefinition
         | RequestKind::Implementation
         | RequestKind::References => Answer::Places(Vec::new()),

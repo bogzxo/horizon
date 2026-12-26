@@ -33,7 +33,7 @@ const THEMES: [(&str, &str); 4] = [
     ),
 ];
 
-/// The names of the themes, in the order of the selector in `monitor.hor`.
+/// The names of the themes, in the order of the selector in `monitor.layout.hor`.
 pub fn names() -> impl Iterator<Item = &'static str> {
     THEMES.iter().map(|(name, _)| *name)
 }

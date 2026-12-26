@@ -73,11 +73,11 @@ pub fn set_friction(world: &mut PhysicsWorld, body: BodyHandle, friction: f32) {
     b.set_material(material);
 }
 
-pub fn set_stops_flush(world: &mut PhysicsWorld, body: BodyHandle, value: bool) {
+pub fn set_character_contacts(world: &mut PhysicsWorld, body: BodyHandle, value: bool) {
     world
         .body_mut(body)
         .expect("body exists")
-        .set_stops_flush(value);
+        .set_character_contacts(value);
 }
 
 pub fn set_gravity_scale(world: &mut PhysicsWorld, body: BodyHandle, scale: f32) {
@@ -87,11 +87,11 @@ pub fn set_gravity_scale(world: &mut PhysicsWorld, body: BodyHandle, scale: f32)
         .set_gravity_scale(scale);
 }
 
-pub fn set_passes_one_way(world: &mut PhysicsWorld, body: BodyHandle, value: bool) {
+pub fn set_ignore_one_way(world: &mut PhysicsWorld, body: BodyHandle, value: bool) {
     world
         .body_mut(body)
         .expect("body exists")
-        .set_passes_one_way(value);
+        .set_ignore_one_way(value);
 }
 
 /// `CreateRectangularFixture(position, size)`: a solid rectangle.

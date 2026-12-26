@@ -111,6 +111,95 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
+/// Whether a question for the shadow of a lamp is worked out with less, `short_ask` in trial.rs. Nearly all of what it costs is the way
+/// to the place in the map and not the read.
+const TRIAL_SHORT_ASK = 0u;
+/// `shadow_spread` for any place of a filter: `x` times its first number and `y` times its second.
+struct SpreadWays { x: vec3<f32>, y: vec3<f32> }
+/// `cosine` is that of `normal` and `along`.
+fn spread_ways(along: vec3<f32>, normal: vec3<f32>, cosine: f32) -> SpreadWays {
+    // `along` crossed with the axis up, or with that to the right where it is steep.
+    let steep = abs(along.y) >= 0.9;
+    let one = select(-along.z, along.z, steep);
+    let other = select(along.x, -along.y, steep);
+    let size = inverseSqrt(one * one + other * other);
+    let side = select(vec3<f32>(one, 0.0, other), vec3<f32>(0.0, one, other), steep) * size;
+    let up = cross(along, side);
+    let slope = along / min(cosine, -0.15);
+    return SpreadWays(side - slope * dot(normal, side), up - slope * dot(normal, up));
+}
+fn lamp_offset(wide: f32, far_off: f32) -> f32 { return max(SHADOW_OFFSET * wide, 0.5 * wide + far_off); }
+/// `lamp_read` with everything that both looks at the map have in common worked out once. `now` needs no length of its own.
+fn lamp_read_short(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>, shading: vec3<f32>, far_off: f32, pixel: f32,
+    taps: ShadowTaps) -> bool {
+    if first == 0u || TRIAL_LAMP_ASKS == 1u { return true; }
+    let from_light = position - shadow_views[first].origin;
+    let distance = max(length(from_light), 1.0e-6);
+    let along = from_light / distance;
+    var cosine = dot(shading, along);
+    if cosine > 0.0 && dot(shading, now) < 0.0 { return true; }
+    // The same as `shadow_facing`.
+    var normal = shading;
+    if cosine > -0.05 {
+        normal = normalize(shading - along * (cosine + 0.05));
+        cosine = dot(normal, along);
+    }
+    let finest = shadow_views[first].texel_m * distance;
+    let level = lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
+    let texel = finest * f32(1u << level);
+    let widest = SHADOW_REACH * texel;
+    let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
+    let push = lamp_push(first, level, from_light, search);
+    let maps = lamp_maps(first);
+    let ways = spread_ways(along, normal, cosine);
+    let middle = from_light + normal * lamp_offset(texel, far_off);
+    let away = ways.x * taps.search.x + ways.y * taps.search.y;
+    let ratio = lamp_ratio(maps, middle + away * search, normal, finest, far_off, level, push);
+    let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
+    let edge = ways.x * taps.edge.x + ways.y * taps.edge.y;
+    return lamp_ratio(maps, middle + edge * radius, normal, finest, far_off, level, push) <= 0.0;
+}
+/// `local_ratio` for a point that is off its surface already as far as `wanted` asks for.
+fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, far_off: f32, wanted: u32, push: vec4<f32>) -> f32 {
+    var p = start;
+    var level = wanted;
+    for (var round = 0u; round < 2u; round++) {
+        var view = maps.first;
+        var across: vec2<f32>;
+        var w: f32;
+        if maps.is_cube {
+            let a = abs(p);
+            w = max(a.x, max(a.y, a.z));
+            if a.x == w {
+                across = vec2<f32>(select(p.z, -p.z, p.x < 0.0), p.y);
+                view += select(0u, 1u, p.x < 0.0);
+            } else if a.y == w {
+                across = vec2<f32>(p.x, select(p.z, -p.z, p.y < 0.0));
+                view += select(2u, 3u, p.y < 0.0);
+            } else {
+                across = vec2<f32>(select(-p.x, p.x, p.z < 0.0), p.y);
+                view += select(4u, 5u, p.z < 0.0);
+            }
+        } else {
+            let clip = maps.to_clip * vec4<f32>(p, 1.0);
+            w = clip.w;
+            across = clip.xy;
+        }
+        if w <= maps.near || any(abs(across) >= vec2<f32>(w)) { return 0.0; }
+        let place = across / w * vec2<f32>(0.5, -0.5) + 0.5;
+        let answer = lamp_answer(view, level, vec2<u32>(place * f32(LAMP_PAGES >> level)));
+        if answer == 0u { return 0.0; }
+        let there = answer >> 16u;
+        if there == level || round == 1u {
+            if TRIAL_LAMP_ASKS == 2u { return max((place.x + place.y) * 1.0e-9 * w / maps.near - 1.0, 0.0); }
+            return max(lamp_depth(answer, place, view, p, normal, push) * w / maps.near - 1.0, 0.0);
+        }
+        p += normal * (lamp_offset(finest * f32(1u << there), far_off) - lamp_offset(finest * f32(1u << level), far_off));
+        level = there;
+    }
+    return 0.0;
+}
+
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
 /// can get. `is_dark` when the sun's centre doesn't reach the pixel itself, `is_turned` when its surface seems to face away from
 /// the sun and `normal` is another than its own.

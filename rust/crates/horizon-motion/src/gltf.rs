@@ -6,17 +6,18 @@ use glam::{Affine3A, Quat};
 use horizon_mesh3d::import::{ImportFiles, ImportedModel, import_motion};
 use horizon_mesh3d::rig::{Joint, Placement, Rig, turn_of};
 
-use crate::{Motion, MotionError, at_rest};
+use crate::{ByHand, Motion, MotionError, at_rest};
 
 /// Radians by which a joint at rest may differ from the skin before the skin is believed.
 const DIFFERS: f32 = 0.05;
 
-pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Motion, MotionError> {
-    Ok(of_model(import_motion(name, bytes, files)?))
+pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles, by_hand: &ByHand) -> Result<Motion, MotionError> {
+    Ok(of_model(import_motion(name, bytes, files)?, by_hand))
 }
 
 /// The skeleton of a model that was read already.
-pub fn of_model(model: ImportedModel) -> Motion {
+pub fn of_model(mut model: ImportedModel, by_hand: &ByHand) -> Motion {
+    crate::hang_together(&mut model, by_hand);
     let joint = |node: &horizon_mesh3d::import::ImportedNode| Joint {
         name: node.name.clone(),
         parent: node.parent.map(|parent| parent as u32),

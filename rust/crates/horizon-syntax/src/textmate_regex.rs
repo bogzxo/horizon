@@ -1,7 +1,7 @@
 //! Oniguruma compatible regular expressions for TextMate grammars.
 //!
 //! VS Code's grammars (and the C# engine's, through TextMateSharp) are written for Oniguruma's default syntax. This is a
-//! backtracking engine for that dialect, with no dependencies, safe Rust and the same behaviour on native and wasm.
+//! backtracking engine for that dialect, in safe Rust and with the same behaviour on native and wasm.
 //!
 //! What it covers: numbered, named and non capturing groups (every group captures, as the TextMate hosts compile with
 //! `ONIG_OPTION_CAPTURE_GROUP`), backreferences `\1` `\k<name>`, subroutine calls `\g<name>` `\g<1>` `\g<0>` including
@@ -17,8 +17,14 @@
 //!
 //! Execution is bounded: every search is given a step budget and one stack limit. Running out is reported as
 //! [`Exhausted`], never as "no match", so a caller can tell a line it gave up on from one that has nothing in it.
+//!
+//! A search that goes on for long remembers the places of the program and the text that led nowhere, and doesn't try them
+//! again (see [`Memory`]). Without that a few loops inside each other, as VS Code's C++ grammar is full of, take time that
+//! doubles with every letter.
 
 use std::cell::Cell;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::unicode_props::{Prop, is_word};
 
@@ -34,6 +40,8 @@ const MAX_FRAMES: usize = 20_000;
 const MAX_STACK: usize = 400_000;
 /// How many lookarounds and atomic groups may be open at once.
 const MAX_NEST: u32 = 160;
+/// How many steps a search takes before it starts to remember what led nowhere. Nearly all searches are through long before.
+const STEPS_WITHOUT_MEMORY: u64 = 2_000;
 const NONE: u32 = u32::MAX;
 const UNSET: usize = usize::MAX;
 
@@ -1203,8 +1211,22 @@ enum Inst {
     Match,
 }
 
+/// The loops around an instruction whose registers decide what still can happen from there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Loops {
+    /// Registers with the place where a turn of a loop began, for loops whose body can match nothing.
+    starts: Vec<u32>,
+    /// Registers that count the turns.
+    counters: Vec<u32>,
+}
+
 struct Lower<'a> {
     prog: Vec<Inst>,
+    /// For every instruction the entry of `loops` that is around it.
+    loops_at: Vec<u32>,
+    loops: Vec<Loops>,
+    /// The entry of `loops` around what is written next.
+    around: u32,
     names: &'a [(String, usize)],
     ngroups: usize,
     callable: Vec<bool>,
@@ -1221,7 +1243,49 @@ impl Lower<'_> {
 
     fn push(&mut self, i: Inst) -> usize {
         self.prog.push(i);
+        self.loops_at.push(self.around);
         self.prog.len() - 1
+    }
+
+    /// Goes into a loop, or with a `change` that empties the lists into a part that runs on its own. Returns what
+    /// `around` has to be set to behind it.
+    fn go_into(&mut self, change: impl FnOnce(&mut Loops)) -> u32 {
+        let mut inner = self.loops[self.around as usize].clone();
+        change(&mut inner);
+        let at = self
+            .loops
+            .iter()
+            .position(|l| *l == inner)
+            .unwrap_or_else(|| {
+                self.loops.push(inner);
+                self.loops.len() - 1
+            });
+        std::mem::replace(&mut self.around, at as u32)
+    }
+
+    /// The body of an atomic group, a look around or an absent operator. What happens in it doesn't depend on the loops
+    /// around it.
+    fn emit_on_its_own(&mut self, node: &Node) -> PResult<()> {
+        let outside = self.go_into(|l| *l = Loops::default());
+        self.emit(node)?;
+        self.push(Inst::SubEnd);
+        self.around = outside;
+        Ok(())
+    }
+
+    /// The body of a loop, with the check that ends the loop when a turn has matched nothing. Returns where that check is.
+    fn emit_turn(&mut self, node: &Node) -> PResult<Option<(usize, u32)>> {
+        if len_range(node).0 > 0 {
+            self.emit(node)?;
+            return Ok(None);
+        }
+        let reg = self.new_reg();
+        self.push(Inst::PosSave(reg));
+        let outside = self.go_into(|l| l.starts.push(reg));
+        self.emit(node)?;
+        let at = self.push(Inst::EmptyCheck { reg, exit: 0 });
+        self.around = outside;
+        Ok(Some((at, reg)))
     }
 
     fn resolve(&self, t: &RefTarget) -> PResult<Vec<usize>> {
@@ -1312,8 +1376,10 @@ impl Lower<'_> {
             } => {
                 if *possessive {
                     let at = self.push(Inst::Atomic(0));
+                    let outside = self.go_into(|l| *l = Loops::default());
                     self.emit_repeat(node, *min, *max, *lazy)?;
                     self.push(Inst::SubEnd);
+                    self.around = outside;
                     let end = self.pc();
                     self.prog[at] = Inst::Atomic(end);
                 } else {
@@ -1322,8 +1388,7 @@ impl Lower<'_> {
             }
             Node::Atomic(body) => {
                 let at = self.push(Inst::Atomic(0));
-                self.emit(body)?;
-                self.push(Inst::SubEnd);
+                self.emit_on_its_own(body)?;
                 let end = self.pc();
                 self.prog[at] = Inst::Atomic(end);
             }
@@ -1341,8 +1406,7 @@ impl Lower<'_> {
                     hi,
                     end: 0,
                 });
-                self.emit(node)?;
-                self.push(Inst::SubEnd);
+                self.emit_on_its_own(node)?;
                 let end = self.pc();
                 self.prog[at] = Inst::Look {
                     neg: *neg,
@@ -1354,8 +1418,7 @@ impl Lower<'_> {
             }
             Node::Absent(body) => {
                 let at = self.push(Inst::Absent(0));
-                self.emit(body)?;
-                self.push(Inst::SubEnd);
+                self.emit_on_its_own(body)?;
                 let end = self.pc();
                 self.prog[at] = Inst::Absent(end);
             }
@@ -1393,7 +1456,6 @@ impl Lower<'_> {
     }
 
     fn emit_repeat(&mut self, node: &Node, min: u32, max: Option<u32>, lazy: bool) -> PResult<()> {
-        let nullable = len_range(node).0 == 0;
         match (min, max) {
             (_, Some(0)) => {
                 // Never matches the body, but a group in it may still be called.
@@ -1414,12 +1476,7 @@ impl Lower<'_> {
             }
             (0, None) => {
                 let split = self.push(Inst::Split(0, 0));
-                let reg = nullable.then(|| self.new_reg());
-                if let Some(r) = reg {
-                    self.push(Inst::PosSave(r));
-                }
-                self.emit(node)?;
-                let check = reg.map(|r| (self.push(Inst::EmptyCheck { reg: r, exit: 0 }), r));
+                let check = self.emit_turn(node)?;
                 self.push(Inst::Jmp(split as u32));
                 let end = self.pc();
                 if let Some((at, r)) = check {
@@ -1433,12 +1490,7 @@ impl Lower<'_> {
             }
             (1, None) => {
                 let start = self.pc();
-                let reg = nullable.then(|| self.new_reg());
-                if let Some(r) = reg {
-                    self.push(Inst::PosSave(r));
-                }
-                self.emit(node)?;
-                let check = reg.map(|r| (self.push(Inst::EmptyCheck { reg: r, exit: 0 }), r));
+                let check = self.emit_turn(node)?;
                 let split = self.push(Inst::Split(0, 0));
                 let end = self.pc();
                 if let Some((at, r)) = check {
@@ -1453,6 +1505,7 @@ impl Lower<'_> {
             _ => {
                 let counter = self.new_reg();
                 self.push(Inst::RegSet(counter));
+                let outside = self.go_into(|l| l.counters.push(counter));
                 let branch = self.push(Inst::RepeatBranch {
                     reg: counter,
                     min,
@@ -1460,14 +1513,10 @@ impl Lower<'_> {
                     lazy,
                     exit: 0,
                 });
-                let reg = nullable.then(|| self.new_reg());
-                if let Some(r) = reg {
-                    self.push(Inst::PosSave(r));
-                }
-                self.emit(node)?;
-                let check = reg.map(|r| (self.push(Inst::EmptyCheck { reg: r, exit: 0 }), r));
+                let check = self.emit_turn(node)?;
                 self.push(Inst::CounterInc(counter));
                 self.push(Inst::Jmp(branch as u32));
+                self.around = outside;
                 let end = self.pc();
                 if let Some((at, r)) = check {
                     self.prog[at] = Inst::EmptyCheck { reg: r, exit: end };
@@ -1509,6 +1558,8 @@ fn collect_calls(node: &Node, lower: &Lower<'_>, out: &mut Vec<bool>) -> PResult
 #[derive(Clone, Debug)]
 pub struct Regex {
     prog: Vec<Inst>,
+    loops_at: Vec<u32>,
+    loops: Vec<Loops>,
     classes: Vec<Class>,
     backrefs: Vec<Vec<u32>>,
     ngroups: usize,
@@ -1517,6 +1568,7 @@ pub struct Regex {
     prefix: Option<String>,
     anchor: Anchor,
     uses_g: bool,
+    calls: bool,
 }
 
 /// What a search is run over.
@@ -1560,6 +1612,9 @@ impl Regex {
         let ngroups = parser.ngroups;
         let mut lower = Lower {
             prog: Vec::new(),
+            loops_at: Vec::new(),
+            loops: vec![Loops::default()],
+            around: 0,
             names: &parser.names,
             ngroups,
             callable: vec![false; ngroups + 1],
@@ -1578,6 +1633,7 @@ impl Regex {
         }
         lower.push(Inst::Match);
         let calls = std::mem::take(&mut lower.calls);
+        let has_calls = !calls.is_empty();
         for (at, g) in calls {
             let target = lower.group_start[g];
             if target == NONE {
@@ -1590,6 +1646,8 @@ impl Regex {
         }
         let Lower {
             prog,
+            loops_at,
+            loops,
             nregs,
             backrefs,
             ..
@@ -1605,6 +1663,8 @@ impl Regex {
         let prefix = (!prefix_text.is_empty()).then_some(prefix_text);
         Ok(Self {
             prog,
+            loops_at,
+            loops,
             classes: parser.classes,
             backrefs,
             ngroups,
@@ -1613,6 +1673,7 @@ impl Regex {
             prefix,
             anchor: leading_anchor(&root),
             uses_g: uses_assert(&root, Assert::G),
+            calls: has_calls,
         })
     }
 
@@ -1629,13 +1690,24 @@ impl Regex {
         from: usize,
         budget: &mut u64,
     ) -> Result<Option<Match>, Exhausted> {
+        self.search(ctx, from, budget, STEPS_WITHOUT_MEMORY)
+    }
+
+    /// [`Self::find`] that starts to remember what led nowhere after `without_memory` steps.
+    fn search(
+        &self,
+        ctx: &MatchContext<'_>,
+        from: usize,
+        budget: &mut u64,
+        without_memory: u64,
+    ) -> Result<Option<Match>, Exhausted> {
         let text = ctx.text;
         let len = text.len();
         if from > len {
             return Ok(None);
         }
         let bytes = text.as_bytes();
-        let mut vm = Vm::new(self, ctx, *budget);
+        let mut vm = Vm::new(self, ctx, *budget, without_memory);
         let mut start = from;
         let result = loop {
             if start > len {
@@ -1724,7 +1796,7 @@ impl Regex {
         if at > ctx.text.len() || !ctx.text.is_char_boundary(at) {
             return Ok(None);
         }
-        let mut vm = Vm::new(self, ctx, *budget);
+        let mut vm = Vm::new(self, ctx, *budget, STEPS_WITHOUT_MEMORY);
         let r = vm.attempt(at);
         *budget = vm.steps_left;
         Ok(r?.then(|| vm.result(at)))
@@ -1757,6 +1829,38 @@ enum Bt {
         hi: usize,
         frame: u32,
     },
+    /// Below the choices of a place. Whoever comes back to it has tried them all.
+    Tried(Place),
+}
+
+/// Where a search stands, with everything that decides whether it can still match from there. The text and where `\G` is
+/// are the same for the whole search, and what the groups hold matters only to back references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Place {
+    pc: u32,
+    pos: u32,
+    frame: u32,
+    /// A bit for each loop of [`Loops::starts`] whose turn has matched nothing up to here. Once a turn has gone on in the
+    /// text it can't come out empty any more, wherever it began.
+    empty: u32,
+    counts: [u32; 2],
+}
+
+/// A subroutine call, with the registers it gives back to its caller.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct CallFrom {
+    ret_pc: u32,
+    parent: u32,
+    regs: Vec<usize>,
+}
+
+/// What a long search remembers. A place that led nowhere once leads nowhere again, so the time a search takes grows with
+/// the length of the pattern times that of the text. Only misses are remembered, so what is found stays the same.
+#[derive(Default)]
+struct Memory {
+    failed: FxHashSet<Place>,
+    /// Calls from the same place with the same registers share one frame, or no place inside them would be seen twice.
+    calls: FxHashMap<CallFrom, u32>,
 }
 
 impl Bt {
@@ -1787,6 +1891,9 @@ struct Vm<'r, 't> {
     end_pos: usize,
     steps_left: u64,
     nest: u32,
+    /// With this many steps left the search starts to remember.
+    remember_from: u64,
+    memory: Memory,
 }
 
 /// The memory of a machine that is done, for the next one. A line of code takes a few hundred.
@@ -1820,7 +1927,7 @@ impl Drop for Vm<'_, '_> {
 }
 
 impl<'r, 't> Vm<'r, 't> {
-    fn new(re: &'r Regex, ctx: &'r MatchContext<'t>, budget: u64) -> Self {
+    fn new(re: &'r Regex, ctx: &'r MatchContext<'t>, budget: u64, without_memory: u64) -> Self {
         let mut spare = SPARE.take();
         spare.slots.clear();
         spare.slots.resize((re.ngroups + 1) * 2, UNSET);
@@ -1840,12 +1947,133 @@ impl<'r, 't> Vm<'r, 't> {
             end_pos: 0,
             steps_left: budget,
             nest: 0,
+            remember_from: if re.backrefs.is_empty() {
+                budget.saturating_sub(without_memory)
+            } else {
+                0
+            },
+            memory: Memory::default(),
         }
+    }
+
+    const fn remembers(&self) -> bool {
+        self.steps_left < self.remember_from
+    }
+
+    /// Everything that decides what can still happen from here. `None` if more loops are around it than a [`Place`] has
+    /// room for.
+    fn place(&self, pc: usize, pos: usize) -> Option<Place> {
+        let around = &self.re.loops[self.re.loops_at[pc] as usize];
+        if around.starts.len() > 32 || around.counters.len() > 2 {
+            return None;
+        }
+        let mut empty = 0;
+        for (i, &reg) in around.starts.iter().enumerate() {
+            empty |= u32::from(self.regs[reg as usize] == pos) << i;
+        }
+        let mut counts = [0; 2];
+        for (count, &reg) in counts.iter_mut().zip(&around.counters) {
+            *count = u32::try_from(self.regs[reg as usize]).ok()?;
+        }
+        Some(Place {
+            pc: pc as u32,
+            pos: u32::try_from(pos).ok()?,
+            frame: self.cur_frame,
+            empty,
+            counts,
+        })
+    }
+
+    /// Whether a place with a choice is known to lead nowhere. If not, it is noted once all its choices have been tried.
+    ///
+    /// Inside a look behind it depends on where that has to end, so nothing is remembered there.
+    fn known_to_fail(
+        &mut self,
+        pc: usize,
+        pos: usize,
+        end_req: Option<usize>,
+    ) -> Result<bool, Exhausted> {
+        if !self.remembers() || end_req.is_some() {
+            return Ok(false);
+        }
+        let Some(place) = self.place(pc, pos) else {
+            return Ok(false);
+        };
+        if self.memory.failed.contains(&place) {
+            return Ok(true);
+        }
+        self.push(Bt::Tried(place))?;
+        Ok(false)
+    }
+
+    /// What the loops around a part that runs on its own stand at. A call in it gives back the registers of an earlier one
+    /// that shares its frame, which is right for the loops in that part and may be wrong for those around it.
+    fn loops_around(&self, pc: usize) -> Vec<(u32, usize)> {
+        if !self.re.calls || !self.remembers() {
+            return Vec::new();
+        }
+        let around = &self.re.loops[self.re.loops_at[pc] as usize];
+        let regs = around.starts.iter().chain(&around.counters);
+        regs.map(|&reg| (reg, self.regs[reg as usize])).collect()
+    }
+
+    fn give_back(&mut self, loops: Vec<(u32, usize)>) -> Result<(), Exhausted> {
+        for (reg, value) in loops {
+            if self.regs[reg as usize] != value {
+                self.set_reg(reg, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The frame of a call at `pc`, the one it had before if it is remembered.
+    fn frame_for(&mut self, pc: usize, group: u32) -> Result<u32, Exhausted> {
+        let parent = self.cur_frame;
+        let from = self.remembers().then(|| {
+            let around = &self.re.loops[self.re.loops_at[pc] as usize];
+            CallFrom {
+                ret_pc: pc as u32 + 1,
+                parent,
+                regs: around
+                    .starts
+                    .iter()
+                    .chain(&around.counters)
+                    .map(|&reg| self.regs[reg as usize])
+                    .collect(),
+            }
+        });
+        if let Some(frame) = from.as_ref().and_then(|f| self.memory.calls.get(f)) {
+            return Ok(*frame);
+        }
+        let depth = if parent == NONE {
+            1
+        } else {
+            self.frames[parent as usize].depth + 1
+        };
+        if depth > MAX_CALL_DEPTH || self.frames.len() >= MAX_FRAMES {
+            return Err(Exhausted);
+        }
+        self.frames.push(Frame {
+            group,
+            ret_pc: pc as u32 + 1,
+            parent,
+            depth,
+            regs: (!self.regs.is_empty()).then(|| self.regs.clone().into_boxed_slice()),
+        });
+        let frame = (self.frames.len() - 1) as u32;
+        if let Some(from) = from {
+            self.memory.calls.insert(from, frame);
+        }
+        Ok(frame)
     }
 
     /// Runs the program from `start`. On a miss every change it made is undone, so the next attempt starts clean.
     fn attempt(&mut self, start: usize) -> Result<bool, Exhausted> {
-        self.frames.clear();
+        // What is remembered holds for the attempts from other places too, with the frames it names.
+        if !self.remembers() || self.frames.len() > MAX_FRAMES / 2 {
+            self.frames.clear();
+            self.memory = Memory::default();
+        }
         self.cur_frame = NONE;
         let ok = self.run(0, start, None)?;
         if ok {
@@ -1926,6 +2154,9 @@ impl<'r, 't> Vm<'r, 't> {
                 Bt::Slot { slot, old } => self.slots[slot as usize] = old,
                 Bt::Reg { reg, old } => self.regs[reg as usize] = old,
                 Bt::Keep { old } => self.keep = old,
+                Bt::Tried(place) => {
+                    self.memory.failed.insert(place);
+                }
                 Bt::Alt { pc, pos, frame } => {
                     self.cur_frame = frame;
                     return Ok(Some((pc as usize, pos)));
@@ -1979,8 +2210,11 @@ impl<'r, 't> Vm<'r, 't> {
             self.nest -= 1;
             return Err(Exhausted);
         }
+        let frame = self.cur_frame;
         let r = self.run_inner(pc, pos, end_req);
         self.nest -= 1;
+        // A miss may have come out of a call that never returned.
+        self.cur_frame = frame;
         r
     }
 
@@ -2076,6 +2310,9 @@ impl<'r, 't> Vm<'r, 't> {
                     _ => backtrack!(),
                 },
                 Inst::Split(a, b) => {
+                    if self.known_to_fail(pc, pos, end_req)? {
+                        backtrack!();
+                    }
                     let frame = self.cur_frame;
                     self.push(Bt::Alt { pc: b, pos, frame })?;
                     pc = a as usize;
@@ -2219,6 +2456,8 @@ impl<'r, 't> Vm<'r, 't> {
                         pc += 1;
                     } else if max != NONE && count >= max as usize {
                         pc = exit as usize;
+                    } else if self.known_to_fail(pc, pos, end_req)? {
+                        backtrack!();
                     } else if lazy {
                         let frame = self.cur_frame;
                         self.push(Bt::Alt {
@@ -2239,9 +2478,11 @@ impl<'r, 't> Vm<'r, 't> {
                 }
                 Inst::Atomic(end) => {
                     let mark = self.stack.len();
+                    let loops = self.loops_around(pc);
                     if self.run(pc + 1, pos, None)? {
                         pos = self.end_pos;
                         self.compact(mark);
+                        self.give_back(loops)?;
                         pc = end as usize;
                     } else {
                         backtrack!();
@@ -2255,6 +2496,7 @@ impl<'r, 't> Vm<'r, 't> {
                     end,
                 } => {
                     let mark = self.stack.len();
+                    let loops = self.loops_around(pc);
                     let ok = if behind {
                         self.look_behind(pc + 1, pos, lo, hi)?
                     } else {
@@ -2268,6 +2510,7 @@ impl<'r, 't> Vm<'r, 't> {
                         pc = end as usize;
                     } else if ok {
                         self.compact(mark);
+                        self.give_back(loops)?;
                         pc = end as usize;
                     } else {
                         backtrack!();
@@ -2319,24 +2562,7 @@ impl<'r, 't> Vm<'r, 't> {
                     return Ok(true);
                 }
                 Inst::Call { target, group } => {
-                    let depth = if self.cur_frame == NONE {
-                        1
-                    } else {
-                        self.frames[self.cur_frame as usize].depth + 1
-                    };
-                    if depth > MAX_CALL_DEPTH || self.frames.len() >= MAX_FRAMES {
-                        return Err(Exhausted);
-                    }
-                    let regs =
-                        (!self.regs.is_empty()).then(|| self.regs.clone().into_boxed_slice());
-                    self.frames.push(Frame {
-                        group,
-                        ret_pc: pc as u32 + 1,
-                        parent: self.cur_frame,
-                        depth,
-                        regs,
-                    });
-                    self.cur_frame = (self.frames.len() - 1) as u32;
+                    self.cur_frame = self.frame_for(pc, group)?;
                     pc = target as usize;
                 }
                 Inst::Ret(g) => {
@@ -2663,7 +2889,8 @@ mod tests {
 
     #[test]
     fn budget_is_reported_not_swallowed() {
-        let re = Regex::new("(a+)+$").unwrap();
+        // What a back reference matches depends on the way to it, so nothing can be remembered.
+        let re = Regex::new("(a+)+\\1$").unwrap();
         let text = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab\n";
         let ctx = MatchContext {
             text,
@@ -2673,6 +2900,106 @@ mod tests {
         let mut budget = 50_000;
         assert_eq!(re.find(&ctx, 0, &mut budget), Err(Exhausted));
         assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn loops_inside_each_other_take_no_longer_than_the_text() {
+        let line = "a".repeat(60) + "b\n";
+        // Two of them match nothing as well, and that stands before the end of the line, behind the b.
+        for (pattern, found) in [
+            ("(a+)+$", None),
+            ("(?:a|a?)+$", Some(61..61)),
+            ("^(?:(?:a*)*)*c", None),
+            ("(?:a{1,3}){2,}$", None),
+            ("(?:(?>a)|a(?=a))*$", Some(61..61)),
+            ("(?<x>a(?:\\g<x>|a)?)+$", None),
+        ] {
+            let re = Regex::new(pattern).unwrap();
+            let ctx = MatchContext {
+                text: &line,
+                g_pos: None,
+                allow_a: true,
+            };
+            let mut budget = 300_000;
+            let is = re.find(&ctx, 0, &mut budget).map(|is| is.map(|is| is.start..is.end));
+            assert_eq!(is, Ok(found), "{pattern}");
+        }
+    }
+
+    /// Patterns put together by chance, for the test below.
+    struct Chance(u64);
+
+    impl Chance {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) % n
+        }
+
+        fn pattern(&mut self, deep: u32) -> String {
+            let inner = |chance: &mut Self| chance.pattern(deep - 1);
+            match self.below(if deep == 0 { 6 } else { 20 }) {
+                0 | 1 => "a".into(),
+                2 | 3 => "b".into(),
+                4 => ["[ab]", ".", "[^a]", "\\b", "$", "\\G"][self.below(6) as usize].into(),
+                5 => ["", "ab", "\\K", "a?", "b*", "\\g<1>"][self.below(6) as usize].into(),
+                6..=8 => inner(self) + &inner(self),
+                9 | 10 => format!("(?:{}|{})", inner(self), inner(self)),
+                11 | 12 => format!("({})", inner(self)),
+                13 => {
+                    let kind = ["?>", "?=", "?!", "?<=", "?<!"][self.below(5) as usize];
+                    format!("({kind}{})", inner(self))
+                }
+                14 => format!("{}\\g<1>", inner(self)),
+                _ => {
+                    let times = [
+                        "*", "+", "?", "*?", "+?", "??", "*+", "++", "{2}", "{1,2}", "{0,3}",
+                        "{2,}",
+                    ][self.below(12) as usize];
+                    format!("(?:{}){times}", inner(self))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_remembered_changes_no_match() {
+        let mut chance = Chance(0x9e37_79b9_7f4a_7c15);
+        let (mut compared, mut found) = (0, 0);
+        for _ in 0..6_000 {
+            let pattern = format!("({}){}", chance.pattern(3), chance.pattern(4));
+            let Ok(re) = Regex::new(&pattern) else {
+                continue;
+            };
+            for _ in 0..4 {
+                let text: String = (0..chance.below(9))
+                    .map(|_| ["a", "b", "a", "ä"][chance.below(4) as usize])
+                    .collect();
+                let ctx = MatchContext {
+                    text: &text,
+                    g_pos: Some(0),
+                    allow_a: true,
+                };
+                let Ok(plain) = re.search(&ctx, 0, &mut 20_000, u64::MAX) else {
+                    continue;
+                };
+                let remembered = re.search(&ctx, 0, &mut 1_000_000, 0);
+                assert_eq!(remembered, Ok(plain.clone()), "{pattern} in {text:?}");
+                compared += 1;
+                found += usize::from(plain.is_some());
+            }
+        }
+        assert!(
+            compared > 10_000 && found > 2_000 && compared - found > 2_000,
+            "{compared} {found}"
+        );
+    }
+
+    #[test]
+    fn a_call_that_misses_leaves_no_frame_behind() {
+        // The call in the look ahead never returns, and behind it the group is reached without one.
+        assert_eq!(span("(?!\\g<1>)b(a)c", "bac"), Some((0, 3)));
     }
 
     #[test]

@@ -52,11 +52,7 @@ fn asking_from(place: Place, at: u32) -> Asking {
 /// Whether a lamp lights a pixel, as `NO_LIGHT`, `DARK` or `LIT`.
 fn ask(i: u32, from_here: Asking) -> u32 {
     if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
-    let from_light = from_here.position - lights[i].position;
-    let now = from_light / max(length(from_light), 1.0e-6);
-    let lit = lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, from_here.normal, from_here.far_off,
-        from_here.across, from_here.taps);
-    return select(DARK, LIT, lit);
+    return select(DARK, LIT, comes_through(i, from_here));
 }
 
 /// Where the set bit with this number stands in a word, counted from 0.
@@ -129,7 +125,7 @@ fn read_what_is_left(corner: vec2<u32>, index: u32, many: u32) {
         let is_low = number < low;
         let at = bit_number(select(pixels.y, pixels.x, is_low), select(number - low, number, is_low)) + select(32u, 0u, is_low);
         let i = lamp_list[lamp];
-        if ask(i, asking_from(place_at(pixel_in(corner, at)), at)) != LIT { continue; }
+        if !is_lit_there(i, asking_from(place_at(pixel_in(corner, at)), at)) { continue; }
         let slot = lamp_slots[i];
         atomicOr(&found_later[at * 2u + select(0u, 1u, slot >= LAMP_MORE)], 1u << (slot & 31u));
     }
