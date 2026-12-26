@@ -73,6 +73,9 @@ pub use scenes::SceneChange;
 pub(super) use scenes::Wishes;
 use scenes::{Asked, scenes_of};
 mod drawings;
+mod scene_tests;
+pub use scene_tests::TestEnd;
+use scene_tests::SceneTest;
 mod reloads;
 pub use reloads::Reloaded;
 use reloads::{Made, Reloads};
@@ -781,6 +784,8 @@ pub struct GameplayHost {
     stops: Stops,
     reloads: Reloads,
     states: States,
+    /// The test that runs in the scene.
+    test: Option<SceneTest>,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1539,6 +1544,7 @@ impl GameplayHost {
             stops: Stops::default(),
             reloads,
             states: States::default(),
+            test: None,
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1793,6 +1799,8 @@ impl GameplayHost {
         self.note_tick(world)?;
         let held = self.input_of_state();
         let input = held.as_ref().unwrap_or(input);
+        let pressed = self.pressed_by_test(input);
+        let input = pressed.as_ref().unwrap_or(input);
         remember_input(&mut self.last_input, input);
         // The history keeps what was really pressed, and a replay comes to the same.
         let quiet = self.input_of_cutscene(input);
@@ -1873,7 +1881,7 @@ impl GameplayHost {
 
     /// Everything of a fixed tick that runs scripts, from its part `from` on.
     fn run_scripts(&mut self, world: &mut World, from: u8, dt: f32) -> Result<(), Halt> {
-        for part in from..9 {
+        for part in from..10 {
             let ran = match part {
                 0 => self.bind_new(world),
                 _ => self.seeing(world, |host| host.run_part(world, part, dt)),
@@ -1907,6 +1915,7 @@ impl GameplayHost {
             }
             7 => self.run_enable_changes(world, 0),
             8 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
+            9 => self.call_test(),
             _ => Ok(()),
         }
     }
@@ -4136,7 +4145,7 @@ impl GameplayHost {
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
         for failure in self.vm.unheard_failures(false) {
-            self.say(failure);
+            self.tell_unheard(failure);
         }
         self.resume_tasks()
     }
@@ -4546,6 +4555,7 @@ impl GameplayHost {
         self.reap(world);
         if !std::mem::replace(&mut self.state.begun, true) {
             self.note_scene_paths(world);
+            self.place_test(world);
             SceneLayouts::play(world);
             // The first scripts can ask about the world as it was loaded.
             #[cfg(feature = "nanite")]

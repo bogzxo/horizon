@@ -293,6 +293,10 @@ name = "horizon_player_v2"
 required-features = ["nanite"]
 
 [[test]]
+name = "scene_tests"
+required-features = ["nanite"]
+
+[[test]]
 name = "scene3d_window"
 harness = false
 required-features = ["window-test"]

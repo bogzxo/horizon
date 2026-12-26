@@ -10,6 +10,9 @@ mod game;
 #[path = "horizon_player/repeat.rs"]
 mod repeat;
 #[cfg(feature = "scripting")]
+#[path = "horizon_player/scene_test.rs"]
+mod scene_test;
+#[cfg(feature = "scripting")]
 #[path = "horizon_player/watch.rs"]
 mod watch;
 
@@ -53,7 +56,7 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth\n                  or Yard.StartNorth\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--scene-test NAME [--test-limit TIME]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth\n                  or Yard.StartNorth\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --scene-test    with --scene, run this test of the scripts in it without a window, as `hidl test` does, and\n                  say on standard output how it went. It may take 60s, or the time behind --test-limit\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -93,6 +96,9 @@ struct Options {
     /// The file, how many ticks lie between two sums, and the tick whose state is kept.
     #[cfg(feature = "scripting")]
     repeat: Option<(PathBuf, u32, Option<u32>)>,
+    /// The name of a test in the scene, and how long it may take.
+    #[cfg(feature = "scripting")]
+    scene_test: Option<(String, Duration)>,
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     emit_shaders: Option<PathBuf>,
 }
@@ -118,6 +124,8 @@ fn options() -> Result<Option<Options>, String> {
     let (mut wait_for_debugger, mut dap, mut watch, mut emit_hni) = (false, false, false, None);
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
+    #[cfg(feature = "scripting")]
+    let (mut scene_test, mut test_limit) = (None, Duration::from_secs(60));
     #[cfg(feature = "scripting")]
     let (mut history, mut history_memory, mut snapshots, mut code) = (None, None, None, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
@@ -206,6 +214,10 @@ fn options() -> Result<Option<Options>, String> {
             "--code" => code = Some(Code::parse(&value).ok_or("--code is machine or interpreted")?),
             #[cfg(feature = "scripting")]
             "--keep-state" => keep_state = Some(value.parse().map_err(|_| "invalid tick")?),
+            #[cfg(feature = "scripting")]
+            "--scene-test" => scene_test = Some(value),
+            #[cfg(feature = "scripting")]
+            "--test-limit" => test_limit = hidl_compiler::packages::test_limit(&value).map_err(|why| format!("--test-limit {why}"))?,
             _ => return Err(format!("unknown argument {key}")),
         }
     }
@@ -215,6 +227,14 @@ fn options() -> Result<Option<Options>, String> {
     #[cfg(feature = "scripting")]
     if repeat.is_some() && headless_ticks.is_none() {
         return Err("--repeat requires --headless-ticks".into());
+    }
+    #[cfg(feature = "scripting")]
+    if scene_test.is_some() {
+        if scene.is_none() || headless_ticks.is_some() || bridge.is_some() || dap || watch {
+            return Err("--scene-test requires --scene, and nobody looks into a test or says how long it runs".into());
+        }
+        // It has no window and nobody plays, and it runs until the test is over.
+        headless_ticks = Some(0);
     }
     #[cfg(feature = "scripting")]
     if watch && (project.is_none() || bridge.is_some() || dap) {
@@ -267,6 +287,8 @@ fn options() -> Result<Option<Options>, String> {
         emit_hni,
         #[cfg(feature = "scripting")]
         repeat: repeat.map(|file| (file, sums_every, keep_state)),
+        #[cfg(feature = "scripting")]
+        scene_test: scene_test.map(|name| (name, test_limit)),
         #[cfg(all(feature = "nanite", target_os = "windows"))]
         emit_shaders,
     }))
@@ -995,7 +1017,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let mut models = options.project.clone();
     // Only the VM can reload scripts, and count their lines for the IDE behind a bridge.
     #[cfg(feature = "scripting")]
-    let wants_native = options.code != Some(Code::Interpreted) && !options.is_looked_into() && !options.watch;
+    let wants_native =
+        options.code != Some(Code::Interpreted) && !options.is_looked_into() && !options.watch && options.scene_test.is_none();
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
@@ -1059,7 +1082,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let files = {
         let mut files = files;
-        files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed);
+        let of_a_test = options.scene_test.as_ref().map(|_| scene_test::SEED);
+        files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed).or(of_a_test);
         files
     };
     #[cfg(feature = "scripting")]
@@ -1385,6 +1409,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         progress,
         dt,
     } = load(&options)?;
+    #[cfg(feature = "scripting")]
+    if let Some((name, limit)) = &options.scene_test {
+        let host = gameplay.ok_or("the game has no scripts")?;
+        host.borrow_mut().run_test(name)?;
+        engine.start(game);
+        progress.result.borrow().clone()?;
+        return scene_test::run(&mut engine, &host, *limit);
+    }
     if let Some(ticks) = options.headless_ticks {
         engine.start(game);
         progress.result.borrow().clone()?;
