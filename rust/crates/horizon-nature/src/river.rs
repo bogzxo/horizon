@@ -75,6 +75,8 @@ const LOSES: [f32; 2] = [0.2, 0.6];
 /// So steep the surface of a fall is, in metres down on each along the ground, and as high it has to be to count as one.
 const FALLS: f32 = 0.35;
 const LOWEST_FALL: f32 = 0.4;
+/// Metres that water has to fall until it is 1.4 times as fast as a usual river.
+const THINS: f32 = 0.3;
 
 /// The way a river takes through the world, cut about every metre.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -272,6 +274,20 @@ fn fallen(cuts: &[Cut]) -> Vec<f32> {
         metres
     });
     std::iter::once(0.0).chain(next).collect()
+}
+
+/// How deep a river is at each cut, as a share of its `depth`. As much water goes through each of them, so where it falls and gets
+/// faster it is thin, and the rock lies close behind it.
+pub fn depths(cuts: &[Cut]) -> Vec<f32> {
+    let share = |(number, fallen): (usize, f32)| {
+        let [before, after] = [cuts[number.saturating_sub(1)].at, cuts[(number + 1).min(cuts.len() - 1)].at];
+        let slope = (before.y - after.y) / Vec2::new(after.x - before.x, after.z - before.z).length().max(1.0e-2);
+        let part = ((slope - FALLS) / FALLS).clamp(0.0, 1.0);
+        // Depth is measured straight down, which is a long way through something steep.
+        let thin = ((1.0 + fallen / THINS).sqrt().recip() * Vec2::new(1.0, slope).length()).clamp(0.0, 1.0);
+        1.0 + (thin - 1.0) * part * part * (3.0 - 2.0 * part)
+    };
+    fallen(cuts).into_iter().enumerate().map(share).collect()
 }
 
 /// A cut through a river as it flows now, for whoever draws it.
@@ -558,6 +574,16 @@ mod tests {
             leaf += flow * DT;
         }
         assert!((5.0..8.3).contains(&fastest) && leaf.x > 113.0, "{fastest} {leaf}");
+    }
+
+    #[test]
+    fn a_fall_is_thinner_than_the_river() {
+        let world = land(cascade());
+        let cuts = river(&world).course.cuts();
+        let depths = depths(cuts);
+        let at = |x: f32| depths[cuts.iter().position(|cut| cut.at.x >= 100.0 + x).unwrap()];
+        assert!(at(5.0) == 1.0 && at(20.0) == 1.0 && (0.4..0.9).contains(&at(11.5)), "{} {} {}", at(5.0), at(11.5), at(20.0));
+        assert!(depths.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.35), "{depths:?}");
     }
 
     #[test]

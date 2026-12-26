@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::TerrainLook;
-use crate::nature::Line;
+use crate::nature::{Line, depths};
 use crate::terrain::{Area, BLOCK, Heights};
 
 /// Metres by which a bank is higher than the water it holds.
@@ -64,6 +64,8 @@ struct Near {
     squared: f32,
     level: f32,
     half: f32,
+    /// How deep the river is there, as a share of its `depth`.
+    deep: f32,
     /// How far it is from the ends, from 0 to 1.
     within: f32,
 }
@@ -147,12 +149,13 @@ impl Beds {
 
 /// For each corner that a river reaches, banks included, what is nearest to it of the middle.
 fn near(look: &TerrainLook, back: Affine3, flat: f32, river: &Digger) -> BTreeMap<(i32, i32), Vec<Near>> {
-    const FAR: Near = Near { squared: f32::INFINITY, level: 0.0, half: 0.0, within: 0.0 };
+    const FAR: Near = Near { squared: f32::INFINITY, level: 0.0, half: 0.0, deep: 0.0, within: 0.0 };
     let (cuts, length, cell) = (river.line.cuts(), river.line.length(), look.cell);
+    let deep = depths(cuts);
     let widest = cuts.iter().map(|cut| cut.half).fold(0.0, f32::max);
     let over = |at: Vec3| Vec2::new(at.x, at.z);
     let mut all: BTreeMap<(i32, i32), Vec<Near>> = BTreeMap::new();
-    for pair in cuts.windows(2) {
+    for (pair, deep) in cuts.windows(2).zip(deep.windows(2)) {
         let [from, to] = [0, 1].map(|end| back.transform_point3(pair[end].at));
         // A brook between two rows of corners would leave no bed at all.
         let halves = [0, 1].map(|end| (pair[end].half * flat).max(cell * 0.75));
@@ -180,6 +183,7 @@ fn near(look: &TerrainLook, back: Affine3, flat: f32, river: &Digger) -> BTreeMa
                             squared,
                             level: from.y + (to.y - from.y) * part,
                             half: halves[0] + (halves[1] - halves[0]) * part,
+                            deep: deep[0] + (deep[1] - deep[0]) * part,
                             within: smooth(gone.min(length - gone) / (widest * 2.0).min(length * 0.5)),
                         };
                     }
@@ -200,7 +204,7 @@ impl Digger {
         let lift = (self.depth + RAISES) * up * near.within;
         if away < near.half {
             let part = away / near.half;
-            let bottom = near.level - self.depth * up;
+            let bottom = near.level - self.depth * near.deep * up;
             let to = edge - (edge - bottom) * (1.0 - part * part);
             return Corner { away: part, to, share: 1.0, lift: lift * smooth((part - RIM) / (1.0 - RIM)) };
         }
