@@ -1965,9 +1965,18 @@ impl TextDocument {
         self.touch();
     }
 
+    /// Whether the caret stands where the text ends in the direction of `to`. A key that deletes does nothing there, and
+    /// makes no step to undo either, which would end what can be redone.
+    fn has_nothing_to_delete(&self, to: TextPosition) -> bool {
+        to == self.caret && !self.has_selection()
+    }
+
     pub fn backspace(&mut self) {
         if !self.extra_carets.is_empty() && !self.batching {
             self.backspace_at_every();
+            return;
+        }
+        if self.has_nothing_to_delete(self.step(self.caret, -1)) {
             return;
         }
         self.record(EditKind::Deleting);
@@ -2018,6 +2027,9 @@ impl TextDocument {
             self.delete_at_every();
             return;
         }
+        if self.has_nothing_to_delete(self.step(self.caret, 1)) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let to = self.step(self.caret, 1);
@@ -2045,6 +2057,9 @@ impl TextDocument {
         self.delete_word_to(self.word_end_from(self.caret));
     }
     fn delete_word_to(&mut self, target: TextPosition) {
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
             let (from, to) = if target < self.caret {
@@ -2067,15 +2082,14 @@ impl TextDocument {
             self.edit_at_every(EditKind::Deleting, |d| d.delete_to_line_edge(forward));
             return;
         }
+        let line = self.caret.line;
+        let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
+        let target = if edge == self.caret { self.step(self.caret, if forward { 1 } else { -1 }) } else { edge };
+        if self.has_nothing_to_delete(target) {
+            return;
+        }
         self.record(EditKind::Other);
         if !self.delete_selection_raw() {
-            let line = self.caret.line;
-            let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
-            let target = if edge == self.caret {
-                self.step(self.caret, if forward { 1 } else { -1 })
-            } else {
-                edge
-            };
             let (from, to) = (target.min(self.caret), target.max(self.caret));
             self.delete_raw(from, to);
             self.caret = from;
@@ -2086,7 +2100,6 @@ impl TextDocument {
         self.touch();
     }
     pub fn kill_to_line_end(&mut self) -> String {
-        self.record(EditKind::Other);
         let line_len = self.lines[self.caret.line].len();
         let to = if self.caret.column < line_len {
             TextPosition::new(self.caret.line, line_len)
@@ -2095,6 +2108,7 @@ impl TextDocument {
         };
         let killed = self.text_between(self.caret, to);
         if !killed.is_empty() {
+            self.record(EditKind::Other);
             self.delete_raw(self.caret, to);
             self.anchor = self.caret;
             self.preferred_column = self.grapheme_column(self.caret);
@@ -4230,6 +4244,37 @@ mod tests {
         assert_eq!(d.text(), "hit: 1, hit: 2");
         assert_eq!(d.replace_all(r"hit: (\d)", "damage: $1", options), 2);
         assert_eq!(d.text(), "damage: 1, damage: 2");
+    }
+
+    /// Backspace at the start of a file ended what could be redone.
+    #[test]
+    fn a_key_that_deletes_nothing_is_no_step() {
+        let keys: [(&str, fn(&mut TextDocument)); 6] = [
+            ("backspace", TextDocument::backspace),
+            ("the word before", |text| text.delete_word(-1)),
+            ("to the start of the line", |text| text.delete_to_line_edge(false)),
+            ("delete", TextDocument::delete),
+            ("the word after", |text| text.delete_word(1)),
+            ("to the end of the line", |text| drop(text.kill_to_line_end())),
+        ];
+        for (at, (name, key)) in keys.into_iter().enumerate() {
+            let mut text = TextDocument::from_text("one\ntwo");
+            text.type_char('x');
+            text.undo();
+            let edge = if at < 3 { TextPosition::new(0, 0) } else { TextPosition::new(1, 3) };
+            text.move_to(edge, false);
+            let version = text.version();
+            key(&mut text);
+            assert_eq!((text.text().as_str(), text.version()), ("one\ntwo", version), "{name}");
+            assert!(!text.can_undo() && text.can_redo(), "{name}");
+            // What is selected goes there too.
+            text.move_to(TextPosition::new(0, 3), false);
+            text.move_to(edge, true);
+            if at != 5 {
+                key(&mut text);
+                assert_eq!(text.text(), if at < 3 { "\ntwo" } else { "one" }, "{name}");
+            }
+        }
     }
 
     #[test]
