@@ -1,8 +1,8 @@
 //! Ground of up to four layers, such as earth, gravel, cobbles and grass, on one mesh. Where two of them meet the higher
 //! one wins, so grass and sand fill the joints between stones first.
 //!
-//! A [`Ground3D`] takes the place of a material of the mesh beside it, and each [`GroundLayer3D`] on the same entity is
-//! one layer. A picture says where they lie, see [`Ground3D::mask`]. [`GroundPaint`] is that picture while an editor
+//! A [`Terrain3D`] takes the place of a material of the mesh beside it, and each [`TerrainLayer3D`] on the same entity is
+//! one layer. A picture says where they lie, see [`Terrain3D::mask`]. [`GroundPaint`] is that picture while an editor
 //! paints it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -11,17 +11,17 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, MeshShapes3D, NaniteMesh3D};
+use super::{AssetPath, MeshShapes3D, Mesh3D};
 use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
 use crate::graphics::{Filter, Image};
-use crate::nature::MadeOf;
+use crate::nature::SurfaceType;
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 
-/// Lays up to four materials over the mesh beside it, each a `GroundLayer3D` of the same entity.
+/// Lays up to four materials over the mesh beside it, each a `TerrainLayer3D` of the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Ground3D {
+pub struct Terrain3D {
     /// Name of the slot of the model that gets the ground. Empty for the first one.
     pub slot: String,
     /// Picture that says where each layer lies: red, green and blue for the layers of these names, and black for the
@@ -38,7 +38,7 @@ pub struct Ground3D {
     pub vertex_colors: bool,
 }
 
-impl Default for Ground3D {
+impl Default for Terrain3D {
     fn default() -> Self {
         Self {
             slot: String::new(),
@@ -62,16 +62,16 @@ pub enum GroundPart3D {
     Blue,
 }
 
-/// One layer of the `Ground3D` beside it.
+/// One layer of the `Terrain3D` beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GroundLayer3D {
+pub struct TerrainLayer3D {
     /// Where it lies: the base wherever nothing is painted, the others where the mask has their colour. Of two layers
     /// with the same one the first counts.
     pub paint: GroundPart3D,
     /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
     /// goes by a word in the name of the component.
     #[serde(default)]
-    pub made_of: MadeOf,
+    pub surface: SurfaceType,
     /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
     /// 0 mirrors, 1 is dull.
@@ -79,7 +79,7 @@ pub struct GroundLayer3D {
     /// How deep the bumps of the normal map look. 0 for a flat surface.
     pub normal_strength: f32,
     /// Metres that one repeat of the pictures covers.
-    pub metres: f32,
+    pub tile_size: f32,
     /// How much its height counts where it meets another layer. At 0 it is flat.
     pub height: f32,
     /// How much its brightness and hue change over many metres, so that nobody sees the pictures repeat. 0 for not at all.
@@ -97,15 +97,15 @@ pub struct GroundLayer3D {
     pub height_map: AssetPath,
 }
 
-impl Default for GroundLayer3D {
+impl Default for TerrainLayer3D {
     fn default() -> Self {
         Self {
             paint: GroundPart3D::Base,
-            made_of: MadeOf::Auto,
+            surface: SurfaceType::Auto,
             base_color: Vec4::ONE,
             roughness: 1.0,
             normal_strength: 1.0,
-            metres: 2.0,
+            tile_size: 2.0,
             height: 1.0,
             variation: 1.0,
             scatter: true,
@@ -117,7 +117,7 @@ impl Default for GroundLayer3D {
     }
 }
 
-impl GroundLayer3D {
+impl TerrainLayer3D {
     /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
@@ -150,14 +150,14 @@ impl GroundFrame {
     }
 }
 
-/// See [`Ground3D::under`].
+/// See [`Terrain3D::under`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundUnder {
     pub part: GroundPart3D,
-    /// The [`GroundLayer3D`]. `None` where the base shows and has no layer.
+    /// The [`TerrainLayer3D`]. `None` where the base shows and has no layer.
     pub layer: Option<ComponentId>,
     /// How much of it there is, up to 1.
-    pub share: f32,
+    pub weight: f32,
 }
 
 /// All that decides about the shares of a ground. As long as it is the same, every place has the same shares.
@@ -190,7 +190,7 @@ impl PartialEq for MaskVersion {
     }
 }
 
-/// See [`Ground3D::reader`].
+/// See [`Terrain3D::reader`].
 pub(crate) struct GroundReader<'w> {
     mask: Option<&'w GroundPaint>,
     pub stamp: GroundStamp,
@@ -204,7 +204,7 @@ pub(crate) struct GroundAsked {
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
     /// What the layers say they are made of.
-    made_of: [MadeOf; 4],
+    made_of: [SurfaceType; 4],
 }
 
 #[derive(Clone)]
@@ -275,9 +275,9 @@ impl GroundAsked {
 
     /// What that layer is made of, by itself or by its name.
     #[cfg(feature = "scripting")]
-    pub fn made_of(&self, masks: &GroundMasks3D, place: Vec3) -> Option<MadeOf> {
+    pub fn made_of(&self, masks: &GroundMasks3D, place: Vec3) -> Option<SurfaceType> {
         let (most, _) = self.most(masks, place)?;
-        self.made_of[most].known().or_else(|| MadeOf::of_name(&self.names[most]))
+        self.made_of[most].known().or_else(|| SurfaceType::of_name(&self.names[most]))
     }
 
     fn most(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(usize, f32)> {
@@ -294,7 +294,7 @@ impl GroundAsked {
 }
 
 impl GroundReader<'_> {
-    /// See [`Ground3D::shares`].
+    /// See [`Terrain3D::shares`].
     pub fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
         let GroundStamp { frame, size, there, version } = &self.stamp;
         let shares = match (self.mask, version) {
@@ -308,7 +308,7 @@ impl GroundReader<'_> {
     }
 }
 
-impl Ground3D {
+impl Terrain3D {
     /// Where the mask lies, for an entity with this place in the world. The renderer and an editor's brush both ask here.
     pub fn frame(&self, entity: &Affine3) -> GroundFrame {
         let (_, turn, at) = entity.to_scale_rotation_translation();
@@ -319,15 +319,15 @@ impl Ground3D {
     }
 
     /// The layers of an entity that are switched on: base, red, green and blue. Of two with the same `paint` the first counts.
-    pub fn layers(entity: &Entity) -> [Option<&GroundLayer3D>; 4] {
+    pub fn layers(entity: &Entity) -> [Option<&TerrainLayer3D>; 4] {
         let mut layers = [None; 4];
-        for layer in entity.enabled_components::<GroundLayer3D>() {
+        for layer in entity.enabled_components::<TerrainLayer3D>() {
             layers[layer.paint as usize].get_or_insert(layer);
         }
         layers
     }
 
-    /// Which layer lies under a foot that stands on an entity with a `Ground3D`, at `place` in the world. It is the one
+    /// Which layer lies under a foot that stands on an entity with a `Terrain3D`, at `place` in the world. It is the one
     /// that the mask has most of there. `None` without a ground, or until its mask is read.
     pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
         let shares = Self::shares(world, entity, place)?;
@@ -336,11 +336,11 @@ impl Ground3D {
             [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
         let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
         let most = there.max_by(|a, b| shares[*a].total_cmp(&shares[*b]))?;
-        Some(GroundUnder { part: PARTS[most], layer: layers[most], share: shares[most] })
+        Some(GroundUnder { part: PARTS[most], layer: layers[most], weight: shares[most] })
     }
 
     /// How much there is of the base, red, green and blue at `place` in the world, 1 all together, of an entity with a
-    /// `Ground3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
+    /// `Terrain3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
         if let Some(reader) = Self::reader(world, entity) {
@@ -380,7 +380,7 @@ impl Ground3D {
         if !held.enabled_components::<Self>().next()?.vertex_colors {
             return None;
         }
-        let asset = &held.components::<NaniteMesh3D>().next()?.asset;
+        let asset = &held.components::<Mesh3D>().next()?.asset;
         let mesh = world.resources.get::<MeshShapes3D>()?.painted(asset)?;
         Some((mesh.clone(), world.world_matrix(entity)?.inverse()))
     }
@@ -396,11 +396,11 @@ impl Ground3D {
         let layers = Self::layer_ids(world, entity)?;
         // The names stand in the order of the components.
         let named = world.get::<ComponentNames>(entity);
-        let is_layer = |ty: &str| ty.rsplit('.').next() == Some("GroundLayer3D");
+        let is_layer = |ty: &str| ty.rsplit('.').next() == Some("TerrainLayer3D");
         let mut written = named.into_iter().flat_map(|names| &names.entries).filter(|(_, ty)| is_layer(ty));
         let mut names: [String; 4] = Default::default();
         for id in world.entity(entity)?.component_ids() {
-            if world.component::<GroundLayer3D>(id).is_none() {
+            if world.component::<TerrainLayer3D>(id).is_none() {
                 continue;
             }
             let Some((name, _)) = written.next() else { break };
@@ -409,7 +409,7 @@ impl Ground3D {
             }
         }
         let made_of = layers.map(|layer| {
-            layer.and_then(|layer| world.component::<GroundLayer3D>(layer)).map_or(MadeOf::Auto, |layer| layer.made_of)
+            layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
         });
         Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), names, made_of })
     }
@@ -418,17 +418,17 @@ impl Ground3D {
     fn layer_ids(world: &World, entity: EntityId) -> Option<[Option<ComponentId>; 4]> {
         let mut layers = [None; 4];
         for info in world.entity(entity)?.component_infos().filter(|info| info.enabled) {
-            if let Some(layer) = world.component::<GroundLayer3D>(info.id) {
+            if let Some(layer) = world.component::<TerrainLayer3D>(info.id) {
                 layers[layer.paint as usize].get_or_insert(info.id);
             }
         }
         Some(layers)
     }
 
-    /// What is wrong with the layers of an entity that has a `Ground3D`, for an editor to show. `None` if nothing is.
+    /// What is wrong with the layers of an entity that has a `Terrain3D`, for an editor to show. `None` if nothing is.
     pub fn fault(entity: &Entity) -> Option<String> {
         let mut there = [0; 4];
-        entity.enabled_components::<GroundLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
+        entity.enabled_components::<TerrainLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
         const NAMES: [&str; 4] = ["base", "red", "green", "blue"];
         if let Some(at) = there.iter().position(|count| *count > 1) {
             return Some(format!("{} layers of the ground lie on {}. Only the first is drawn", there[at], NAMES[at]));
@@ -477,7 +477,7 @@ pub struct GroundPaint {
 pub const LARGEST_MASK: u32 = 8192;
 
 impl GroundPaint {
-    /// Base everywhere. `metres` is [`Ground3D::size`].
+    /// Base everywhere. `tile_size` is [`Terrain3D::size`].
     pub fn new(pixels: [u32; 2], metres: Vec2) -> Self {
         let size = pixels.map(|side| side.clamp(1, LARGEST_MASK));
         Self { size, metres: metres.max(Vec2::splat(1e-3)), pixels: vec![[0, 0, 0, 255]; (size[0] * size[1]) as usize] }
@@ -594,7 +594,7 @@ impl GroundPaint {
     }
 }
 
-/// The masks of a world's ground in memory, by the path that a [`Ground3D`] names. An editor puts the one here that
+/// The masks of a world's ground in memory, by the path that a [`Terrain3D`] names. An editor puts the one here that
 /// somebody paints, and every ground with this path shows it at once.
 #[derive(Default)]
 pub struct GroundMasks3D {
@@ -673,7 +673,7 @@ impl GroundMasks3D {
     ) -> impl Iterator<Item = (&AssetPath, &mut Option<Arc<GroundPaint>>)> {
         let files = &mut self.files;
         let mut look = |entity: &Entity| {
-            for ground in entity.components::<Ground3D>().filter(|ground| !ground.mask.is_empty()) {
+            for ground in entity.components::<Terrain3D>().filter(|ground| !ground.mask.is_empty()) {
                 if !files.contains_key(&ground.mask) {
                     files.insert(ground.mask.clone(), None);
                 }
@@ -838,13 +838,13 @@ mod tests {
         let path = AssetPath::new("paint/mask.png");
         let mut world = World::new();
         let floor = world.spawn("Floor");
-        world.add(floor, Ground3D { mask: path.clone(), size: Vec2::splat(10.0), ..Default::default() });
-        let layer = |paint| GroundLayer3D { paint, ..Default::default() };
+        world.add(floor, Terrain3D { mask: path.clone(), size: Vec2::splat(10.0), ..Default::default() });
+        let layer = |paint| TerrainLayer3D { paint, ..Default::default() };
         let base = world.add(floor, layer(GroundPart3D::Base));
         world.add(floor, layer(GroundPart3D::Red));
         let green = world.add(floor, layer(GroundPart3D::Green));
         world.add(floor, layer(GroundPart3D::Green));
-        assert_eq!(Ground3D::under(&world, floor, Vec3::ZERO), None, "nobody has read the mask");
+        assert_eq!(Terrain3D::under(&world, floor, Vec3::ZERO), None, "nobody has read the mask");
         // A file knows no metres, so the one that names it counts.
         let mut paint = GroundPaint::new([100, 100], Vec2::ONE);
         paint.dab(Vec2::new(0.3, 0.0), 0.1, GroundPart3D::Green, 1.0, 1.0);
@@ -854,12 +854,12 @@ mod tests {
             masks.wanted(&world).map(|(path, file)| (path.clone(), file.replace(Arc::new(paint.clone())))).collect();
         assert_eq!(wanted, [(path, None)]);
         world.resources.insert(masks);
-        let under = |x: f32| Ground3D::under(&world, floor, Vec3::new(x, 3.0, 0.0)).unwrap();
+        let under = |x: f32| Terrain3D::under(&world, floor, Vec3::new(x, 3.0, 0.0)).unwrap();
         assert_eq!((under(3.0).part, under(3.0).layer), (GroundPart3D::Green, green));
-        assert_eq!((under(0.0).part, under(0.0).layer, under(0.0).share), (GroundPart3D::Base, base, 1.0));
+        assert_eq!((under(0.0).part, under(0.0).layer, under(0.0).weight), (GroundPart3D::Base, base, 1.0));
         assert_eq!(under(-3.0).part, GroundPart3D::Base, "there is no blue layer");
-        assert_eq!(Ground3D::shares(&world, floor, Vec3::new(-3.0, 0.0, 0.0)), Some([1.0, 0.0, 0.0, 0.0]));
-        assert!(Ground3D::shares(&world, floor, Vec3::new(3.0, 0.0, 0.0)).unwrap()[2] > 0.5);
+        assert_eq!(Terrain3D::shares(&world, floor, Vec3::new(-3.0, 0.0, 0.0)), Some([1.0, 0.0, 0.0, 0.0]));
+        assert!(Terrain3D::shares(&world, floor, Vec3::new(3.0, 0.0, 0.0)).unwrap()[2] > 0.5);
     }
 
     #[test]
@@ -868,13 +868,13 @@ mod tests {
         let mut world = World::new();
         let floor = world.spawn("Floor");
         world.set_spatial(floor, Spatial::D3(Transform3D::at(Vec3::X * 100.0)));
-        world.add(floor, NaniteMesh3D { asset: model.clone(), ..Default::default() });
-        world.add(floor, Ground3D { vertex_colors: true, ..Default::default() });
+        world.add(floor, Mesh3D { asset: model.clone(), ..Default::default() });
+        world.add(floor, Terrain3D { vertex_colors: true, ..Default::default() });
         for paint in [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green] {
-            world.add(floor, GroundLayer3D { paint, ..Default::default() });
+            world.add(floor, TerrainLayer3D { paint, ..Default::default() });
         }
-        assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None, "it isn't cooked yet");
-        assert!(Ground3D::asked(&world, floor).is_none());
+        assert_eq!(Terrain3D::shares(&world, floor, Vec3::ZERO), None, "it isn't cooked yet");
+        assert!(Terrain3D::asked(&world, floor).is_none());
         // Red at the left, nothing in the middle, and at the right half green and half blue.
         let columns = [(-10.0, [255, 0, 0, 255]), (0.0, [0, 0, 0, 255]), (10.0, [0, 128, 127, 255])];
         let mesh = CollisionMesh {
@@ -887,7 +887,7 @@ mod tests {
         let near = |x: f32, wanted: [f32; 4]| {
             // From above and from beside the ground too.
             for z in [0.0, 5.0, 14.0] {
-                let shares = Ground3D::shares(&world, floor, Vec3::new(100.0 + x, 0.4, z)).unwrap();
+                let shares = Terrain3D::shares(&world, floor, Vec3::new(100.0 + x, 0.4, z)).unwrap();
                 assert!(shares.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.01), "{x} {z}: {shares:?}");
             }
         };
@@ -896,17 +896,17 @@ mod tests {
         near(0.0, [1.0, 0.0, 0.0, 0.0]);
         // There is no blue layer.
         near(12.0, [0.5, 0.0, 0.5, 0.0]);
-        let asked = Ground3D::asked(&world, floor).unwrap();
+        let asked = Terrain3D::asked(&world, floor).unwrap();
         let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0)).unwrap();
         assert!(paint == "red" && (share - 0.9).abs() < 0.01, "{paint} {share}");
         // Cooked anew without colours it knows nothing any more.
         crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: [].into(), ..mesh });
-        assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None);
+        assert_eq!(Terrain3D::shares(&world, floor, Vec3::ZERO), None);
     }
 
     #[test]
     fn a_mask_turns_with_its_entity_and_keeps_its_metres() {
-        let ground = Ground3D { center: Vec2::new(3.0, 1.0), ..Default::default() };
+        let ground = Terrain3D { center: Vec2::new(3.0, 1.0), ..Default::default() };
         let turn = glam::Quat::from_rotation_y(0.7);
         for scale in [Vec3::ONE, Vec3::new(4.0, 0.5, 2.0), Vec3::new(-1.0, 1.0, 1.0)] {
             let entity = Affine3::from_scale_rotation_translation(scale, turn, Vec3::new(10.0, 5.0, -7.0));

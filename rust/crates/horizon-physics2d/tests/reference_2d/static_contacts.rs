@@ -85,7 +85,7 @@ fn multi_tile_seam_contact_bounces_only_once() {
     // Two fixtures straddling the seam at X = 0 so both tiles are contacted in the same tick
     let body = create(&mut world, BodyKind::Dynamic, Vec2::new(0.0, 1.0));
     set_restitution(&mut world, body, 0.6);
-    set_stops_flush(&mut world, body, true);
+    set_character_contacts(&mut world, body, true);
     rect(
         &mut world,
         body,

@@ -86,8 +86,8 @@ impl Project {
         let at = if dimension == "3d" { "(0, 0, 0)" } else { "(0, 0)" };
         let camera = if dimension == "3d" { "Camera3D view { }" } else { "Camera2D view { }" };
         let scene = format!(
-            "scene {dimension}\nentity Hero {{ at: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
-             entity Coin {{ at: {at}, tag: coin }}\nentity View {{ at: {at}, {camera} }}\n\
+            "scene {dimension}\nentity Hero {{ position: {at}, Stats stats {{ }}, Collect control {{ }} }}\n\
+             entity Coin {{ position: {at}, tags: [coin] }}\nentity View {{ position: {at}, {camera} }}\n\
              entity Hud {{ CanvasLayer layer {{ layout: \"{HUD}\", order: 10 }} }}\n"
         );
         fs::write(root.join("project.hor"), PROJECT).unwrap();
@@ -290,6 +290,23 @@ fn a_layout_reads_the_game_after_every_tick() {
 }
 
 #[test]
+fn a_layout_compares_with_the_case_of_an_enum() {
+    let layout = "layout\nstack hud {
+        label mood { text: scene.Hero.control.mood == angry ? \"ANGRY\" : \"CALM\" },
+        label voice { text: scene.Hero.control.mood != angry ? \"QUIET\" : \"LOUD\" },
+        label face { text: if (calm == scene.Hero.control.mood) { \"SMILES\" } else { \"FROWNS\" } },
+    }";
+    let project = Project::new("cases", "2d", layout);
+    let (mut host, mut world) = project.boot();
+    step(&mut host, &mut world);
+    assert_eq!(texts(&world), ["CALM", "QUIET", "SMILES"]);
+    for _ in 0..3 {
+        step(&mut host, &mut world);
+    }
+    assert_eq!(texts(&world), ["ANGRY", "LOUD", "FROWNS"]);
+}
+
+#[test]
 fn going_back_in_time_takes_the_layout_along() {
     let project = Project::new("back", "2d", LAYOUT);
     let (mut host, mut world) = project.boot();
@@ -383,7 +400,10 @@ fn press(run: &mut Run, part: &str) {
     let view = LayoutView::build(&mut ui, tree, None).unwrap();
     ui.set_scales(1.0, 1.0);
     ui.update(&InputState::default(), Rect::new(0.0, 0.0, 1280.0, 720.0), DT);
-    let at = ui.bounds(view.get(part).unwrap()).unwrap().center();
+    press_at(run, ui.bounds(view.get(part).unwrap()).unwrap().center());
+}
+
+fn press_at(run: &mut Run, at: Vec2) {
     for phase in [Phase::Move, Phase::Down, Phase::Up] {
         run.engine.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)));
         run.engine.tick(DT);
@@ -392,13 +412,51 @@ fn press(run: &mut Run, part: &str) {
     run.until(tick + 2);
 }
 
-#[test]
-fn a_script_hears_what_is_pressed_in_a_layout() {
-    let project = Project::new("menu", "2d", MENU);
+/// A game that shows `layout` and counts what is pressed in it.
+fn with_ears(name: &str, layout: &str) -> Run {
+    let project = Project::new(name, "2d", layout);
     let script = SCRIPT.replace("    var keys: int = 0;", &format!("    var keys: int = 0;{EARS}"));
     fs::write(project.0.join("scripts/hero.hor"), script).unwrap();
     let mut run = Run::of(project, false, false);
     run.until(5);
+    run
+}
+
+/// The screen of the test is 1280 to 720, so each of these is shown twice as big. One that is narrower stands in the
+/// middle, and with `stretch` it has the whole width.
+#[test]
+fn a_layout_made_for_another_screen_is_scaled_and_hears_where_it_is_seen() {
+    let screens = [
+        ("{ size: (640, 360) }", Vec2::new(220.0, 60.0)),
+        ("{ size: (320, 360) }", Vec2::new(540.0, 60.0)),
+        ("{ size: (320, 360), fit: stretch }", Vec2::new(220.0, 60.0)),
+    ];
+    for (index, (design, play)) in screens.into_iter().enumerate() {
+        let layout = MENU.replacen("layout\n", &format!("layout\n@design {design}\n"), 1);
+        let mut run = with_ears(&format!("design{index}"), &layout);
+        let heard = |run: &Run| run.host.borrow().named_value("control.heard");
+        press_at(&mut run, play + Vec2::new(0.0, 45.0));
+        assert_eq!(heard(&run).as_deref(), Some("0"), "{design}: between two buttons");
+        press_at(&mut run, play);
+        assert_eq!(heard(&run).as_deref(), Some("1"), "{design}");
+    }
+}
+
+#[test]
+fn a_layout_made_for_this_screen_looks_as_one_that_does_not_say_it() {
+    let (mut plain, mut made) = (
+        Run::new("undesigned", "2d"),
+        Run::of(Project::new("designed", "2d", &LAYOUT.replacen("layout\n", "layout\n@design { size: (1280, 720) }\n", 1)), false, false),
+    );
+    plain.until(5);
+    made.until(5);
+    let (Some(plain), Some(made)) = (picture(&plain.drawn()), picture(&made.drawn())) else { return };
+    assert!(plain == made);
+}
+
+#[test]
+fn a_script_hears_what_is_pressed_in_a_layout() {
+    let mut run = with_ears("menu", MENU);
     let heard = |run: &Run| {
         let host = run.host.borrow();
         (host.named_value("control.heard"), host.named_value("control.last"))

@@ -449,7 +449,7 @@ impl EventCtx {
     }
 
     /// A context for a child this widget hosts and routes events to itself (one that is not a node of the
-    /// [`Ui`](crate::Ui)): the same viewport, font, enabled and text-focus state, the child's own `bounds`,
+    /// [`Ui`](crate::Ui)): the same viewport, font, enabled and text-focus state and what a menu pastes, the child's own `bounds`,
     /// and nothing asked for yet. `focused`, `hovered` and `pressed` start as this widget's; set them on the
     /// result when the child's differ. Give it back to [`EventCtx::absorb`] after the child has run.
     pub fn nested(&self, bounds: Rect) -> EventCtx {
@@ -463,6 +463,7 @@ impl EventCtx {
             self.font.clone(),
         );
         child.text_focus = self.text_focus;
+        child.context_menu_clipboard = self.context_menu_clipboard.clone();
         child
     }
 

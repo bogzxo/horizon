@@ -1,10 +1,16 @@
 //! Which bones of a model become the parts of a figure that falls, how far each of them bends, and how they start from two
 //! poses of a clip.
 
+use std::f32::consts::FRAC_PI_2;
+
 use glam::{Affine3A, Quat, Vec3};
 
+use horizon_motion::{Role, Side};
+
+use crate::components3d::Anatomy;
 use crate::physics3d::{Bend3D, RagdollPart3D};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
+use crate::rig3d::{ColliderEdit, LimitEdit};
 
 /// More parts than this say nothing more about how somebody falls. Fingers and toes go with the hand and the foot.
 const MOST: usize = 24;
@@ -35,6 +41,43 @@ pub struct Planned {
     pub apart: u32,
 }
 
+/// A collider of a ragdoll and the joint that it hangs on, as an editor shows them. Everything is in the space of the model in
+/// its bind pose, in metres and radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RagdollShape {
+    pub joint: u32,
+    /// The joint of the collider that it hangs on. The one where the ragdoll begins hangs on none.
+    pub parent: Option<u32>,
+    /// The two ends of the middle line. The caps go further by the radius.
+    pub ends: [Vec3; 2],
+    pub radius: f32,
+    /// How far it bends. `None` where the ragdoll begins.
+    pub limit: Option<Bend3D>,
+    /// From the bind pose to the middle of where it can go.
+    pub lean: Quat,
+}
+
+impl RagdollShape {
+    /// Of the whole capsule with both caps.
+    pub fn height(&self) -> f32 {
+        self.ends[0].distance(self.ends[1]) + self.radius * 2.0
+    }
+}
+
+/// The colliders of the ragdoll of a model, with what somebody changed about them. Empty for a model that can't have one.
+pub fn ragdoll_shapes(rig: &Rig, anatomy: &Anatomy) -> Vec<RagdollShape> {
+    let parts = Plan::of(rig, anatomy).parts;
+    let shape = |part: &Planned| RagdollShape {
+        joint: part.joint,
+        parent: part.parent.map(|parent| parts[usize::from(parent)].joint),
+        ends: part.ends,
+        radius: part.radius,
+        limit: part.parent.map(|_| part.bend),
+        lean: part.lean,
+    };
+    parts.iter().map(shape).collect()
+}
+
 impl Planned {
     /// Whether the joint of this one is within the other. However it bends, it doesn't get out of it.
     fn is_rooted_in(&self, joint: Vec3, other: &Self) -> bool {
@@ -42,6 +85,36 @@ impl Planned {
         let along = to - from;
         let share = ((joint - from).dot(along) / along.length_squared().max(1.0e-12)).clamp(0.0, 1.0);
         joint.distance(from + along * share) < self.radius + other.radius
+    }
+
+    /// Gives it the size that somebody wants. It grows away from its joint, and to both sides if it doesn't begin there, as
+    /// with the hips.
+    fn resize(&mut self, edit: &ColliderEdit, joint: Vec3) {
+        let [from, to] = self.ends;
+        let (long, along) = (from.distance(to), (to - from).normalize_or(Vec3::Y));
+        self.radius = edit.radius.unwrap_or(self.radius);
+        let wanted = edit.height.map_or(long, |height| (height - self.radius * 2.0).max(0.0));
+        self.ends = if from.distance(joint) < 0.05 * long.max(self.radius) {
+            [from, from + along * wanted]
+        } else {
+            let middle = (from + to) * 0.5;
+            [middle - along * wanted * 0.5, middle + along * wanted * 0.5]
+        };
+    }
+
+    /// Lets it bend as far as somebody wants. What isn't said about the kind of its joint stays as it is.
+    fn limit(&mut self, edit: &LimitEdit) {
+        match &mut self.bend {
+            Bend3D::Hinge { from, to, .. } => {
+                let [min, max] = [edit.min.map_or(*from, f32::to_radians), edit.max.map_or(*to, f32::to_radians)];
+                (*from, *to) = (min.min(max), max.max(min));
+            }
+            Bend3D::Ball { swing, side, .. } => {
+                if let Some(wanted) = edit.swing.map(f32::to_radians) {
+                    (*side, *swing) = ((*side * wanted / swing.max(1.0e-3)).min(wanted.max(FRAC_PI_2)), wanted);
+                }
+            }
+        }
     }
 }
 
@@ -55,6 +128,8 @@ pub struct Plan {
     pub head: Option<u32>,
     /// The two thighs, and how far they lean from each other at most, in radians.
     pub thighs: Option<([u8; 2], f32)>,
+    /// The upper arms, and the forearm on each of them. Nobody on four legs has any.
+    pub arms: [Option<(u8, Option<u8>)>; 2],
 }
 
 /// What a bone is, as far as its name says.
@@ -117,6 +192,48 @@ impl Limb {
             limbs.push(limb);
         }
         limbs
+    }
+
+    /// What all of them are to the body, and by their names where it says nothing. The second says which lie between two parts
+    /// of an arm or a leg and go along with the upper one, as the halves do that Rigify makes.
+    pub fn known(rig: &Rig, anatomy: &Anatomy) -> (Vec<Self>, Vec<bool>) {
+        let mut limbs = Self::all(rig);
+        if let Some(hips) = anatomy.joint(Role::Hips) {
+            limbs.iter_mut().enumerate().filter(|(at, limb)| *at != hips && **limb == Self::Hips).for_each(|(_, limb)| *limb = Self::Other);
+        }
+        for (role, joint) in &anatomy.mapping.body.joints {
+            limbs[*joint as usize] = match role {
+                Role::Hips => Self::Hips,
+                Role::Spine(_) => Self::Spine,
+                Role::Neck(_) => Self::Neck,
+                Role::Head => Self::Head,
+                Role::Clavicle(_) => Self::Collar,
+                Role::UpperArm(_) => Self::UpperArm,
+                Role::LowerArm(_) => Self::Forearm,
+                Role::Hand(_) => Self::Hand,
+                Role::UpperLeg(_) => Self::Thigh,
+                Role::LowerLeg(_) => Self::Shin,
+                Role::Foot(_) => Self::Foot,
+                Role::Finger(..) | Role::Toes(_) => continue,
+            };
+        }
+        let mut along = vec![false; limbs.len()];
+        for side in [Side::Left, Side::Right] {
+            for (above, below) in [
+                (Role::Clavicle(side), Role::UpperArm(side)),
+                (Role::UpperArm(side), Role::LowerArm(side)),
+                (Role::LowerArm(side), Role::Hand(side)),
+                (Role::UpperLeg(side), Role::LowerLeg(side)),
+                (Role::LowerLeg(side), Role::Foot(side)),
+            ] {
+                let (Some(above), Some(below)) = (anatomy.joint(above), anatomy.joint(below)) else { continue };
+                let up = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
+                for joint in std::iter::successors(up(below), |joint| up(*joint)).take_while(|joint| *joint > above) {
+                    along[joint] = true;
+                }
+            }
+        }
+        (limbs, along)
     }
 
     /// Of a hundred kilograms of somebody, how many are in it, on both sides together.
@@ -227,8 +344,8 @@ impl Room {
 }
 
 impl Plan {
-    pub fn of(rig: &Rig) -> Self {
-        let none = Self { parts: vec![], front: Vec3::NEG_Z, head: None, thighs: None };
+    pub fn of(rig: &Rig, anatomy: &Anatomy) -> Self {
+        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None, arms: [None; 2] };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -240,7 +357,8 @@ impl Plan {
                 own[bone.joint as usize].take(place.transform_point3(Vec3::select(far, bone.high, bone.low)));
             }
         }
-        let helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
+        let mut helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
+        anatomy.mapping.body.joints.values().for_each(|joint| helps[*joint as usize] = false);
         let mut below: Vec<Room> =
             own.iter().zip(&helps).map(|(own, helps)| if *helps { Room::NONE } else { *own }).collect();
         let mut all = Room::NONE;
@@ -264,7 +382,7 @@ impl Plan {
             return none;
         }
         let counts = |joint: usize| !helps[joint] && !below[joint].is_empty();
-        let limbs = Limb::all(rig);
+        let (limbs, along) = Limb::known(rig, anatomy);
         // The hips by their name, or else the joint on which most of the model hangs, as far down as it forks.
         let carries = |joint: usize| below[joint].size().max_element() > 0.6 * height;
         let named = (0..places.len()).find(|joint| counts(*joint) && limbs[*joint] == Limb::Hips && carries(*joint));
@@ -288,7 +406,7 @@ impl Plan {
             let Some(above) = rig.joints[joint].parent.and_then(|parent| holder[parent as usize]) else { continue };
             let is_large = below[joint].size().max_element() >= LARGE * height;
             let is_apart = points[joint].distance(points[above]) >= limbs[joint].apart() * height;
-            holder[joint] = Some(if counts(joint) && is_large && is_apart { joint } else { above });
+            holder[joint] = Some(if counts(joint) && is_large && is_apart && !along[joint] { joint } else { above });
             if holder[joint] == Some(joint) {
                 kept.push(joint);
             }
@@ -316,7 +434,7 @@ impl Plan {
         let feet = kept.iter().filter(|joint| limbs[**joint] == Limb::Foot);
         let toes: Vec3 = feet.map(|joint| below[*joint].middle() - points[*joint]).sum();
         let toes = Vec3::new(toes.x, 0.0, toes.z);
-        let front = if toes.length() > 0.02 * height { toes.normalize() } else { Vec3::NEG_Z };
+        let front = if toes.length() > 0.02 * height { toes.normalize() } else { anatomy.front };
 
         let parts = kept.iter().enumerate().map(|(at, &joint)| {
             let (limb, from) = (limbs[joint], points[joint]);
@@ -370,7 +488,8 @@ impl Plan {
             // A leg goes further to the front than to the back, and an arm all around where it points to the side.
             let middle = match limb {
                 Limb::Thigh => along.rotate_towards(front, degrees(35.0)),
-                Limb::UpperArm => {
+                // Front legs go to the front and back.
+                Limb::UpperArm if !anatomy.four_legs => {
                     let side = (from - points[top]).reject_from(Vec3::Y).reject_from(front).normalize_or(along);
                     (side * 0.8 + Vec3::NEG_Y * 0.3 + front * 0.4).normalize_or(along)
                 }
@@ -400,6 +519,15 @@ impl Plan {
         let dense = if known.1 > 0.0 { known.0 / known.1 } else { 1.0 / height.powi(3) };
         for (part, weight) in parts.iter_mut().zip(weights) {
             part.weight = weight.unwrap_or_else(|| room(part) * dense);
+        }
+        // Somebody's own sizes come after the weights, so nobody gets heavier by a thicker collider.
+        for part in &mut parts {
+            if let Some(edit) = anatomy.colliders.get(&part.joint) {
+                part.resize(edit, points[part.joint as usize]);
+            }
+            if let Some(edit) = anatomy.limits.get(&part.joint) {
+                part.limit(edit);
+            }
         }
         // A trunk gives way where a capsule doesn't. If a thigh touched the back that hangs on the same hips, it would push
         // both out of their joints. Hair and tails are too light to lie under somebody, and go through them.
@@ -431,17 +559,23 @@ impl Plan {
         let mut legs = (0..).zip(&parts).filter(|(_, part)| limb(part) == Limb::Thigh);
         let thighs = legs.next().zip(legs.next()).filter(|((_, one), (_, other))| one.parent == other.parent);
         let thighs = thighs.map(|((one, _), (other, _))| ([one, other], SPLITS.to_radians()));
-        Self { parts, front, head, thighs }
+        let has_arms = !anatomy.four_legs;
+        let mut arms = (0..).zip(&parts).filter(|(_, part)| has_arms && limb(part) == Limb::UpperArm).map(|(upper, _)| {
+            let is_fore = |part: &Planned| part.parent == Some(upper) && limb(part) == Limb::Forearm;
+            (upper, (0..).zip(&parts).find(|(_, part)| is_fore(part)).map(|(fore, _)| fore))
+        });
+        let arms = [arms.next(), arms.next()];
+        Self { parts, front, head, thighs, arms }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is
-    /// what moves all of it, and no part turns faster than `most_spin`.
+    /// what moves all of it, and no part turns faster than `max_angular_velocity`.
     pub fn start(
         &self,
         rig: &Rig,
         matrix: &Affine3A,
         poses: [&Pose; 2],
-        (speed, most_spin): (Vec3, f32),
+        (speed, max_angular_velocity): (Vec3, f32),
         dt: f32,
     ) -> Vec<RagdollPart3D> {
         let size = matrix.matrix3.determinant().abs().cbrt();
@@ -468,7 +602,7 @@ impl Plan {
                 position,
                 rotation,
                 velocity,
-                spin: (turned.to_scaled_axis() / dt.max(1.0e-3)).clamp_length_max(most_spin.max(0.0)),
+                spin: (turned.to_scaled_axis() / dt.max(1.0e-3)).clamp_length_max(max_angular_velocity.max(0.0)),
                 weight: planned.weight,
                 ends: planned.ends.map(|end| own * (end - from) * size),
                 radius: planned.radius * size,

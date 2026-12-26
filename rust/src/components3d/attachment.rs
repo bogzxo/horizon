@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::render3d::nanite::mesh3d::rig::{Rig, turn_of};
 use crate::scene::{Component, Context, Entity, EntityId, Transform3D, World};
 
-use super::{Animator3D, NaniteMesh3D, Poses, Rigs3D, place};
+use super::{Animator3D, Mesh3D, Poses, Rigs3D, place};
 
 /// Puts its entity where a bone of the parent is, turned like it, in every tick. The parent has the
-/// [`NaniteMesh3D`] with the bone and the [`Animator3D`] that moves it. The size of the entity stays its own.
+/// [`Mesh3D`] with the bone and the [`Animator3D`] that moves it. The size of the entity stays its own.
 ///
 /// Whatever needs another place or turn in the hand is a child of this entity.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ fn place_of(world: &World, id: EntityId) -> Option<(Vec3, Quat)> {
     let entity = world.entity(id)?;
     let name = &entity.enabled_components::<BoneAttachment3D>().next()?.bone;
     let parent = world.entity(entity.parent()?)?;
-    let rig = world.resources.get::<Rigs3D>()?.get(&parent.get::<NaniteMesh3D>()?.asset)?;
+    let rig = world.resources.get::<Rigs3D>()?.get(&parent.get::<Mesh3D>()?.asset)?;
     bone_place(rig, parent.get(), name)
 }
 
@@ -121,7 +121,7 @@ mod tests {
         let sword = world.spawn_child(hero, "Sword").unwrap();
         world.set_spatial(sword, Spatial::D3(Transform3D { scale: Vec3::splat(3.0), ..Transform3D::at(Vec3::Z) }));
         world.add(sword, BoneAttachment3D { bone: "Hand".into() });
-        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(hero, Animator3D::new("Swing"));
         let place = |world: &World| *world.entity(sword).unwrap().transform3d().unwrap();
         world.fixed_update(0.5);

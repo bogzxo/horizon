@@ -548,7 +548,8 @@ fn rain_falls_on_grass_too() {
         a.len() == b.len() && others as f32 <= kept * 0.001 * a.len() as f32
     }
     Rig::each(module_path!(), "rain_falls_on_grass_too", |rig| {
-        let (mut stage, _) = plain(&rig, looking(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 0.0, -4.0)), earth(Vec3::new(0.3, 0.2, 0.1)));
+        let camera = looking(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 0.0, -4.0));
+        let (mut stage, _) = plain(&rig, camera, earth(Vec3::new(0.3, 0.2, 0.1)));
         stage.world.environment = day(50.0, 0.0);
         stage.settle(&rig);
         stage.world.grass = vec![meadow(200, Some([0.0, 0.3]))];
@@ -574,7 +575,12 @@ fn rain_falls_on_grass_too() {
             let left = light(&part(&wet.color, 0, 160)) / light(&part(&dry.color, 0, 160));
             println!("{}: wet grass has {left} of its colour", rig.name);
             assert!((0.5..0.9).contains(&left), "{}: {left}", rig.name);
-            assert!(same(&part(&wet.color, 480, 640), &part(&dry.color, 480, 640), all), "{}: it rains through the roof", rig.name);
+            // The ground goes on to where the map has begun to end, and there it rains on everything.
+            let known = part(&dry.depth.iter().map(|depth| u32::from(*depth > camera.near / 80.0)).collect::<Vec<_>>(), 480, 640);
+            let under = |shot: &[u32]| -> Vec<u32> { part(shot, 480, 640).into_iter().zip(&known).filter(|(_, known)| **known == 1).map(|(color, _)| color).collect() };
+            let (now, before) = (under(&wet.color), under(&dry.color));
+            println!("{}: {} of {} pixels below the roof are others", rig.name, now.iter().zip(&before).filter(|(a, b)| a != b).count(), now.len());
+            assert!(now.len() > 160 * 200 && same(&now, &before, all), "{}: it rains through the roof", rig.name);
             stage.world.weather = None;
             assert!(same(&stage.shoot(&rig).hdr, &dry.hdr, all), "{}: it stays wet", rig.name);
         }
@@ -844,7 +850,7 @@ fn a_field_takes_as_much_room_as_it_can_fill() {
     assert_eq!(rooms[3] - rooms[2], 15 * 15 * 13);
     let large = field(1001).rooms(80.0, 1.0);
     assert_eq!(large[3] - large[2], ROOM);
-    assert!(large[1] < ROOM / 2, "near blades stand in a few square metres: {large:?}");
+    assert!(large[1] < ROOM / 2, "near blades stand in a few square tile_size: {large:?}");
     assert_eq!(small.squares(Vec3::ZERO, 80.0), ([-7, -7], [14, 14]));
     assert_eq!(small.squares(Vec3::new(-80.0, 0.0, 0.5), 80.0), ([-7, -7], [8, 14]));
     assert_eq!(small.squares(Vec3::new(500.0, 0.0, 0.0), 80.0).1[0], 0);

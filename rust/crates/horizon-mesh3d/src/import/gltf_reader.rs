@@ -228,6 +228,9 @@ impl Package {
         if through.is_none() {
             material.translucency = super::light_through(&material, &model.images);
         }
+        // Avatars are painted for light, and say that they need none only to programs that don't know their shading. Without
+        // light they would be black by day. Only now, as their hair is no leaf that light comes through.
+        material.unlit &= !self.root.extensions_used.iter().any(|name| name == "VRM" || name == "VRMC_vrm");
         Ok((material, transform))
     }
 

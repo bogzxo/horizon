@@ -22,6 +22,7 @@ use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, Mod
 use crate::render3d::nanite::mesh3d::RasterClass;
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
+use crate::rig3d::RigFile;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod blocks;
@@ -205,6 +206,8 @@ pub struct CookedMesh {
     pub textures: Arc<[TextureFile]>,
     /// What the artist should know about the model.
     pub warnings: Arc<[String]>,
+    /// What somebody changed about its rig by hand, if there is such a file beside it.
+    pub rig_file: Option<Arc<RigFile>>,
 }
 
 impl CookedMesh {
@@ -228,6 +231,7 @@ impl CookedMesh {
             materials: materials.into(),
             textures: textures.into(),
             warnings: warnings.into(),
+            rig_file: None,
         }
     }
 }

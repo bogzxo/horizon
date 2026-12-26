@@ -145,7 +145,7 @@ fn build_world(log: &Rc<RefCell<Vec<String>>>) -> (World, EntityId, EntityId, En
     w.resources.insert(NoteRes("hello".into()));
     w.resources.insert(CounterRes(7));
     let root = w.spawn("root");
-    w.entity_mut(root).unwrap().tag = "world".into();
+    w.entity_mut(root).unwrap().tags = vec!["world".into(), "night".into()];
     *w.entity_mut(root).unwrap().transform_mut() = Transform2D {
         position: Vec2::new(10.0, 20.0),
         rotation: 15.0,
@@ -235,7 +235,7 @@ fn same_world_snapshot_is_deterministic_and_matches_straight_execution() {
     );
     assert_eq!(w.roots(), &[root]);
     assert_eq!(w.children_of(root).unwrap(), &[child_a, child_b]);
-    assert_eq!(w.entity(root).unwrap().tag, "world");
+    assert_eq!(w.entity(root).unwrap().tags, ["world", "night"]);
     assert!(!w.entity(child_b).unwrap().visible);
     assert_eq!(w.interpolated_transform(child_a, 0.5), saved_interp);
     assert_eq!(w.resources.get::<CounterRes>(), Some(&CounterRes(7)));
@@ -495,7 +495,7 @@ fn decode_failure_is_atomic_and_malformed_lengths_are_rejected_without_big_alloc
 
     // Malformed huge slot count in a tiny buffer must fail immediately without huge allocation.
     let mut huge_slots = Vec::new();
-    huge_slots.extend_from_slice(b"HZWSNAP1");
+    huge_slots.extend_from_slice(b"HZWSNAP2");
     huge_slots.extend_from_slice(&1u32.to_le_bytes()); // version
     huge_slots.extend_from_slice(&world_id.to_le_bytes());
     huge_slots.extend_from_slice(&0u32.to_le_bytes()); // pass
@@ -550,7 +550,7 @@ fn rejects_invalid_internal_hierarchy_free_list_and_generation() {
     let bytes = snap.as_bytes();
     let world_id = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
 
-    // Helper: write minimal valid/invalid HZWSNAP1 v1 frames for targeted corruption checks.
+    // Helper: write minimal valid/invalid HZWSNAP2 v1 frames for targeted corruption checks.
     fn write_sample(out: &mut Vec<u8>) {
         out.push(0); // valid
         out.extend_from_slice(&0u32.to_le_bytes()); // epoch
@@ -583,7 +583,7 @@ fn rejects_invalid_internal_hierarchy_free_list_and_generation() {
         let name = b"n";
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
-        out.extend_from_slice(&0u32.to_le_bytes()); // tag
+        out.extend_from_slice(&0u32.to_le_bytes()); // tags
         out.push(1); // enabled
         out.push(1); // visible
         out.push(1); // active
@@ -629,7 +629,7 @@ fn rejects_invalid_internal_hierarchy_free_list_and_generation() {
         roots: &[(u32, u32)],
     ) -> WorldSnapshot {
         let mut out = Vec::new();
-        out.extend_from_slice(b"HZWSNAP1");
+        out.extend_from_slice(b"HZWSNAP2");
         out.extend_from_slice(&1u32.to_le_bytes());
         out.extend_from_slice(&world.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // pass

@@ -75,7 +75,9 @@ fn cs_exposure_adapt() {
             let weight = max(min(before + bins[i], BRIGHT_SHARE * total) - max(before, DARK_SHARE * total), 0.0);
             sum += weight * (LOWEST + f32(i) * A_BIN);
             weights += weight;
-            if weight > 0.0 { brightest = LOWEST + f32(i) * A_BIN; }
+            // The place within the bin where the brightest that counts lies. By whole bins the limit would jump by 0.38 stops, and
+            // a sky that slowly gets brighter would dim the image each time.
+            if weight > 0.0 { brightest = LOWEST + (f32(i) - 0.5 + min((BRIGHT_SHARE * total - before) / bins[i], 1.0)) * A_BIN; }
             before += bins[i];
         }
         now.measured = sum / weights;

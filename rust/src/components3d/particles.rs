@@ -22,7 +22,7 @@ pub struct ParticleEmitter3D {
     /// How much shorter or longer some of them live, as a part of the lifetime from 0 to 1.
     pub lifetime_spread: f32,
     /// Whether it begins as if it had been there for long, with all its particles in the air.
-    pub warm: bool,
+    pub prewarm: bool,
     /// Where they are born: at the place of the entity, or anywhere in a shape around it.
     pub shape: ParticleShape3D,
     /// Metres of the shape from side to side.
@@ -46,7 +46,7 @@ pub struct ParticleEmitter3D {
     /// Metres from one turn of the air to the next.
     pub turbulence_size: f32,
     /// How each looks as long as it has no picture.
-    pub look: ParticleLook3D,
+    pub sprite: ParticleLook3D,
     /// A picture for each.
     pub asset: AssetPath,
     /// Metres from side to side when they are born.
@@ -58,7 +58,7 @@ pub struct ParticleEmitter3D {
     /// Draws them longer the faster they are, by this many seconds of their way. Smoke becomes tongues then, as of a fire.
     pub stretch: f32,
     /// Degrees a second by which they turn at most, one way or the other.
-    pub turn: f32,
+    pub max_spin_speed: f32,
     /// The colour when they are born. How solid it is counts too.
     pub start_color: Color,
     /// The colour when they fade.
@@ -79,7 +79,7 @@ pub struct ParticleEmitter3D {
     pub softness: f32,
     /// What becomes of one that comes down on the ground. Only colliders that stand still count, seen from above. Those that come along
     /// with their entity, in the space `local`, fall through.
-    pub lands: ParticleLands3D,
+    pub collision: ParticleLands3D,
     /// How high they hop when they bounce, from 0 to 1.
     pub bounce: f32,
     /// The layers of the colliders they land on.
@@ -90,7 +90,7 @@ pub struct ParticleEmitter3D {
     /// the camera then, so rain falls from above whoever looks.
     pub follows_camera: bool,
     /// How many there can be at once.
-    pub maximum: u32,
+    pub max_particles: u32,
     /// The same number gives the same particles.
     pub seed: u32,
 }
@@ -105,7 +105,7 @@ impl Default for ParticleEmitter3D {
             duration: 0.0,
             lifetime: 2.0,
             lifetime_spread: 0.2,
-            warm: false,
+            prewarm: false,
             shape: ParticleShape3D::Point,
             size: Vec3::ONE,
             direction: Vec3::Y,
@@ -117,13 +117,13 @@ impl Default for ParticleEmitter3D {
             wind: 0.0,
             turbulence: 0.0,
             turbulence_size: 1.0,
-            look: ParticleLook3D::Dot,
+            sprite: ParticleLook3D::Dot,
             asset: AssetPath::default(),
             start_size: 0.1,
             end_size: 0.1,
             size_spread: 0.2,
             stretch: 0.0,
-            turn: 0.0,
+            max_spin_speed: 0.0,
             start_color: Color::WHITE,
             end_color: Color::WHITE,
             start_emissive_strength: 0.0,
@@ -133,12 +133,12 @@ impl Default for ParticleEmitter3D {
             lit: 1.0,
             blend_mode: ParticleBlend3D::Alpha,
             softness: 0.2,
-            lands: ParticleLands3D::Passes,
+            collision: ParticleLands3D::Passes,
             bounce: 0.4,
             layer: crate::physics3d::ALL_LAYERS,
             space: ParticleSpace::World,
             follows_camera: false,
-            maximum: 1024,
+            max_particles: 1024,
             seed: 1,
         }
     }

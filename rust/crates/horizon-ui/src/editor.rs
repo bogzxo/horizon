@@ -1,6 +1,6 @@
 mod blocks;
 mod completion;
-pub use blocks::BlockSpace;
+pub use blocks::{BlankRows, BlockSpace};
 mod annotations;
 mod gutter;
 mod pulse;
@@ -48,7 +48,7 @@ use horizon_syntax::{
     BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
     SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
 };
-use horizon_text::{PairRules, TextDocument, TextPosition};
+use horizon_text::{BoxCorner, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
@@ -150,7 +150,17 @@ struct EditorCache {
     painted_view: Option<(Rect, Font)>,
 }
 
-/// The range the wheel zooms the text of an editor within.
+/// A caret that a jump brought into view.
+#[derive(Clone, Copy)]
+struct Revealed {
+    caret: TextPosition,
+    scroll: Vec2,
+    view: Vec2,
+    margin: f32,
+    /// Rows came in or went since, perhaps above it.
+    has_moved: bool,
+}
+
 /// A place in the text and how far it is from the top of the view, as long as nothing else scrolls.
 #[derive(Clone, Copy)]
 struct KeptPlace {
@@ -159,6 +169,7 @@ struct KeptPlace {
     scroll: Vec2,
 }
 
+/// The range the wheel zooms the text of an editor within.
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -214,8 +225,10 @@ pub struct CodeEditor {
     reveal_pending: bool,
     /// How many pixels at the top of the view something lies over for the pending jump.
     reveal_below: f32,
-    /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
-    revealed: Option<(TextPosition, Vec2, Vec2)>,
+    /// Which part of the view at its top and at its bottom isn't good enough for the pending jump.
+    reveal_margin: f32,
+    /// What the last jump left, so that the caret stays in view when a panel opens or rows come in above it.
+    revealed: Option<Revealed>,
     scroll_dirty: bool,
     previous_scroll: std::cell::Cell<Vec2>,
     /// What the next paint puts back to its place in the view, after the size of the text changed.
@@ -230,6 +243,8 @@ pub struct CodeEditor {
     /// Where the pointer was last while text is chosen with it, and the keys held then.
     drag_at: Option<(Vec2, horizon_input::Modifiers)>,
     drag_anchor: Option<TextPosition>,
+    /// Where a box starts that is drawn with this drag, which can be to the right of a line's end.
+    drag_corner: Option<BoxCorner>,
     text_drag: Option<text_drag::TextDrag>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
@@ -242,6 +257,7 @@ pub struct CodeEditor {
     click_count: u32,
     find: FindState,
     pub sticky_scroll: bool,
+    folding: bool,
     folded: Vec<(usize, usize)>,
     /// The state of the editor whose text this one shows, see `follow`.
     followed: Option<twin::Followed>,
@@ -267,8 +283,11 @@ pub struct CodeEditor {
     split_ligatures_at_caret: bool,
     indent_guides: bool,
     bracket_scope_guides: bool,
+    column_selection: bool,
     highlight_todos: bool,
     lenses: Vec<CodeLensItem>,
+    /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
+    lines_under_lenses: Vec<usize>,
     hovered_lens: Option<usize>,
     last_clicked_lens: Option<CodeLensItem>,
 
@@ -312,9 +331,6 @@ impl FreshLines {
     fn all() -> Self {
         Self([0..usize::MAX, 0..0])
     }
-    fn is_empty(&self) -> bool {
-        self.0.iter().all(Range::is_empty)
-    }
     fn add(&mut self, lines: Range<usize>) {
         if lines.is_empty() {
             return;
@@ -334,6 +350,10 @@ impl FreshLines {
         if !(*b).is_empty() && a.start <= b.end && b.start <= a.end {
             self.0 = [join(a, b), 0..0];
         }
+    }
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
     }
     /// Makes room for lines that moved by up to `by`.
     fn widen(&mut self, by: usize) {
@@ -504,6 +524,7 @@ impl CodeEditor {
             scroll: Default::default(),
             reveal_pending: false,
             reveal_below: 0.,
+            reveal_margin: 0.,
             revealed: None,
             scroll_ease_y: crate::motion::SmoothScroll::with_omega(
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
@@ -519,6 +540,7 @@ impl CodeEditor {
             dragging: false,
             drag_at: None,
             drag_anchor: None,
+            drag_corner: None,
             text_drag: None,
             drag_word: None,
             minimap_dragging: false,
@@ -528,6 +550,7 @@ impl CodeEditor {
             click_count: 0,
             find: FindState::default(),
             sticky_scroll: true,
+            folding: true,
             folded: Vec::new(),
             followed: None,
             external_folds_dirty: false,
@@ -550,8 +573,10 @@ impl CodeEditor {
             split_ligatures_at_caret: true,
             indent_guides: true,
             bracket_scope_guides: true,
+            column_selection: false,
             highlight_todos: true,
             lenses: Vec::new(),
+            lines_under_lenses: Vec::new(),
             hovered_lens: None,
             last_clicked_lens: None,
             on_prediction_ended: None,
@@ -606,15 +631,20 @@ impl CodeEditor {
         if px == self.font_px {
             return;
         }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.font_px = px;
+    }
+
+    /// The next paint puts the text back to where it is in the view now, whatever comes in above it.
+    fn keep_place(&self) {
         let kept = self.kept_place.get();
         if kept.is_none_or(|kept| kept.scroll != self.scroll.get())
             && let Some((bounds, font)) = self.painted()
         {
             self.kept_place.set(Some(self.place_to_keep(bounds, &font)));
         }
-        let y = self.scroll.get().y;
-        self.scroll_ease_y.set_offset(y, y);
-        self.font_px = px;
     }
 
     fn place_to_keep(&self, bounds: Rect, font: &Font) -> KeptPlace {
@@ -960,18 +990,19 @@ impl CodeEditor {
         self.services.semantic_context_version = Some(self.doc.version());
         &mut self.services
     }
-    pub fn insert_snippet(&mut self, snippet: &str) {
-        self.insert_snippet_with_context(snippet, None);
+    /// What the variables of a snippet can say of the file and the world, also for those that are suggested.
+    pub fn set_snippet_context(&mut self, context: crate::snippets::SnippetContext) {
+        self.services.snippet_context = context;
     }
-    pub fn insert_snippet_with_context(
-        &mut self,
-        snippet: &str,
-        context: Option<&crate::snippets::SnippetContext>,
-    ) {
+    pub fn snippet_context(&self) -> &crate::snippets::SnippetContext {
+        &self.services.snippet_context
+    }
+    pub fn insert_snippet(&mut self, snippet: &str) {
         self.prepare_inlays();
         if self.read_only {
             return;
         }
+        let context = &self.services.snippet_context;
         let session = crate::snippets::SnippetSession::start(&mut self.doc, snippet, context);
         self.snippet = if session.is_active() {
             Some(session)
@@ -1094,6 +1125,13 @@ impl CodeEditor {
     pub fn set_indent_guides(&mut self, enabled: bool) {
         self.indent_guides = enabled;
     }
+    /// Whether a drag, and Shift with an arrow key, selects a box of text without another key.
+    pub fn column_selection(&self) -> bool {
+        self.column_selection
+    }
+    pub fn set_column_selection(&mut self, enabled: bool) {
+        self.column_selection = enabled;
+    }
     pub fn bracket_scope_guides(&self) -> bool {
         self.bracket_scope_guides
     }
@@ -1123,7 +1161,21 @@ impl CodeEditor {
     pub fn lenses(&self) -> &[CodeLensItem] {
         &self.lenses
     }
+    /// The text stays where it is in the view while rows come in or go above it. At the start of a file it makes room for them.
     pub fn set_lenses(&mut self, lenses: Vec<CodeLensItem>) {
+        let mut under: Vec<usize> = lenses.iter().filter(|lens| lens.above).map(|lens| lens.line).collect();
+        under.sort_unstable();
+        under.dedup();
+        if under != self.lines_under_lenses {
+            let (caret, scroll) = (self.doc.caret(), self.scroll.get());
+            if let Some(revealed) = self.revealed.as_mut().filter(|last| last.caret == caret && last.scroll == scroll) {
+                revealed.has_moved = true;
+            }
+            if scroll.y > 0. {
+                self.keep_place();
+            }
+        }
+        self.lines_under_lenses = under;
         self.lenses = lenses;
         self.hovered_lens = None;
     }
@@ -1612,10 +1664,8 @@ impl CodeEditor {
     }
 
     fn fold_end_at(&self, line: usize) -> Option<usize> {
-        self.folded
-            .iter()
-            .find(|(s, _)| *s == line)
-            .map(|(_, e)| *e)
+        let at = self.folded.partition_point(|(start, _)| *start < line);
+        self.folded.get(at).filter(|(start, _)| *start == line).map(|(_, end)| *end)
     }
 
     fn collapse_range(&mut self, start: usize, end: usize) {
@@ -1634,7 +1684,7 @@ impl CodeEditor {
     }
 
     fn indent_fold_range_from(&self, line: usize) -> Option<(usize, usize)> {
-        if line >= self.doc.line_count() {
+        if line >= self.doc.line_count() || !self.folding {
             return None;
         }
         let start_indent = leading_indent(self.doc.line_at(line));
@@ -1732,8 +1782,8 @@ impl CodeEditor {
             }
         }
         let mut cache = self.cache.borrow_mut();
-        let ranges = self.read_folds(&mut cache, most);
-        let ranges = self.merge_native_folds(ranges);
+        let mut ranges = self.read_folds(&mut cache, most);
+        ranges = if self.folding { self.merge_native_folds(ranges) } else { Vec::new() };
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
         cache.folds_language = Some(self.language);
@@ -1830,7 +1880,7 @@ impl CodeEditor {
     }
 
     fn has_above_lens(&self, line: usize) -> bool {
-        self.lenses.iter().any(|l| l.line == line && l.above)
+        self.lines_under_lenses.binary_search(&line).is_ok()
     }
 
     fn next_visible_line_after(&self, line: usize) -> usize {
@@ -2051,18 +2101,14 @@ impl CodeEditor {
 
     fn total_visual_rows(&self, bounds: Rect, font: &Font) -> usize {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
+        if !self.word_wrap {
+            let count = self.doc.line_count();
+            let uneven = self.uneven_lines(h);
+            return uneven.last().map_or(count, |last| last.row + last.rows + count.saturating_sub(last.next)).max(1);
+        }
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
-        if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            return self.doc.line_count();
-        }
         let mut total = 0usize;
         let mut line = 0usize;
         let n = self.doc.line_count();
@@ -2075,19 +2121,21 @@ impl CodeEditor {
 
     fn first_row_of_line(&self, bounds: Rect, font: &Font, target_line: usize) -> usize {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
+        let target_line = target_line.min(self.doc.line_count().saturating_sub(1));
+        if !self.word_wrap {
+            let uneven = self.uneven_lines(h);
+            let Some(before) = uneven.partition_point(|at| at.line <= target_line).checked_sub(1).map(|at| &uneven[at]) else {
+                return target_line;
+            };
+            if target_line >= before.next {
+                return before.row + before.rows + target_line - before.next;
+            }
+            let line = before.line;
+            return before.row + self.block_counts(line, h).0 + self.predicted_above(line) + usize::from(self.has_above_lens(line));
+        }
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
-        let target_line = target_line.min(self.doc.line_count().saturating_sub(1));
-        if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            return target_line;
-        }
         let mut row = 0usize;
         let mut line = 0usize;
         while line < target_line {
@@ -2125,22 +2173,20 @@ impl CodeEditor {
         count: usize,
     ) -> (usize, Scratch<VisualRow>) {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
         let mut out = Scratch::new();
-        let mut row_cursor = if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            first_row
+        let (mut row_cursor, mut line) = if self.word_wrap {
+            (0, 0)
         } else {
-            0
+            let uneven = self.uneven_lines(h);
+            match uneven.partition_point(|at| at.row <= first_row).checked_sub(1).map(|at| &uneven[at]) {
+                None => (first_row, first_row),
+                Some(at) if first_row < at.row + at.rows => (at.row, at.line),
+                Some(at) => (first_row, at.next + first_row - at.row - at.rows),
+            }
         };
-        let mut line = row_cursor;
         let n = self.doc.line_count();
         let end_row = first_row.saturating_add(count);
 
@@ -2455,8 +2501,8 @@ impl CodeEditor {
     }
 
     /// Brings the caret into view after a jump, in the middle when it was out of sight, so that what is
-    /// around it can be read too.
-    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font) {
+    /// around it can be read too. It is out of sight in the upper and lower `margin` of the view as well.
+    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font, margin: f32) {
         self.sync_inlays();
         self.reveal_caret_if_folded();
         let before = self.scroll.get().y;
@@ -2466,8 +2512,11 @@ impl CodeEditor {
         let covered = self
             .reveal_below
             .clamp(0., (bounds.height - row_h * 3.).max(0.));
-        let hidden = covered > 0. && top - self.scroll.get().y < covered;
-        if self.scroll.get().y != before || hidden {
+        let y = top - self.scroll.get().y;
+        let hidden = covered > 0. && y < covered;
+        let free = margin * bounds.height;
+        let at_an_edge = y < free || y + row_h > bounds.height - free;
+        if self.scroll.get().y != before || hidden || at_an_edge && margin > 0. {
             let max = self.max_scroll(bounds, font).y;
             let middle = (covered + bounds.height) * 0.5;
             self.scroll.get_mut().y = (top + row_h * 0.5 - middle).clamp(0., max);
@@ -2713,12 +2762,31 @@ impl CodeEditor {
                 TextPosition::new(a_line, 0),
                 TextPosition::new(b_line, self.doc.line_at(b_line).len()),
             );
-        } else if mods.alt && mods.shift {
-            self.doc.select_column(anchor, pos);
+        } else if self.selects_box(mods) {
+            let from = self.drag_corner.unwrap_or_else(|| self.doc.corner_of(anchor, self.tab_size));
+            let to = self.corner_at(bounds, font, pos_px, pos);
+            self.doc.select_box(from, to, self.tab_size);
         } else {
             self.doc.select(anchor, pos);
         }
         self.ensure_caret_column_visible(bounds, font);
+    }
+
+    /// Whether a drag selects the same columns of every line and not the text between two places.
+    fn selects_box(&self, mods: horizon_input::Modifiers) -> bool {
+        self.column_selection || mods.alt && mods.shift
+    }
+
+    /// The corner of a box at `at`, where `pos` is the nearest place in the text. It can be to the right of the line.
+    fn corner_at(&self, bounds: Rect, font: &Font, at: Vec2, pos: TextPosition) -> BoxCorner {
+        let mut corner = self.doc.corner_of(pos, self.tab_size);
+        if pos.column == self.doc.line_at(pos.line).len()
+            && let Some(end) = self.position_screen_pos(bounds, font, pos)
+        {
+            let beyond = (at.x - end.x) / self.mono_advance(&self.editor_font(font));
+            corner.column += beyond.round().max(0.) as usize;
+        }
+        corner
     }
 
     /// The headers that stay over the top of the text, as many as there are rows under them.
@@ -2834,7 +2902,7 @@ impl CodeEditor {
                         .find_from(self.find.query.text(), self.find.options(), origin, true)
                     {
                         self.found_selection();
-                        self.show_place(bounds, font);
+                        self.show_place(bounds, font, 0.);
                     }
                     self.find.error = self.doc.find_error().map(|s| s.to_owned());
                 } else {
@@ -2843,15 +2911,15 @@ impl CodeEditor {
             }
             FindAction::Find(fwd) => {
                 self.perform_find(fwd);
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::ReplaceOne => {
                 self.perform_replace();
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::ReplaceAll => {
                 self.perform_replace_all();
-                self.show_place(bounds, font);
+                self.show_place(bounds, font, 0.);
             }
             FindAction::Close => self.close_find(),
         }
@@ -4165,7 +4233,7 @@ impl Widget for CodeEditor {
             cache.minimap_bars = bars;
         }
 
-        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, (theme.border, theme.muted));
+        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, theme);
 
         self.paint_room(ctx);
 
@@ -4811,10 +4879,14 @@ impl Widget for CodeEditor {
                                 self.drag_anchor = Some(TextPosition::new(line, 0));
                             }
                             _ => {
-                                if mods.alt && mods.shift {
+                                let corner = self.corner_at(bounds, font, p.position, pos);
+                                self.drag_corner = Some(corner);
+                                if mods.shift && self.selects_box(mods) {
                                     let anchor = self.doc.anchor();
-                                    self.doc.select_column(anchor, pos);
+                                    let (from, _) = self.doc.selected_box(self.tab_size);
+                                    self.doc.select_box(from, corner, self.tab_size);
                                     self.drag_anchor = Some(anchor);
+                                    self.drag_corner = Some(from);
                                 } else if !mods.shift
                                     && !mods.control
                                     && p.button == MouseButton::Left
@@ -4822,6 +4894,9 @@ impl Widget for CodeEditor {
                                 {
                                     self.drag_anchor = None;
                                 } else {
+                                    if mods.shift {
+                                        self.drag_corner = None;
+                                    }
                                     self.doc.move_to(pos, mods.shift);
                                     self.drag_anchor =
                                         Some(if mods.shift { self.doc.anchor() } else { pos });
@@ -5204,6 +5279,30 @@ impl Widget for CodeEditor {
                     }
                 }
 
+                let grows_box = ctrl && mods.alt && mods.shift
+                    || self.column_selection && mods.shift && !ctrl && !mods.alt;
+                if grows_box {
+                    let page = ((bounds.height / self.effective_line_height(font)) as isize).max(1);
+                    let by = match key {
+                        Key::Up => Some((-1, 0)),
+                        Key::Down => Some((1, 0)),
+                        Key::Left => Some((0, -1)),
+                        Key::Right => Some((0, 1)),
+                        Key::PageUp => Some((-page, 0)),
+                        Key::PageDown => Some((page, 0)),
+                        _ => None,
+                    };
+                    if let Some((down, across)) = by {
+                        self.doc.extend_box(down, across, self.tab_size);
+                        self.check_snippet_caret_bounds();
+                        self.reveal_caret_if_folded();
+                        self.ensure_caret_visible(bounds, font);
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                        return;
+                    }
+                }
                 if ctrl && mods.alt && matches!(*key, Key::Up | Key::Down) {
                     self.add_caret_visual(bounds, font, if *key == Key::Up { -1 } else { 1 });
                     self.ensure_caret_visible(bounds, font);
@@ -5517,7 +5616,7 @@ mod tests {
         let mut editor = CodeEditor::new("ok\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab");
         editor
             .set_textmate_grammar_json(
-                r#"{"scopeName":"source.budget","patterns":[{"name":"keyword","match":"(a+)+$"}]}"#,
+                r#"{"scopeName":"source.budget","patterns":[{"name":"keyword","match":"(a+)+\\1$"}]}"#,
             )
             .unwrap();
         assert_eq!(editor.truncated_syntax_lines(), &[1]);
@@ -5633,6 +5732,32 @@ mod tests {
                     "line {line} after {text:?}"
                 );
             }
+        }
+    }
+    #[test]
+    fn the_lines_below_a_copied_one_keep_their_own_colours() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(80));
+        ed.ensure_highlight_through(80);
+        ed.set_block_space("peek", 4, false, 40.0);
+        let steps: [(&str, fn(&mut CodeEditor), usize); 5] = [
+            ("copied down", |ed| ed.doc.copy_lines_dir(1), 5),
+            ("undone", |ed| ed.doc.undo(), 4),
+            ("done again", |ed| ed.doc.redo(), 5),
+            ("copied up", |ed| ed.doc.copy_lines_dir(-1), 6),
+            ("duplicated", |ed| ed.doc.duplicate(), 7),
+        ];
+        ed.doc.move_to(TextPosition::new(3, 0), false);
+        for (what, step, peek) in steps {
+            step(&mut ed);
+            ed.ensure_highlight();
+            let mut fresh = CodeEditor::new("");
+            fresh.set_text(ed.doc.text());
+            fresh.ensure_highlight_through(90);
+            for line in 0..ed.doc.line_count() {
+                assert_eq!(ed.line_spans(line), fresh.line_spans(line), "line {line}, {what}");
+            }
+            assert_eq!(ed.block_spaces()[0].line, peek, "{what}");
         }
     }
     #[test]
@@ -6116,6 +6241,23 @@ mod tests {
             key_warm_us < 200.0,
             "warm single keystroke on 100k-line file took {key_warm_us:.1} us (expected < 200 us)"
         );
+        // Most of that is the grammar that reads the line again. How long the file is may not be in it, and the
+        // best of some strokes says so on a machine with other work too.
+        let mut short = CodeEditor::new("");
+        short.set_text("let value_0: usize = 0 * 2 + 1;\n".repeat(100));
+        short.syntax_spans(0);
+        let best = |ed: &mut CodeEditor| {
+            let strokes = (0..20).map(|_| {
+                let began = std::time::Instant::now();
+                ed.insert_text("x");
+                ed.doc.backspace();
+                ed.ensure_highlight();
+                began.elapsed()
+            });
+            strokes.min().expect("some strokes")
+        };
+        let (long, short) = (best(&mut ed), best(&mut short));
+        assert!(long < short * 3, "{long:?} in a long file and {short:?} in a short one");
     }
 
     #[test]

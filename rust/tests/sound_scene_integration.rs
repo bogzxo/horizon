@@ -36,7 +36,7 @@ fn engine_with_scene() -> (GameEngine, Sound) {
 scene 2d
 entity rig { entity ear { AudioListener2D listener {} } }
 entity bell {
-    at: (300, 0),
+    position: (300, 0),
     AudioSource2D sound {
         audio: "sounds/hit_light_0.ogg", loop: true, min_distance: 0, max_distance: 600, pan_spread: 300,
     },

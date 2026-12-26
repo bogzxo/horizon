@@ -3,4 +3,4 @@
 
 fn soaks(material: GpuMaterial, roughness: f32) -> f32 { return 0.0; }
 fn dry_inside(material: GpuMaterial) -> f32 { return 0.0; }
-fn weathered(kind: u32, g: GBuffer, s: Surface, soaked: f32, inside: f32) -> GBuffer { return g; }
+fn weathered(kind: u32, g: GBuffer, s: Surface, soaked: f32, bumps: f32, inside: f32) -> GBuffer { return g; }

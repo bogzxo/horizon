@@ -1,6 +1,6 @@
 //! `pipeline3d`: how scripts change the way a 3D scene is rendered.
 //!
-//! Most of it is the scene's [`WorldEnvironment3D`], whose view this is. The debug view and the preset are the
+//! Most of it is the scene's [`Environment3D`], whose view this is. The debug view and the preset are the
 //! renderer's own, and [`GameplayHost::pipeline3d`] tells it.
 
 use hidl_runtime::Value;
@@ -8,7 +8,7 @@ use horizon_scene::{EntityId, World};
 
 use super::host::GameplayHost;
 use crate::{
-    components3d::{Quality3D, WorldEnvironment3D},
+    components3d::{Quality3D, Environment3D},
     render3d::{DebugView, Settings3D},
 };
 
@@ -85,12 +85,12 @@ impl GameplayHost {
 pub(super) fn environment(world: &mut World) -> EntityId {
     let found = world.iter().map(|(id, _)| id).find(|id| is_environment(world, *id));
     found.unwrap_or_else(|| {
-        let id = world.spawn("WorldEnvironment3D");
-        world.add(id, WorldEnvironment3D::default());
+        let id = world.spawn("Environment3D");
+        world.add(id, Environment3D::default());
         id
     })
 }
 
 pub(super) fn is_environment(world: &World, id: EntityId) -> bool {
-    world.get::<WorldEnvironment3D>(id).is_some()
+    world.get::<Environment3D>(id).is_some()
 }

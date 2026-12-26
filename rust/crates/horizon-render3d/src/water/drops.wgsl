@@ -32,8 +32,9 @@ fn drop_number(v: u32) -> u32 {
 /// square of what such a pixel can't show, so far water gets duller in the rain.
 fn drops_at(p: vec3<f32>, wide: f32) -> vec3<f32> {
     if view.weather.rain <= 0.0 { return vec3<f32>(0.0); }
-    // Fewer drops come in below the edge of a roof, and none behind it.
-    let rain = view.weather.rain * open_to_sky(p, 0.0);
+    // Fewer drops come in below the edge of a roof, and none behind it. The surface isn't below its own
+    // water, though the troughs of its waves lie under its height at rest.
+    let rain = view.weather.rain * open_from(p, 0.0, NO_WATER);
     if rain <= 0.0 { return vec3<f32>(0.0); }
     let place = p.xz;
     let shown = 1.0 - smoothstep(0.01, 0.03, wide);

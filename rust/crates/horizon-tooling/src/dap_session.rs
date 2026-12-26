@@ -1658,7 +1658,8 @@ impl DebugClient {
         )
     }
 
-    /// What an expression comes to in a frame as text, or the debugger's message.
+    /// What an expression comes to in a frame as text. [`DebugAnswer::Failed`] with the debugger's message when it
+    /// can't be worked out.
     pub fn evaluate_console(&mut self, expression: &str, frame_id: i32) -> DebugRequestId {
         if self.state == DebugState::Ended {
             return self.answered_now(DebugAnswer::Console(String::new()));
@@ -2124,13 +2125,12 @@ impl DebugClient {
                 self.reply(id, DebugAnswer::Evaluated(evaluation));
             }
             Kind::EvaluateConsole => {
-                let text = match outcome {
-                    Ok(body) => body
-                        .and_then(|b| b.get("result").and_then(Value::as_str).map(str::to_owned))
-                        .unwrap_or_default(),
-                    Err(message) => message,
+                let text = |body: Value| Some(body.get("result")?.as_str()?.to_owned());
+                let answer = match outcome {
+                    Ok(body) => DebugAnswer::Console(body.and_then(text).unwrap_or_default()),
+                    Err(message) => DebugAnswer::Failed(message),
                 };
-                self.reply(id, DebugAnswer::Console(text));
+                self.reply(id, answer);
             }
             Kind::Change => {
                 let answer = match outcome {
@@ -2708,6 +2708,26 @@ mod tests {
                 .expect("the stop");
             assert_eq!(event.text, "breakpoint, in Guard");
             assert_eq!(event.entity.as_ref().map(|e| (e.id, e.name.as_str())), wanted);
+        }
+    }
+
+    #[test]
+    fn an_expression_that_is_refused_in_the_console_is_no_value() {
+        let mut client = DebugClient::new();
+        client.attach(AttachOptions::new(0), Vec::new(), 0);
+        let (_, first) = asked(&mut client);
+        answer(&mut client, first, "initialize");
+        for (said_back, wanted) in [
+            (json!({"success": true, "body": {"result": "4"}}), DebugAnswer::Console("4".to_owned())),
+            (json!({"success": false, "message": "no such name"}), DebugAnswer::Failed("no such name".to_owned())),
+        ] {
+            client.evaluate_console("speed", 1);
+            let (_, seq) = asked(&mut client);
+            let mut message = json!({"seq": 3, "type": "response", "request_seq": seq, "command": "evaluate"});
+            message.as_object_mut().unwrap().extend(said_back.as_object().unwrap().clone());
+            client.receive(said(message));
+            let answers: Vec<_> = client.take_replies().into_iter().map(|reply| reply.answer).collect();
+            assert_eq!(answers, [wanted]);
         }
     }
 

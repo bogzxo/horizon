@@ -34,7 +34,7 @@ use horizon::ui::work_cards::NotificationFeed;
 use horizon::ui::{Action, Ui, WidgetId};
 use theme::{BackdropKind, ThemeKind, build_palette, paint_backdrop_canvas};
 
-const BANK_LAYOUT: &str = include_str!("../../samples/AcrylicBank/Assets/ui/bank.hor");
+const BANK_LAYOUT: &str = include_str!("../../samples/AcrylicBank/Assets/ui/bank.layout.hor");
 
 const TITLE_BAR_H: f32 = 38.0;
 const STATUS_BAR_H: f32 = 26.0;
@@ -571,7 +571,7 @@ impl BankScene {
         if let Some(st) = self.ui.style_mut(transfer_card) {
             st.size = vec2(transfer_w, lower_h);
         }
-        // bank.hor gives each field the initial 340 px card width minus both
+        // bank.layout.hor gives each field the initial 340 px card width minus both
         // 16 px insets. Resize the fields with the card, including its button.
         for field in fields {
             self.ui.style_mut(field).expect("transfer field").size.x = transfer_w - 32.;

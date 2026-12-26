@@ -3,6 +3,7 @@ name = "horizon-syntax"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 default = ["bundled-grammars"]
@@ -10,7 +11,9 @@ default = ["bundled-grammars"]
 bundled-grammars = []
 
 [dependencies]
-
+rustc-hash = "2"
+# Reads and writes the colours of style sheets in every notation of CSS Color 4.
+csscolorparser = "0.9"
 
 [[bench]]
 name = "highlight"

@@ -31,7 +31,7 @@ pub(super) struct Names {
 struct Known {
     id: EntityId,
     name: String,
-    tag: String,
+    tags: Vec<String>,
     parent: Option<EntityId>,
 }
 
@@ -79,12 +79,12 @@ impl Names {
         }
         let parent = entity.parent();
         if let Some(known) = &self.of[id.index()] {
-            if (known.id, &known.name, &known.tag, known.parent) == (id, &entity.name, &entity.tag, parent) {
+            if (known.id, &known.name, &known.tags, known.parent) == (id, &entity.name, &entity.tags, parent) {
                 return;
             }
             self.gone(known.id);
         }
-        let known = Known { id, name: entity.name.clone(), tag: entity.tag.clone(), parent };
+        let known = Known { id, name: entity.name.clone(), tags: entity.tags.clone(), parent };
         if !known.name.is_empty() {
             join(&mut self.names.entry(known.name.clone()).or_default().ids, id);
             self.stale_names.push(known.name.clone());
@@ -94,9 +94,9 @@ impl Names {
                 self.stale_children.push((parent, known.name.clone()));
             }
         }
-        if !known.tag.is_empty() {
-            join(&mut self.tags.entry(known.tag.clone()).or_default().ids, id);
-            self.stale_tags.push(known.tag.clone());
+        for tag in known.tags.iter().filter(|tag| !tag.is_empty()) {
+            join(&mut self.tags.entry(tag.clone()).or_default().ids, id);
+            self.stale_tags.push(tag.clone());
         }
         self.of[id.index()] = Some(known);
         self.tell_above(parent);
@@ -104,14 +104,16 @@ impl Names {
 
     pub fn gone(&mut self, id: EntityId) {
         let Some(slot) = self.of.get_mut(id.index()) else { return };
-        let Some(Known { name, tag, parent, .. }) = slot.take_if(|known| known.id == id) else { return };
+        let Some(Known { name, tags, parent, .. }) = slot.take_if(|known| known.id == id) else { return };
         if let Some(known) = self.names.get_mut(&name) {
             leave(&mut known.ids, id);
             self.stale_names.push(name.clone());
         }
-        if let Some(known) = self.tags.get_mut(&tag) {
-            leave(&mut known.ids, id);
-            self.stale_tags.push(tag);
+        for tag in tags {
+            if let Some(known) = self.tags.get_mut(&tag) {
+                leave(&mut known.ids, id);
+                self.stale_tags.push(tag);
+            }
         }
         if let Some(parent) = parent
             && let Some(known) = self.below.get_mut(&parent).and_then(|below| below.get_mut(&name))
@@ -191,7 +193,7 @@ impl Names {
             self.stale_tags.clear();
             for known in self.of.iter().flatten() {
                 self.stale_names.push(known.name.clone());
-                self.stale_tags.push(known.tag.clone());
+                self.stale_tags.extend(known.tags.iter().cloned());
             }
         }
         for name in self.stale_names.drain(..) {

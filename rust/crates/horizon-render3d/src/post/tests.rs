@@ -278,8 +278,9 @@ fn metered(image: &[Vec3], [width, height]: [usize; 2]) -> [f32; 2] {
         let weight = ((before + count as f32).min(0.95 * total) - before.max(0.05 * total)).max(0.0);
         sum += weight * stops;
         weights += weight;
+        // The place within the bin where the brightest that counts lies.
         if weight > 0.0 {
-            brightest = stops;
+            brightest = stops + (((0.95 * total - before) / count as f32).min(1.0) - 0.5) * A_BIN;
         }
         before += count as f32;
     }
@@ -430,6 +431,39 @@ fn exposure_is_the_mean_without_the_ends() {
             let state = counted(&rig, &stage);
             println!("{} {}: {:.4} stops, from {} sorted pixels {expected:.4}", rig.name, scene.0, state.measured, logs.len());
             assert!((f64::from(state.measured) - expected).abs() < 0.03);
+        }
+    });
+}
+
+/// A sky that slowly gets brighter over dark ground dims the image bit by bit, although the light is counted in bins of 0.38
+/// stops. The limit for the brightest once went by whole bins, and a film of a clearing sky got darker in jumps.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_follows_a_brighter_sky_without_steps() {
+    Rig::each(module_path!(), "exposure_follows_a_brighter_sky_without_steps", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([256, 144], Camera::default(), GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        stage.world.views[0].cut = true;
+        flood(&rig, &mut stage, 0.0, 1);
+        let (step, mut before) = (0.05f32, None);
+        for top in (0..40).map(|i| 11.0 + step * i as f32) {
+            // Three quarters of the pixels at 64 cd/m², the others evenly over the 1.5 stops below the brightest.
+            let mut image = Counted { exposure: 0.0, mean: 0.0, measured: 0.0, known: 0, bins: [0; 64] };
+            for light in (0..12_000).map(|i| if i < 9_000 { 6.0 } else { top - 1.5 * (i - 9_000) as f32 / 3_000.0 }) {
+                let at = (light + 8.0) * 63.0 / 24.0;
+                let upper = (at.fract() * 16.0 + 0.5) as u32;
+                image.bins[at as usize] += 16 - upper;
+                image.bins[at as usize + 1] += upper;
+            }
+            // The frame itself is black and adds nothing.
+            rig.gpu.queue.write_buffer(&stage.passes.post.views[0].counted, 0, bytemuck::bytes_of(&image));
+            flood(&rig, &mut stage, 0.0, 1);
+            let mean = counted(&rig, &stage).mean;
+            // The brightest 5% don't count, and three stops below the others is what middle grey is made of.
+            assert!((mean - (top - 0.3 - 3.0)).abs() < 0.03, "{mean} for a sky up to {top}");
+            if let Some(before) = before.replace(mean) {
+                assert!((mean - before - step).abs() < 0.02, "from {before} to {mean} for {step} stops");
+            }
         }
     });
 }
@@ -1446,6 +1480,102 @@ fn what_stood_still_leaves_no_outline() {
             failed.push("the bars flicker".to_owned());
         }
         assert!(failed.is_empty(), "{failed:?}");
+    });
+}
+
+/// A bolt comes out of a dark sky within one frame. What the antialiasing remembers of that sky may not stay as a black line along the
+/// bolt, and nothing of the bolt may be left right after it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_bolt_in_the_dark_has_no_black_edge() {
+    Rig::each(module_path!(), "a_bolt_in_the_dark_has_no_black_edge", |rig| {
+        let (size, exposure) = ([640u32, 360], 1.0 / 100.0);
+        let camera = looking(Vec3::new(0.0, 20.0, 0.0), Vec3::new(0.0, 320.0, -1_000.0));
+        let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
+        // A black sky. Without one nothing is drawn behind the scene, and no bolt either.
+        stage.world.environment = GpuEnvironment { flags: SKY_COLOR, tone_map: TONE_AGX, ..Default::default() };
+        expose(&mut stage, exposure);
+        stage.world.views[0].settings.bloom = false;
+        stage.settle(&rig);
+        let mut frame = 0;
+        let mut look = |bolt: Option<crate::Bolt>, times: u32| -> [Vec<f32>; 2] {
+            stage.world.bolt = bolt;
+            for _ in 0..times {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+                frame += 1;
+            }
+            let drawn = halves(&read(&rig, &stage.targets.hdr.texture, 2));
+            [drawn, resolved(&rig, &stage)].map(|image| image.into_iter().map(luma).collect())
+        };
+        let [_, dark] = look(None, 24);
+        assert!(dark.iter().all(|light| *light < 1.0), "the sky is dark");
+        // A thin one is no wider than a pixel, and with the wide one three pixels are.
+        for wide in [0.4, 6.0] {
+            let piece = horizon_nature::BoltPiece { from: Vec3::new(-150.0, 700.0, 0.0), to: Vec3::new(100.0, 100.0, 0.0), strong: 1.0, wide };
+            let bolt = crate::Bolt { at: Vec3::new(0.0, 0.0, -1_000.0), pieces: vec![piece], light: 400.0, glow: 0.0 };
+            for (name, times) in [("first", 1), ("second", 1), ("tenth", 8)] {
+                let [drawn, shown] = look(Some(bolt.clone()), times);
+                let beside: Vec<usize> = (0..drawn.len()).filter(|pixel| drawn[*pixel] > 0.5).collect();
+                assert!(beside.len() > 300, "only {} pixels have some of its light", beside.len());
+                let darker = beside.iter().filter(|pixel| shown[**pixel] < 0.6 * drawn[**pixel]).count();
+                println!("{}: {darker} of {} pixels are too dark in the {name} frame of a bolt {wide} m wide", rig.name, beside.len());
+                assert!(darker * 100 <= beside.len(), "{darker} pixels are too dark in the {name} frame of a bolt {wide} m wide");
+            }
+            let [_, after] = look(None, 1);
+            let left = after.iter().filter(|light| **light > 1.0).count();
+            assert_eq!(left, 0, "pixels show the bolt {wide} m wide after it has gone");
+        }
+    });
+}
+
+/// Small warm lights in the dark while the camera moves. The filter that puts the nine pixels
+/// around together goes past the brightest of them, and there the tone curve would make a lamp of a glint, first of its red and then
+/// of its green. So nothing gets brighter than what is drawn, and the hue stays the same from frame to frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_warm_glint_keeps_its_color_in_motion() {
+    Rig::each(module_path!(), "a_warm_glint_keeps_its_color_in_motion", |rig| {
+        const SIZE: [u32; 2] = [640, 360];
+        const EXPOSURE: f32 = 0.3;
+        // A hundred times as bright as middle grey.
+        const WARM: Vec3 = Vec3::new(60.0, 37.0, 18.0);
+        let start = Vec3::new(0.0, 0.0, 10.0);
+        let mut stage = Stage::new(&rig, gi_view(SIZE, looking(start, Vec3::ZERO), GiMode::Off));
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], tone_map: TONE_AGX, ..Default::default() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let of = |light: Vec3| GpuMaterial { base_color: [0.05, 0.05, 0.05, 1.0], roughness: 1.0, emissive: light.into(), ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, 0.0, -0.5), Quat::IDENTITY, Vec3::new(40.0, 30.0, 0.1), of(Vec3::splat(0.05)));
+        // About 1/30 m is a pixel. They are one to four of them wide, each somewhere else in its pixel.
+        for i in 0..240 {
+            let place = Vec3::new((i % 20) as f32 * 0.713 - 6.8, (i / 20) as f32 * 0.517 - 2.8, 0.0);
+            stage.place(cube, place, Quat::IDENTITY, Vec3::new((1 + i % 4) as f32 / 30.0, 0.1, 0.02), of(WARM));
+        }
+        expose(&mut stage, EXPOSURE);
+        stage.world.views[0].settings.bloom = false;
+        stage.settle(&rig);
+        // More than a pixel a frame, as the filter counts for nothing where the mean is long.
+        let step = Vec3::new(1.3, 0.4, 0.0) / 30.0;
+        let (mut hues, mut over) = (vec![], 0.0f32);
+        for frame in 0..24 {
+            let moved = step * frame as f32;
+            film(&rig, &mut stage, looking(start + moved, moved), jitter(frame), frame == 0);
+            if frame < 8 {
+                continue;
+            }
+            let drawn = halves(&read(&rig, &stage.targets.hdr.texture, 2)).into_iter().fold(Vec3::ZERO, Vec3::max);
+            let left = resolved(&rig, &stage);
+            over = left.iter().fold(over, |most, light| most.max((*light / drawn).max_element()));
+            // A single pixel that is far too bright shall count for its color and not for everything.
+            let sum = left.iter().filter(|light| light.x > 5.0).map(|light| light.min(WARM * 10.0)).sum::<Vec3>();
+            hues.push(sum.x / sum.y);
+        }
+        let jump = hues.windows(2).map(|two| (two[1] / two[0] - 1.0).abs()).fold(0.0, f32::max);
+        println!("{}: red against green {hues:.3?}, at most {:.2} % from one frame to the next, a pixel up to {over:.2} times as bright as the brightest that is drawn", rig.name, jump * 100.0);
+        assert!(hues[0] > 1.1, "nothing warm is seen, {hues:?}");
+        // The filter that keeps the history sharp goes past the brightest too, by 9 % here. That is seen by nobody in a light this
+        // bright. Without the limit in the shader it is more than a thousand times.
+        assert!(over < 1.2, "{}: a pixel is {over:.2} times as bright as all that is drawn", rig.name);
+        assert!(jump < 0.08, "{}: the hue jumps by {:.1} % in a frame", rig.name, jump * 100.0);
     });
 }
 

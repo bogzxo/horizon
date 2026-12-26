@@ -191,6 +191,7 @@ pub(crate) fn build(
     let kept = Arc::<Kept<Scratch>>::default();
     let (shared, own, all, scratch) = (surface.clone(), pieces.clone(), Arc::new(faces), kept.clone());
     let count = pieces.lists.len();
+    jobs.reaches(0.1);
     let start = collect(jobs, count + count.div_ceil(PIECES_TOGETHER), move |job| {
         let face = |face: u32| all[face as usize];
         if job < count {
@@ -229,6 +230,8 @@ pub(crate) fn build(
         (!share.is_empty()).then(|| Mutex::new(share))
     })
     .collect();
+    // Where the first round begins.
+    jobs.reaches(0.2);
     let leaves = collect(jobs, shares.len(), move |job| {
         let own = std::mem::take(&mut *shares[job].lock().unwrap_or_else(PoisonError::into_inner));
         let leaf = |faces: Vec<Face>| {
@@ -264,8 +267,10 @@ pub(crate) fn build(
         }
         // What a round takes goes by its triangles, and all rounds together have about twice those of the source.
         let left: usize = pool.iter().map(|n| dag.nodes[*n as usize].faces.len()).sum();
-        jobs.reached(0.9 - 0.7 * left as f32 / triangles as f32);
-        pool = dag.reduce(&mut input, &mut edges, &pool, round, jobs)?;
+        let share = 0.7 * left as f32 / triangles as f32;
+        jobs.reached(0.9 - share);
+        // The next one has half as many.
+        pool = dag.reduce(&mut input, &mut edges, &pool, round, [0.9 - share, 0.9 - 0.5 * share], jobs)?;
         round += 1;
     }
     dag.roots.extend(pool);
@@ -307,13 +312,15 @@ impl Dag {
         self.nodes.len() as u32 - 1
     }
 
-    /// One round. Returns the clusters of the next one.
+    /// One round. Returns the clusters of the next one. `shares` are how much of the cook is done before and after it.
+    #[allow(clippy::too_many_arguments)]
     fn reduce(
         &mut self,
         input: &mut Input,
         edges: &mut Vec<Arc<Edges>>,
         pool: &[u32],
         round: u32,
+        shares: [f32; 2],
         jobs: &dyn Jobs,
     ) -> Result<Vec<u32>, CookError> {
         let surface = input.surface.clone();
@@ -346,7 +353,7 @@ impl Dag {
         let thinned = leafy.iter().enumerate().filter(|(_, leafy)| **leafy).map(|(g, _)| (g, Way::Thin));
         let ways: Vec<(usize, Way)> = halved.chain(thinned).collect();
         let mut measured: Vec<Option<Measured>> = groups.iter().map(|_| None).collect();
-        for ((group, _), new) in ways.iter().zip(input.reduce(&work, &ways, jobs)?) {
+        for ((group, _), new) in ways.iter().zip(input.reduce(&work, &ways, shares, jobs)?) {
             let best = &mut measured[*group];
             if new.as_ref().is_some_and(|new| best.as_ref().is_none_or(|old| new.is_better(old))) {
                 *best = new;
@@ -475,6 +482,9 @@ struct Round {
     last: bool,
 }
 
+/// The share of a round until its groups have fewer triangles. Measuring what became of them takes the rest.
+const SIMPLIFIED: f32 = 0.4;
+
 /// What stays the same over all rounds, but for the vertices that are added to the surface.
 struct Input {
     surface: Arc<Surface>,
@@ -489,6 +499,7 @@ impl Input {
         &mut self,
         round: &Arc<Round>,
         ways: &[(usize, Way)],
+        [from, to]: [f32; 2],
         jobs: &dyn Jobs,
     ) -> Result<Vec<Option<Measured>>, CookError> {
         let (surface, channels) = (self.surface.clone(), self.channels.clone());
@@ -502,6 +513,9 @@ impl Input {
         for again in 0.. {
             let work: Vec<_> = open.iter().map(|i| (ways[*i], banned[*i].clone())).collect();
             let (surface, channels, own, kept) = (surface.clone(), channels.clone(), round.clone(), self.kept.clone());
+            if again == 0 {
+                jobs.reaches(from + (to - from) * SIMPLIFIED);
+            }
             let made = collect(jobs, open.len(), move |i| {
                 let (way, banned) = &work[i];
                 kept.with(|Scratch { block, edges, .. }| {
@@ -544,6 +558,8 @@ impl Input {
             scratch.samples = coarse.samples;
             Some(Reduced::Done(measured))
         };
+        jobs.reached(from + (to - from) * SIMPLIFIED);
+        jobs.reaches(to);
         let reduced = collect(jobs, ways.len(), move |i| kept.with(|scratch| reduce(i, scratch)))?;
         measure(&self.source, reduced, &self.kept, jobs)
     }

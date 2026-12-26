@@ -40,7 +40,7 @@ fn origin_name(origin: Origin) -> &'static str {
 }
 
 impl TransformSpec {
-    /// The block that reproduces `transform` (scale and origin only when they are not the
+    /// The block that reproduces `transform` (scale, origin and `inherit_parent` only when they are not the
     /// defaults).
     pub fn capture(transform: &Transform2D) -> Self {
         Self {
@@ -50,12 +50,13 @@ impl TransformSpec {
             z_offset: transform.z_offset,
             scale: (transform.scale != Vec2::ONE).then_some(transform.scale),
             origin: (transform.origin != Transform2D::default().origin).then_some(transform.origin),
+            inherit_parent: (!transform.inherit_parent).then_some(false),
         }
     }
 
     fn to_object(&self) -> HidlObject {
         let mut object = HidlObject::new()
-            .add("pos", vec2_value(self.position))
+            .add("position", vec2_value(self.position))
             .add("rotation", angle_value(self.rotation))
             .add("size", vec2_value(self.size))
             .add("z_offset", number_value(self.z_offset));
@@ -64,6 +65,9 @@ impl TransformSpec {
         }
         if let Some(origin) = self.origin {
             object = object.add("origin", origin_name(origin));
+        }
+        if let Some(inherit_parent) = self.inherit_parent {
+            object = object.add("inherit_parent", inherit_parent);
         }
         object
     }
@@ -81,7 +85,7 @@ impl Transform3DSpec {
     }
 
     fn to_object(self) -> HidlObject {
-        let fields = [("pos", self.position), ("rotation", self.rotation), ("scale", self.scale)];
+        let fields = [("position", self.position), ("rotation", self.rotation), ("scale", self.scale)];
         fields.into_iter().fold(HidlObject::new(), |object, (name, value)| match value {
             Some(value) => object.add(name, vec3_value(value)),
             None => object,
@@ -156,7 +160,7 @@ impl EntitySpec {
             .collect();
         Some(EntitySpec {
             name: entity.name.clone(),
-            tag: entity.tag.clone(),
+            tags: entity.tags.clone(),
             layer: world.get::<EntityLayer>(id).map_or(0, |l| l.0),
             layer_name: None,
             enabled: entity.enabled,
@@ -177,8 +181,8 @@ impl EntitySpec {
         let mut object = HidlObject::new()
             .add("name", self.name.as_str())
             .add("enabled", self.enabled);
-        if !self.tag.is_empty() {
-            object = object.add("tag", self.tag.as_str());
+        if !self.tags.is_empty() {
+            object = object.add("tags", self.tags.clone());
         }
         if let Some(name) = &self.layer_name {
             object = object.add("layer", name.as_str());
@@ -338,7 +342,7 @@ mod prefab_frame_tests {
             r#"prefab 2d
             namespace CoinPrefab;
             entity Coin {
-                tag: Pickup, layer: 5, at: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
+                tags: [Pickup], layer: 5, position: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
                 Sprite2D look { asset: "sprites/coin.png", sorting_layer: 2, order_in_layer: 7 },
             }"#,
         )
@@ -370,7 +374,7 @@ mod prefab_frame_tests {
         assert_eq!(world.parent_of(id), Some(Some(host)));
         let spawned = world.entity(id).unwrap();
         assert_eq!(spawned.name, "Coin_01");
-        assert_eq!(spawned.tag, "Pickup");
+        assert_eq!(spawned.tags, ["Pickup"]);
         assert_eq!(world.get::<EntityLayer>(id).unwrap().0, 5);
         assert_eq!(spawned.transform().position, Vec2::new(100., 200.));
         assert_eq!(spawned.transform().scale, Vec2::splat(1.5));
@@ -415,17 +419,17 @@ mod saved_text_tests {
     /// With a turned and stretched parent, an entity with no pose, and one that leaves everything out.
     const SCENE: &str = r#"scene 2d
 entity Root {
-    at: (10.5, -20.25),
+    position: (10.5, -20.25),
     rotation: 33deg,
     scale: (2, 0.5),
     size: (64, 32),
     origin: bottom_left,
     z_offset: 0.125,
-    tag: hero,
+    tags: [hero],
     layer: 3,
     entity Group {
         spatial: none,
-        entity Hand { at: (3, 5), CanvasLayer hud { layout: "layouts/hud.layout.hor", order: 10 } },
+        entity Hand { position: (3, 5), CanvasLayer hud { layout: "layouts/hud.layout.hor", order: 10 } },
     },
 }
 entity Plain { enabled: false }
@@ -434,9 +438,9 @@ entity Plain { enabled: false }
     const SAVED: &str = r#"scene 2d
 namespace Pinned;
 entity Root {
-    tag: hero,
+    tags: [hero],
     layer: 3,
-    at: (10.5, -20.25),
+    position: (10.5, -20.25),
     rotation: 33deg,
     size: (64, 32),
     z_offset: 0.125,
@@ -445,7 +449,7 @@ entity Root {
     entity Group {
         spatial: none,
         entity Hand {
-            at: (3, 5),
+            position: (3, 5),
             rotation: 0deg,
             size: (1, 1),
             z_offset: 0,
@@ -460,7 +464,7 @@ entity Root {
 }
 entity Plain {
     enabled: false,
-    at: (0, 0),
+    position: (0, 0),
     rotation: 0deg,
     size: (1, 1),
     z_offset: 0,
@@ -488,7 +492,7 @@ entity Plain {
         let spec = SceneSpec::parse(
             r#"scene 3d
             entity Root {
-                at: (0.1, -2, 3.5),
+                position: (0.1, -2, 3.5),
                 rotation: (-38, 32, 0),
                 scale: (1.2, 1, 1),
                 entity Group { spatial: none, entity Lamp { rotation: (12.5, 0, 179.5) } },
@@ -518,7 +522,7 @@ entity Plain {
     #[test]
     fn a_3d_prefab_is_placed_in_3d() {
         use crate::assets2d::PrefabOverrides;
-        let prefab = PrefabSpec::parse("prefab 3d entity Crate { at: (1, 2, 3) }").unwrap();
+        let prefab = PrefabSpec::parse("prefab 3d entity Crate { position: (1, 2, 3) }").unwrap();
         let place = |overrides: PrefabOverrides| {
             let mut world = World::new();
             let (id, report) = prefab.instantiate(&mut world, None, &Registry::standard(), &overrides);

@@ -31,7 +31,7 @@
 //! * **sprites and animation** are `SpriteRenderer` and `SpriteAnimator` components off the C# sprite sheets;
 //! * **2D lights**: the lantern, the braziers and the sparks are `Light2D` components, the lava, the crystals and the
 //!   embers shine through `EmissiveSource2D`, all of it gathered into a `Lighting2D` over the map's shadow casters;
-//! * the **HUD** is a layout script (`Assets/examples/ui/dungeon_hud.hor`) run into a `UiCompositor` module.
+//! * the **HUD** is a layout script (`Assets/examples/ui/dungeon_hud.layout.hor`) run into a `UiCompositor` module.
 //!
 //! # Differences from the C# example
 //!

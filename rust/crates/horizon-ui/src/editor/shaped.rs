@@ -399,7 +399,7 @@ pub(super) fn monospace_cell(font: &Font, px: f32, options: &TextOptions) -> Opt
         && fits(&apart, (together.len() * 2 - 1) as f32)
         && fits(&together, together.len() as f32)
         && fits("a -> b => c != d <= e >= f == g :: h // i ... fi", 48.)
-        && fits("a\tb", 2. + options.tab_width))
+        && fits("\tb", options.tab_width + 1.))
     .then_some(cell)
 }
 
@@ -407,12 +407,23 @@ pub(super) fn monospace_cell(font: &Font, px: f32, options: &TextOptions) -> Opt
 /// [`TextLayout::size`]. `None` when there is more in it than printable ASCII and tabs.
 pub(super) fn cells_of(text: &str, tab_size: usize) -> Option<usize> {
     let text = text.trim_end_matches([' ', '\t']).as_bytes();
+    let indent = text.iter().take_while(|&&byte| byte == b'\t').count();
+    let text = &text[indent..];
+    // One loop without a branch in it, since most lines have no tab after their first word.
     let (mut tabs, mut other) = (0, false);
     for &byte in text {
         tabs += usize::from(byte == b'\t');
         other |= !matches!(byte, b' '..=b'~' | b'\t');
     }
-    (!other).then_some(text.len() - tabs + tabs * tab_size)
+    if other {
+        return None;
+    }
+    let cells = if tabs == 0 {
+        text.len()
+    } else {
+        text.iter().fold(0, |cells, &byte| cells + if byte == b'\t' { tab_size - cells % tab_size } else { 1 })
+    };
+    Some(indent * tab_size + cells)
 }
 
 #[cfg(test)]
@@ -436,6 +447,7 @@ mod width_tests {
                 "\t\tif a != b && c >= d { return a -> b; } // ...  ",
                 "    fn first_office(files: &[File]) => \"fi ffi www\" /* 0xff */;\t",
                 "a\tb\tc",
+                "\tname\tfour\tseven77\tx",
             ] {
                 let cells = cells_of(text, 4).expect("plain text");
                 let shaped = font.layout_shared(text, px, &options).size.x;

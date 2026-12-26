@@ -366,7 +366,6 @@ impl CodeEditor {
         let (full, _) = self.room_shown(ctx.bounds, &ctx.font)?;
         let content = self.room.content.as_mut()?;
         let mut child = ctx.nested(full);
-        child.context_menu_clipboard = ctx.context_menu_clipboard.clone();
         let handled = content.on_context_menu_action(id, &mut child);
         ctx.absorb(child);
         Some(handled)

@@ -410,6 +410,7 @@ pub struct EditorServices {
     completion_lsp_additional_edits: Vec<Vec<horizon_tooling::lsp_features::TextEdit>>,
     defer_snippet_expansion: bool,
     pending_snippet: Option<crate::snippets::SnippetSession>,
+    pub(crate) snippet_context: crate::snippets::SnippetContext,
     paint_semantic_underlines: bool,
     paint_breakpoint_dots: bool,
     signature_help: Option<SignatureHelp>,
@@ -918,27 +919,26 @@ impl EditorServices {
                     - (doc.offset_of(e.end) - doc.offset_of(e.start));
             }
         }
-        if is_snippet && self.defer_snippet_expansion {
-            doc.begin_undo_group();
-            doc.apply_edits(&extra);
-            let from = doc.position_of(offset);
-            let to = if start.line == end.line {
-                TextPosition::new(from.line, from.column + end.column - start.column)
-            } else {
-                TextPosition::new(from.line + end.line - start.line, end.column)
-            };
-            self.pending_snippet = Some(crate::snippets::SnippetSession::start_replacing(
-                doc, from, to, &main.text, None,
-            ));
-            doc.end_undo_group();
+        doc.begin_undo_group();
+        doc.apply_edits(&extra);
+        let from = doc.position_of(offset);
+        let to = if start.line == end.line {
+            TextPosition::new(from.line, from.column + end.column - start.column)
         } else {
-            let caret = offset + main.text.replace("\r\n", "\n").len();
-            extra.push(main);
-            if !doc.apply_edits(&extra) {
-                return false;
-            }
-            doc.move_to(doc.position_of(caret), false);
+            TextPosition::new(from.line + end.line - start.line, end.column)
+        };
+        if is_snippet && self.defer_snippet_expansion {
+            self.pending_snippet = Some(crate::snippets::SnippetSession::start_replacing(
+                doc,
+                from,
+                to,
+                &main.text,
+                &self.snippet_context,
+            ));
+        } else {
+            doc.replace_at_every_caret(from, to, &main.text);
         }
+        doc.end_undo_group();
         true
     }
 

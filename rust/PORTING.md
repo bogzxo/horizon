@@ -156,7 +156,7 @@ let ok = ui.add(Button::new("OK"));
 // draw:   frame.draw_ui(&mut ui);
 ```
 
-`examples/hello_desktop_app.rs` loads the C# sample's `layout.hor` and wires named controls; `examples/hello_game.rs` mixes a lit world scene with UI.
+`examples/hello_desktop_app.rs` loads the C# sample's `notes.layout.hor` and wires named controls; `examples/hello_game.rs` mixes a lit world scene with UI.
 
 ## Browser notes
 

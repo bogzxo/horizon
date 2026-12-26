@@ -5,7 +5,7 @@ use glam::{Mat3, Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
     CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, IntegrationParameters, JointAxesMask,
-    JointAxis, MassProperties, RigidBody, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
+    JointAxis, MassProperties, RigidBody, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, SpringCoefficients,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -22,19 +22,33 @@ use crate::{Filter, Physics3D};
 const APART: u32 = 72;
 /// No figure has more parts.
 pub const MOST_PARTS: usize = 32;
-/// A figure lies still when for so many seconds no part has gone further than so many metres or turned by more than so many
-/// radians. How fast one is doesn't count: where a limb is wedged in, its joint and what it lies on push it to and fro
-/// without end, too little to be seen.
-const REST: f32 = 0.5;
-const NEAR: f32 = 0.03;
-const TURN: f32 = 0.2;
+/// A figure lies still when for so many seconds its parts have gone no further than so many metres and turned by no more
+/// than so many radians. That is the mean of all parts by their mass, so a hand that still slides doesn't keep somebody from
+/// getting up. How fast a part is doesn't count: where a limb is wedged in, its joint and what it lies on push it to and
+/// fro without end, too little to be seen.
+const REST: f32 = 0.3;
+const NEAR: f32 = 0.02;
+const TURN: f32 = 0.13;
+/// One that lies still has to go this many times as far to be falling again. Otherwise it would change between the two while
+/// it settles.
+const WAKES: f32 = 4.0;
+/// Somebody who gets faster by so many metres a second than at their slowest is about to roll on, so the time doesn't count.
+/// Between 0.75 and 1.25 cm a second all of 23 recorded falls came out alike. With more a fox and a robot stood up while they
+/// rolled over.
+const GAINS: f32 = 0.01;
+/// Seconds over which the speed of the figure is averaged. Trembling goes to and fro and cancels out.
+const GLIDES: f32 = 0.03;
+/// So many seconds more until one that has hardly moved since it became limp counts as lying still, or is braked. It may
+/// stand upright and only be about to topple, which takes two seconds if it leans by less than half a degree.
+const TOPPLES: f32 = 2.0;
 /// A figure that touches something and whose parts are all slower than this, in metres and radians a second, for longer than
 /// `CREEPS` seconds only rocks where it lies. Joints that are bent as far as they go push against what the figure lies on
 /// and give it back as much speed as it loses, so within `BRAKES` seconds it gets this much damping on top of its own. With
-/// 30 instead of 200 a foot below the hips went on creeping by 5 cm a second.
+/// 30 instead of 200 a foot below the hips went on creeping by 5 cm a second. Most figures are that slow a third of a second
+/// after they have landed, and only creep from then on.
 const SLOW: f32 = 0.5;
 const SLOW_TURN: f32 = 2.5;
-const CREEPS: f32 = 1.0;
+const CREEPS: f32 = 0.5;
 const BRAKES: f32 = 1.0;
 const DRAG: f32 = 200.0;
 /// What a figure touches carries it if it pushes up by at least this much of a push. Less is a wall.
@@ -71,6 +85,14 @@ const CLOSES: f32 = 0.8;
 const PLAY: f32 = 0.15;
 /// The inertia of a part about its own length is at least as much of that across it. A thin one would spin like a needle.
 const ROUND: f32 = 0.3;
+/// Somebody who falls holds out their arms after so many seconds.
+const REACTS: f32 = 0.1;
+/// How fast the trunk goes down when they begin to, and when they try as hard as they can, in metres a second.
+const DROPS: [f32; 2] = [0.3, 0.9];
+/// How far out to the side they hold them, against how far they reach to where the shoulders fall.
+const ASIDE: f32 = 0.6;
+/// Radians by which their elbows stay bent.
+const ELBOW: f32 = 0.4;
 const TURNS: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
 const LEANS: JointAxesMask = JointAxesMask::ANG_Y.union(JointAxesMask::ANG_Z);
 /// A part right where a push hits gets faster by so many times more than one that is far away, and a part so many metres
@@ -124,8 +146,12 @@ pub struct Ragdoll3DSetup {
     pub mass: f32,
     pub friction: f32,
     /// How hard its muscles hold the pose it has now, from 0 to 1, and the seconds in which they give way.
-    pub tone: f32,
-    pub tone_fade: f32,
+    pub settle_strength: f32,
+    pub settle_time: f32,
+    /// How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. The arms are those parts,
+    /// an upper arm and the forearm that hangs on it.
+    pub brace_strength: f32,
+    pub arms: [Option<(u8, Option<u8>)>; 2],
     /// How quickly the joints stop turning, by the second.
     pub damping: f32,
     pub layer: u32,
@@ -160,9 +186,30 @@ struct Link {
     /// Turns it to `held`, as seen from the parent.
     muscle: ImpulseJointHandle,
     held: Quat,
+    /// How hard that was in the last step, with its load. Less than 0 before the first one.
+    pull: f32,
     limits: Limits,
     /// The middle of all that it can do as seen from the parent, and the same as seen from itself, with its axis along X.
     frames: [Quat; 2],
+}
+
+/// An arm that somebody who falls holds out.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Arm {
+    upper: u8,
+    fore: Option<u8>,
+    /// Which way the two point, as seen from themselves.
+    along: [Vec3; 2],
+}
+
+/// What an arm shall do in this step.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    part: usize,
+    /// How it shall be turned as seen from its parent.
+    wanted: Quat,
+    /// See [`Ragdoll::load`].
+    load: f32,
 }
 
 /// What keeps two parts together that don't hang on one another.
@@ -218,19 +265,74 @@ pub struct Ragdoll {
     wanted: Vec<Quat>,
     /// See [`Ragdoll3DSetup`].
     tone: f32,
-    tone_fade: f32,
+    settle_time: f32,
     damping: f32,
-    /// Seconds since it fell, and how hard the muscles held on in the last step.
+    brace: f32,
+    arms: [Option<Arm>; 2],
+    /// Seconds since it fell.
     age: f32,
-    held: f32,
-    /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
-    calm: f32,
-    lay: Vec<(Vec3, Quat)>,
+    rest: Rest,
     /// Where the parts were before this step. Nobody needs it between two steps.
     #[serde(skip)]
     were: Vec<(Vec3, Quat)>,
-    /// Seconds for which it has been lying somewhere with every part slow, against what it lies on.
+    /// Seconds for which it has been lying somewhere with every part slow, against what it lies on. It starts below 0, see
+    /// [`TOPPLES`].
     slow: f32,
+}
+
+/// Whether a figure lies still.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Rest {
+    /// Seconds for which it has, and where the parts were at the beginning of it. It starts below 0, see [`TOPPLES`].
+    calm: f32,
+    lay: Vec<(Vec3, Quat)>,
+    /// How fast the middle of it goes, averaged, and how fast it was at its slowest since the beginning.
+    glides: Vec3,
+    slowest: f32,
+}
+
+impl Rest {
+    pub(crate) fn is_there(&self) -> bool {
+        self.calm >= REST
+    }
+
+    /// What carries somebody away takes the places along that they are compared with.
+    fn carry(&mut self, beneath: impl Fn(Vec3) -> Vec3, spin: Vec3, dt: f32) {
+        for (at, turn) in &mut self.lay {
+            *at += beneath(*at) * dt;
+            *turn = (Quat::from_scaled_axis(spin * dt) * *turn).normalize();
+        }
+    }
+
+    /// One step, with the mass and the place of each part and the speed of the middle of them all, against what carries it.
+    /// Says whether it is getting faster.
+    pub(crate) fn watch(&mut self, parts: impl Iterator<Item = (f32, (Vec3, Quat))> + Clone, speed: Vec3, dt: f32) -> bool {
+        self.glides += (speed - self.glides) * (1.0 - (-dt / GLIDES).exp());
+        let fast = self.glides.length();
+        let most = if self.is_there() { WAKES } else { 1.0 };
+        let (mut count, mut whole, mut way, mut turn) = (0, 0.0, 0.0, 0.0);
+        for ((mass, (at, turned)), lay) in parts.clone().zip(&self.lay) {
+            count += 1;
+            whole += mass;
+            way += mass * at.distance_squared(lay.0);
+            turn += mass * turned.angle_between(lay.1).powi(2);
+        }
+        let lies = count > 0 && way < whole * (NEAR * most).powi(2) && turn < whole * (TURN * most).powi(2);
+        if !lies {
+            // The first time nothing has moved yet.
+            self.calm = if self.lay.is_empty() { self.calm } else { 0.0 };
+            self.lay.clear();
+            self.lay.extend(parts.map(|(_, place)| place));
+            self.slowest = fast;
+            return false;
+        }
+        self.slowest = self.slowest.min(fast);
+        let gains = fast > self.slowest + GAINS;
+        if self.is_there() || !gains {
+            self.calm += dt;
+        }
+        gains
+    }
 }
 
 impl Ragdoll {
@@ -275,6 +377,71 @@ impl Ragdoll {
         }
         // Who lies on the floor with a foot on something that slides is held by the floor.
         (stands || drifts).then_some(Ground { drifts: !stands, ..Ground::default() })
+    }
+
+    /// How the arms shall be turned as seen from their parents while it falls, by the number of the part, and how hard they
+    /// try. They reach for where their shoulders are going, which is the ground on the side to which it falls. Once the
+    /// trunk is down they are limp like everything else.
+    fn reach(&self, bodies: &RigidBodySet) -> ([Option<Reach>; 4], f32) {
+        let mut reaches = [None; 4];
+        let body = |part: u8| bodies.get(self.parts.get(usize::from(part))?.body);
+        let shoulders = self.arms.map(|arm| body(arm?.upper).map(|body| vec3(body.translation())));
+        let trunk = self.arms.iter().flatten().find_map(|arm| body(self.parts.get(usize::from(arm.upper))?.parent?));
+        let (Some(hips), Some(chest)) = (body(0), trunk) else { return (reaches, 0.0) };
+        // One that lies on a lift goes down as well.
+        if self.brace <= 0.0 || self.age < REACTS || self.rest.is_there() {
+            return (reaches, 0.0);
+        }
+        let down = (hips.linvel().y + chest.linvel().y) * -0.5;
+        let share = ((down - DROPS[0]) / (DROPS[1] - DROPS[0])).clamp(0.0, 1.0);
+        let share = share * share * (3.0 - 2.0 * share);
+        for (number, (arm, shoulder)) in self.arms.iter().zip(shoulders).enumerate() {
+            let (Some(arm), Some(shoulder)) = (arm.filter(|_| share > 0.0), shoulder) else { continue };
+            let above = self.parts[usize::from(arm.upper)].parent.and_then(body);
+            let (Some(above), Some(upper)) = (above, body(arm.upper)) else { continue };
+            let (above_turn, turn) = (place(above).1, place(upper).1);
+            let aside = shoulders[1 - number].map_or(Vec3::ZERO, |other| (shoulder - other).normalize_or_zero());
+            let falls = vec3(above.velocity_at_point(vector(shoulder))).normalize_or(Vec3::NEG_Y);
+            let points = (turn * arm.along[0]).normalize_or(Vec3::NEG_Y);
+            let to = (falls + aside * ASIDE).normalize_or(points);
+            let wanted = above_turn.inverse() * Quat::from_rotation_arc(points, to) * turn;
+            let reach = |part: u8, wanted: Quat| {
+                let part = usize::from(part);
+                Some(Reach { part, wanted: wanted.normalize(), load: self.load(bodies, part) })
+            };
+            reaches[number * 2] = reach(arm.upper, wanted);
+            let Some((fore, body)) = arm.fore.and_then(|fore| Some((fore, body(fore)?))) else { continue };
+            // Opening an elbow turns the forearm about its hinge, so the hinge has nothing against it.
+            let own = place(body).1;
+            let forearm = (own * arm.along[1]).normalize_or(points);
+            let bent = forearm.angle_between(points);
+            let opens = Quat::IDENTITY.slerp(Quat::from_rotation_arc(forearm, points), 1.0 - ELBOW / bent.max(ELBOW));
+            reaches[number * 2 + 1] = reach(fore, turn.inverse() * opens * own);
+        }
+        (reaches, self.brace * share)
+    }
+
+    /// How many times as hard it is to turn a part about where it hangs, with everything that hangs on it, as rapier takes it
+    /// to be.
+    ///
+    /// A motor of rapier only knows the two parts that it sits between, and how hard each is to turn about its own middle. An
+    /// arm that is held out is many times as hard to turn as that. Without this the hands of somebody who falls were only 4 cm
+    /// closer to the ground than limp ones when the chest was down.
+    fn load(&self, bodies: &RigidBodySet, at: usize) -> f32 {
+        let body = |part: usize| bodies.get(self.parts.get(part)?.body);
+        let above = self.parts[at].parent.and_then(|parent| body(usize::from(parent)));
+        let (Some(own), Some(above)) = (body(at), above) else { return 1.0 };
+        let hard = |body: &RigidBody| vec3(body.mass_properties().local_mprops.principal_inertia()).max_element();
+        let from = vec3(own.translation());
+        let (mut hangs, mut whole) = (0u128, 0.0);
+        // A part always comes after the one it hangs on.
+        for (number, part) in self.parts.iter().enumerate().skip(at) {
+            let on_it = number == at || part.parent.is_some_and(|parent| hangs >> parent & 1 == 1);
+            let Some(body) = body(number).filter(|_| on_it) else { continue };
+            hangs |= 1 << number;
+            whole += hard(body) + body.mass() * vec3(body.center_of_mass()).distance_squared(from);
+        }
+        (whole / hard(own) + whole / hard(above)).clamp(1.0, 100.0)
     }
 
     /// Whether it is held where it lies, because it only rocks.
@@ -411,11 +578,11 @@ fn between([parent, part]: [Quat; 2], [middle, frame]: [Quat; 2]) -> [Quat; 2] {
     [(parent.inverse() * half * above).normalize(), (part.inverse() * half.inverse() * own).normalize()]
 }
 
-/// `strength` is from 0 to 1.
-fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32) {
+/// `strength` is from 0 to 1, and `load` is what [`Ragdoll::load`] says of the part if it has to get there in time.
+fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32, load: f32) {
     let pull = strength * PULL;
     for axis in TURNS {
-        joint.set_motor_position(axis, 0.0, pull * pull, pull * 2.0 + damping);
+        joint.set_motor_position(axis, 0.0, pull * pull * load, pull * 2.0 * load + damping);
     }
     // rapier takes a motor without any strength for one that nothing can move.
     if pull * 2.0 + damping < 1.0e-3 {
@@ -514,7 +681,7 @@ impl State {
                     joints.insert(parts[above].body, body, joint, true)
                 };
                 let (joint, muscle) = (hold(joint), hold(muscle));
-                Link { joint, cones: cones.map(|cone| cone.map(&mut hold)), muscle, held, limits, frames }
+                Link { joint, cones: cones.map(|cone| cone.map(&mut hold)), muscle, held, pull: -1.0, limits, frames }
             });
             parts.push(Part { body, collider, parent, link });
         }
@@ -538,7 +705,12 @@ impl State {
             cone.set_enabled(false);
             Some(Pair { joint: self.sim.joints.insert(parts[one].body, parts[other].body, cone, true), lean, over })
         });
-        let ragdoll = Ragdoll { parts, pair, carrier: setup.carrier, height, held: -1.0, ..setup.muscles() };
+        let along = |part: u8| setup_parts.get(usize::from(part)).map(|part| (part.ends[1] - part.ends[0]).normalize_or(Vec3::NEG_Y));
+        let arms = setup.arms.map(|arm| {
+            let (upper, fore) = arm?;
+            Some(Arm { upper, fore, along: [along(upper)?, fore.and_then(along).unwrap_or(Vec3::NEG_Y)] })
+        });
+        let ragdoll = Ragdoll { parts, pair, arms, carrier: setup.carrier, height, ..setup.motor_strength() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -604,7 +776,7 @@ impl State {
             let (joints, multibodies) = (&mut sim.joints, &mut sim.multibodies);
             sim.bodies.remove(body, &mut sim.islands, &mut sim.colliders, joints, multibodies, &mut sim.soft, true);
         }
-        for ragdoll in self.ragdolls.values().filter(|ragdoll| ragdoll.held < 0.0) {
+        for ragdoll in self.ragdolls.values().filter(|ragdoll| ragdoll.age <= 0.0) {
             let of_link = |link: Link| [Some(link.joint), link.cones[0], link.cones[1], Some(link.muscle)];
             let joints = ragdoll.parts.iter().filter_map(|part| part.link).flat_map(of_link).flatten();
             for joint in joints.chain(ragdoll.pair.map(|pair| pair.joint)) {
@@ -636,10 +808,8 @@ impl State {
             }
             let before = ragdoll.age;
             ragdoll.age += dt;
-            let tone = if ragdoll.tone_fade > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.tone_fade).max(0.0) } else { 0.0 };
-            let strength = ragdoll.strength.max(tone);
-            let changed = strength != ragdoll.held;
-            ragdoll.held = strength;
+            let tone = if ragdoll.settle_time > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.settle_time).max(0.0) } else { 0.0 };
+            let (reaches, brace) = ragdoll.reach(bodies);
             if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
                 && let Some(joint) = joints.get_mut(pair.joint, true)
             {
@@ -664,13 +834,21 @@ impl State {
                     }
                 }
                 let wanted = ragdoll.wanted.get(at).filter(|_| ragdoll.strength > 0.0).copied().unwrap_or(link.held);
+                // Whoever plays a clip while they fall knows better what the arms shall do. And they hold on to the pose they
+                // had until they reach harder than that.
+                let reach = reaches.iter().flatten().find(|reach| reach.part == at);
+                let reach = reach.filter(|reach| brace > ragdoll.strength && brace * reach.load.sqrt() > tone);
+                let (wanted, strength, load) = match reach {
+                    Some(reach) => (reach.wanted, brace, reach.load),
+                    None => (wanted, ragdoll.strength.max(tone), 1.0),
+                };
                 let turned = wanted.angle_between(link.held) > 1.0e-3;
-                if (changed || turned)
+                if (strength * load != link.pull || turned)
                     && let Some(joint) = joints.get_mut(link.muscle, true)
                 {
-                    link.held = wanted;
+                    (link.held, link.pull) = (wanted, strength * load);
                     joint.data.local_frame1.rotation = pose(Vec3::ZERO, wanted).rotation;
-                    set_muscle(&mut joint.data, strength, ragdoll.damping);
+                    set_muscle(&mut joint.data, strength, ragdoll.damping, load);
                 }
             }
         }
@@ -686,20 +864,16 @@ impl State {
             let Ground { speed, spin, .. } = ground.unwrap_or_default();
             let hips = places.clone().next().map_or(Vec3::ZERO, |(at, _)| at);
             let beneath = |at: Vec3| speed + spin.cross(at - hips);
-            for (at, turn) in &mut ragdoll.lay {
-                *at += beneath(*at) * dt;
-                *turn = (Quat::from_scaled_axis(spin * dt) * *turn).normalize();
+            ragdoll.rest.carry(beneath, spin, dt);
+            let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            let parts = bodies.map(|body| (body.mass(), place(body)));
+            let (mut whole, mut middle, mut before) = (0.0, Vec3::ZERO, Vec3::ZERO);
+            for ((mass, (at, _)), (was, _)) in parts.clone().zip(&ragdoll.were) {
+                (whole, middle, before) = (whole + mass, middle + at * mass, before + *was * mass);
             }
-            let is_there = |(now, lay): ((Vec3, Quat), &(Vec3, Quat))| {
-                now.0.distance_squared(lay.0) < NEAR * NEAR && now.1.angle_between(lay.1) < TURN
-            };
-            if ragdoll.lay.len() == ragdoll.parts.len() && places.clone().zip(&ragdoll.lay).all(is_there) {
-                ragdoll.calm += dt;
-            } else {
-                ragdoll.lay.clear();
-                ragdoll.lay.extend(places);
-                ragdoll.calm = 0.0;
-            }
+            let whole = whole.max(f32::MIN_POSITIVE);
+            let (middle, before) = (middle / whole, before / whole);
+            let gains = ragdoll.rest.watch(parts, (middle - before) / dt - beneath(middle), dt);
             // One that floats goes on as slowly as it likes. How fast the others are is seen from the way they went. A foot that
             // is wedged in trembles, and has a high speed for the solver although it hardly moves.
             let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
@@ -709,7 +883,12 @@ impl State {
                     let turned = turn.angle_between(Quat::from_scaled_axis(spin * dt) * *before);
                     own.length_squared() < SLOW * SLOW && turned < SLOW_TURN * dt
                 });
-            ragdoll.slow = if slow { (ragdoll.slow + dt).min(CREEPS + BRAKES) } else { 0.0 };
+            ragdoll.slow = match (slow, gains) {
+                (false, _) => 0.0,
+                // Who rolls over isn't held halfway.
+                (true, true) => ragdoll.slow,
+                (true, false) => (ragdoll.slow + dt).min(CREEPS + BRAKES),
+            };
             let share = 1.0 - (-dt * DRAG * (ragdoll.slow - CREEPS).max(0.0) / BRAKES).exp();
             for part in ragdoll.parts.iter().filter(|_| share > 0.0) {
                 let Some(body) = self.sim.bodies.get_mut(part.body).filter(|body| !body.is_sleeping()) else { continue };
@@ -770,10 +949,11 @@ impl Ragdoll3DSetup {
         if self.mass.is_finite() { self.mass.max(0.1) } else { 70.0 }
     }
 
-    fn muscles(&self) -> Ragdoll {
+    fn motor_strength(&self) -> Ragdoll {
         let sound = |number: f32| if number.is_finite() { number.max(0.0) } else { 0.0 };
-        let (tone, tone_fade, damping) = (sound(self.tone).min(1.0), sound(self.tone_fade), sound(self.damping));
-        Ragdoll { tone, tone_fade, damping, ..Default::default() }
+        let (tone, settle_time, damping) = (sound(self.settle_strength).min(1.0), sound(self.settle_time), sound(self.damping));
+        let brace = sound(self.brace_strength).min(1.0);
+        Ragdoll { tone, settle_time, damping, brace, rest: Rest { calm: -TOPPLES, ..Default::default() }, slow: -TOPPLES, ..Default::default() }
     }
 }
 
@@ -808,9 +988,9 @@ impl Physics3D {
         into.len() == ragdoll.parts.len()
     }
 
-    /// Whether every part of it has been lying still for a moment.
+    /// Whether it has been lying still for a moment. A hand or a foot of it may still slide.
     pub fn ragdoll_rests(&self, entity: EntityId) -> bool {
-        self.state().ragdolls.get(&entity).is_some_and(|ragdoll| ragdoll.calm >= REST)
+        self.state().ragdolls.get(&entity).is_some_and(|ragdoll| ragdoll.rest.is_there())
     }
 
     /// Gives the parts muscles: how each shall be turned as seen from its parent, and how hard they try, from 0 for limp

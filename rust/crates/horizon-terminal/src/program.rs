@@ -1,5 +1,5 @@
-//! Programs that run inside a terminal pane without a process behind them: a REPL, a text interface written in a
-//! script. A program is to the pane what a shell behind a pty is. It is handed the bytes a key sends (the arrows as
+//! Programs that run inside a terminal pane without a process behind them, a prompt or a text
+//! interface of the application's own. A program is to the pane what a shell behind a pty is. It is handed the bytes a key sends (the arrows as
 //! `ESC [ A`, Return as a carriage return, as a shell would get them) and writes bytes back for the pane's emulator,
 //! colours, cursor moves and all, so selection, scrollback and the theme work on it as they do on a shell.
 //!

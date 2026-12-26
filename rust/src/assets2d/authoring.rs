@@ -60,29 +60,6 @@ fn shape_fields<T: Component>(
 
 pub(super) fn register(registry: &mut Registry) {
     registry
-        .component("Horizon.Engine.Transform2D", |world, id, fields| {
-            let entity = world.entity(id).ok_or("missing transform owner")?;
-            if entity.transform3d().is_some() {
-                return Err("a 3D entity has no Transform2D".into());
-            }
-            let mut transform = *entity.transform();
-            for (key, value) in fields {
-                match key.to_ascii_lowercase().as_str() {
-                    "at" => transform.position = props::read_vec2(value)?,
-                    "rotation" => transform.rotation = props::read_angle(value)?,
-                    "scale" => transform.scale = props::read_vec2(value)?,
-                    "size" => transform.size = props::read_vec2(value)?,
-                    "z_offset" => transform.z_offset = props::read_float(value)?,
-                    "inherit_parent" => {
-                        transform.inherit_parent = props::read_bool(value)?
-                    }
-                    _ => return Err(format!("unknown transform property '{key}'")),
-                }
-            }
-            transform.snap();
-            world.set_spatial(id, horizon_scene::Spatial::D2(transform));
-            Ok(())
-        })
         .register(shape_fields(
             ComponentType::new("Horizon.Gameplay.Hitbox2D", Hitbox2D::default)
                 .category("Gameplay")
@@ -146,7 +123,7 @@ pub(super) fn register(registry: &mut Registry) {
                     .text("Tag", |c| &c.tag, |c, v| c.tag = v.to_owned()),
             )
             .register(
-                ComponentType::new("Horizon.Physics.CharacterControllerComponent2D", || {
+                ComponentType::new("Horizon.Physics.CharacterBody2D", || {
                     CharacterControllerComponent2D::new(glam::Vec2::ONE, false)
                 })
                 .category("Physics")
@@ -174,10 +151,6 @@ pub(super) fn register(registry: &mut Registry) {
                         c.short_hop_gravity = v;
                     },
                 ),
-            )
-            .component_alias(
-                "CharacterBody2D",
-                "Horizon.Physics.CharacterControllerComponent2D",
             );
     }
     #[cfg(feature = "effects")]
@@ -197,12 +170,12 @@ pub(super) fn register(registry: &mut Registry) {
                     },
                 )
                 .vec2("Offset", |c| c.0.position, |c, v| c.0.position = v)
-                .float("Radius", |c| c.0.radius, |c, v| c.0.radius = v)
+                .float("Range", |c| c.0.range, |c, v| c.0.range = v)
                 .float("Intensity", |c| c.0.intensity, |c, v| c.0.intensity = v)
                 .angle("Direction", |c| props::degrees_of(c.0.direction), |c, v| c.0.direction = v.to_radians())
-                .angle("Aperture", |c| props::degrees_of(c.0.aperture), |c, v| c.0.aperture = v.to_radians())
+                .angle("OuterAngle", |c| props::degrees_of(c.0.outer_angle), |c, v| c.0.outer_angle = v.to_radians())
                 .float("ConeSoftness", |c| c.0.cone_softness, |c, v| c.0.cone_softness = v)
-                .float("Reach", |c| c.0.reach, |c, v| c.0.reach = v)
+                .float("ShadowDistance", |c| c.0.shadow_distance, |c, v| c.0.shadow_distance = v)
                 .float("Height", |c| c.0.height, |c, v| c.0.height = v)
                 // The size of the lamp, which is what makes the edge of a shadow soft.
                 .float("Softness", |c| c.0.size, |c, v| c.0.size = v)
@@ -225,10 +198,7 @@ pub(super) fn register(registry: &mut Registry) {
                     },
                 ),
         );
-        registry
-            .register(render_pipeline())
-            .component_alias("LightingSettings2D", super::RENDER_PIPELINE)
-            .component_alias("Pipeline2D", super::RENDER_PIPELINE);
+        registry.register(render_pipeline());
     }
 }
 

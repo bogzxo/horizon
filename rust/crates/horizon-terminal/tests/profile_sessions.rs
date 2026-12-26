@@ -289,6 +289,11 @@ fn distributions_are_added_by_id_whatever_the_case() {
 
 // ----- The list a panel keeps and its menu ---------------------------------------------------------------------------
 
+/// A profile the application runs itself, with no process behind it.
+fn embedded() -> TerminalProfile {
+    TerminalProfile::new("Notes", "").with_kind(ProfileKind::Embedded)
+}
+
 #[test]
 fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_menu() {
     let mut set = ProfileSet::new();
@@ -301,8 +306,8 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
         !set.add(TerminalProfile::new("Other", "x").with_id("MINE")),
         "an id once"
     );
-    assert!(set.ensure_hidl());
-    assert!(!set.ensure_hidl());
+    assert!(set.add(embedded()));
+    assert!(!set.add(embedded()));
     assert_eq!(ProfileKind::Embedded, set.profiles()[1].kind);
 
     // Discovered ones go in after the shells and before the embedded ones, in the order found
@@ -314,12 +319,12 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
     ];
     assert_eq!(2, set.merge_discovered(discovered.clone(), false));
     assert_eq!(
-        ["mine", "pwsh", "zsh", "hidl"],
+        ["mine", "pwsh", "zsh", "notes"],
         ids(set.profiles()).as_slice()
     );
     assert_eq!(1, set.merge_discovered(discovered, true));
     assert_eq!("wsl:Ubuntu", set.profiles()[3].id);
-    assert_eq!("hidl", set.profiles()[4].id);
+    assert_eq!("notes", set.profiles()[4].id);
 
     assert_eq!(
         Some("pwsh"),
@@ -349,7 +354,7 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
     assert_eq!("Mine", menu[0].label);
     assert_eq!("terminal-cmd", menu[0].icon);
     assert_eq!("mine", menu[0].id);
-    assert_eq!("symbol-namespace", menu.last().unwrap().icon);
+    assert_eq!("terminal", menu.last().unwrap().icon, "the one a profile has that names none");
 }
 
 // ----- Looking at the real machine, which only ever runs what a program asks ----------------------------------------------
@@ -820,7 +825,7 @@ fn trusted_profiles_keep_quoted_arguments_and_reject_embedded_commands() {
             .args,
         ["-d", "Ubuntu Work"]
     );
-    assert!(TerminalProfile::hidl().process_config(None).is_err());
+    assert!(embedded().process_config(None).is_err());
     assert!(
         TerminalProfile::new("bad", "\"open")
             .process_config(None)

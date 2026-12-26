@@ -215,7 +215,7 @@ fn the_surface_is_where_the_table_has_it() {
         stage.settle(&rig);
         stage.shoot(&rig);
         let depth = surface(&rig, &stage);
-        let (mut most, mut count, mut heights) = (0.0f32, 0, [f32::MAX, f32::MIN]);
+        let (mut near, mut most, mut count, mut heights) = (0.0f32, 0.0f32, 0, [f32::MAX, f32::MIN]);
         for (pixel, depth) in depth.iter().enumerate().filter(|(_, depth)| **depth > 0.0) {
             let p = place(&stage, pixel, *depth);
             if p.distance(eye) > 12.0 {
@@ -223,14 +223,19 @@ fn the_surface_is_where_the_table_has_it() {
             }
             let local = into_water(turn, p);
             let (_, height) = table.at_rest(Vec2::new(local.x, local.z), share);
-            most = most.max((local.y - height).abs());
+            let off = (local.y - height).abs();
+            most = most.max(off);
+            if p.distance(eye) < 7.0 {
+                near = near.max(off);
+            }
             heights = [heights[0].min(height), heights[1].max(height)];
             count += 1;
         }
-        println!("{}: {count} pixels from {heights:?}, off by {most:.4} m at most", rig.name);
+        println!("{}: {count} pixels from {heights:?}, off by {near:.4} m at most within 7 m and {most:.4} m within 12 m", rig.name);
         assert!(count > 5_000 && heights[1] - heights[0] > 0.2, "{}: too little to see", rig.name);
-        // A square is 0.25 m wide at rest, and a triangle leaves out what the table bends within it.
-        assert!(most < 0.02, "{}: off by {most} m", rig.name);
+        // A triangle leaves out what the table bends within it. Near the eye a square is 0.25 m wide at rest, and by calculation the
+        // mesh of these waves is off by 1.0 cm there. From 8 m on it is 0.5 m wide, and off by 3.3 cm.
+        assert!(near > 0.0 && near < 0.012 && most < 0.035, "{}: off by {near} m close by and {most} m further away", rig.name);
     });
 }
 
@@ -302,8 +307,13 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
                 reach.push(far);
             }
         }
-        assert!(reach[0] > 0.2 && reach[0] < 1.6 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
-        assert!((1.0..3.5).contains(&reach[3]), "{}: {reach:?}", rig.name);
+        // What falls in presses the surface down as far as three times its size. From there a ring goes on by 1.4 m in a second, and a
+        // cell of 0.125 m or two may lean beside it.
+        let end = |seconds: f32| 3.0 * 0.4 + 1.4 * seconds + 2.0 * 0.125;
+        assert!(reach[0] > 0.2 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
+        assert!((1..).zip(&reach).all(|(quarter, far)| *far < end(quarter as f32 * 0.25)), "{}: {reach:?} is too far", rig.name);
+        let fast = (reach[3] - reach[0]) / 0.75;
+        assert!((1.1..1.5).contains(&fast), "{}: {fast} m a second", rig.name);
         for frame in 61..=600 {
             go_on(1.02 + f64::from(frame) / 60.0, vec![]);
         }
@@ -371,7 +381,8 @@ fn a_post_stands_in_the_water() {
             let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
             stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(1.0, 3.0, 1.0), red);
             if with {
-                stage.world.waters.push(Water { foam: 0.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+                // Water that one sees 5 m into would take nearly all of the red on the 4 m down and back.
+                stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
             }
             stage.settle(&rig);
             stage.shoot(&rig)
@@ -383,6 +394,214 @@ fn a_post_stands_in_the_water() {
         let under = column(wet, -0.15);
         println!("{}: {:.3} below the surface, {:.3} without water", rig.name, under, column(dry, -0.15));
         assert!(under.x > 2.0 * under.y && under.x < 0.9 * column(dry, -0.15).x, "{}: {under} isn't the post through water", rig.name);
+    });
+}
+
+/// Foam lies where the water is shallow. A post in deep water has none on it, though one sees the part just below the surface, and
+/// there is none behind the top of a wall either, where the way through the water ends before the wall on the screen.
+#[test]
+#[ignore = "needs a GPU"]
+fn foam_lies_over_shallow_ground_and_not_on_a_post() {
+    Rig::each(module_path!(), "foam_lies_over_shallow_ground_and_not_on_a_post", |rig| {
+        let mut depth = vec![];
+        let [plain, foamy] = [0.0, 1.0].map(|foam| {
+            let mut stage = stage(&rig, looking(Vec3::new(1.0, 2.0, 7.0), Vec3::new(1.0, 0.0, 0.0)), 0.2, 2.0);
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let dark = GpuMaterial { base_color: [0.1, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(1.0, 3.0, 1.0), dark);
+            stage.place(cube, Vec3::new(2.5, -0.55, 0.0), Quat::IDENTITY, Vec3::new(1.5, 1.0, 1.5), dark);
+            stage.place(cube, Vec3::new(-2.6, -1.2, 0.0), Quat::IDENTITY, Vec3::new(3.0, 3.0, 0.4), dark);
+            stage.world.waters.push(Water { foam, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            depth = shot.depth.iter().enumerate().map(|(pixel, depth)| place(&stage, pixel, depth.max(1.0e-9))).collect();
+            shot
+        });
+        let (mut on_post, mut over_ground, mut behind, mut counts) = (0.0f32, f32::MAX, 0.0f32, [0; 3]);
+        for (pixel, p) in depth.iter().enumerate() {
+            let whiter = (foamy.hdr[pixel] - plain.hdr[pixel]).min_element();
+            if p.x.abs() < 0.4 && (p.z - 0.5).abs() < 0.01 && (-0.3..-0.1).contains(&p.y) {
+                (on_post, counts[0]) = (on_post.max(whiter), counts[0] + 1);
+            } else if (p.x - 2.5).abs() < 0.5 && p.z.abs() < 0.5 && (p.y + 0.05).abs() < 0.01 {
+                (over_ground, counts[1]) = (over_ground.min(whiter), counts[1] + 1);
+            } else if p.x < 1.0 && p.z < -5.0 {
+                (behind, counts[2]) = (behind.max(whiter), counts[2] + 1);
+            }
+        }
+        println!("{}: foam adds {on_post:.3} at most on the post, {over_ground:.3} at least over 5 cm and {behind:.3} at most behind them, {counts:?} pixels", rig.name);
+        assert!(counts.iter().all(|count| *count > 30), "{}: too little to see, {counts:?}", rig.name);
+        assert!(over_ground > 0.2, "{}: no foam over shallow ground", rig.name);
+        assert!(on_post < 0.02, "{}: the post is white", rig.name);
+        assert!(behind < 0.02, "{}: foam over deep water", rig.name);
+    });
+}
+
+/// Calm water shows what stands behind it a second time, upside down, as bright as Fresnel's law has it.
+#[test]
+#[ignore = "needs a GPU"]
+fn calm_water_mirrors_a_wall_behind_it() {
+    Rig::each(module_path!(), "calm_water_mirrors_a_wall_behind_it", |rig| {
+        let [without, with] = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 1.0, 8.0), Vec3::ZERO), 0.2, 2.0);
+            stage.world.views[0].settings.reflections = true;
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            if with {
+                let red = GpuMaterial { base_color: [5.0, 1.0, 1.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+                stage.place(cube, Vec3::new(0.0, 1.55, -3.0), Quat::IDENTITY, Vec3::new(4.0, 3.0, 0.2), red);
+            }
+            stage.world.waters.push(Water { foam: 0.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+            stage.settle(&rig);
+            stage.shoot(&rig).hdr[(SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize]
+        });
+        // The way up from the middle of the screen meets the wall 0.36 m above the water, and the sky it hides is 1.
+        let cos = 1.0f32 / 65.0f32.sqrt();
+        let bent = (1.0 - (1.0 - cos * cos) / (1.333 * 1.333)).sqrt();
+        let (s, t) = ((cos - 1.333 * bent) / (cos + 1.333 * bent), (1.333 * cos - bent) / (1.333 * cos + bent));
+        let mirrors = (s * s + t * t) * 0.5;
+        let more = with - without;
+        println!("{}: the wall adds {more:.3} to {without:.3}, expected {:.3} of red", rig.name, mirrors * 4.0);
+        // The engine's Fresnel is Schlick's, which is off by up to 0.04 where one looks along the surface.
+        assert!((more.x - mirrors * 4.0).abs() < 4.0 * 0.05 && more.y.abs() < 0.03, "{}: {more}", rig.name);
+    });
+}
+
+/// Waves gather the light of the sun on the ground in some places and take it from others. As much of it arrives as without them.
+#[test]
+#[ignore = "needs a GPU"]
+fn waves_draw_patterns_of_sunlight_on_the_ground() {
+    Rig::each(module_path!(), "waves_draw_patterns_of_sunlight_on_the_ground", |rig| {
+        let [calm, moved] = [None, Some(swell(6.0, 0.05, 3.7, 0.02))].map(|waves| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 5.0, 0.5), Vec3::ZERO), 1.0, 1.0);
+            // So low that its mirror image isn't in view.
+            stage.world.environment.sun_direction = Vec3::new(0.8, -0.6, 0.0).to_array();
+            stage.world.environment.sun_color = [20.0; 3];
+            stage.world.waters.push(Water { foam: 0.0, clear: 50.0, color: Vec3::ZERO, ..lake(Vec3::new(60.0, 1.0, 60.0), waves) });
+            stage.settle(&rig);
+            stage.shoot(&rig).hdr
+        });
+        let mut shares: Vec<f32> = calm.iter().zip(&moved).map(|(calm, moved)| moved.y / calm.y).collect();
+        shares.sort_by(f32::total_cmp);
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        let [dark, bright] = [0.05, 0.95].map(|part| shares[(part * shares.len() as f32) as usize]);
+        println!("{}: {mean:.3} of the light on the mean, {dark:.3} in dark places and {bright:.3} in bright ones", rig.name);
+        assert!((0.9..1.15).contains(&mean), "{}: the waves make {mean} of the light", rig.name);
+        assert!(dark < 0.93 && bright > 1.07, "{}: no pattern, from {dark} to {bright}", rig.name);
+    });
+}
+
+/// What stands before the water hides a part of the ground that one would see beside it, as the water bends the light. No outline
+/// of it may be in the water because of that.
+#[test]
+#[ignore = "needs a GPU"]
+fn nothing_before_the_water_leaves_its_outline_in_it() {
+    Rig::each(module_path!(), "nothing_before_the_water_leaves_its_outline_in_it", |rig| {
+        let [free, hidden] = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 2.0, 7.0), Vec3::ZERO), 4.0, 2.0);
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            if with {
+                let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+                stage.place(cube, Vec3::new(0.0, 0.9, 4.0), Quat::IDENTITY, Vec3::new(1.0, 1.0, 0.2), red);
+            }
+            stage.world.waters.push(Water { foam: 0.0, clear: 5.0, ..lake(Vec3::new(200.0, 2.0, 200.0), None) });
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        let [wide, high] = SIZE.map(|side| side as usize);
+        let is_before = |x: usize, y: usize| hidden.depth[y * wide + x] != free.depth[y * wide + x];
+        let (mut most, mut count) = (0.0f32, 0);
+        for x in 0..wide {
+            let Some(top) = (0..high).find(|y| is_before(x, *y)) else { continue };
+            for y in top.saturating_sub(40)..top.saturating_sub(1) {
+                let [is, want] = [&hidden, &free].map(|shot| shot.hdr[y * wide + x]);
+                most = most.max(((is - want).abs() / want.max(Vec3::splat(0.05))).max_element());
+                count += 1;
+            }
+        }
+        println!("{}: {count} pixels above it are off by {:.1} % at most", rig.name, most * 100.0);
+        assert!(count > 1_000, "{}: too little to see, {count} pixels", rig.name);
+        assert!(most < 0.05, "{}: the water above it is off by {:.1} %", rig.name, most * 100.0);
+    });
+}
+
+/// A post in shallow water hides the shelf behind it, and what one sees there instead is deep. The water behind the post shows the shelf all the
+/// same, as far as it goes beside the post.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_post_before_a_deep_place_leaves_no_gap_in_the_shallow_one() {
+    Rig::each(module_path!(), "a_post_before_a_deep_place_leaves_no_gap_in_the_shallow_one", |rig| {
+        let [free, hidden] = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 2.6, 9.5), Vec3::new(0.0, 0.0, 3.0)), 0.5, 3.0);
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let light = GpuMaterial { base_color: [4.0, 4.0, 4.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -1.7, 3.0), Quat::IDENTITY, Vec3::new(100.0, 2.6, 8.0), light);
+            if with {
+                let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+                stage.place(cube, Vec3::new(0.0, 0.1, 3.0), Quat::IDENTITY, Vec3::new(1.0, 1.0, 0.6), red);
+            }
+            stage.world.waters.push(Water { foam: 0.0, clear: 20.0, ..lake(Vec3::new(200.0, 3.0, 200.0), None) });
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        let [wide, high] = SIZE.map(|side| side as usize);
+        let is_before = |x: usize, y: usize| hidden.depth[y * wide + x] != free.depth[y * wide + x];
+        let (mut wrong, mut count) = (0, 0);
+        for x in 0..wide {
+            let Some(top) = (0..high).find(|y| is_before(x, *y)) else { continue };
+            for y in top.saturating_sub(40)..top.saturating_sub(1) {
+                let [is, want] = [&hidden, &free].map(|shot| shot.hdr[y * wide + x].y);
+                wrong += usize::from((is - want).abs() > 0.1 * want);
+                count += 1;
+            }
+        }
+        println!("{}: {wrong} of {count} pixels above the post show something else", rig.name);
+        assert!(count > 500, "{}: too little to see, {count} pixels", rig.name);
+        // The edge of the shelf may lie a pixel beside where it is.
+        assert!(wrong * 20 < count, "{}: {wrong} of {count} pixels above the post show something else", rig.name);
+    });
+}
+
+/// A red block close below the surface is seen where the bent way of the light meets it and in no other place, also not above its far edge,
+/// where it hides the ground that one would see there.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_block_below_the_water_is_seen_once() {
+    Rig::each(module_path!(), "a_block_below_the_water_is_seen_once", |rig| {
+        let eye = Vec3::new(0.6, 3.0, 5.0);
+        let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, 0.0, 0.4)), 0.5, 2.0);
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+        let (middle, half) = (Vec3::new(0.0, -0.35, 0.0), Vec3::new(1.3, 0.3, 0.9));
+        stage.place(cube, middle, Quat::IDENTITY, half * 2.0, red);
+        stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+        stage.settle(&rig);
+        let surface = surface(&rig, &stage);
+        let shot = stage.shoot(&rig);
+        let is_red = |pixel: usize| shot.hdr[pixel].x > 1.0;
+        let meets = |pixel: usize| {
+            let p = place(&stage, pixel, surface[pixel].max(1.0e-9));
+            let down = (p - eye).normalize();
+            let side = Vec3::new(down.x, 0.0, down.z) / 1.333;
+            let way = side - Vec3::Y * (1.0 - side.length_squared()).sqrt();
+            let [one, other] = [-1.0, 1.0].map(|end| (middle + half * end - p) / way);
+            one.min(other).max_element() < one.max(other).min_element()
+        };
+        let [wide, high] = SIZE.map(|side| side as usize);
+        let (mut wrong, mut count) = ([0; 2], [0; 2]);
+        for y in 3..high - 3 {
+            for x in 3..wide - 3 {
+                let pixel = y * wide + x;
+                let want = meets(pixel);
+                // At the edge itself a pixel may show either.
+                if [pixel - 3, pixel + 3, pixel - 3 * wide, pixel + 3 * wide].iter().any(|beside| meets(*beside) != want) {
+                    continue;
+                }
+                count[usize::from(want)] += 1;
+                wrong[usize::from(want)] += usize::from(is_red(pixel) != want);
+            }
+        }
+        println!("{}: of {count:?} pixels beside and on the block {wrong:?} show the other", rig.name);
+        assert!(count.iter().all(|count| *count > 1_000), "{}: too little to see, {count:?}", rig.name);
+        assert!(wrong[0] * 1000 < count[0] && wrong[1] * 200 < count[1], "{}: {wrong:?} of {count:?} pixels are wrong", rig.name);
     });
 }
 
@@ -424,6 +643,7 @@ fn smoke_before_the_water_lies_over_it() {
         let changed = |hdr: &[Vec3]| hdr.iter().zip(&none).filter(|(a, b)| (**a - **b).abs().max_element() > 0.05).count();
         let [above, below] = [0.8, -2.0].map(|height| changed(&shoot(Some(height))));
         println!("{}: smoke above changes {above} pixels, below {below}", rig.name);
-        assert!(above > 500 && below * 20 < above, "{}", rig.name);
+        // After a second it is about half a metre wide and 0.7 m high, and a pixel is 5 cm wide there.
+        assert!(above > 140 && below * 20 < above, "{}", rig.name);
     });
 }

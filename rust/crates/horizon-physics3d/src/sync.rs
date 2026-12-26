@@ -5,7 +5,7 @@
 //! after a snapshot looks at all of them, and must find the same.
 
 use glam::{Affine3, Quat, Vec3};
-use horizon_nature::MadeOf;
+use horizon_nature::SurfaceType;
 use horizon_scene::{Component, Entity, EntityId, SeenChanges, World};
 use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType};
 use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
@@ -319,9 +319,11 @@ impl State {
             return;
         };
         let mut colliders = std::mem::take(&mut record.colliders);
+        let lies = record.lies.take();
         // The component may have changed since the last sync, and then it is safe to make them all again.
         let known = colliders.iter().any(|c| c.source == *source);
         let carried = record.carried;
+        self.note_risen(lies);
         for collider in colliders.iter_mut().filter(|c| !known || c.source == *source) {
             self.remove_collider(id, collider.handle.take(), carried);
         }
@@ -343,6 +345,7 @@ impl State {
         self.uneven.remove(&id);
         self.unheld.remove(&id);
         self.afloat.remove(&id);
+        self.note_risen(record.lies.take());
         if let Some(held) = record.joint.take() {
             self.let_go(held);
         }
@@ -418,6 +421,7 @@ impl State {
         }
         while record.colliders.len() > slot {
             let extra = record.colliders.pop().expect("there is one more");
+            self.note_risen(record.lies.take());
             self.remove_collider(id, extra.handle, record.carried);
         }
         if !self.is_broken(id) {
@@ -531,6 +535,7 @@ impl State {
             }
             return;
         }
+        self.note_risen(record.lies.take());
         // Something that grows asks for another shape in every tick, and nobody else may want the last one.
         self.outgrown |= old.is_some_and(|old| old.built.is_some());
         let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
@@ -542,7 +547,7 @@ impl State {
             if let Some(handle) = handle {
                 self.note_ground(handle, record.carried);
             }
-            let own = if let Source::Collider(collider) = &next.source { collider.made_of } else { MadeOf::Auto };
+            let own = if let Source::Collider(collider) = &next.source { collider.surface } else { SurfaceType::Auto };
             let kind = kind_of(world, kinds, id, own);
             next.friction = kind.map_or(USUAL_FRICTION, |kind| kind.facts().friction);
             if record.kind != Kind::Static {
@@ -550,7 +555,7 @@ impl State {
             }
             if record.kind == Kind::Dynamic {
                 // What nobody says the kind of is as light as wood, so that it floats and can be pushed.
-                next.weight = kind.unwrap_or(MadeOf::Wood).facts().density * next.volume;
+                next.weight = kind.unwrap_or(SurfaceType::Wood).facts().density * next.volume;
             }
             let friction = record.friction_of(&next);
             next.handle = Some(self.put_collider(record, &next.source, handle, shape, friction));

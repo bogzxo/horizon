@@ -45,7 +45,7 @@ fn busy_scene() -> (PhysicsWorld, Vec<horizon_physics2d::BodyHandle>) {
             Vec2::new(-150.0 + i as f32 * 37.0, 80.0 + i as f32 * 15.0),
         );
         set_restitution(&mut world, body, 0.25);
-        set_stops_flush(&mut world, body, i % 2 == 0);
+        set_character_contacts(&mut world, body, i % 2 == 0);
         rect(
             &mut world,
             body,

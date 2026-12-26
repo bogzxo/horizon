@@ -104,7 +104,7 @@ impl Yard {
                 let feet = ColliderShape::rectangle(Vec2::new(1.0, -1.0), Vec2::new(8.0, 1.5));
                 world.add_collider(hero, feet, ColliderRole::Sensor, "feet", false).unwrap();
                 let body = world.body_mut(hero).unwrap();
-                body.set_stops_flush(true);
+                body.set_character_contacts(true);
                 body.set_mass(1.0 + i as f32);
                 hero
             })
@@ -124,7 +124,7 @@ impl Yard {
             let run = if ((tick + i * 31) / 100).is_multiple_of(2) { 90.0 } else { -90.0 };
             let up = if (tick + i * 17).is_multiple_of(70) { 215.0 } else { body.velocity().y };
             body.set_velocity(Vec2::new(run, up));
-            body.set_passes_one_way((tick + i * 40) % 160 < 10);
+            body.set_ignore_one_way((tick + i * 40) % 160 < 10);
         }
         if tick == 330 {
             let blast = Vec2::new(480.0, 0.0);
@@ -283,7 +283,7 @@ fn only_layers_that_both_ask_for_meet() {
             let body = put(&mut world, BodyKind::Dynamic, Vec2::new(20.0, 12.0), boxed(Vec2::splat(10.0)));
             let record = world.body_mut(body).unwrap();
             record.set_filter(CollisionFilter { layer, mask, group });
-            record.set_stops_flush(flush);
+            record.set_character_contacts(flush);
             steps(&mut world, 60);
             let fell = at(&world, body).y < 0.0;
             assert_eq!(fell, falls, "layer {layer}, mask {mask}, group {group}, flush {flush}");
@@ -299,7 +299,7 @@ fn a_character_that_meets_another_stays_where_it_was() {
     let [one, other] = [0.0, 11.0].map(|x| {
         let body = put(&mut world, BodyKind::Dynamic, Vec2::new(x, 0.0), boxed(Vec2::splat(10.0)));
         let record = world.body_mut(body).unwrap();
-        record.set_stops_flush(true);
+        record.set_character_contacts(true);
         record.set_material(BodyMaterial { restitution: 0.5, ..record.material() });
         body
     });
@@ -320,7 +320,7 @@ fn a_ball_is_round() {
         put(&mut world, BodyKind::Static, Vec2::new(-50.0, -10.0), boxed(Vec2::new(50.0, 10.0)));
         let ball = ColliderShape::circle(Vec2::ZERO, 5.0);
         let ball = put(&mut world, BodyKind::Dynamic, Vec2::new(4.0, 6.0), ball);
-        world.body_mut(ball).unwrap().set_stops_flush(flush);
+        world.body_mut(ball).unwrap().set_character_contacts(flush);
         steps(&mut world, 1);
         // Its lowest point hangs over nothing, and it goes under the edge before it touches it.
         let mut lowest = f32::MAX;
@@ -343,7 +343,7 @@ fn a_crate_thrown_up_lands_on_a_one_way_platform() {
     steps(&mut world, 120);
     let y = at(&world, body).y;
     assert!((y - 25.0).abs() < 0.1, "it is at {y}");
-    world.body_mut(body).unwrap().set_passes_one_way(true);
+    world.body_mut(body).unwrap().set_ignore_one_way(true);
     steps(&mut world, 30);
     assert!(at(&world, body).y < 15.0, "it was let through and is at {}", at(&world, body));
 }
@@ -400,7 +400,7 @@ fn town() -> Yard {
     let heroes = (0..50)
         .map(|i| {
             let body = put(&mut world, BodyKind::Dynamic, place(i, 50) + Vec2::new(3.0, 20.0), boxed(Vec2::new(12.0, 20.0)));
-            world.body_mut(body).unwrap().set_stops_flush(true);
+            world.body_mut(body).unwrap().set_character_contacts(true);
             body
         })
         .collect();

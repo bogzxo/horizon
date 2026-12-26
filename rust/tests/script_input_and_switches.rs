@@ -129,12 +129,12 @@ behaviour Probe {
     var aimed: vec2 = vec2(0.0, 0.0);
     on ready { this.wait(); }
     on fixed_tick(dt) {
-        me.at = me.at + vec2(input.axis(move_x), input.axis(move_y)) * 60.0 * dt;
+        me.position = me.position + vec2(input.axis(move_x), input.axis(move_y)) * 60.0 * dt;
         if input.pressed(fire) { this.log += "fire "; }
         if input.pressed(jump) { this.log += "jump "; }
-        if input.held(interact) { me.at = me.at + vec2(0.0, 0.25); }
-        this.aimed = me.view.place(input.pointer()) ?? vec2(0.0, 0.0);
-        if input.held(fire) { me.at = me.at + this.aimed * 0.01; }
+        if input.held(interact) { me.position = me.position + vec2(0.0, 0.25); }
+        this.aimed = me.view.screen_to_world(input.pointer()) ?? vec2(0.0, 0.0);
+        if input.held(fire) { me.position = me.position + this.aimed * 0.01; }
     }
     func wait() { while true { let button = await input.next_button(); this.log += $"heard {button} "; await 200ms; } }
 }
@@ -302,7 +302,7 @@ fn every_component_has_a_switch_for_scripts() {
     names.retain(|name| !name.ends_with("3D") && name != "Transform2D");
     names.sort();
     names.dedup();
-    for known in ["Camera2DController", "Hitbox2D", "Collider2D", "CanvasLayer", "AudioSource2D"] {
+    for known in ["Camera2D", "Hitbox2D", "Collider2D", "CanvasLayer", "AudioSource2D"] {
         assert!(names.iter().any(|name| name == known), "no {known} in {names:?}");
     }
     let mut wrong = Vec::new();
@@ -321,7 +321,7 @@ behaviour Probe {
         let (mut host, mut world, report) = boot_with(script, &scene);
         if !report.is_clean() {
             // A map is nothing without its file, and there is none here.
-            assert!(name == "TileMap", "{name}: {report:?}");
+            assert!(name == "Tilemap2D", "{name}: {report:?}");
             continue;
         }
         for _ in 0..2 {
@@ -351,20 +351,20 @@ behaviour Probe(turn: angle = 1deg, wait: duration = 1s, breath: frames = 1fr, w
             return;
         }
         me.rotation = (me.rotation + this.turn) % 360deg;
-        me.lamp.aperture = lerp(me.lamp.aperture, 90deg, 0.5);
+        me.lamp.outer_angle = lerp(me.lamp.outer_angle, 90deg, 0.5);
         me.lamp.direction = move_toward(me.lamp.direction, 0deg, this.turn);
-        this.seen = $"{me.rotation} {this.wait} {this.breath} {me.lamp.aperture}";
+        this.seen = $"{me.rotation} {this.wait} {this.breath} {me.lamp.outer_angle}";
     }
 }
 "#;
     let scene = "scene 2d
-entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, aperture: 30deg }, Probe probe { turn: 40deg, wait: 0.5s, breath: 4fr } }";
+entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, outer_angle: 30deg }, Probe probe { turn: 40deg, wait: 0.5s, breath: 4fr } }";
     let (mut host, mut world) = boot(SCRIPT, scene);
     let hero = world.find("Hero").unwrap();
     let step = |host: &mut GameplayHost, world: &mut World| host.step(world, DT, &TickInput::default()).unwrap();
     let lamp = |world: &World| {
         let lamp = &world.get::<SceneLight2D>(hero).unwrap().0;
-        (lamp.direction.to_degrees().round(), lamp.aperture.to_degrees().round())
+        (lamp.direction.to_degrees().round(), lamp.outer_angle.to_degrees().round())
     };
     let seen = |host: &GameplayHost| host.script_field(hero, "probe", "seen");
     step(&mut host, &mut world);
@@ -392,7 +392,7 @@ entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, aperture: 30de
     // A scene with a number alone.
     let old = SceneSpec::parse("scene 2d\nentity Hero { rotation: 90 }").unwrap_err().to_string();
     assert!(old.contains("as 90deg"), "{old}");
-    let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { aperture: 45 } }");
+    let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { outer_angle: 45 } }");
     assert!(format!("{report:?}").contains("as 45deg"), "{report:?}");
     let (mut host, mut world) = boot(SCRIPT, "scene 2d\nentity Hero { Light2D lamp {}, Probe probe { turn: 45 } }");
     let failed = host.step(&mut world, DT, &TickInput::default()).unwrap_err().to_string();

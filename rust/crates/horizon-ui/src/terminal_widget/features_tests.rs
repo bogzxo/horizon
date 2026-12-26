@@ -188,7 +188,7 @@ fn a_view_with_folds_in_it_never_runs_out_of_rows_at_its_bottom() {
     let history = widget.source().scrollback_len();
     let total = history + widget.source().rows();
     let palette = TerminalPalette::from_theme(&Theme::default());
-    let mut at_every_scroll = |widget: &mut TerminalWidget, what: &str| {
+    let at_every_scroll = |widget: &mut TerminalWidget, what: &str| {
         let mut brought_back = 0;
         for scrolled in 0..=history {
             widget.scrolled = scrolled;

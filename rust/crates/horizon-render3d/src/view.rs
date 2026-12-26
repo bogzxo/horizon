@@ -160,7 +160,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         instance_count: inputs.instance_count,
         page_capacity: inputs.page_capacity,
         sw_max_px: inputs.sw_max_px,
-        detail: [falloff(view.settings.detail_distance), 1.0 + fade, 0.0, 0.0],
+        detail: [falloff(view.settings.lod_distance), 1.0 + fade, 0.0, 0.0],
         wind: GpuWind::zeroed(),
         wind_before: GpuWind::zeroed(),
         glow: [1.0, 0.0, 0.0, 0.0],
@@ -182,7 +182,7 @@ fn travel(view: &View3D) -> u32 {
     ((step * crate::trial::LOOK_AHEAD.get()).min(MOST_TRAVEL) * 4.0).ceil() as u32
 }
 
-/// `GpuView::detail` for a [`Settings3D::detail_distance`](crate::Settings3D::detail_distance).
+/// `GpuView::detail` for a [`Settings3D::lod_distance`](crate::Settings3D::lod_distance).
 pub(crate) fn falloff(distance: f32) -> f32 {
     if distance > 0.0 { 1.0 / distance.max(1e-3) } else { 0.0 }
 }

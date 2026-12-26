@@ -356,7 +356,7 @@ pub struct TextOptions {
     pub direction: TextDirection,
     /// Multiplier of the natural line height, the extra space is split above and below.
     pub line_spacing: f32,
-    /// Width of a tab in space characters of the primary font.
+    /// How far apart the tab stops are, in space characters of the primary font. A tab reaches to the next one.
     pub tab_width: f32,
 }
 impl Default for TextOptions {
@@ -1642,12 +1642,22 @@ impl<'f> Shaper<'f> {
                 Some(&info.levels)
             };
         let atoms = self.atoms(para_text, levels);
-        let tab = options.tab_width * self.space;
+        let tab = f64::from(options.tab_width * self.space);
+        // How far the text reaches that is summed up, and how many units that are.
+        let (mut reached, mut summed) = (0f64, 0);
         let mut i = 0;
         while i < atoms.len() {
             let first = &atoms[i];
             if first.kind != AtomKind::Text {
-                let advance = if first.kind == AtomKind::Tab { tab } else { 0. };
+                let advance = if first.kind == AtomKind::Tab && tab > 0. {
+                    reached += para.units[summed..].iter().map(|unit| f64::from(unit.advance)).sum::<f64>();
+                    summed = para.units.len();
+                    // Text that ends at a stop can come out a hair before it.
+                    let next = (reached / tab + 0.01).floor() + 1.;
+                    (next * tab - reached) as f32
+                } else {
+                    0.
+                };
                 let at = para.glyphs.len();
                 para.units.push(Unit {
                     range: range.start + first.range.start..range.start + first.range.end,
@@ -2042,8 +2052,9 @@ impl Font {
                     .iter()
                     .rposition(|u| !u.space)
                     .map_or(0, |last| last + 1);
-                let content: f32 = slice[..trailing_from].iter().map(|u| u.advance).sum();
-                let trailing: f32 = slice[trailing_from..].iter().map(|u| u.advance).sum();
+                // In f32 the width of a line with tens of thousands of letters would be off by whole letters.
+                let sum = |units: &[Unit]| units.iter().map(|u| f64::from(u.advance)).sum::<f64>() as f32;
+                let (content, trailing) = (sum(&slice[..trailing_from]), sum(&slice[trailing_from..]));
                 let mut m = primary;
                 for u in slice.iter().filter(|u| !u.glyphs.is_empty()) {
                     let f = shaper.metrics[u.face as usize];
@@ -2104,7 +2115,7 @@ impl Font {
                     }
                 })
                 .collect();
-            let mut pen = if para.rtl { x - line.trailing } else { x };
+            let mut pen = f64::from(if para.rtl { x - line.trailing } else { x });
             let glyph_start = result.glyphs.len();
             let cluster_start = result.clusters.len();
             for i in visual_order(&levels) {
@@ -2114,13 +2125,13 @@ impl Font {
                     &mut result.clusters,
                     text,
                     u.range.clone(),
-                    pen,
+                    pen as f32,
                     u.advance,
                     rtl,
                     line_index,
                     (!u.glyphs.is_empty()).then(|| (&*faces[u.face as usize], px)),
                 );
-                let mut gx = pen;
+                let mut gx = pen as f32;
                 for g in &para.glyphs[u.glyphs.clone()] {
                     result.glyphs.push(PositionedGlyph {
                         index: g.index,
@@ -2133,7 +2144,7 @@ impl Font {
                     });
                     gx += g.advance;
                 }
-                pen += u.advance;
+                pen += f64::from(u.advance);
             }
             result.clusters[cluster_start..].sort_by_key(|c| c.range.start);
             let range = match (units.first(), units.last()) {

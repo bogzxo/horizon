@@ -1975,6 +1975,12 @@ pub fn rank_match(text: &str, typed: &str) -> Option<i32> {
     None
 }
 
+/// Whether somebody typed all of a row, which then comes before the longer ones that only begin with it.
+pub fn is_exact_match(text: &str, typed: &str) -> bool {
+    let typed = typed.trim();
+    said_of(text).eq_ignore_ascii_case(typed) || text.eq_ignore_ascii_case(typed)
+}
+
 pub fn matches_query(text: &str, typed: &str) -> bool {
     let query = typed.trim();
     if query.is_empty() || contains_ignore_ascii_case(text, query) {
@@ -2490,7 +2496,8 @@ impl ChooserState {
         ranked.sort_by(|a, b| {
             let ca = &self.all_items[a.0];
             let cb = &self.all_items[b.0];
-            (ca.demoted as u8, a.1, a.2).cmp(&(cb.demoted as u8, b.1, b.2))
+            let is_longer = |choice: &Choice| !is_exact_match(&choice.display_text(), &query);
+            (ca.demoted, a.1, is_longer(ca), a.2).cmp(&(cb.demoted, b.1, is_longer(cb), b.2))
         });
 
         // Recent-first when no prefix/for default list.
@@ -2760,6 +2767,17 @@ mod tests {
         assert_eq!(res, MenuKeyResult::Picked(13));
         assert_eq!(picked, Some(13));
         assert!(!ctl.state.is_open());
+    }
+
+    #[test]
+    fn what_is_typed_whole_comes_before_longer_names() {
+        let rows = ["combo-sound", "combo", "main"].map(|name| Choice::new(name, name));
+        let mut chooser = ChooserState::new(rows.to_vec());
+        chooser.set_query("combo");
+        assert_eq!(chooser.selected_choice().map(|choice| choice.text.as_str()), Some("combo"));
+        chooser.set_query("com");
+        assert_eq!(chooser.selected_choice().map(|choice| choice.text.as_str()), Some("combo-sound"));
+        assert!(is_exact_match("Git: Fetch", "fetch") && !is_exact_match("Git: Fetch All", "fetch"));
     }
 
     #[test]

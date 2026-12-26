@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 
 use crate::contacts::{Contacts, Pair};
 use crate::floats::Afloat;
+use crate::ground::GroundLog;
 use crate::shapes::{Built, ShapeKey, ShapeRegistry};
 use crate::solver::{Kind, Record, Sim, State};
 use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
@@ -60,6 +61,8 @@ struct Out<'a> {
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
+    ground: Option<Vec<(Vec3, Vec3)>>,
+    laid: Option<Vec<(Vec3, Vec3)>>,
     /// The only place with shapes in it.
     colliders: &'a ColliderSet,
 }
@@ -89,6 +92,8 @@ struct In {
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
+    ground: Option<Vec<(Vec3, Vec3)>>,
+    laid: Option<Vec<(Vec3, Vec3)>>,
     colliders: ColliderSet,
 }
 
@@ -136,6 +141,8 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
+        ground: state.ground.untold(),
+        laid: state.laid.untold(),
         colliders: &sim.colliders,
     };
     content.serialize(&mut writer).expect("every length in the state is known");
@@ -235,6 +242,8 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         strikes: read.strikes,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
+        ground: GroundLog::again(read.ground),
+        laid: GroundLog::again(read.laid),
         ..Default::default()
     };
     Ok((state, read.gravity))

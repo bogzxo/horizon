@@ -81,13 +81,17 @@ pub(super) fn sky_lux(environment: &GpuEnvironment, share: [f32; 3]) -> f32 {
     }
 }
 
+/// The ambient light on level ground, in lux.
+pub(super) fn ambient_lux(environment: &GpuEnvironment, share: [f32; 3]) -> f32 {
+    of(environment.ambient, share) * std::f32::consts::PI
+}
+
 /// How many stops darker the picture gets by them. The exposure would take a storm for a clear day otherwise.
 pub(super) fn darker(shares: &LightShares, environment: &GpuEnvironment) -> f32 {
     let high = -environment.sun_direction[1];
     let sun = |share: [f32; 3]| of(environment.sun_color, share) * high.max(0.0);
     let sky = |share: [f32; 3]| sky_lux(environment, share);
-    let around = |share: [f32; 3]| of(environment.ambient, share) * std::f32::consts::PI;
-    let all = |shares: &LightShares| sun(shares.sun) + sky(shares.sky) + around(shares.sky);
+    let all = |shares: &LightShares| sun(shares.sun) + sky(shares.sky) + ambient_lux(environment, shares.sky);
     let (before, now) = (all(&LightShares::ALL), all(shares));
     if before <= 0.0 || now <= 0.0 {
         return 0.0;

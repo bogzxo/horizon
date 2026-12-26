@@ -250,6 +250,7 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
             }
         },
         "definition": { "dynamicRegistration": false, "linkSupport": true },
+        "declaration": { "dynamicRegistration": false, "linkSupport": true },
         "typeDefinition": { "dynamicRegistration": false, "linkSupport": true },
         "implementation": { "dynamicRegistration": false, "linkSupport": true },
         "selectionRange": off(),
@@ -273,7 +274,7 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
             "isPreferredSupport": true,
             "disabledSupport": true,
             "codeActionLiteralSupport": {
-                "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"] }
+                "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
             }
         }
     });
@@ -304,6 +305,8 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
         // csharp-ls says where a name of the framework is declared (a csharp:/ place, its source
         // decompiled) only to a client that says it can open one
         "experimental": { "csharp": { "metadataUris": true } },
+        // A server that reads a project says how far it is
+        "window": { "workDoneProgress": true },
         "workspace": workspace,
     })
 }
@@ -371,6 +374,37 @@ pub struct Said {
     pub warning: bool,
 }
 
+/// Something a server is at work on and how far it is (`$/progress`), such as reading a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    token: Value,
+    pub title: String,
+    /// What it is at now, `12/80 (serde)`. Empty when the server doesn't say.
+    pub message: String,
+    pub percentage: Option<u8>,
+}
+
+impl std::fmt::Display for Progress {
+    /// Short enough for a status bar: `Indexing 45%`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = [&self.title, &self.message].into_iter().find(|text| !text.is_empty());
+        let what = what.map_or("Working", String::as_str);
+        match what.char_indices().nth(MAX_PROGRESS_CHARS) {
+            Some((end, _)) => write!(f, "{}\u{2026}", what[..end].trim_end())?,
+            None => f.write_str(what)?,
+        }
+        match self.percentage {
+            Some(share) => write!(f, " {share}%"),
+            None => Ok(()),
+        }
+    }
+}
+
+const MAX_PROGRESS_CHARS: usize = 40;
+
+/// The most work of one server that is kept, for one that never says when it is done.
+const MAX_PROGRESS: usize = 32;
+
 /// What a server said changed and wants asked for again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Refresh {
@@ -406,6 +440,12 @@ pub enum FileChange {
     Deleted = 3,
 }
 
+/// The one way of several to write the address of a file. A server may answer about `file:///c%3A/a.rs` or `file:///c:/a.rs`
+/// when it was told of `file:///C:/a.rs`.
+fn as_written_here(uri: &str) -> String {
+    path_from_uri(uri).map_or_else(|| uri.to_owned(), |path| file_uri(&path))
+}
+
 #[derive(Debug)]
 pub struct LanguageSession {
     options: ClientOptions,
@@ -417,6 +457,7 @@ pub struct LanguageSession {
     edits: VecDeque<EditRequest>,
     questions: VecDeque<Question>,
     said: VecDeque<Said>,
+    progress: Vec<Progress>,
     refreshes: VecDeque<Refresh>,
     registrations: Vec<Registration>,
     waiting_questions: HashMap<u64, Vec<Value>>,
@@ -437,6 +478,7 @@ impl LanguageSession {
             edits: VecDeque::new(),
             questions: VecDeque::new(),
             said: VecDeque::new(),
+            progress: Vec::new(),
             refreshes: VecDeque::new(),
             registrations: Vec::new(),
             waiting_questions: HashMap::new(),
@@ -521,6 +563,11 @@ impl LanguageSession {
                     });
                 }
             }
+            "$/progress" => {
+                if let Some(params) = params {
+                    self.take_progress(params);
+                }
+            }
             // serve-d's word on how an install it was asked for is going
             "coded/logInstall" => {
                 if let Some(line) = params.and_then(Value::as_str).filter(|l| !l.is_empty()) {
@@ -532,6 +579,52 @@ impl LanguageSession {
             }
             _ => {}
         }
+    }
+
+    fn take_progress(&mut self, params: &Value) {
+        let (Some(token), Some(value)) = (params.get("token"), params.get("value")) else {
+            return;
+        };
+        let text = |key: &str| {
+            let text = value.get(key).and_then(Value::as_str)?;
+            Some(text.trim().to_owned())
+        };
+        let percentage = value.get("percentage").and_then(Value::as_f64);
+        let percentage = percentage.map(|share| share.clamp(0.0, 100.0) as u8);
+        let known = self.progress.iter().position(|work| work.token == *token);
+        match value.get("kind").and_then(Value::as_str) {
+            Some("begin") => {
+                known.map(|at| self.progress.remove(at));
+                if self.progress.len() == MAX_PROGRESS {
+                    self.progress.remove(0);
+                }
+                self.progress.push(Progress {
+                    token: token.clone(),
+                    title: text("title").unwrap_or_default(),
+                    message: text("message").unwrap_or_default(),
+                    percentage,
+                });
+            }
+            // What it doesn't say again is as before
+            Some("report") => {
+                if let Some(work) = known.and_then(|at| self.progress.get_mut(at)) {
+                    work.percentage = percentage.or(work.percentage);
+                    if let Some(message) = text("message") {
+                        work.message = message;
+                    }
+                }
+            }
+            Some("end") => {
+                known.map(|at| self.progress.remove(at));
+            }
+            _ => {}
+        }
+    }
+
+    /// What the server is at work on, `None` while it only waits for questions. Of several things the one that began
+    /// last.
+    pub fn progress(&self) -> Option<&Progress> {
+        self.progress.last()
     }
 
     /// Takes in a diagnostics report, either published by the server or pulled by the client. One
@@ -555,7 +648,7 @@ impl LanguageSession {
         let list = params.get("diagnostics").cloned().unwrap_or(Value::Null);
         // Kept as the server said them, for asking it what fixes there are
         self.raw_diagnostics
-            .insert(uri.to_owned(), list.as_array().cloned().unwrap_or_default());
+            .insert(file_uri(&path), list.as_array().cloned().unwrap_or_default());
         self.published.push_back(PublishedDiagnostics {
             uri: uri.to_owned(),
             path,
@@ -581,13 +674,14 @@ impl LanguageSession {
 
     /// What the server last said is wrong with a file, as it said it, for asking what fixes there are.
     pub fn raw_diagnostics(&self, uri: &str) -> &[Value] {
-        self.raw_diagnostics.get(uri).map_or(&[], Vec::as_slice)
+        self.raw_diagnostics.get(&as_written_here(uri)).map_or(&[], Vec::as_slice)
     }
 
     /// Forgets what was said of a file that was closed.
     pub fn forget(&mut self, uri: &str) {
-        self.raw_diagnostics.remove(uri);
-        self.published.retain(|report| report.uri != uri);
+        let uri = as_written_here(uri);
+        self.raw_diagnostics.remove(&uri);
+        self.published.retain(|report| as_written_here(&report.uri) != uri);
     }
 
     pub fn take_said(&mut self) -> Option<Said> {
@@ -642,6 +736,7 @@ impl LanguageSession {
         self.waiting_edits.clear();
         self.questions.clear();
         self.edits.clear();
+        self.progress.clear();
     }
 
     /// A request of the server's answered on the spot where it can be: its settings when it asks
@@ -1016,4 +1111,57 @@ pub fn glob_matches(pattern: &str, path: &str, base: Option<&str>) -> bool {
         let path_segments: Vec<&str> = target.trim_start_matches('/').split('/').collect();
         match_segments(&pattern_segments, &path_segments)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rust-analyzer writes the drive in lower case, others escape its colon. What they said was wrong has to go along when
+    /// they are asked for fixes.
+    #[test]
+    fn what_is_wrong_with_a_file_is_known_however_the_server_writes_its_address() {
+        let mut session = LanguageSession::new(ClientOptions::new("server", "rust", "/project"));
+        let here = file_uri("C:/project/a b.rs");
+        let mut ways = vec!["file:///C%3A/project/a%20b.rs", "file:///C:/project/a%20b.rs"];
+        if cfg!(windows) {
+            ways.extend(["file:///c:/project/a%20b.rs", "file:///c%3A/project/a%20b.rs"]);
+        }
+        for (count, way) in ways.into_iter().enumerate() {
+            let wrong = vec![json!({ "message": way }); count + 1];
+            assert!(session.publish(&json!({ "uri": way, "diagnostics": wrong })), "{way}");
+            assert_eq!(session.raw_diagnostics(&here), wrong, "{way}");
+            session.forget(&here);
+            assert!(session.raw_diagnostics(&here).is_empty() && session.take_diagnostics().is_none(), "{way}");
+        }
+    }
+
+    #[test]
+    fn the_work_of_a_server_is_known_until_it_is_done() {
+        let mut session = LanguageSession::new(ClientOptions::new("server", "rust", "/project"));
+        assert_eq!(client_capabilities(session.options())["window"]["workDoneProgress"], true);
+        let mut says = |token: Value, value: Value| {
+            session.handle_notification("$/progress", Some(&json!({ "token": token, "value": value })));
+            session.progress().map(ToString::to_string)
+        };
+        assert_eq!(says(json!(1), json!({ "kind": "report", "percentage": 3 })), None, "it never began");
+        assert_eq!(says(json!(1), json!({ "kind": "begin", "title": "Loading" })).as_deref(), Some("Loading"));
+        let begins = json!({ "kind": "begin", "title": "Indexing", "percentage": 0 });
+        assert_eq!(says(json!("index"), begins).as_deref(), Some("Indexing 0%"));
+        let goes_on = json!({ "kind": "report", "message": "12/80 (serde)", "percentage": 15.7 });
+        assert_eq!(says(json!("index"), goes_on).as_deref(), Some("Indexing 15%"));
+        let more = json!({ "kind": "report", "message": "13/80 (syn)" });
+        assert_eq!(says(json!("index"), more).as_deref(), Some("Indexing 15%"), "the share is as before");
+        assert_eq!(says(json!("index"), json!({ "kind": "end" })).as_deref(), Some("Loading"));
+        assert_eq!(says(json!(1), json!({ "kind": "end" })), None);
+
+        let long = json!({ "kind": "begin", "title": "", "message": "\u{e4}".repeat(90) });
+        assert_eq!(says(json!(2), long), Some("\u{e4}".repeat(40) + "\u{2026}"));
+        for token in 0..100 {
+            says(json!(token), json!({ "kind": "begin", "title": "Again" }));
+        }
+        assert_eq!(session.progress.len(), MAX_PROGRESS);
+        session.abandon_waiting();
+        assert_eq!(session.progress(), None);
+    }
 }

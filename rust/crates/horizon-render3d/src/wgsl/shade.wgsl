@@ -101,9 +101,12 @@ fn tilt(texel: vec4<f32>, strength: f32) -> vec3<f32> {
 /// normals of a texel point apart: one less the root of what their mean lacks to a length of 1 (Toksvig 2005).
 /// Blocks miss a value by a step or so, which alone would take the shine off something polished. That much isn't counted, and
 /// as it goes off the square nothing worth mentioning is missing from real bumps.
-fn widened(roughness: f32, kept: f32, strength: f32) -> f32 {
+fn lost_bumps(kept: f32, strength: f32) -> f32 {
     const STEP = 1.5 / 255.0;
-    let lost = max((1.0 - kept) * (1.0 - kept) - STEP * STEP, 0.0) * strength * strength;
+    return max((1.0 - kept) * (1.0 - kept) - STEP * STEP, 0.0) * strength * strength;
+}
+fn widened(roughness: f32, kept: f32, strength: f32) -> f32 {
+    let lost = lost_bumps(kept, strength);
     let squared = roughness * roughness;
     return min(sqrt(sqrt(squared * squared + 2.0 * lost)), 1.0);
 }
@@ -197,6 +200,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     var g: GBuffer;
     g.normal = s.normal;
     g.occlusion = 1.0;
+    var bumps = 0.0;
     if kind == PROTOTYPE {
         var place = s.position + view.camera_pos;
         var right = s.position_dx;
@@ -225,6 +229,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             let orm = sample_surface(DATA_MAP, material.orm_map, m, s, vec4<f32>(1.0));
             g.occlusion = 1.0 + material.occlusion * (orm.r - 1.0);
             g.roughness = roughness_of(material, orm);
+            bumps = lost_bumps(select(1.0, orm.a, has_map(material.normal_map)), material.normal_scale);
             g.metallic = material.metallic * orm.b;
             g.normal = mapped_normal(material, m, s);
         }
@@ -234,7 +239,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
-    fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), dry_inside(material)), s.to_eye);
+    fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
 }
 
 @compute @workgroup_size(8, 8)

@@ -15,7 +15,7 @@ use blake3::Hasher;
 use glam::Vec3;
 
 use super::{
-    AssetPath, BlockCollider3D, BlockCsg3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, NaniteMesh3D,
+    AssetPath, BlockCollider3D, BlockCsg3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Mesh3D,
     PrototypeBlock3D, RigidBody3D,
 };
 use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
@@ -80,7 +80,7 @@ impl MeshShapes3D {
     }
 }
 
-/// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `NaniteMesh3D` of `asset` collide, from the
+/// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `Mesh3D` of `asset` collide, from the
 /// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
     let (key, shape) = shape_of_mesh(mesh);
@@ -92,7 +92,7 @@ pub(crate) fn wanted_of_meshes(world: &World) -> HashMap<AssetPath, Vec<(Vec3, b
     let mut wanted = HashMap::<AssetPath, Vec<_>>::new();
     for (id, entity) in world.iter() {
         let collider = first::<Collider3D>(world, entity).filter(|collider| takes_shape(collider));
-        let (Some(collider), Some(mesh)) = (collider, first::<NaniteMesh3D>(world, entity)) else { continue };
+        let (Some(collider), Some(mesh)) = (collider, first::<Mesh3D>(world, entity)) else { continue };
         let Some(pose) = world_pose(world, id) else { continue };
         let falls = first::<RigidBody3D>(world, entity).is_some_and(|body| body.kind == BodyKind3D::Dynamic)
             && first::<CharacterBody3D>(world, entity).is_none();
@@ -199,7 +199,7 @@ fn tree(world: &World, entity: &Entity, block: &PrototypeBlock3D, solid: bool) -
     let mut tree = BlockTree::new(block.spec(), &block.material);
     for (_, entity, block, operation) in parts(world, entity) {
         let joined = operation == CsgOperation::Union;
-        if solid && joined && !block.collide {
+        if solid && joined && !block.collision {
             continue;
         }
         tree.parts.push(BlockPart {
@@ -377,7 +377,7 @@ fn find(world: &World, known: &mut MeshShapes3D, ids: &[EntityId]) -> Found {
             shaped |= is::<Collider3D>(&info) && world.component::<Collider3D>(info.id).is_some_and(takes_shape);
         }
         // A hole is nothing to walk into, and a part is walked into with the block it belongs to.
-        let solid = whole.filter(|block| block.collide && block.csg != BlockCsg3D::Subtract);
+        let solid = whole.filter(|block| block.collision && block.csg != BlockCsg3D::Subtract);
         let wanted = block.filter(|_| solid.is_some() || shaped);
         let cut = wanted.and(whole).filter(|_| parts(world, entity).next().is_some());
         let key = if let Some(block) = cut {
@@ -407,7 +407,7 @@ fn find(world: &World, known: &mut MeshShapes3D, ids: &[EntityId]) -> Found {
         if !shaped {
             continue;
         }
-        let geometry = match first::<NaniteMesh3D>(world, entity) {
+        let geometry = match first::<Mesh3D>(world, entity) {
             Some(mesh) => known.get(&mesh.asset),
             None if key.is_some() || cut.is_some() => key,
             // Whoever made it has filled it in.

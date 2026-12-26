@@ -18,6 +18,10 @@
 //! With `light` the light before all of that is saved too, in cd/m² and as three floats for each pixel, the mean of
 //! `samples` frames that differ by a part of a pixel. Each `region=` then says how bright it is.
 //!
+//! With `as_before` models are drawn as in all pictures and times of this program until 25 December 2026, which wasn't as in a game: no
+//! light came through leaves, no glass was full, far leaves were coarser, and small ones without holes never went to the compute
+//! rasteriser. The difference says what that makes in time.
+//!
 //! With `walk` it goes the show's walk instead, in every light or in the one that `only` names. The walk is the same
 //! steps each time, so two runs can be compared: `walk_<light>_<backend>.csv` has the time and the triangles of each
 //! step. `every=100` also saves a picture of each hundredth step.
@@ -105,6 +109,7 @@ struct Options {
     film: bool,
     light: bool,
     anew: bool,
+    as_before: bool,
     parts: Parts,
 }
 
@@ -136,6 +141,7 @@ fn options() -> Outcome<Options> {
         film: false,
         light: false,
         anew: false,
+        as_before: false,
         parts: Parts::default(),
     };
     for arg in args {
@@ -147,6 +153,7 @@ fn options() -> Outcome<Options> {
             None if arg == "film" => options.film = true,
             None if arg == "light" => options.light = true,
             None if arg == "anew" => options.anew = true,
+            None if arg == "as_before" => options.as_before = true,
             None if arg == "dx12" => options.vulkan = false,
             Some(("show", file)) => options.show = file.into(),
             Some(("only", name)) => options.only = Some(name.into()),
@@ -203,7 +210,7 @@ fn main() -> Outcome<()> {
         println!("everything is cooked after {:.1} s", start.elapsed().as_secs_f32());
         return Ok(());
     }
-    let mut stage = Stage::new(options.vulkan, &options.project, &show, options.anew)?;
+    let mut stage = Stage::new(options.vulkan, &options.project, &show, options.anew, options.as_before)?;
     println!("{}: ready after {:.1} s", stage.name, start.elapsed().as_secs_f32());
     println!("{} triangles in all shapes, {} lamps", stage.shape_triangles(), show.lamps.len());
     if let Some(wet) = options.wet {

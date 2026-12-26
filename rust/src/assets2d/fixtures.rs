@@ -16,13 +16,13 @@ pub const CATALOG: &str = r#"let scenes = [
 pub const SPAWN_SCENE: &str = r#"scene 2d
 namespace Arena;
 entity Spawns {
-    at: (100, 10),
+    position: (100, 10),
     entity Two {
-        at: (80, 0),
+        position: (80, 0),
         SpawnPoint2D spawn { slot: 1, facing: -5 },
     },
     entity One {
-        at: (-80, 0),
+        position: (-80, 0),
         SpawnPoint2D spawn { slot: 0, facing: 1 },
     },
 }

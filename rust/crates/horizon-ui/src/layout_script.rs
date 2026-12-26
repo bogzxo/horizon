@@ -42,7 +42,7 @@ use scripted::ScriptedView;
 use widgets::{Ink, Styled};
 
 pub use document::{
-    LayoutDocument, LayoutScope, LayoutTree, Preview, Reading, TreePart, is_layout_document,
+    Design, LayoutDocument, LayoutScope, LayoutTree, Preview, Reading, TreePart, is_layout_document,
 };
 pub use property_help::{
     EVENT_PROPERTIES, KINDS, describe as describe_property, kind_properties,
@@ -274,6 +274,10 @@ fn run_script(
             LayoutDocument::parse(&source).map(std::sync::Arc::new)
         };
         let tree = LayoutDocument::parse(source)?.preview(&files)?;
+        // It only means something for a layout that is the whole module, not one made inside a template.
+        if host.default_parent.is_none() {
+            host.design = tree.design.map(|design| (design.size, design.fit));
+        }
         return host.make_tree(&tree);
     }
     runtime.set_handle_properties(true);

@@ -56,9 +56,9 @@ impl Sways for Wind {
     }
 
     fn table(&self) -> GpuWind {
-        // The second one makes the number of a gust 1 where it is as strong as usual.
+        // The second one makes the number of a gust 1 where it is as strong as usual. The third is metres a second on average.
         let usual = self.strength() * USUAL * FULL as f32;
-        let about = [grain(), if usual > 0.0 { 1.0 / usual } else { 0.0 }, 0.0, 0.0];
+        let about = [grain(), if usual > 0.0 { 1.0 / usual } else { 0.0 }, self.speed().length(), 0.0];
         // The map of the gusts takes a fifth of a millisecond, and in calm air nothing in it moves anything.
         if !self.blows() {
             return GpuWind { about, ..Zeroable::zeroed() };

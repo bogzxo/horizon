@@ -457,7 +457,7 @@ impl Kit {
         let around = make_texture(gpu, "around the water", around_size, layers, HDR_FORMAT, usage);
         let all_around = whole(&around);
         let tables = whole(&self.tables);
-        let nothing_above = whole(&make_texture(gpu, "nothing covers the water", [1; 2], [1; 2], TextureFormat::R32Float, TextureUsages::empty()));
+        let nothing_above = part(&make_texture(gpu, "nothing covers the water", [1; 2], [1; 2], TextureFormat::R32Float, TextureUsages::empty()), 0, 0);
         let [last_rings, next_rings] = self.rings.each_ref().map(|rings| part(rings, 0, 0));
         let (waters, rings) = (Input::of::<GpuWaters>(gpu), Input::of::<[GpuRing; MOST_RINGS]>(gpu));
         let inputs = Input::of::<LightingInputs>(gpu);

@@ -4,8 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use glam::Vec3;
 use horizon_mesh3d::rig::{Joint, Rig};
 use serde::{Deserialize, Serialize};
+
+use crate::mapping::{ByHand, Mapping};
+use crate::{at_rest, place};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Side {
@@ -61,6 +65,23 @@ impl Role {
         Self::Foot(Side::Left),
         Self::Foot(Side::Right),
     ];
+
+    /// The same on the other side. What is in the middle has none.
+    pub fn mirrored(&self) -> Option<Self> {
+        let other = |side: &Side| if *side == Side::Left { Side::Right } else { Side::Left };
+        Some(match self {
+            Self::Hips | Self::Spine(_) | Self::Neck(_) | Self::Head => return None,
+            Self::Clavicle(side) => Self::Clavicle(other(side)),
+            Self::UpperArm(side) => Self::UpperArm(other(side)),
+            Self::LowerArm(side) => Self::LowerArm(other(side)),
+            Self::Hand(side) => Self::Hand(other(side)),
+            Self::Finger(side, finger, number) => Self::Finger(other(side), *finger, *number),
+            Self::UpperLeg(side) => Self::UpperLeg(other(side)),
+            Self::LowerLeg(side) => Self::LowerLeg(other(side)),
+            Self::Foot(side) => Self::Foot(other(side)),
+            Self::Toes(side) => Self::Toes(other(side)),
+        })
+    }
 
     /// How a file writes it: `left_upper_arm`, `spine_1`, `right_index_2`.
     pub fn id(&self) -> String {
@@ -153,7 +174,7 @@ enum Word {
     Neck,
     Head,
     Clavicle(Side),
-    /// The collarbone, or the upper arm if there is a collarbone or an elbow by name.
+    /// The collarbone, or the upper arm if none is called that.
     Shoulder(Side),
     UpperArm(Side),
     LowerArm(Side),
@@ -170,8 +191,29 @@ enum Word {
 }
 
 impl Body {
-    /// By the names of the joints. What isn't found is missing from it.
+    /// By the names of the joints, and what they don't say by where the joints lie. What isn't found is missing from it.
+    /// [`Mapping`](crate::Mapping) also says how each was found.
     pub fn of(rig: &Rig) -> Self {
+        Mapping::of(rig, &ByHand::new()).body
+    }
+
+    /// Whether it goes on four legs, like a horse. It has all the parts, but nothing made for a person fits it.
+    pub fn has_four_legs(&self, rig: &Rig) -> bool {
+        let places: Vec<Vec3> = at_rest(&rig.joints).iter().map(|place| place.translation.into()).collect();
+        place::has_four_legs(&places, self)
+    }
+
+    /// Which way it looks at rest, by which of its legs is the left one. `None` without two legs.
+    pub fn front(&self, rig: &Rig) -> Option<Vec3> {
+        let places = at_rest(&rig.joints);
+        let front = place::front(|role| self.get(role).map(|joint| places[joint].translation.into()))?;
+        // Files look along an axis, and hardly any has both thighs at the very same depth.
+        let nearest = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].into_iter().find(|axis| axis.dot(front) > 0.95);
+        Some(nearest.unwrap_or(front))
+    }
+
+    /// Only by the names, whether or not a hand hangs on its arm.
+    pub(crate) fn by_name(rig: &Rig) -> Self {
         let joints = &rig.joints;
         let words: Vec<Option<Word>> = joints.iter().map(|joint| word_of(&joint.name)).collect();
         let has = |wanted: Word| words.contains(&Some(wanted));
@@ -199,7 +241,8 @@ impl Body {
                 }
                 Some(Word::Head) => Role::Head,
                 Some(Word::Clavicle(side)) => Role::Clavicle(side),
-                Some(Word::Shoulder(side)) if has(Word::UpperArm(side)) => Role::Clavicle(side),
+                // What is the collarbone on one side is it on the other too, even if the arm there is called something else.
+                Some(Word::Shoulder(side)) if SIDES.into_iter().any(|side| has(Word::UpperArm(side))) => Role::Clavicle(side),
                 Some(Word::Shoulder(side)) => Role::UpperArm(side),
                 Some(Word::UpperArm(side)) => Role::UpperArm(side),
                 Some(Word::LowerArm(side)) => Role::LowerArm(side),
@@ -207,7 +250,10 @@ impl Body {
                 Some(Word::UpperLeg(side)) => Role::UpperLeg(side),
                 Some(Word::Hip(side)) if has(Word::UpperLeg(side)) => continue,
                 Some(Word::Hip(side)) => Role::UpperLeg(side),
-                Some(Word::Leg(side)) if has(Word::UpperLeg(side)) || has(Word::Hip(side)) => Role::LowerLeg(side),
+                // The mesh of a thigh is called that in some robots, which have a lower leg as well.
+                Some(Word::Leg(side)) if has(Word::UpperLeg(side)) && has(Word::LowerLeg(side)) => continue,
+                // What is the shin on one side is it on the other too, even if the thigh there is called something else.
+                Some(Word::Leg(side)) if SIDES.into_iter().any(|side| has(Word::UpperLeg(side)) || has(Word::Hip(side))) => Role::LowerLeg(side),
                 Some(Word::Leg(side)) => Role::UpperLeg(side),
                 Some(Word::LowerLeg(side)) => Role::LowerLeg(side),
                 Some(Word::Foot(side)) => Role::Foot(side),
@@ -216,11 +262,20 @@ impl Body {
             };
             all.push((role, at));
         }
+        let places = at_rest(joints);
         // The hips are what both legs hang on. A mesh may have the name of a bone as well, and it carries nothing.
         let first = |role: Role| all.iter().find(|(is, _)| *is == role).map(|(_, joint)| *joint);
         let legs = first(Role::UpperLeg(Side::Left)).zip(first(Role::UpperLeg(Side::Right)));
         let carries = |joint: usize| legs.is_some_and(|(l, r)| is_below(joints, l, joint) && is_below(joints, r, joint));
-        let hips = hips.iter().copied().rfind(|joint| carries(*joint)).or(hips.first().copied());
+        // One that carries no legs is at least where they begin. The mesh of a whole figure may be called body, and it lies on
+        // the ground.
+        let shin = SIDES.into_iter().find_map(|side| first(Role::UpperLeg(side)).zip(first(Role::LowerLeg(side))));
+        let is_near = |joint: usize| {
+            let Some((thigh, shin)) = shin else { return true };
+            let at = |joint: usize| Vec3::from(places[joint].translation);
+            at(joint).distance(at(thigh)) < at(shin).distance(at(thigh))
+        };
+        let hips = hips.iter().copied().rfind(|joint| carries(*joint)).or(hips.iter().copied().find(|joint| is_near(*joint)));
         let hangs = |joint: usize| hips.is_none_or(|hips| is_below(joints, joint, hips));
         let mut set = |role: Role, joint: usize| {
             // The one nearest to the hips. Below it there are often more of the same name that only twist or end.
@@ -239,7 +294,8 @@ impl Body {
                 set(Role::Finger(side, finger, number as u8), joint);
             }
         }
-        let mut spine = longest_chain(joints, &spine);
+        let backs = spine;
+        let mut spine = longest_chain(joints, &backs);
         let neck = longest_chain(joints, &neck);
         // Rigify calls the hips the first of the spine, and the neck and the head the last of it.
         if hips.is_none() {
@@ -260,7 +316,17 @@ impl Body {
         }
         if let (None, Some(arm)) = (found.get(Role::Head), found.get(Role::UpperArm(Side::Left))) {
             // Those that carry no arm are above the chest.
-            let above: Vec<usize> = spine.iter().copied().filter(|joint| !is_below(joints, arm, *joint)).collect();
+            let mut above: Vec<usize> = spine.iter().copied().filter(|joint| !is_below(joints, arm, *joint)).collect();
+            if above.len() == spine.len() {
+                // The arm hangs on none of them, so what is higher than the shoulder is the neck.
+                above.retain(|joint| places[*joint].translation.y > places[arm].translation.y);
+            }
+            if let (true, Some(chest)) = (above.is_empty(), spine.last()) {
+                // Rigify exports the neck and the head beside the back, and their names go on counting.
+                let is_higher = |joint: &usize| places[*joint].translation.y > places[*chest].translation.y;
+                let beside: Vec<usize> = backs.iter().copied().filter(|joint| !spine.contains(joint) && is_higher(joint)).collect();
+                above = longest_chain(joints, &beside);
+            }
             if let Some((head, rest)) = above.split_last().filter(|_| neck.is_empty()) {
                 found.joints.insert(Role::Head, *head as u32);
                 for (number, joint) in rest.iter().enumerate() {
@@ -275,7 +341,6 @@ impl Body {
         for (number, joint) in neck.into_iter().take(255).enumerate() {
             found.joints.insert(Role::Neck(number as u8), joint as u32);
         }
-        found.keep_what_hangs_together(joints);
         found
     }
 
@@ -300,25 +365,29 @@ impl Body {
         left == *self
     }
 
-    /// A hand that isn't below its arm is a handle or something else of the same name.
-    fn keep_what_hangs_together(&mut self, joints: &[Joint]) {
-        self.joints.retain(|_, joint| (*joint as usize) < joints.len());
-        let mut pairs = vec![];
-        for side in SIDES {
-            pairs.extend([
+    /// What has to be above what in the hierarchy.
+    pub(crate) fn pairs() -> impl Iterator<Item = (Role, Role)> {
+        SIDES.into_iter().flat_map(|side| {
+            let limbs = [
                 (Role::UpperLeg(side), Role::LowerLeg(side)),
                 (Role::LowerLeg(side), Role::Foot(side)),
                 (Role::Foot(side), Role::Toes(side)),
                 (Role::Clavicle(side), Role::UpperArm(side)),
                 (Role::UpperArm(side), Role::LowerArm(side)),
                 (Role::LowerArm(side), Role::Hand(side)),
-            ]);
-            for finger in FINGERS {
-                pairs.push((Role::Hand(side), Role::Finger(side, finger, 0)));
-                pairs.extend((0..2).map(|n| (Role::Finger(side, finger, n), Role::Finger(side, finger, n + 1))));
-            }
-        }
-        for (above, below) in pairs {
+            ];
+            let fingers = FINGERS.into_iter().flat_map(move |finger| {
+                let next = (0..2).map(move |n| (Role::Finger(side, finger, n), Role::Finger(side, finger, n + 1)));
+                std::iter::once((Role::Hand(side), Role::Finger(side, finger, 0))).chain(next)
+            });
+            limbs.into_iter().chain(fingers)
+        })
+    }
+
+    /// A hand that isn't below its arm is a handle or something else of the same name.
+    pub(crate) fn keep_what_hangs_together(&mut self, joints: &[Joint]) {
+        self.joints.retain(|_, joint| (*joint as usize) < joints.len());
+        for (above, below) in Self::pairs() {
             if let (Some(a), Some(b)) = (self.get(above), self.get(below))
                 && (a == b || !is_below(joints, b, a))
             {
@@ -330,7 +399,7 @@ impl Body {
 }
 
 /// Whether a joint hangs on another one, or is that one.
-fn is_below(joints: &[Joint], joint: usize, above: usize) -> bool {
+pub(crate) fn is_below(joints: &[Joint], joint: usize, above: usize) -> bool {
     let mut next = Some(joint);
     while let Some(at) = next {
         if at == above {
@@ -384,21 +453,38 @@ fn words_of(name: &str) -> Vec<String> {
     words
 }
 
+/// Joints that only help others, by their names.
+const HELPERS: [&str; 26] = [
+    "ik", "fk", "pole", "target", "ctrl", "control", "twist", "roll", "helper", "socket", "weapon", "prop", "nub", "end",
+    "leaf", "tip", "corrective", "mch", "org", "vis", "attach", "holder", "mesh", "tweak", "parent", "offset",
+];
+
+/// Whether a name says that the joint only helps others. The ends of a limb count, as they say how long it is.
+pub(crate) fn carries_nothing(name: &str) -> bool {
+    words_of(name).iter().any(|word| HELPERS.contains(&word.as_str()) && !["end", "tip", "leaf", "nub"].contains(&word.as_str()))
+}
+
+/// Left or right, for a name that says nothing else.
+pub(crate) fn side_of(name: &str) -> Option<Side> {
+    words_of(name).iter().find_map(|word| match word.as_str() {
+        "l" | "left" => Some(Side::Left),
+        "r" | "right" => Some(Side::Right),
+        _ => None,
+    })
+}
+
 fn word_of(name: &str) -> Option<Word> {
-    const HELPERS: [&str; 26] = [
-        "ik", "fk", "pole", "target", "ctrl", "control", "twist", "roll", "helper", "socket", "weapon", "prop", "nub", "end",
-        "leaf", "tip", "corrective", "mch", "org", "vis", "attach", "holder", "mesh", "tweak", "parent", "offset",
-    ];
     // What programs put in front of every name.
-    const FROM: [&str; 13] =
-        ["mixamorig", "bip", "biped", "valve", "def", "cc", "base", "bone", "rig", "jnt", "joint", "armature", "sk"];
+    const FROM: [&str; 14] = [
+        "mixamorig", "bip", "biped", "valve", "def", "cc", "base", "bone", "rig", "jnt", "joint", "armature", "sk", "skeleton",
+    ];
     let mut words = words_of(name);
     if words.iter().any(|word| HELPERS.contains(&word.as_str())) {
         return None;
     }
     words.retain(|word| !FROM.contains(&word.as_str()) && !word.chars().all(char::is_numeric));
-    // VRM names begin with J_Bip_C_, J_Bip_L_ or J_Bip_R_.
-    if words.first().is_some_and(|word| word == "j") {
+    // VRM names begin with J_Bip_C_, J_Bip_L_ or J_Bip_R_, and others with b_ for a bone.
+    if words.len() > 1 && ["j", "b"].contains(&words[0].as_str()) {
         words.remove(0);
     }
     let mut side = None;

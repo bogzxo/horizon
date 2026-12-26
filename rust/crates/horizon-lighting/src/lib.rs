@@ -2,7 +2,7 @@
 //! and a portable WebGPU deferred lighting pass.
 //!
 //! Covers C# `Light2D` (`Point`, `Spot`, `Directional`), `direction`,
-//! `aperture` (`cone_angle`), `cone_softness`, `height`, `glow`, `size` (soft
+//! `outer_angle` (`cone_angle`), `cone_softness`, `height`, `glow`, `size` (soft
 //! penumbra), `flicker`, `reach`, `sprite_shadow`, `EmissiveSource2D`,
 //! `AmbientOcclusion2D`, height/opacity-aware `Occluder2D`, signed-distance
 //! `OcclusionField2D`, tiled light culling (`LightTiles`), and WebGPU
@@ -34,7 +34,7 @@ pub enum LightType {
     /// Omnidirectional radial falloff within `radius`.
     #[default]
     Point = 0,
-    /// Directional cone centered on `direction` with angular width `aperture`.
+    /// Directional cone centered on `direction`, `outer_angle` to each side.
     Spot = 1,
     /// Infinite parallel rays along `direction` with shadow distance `reach`.
     Directional = 2,
@@ -46,14 +46,14 @@ pub struct Light2D {
     pub position: Vec2,
     /// Beam direction angle in radians (`0` along `+X`, CCW with `+Y` up).
     pub direction: f32,
-    /// Full spotlight cone width in radians (`ConeAngle` in C#).
-    pub aperture: f32,
+    /// From the axis of a spot to its edge in radians, half the width of the cone, as in `SpotLight3D`.
+    pub outer_angle: f32,
     /// Soft fade fraction at the cone edge in `[0.0, 1.0]`.
     pub cone_softness: f32,
     /// Maximum raycast distance in world units for directional shadows.
-    pub reach: f32,
+    pub shadow_distance: f32,
     pub color: Vec3,
-    pub radius: f32,
+    pub range: f32,
     pub intensity: f32,
     /// The exponent of the falloff `(1 - d² / r²)^attenuation`. **`2.0`, the default, is the C#
     /// falloff** (`direct.slang` `lightReach`: `falloff = (1 - d²/r²)²`, 0.9216 at a fifth of the
@@ -83,11 +83,11 @@ impl Default for Light2D {
             light_type: LightType::Point,
             position: Vec2::ZERO,
             direction: -std::f32::consts::FRAC_PI_2,
-            aperture: std::f32::consts::FRAC_PI_2,
+            outer_angle: std::f32::consts::FRAC_PI_4,
             cone_softness: 0.5,
-            reach: 400.0,
+            shadow_distance: 400.0,
             color: Vec3::ONE,
-            radius: 128.0,
+            range: 128.0,
             intensity: 1.0,
             attenuation: 2.0,
             height: 48.0,
@@ -108,7 +108,7 @@ impl Light2D {
             light_type: LightType::Point,
             position,
             color,
-            radius,
+            range: radius,
             intensity,
             ..Self::default()
         }
@@ -117,7 +117,7 @@ impl Light2D {
     pub fn spot(
         position: Vec2,
         direction: f32,
-        aperture: f32,
+        outer_angle: f32,
         color: Vec3,
         radius: f32,
         intensity: f32,
@@ -126,9 +126,9 @@ impl Light2D {
             light_type: LightType::Spot,
             position,
             direction,
-            aperture,
+            outer_angle,
             color,
-            radius,
+            range: radius,
             intensity,
             ..Self::default()
         }
@@ -140,7 +140,7 @@ impl Light2D {
             direction,
             color,
             intensity,
-            reach: reach.max(1.0),
+            shadow_distance: reach.max(1.0),
             ..Self::default()
         }
     }
@@ -150,8 +150,8 @@ impl Light2D {
         self
     }
 
-    pub fn with_aperture(mut self, radians: f32) -> Self {
-        self.aperture = radians.max(0.0);
+    pub fn with_outer_angle(mut self, radians: f32) -> Self {
+        self.outer_angle = radians.max(0.0);
         self
     }
 
@@ -181,7 +181,7 @@ impl Light2D {
     }
 
     pub fn with_reach(mut self, reach: f32) -> Self {
-        self.reach = reach.max(1.0);
+        self.shadow_distance = reach.max(1.0);
         self
     }
 
@@ -199,10 +199,8 @@ impl Light2D {
         if self.light_type != LightType::Spot {
             return (-2.0, -2.0);
         }
-        // C# `TryCollect`: outer = clamp(ConeAngle, 0, tau) / 2, inner = outer * (1 - clamp(
-        // ConeSoftness, 0.01, 1)), never quite hard. The guard keeps the smoothstep's edges apart.
-        let half =
-            (self.aperture.clamp(0.0, std::f32::consts::TAU) * 0.5).min(std::f32::consts::PI);
+        // inner = outer * (1 - clamp(cone_softness, 0.01, 1)), never quite hard. The guard keeps the smoothstep's edges apart.
+        let half = self.outer_angle.clamp(0.0, std::f32::consts::PI);
         let soft = self.cone_softness.clamp(0.01, 1.0);
         let inner = (half * (1.0 - soft)).cos();
         let outer = half.cos();
@@ -212,7 +210,7 @@ impl Light2D {
     /// Computes effective `(intensity, radius)` modulated deterministically by `flicker` and `time`.
     pub fn effective_params(&self, time: f32, index: usize) -> (f32, f32) {
         if self.flicker <= 0.0 || !time.is_finite() {
-            return (self.intensity.max(0.0), self.radius.max(0.0));
+            return (self.intensity.max(0.0), self.range.max(0.0));
         }
         let phase = index as f32 * 1.731 + self.position.x * 0.037 + self.position.y * 0.053;
         let w1 = (time * 7.3 + phase).sin();
@@ -224,7 +222,7 @@ impl Light2D {
         let r_mul = (1.0 + wave * 0.10 * f).max(0.25);
         (
             self.intensity.max(0.0) * i_mul,
-            self.radius.max(0.0) * r_mul,
+            self.range.max(0.0) * r_mul,
         )
     }
 
@@ -235,10 +233,10 @@ impl Light2D {
         if self.light_type == LightType::Directional {
             return true;
         }
-        if self.radius <= 0.0 {
+        if self.range <= 0.0 {
             return false;
         }
-        let max_r = self.radius * (1.0 + self.flicker.clamp(0.0, 1.0) * 0.1);
+        let max_r = self.range * (1.0 + self.flicker.clamp(0.0, 1.0) * 0.1);
         let c = rect.center();
         let half = rect.size() * 0.5;
         let d = (self.position - c).abs() - half;
@@ -416,10 +414,10 @@ impl From<SpotLight2D> for Light2D {
             light_type: LightType::Spot,
             position: s.position,
             direction: s.direction,
-            aperture: s.cone_angle,
+            outer_angle: s.cone_angle * 0.5,
             cone_softness: s.cone_softness,
             color: s.color,
-            radius: s.radius,
+            range: s.radius,
             intensity: s.intensity,
             attenuation: s.attenuation,
             height: s.height,
@@ -480,7 +478,7 @@ impl From<DirectionalLight2D> for Light2D {
             direction: d.direction,
             color: d.color,
             intensity: d.intensity,
-            reach: d.reach,
+            shadow_distance: d.reach,
             height: d.height,
             size: d.size,
             sprite_shadow: d.sprite_shadow,
@@ -770,7 +768,7 @@ impl Lighting2D {
     pub fn visibility(&self, point: Vec2, light: &Light2D) -> f32 {
         match light.light_type {
             LightType::Directional => {
-                let to_source = -light.dir_vec() * light.reach.max(1.0);
+                let to_source = -light.dir_vec() * light.shadow_distance.max(1.0);
                 self.visibility_to(
                     point,
                     point + to_source,
@@ -1169,7 +1167,7 @@ impl Lighting2D {
                 (visibility > 0.0).then(|| LightReach {
                     reach: intensity * visibility,
                     falloff: 1.0,
-                    to_light: -light.dir_vec() * light.reach.max(1.0),
+                    to_light: -light.dir_vec() * light.shadow_distance.max(1.0),
                 })
             }
             LightType::Point | LightType::Spot => {
@@ -1348,10 +1346,10 @@ impl LightTiles {
             let (x0, x1, y0, y1) = if light.light_type == LightType::Directional {
                 (0, self.columns - 1, 0, self.rows - 1)
             } else {
-                if light.radius <= 0.0 {
+                if light.range <= 0.0 {
                     continue;
                 }
-                let max_r = light.radius * (1.0 + light.flicker.clamp(0.0, 1.0) * 0.1);
+                let max_r = light.range * (1.0 + light.flicker.clamp(0.0, 1.0) * 0.1);
                 let min_x = ((light.position.x - max_r - viewport.x) / ts_x).floor() as i32;
                 let max_x = ((light.position.x + max_r - viewport.x) / ts_x).floor() as i32;
                 let min_y = ((light.position.y - max_r - viewport.y) / ts_y).floor() as i32;
@@ -2738,7 +2736,7 @@ impl RendererLight2D {
             let dir = l.dir_vec();
             let (cos_inner, cos_outer) = l.cone_cosines();
             let range = if l.light_type == LightType::Directional {
-                l.reach.max(1.0)
+                l.shadow_distance.max(1.0)
             } else {
                 eff_radius
             };

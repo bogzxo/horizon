@@ -130,6 +130,7 @@ impl GameplayHost {
         self.touched.forget();
         self.changes.seen = SeenChanges::default();
         self.names.forget_what_is_shown();
+        self.kinds.forget_what_is_shown();
         for view in self.state.views.all_mut() {
             view.known = None;
             view.seen.iter_mut().for_each(Seen::forget);
@@ -194,11 +195,12 @@ impl GameplayHost {
     #[cfg(debug_assertions)]
     pub(super) fn nothing_is_stale(&mut self, world: &World) {
         self.names_are_right(world);
+        self.kinds_are_right();
         for id in &self.state.order {
             let (Some(entity), Some(view)) = (world.entity(*id), self.state.views.get(id)) else { continue };
             let name = &entity.name;
             assert_eq!(view.shadow.enabled, world.hierarchy_enabled(*id), "whether '{name}' is on");
-            assert_eq!(view.shadow.tag, entity.tag, "the tag of '{name}'");
+            assert_eq!(view.shadow.tags, entity.tags, "the tags of '{name}'");
             if let Some(local) = entity.transform3d() {
                 let position = super::view3d::world_position(world, *id, *local);
                 let shows = view.spatial.as_ref().is_some_and(|spatial| spatial.shows(*local, position));
@@ -230,7 +232,10 @@ impl GameplayHost {
         let (mut names, mut tags) = (BTreeMap::new(), BTreeMap::<_, Vec<_>>::new());
         for (id, entity) in world.iter() {
             names.entry(entity.name.as_str()).or_insert_with(|| view(&id));
-            tags.entry(entity.tag.as_str()).or_default().extend(view(&id));
+            for tag in &entity.tags {
+                let tagged = tags.entry(tag.as_str()).or_default();
+                tagged.extend(view(&id).filter(|view| !tagged.contains(view)));
+            }
         }
         names.remove("");
         tags.remove("");

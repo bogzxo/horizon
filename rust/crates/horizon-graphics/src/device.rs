@@ -161,8 +161,11 @@ impl GraphicsDevice {
     /// indirect call, and a frame has some thirty of them. It wants to know that no size is above the limit, and the
     /// renderer's shaders keep theirs below it. On DX12 a shader that is called this way can't ask for `num_workgroups`,
     /// and a draw has to begin at vertex 0 and instance 0. `WGPU_VALIDATION_INDIRECT_CALL=1` brings the check back.
+    ///
+    /// Shaders are optimised in a build with debug assertions too. Without that they take several times as long, and DXC gives
+    /// up on the light probes. `WGPU_DEBUG=1` brings the information for a shader debugger back.
     fn flags_3d() -> wgpu::InstanceFlags {
-        wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL
+        wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL - wgpu::InstanceFlags::DEBUG
     }
     /// [`instance_3d`](Self::instance_3d) on these APIs and no other, for a program that lets one choose.
     pub fn instance_3d_on(backends: wgpu::Backends) -> wgpu::Instance {

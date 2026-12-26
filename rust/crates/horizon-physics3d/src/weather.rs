@@ -2,7 +2,7 @@
 //! without a painted ground it changes nothing.
 
 use glam::Vec3;
-use horizon_nature::{MadeOf, WeatherNow};
+use horizon_nature::{SurfaceType, WeatherNow};
 use horizon_scene::{EntityId, World};
 use rapier3d::dynamics::RigidBodyHandle;
 use rapier3d::geometry::{Collider, ColliderHandle};
@@ -234,7 +234,7 @@ fn across_box(half: Vec3, along: Vec3) -> f32 {
 }
 
 /// What the collider of an entity is made of, whoever says it.
-pub fn kind_of(world: &World, kinds: Option<Kinds3D>, id: EntityId, own: MadeOf) -> Option<MadeOf> {
+pub fn kind_of(world: &World, kinds: Option<Kinds3D>, id: EntityId, own: SurfaceType) -> Option<SurfaceType> {
     own.known().or_else(|| kinds?(world, id, None).known())
 }
 

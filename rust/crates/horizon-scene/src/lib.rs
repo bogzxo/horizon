@@ -527,7 +527,8 @@ impl Binding {
 }
 pub struct Entity {
     pub name: String,
-    pub tag: String,
+    /// What it can be told by, each once. None for most.
+    pub tags: Vec<String>,
     pub enabled: bool,
     pub visible: bool,
     spatial: Pose,
@@ -542,7 +543,7 @@ impl Entity {
     fn new(name: String) -> Self {
         Self {
             name,
-            tag: String::new(),
+            tags: vec![],
             enabled: true,
             visible: true,
             spatial: Pose::D2(Transform2D::default()),
@@ -553,6 +554,9 @@ impl Entity {
             active: true,
             shown: true,
         }
+    }
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|own| own == tag)
     }
     pub fn spatial(&self) -> Spatial {
         self.spatial.get()
@@ -813,11 +817,11 @@ impl World {
         self.iter().find(|(_, e)| e.name == name).map(|(i, _)| i)
     }
     pub fn find_by_tag(&self, tag: &str) -> Option<EntityId> {
-        self.iter().find(|(_, e)| e.tag == tag).map(|(i, _)| i)
+        self.iter().find(|(_, e)| e.has_tag(tag)).map(|(i, _)| i)
     }
     pub fn entities_with_tag<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = EntityId> + 'a {
         self.iter()
-            .filter(move |(_, e)| e.tag == tag)
+            .filter(move |(_, e)| e.has_tag(tag))
             .map(|(i, _)| i)
     }
     pub fn parent_of(&self, id: EntityId) -> Option<Option<EntityId>> {

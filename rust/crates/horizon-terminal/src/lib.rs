@@ -27,15 +27,9 @@ pub mod sessions;
 pub mod settings;
 pub mod smart_blocks;
 pub mod split_tree;
-pub mod terminal_files;
-#[cfg(feature = "hidl")]
-pub mod tui;
 pub mod vt_queries;
 
 pub use scrollback::Scrollback;
-
-#[cfg(feature = "hidl")]
-pub mod hidl;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ColorKind {

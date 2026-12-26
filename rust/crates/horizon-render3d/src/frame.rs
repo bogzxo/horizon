@@ -268,6 +268,14 @@ const RENEWED: [&[crate::pass::PassDesc]; 8] =
     [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES, grass::WET_PASSES];
 
 impl Passes {
+    /// The GPU refused the last frame, so the shadows that belong to it aren't there. The faces of light probes are drawn with
+    /// submissions of their own, which go through, and what they found beside such a frame is darkness that would go into a file and
+    /// stay. So both begin again, the light from what was kept of it before.
+    pub fn begin_again(&mut self) {
+        self.gi.forget();
+        self.shadow.forget();
+    }
+
     pub fn new(gpu: &Gpu) -> Self {
         // Those that compile much.
         let ((cull, light), (material, post)) = join(

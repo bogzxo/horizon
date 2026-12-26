@@ -14,7 +14,7 @@ use glam::{Affine3, Vec3};
 use horizon_audio::{AudioBus, AudioMixer, PlayOptions, Sound, SoundHandle, VoiceSpace};
 
 use crate::components3d::made_of;
-use crate::nature::{MadeOf, Waters, WeatherNow, chance};
+use crate::nature::{SurfaceType, Waters, WeatherNow, chance};
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::PageJobs;
 use crate::render3d::trial::SOUND_WALLS;
@@ -114,10 +114,10 @@ impl Ear<'_> {
     }
 }
 
-fn on(kind: MadeOf) -> Of {
+fn on(kind: SurfaceType) -> Of {
     match kind {
-        MadeOf::Metal => Of::Tin,
-        MadeOf::Sand | MadeOf::Earth | MadeOf::Mud | MadeOf::Grass | MadeOf::Cloth | MadeOf::Snow | MadeOf::Flesh => Of::Soft,
+        SurfaceType::Metal => Of::Tin,
+        SurfaceType::Sand | SurfaceType::Earth | SurfaceType::Mud | SurfaceType::Grass | SurfaceType::Cloth | SurfaceType::Snow | SurfaceType::Flesh => Of::Soft,
         _ => Of::Hard,
     }
 }
@@ -449,10 +449,10 @@ mod tests {
         assert!(of(Of::Wind) < 0.5 * of(Of::Soft) && of(Of::Soft) < 0.7 * of(Of::Hard), "{crossings:?}");
     }
 
-    fn block(world: &mut World, at: Vec3, size: Vec3, made_of: MadeOf) {
+    fn block(world: &mut World, at: Vec3, size: Vec3, made_of: SurfaceType) {
         let id = world.spawn("");
         world.set_spatial(id, Spatial::D3(Transform3D { position: at, ..Default::default() }));
-        world.add(id, Collider3D { size, made_of, ..Default::default() });
+        world.add(id, Collider3D { size, surface: made_of, ..Default::default() });
     }
 
     fn settle(world: &mut World) {
@@ -465,7 +465,7 @@ mod tests {
     fn field() -> (World, EntityId, Affine3) {
         let mut world = World::new();
         let ears = world.spawn("");
-        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(100.0, 1.0, 100.0), MadeOf::Earth);
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(100.0, 1.0, 100.0), SurfaceType::Earth);
         settle(&mut world);
         (world, ears, Affine3::from_translation(Vec3::Y * 1.6))
     }
@@ -484,7 +484,7 @@ mod tests {
         assert!([Of::Hard, Of::Tin, Of::Water].iter().all(|kind| open[*kind as usize].volume == 0.0), "{open:?}");
 
         // A tin roof over the head drums, and the rain on the earth around it is still heard past its edge.
-        block(&mut world, Vec3::new(0.0, 3.0, 0.0), Vec3::new(4.0, 0.1, 4.0), MadeOf::Metal);
+        block(&mut world, Vec3::new(0.0, 3.0, 0.0), Vec3::new(4.0, 0.1, 4.0), SurfaceType::Metal);
         settle(&mut world);
         let roof = rain(&world, ears, at);
         let [soft, tin] = [Of::Soft, Of::Tin].map(|kind| roof[kind as usize]);
@@ -494,7 +494,7 @@ mod tests {
         // With walls around it all of what is outside comes through them.
         for (x, z) in [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)] {
             let size = if x == 0.0 { Vec3::new(4.2, 3.0, 0.1) } else { Vec3::new(0.1, 3.0, 4.2) };
-            block(&mut world, Vec3::new(x, 1.5, z), size, MadeOf::Wood);
+            block(&mut world, Vec3::new(x, 1.5, z), size, SurfaceType::Wood);
         }
         settle(&mut world);
         let hut = rain(&world, ears, at)[Of::Soft as usize];

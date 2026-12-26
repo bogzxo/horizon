@@ -216,7 +216,9 @@ impl GameplayHost {
     /// Whether a script waits for the next button a player presses, for
     /// [`InputBinder::listen`](crate::gameplay::InputBinder::listen).
     pub fn wants_button(&self) -> bool {
+        // Whoever asked for it may be gone since, as one that a limit ended. The game gets its keys back then.
         self.vm.global(self.globals.asked.button_wanted).is_ok_and(|wanted| *wanted == Value::Bool(true))
+            && self.vm.waits_in("next_button")
     }
 
     /// Tells whoever waits which button it was. Those who still wait say so again in the tick that comes.

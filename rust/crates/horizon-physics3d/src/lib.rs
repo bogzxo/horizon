@@ -51,6 +51,7 @@ use horizon_mesh3d as _;
 pub use components::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
 };
+pub use ground::{GroundWanted, WalkSeen};
 pub use joints::{Joint3D, JointKind3D};
 pub use pieces::{Break3D, Breakable3DSetup, Dust3D, Explosion3D, PiecePlace3D};
 pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
@@ -58,7 +59,7 @@ pub use scene::{Problem3D, place};
 pub use shapes::{Bond3D, Fragment3D, Fragments3D, ShapeData, ShapeKey, ShapePiece, ShapeRegistry, SharedData};
 
 /// Says what an entity is made of, at a place on it or as a whole. `Auto` when nobody knows.
-pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::MadeOf;
+pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::SurfaceType;
 
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
 pub const ALL_LAYERS: u32 = u32::MAX;
@@ -104,6 +105,15 @@ pub struct CharacterState3D {
     pub smooth_height: f32,
     /// How far that is above the feet. It is below 0 for a moment after a step up.
     pub step_lag: f32,
+}
+
+/// How large a character is, upright.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stature3D {
+    pub radius: f32,
+    pub height: f32,
+    /// Its feet, as seen from the place of the entity.
+    pub feet: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +270,25 @@ impl Physics3D {
     /// `None` for an entity without a `CharacterBody3D`.
     pub fn character(&self, entity: EntityId) -> Option<CharacterState3D> {
         self.state().character(entity)
+    }
+
+    /// How large a character is and where its feet are. `None` for an entity without a `CharacterBody3D`, and for one that has
+    /// nothing to run into things with.
+    pub fn stature(&self, entity: EntityId) -> Option<Stature3D> {
+        let record = self.state().records.get(&entity)?;
+        let character = record.character.as_ref()?;
+        let [radius, height, ..] = character.hull?;
+        Some(Stature3D { radius, height, feet: character.feet_from(record.place.rotation) })
+    }
+
+    /// Everybody with a `CharacterBody3D` and something to run into things with, in the order of their ids: how large they are,
+    /// where their entity was after the last step, and how fast they are.
+    pub fn characters(&self) -> impl Iterator<Item = (EntityId, Stature3D, Vec3, Vec3)> + '_ {
+        let state = self.state();
+        state.guided.iter().filter_map(|id| {
+            let record = state.records.get(id)?;
+            Some((*id, self.stature(*id)?, record.place.position, record.character.as_ref()?.component.velocity))
+        })
     }
 
     /// The character jumps: the next step doesn't hold it to the floor.

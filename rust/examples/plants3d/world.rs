@@ -495,7 +495,7 @@ fn kind(world: &World, shape: Shape, on_a_metre: f32, scale: f32, reach: f32) ->
     // Half of the places have one, so that `cinematic` has room for twice as many.
     let share = 0.5;
     let spacing = (share / on_a_metre).sqrt();
-    PlantKind3D { asset: world.sources[shape.source].file.clone(), share, spacing, scale, reach, ..Default::default() }
+    PlantKind3D { asset: world.sources[shape.source].file.clone(), weight: share, spacing, scale, draw_distance: reach, ..Default::default() }
 }
 
 /// Paints `amount` of the plants everywhere, and takes them away along a line.
@@ -559,9 +559,9 @@ pub fn meadow(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         kinds.extend(bushes.take(3).map(|source| PlantKind3D {
             asset: source.file.clone(),
             spacing: 14.0,
-            share: 0.25,
-            thins_out: false,
-            sink: 0.03,
+            weight: 0.25,
+            scales_with_quality: false,
+            ground_offset: -0.03,
             ..Default::default()
         }));
         kinds.iter_mut().for_each(|kind| kind.painted = painted.clone());
@@ -647,16 +647,16 @@ pub fn forest(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         kinds.extend(bushes.iter().rev().take(3).map(|shape| PlantKind3D {
             asset: world.sources[shape.source].file.clone(),
             spacing: 11.0,
-            share: 0.25,
+            weight: 0.25,
             scale: 1.2,
-            thins_out: false,
-            sink: 0.03,
+            scales_with_quality: false,
+            ground_offset: -0.03,
             ..Default::default()
         }));
         kinds.iter_mut().for_each(|kind| kind.painted = painted.clone());
         // Grass in the shade of trees is lower and has a green of its own on the brown floor.
         let (root, tip) = (Color::rgb(0.12, 0.15, 0.09), Color::rgb(0.265, 0.33, 0.195));
-        let field = PlantField3D { size, spacing: 1.0, blade_height: 0.26, blades: 500.0, leaf_share: 0.5, root, tip, painted, ..Default::default() };
+        let field = PlantField3D { size, spacing: 1.0, blade_height: 0.26, blades: 500.0, leaf_share: 0.5, root_color: root, tip_color: tip, painted, ..Default::default() };
         make.world.growth = Some(Growth { field, kinds });
     }
 
