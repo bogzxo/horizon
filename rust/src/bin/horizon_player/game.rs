@@ -11,7 +11,6 @@ use horizon::EngineConfig;
 use horizon::{SceneTransition, input::{Key, MouseButton}, layouts::SceneLayouts};
 use horizon::assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers};
 use horizon::content::{ContentSource, ContentStore};
-use horizon::core::Color;
 use horizon::hidl::Value;
 use horizon::scene2d::{Scene2D, Scene2DApp, Scene2DContext};
 #[cfg(feature = "scripting")]
@@ -503,26 +502,12 @@ impl Scene2DApp for Player {
     }
 }
 
-/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+/// The scene that `project.hor` names as the first, if it names one.
 #[cfg(feature = "scripting")]
 pub fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
-    let bytes = files.read("project.hor").ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("entry_scene") else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let value = rest.trim().trim_end_matches(',').trim();
-        let unquoted = value.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
-        if !unquoted.is_empty() {
-            return Some(unquoted.to_owned());
-        }
-    }
-    None
+    let source = String::from_utf8(files.read("project.hor").ok()?).ok()?;
+    let module = hidl_compiler::Module { path: "project.hor", source: &source };
+    hidl_compiler::packages::parse_manifest(module).ok()?.entry_scene.filter(|scene| !scene.is_empty())
 }
 
 /// A scene that is read and not yet in a world.
@@ -547,12 +532,8 @@ impl Opened {
             }
             config.physics_hz = tick_rate as u32;
         }
-        if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
-            if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
-                return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
-            }
-            let clear = clear as u32;
-            config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
+        if let Some(clear) = scene.clear_color()? {
+            config.clear_color = clear;
         }
         Ok(Self { title, config, assets, scene })
     }

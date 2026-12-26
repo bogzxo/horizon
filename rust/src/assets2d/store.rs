@@ -9,6 +9,7 @@ use horizon_content::{
     AssetCache, AssetScope, ContentError, ContentStore, FoundContent, ReloadWatcher,
 };
 use horizon_graphics::{Filter, FloatImage, Font, Image};
+use horizon_hidl::documents::is_left_out;
 use horizon_ui::layout_script::LayoutDocument;
 
 use super::catalog::{CatalogError, GameSceneCatalog};
@@ -42,6 +43,8 @@ struct Inner {
     definitions: AssetCache<SpriteSheetDefinition>,
     scenes: AssetCache<SceneSpec>,
     prefabs: AssetCache<PrefabSpec>,
+    /// The file of each prefab by its name, as of the last look through the project.
+    prefab_files: Mutex<HashMap<String, String>>,
     /// Also those with a mistake, which is said once and not looked for in every tick.
     layouts: AssetCache<Result<Arc<LayoutDocument>, String>>,
     /// How often something was taken out because its file changed.
@@ -177,6 +180,7 @@ impl Assets2D {
             definitions: AssetCache::new(),
             scenes: AssetCache::new(),
             prefabs: AssetCache::new(),
+            prefab_files: Mutex::default(),
             layouts: AssetCache::new(),
             changes: AtomicU64::new(0),
             edited: Mutex::default(),
@@ -647,20 +651,7 @@ impl Assets2D {
     ) -> (Result<T, AssetError>, Vec<String>) {
         let mut dependencies = Vec::new();
         let mut load = |owner: &str, name: &str| {
-            let relative = if name.ends_with(".hor") {
-                name.to_owned()
-            } else {
-                format!("{}.prefab.hor", name.replace('.', "/"))
-            };
-            let directory = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let local = if directory.is_empty() { relative.clone() } else { format!("{directory}/{relative}") };
-            let path = if local == relative {
-                relative
-            } else {
-                let found = self.store().find(&local);
-                if found.exists() { found.path } else { relative }
-            };
-            let found = self.store().find(&path);
+            let found = self.find_prefab(owner, name)?;
             let text = self.read_text(&found).map_err(|error| format!("its prefab can't be read: {error}"))?;
             // Also of a broken one it has to be known when it is another one.
             dependencies.push(found.path.clone());
@@ -672,6 +663,35 @@ impl Assets2D {
             .and_then(|document| expand(document, &found.path, &mut load))
             .map_err(|error| AssetError::decode(&found.path, kind, error));
         (output, dependencies)
+    }
+
+    /// The file of the prefab `name` as the document `owner` writes it, `prefabs.coin` or a file of its own.
+    fn find_prefab(&self, owner: &str, name: &str) -> Result<FoundContent, String> {
+        let own = name.strip_prefix("prefabs.").filter(|own| !own.contains('.'));
+        let relative = match own {
+            _ if name.ends_with(".hor") => name.to_owned(),
+            Some(own) => format!("prefabs/{own}.prefab.hor"),
+            None => {
+                let last = name.rsplit('.').next().unwrap_or(name);
+                return Err(format!("A prefab is called by its file alone, as in `prefabs.{last}`"));
+            }
+        };
+        let beside = owner.rsplit_once('/').map(|(folder, _)| self.store().find(&format!("{folder}/{relative}")));
+        if let Some(beside) = beside.filter(FoundContent::exists) {
+            return Ok(beside);
+        }
+        let found = self.store().find(&relative);
+        let Some(own) = own.filter(|_| !name.ends_with(".hor") && !found.exists()) else { return Ok(found) };
+        // It can lie anywhere in the project, as one that a script asks for.
+        let mut known = Inner::lock(&self.inner.prefab_files);
+        let there = |known: &HashMap<String, String>| known.get(own).map(|path| self.store().find(path)).filter(FoundContent::exists);
+        if let Some(found) = there(&known) {
+            return Ok(found);
+        }
+        let named = |path: String| Some((path.rsplit('/').next()?.strip_suffix(".prefab.hor")?.to_owned(), path));
+        // The first file of a name counts.
+        *known = hor_files(self.store()).into_iter().rev().filter_map(named).collect();
+        Ok(there(&known).unwrap_or(found))
     }
 
     /// The project's [`GameSceneCatalog`]: the `scenes.hor` in `directory` (empty for the root of
@@ -716,6 +736,18 @@ impl Assets2D {
         }
         Ok(bytes)
     }
+}
+
+/// Every `.hor` file of the project, sorted, without the folders that no project looks into.
+pub(crate) fn hor_files(store: &ContentStore) -> Vec<String> {
+    let (mut files, mut folders) = (Vec::new(), vec![String::new()]);
+    while let Some(folder) = folders.pop() {
+        files.extend(store.enumerate_files(&folder, "*.hor", false).into_iter().map(|path| path.replace('\\', "/")));
+        let inner = store.enumerate_dirs(&folder).into_iter().map(|path| path.replace('\\', "/"));
+        folders.extend(inner.filter(|path| !is_left_out(path.rsplit('/').next().unwrap_or(path))));
+    }
+    files.sort();
+    files
 }
 
 pub(crate) fn is_aseprite(path: &str) -> bool {

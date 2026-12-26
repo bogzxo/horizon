@@ -38,7 +38,7 @@ use horizon_ui::layout_script::Said;
 
 use super::{
     binding::{ScriptBinding, register_script_types},
-    convert::{from_vm, has_unit_of, shortest, to_vm},
+    convert::{from_vm, has_unit_of, shortest, to_typed, to_vm},
     native::{self, NativeImage, ScriptTier, fetch},
     plane2d::{self, Kind2D},
     project::ScriptProject,
@@ -1845,7 +1845,11 @@ impl GameplayHost {
             }
             3 => self.deliver_figures(world),
             4 => self.deliver_tasks(world),
-            5 => self.resume_ready(world),
+            5 => {
+                let ready = self.resume_ready(world);
+                // A stop among the timers still leaves the started calls to do.
+                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
+            }
             6 => self.run_enable_changes(world, 0),
             7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
             _ => Ok(()),
@@ -2045,6 +2049,8 @@ impl GameplayHost {
                 }
                 Ok(Value::Null)
             }
+            // A mistake in a started call is one of its task. Whoever waits for it hears of it.
+            Err(_) if self.vm.fail_started() => Ok(Value::Null),
             Err(trap) => {
                 let mut fault = self.fault_of(hook, owner.map(|i| &self.state.instances[i]));
                 if self.vm.fault().is_none() {
@@ -3306,6 +3312,13 @@ impl GameplayHost {
     }
 
     fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
+        let ty = self.type_of_field(index, name).ok_or("there is no such field")?;
+        has_unit_of(value, ty.as_deref())?;
+        self.set_field_of(object, name, value, ty.as_deref())
+    }
+
+    /// What an instance declares its field `name` as, or `None` if it has no such field.
+    fn type_of_field(&self, index: usize, name: &str) -> Option<Option<String>> {
         let type_name = &*self.state.instances[index].type_name;
         let of_behaviour = self.catalog.behaviours.iter().find(|b| b.name == *type_name).and_then(|behaviour| {
             let mut parameters = behaviour.def.parameters.iter();
@@ -3315,29 +3328,24 @@ impl GameplayHost {
             let component = self.catalog.components.iter().find(|c| c.name == *type_name)?;
             Some(component.fields.iter().find(|(field, _)| field == name)?.1.clone())
         };
-        let ty = of_behaviour.or_else(of_component).ok_or("there is no such field")?;
-        if let Some(case) = ty.as_deref().map_or(Ok(None), |ty| self.enum_case(ty, value))? {
-            let heap = self.vm.heap_mut();
-            let sealed = heap.alloc_object().map_err(|t| t.to_string())?;
-            heap.seal_object(sealed, &case, None).map_err(|t| t.to_string())?;
-            return heap.set_field(object, name, Value::Object(sealed)).map_err(|t| t.to_string());
-        }
-        has_unit_of(value, ty.as_deref()).map_err(|t| t.to_string())?;
-        self.set_field_of(object, name, value, ty.as_deref()).map_err(|t| t.to_string())
+        of_behaviour.or_else(of_component)
     }
 
     /// Sets a field of a script to what a document says. Without a type it keeps the one its value has.
-    fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), Trap> {
-        let value = match (self.vm.heap().object(object)?.get(name), value) {
+    fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), String> {
+        let trap = |trap: Trap| trap.to_string();
+        let value = match (self.vm.heap().object(object).map_err(trap)?.get(name), value) {
             (Some(Value::F32(_)), Doc::Number(n)) => Value::F32(*n as f32),
             (Some(Value::F64(_)), Doc::Number(n)) => Value::F64(*n),
             (Some(Value::Int(_)), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
             // Hex sends the number alone.
             (Some(Value::Degrees(_)), Doc::Number(n)) => Value::Degrees(*n),
-            _ => to_vm(self.vm.heap_mut(), value, ty)?,
+            _ => {
+                let program = self.vm.shared_program().clone();
+                to_typed(self.vm.heap_mut(), value, ty, program.enums())?
+            }
         };
-        self.vm.heap_mut().set_field(object, name, value)?;
-        Ok(())
+        self.vm.heap_mut().set_field(object, name, value).map_err(trap)
     }
 
     fn bind_all(
@@ -3488,23 +3496,12 @@ impl GameplayHost {
                     }
                 }
             }
-            let cases: Vec<Option<String>> = behaviour
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    let given = authored.iter().find(|(k, _)| *k == parameter.name);
-                    match (parameter.ty.as_deref(), given) {
-                        (Some(ty), Some((_, value))) => self.enum_case(ty, value),
-                        _ => Ok(None),
-                    }
-                })
-                .collect::<Result<_, _>>()
-                .map_err(&fail)?;
             let brought = self.brought(world, entity, &behaviour);
+            let program = self.vm.shared_program().clone();
             let heap = self.vm.heap_mut();
             let mut params = Vec::new();
             let mut supplied = Vec::new();
-            for (parameter, case) in behaviour.parameters.iter().zip(cases) {
+            for parameter in &behaviour.parameters {
                 if let Some((_, value)) = brought.iter().find(|(name, _)| *name == parameter.name) {
                     params.push(value.clone());
                     supplied.push(true);
@@ -3512,19 +3509,9 @@ impl GameplayHost {
                 }
                 let given = authored.iter().find(|(k, _)| *k == parameter.name);
                 match given {
-                    Some(_) if let Some(case) = case => {
-                        let value = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
-                        heap.seal_object(value, &case, None).map_err(|t| fail(t.to_string()))?;
-                        params.push(Value::Object(value));
-                        supplied.push(true);
-                    }
                     Some((_, value)) => {
-                        has_unit_of(value, parameter.ty.as_deref())
-                            .map_err(|t| fail(format!("{}: {t}", parameter.name)))?;
-                        params.push(
-                            to_vm(heap, value, parameter.ty.as_deref())
-                                .map_err(|t| fail(format!("{}: {t}", parameter.name)))?,
-                        );
+                        let value = to_typed(heap, value, parameter.ty.as_deref(), program.enums());
+                        params.push(value.map_err(|why| fail(format!("{}: {why}", parameter.name)))?);
                         supplied.push(true);
                     }
                     None if parameter.default.is_some() => {
@@ -3587,6 +3574,7 @@ impl GameplayHost {
         if let Some(comp_def) = self.catalog.components.iter().find(|c| c.name == type_name) {
             let make = comp_def.factory;
             let field_types = comp_def.fields.clone();
+            let program = self.vm.shared_program().clone();
             let heap = self.vm.heap_mut();
             let object_handle = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
             for (name, value) in authored {
@@ -3594,9 +3582,8 @@ impl GameplayHost {
                     .iter()
                     .find(|(k, _)| k == name)
                     .and_then(|(_, ty)| ty.as_deref());
-                has_unit_of(value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
-                let converted =
-                    to_vm(heap, value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
+                let converted = to_typed(heap, value, ty, program.enums());
+                let converted = converted.map_err(|why| fail(format!("{name}: {why}")))?;
                 heap.set_field(object_handle, name, converted)
                     .map_err(|t| fail(t.to_string()))?;
             }
@@ -3617,27 +3604,6 @@ impl GameplayHost {
             return Ok((instance, make, vec![arg]));
         }
         Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
-    }
-
-    /// The case of the enum `ty` that a document means by the text `value`: what the program calls it. `None`
-    /// when `ty` is something else.
-    fn enum_case(&self, ty: &str, value: &Doc) -> Result<Option<String>, String> {
-        let ty = ty.trim().trim_end_matches('?');
-        let Doc::String(text) = value else { return Ok(None) };
-        let mut enums = self.vm.program().enums().iter().filter(|e| e.name == ty).peekable();
-        if enums.peek().is_none() {
-            return Ok(None);
-        }
-        // `CameraMode.first_person` is the same as `first_person`.
-        let name = text.strip_prefix(ty).and_then(|rest| rest.strip_prefix('.')).unwrap_or(text);
-        let mut cases = Vec::new();
-        for case in enums.flat_map(|e| &e.variants).filter(|case| case.payload_types.is_empty()) {
-            if case.name == name {
-                return Ok(Some(case.identity.clone()));
-            }
-            cases.push(case.name.as_str());
-        }
-        Err(format!("{ty} has no case '{name}', it has {}", cases.join(", ")))
     }
 
     /// The hooks the behaviour `type_name` defines, as [`Instance::hooks`] keeps them.
@@ -4037,6 +4003,20 @@ impl GameplayHost {
         self.resume_tasks()
     }
 
+    /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
+    /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
+    /// which its time ends was in time.
+    fn deliver_started(&mut self) -> Result<(), Halt> {
+        while self.vm.deliver_started() {
+            let ran = self.resume_tasks();
+            self.or_later(ran, || Todo::Started)?;
+            // Those that lost or were late wait for nothing more.
+            let vm = &self.vm;
+            self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
+        }
+        Ok(())
+    }
+
     /// Resumes what waited for the tasks that were delivered, in the order of the tasks.
     fn resume_tasks(&mut self) -> Result<(), Halt> {
         while let Some(handle) = self.vm.due_task() {
@@ -4069,13 +4049,7 @@ impl GameplayHost {
         // What it goes on with may have changed since, and that is not the fault of the game.
         if let Err(Halt::Fault(fault)) = &ran
             && outdated
-            && self.vm.fault().is_some_and(|fault| {
-                use hidl_runtime::vm::Reason as R;
-                matches!(
-                    fault.reason,
-                    R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::Missing { .. } | R::FunctionRemoved | R::Overtaken
-                )
-            })
+            && self.vm.fault().is_some_and(|fault| fault.reason.is_from_a_change())
         {
             let ended = format!("a routine that waited while its script was changed has ended: {fault}\n");
             self.output.push_str(&ended);
@@ -4106,6 +4080,10 @@ impl GameplayHost {
         let mut from = 0;
         let mut result = Ok(());
         for (at, &handle) in ready.iter().enumerate() {
+            // One that ran before it in this tick may have ended it. Its place goes at the end, as the places are counted.
+            if self.vm.waiting_on(handle).is_none() {
+                continue;
+            }
             // What a resumed coroutine waits for next is added behind `taken`.
             let suspended = &self.state.suspended;
             let is = |i: &usize| !taken.get(*i).is_some_and(|t| *t) && suspended[*i].0 == handle;
@@ -4128,10 +4106,10 @@ impl GameplayHost {
                 break;
             }
         }
-        let mut position = 0;
-        self.state.suspended.retain(|_| {
+        let (vm, mut position) = (&self.vm, 0);
+        self.state.suspended.retain(|&(handle, _)| {
             position += 1;
-            !taken.get(position - 1).is_some_and(|t| *t)
+            !taken.get(position - 1).is_some_and(|t| *t) && vm.waiting_on(handle).is_some()
         });
         result
     }
@@ -4744,7 +4722,10 @@ impl GameplayHost {
             return Err(missing());
         };
         heap.object(object)?.get(field).ok_or_else(missing)?;
-        self.set_field_of(object, field, value, None)?;
+        let index = self.state.instances.iter().position(|instance| instance.object == Value::Object(object));
+        let ty = index.and_then(|index| self.type_of_field(index, field)).flatten();
+        let set = self.set_field_of(object, field, value, ty.as_deref());
+        set.map_err(|why| GameplayError::Reload(format!("{instance}.{field}: {why}")))?;
         self.ring.is_touched = true;
         Ok(())
     }
