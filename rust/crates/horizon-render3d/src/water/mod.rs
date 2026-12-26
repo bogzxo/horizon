@@ -6,7 +6,7 @@
 //! of this, no pipeline and no texture.
 //!
 //! A river isn't level, so it has a mesh of its own along its cuts. It leaves a mark in each pixel that says which piece of it is
-//! seen, and the same pass lights it then.
+//! seen, and the same pass lights it then. The ground that it washes over gets darker before that.
 
 mod rings;
 mod river;
@@ -162,6 +162,7 @@ struct GpuRing {
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
+const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
 const ARRAY: TextureViewDimension = TextureViewDimension::D2Array;
 const WAVES: &str = include_str!("waves.wgsl");
@@ -175,6 +176,7 @@ const RINGS: &str = include_str!("rings.wgsl");
 const RIVER: &str = include_str!("river.wgsl");
 const STREAM: &str = include_str!("stream.wgsl");
 const FLOW: &str = include_str!("flow.wgsl");
+const SHORE: &str = include_str!("shore.wgsl");
 const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 const fn written(binding: u32, format: TextureFormat, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
@@ -190,6 +192,9 @@ const LIGHT_STAGE: usize = 3;
 const BACK_STAGE: usize = 4;
 const RINGS_STAGE: usize = 5;
 const RIVER_STAGE: usize = 6;
+const SHORE_STAGE: usize = 7;
+/// Corners that the box around a piece of a river and its banks takes.
+const BOX: u32 = 36;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -297,6 +302,21 @@ pub const PASSES: &[PassDesc] = &[
             texture_smooth(28, V, ARRAY),
             filtering(29, V),
             storage(34, V),
+        ]],
+    },
+    PassDesc {
+        entry: "vs_shore",
+        also: &["fs_shore"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: &[COMMON, WAVES, RIVER, SHORE],
+        groups: &[&[
+            uniform::<GpuView>(0, VF),
+            texture_depth(4, ShaderStages::FRAGMENT),
+            uniform::<GpuWaters>(27, VF),
+            texture_smooth(28, VF, ARRAY),
+            filtering(29, VF),
+            storage(34, VF),
         ]],
     },
 ];
@@ -429,6 +449,7 @@ struct Kit {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     draw: wgpu::RenderPipeline,
     river: wgpu::RenderPipeline,
+    shore: wgpu::RenderPipeline,
     rivers: Rivers,
     /// How high the ripples of rivers are, and how steep.
     ripples: [f32; 2],
@@ -500,8 +521,31 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let compute = |stage: usize| (![DRAW_STAGE, RIVER_STAGE, LIGHT_STAGE].contains(&stage)).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
-        let (compute, ((draw, river), brdf)) = join(|| array_at_once(compute), || join(|| join(draw, river), || brdf_table(gpu)));
+        let shore = || {
+            let pass = &PASSES[SHORE_STAGE];
+            let module = our_module(&gpu.device, pass.module());
+            // What it writes is how much of the light there is left.
+            let less = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[SHORE_STAGE])),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(pass.also[0]),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState { color: less, alpha: less }), write_mask: wgpu::ColorWrites::COLOR })],
+                }),
+                multiview_mask: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            })
+        };
+        let compute = |stage: usize| (![DRAW_STAGE, RIVER_STAGE, SHORE_STAGE, LIGHT_STAGE].contains(&stage)).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
+        let draws = || join(draw, || join(river, shore));
+        let (compute, ((draw, (river, shore)), brdf)) = join(|| array_at_once(compute), || join(draws, || brdf_table(gpu)));
         let tiles_head = storage_buffer(gpu, "head of the tiles with water", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
         let repeating = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -522,7 +566,7 @@ impl Kit {
         let rings = [TextureUsages::COPY_DST, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC]
             .map(|usage| make_texture(gpu, "rings on the water", [CELLS; 2], [1; 2], HDR_FORMAT, usage));
         let steps = [(); 2].map(|_| Input::of::<GpuStep>(gpu));
-        Self { rings, steps, draw, river, rivers, ripples, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
+        Self { rings, steps, draw, river, shore, rivers, ripples, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
     }
 
     /// The steps of the rings in this frame.
@@ -641,6 +685,14 @@ impl Kit {
                 (29, Sampler(&self.repeating)),
                 (34, self.rivers.buffer.as_entire_binding()),
             ]),
+            shore: group(SHORE_STAGE, 0, &[
+                uniform(),
+                (4, TextureView(&targets.depth.view)),
+                (27, waters.binding()),
+                (28, TextureView(&tables)),
+                (29, Sampler(&self.repeating)),
+                (34, self.rivers.buffer.as_entire_binding()),
+            ]),
             find: group(FIND_STAGE, 0, &[
                 (0, TextureView(&depth)),
                 (1, TextureView(&targets.depth.view)),
@@ -708,6 +760,7 @@ struct ViewState {
     inputs: Input,
     draw: wgpu::BindGroup,
     river: wgpu::BindGroup,
+    shore: wgpu::BindGroup,
     find: wgpu::BindGroup,
     around: Option<Around>,
     /// By `frame & 1`, as the fog is in another volume each frame.
@@ -939,7 +992,7 @@ impl Lakes {
                 let first = kit.rivers.first(river);
                 all.all[number] = gpu_river(water, river, camera.position, kit.ripples, first.unwrap_or(0), [ctx.world.seconds, passed]);
                 if first.is_some() {
-                    streams.push((number as u32, (river.len() as u32 - 1) * ACROSS * 6));
+                    streams.push((number as u32, river.len() as u32 - 1));
                 }
                 continue;
             }
@@ -988,8 +1041,25 @@ impl Lakes {
             });
             pass.set_pipeline(&kit.river);
             pass.set_bind_group(0, &state.river, &[]);
-            for (number, corners) in streams {
-                pass.draw(0..corners, number..number + 1);
+            for &(number, pieces) in &streams {
+                pass.draw(0..pieces * ACROSS * 6, number..number + 1);
+            }
+        }
+        if !streams.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wet ground at rivers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ctx.targets.hdr.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&kit.shore);
+            pass.set_bind_group(0, &state.shore, &[]);
+            for (number, pieces) in streams {
+                pass.draw(0..pieces * BOX, number..number + 1);
             }
         }
         if let Some(around) = &state.around {
