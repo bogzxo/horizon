@@ -27,6 +27,9 @@ use horizon::{
     scene::{EntityId, World, WorldSnapshot},
 };
 
+#[path = "gameplay3d_runtime/cutscenes.rs"]
+mod cutscenes;
+
 const DT: f32 = 1.0 / 60.0;
 const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
@@ -216,6 +219,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("int", _) => "2".into(),
         ("text?", _) => "\"G\"".into(),
         ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
+        ("place", _) => "scene.Floor".into(),
         ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
         ("vec2", _) => "vec2(0.0, 0.0)".into(),
         ("quat", _) => "quat.axis_angle(vec3(0.0, 1.0, 0.0), 90deg)".into(),
@@ -260,8 +264,9 @@ fn without_what_is_missing(mut scene: String, mut calls: String) -> (String, Str
 fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
     for member in members {
         let name = member.name;
-        // The table of 2D has it, and no entity does.
-        if (on, name) == ("me", "layer") {
+        // The table of 2D has it, and no entity does. One cutscene plays at a time, so `play` can't be called in a row and
+        // has tests of its own.
+        if matches!((on, name), ("me", "layer") | ("cutscene", "play")) {
             continue;
         }
         match member.kind {
@@ -533,12 +538,18 @@ fn the_script_that_calls_everything_runs_to_its_end() {
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
         files.0.insert("assets/tone.wav".into(), tone());
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-        game.step();
-        // It stands at `input.next_button()` until the player presses one.
-        assert!(game.host.wants_button(), "{world}: {}", game.host.take_output());
-        game.step_with(&a_button());
-        // Its last line is `quit()`.
-        assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
+        // It waits for each cutscene that it plays, and stands at `input.next_button()` until the player presses one. Its last
+        // line is `quit()`.
+        let (mut was_asked, mut has_quit) = (false, false);
+        for _ in 0..200 {
+            match game.host.wants_button() {
+                true => game.step_with(&a_button()),
+                false => game.step(),
+            }
+            was_asked |= game.host.wants_button();
+            has_quit |= game.host.take_quit();
+        }
+        assert_eq!((was_asked, has_quit, game.host.take_output().as_str()), (true, true, ""), "{world}");
     }
 }
 

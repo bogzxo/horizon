@@ -15,6 +15,9 @@ use horizon::{
     scene::{EntityId, World},
 };
 
+#[path = "gameplay2d_runtime/cutscenes.rs"]
+mod cutscenes;
+
 const DT: f32 = 1.0 / 64.0;
 const PROJECT: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }";
 const RATE: u32 = 48_000;
