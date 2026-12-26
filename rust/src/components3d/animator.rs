@@ -442,27 +442,27 @@ impl Animator3D {
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
             let share = smooth(between(fall.share, alpha));
             let Poses { pose, other, places, covered, .. } = &mut *made;
-            let lowest = |places: &[Affine3A], hand: &[u32]| {
-                let heights = hand.iter().filter_map(|joint| places.get(*joint as usize)).map(|place| place.translation.y);
+            let lowest = |places: &[Affine3A], end: &[u32]| {
+                let heights = end.iter().filter_map(|joint| places.get(*joint as usize)).map(|place| place.translation.y);
                 heights.fold(f32::MAX, f32::min)
             };
-            let hands = fall.up.as_ref().map(|up| &up.hands).filter(|_| share > 0.0 && share < 1.0);
-            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, &hand.joints)));
+            let ends = fall.up.as_ref().map(|up| &up.ends).filter(|_| share > 0.0 && share < 1.0);
+            let over = ends.map(|ends| ends.each_ref().map(|end| lowest(places, &end.joints)));
             other.clear();
             other.extend(fall.pose[0].iter().zip(&fall.pose[1]).map(|(now, before)| before.toward(now, alpha)));
             pose.iter_mut().zip(&*other).for_each(|(own, lies)| *own = own.toward(lies, share));
-            let lies = hands.map(|hands| {
+            let lies = ends.map(|ends| {
                 rig.joints_into(other, places);
-                hands.each_ref().map(|hand| lowest(places, &hand.joints))
+                ends.each_ref().map(|end| lowest(places, &end.joints))
             });
             rig.joints_into(pose, places);
-            // Shoulders come up before the arms are below them, and hands would go through the ground on the way. So neither
-            // goes lower than in the two poses.
-            if let (Some(hands), Some(over), Some(lies)) = (hands, over, lies) {
-                for ((hand, over), lies) in hands.iter().zip(over).zip(lies) {
-                    let by = over.min(lies) - lowest(places, &hand.joints);
-                    if let Some(arm) = hand.arm.as_ref().filter(|_| by > 0.0) {
-                        limbs::lift(rig, (&mut *pose, &mut *places), covered, arm, by);
+            // Shoulders come up before the arms are below them, and a leg that lies turned out swings down on its way to the
+            // other one. Hands and feet would go through the ground there, so none goes lower than in the two poses.
+            if let (Some(ends), Some(over), Some(lies)) = (ends, over, lies) {
+                for ((end, over), lies) in ends.iter().zip(over).zip(lies) {
+                    let by = over.min(lies) - lowest(places, &end.joints);
+                    if let Some(limb) = end.limb.as_ref().filter(|_| by > 0.0) {
+                        limbs::lift(rig, (&mut *pose, &mut *places), covered, limb, by);
                     }
                 }
             }
