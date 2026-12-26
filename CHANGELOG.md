@@ -18,6 +18,18 @@ What a game or a program has to change when it takes a new version of the engine
 - **Presets of the environment** are files such as `environments/storm.environment.hor`. `environment.blend_to(environments.storm, 20s)` goes over to one, also in the middle of another blend.
 - **`EnvironmentVolume3D`** gives one place the fog, the exposure, the bloom and the color grading of a preset. Each view gets what is around its own camera. With several views at once, the density of the fog is that of the first.
 - **Sculpted terrain:** a `Terrain3D` with `heights` is a surface of its own, drawn in pieces and collided with, and needs no mesh beside it. The heights are files with one square of 128 m each, and a file that changes while the game runs changes the terrain.
+- **Frames without a window:** `horizon-player --render <folder> --size 3840x2160 --fps 30 --frames 300` draws a game into PNG files and writes its sound beside them. A scene that begins and a camera that cuts wait until models, textures, shadows and light probes are there. If something never arrives, the film goes on and says how many frames lack something.
+
+### Better
+
+- **A scene with light probes begins with the light of its room.** Until its own light has been found, the surfaces take an estimate from the probes that really see them. The loading screen waits for the light around the camera, for 15 seconds at most.
+- **Large levels need less memory for their colliders.** A model with `shape: mesh` has one collision mesh for all scales from 0.25 to 4 that are the same on every axis.
+- The letters of a tooltip are sharp on a dense screen.
+
+### Known faults
+
+- At the very first start of a scene a room that is seen from the street through its window can be up to three and a half times too bright for 4 to 8 seconds.
+- When a large thing goes away beside a light probe, single pixels can stand out as a pattern for about three frames.
 
 ## Release 15, 26 December 2026
 
