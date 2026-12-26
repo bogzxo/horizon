@@ -101,6 +101,13 @@ class CameraView3D { public:
     func screen_to_ray(point: dynamic): dynamic => __camera_ray(this._entity, point);
     func world_to_screen(place: dynamic): dynamic => __camera_project(this._entity, place);
 }
+class PathView3D { public:
+    var _entity: dynamic = null;
+    var length: dynamic = 0.0 as f32;
+    func position_at(distance: dynamic): dynamic => __path_position(this._entity, distance);
+    func distance_at(position: dynamic): dynamic => __path_distance(this._entity, position);
+}
+func make_path_view3d(): PathView3D => PathView3D();
 func make_ground_view3d(): GroundView3D => GroundView3D();
 func make_camera_view3d(): CameraView3D => CameraView3D();
 func make_animator_view3d(): AnimatorView3D => AnimatorView3D();

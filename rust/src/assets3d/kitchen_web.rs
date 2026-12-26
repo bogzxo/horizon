@@ -194,6 +194,11 @@ impl Kitchen {
         self.packed.outline(path).ok_or_else(|| CookFailure::NotPacked { what: path.as_str().into() })
     }
 
+    /// Nothing is cooked here.
+    pub fn effort(&self, _: &AssetPath) -> f32 {
+        1.0
+    }
+
     /// The mask of a ground lies among the cooked files as it is.
     pub fn mask(self: &Arc<Self>, path: &AssetPath, _: &Live) -> Answer<Arc<GroundPaint>> {
         let file = self.root.join(shipped_mask(path));

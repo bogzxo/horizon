@@ -418,6 +418,12 @@ impl Extractor3D {
         self.meshes.is_at_work()
     }
 
+    /// How much work the meshes are that aren't there yet, and all meshes of the scene. A large model counts for many small ones,
+    /// and one that is cooked for as much as is left of it.
+    pub(crate) fn work_to_load(&mut self) -> [f32; 2] {
+        self.meshes.work()
+    }
+
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
     /// compared with others waits for this and for [`is_loading`](Self::is_loading).
     pub fn is_sharpening(&self) -> bool {

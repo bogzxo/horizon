@@ -113,6 +113,7 @@ pub mod pipeline2d;
 mod platform;
 pub mod popouts;
 pub mod presentation;
+mod refused;
 pub mod scene2d;
 #[cfg(feature = "nanite")]
 pub mod scene3d;
@@ -133,6 +134,7 @@ pub use platform::prepare_3d;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 pub use platform::run_stock_player;
 pub use platform::{Presenter, RunError, SurfaceRecovery, WakeHandle};
+pub use refused::TellsReasons;
 pub use winit::window::CursorIcon;
 
 pub mod prelude {

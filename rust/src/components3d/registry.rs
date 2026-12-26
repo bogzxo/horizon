@@ -8,7 +8,7 @@ use crate::assets2d::props::{describe, number_value, read_float, read_text, read
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::{SurfaceType, River3D, Water3D, WaterShape3D};
+use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -152,6 +152,7 @@ pub fn register(registry: &mut Registry) {
         .register(environment())
         .register(probe())
         .register(water())
+        .register(path())
         .register(river())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
@@ -197,11 +198,16 @@ fn water() -> ComponentType<Water3D> {
     fields!(water; vec3: size; float: waves, visibility, foam; color: color;)
 }
 
+fn path() -> ComponentType<Path3D> {
+    let path = component::<Path3D>("World", "Path3D", "World");
+    let path = list(path, "points", |c| &mut c.points, |c| &c.points, |point| vec3_value(*point), read_vec3);
+    let path = list(path, "widths", |c| &mut c.widths, |c| &c.widths, |wide| number_value(*wide), read_float);
+    fields!(path; float: width; bool: closed;)
+}
+
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
-    let river = list(river, "points", |c| &mut c.points, |c| &c.points, |point| vec3_value(*point), read_vec3);
-    let river = list(river, "widths", |c| &mut c.widths, |c| &c.widths, |wide| number_value(*wide), read_float);
-    fields!(river; float: width, depth, speed, rise, visibility, foam; color: color;)
+    fields!(river; float: depth, speed, rise, visibility, foam; color: color;)
 }
 
 /// A list of values that are read and written one by one.

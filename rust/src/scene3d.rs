@@ -73,6 +73,10 @@ pub struct StartWithRenderer3D {
     pages: u32,
     /// How many models workers still make collision shapes of, once they were asked.
     pub(crate) shapes: Option<usize>,
+    /// How much of the work on the models is done, and on models and textures together, from 0 to 1. Neither goes back when a
+    /// script asks for more.
+    models: f32,
+    share: f32,
 }
 
 impl StartWithRenderer3D {
@@ -120,21 +124,37 @@ impl StartWithRenderer3D {
         !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= longest
     }
 
+    /// Tells it how much work the models are that aren't there yet, and all of them.
+    pub(crate) fn has_left(&mut self, [left, all]: [f32; 2]) {
+        let done = |left: f32, all: f32| if all > 0.0 { 1.0 - left / all } else { 0.0 };
+        self.models = self.models.max(done(left, all));
+        self.share = self.share.max(done(left + self.left.1 as f32, all + self.most.1 as f32));
+    }
+
+    /// What the bar shows. Something moves over it all the same, as a large model can take seconds for a percent and nobody knows
+    /// how long a GPU driver takes for its shaders.
+    pub(crate) fn progress(&self) -> crate::loading::ScreenProgress {
+        crate::loading::ScreenProgress { fraction: self.share, indeterminate: true }
+    }
+
     /// What is waited for, for somebody who has looked at the bar for a while.
     pub(crate) fn says(&self) -> Option<String> {
         /// Before this many seconds a text would only flash.
         const WORTH_A_WORD: f32 = 1.5;
-        let ((meshes, textures), (most_meshes, most_textures)) = (self.left, self.most);
-        let of = |what: &str, left: usize, most: usize| format!("Loading {what}, {} of {most}", most - left);
+        let ((meshes, textures), most) = (self.left, self.most.1);
+        // A few large models can be most of the work, so counting them would stand still for minutes.
+        let models = (self.models * 100.0) as u32;
         (self.held > WORTH_A_WORD).then(|| {
-            if meshes > 0 && self.cooks {
-                format!("Preparing models, {} of {most_meshes}. The first start takes the longest.", most_meshes - meshes)
+            if meshes > 0 && models == 100 {
+                "Preparing the shapes for collisions".into()
+            } else if meshes > 0 && self.cooks {
+                format!("Preparing models, {models} %. The first start takes the longest.")
             } else if meshes > 0 {
-                of("models", meshes, most_meshes)
+                format!("Loading models, {models} %")
             } else if textures > 0 {
-                of("textures", textures, most_textures)
+                format!("Loading textures, {} of {most}", most - textures)
             } else if !self.drawn {
-                "Preparing the graphics card. The first start takes the longest.".into()
+                "Preparing the shaders. The first start takes the longest.".into()
             } else {
                 "Almost there".into()
             }

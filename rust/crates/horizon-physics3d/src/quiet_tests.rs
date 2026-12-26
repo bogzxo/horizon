@@ -121,7 +121,7 @@ impl Side {
             if !random.once_in(8) {
                 // Like a folder, which makes no difference to where the things in it are.
                 let place = if random.once_in(3) { Vec3::ZERO } else { random.place() };
-                self.world.set_spatial(id, Spatial::D3(Pose3D::position(place)));
+                self.world.set_spatial(id, Spatial::D3(Pose3D::at(place)));
                 self.equip(id, random);
             }
             return;
@@ -177,7 +177,7 @@ impl Side {
             }
             21 => {
                 let flat = [Spatial::D2(Default::default()), Spatial::None][random.below(2)];
-                let pose = Spatial::D3(Pose3D::position(random.place()));
+                let pose = Spatial::D3(Pose3D::at(random.place()));
                 world.set_spatial(id, if random.once_in(3) { flat } else { pose });
             }
             22 => world.entity_mut(id).unwrap().name = ["door", "crate", "tree"][random.below(3)].into(),
@@ -357,7 +357,7 @@ fn what_stands_still_is_not_looked_at() {
     let mut world = World::new();
     let still = |world: &mut World, at: Vec3| {
         let id = world.spawn("tree");
-        world.set_spatial(id, Spatial::D3(Pose3D::position(at)));
+        world.set_spatial(id, Spatial::D3(Pose3D::at(at)));
         world.add(id, Collider3D::default());
         id
     };
@@ -392,7 +392,7 @@ fn a_body_that_sleeps_is_not_looked_at() {
     let mut world = World::new();
     let put = |world: &mut World, name: &str, at: Vec3, body: bool| {
         let id = world.spawn(name);
-        world.set_spatial(id, Spatial::D3(Pose3D::position(at)));
+        world.set_spatial(id, Spatial::D3(Pose3D::at(at)));
         world.add(id, Collider3D::default());
         if body {
             world.add(id, RigidBody3D::default());
@@ -402,7 +402,7 @@ fn a_body_that_sleeps_is_not_looked_at() {
     let floor = put(&mut world, "floor", -Vec3::Y * 0.5, false);
     world.get_mut::<Collider3D>(floor).unwrap().size = Vec3::new(400.0, 1.0, 9.0);
     let group = world.spawn("group");
-    world.set_spatial(group, Spatial::D3(Pose3D::position(Vec3::new(0.3, 0.1, -0.7))));
+    world.set_spatial(group, Spatial::D3(Pose3D::at(Vec3::new(0.3, 0.1, -0.7))));
     let crates: Vec<_> = (0..60).map(|i| put(&mut world, "crate", Vec3::new(i as f32 * 3.0 - 90.0, 0.6, 0.0), true)).collect();
     for id in &crates[30..] {
         world.set_parent(*id, Some(group)).unwrap();

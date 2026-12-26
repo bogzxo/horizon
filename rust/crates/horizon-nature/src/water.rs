@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::river::River;
 use crate::waves::{Shape, Swell, WaveTable};
-use crate::{Happenings, River3D, WeatherNow, turns};
+use crate::path::Lines;
+use crate::{Happenings, Path3D, River3D, WeatherNow, turns};
 
 /// Still water with waves of the wind. The entity stands in the middle of the surface, which is level however it leans.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,10 +55,12 @@ impl Default for Water3D {
 #[derive(Default)]
 struct Asked(Vec<EntityId>);
 
-/// What a snapshot of a world with water leaves alone. Both are empty between two ticks, but for what a picture still wants to show.
+/// What a snapshot of a world with water and paths leaves alone. The first two are empty between two ticks, but for what a frame
+/// still wants to show, and the lines follow from the paths.
 pub fn leave_alone(codecs: &mut SnapshotCodecs) {
     codecs.host_resource::<Asked>();
     codecs.host_resource::<Happenings>();
+    codecs.host_resource::<Lines>();
 }
 
 /// For whoever has water and got it from code. Without a place in 3D it would be nowhere.
@@ -399,8 +402,9 @@ fn find(world: &World, among: &[EntityId], weather: Option<&WeatherNow>, before:
     let mut basins: Vec<Basin> = lakes.collect();
     let (lakes, rained) = (basins.len(), weather.map_or(0.0, WeatherNow::rained));
     let rivers = on().filter_map(|id| {
-        let water = world.entity(id)?.enabled_components::<River3D>().next()?;
-        let mut river = River::new(water, world.world_matrix(id)?, rained, before.iter().filter_map(|basin| basin.river.as_ref()))?;
+        let entity = world.entity(id)?;
+        let (water, path) = (entity.enabled_components::<River3D>().next()?, entity.enabled_components::<Path3D>().next()?);
+        let mut river = River::new(water, path, world.world_matrix(id)?, rained, before.iter().filter_map(|basin| basin.river.as_ref()))?;
         river.meet(|place| basins[..lakes].iter().find(|lake| lake.holds(place)).map(|lake| lake.middle.y));
         Some(Basin::of_river(id, river))
     });

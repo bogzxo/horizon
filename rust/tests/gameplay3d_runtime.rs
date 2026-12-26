@@ -1223,6 +1223,33 @@ fn a_script_asks_the_water_and_the_open_sky() {
 }
 
 #[test]
+fn a_script_goes_along_a_path() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    func near(place: vec3?, x: float, y: float, z: float): bool => place != null && distance(place, vec3(x, y, z)) < 0.01;
+    on fixed_tick(dt) {
+        let way = scene.Way.path;
+        this.log = $"{abs(way.length - 20) < 0.01} {this.near(way.position_at(0), 100, 0, 0)} {this.near(way.position_at(5), 105, 0, 0)}";
+        this.log += $" {this.near(way.position_at(-3), 100, 0, 0)} {this.near(way.position_at(99), 120, 0, 0)}";
+        this.log += $" {abs((way.distance_at(vec3(107, 4, 1)) ?? 99) - 7) < 0.01}";
+        let round = scene.Round.path;
+        let place = round.position_at(3);
+        this.log += $" {place != null && distance(place, round.position_at(3 - round.length) ?? vec3(0, 9, 0)) < 0.05}";
+        this.log += $" {scene.Dot.path.length} {scene.Dot.path.position_at(1) == null} {scene.Dot.path.distance_at(vec3(0, 0, 0)) == null}";
+    }
+}"#,
+        // Twice as large, so a metre of the way is half a metre in the scene.
+        "entity Probe { Probe probe {} }
+        entity Way { position: (100, 0, 0), scale: (2, 2, 2), Path3D path { points: [(0, 0, 0), (10, 0, 0)] } }
+        entity Round { Path3D path { points: [(0, 0, 0), (9, 0, 0), (9, 0, 9)], closed: true } }
+        entity Dot { Path3D path { points: [(1, 0, 0), (1, 0, 0)] } }",
+    );
+    (0..3).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "true true true true true true true 0 true true");
+}
+
+#[test]
 fn a_script_is_told_what_things_are_made_of_and_weigh() {
     let mut game = Game::new(
         r#"behaviour Probe {

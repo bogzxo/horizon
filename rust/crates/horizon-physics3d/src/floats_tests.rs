@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_4, PI};
 use std::rc::Rc;
 
 use glam::{Quat, Vec3};
-use horizon_nature::{Happening, Happenings, SurfaceType, River3D, Water3D, Waters, Weather, WeatherNow, What};
+use horizon_nature::{Happening, Happenings, Path3D, River3D, SurfaceType, Water3D, Waters, Weather, WeatherNow, What};
 use horizon_scene::{Component, EntityId, SnapshotCodecs, Spatial, Transform3D, World};
 
 use crate::*;
@@ -537,7 +537,8 @@ fn river() -> World {
     let mut world = World::new();
     let river = put(&mut world, "River", Vec3::ZERO);
     let points = vec![Vec3::ZERO, Vec3::new(60.0, -1.0, 0.0)];
-    world.add(river, River3D { points, width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    world.add(river, Path3D { points, width: 8.0, ..Default::default() });
+    world.add(river, River3D { depth: 2.0, speed: 1.5, ..Default::default() });
     world
 }
 
@@ -581,7 +582,8 @@ fn below_and_beside_a_river_it_is_dry() {
 fn what_leaves_a_river_goes_on_in_the_lake() {
     let mut world = World::new();
     let river = put(&mut world, "River", Vec3::ZERO);
-    world.add(river, River3D { points: vec![Vec3::new(-40.0, 0.4, 0.0), Vec3::ZERO], width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    world.add(river, Path3D { points: vec![Vec3::new(-40.0, 0.4, 0.0), Vec3::ZERO], width: 8.0, ..Default::default() });
+    world.add(river, River3D { depth: 2.0, speed: 1.5, ..Default::default() });
     let lake = put(&mut world, "Lake", Vec3::new(20.0, 0.0, 0.0));
     world.add(lake, Water3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
     let id = thing(&mut world, Vec3::new(-6.0, 0.05, 0.0), block(Vec3::new(1.0, 0.4, 1.0)), 500.0);

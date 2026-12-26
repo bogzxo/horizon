@@ -436,6 +436,18 @@ impl Kitchen {
         import::outline(&name, &bytes).map_err(import_failure)
     }
 
+    /// See [`CookService::effort`](super::CookService::effort). What a game was published with is only read, and all of it is
+    /// about as quick.
+    pub fn effort(&self, path: &AssetPath) -> f32 {
+        /// Bytes that are as much work as a block.
+        const ONE: f32 = 100_000.0;
+        let size = |file: &Path| std::fs::metadata(file).map_or(0, |file| file.len());
+        let file = self.root.join(path.file());
+        // The geometry of a `.gltf` lies beside it.
+        let beside = if file.extension().is_some_and(|kind| kind == "gltf") { size(&file.with_extension("bin")) } else { 0 };
+        1.0 + (size(&file) + beside) as f32 / ONE
+    }
+
     pub fn texture(
         self: &Arc<Self>,
         source: &TextureSource,

@@ -1,4 +1,4 @@
-//! Rivers: a line over the ground with water that flows along it.
+//! Rivers: water that flows along a [`Path3D`].
 
 use std::sync::Arc;
 
@@ -7,20 +7,16 @@ use horizon_core::Color;
 use horizon_scene::{Component, Context};
 use serde::{Deserialize, Serialize};
 
+use crate::path::{Cut, Line, Path3D};
 use crate::water::{ask, place};
 
-/// A river or a brook. It flows from its first point to its last one.
+/// A river or a brook. It flows along the [`Path3D`] of its entity, from the first point to the last one, and the path is the
+/// middle of its surface. Without one, or with a closed one, there is no water.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct River3D {
-    /// The middle of its surface, seen from the entity. A smooth line goes through them.
-    pub points: Vec<Vec3>,
-    /// Metres from bank to bank at each of the points. `width` counts where nothing stands.
-    pub widths: Vec<f32>,
-    /// Metres from bank to bank where `widths` says nothing.
-    pub width: f32,
     /// Metres down to its ground.
     pub depth: f32,
-    /// Metres a second in the middle, where it is as wide as `width`. Where it is narrow it flows faster.
+    /// Metres a second in the middle, where it is as wide as the `width` of the path. Where it is narrow it flows faster.
     pub speed: f32,
     /// Metres by which it is higher after minutes of the strongest rain.
     pub rise: f32,
@@ -35,9 +31,6 @@ pub struct River3D {
 impl Default for River3D {
     fn default() -> Self {
         Self {
-            points: vec![Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)],
-            widths: vec![],
-            width: 4.0,
             depth: 1.0,
             speed: 1.0,
             rise: 0.0,
@@ -60,46 +53,17 @@ impl Component for River3D {
     }
 }
 
-/// So many cuts a river has at most. A longer one than this many metres has them farther apart.
-const MOST_CUTS: usize = 4_096;
-/// It is nowhere narrower than this share of `width`, or its water would shoot.
-const NARROWEST: f32 = 0.05;
-/// Points nearer to each other than this many metres are one.
-const APART: f32 = 0.01;
 /// Metres along a river that ends in a lake over which it comes to rest, and over which its surface goes down to that of the lake.
 const RESTS: f32 = 3.0;
 const SINKS: f32 = 20.0;
 /// Metres up or down between the end of a river and a lake that it still flows into.
 const MEETS: f32 = 1.0;
 
-/// A river cut through from bank to bank.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cut {
-    /// The middle of the surface at rest, in the world.
-    pub at: Vec3,
-    /// Where it flows, along x and z of the world. 1 long.
-    pub along: Vec2,
-    /// Metres from the middle to a bank.
-    pub half: f32,
-    /// Metres from the beginning.
-    pub gone: f32,
-}
-
-/// What a course is made of. All of it is finite.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Laid {
-    points: Vec<Vec3>,
-    widths: Vec<f32>,
-    width: f32,
-    place: Affine3,
-}
-
 /// The way a river takes through the world, cut about every metre.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(try_from = "Laid", into = "Laid")]
+#[serde(try_from = "Line", into = "Line")]
 pub struct Course {
-    laid: Laid,
-    cuts: Vec<Cut>,
+    line: Line,
     /// The box around it, banks included.
     low: Vec3,
     high: Vec3,
@@ -114,22 +78,21 @@ pub struct Course {
 /// Two are the same if they were laid the same.
 impl PartialEq for Course {
     fn eq(&self, other: &Self) -> bool {
-        self.laid == other.laid
+        self.line == other.line
     }
 }
-// Nothing in it is not a number.
 impl Eq for Course {}
 
-impl From<Course> for Laid {
+impl From<Course> for Line {
     fn from(course: Course) -> Self {
-        course.laid
+        course.line
     }
 }
 
-impl TryFrom<Laid> for Course {
+impl TryFrom<Line> for Course {
     type Error = &'static str;
-    fn try_from(laid: Laid) -> Result<Self, Self::Error> {
-        Self::new(laid).ok_or("a river needs two points that are apart")
+    fn try_from(line: Line) -> Result<Self, Self::Error> {
+        Self::new(line).ok_or("a river needs an open path with a width that doesn't go straight down")
     }
 }
 
@@ -149,61 +112,16 @@ pub struct Spot {
 }
 
 impl Course {
-    /// Of a river whose entity stands there. `None` for one without a length or a width.
-    pub fn of(river: &River3D, place: Affine3) -> Option<Self> {
-        Self::new(Laid { points: river.points.clone(), widths: river.widths.clone(), width: river.width, place })
+    /// Of a river whose entity stands there. `None` for a path that no water could flow along.
+    pub fn of(path: &Path3D, place: Affine3) -> Option<Self> {
+        Self::new(Line::of(path, place)?)
     }
 
-    fn new(laid: Laid) -> Option<Self> {
-        let place = laid.place;
-        let scale = place.matrix3.x_axis.length();
-        let full = laid.width * scale;
-        let finite = laid.points.iter().all(|point| point.is_finite()) && laid.widths.iter().all(|wide| wide.is_finite());
-        if !(finite && place.is_finite() && full.is_finite() && full > 0.0) {
+    fn new(line: Line) -> Option<Self> {
+        let cuts = line.cuts();
+        if line.is_closed() || cuts.iter().any(|cut| cut.half <= 0.0 || cut.along == Vec2::ZERO) {
             return None;
         }
-        let mut points: Vec<(Vec3, f32)> = vec![];
-        for (number, point) in laid.points.iter().enumerate() {
-            let point = place.transform_point3(*point);
-            let wide = laid.widths.get(number).copied().unwrap_or(laid.width).max(laid.width * NARROWEST);
-            if points.last().is_none_or(|(last, _)| last.distance(point) > APART) {
-                points.push((point, wide * scale * 0.5));
-            }
-        }
-        if points.len() < 2 || points.iter().any(|(at, half)| !at.is_finite() || !half.is_finite()) {
-            return None;
-        }
-        let straight: f32 = points.windows(2).map(|pair| pair[0].0.distance(pair[1].0)).sum();
-        // A bend of a brook is as round as one of a river.
-        let step = (full * 0.25).clamp(0.25, 1.0).max(straight * 1.5 / (MOST_CUTS - points.len().min(MOST_CUTS / 2)) as f32);
-        let mut cuts = vec![Cut { at: points[0].0, along: Vec2::ZERO, half: points[0].1, gone: 0.0 }];
-        for number in 1..points.len() {
-            let [(from, wide), (to, next)] = [points[number - 1], points[number]];
-            // Beyond the ends it goes straight on.
-            let before = number.checked_sub(2).map_or(from * 2.0 - to, |at| points[at].0);
-            let after = points.get(number + 1).map_or(to * 2.0 - from, |(at, _)| *at);
-            let many = (from.distance(to) / step).ceil().max(1.0) as usize;
-            for piece in 1..=many {
-                let part = piece as f32 / many as f32;
-                let mut at = if piece == many { to } else { curve([before, from, to, after], part) };
-                // It would swing past them, and water doesn't flow up.
-                at.y = at.y.clamp(from.y.min(to.y), from.y.max(to.y));
-                let gone = cuts[cuts.len() - 1].gone + cuts[cuts.len() - 1].at.distance(at);
-                let half = wide + (next - wide) * part * part * (3.0 - 2.0 * part);
-                cuts.push(Cut { at, along: Vec2::ZERO, half, gone });
-            }
-        }
-        let flat = |at: Vec3| Vec2::new(at.x, at.z);
-        let mut last = Vec2::ZERO;
-        for number in 0..cuts.len() {
-            let (from, to) = (cuts[number.saturating_sub(1)].at, cuts[(number + 1).min(cuts.len() - 1)].at);
-            // Where it falls straight down it goes on as before.
-            last = (flat(to) - flat(from)).try_normalize().unwrap_or(last);
-            cuts[number].along = last;
-        }
-        let first = cuts.iter().map(|cut| cut.along).find(|along| *along != Vec2::ZERO)?;
-        cuts.iter_mut().take_while(|cut| cut.along == Vec2::ZERO).for_each(|cut| cut.along = first);
-
         let around = |cut: &Cut| (cut.at - Vec3::new(cut.half, 0.0, cut.half), cut.at + Vec3::new(cut.half, 0.0, cut.half));
         let (low, high) = cuts
             .iter()
@@ -216,14 +134,14 @@ impl Course {
             cell *= 1.25;
         }
         let [across, rows] = count(cell);
-        let mut course = Self { laid, cuts, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![] };
+        let mut course = Self { line, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![] };
         let squares = |course: &Self, piece: usize| {
-            let (from, to) = (around(&course.cuts[piece]), around(&course.cuts[piece + 1]));
+            let (from, to) = (around(&course.cuts()[piece]), around(&course.cuts()[piece + 1]));
             let ([left, near], [right, far]) = (course.square(from.0.min(to.0)), course.square(from.1.max(to.1)));
             (near..=far).flat_map(move |row| (left..=right).map(move |column| row * across + column))
         };
         // First how many there are in each square, then from where on they stand.
-        for piece in 0..course.cuts.len() - 1 {
+        for piece in 0..course.cuts().len() - 1 {
             for square in squares(&course, piece) {
                 course.starts[square + 1] += 1;
             }
@@ -233,7 +151,7 @@ impl Course {
         }
         course.listed = vec![0; course.starts[across * rows] as usize];
         let mut next = course.starts.clone();
-        for piece in 0..course.cuts.len() - 1 {
+        for piece in 0..course.cuts().len() - 1 {
             for square in squares(&course, piece) {
                 course.listed[next[square] as usize] = piece as u32;
                 next[square] += 1;
@@ -250,12 +168,12 @@ impl Course {
     }
 
     pub fn cuts(&self) -> &[Cut] {
-        &self.cuts
+        self.line.cuts()
     }
 
     /// Metres along the middle.
     pub fn length(&self) -> f32 {
-        self.cuts[self.cuts.len() - 1].gone
+        self.line.length()
     }
 
     /// The place of the river over or under this one. `None` beside it.
@@ -269,7 +187,7 @@ impl Course {
         let pieces = &self.listed[self.starts[square] as usize..self.starts[square + 1] as usize];
         let place = Vec2::new(place.x, place.z);
         let near = |piece: u32| {
-            let [from, to] = [0, 1].map(|next| self.cuts[piece as usize + next].at);
+            let [from, to] = [0, 1].map(|next| self.cuts()[piece as usize + next].at);
             let (start, way) = (Vec2::new(from.x, from.z), Vec2::new(to.x - from.x, to.z - from.z));
             let part = (place - start).dot(way) / way.length_squared().max(1.0e-9);
             let away = place - (start + way * part.clamp(0.0, 1.0));
@@ -277,10 +195,10 @@ impl Course {
         };
         let (_, part, piece) = pieces.iter().map(|piece| near(*piece)).min_by(|a, b| a.0.total_cmp(&b.0))?;
         // It ends straight and not round.
-        if (piece == 0 && part < 0.0) || (piece + 2 == self.cuts.len() && part > 1.0) {
+        if (piece == 0 && part < 0.0) || (piece + 2 == self.cuts().len() && part > 1.0) {
             return None;
         }
-        let ([from, to], part) = ([self.cuts[piece], self.cuts[piece + 1]], part.clamp(0.0, 1.0));
+        let ([from, to], part) = ([self.cuts()[piece], self.cuts()[piece + 1]], part.clamp(0.0, 1.0));
         let (at, half) = (from.at.lerp(to.at, part), from.half + (to.half - from.half) * part);
         let along = from.along.lerp(to.along, part).normalize_or(from.along);
         let away = place - Vec2::new(at.x, at.z);
@@ -299,8 +217,8 @@ impl Course {
 
     /// The middle of each cut, in their order.
     pub fn middles(&self) -> impl Iterator<Item = Spot> {
-        self.cuts.iter().enumerate().map(|(number, cut)| {
-            let slope = self.slope(number.min(self.cuts.len() - 2));
+        self.cuts().iter().enumerate().map(|(number, cut)| {
+            let slope = self.slope(number.min(self.cuts().len() - 2));
             let along = Vec3::new(cut.along.x, slope, cut.along.y);
             Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone }
         })
@@ -308,26 +226,13 @@ impl Course {
 
     /// Metres down for each metre on a piece. A fall has none that its water could take along.
     fn slope(&self, piece: usize) -> f32 {
-        let down = self.cuts[piece + 1].at - self.cuts[piece].at;
+        let down = self.cuts()[piece + 1].at - self.cuts()[piece].at;
         (down.y / Vec2::new(down.x, down.z).length().max(1.0e-3)).clamp(-2.0, 2.0)
     }
 
     fn share(&self, half: f32) -> f32 {
-        half * 2.0 / (self.laid.width * self.laid.place.matrix3.x_axis.length())
+        half * 2.0 / (self.line.laid.width * self.line.laid.place.matrix3.x_axis.length())
     }
-}
-
-/// A smooth line through the middle two of four points, after Barry and Goldman. The way from one point to the next counts with
-/// the root of its length, so that it makes no loops where points are near each other.
-fn curve(points: [Vec3; 4], part: f32) -> Vec3 {
-    let mut times = [0.0; 4];
-    for next in 1..4 {
-        times[next] = times[next - 1] + points[next].distance(points[next - 1]).sqrt().max(1.0e-3);
-    }
-    let time = times[1] + (times[2] - times[1]) * part;
-    let mix = |a: Vec3, b: Vec3, from: usize, to: usize| a.lerp(b, (time - times[from]) / (times[to] - times[from]));
-    let [a, b, c] = [0, 1, 2].map(|at| mix(points[at], points[at + 1], at, at + 1));
-    mix(mix(a, b, 0, 2), mix(b, c, 1, 3), 1, 2)
 }
 
 /// The river of a tick.
@@ -347,6 +252,7 @@ impl River {
     /// `before` are the rivers of the last tick. A course that is there already isn't made again. `rained` goes from 0 to 1.
     pub(crate) fn new<'a>(
         water: &River3D,
+        path: &Path3D,
         place: Affine3,
         rained: f32,
         before: impl IntoIterator<Item = &'a River>,
@@ -356,11 +262,8 @@ impl River {
         if !(depth.is_finite() && depth > 0.0 && rise.is_finite() && water.speed.is_finite()) {
             return None;
         }
-        let same = |laid: &Laid| {
-            laid.place == place && laid.width == water.width && laid.points == water.points && laid.widths == water.widths
-        };
-        let known = before.into_iter().find(|river| same(&river.course.laid)).map(|river| river.course.clone());
-        let course = known.or_else(|| Course::of(water, place).map(Arc::new))?;
+        let known = before.into_iter().find(|river| river.course.line.is_of(path, place)).map(|river| river.course.clone());
+        let course = known.or_else(|| Course::of(path, place).map(Arc::new))?;
         // Whole millimetres, so that what lies in it is woken by a few of them and not in every tick.
         let risen = (rise.max(0.0) * rained * 1_000.0).round() * 0.001;
         Some(Self { course, depth, speed: water.speed, risen, mouths: [false; 2] })
@@ -405,25 +308,20 @@ mod tests {
     use horizon_scene::{EntityId, SnapshotCodecs, Spatial, Transform3D, World, decode_snapshot_state, encode_snapshot_state};
 
     use super::*;
+    use crate::path::{MOST_CUTS, NARROWEST};
     use crate::{Water3D, Waters, Weather, WeatherNow};
 
     const DT: f32 = 1.0 / 60.0;
 
-    fn brook() -> River3D {
-        River3D {
-            points: vec![
-                Vec3::new(0.0, 4.0, 0.0),
-                Vec3::new(12.0, 3.6, 5.0),
-                Vec3::new(30.0, 3.0, 2.0),
-                Vec3::new(45.0, 3.0, 20.0),
-            ],
-            widths: vec![4.0, 2.0, 6.0],
-            width: 4.0,
-            depth: 0.8,
-            speed: 1.2,
-            rise: 0.4,
-            ..Default::default()
-        }
+    fn brook() -> (Path3D, River3D) {
+        let points =
+            vec![Vec3::new(0.0, 4.0, 0.0), Vec3::new(12.0, 3.6, 5.0), Vec3::new(30.0, 3.0, 2.0), Vec3::new(45.0, 3.0, 20.0)];
+        let path = Path3D { points, widths: vec![4.0, 2.0, 6.0], width: 4.0, closed: false };
+        (path, River3D { depth: 0.8, speed: 1.2, rise: 0.4, ..Default::default() })
+    }
+
+    fn straight(to: Vec3) -> Path3D {
+        Path3D { points: vec![Vec3::ZERO, to], ..Default::default() }
     }
 
     fn put(world: &mut World, name: &str, at: Vec3) -> EntityId {
@@ -432,9 +330,10 @@ mod tests {
         id
     }
 
-    fn land(river: River3D) -> World {
+    fn land((path, river): (Path3D, River3D)) -> World {
         let mut world = World::new();
         let id = put(&mut world, "Brook", Vec3::new(100.0, 0.0, -7.0));
+        world.add(id, path);
         world.add(id, river);
         world.fixed_update(DT);
         world
@@ -452,7 +351,7 @@ mod tests {
     fn it_goes_through_its_points_and_never_up() {
         let world = land(brook());
         let cuts = river(&world).course.cuts();
-        for point in brook().points {
+        for point in brook().0.points {
             let near = cuts.iter().map(|cut| cut.at.distance(point + Vec3::new(100.0, 0.0, -7.0))).fold(f32::MAX, f32::min);
             assert!(near < 1.0e-3, "{near} m beside {point}");
         }
@@ -462,7 +361,7 @@ mod tests {
             let there = point + Vec3::new(100.0, 0.0, -7.0);
             cuts.iter().find(|cut| cut.at.distance(there) < 1.0e-3).map(|cut| (cut.half * 2.0 * 1_000.0).round() / 1_000.0)
         };
-        assert_eq!(brook().points.into_iter().map(wide).collect::<Vec<_>>(), [Some(4.0), Some(2.0), Some(6.0), Some(4.0)]);
+        assert_eq!(brook().0.points.into_iter().map(wide).collect::<Vec<_>>(), [Some(4.0), Some(2.0), Some(6.0), Some(4.0)]);
         // No bend is sharp.
         assert!(cuts.windows(2).all(|pair| pair[0].along.dot(pair[1].along) > 0.95));
         assert!((40.0..75.0).contains(&river(&world).course.length()));
@@ -529,8 +428,7 @@ mod tests {
     /// A leaf that is carried by what `flow` says stays in the river, and needs the time that its speed says.
     #[test]
     fn a_leaf_goes_down_the_river() {
-        let straight = River3D { points: vec![Vec3::ZERO, Vec3::new(30.0, -1.0, 0.0)], speed: 1.5, ..Default::default() };
-        let world = land(straight);
+        let world = land((straight(Vec3::new(30.0, -1.0, 0.0)), River3D { speed: 1.5, ..Default::default() }));
         let waters = waters(&world);
         let mut leaf = Vec3::new(105.0, 0.0, -7.0);
         for _ in 0..600 {
@@ -578,10 +476,10 @@ mod tests {
 
     #[test]
     fn it_comes_to_rest_in_a_lake() {
-        let river = River3D { points: vec![Vec3::ZERO, Vec3::new(40.0, -1.0, 0.0)], rise: 0.5, ..Default::default() };
         let mut world = World::new();
         let id = put(&mut world, "River", Vec3::ZERO);
-        world.add(id, river);
+        world.add(id, straight(Vec3::new(40.0, -1.0, 0.0)));
+        world.add(id, River3D { rise: 0.5, ..Default::default() });
         let sky = put(&mut world, "Sky", Vec3::ZERO);
         world.add(sky, Weather { rain: 1.0, ..Default::default() });
         let lake = put(&mut world, "Lake", Vec3::new(50.0, -1.0, 0.0));
@@ -603,24 +501,29 @@ mod tests {
     #[test]
     fn what_is_no_river_is_none() {
         let bad = [
-            River3D { points: vec![], ..Default::default() },
-            River3D { points: vec![Vec3::ONE], widths: vec![2.0, 3.0], ..Default::default() },
-            River3D { points: vec![Vec3::ONE; 5], ..Default::default() },
-            River3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], ..Default::default() },
-            River3D { points: vec![Vec3::ZERO, Vec3::splat(f32::NAN)], ..Default::default() },
-            River3D { width: 0.0, ..Default::default() },
-            River3D { depth: f32::INFINITY, ..Default::default() },
+            (Path3D { points: vec![], ..Default::default() }, River3D::default()),
+            (Path3D { points: vec![Vec3::ONE], widths: vec![2.0, 3.0], ..Default::default() }, River3D::default()),
+            (straight(Vec3::Y * 9.0), River3D::default()),
+            (straight(Vec3::splat(f32::NAN)), River3D::default()),
+            (Path3D { width: 0.0, ..Default::default() }, River3D::default()),
+            (Path3D { points: vec![Vec3::ZERO, Vec3::X * 9.0, Vec3::Z * 9.0], closed: true, ..Default::default() }, River3D::default()),
+            (Path3D::default(), River3D { depth: f32::INFINITY, ..Default::default() }),
         ];
         for river in bad {
             assert!(!land(river.clone()).resources.contains::<Waters>(), "{river:?}");
         }
+        let mut world = World::new();
+        let id = put(&mut world, "Brook", Vec3::ZERO);
+        world.add(id, River3D::default());
+        world.fixed_update(DT);
+        assert!(!world.resources.contains::<Waters>(), "it has no path");
         // A script can set more widths than there are points, and some that no river has.
-        let odd = land(River3D { widths: vec![-3.0, 0.0, 9.0, 1.0], ..Default::default() });
+        let odd = land((Path3D { widths: vec![-3.0, 0.0, 9.0, 1.0], ..Default::default() }, River3D::default()));
         assert!(river(&odd).course.cuts().iter().all(|cut| (cut.half * 2.0 - 4.0 * NARROWEST).abs() < 1.0e-4));
         // A long one doesn't take more room than a short one, and points at one place are one.
         let mut points: Vec<Vec3> = (0..200).map(|at| Vec3::new(at as f32 * 100.0, 0.0, (at % 2) as f32 * 80.0)).collect();
         points.insert(1, points[0]);
-        let world = land(River3D { points, width: 30.0, ..Default::default() });
+        let world = land((Path3D { points, width: 30.0, ..Default::default() }, River3D::default()));
         let course = &river(&world).course;
         assert!(course.cuts().len() <= MOST_CUTS && course.starts.len() <= MOST_CUTS * 2 + 1, "{}", course.cuts().len());
         assert!(course.listed.len() < MOST_CUTS * 40, "{}", course.listed.len());
@@ -631,6 +534,7 @@ mod tests {
     fn a_world_that_goes_back_has_the_river_it_had() {
         let mut codecs = SnapshotCodecs::new();
         codecs.component("weather/1", encode_snapshot_state::<Weather>, decode_snapshot_state::<Weather>).unwrap();
+        codecs.component("path/1", encode_snapshot_state::<Path3D>, decode_snapshot_state::<Path3D>).unwrap();
         codecs.component("river/1", encode_snapshot_state::<River3D>, decode_snapshot_state::<River3D>).unwrap();
         codecs.resource("weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>).unwrap();
         codecs.resource("waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>).unwrap();
@@ -654,7 +558,7 @@ mod tests {
         assert_eq!(look(&world), first);
         // Somebody pulls a point.
         let id = world.find("Brook").unwrap();
-        world.get_mut::<River3D>(id).unwrap().points[1].z += 3.0;
+        world.get_mut::<Path3D>(id).unwrap().points[1].z += 3.0;
         world.fixed_update(DT);
         assert!(river(&world).course != course);
     }

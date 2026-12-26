@@ -61,6 +61,8 @@ struct Options {
     pack: Option<PathBuf>,
     scene: Option<String>,
     bridge: Option<String>,
+    /// The file that takes what the program prints, when nobody could see it.
+    log: Option<PathBuf>,
     /// The entity whoever plays begins at.
     #[cfg(feature = "scripting")]
     from: Option<String>,
@@ -242,6 +244,7 @@ fn options() -> Result<Option<Options>, String> {
         pack,
         scene,
         bridge,
+        log: None,
         #[cfg(feature = "scripting")]
         from,
         headless_ticks,
@@ -1141,6 +1144,12 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let service = CookService::new(models, work);
         engine.resources.insert(Meshes3D::new(service));
     }
+    // Whoever works on the game reads the reason in it, and whoever plays it can send the log.
+    if options.pack.is_none() || options.bridge.is_some() {
+        engine.resources.insert(horizon::TellsReasons::OnTheScreen);
+    } else if let Some(log) = &options.log {
+        engine.resources.insert(horizon::TellsReasons::InTheLog(log.clone()));
+    }
     #[cfg(feature = "nanite")]
     if options.headless_ticks.is_none() {
         engine.resources.insert(horizon::scene3d::StartWithRenderer3D::default());
@@ -1521,8 +1530,9 @@ fn main() -> ExitCode {
     let log = log.as_deref();
     let mut by_hand = false;
     let result = match options() {
-        Ok(Some(options)) => {
+        Ok(Some(mut options)) => {
             by_hand = started_by_hand(&options, unseen);
+            options.log = log.map(Into::into);
             // The fault itself was printed when it happened.
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options))) {
                 Ok(result) => result,

@@ -8,6 +8,7 @@ use crate::desktop::{BackdropSurfacePlan, DesktopServices};
 use crate::engine::FramePacing;
 use crate::graphics::{GraphicsDevice, GraphicsError};
 use crate::pipeline2d::{FrameInput2D, Pipeline2D, Pipeline2DStats};
+use crate::refused::{RefusedFrames, ReportedErrors};
 use crate::secondary::{SecondaryWindowQueue, SecondaryWindowRegistry};
 use crate::{Frame, GameEngine, RunMode, Scene, SceneCommands, WindowConfig};
 use crate::{FramePolicy, ThermalLevel};
@@ -371,6 +372,9 @@ pub struct Presenter {
     /// Whether the last frame came to the display.
     #[cfg(feature = "nanite")]
     showed: bool,
+    /// What the device refused since it is there, and the frames in a row it did so in.
+    errors: Arc<ReportedErrors>,
+    refused_frames: RefusedFrames,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -542,14 +546,16 @@ impl Presenter {
                 }
             }
         });
-        let (errors, gone) = (ReportedErrors::default(), Arc::downgrade(&lost));
+        let (errors, gone) = (Arc::new(ReportedErrors::default()), Arc::downgrade(&lost));
+        let told = errors.clone();
         gpu.device.on_uncaptured_error(Arc::new(move |error| {
             let gone = gone.upgrade().is_none_or(|lost| lost.lock().is_ok_and(|reason| reason.is_some()));
-            if let Some(line) = errors.line(gone, &error) {
+            if let Some(line) = told.line(gone, &error) {
                 crate::core::log_error!("{line}");
             }
         }));
         let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
+        presenter.errors = errors;
         #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
         {
             presenter.making3d = early::take_3d(&presenter.gpu);
@@ -622,6 +628,8 @@ impl Presenter {
             making3d: None,
             #[cfg(feature = "nanite")]
             showed: false,
+            errors: Default::default(),
+            refused_frames: Default::default(),
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -986,7 +994,12 @@ impl Presenter {
             status.error = error;
             status.last_request = id;
         }
+        let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
+        // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
+        if matches!(result, Ok(true)) && self.refused_frames.count(&self.errors, errors) {
+            engine.resources.insert(self.refused_frames.clone());
+        }
         engine.clear_scale_sample();
         #[cfg(feature = "nanite")]
         if let Some(scene) = &mut self.scene3d {
@@ -2321,27 +2334,6 @@ impl HostEvent {
             // Device completion is separately guarded by the GPU generation.
             Self::Ready(..) | Self::Redraw | Self::Nudge => true,
         }
-    }
-}
-
-/// What a program with a window says about errors of its graphics device. wgpu's own answer is a panic, which takes
-/// everything unsaved with it, and a device that goes away causes such errors by itself: what is still made from it is
-/// invalid.
-#[derive(Default)]
-struct ReportedErrors(std::sync::atomic::AtomicU32);
-
-impl ReportedErrors {
-    /// An error of one frame mostly comes back in every other.
-    const MOST: u32 = 8;
-
-    /// What to log, if anything. `gone` is a device that is known to be lost or replaced.
-    fn line(&self, gone: bool, error: &dyn std::fmt::Display) -> Option<String> {
-        if gone {
-            return None;
-        }
-        let before = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let more = if before + 1 == Self::MOST { " More of them are not logged." } else { "" };
-        (before < Self::MOST).then(|| format!("The graphics device refused something: {error}{more}"))
     }
 }
 
@@ -3934,15 +3926,6 @@ mod pacing_tests {
             engine.resources.remove::<TitleBarDragArea>();
             assert_eq!(click(&mut engine, 400., 12.), None);
         }
-    }
-
-    #[test]
-    fn errors_of_a_lost_device_are_not_logged_and_others_not_forever() {
-        let errors = ReportedErrors::default();
-        assert_eq!(errors.line(true, &"invalid texture"), None);
-        let lines: Vec<_> = (0..20).filter_map(|_| errors.line(false, &"out of memory")).collect();
-        assert_eq!(lines.len(), 8);
-        assert!(lines[0].ends_with("out of memory") && lines[7].ends_with("not logged."));
     }
 
     #[test]

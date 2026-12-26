@@ -112,8 +112,13 @@ fn bare(rig: &Rig) -> (Stage, u32) {
     (stage, cube)
 }
 
-/// The light of the last of a few frames. A device that refuses anything stops the test.
-fn look(rig: &Rig, stage: &mut Stage, with: &str) -> Vec<Vec3> {
+fn black_in(hdr: &[Vec3]) -> usize {
+    hdr.iter().filter(|light| light.max_element() <= 0.0).count()
+}
+
+/// The light of the last of a few frames. A device that refuses anything stops the test. Without a sky there is nothing behind the
+/// floor, so `dark` pixels may be black.
+fn look(rig: &Rig, stage: &mut Stage, dark: usize, with: &str) -> Vec<Vec3> {
     for _ in 0..3 {
         stage.world.seconds += 1.0 / 60.0;
         for emitter in &mut stage.world.emitters {
@@ -123,9 +128,9 @@ fn look(rig: &Rig, stage: &mut Stage, with: &str) -> Vec<Vec3> {
         stage.shoot(rig);
     }
     let hdr = stage.shoot(rig).hdr;
-    let black = hdr.iter().filter(|light| light.max_element() <= 0.0).count();
+    let black = black_in(&hdr);
     assert!(hdr.iter().all(|light| light.is_finite()), "{}: no numbers any more {with}", rig.name);
-    assert!(black * 100 < hdr.len(), "{}: {black} of {} pixels are black {with}", rig.name, hdr.len());
+    assert!(black <= dark + hdr.len() / 100, "{}: {black} of {} pixels are black {with}", rig.name, hdr.len());
     hdr
 }
 
@@ -140,10 +145,12 @@ fn each_part_of_a_scene_is_drawn_without_the_others() {
         for order in [forwards, backwards] {
             let (mut stage, cube) = bare(&rig);
             stage.settle(&rig);
+            let dark = black_in(&stage.shoot(&rig).hdr);
+            assert!(dark * 2 < (SIZE[0] * SIZE[1]) as usize, "{}: {dark} pixels are black without any of them", rig.name);
             for (name, add) in order {
                 add(&mut stage, cube);
                 println!("{}: with {name}", rig.name);
-                look(&rig, &mut stage, &format!("with {name}"));
+                look(&rig, &mut stage, dark, &format!("with {name}"));
             }
             assert!(stage.passes.water.nearest(0).is_some(), "{}: no water was drawn", rig.name);
         }
@@ -161,9 +168,9 @@ fn a_lake_needs_no_weather_no_fog_and_no_sky() {
                 add(&mut stage, cube);
             }
             stage.settle(&rig);
-            let dry = look(&rig, &mut stage, &format!("without {without}"));
+            let dry = look(&rig, &mut stage, 0, &format!("without {without}"));
             LAKE.1(&mut stage, cube);
-            let lake = look(&rig, &mut stage, &format!("with a lake and without {without}"));
+            let lake = look(&rig, &mut stage, 0, &format!("with a lake and without {without}"));
             let changed = dry.iter().zip(&lake).filter(|(a, b)| (**a - **b).abs().max_element() > 0.02 * a.max_element()).count();
             println!("{}: a lake without {without} changes {changed} of {} pixels", rig.name, dry.len());
             assert!(changed * 10 > dry.len(), "{}: no lake without {without}", rig.name);

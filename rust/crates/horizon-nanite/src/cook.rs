@@ -101,11 +101,14 @@ mod native {
         }
         jobs.reached(0.9);
         let dag = Arc::new(dag);
+        jobs.reaches(0.95);
         let (collision, packed) = beside(&surface, &dag, options, jobs)?;
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
         let layout = lay_out(&dag, words & 255, packed);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
         let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
+        jobs.reached(0.96);
+        jobs.reaches(1.0);
         let page_data = write_pages(surface.clone(), dag, layout, words, &mut pages, jobs)?;
 
         // As `Surface::decoded`, which never puts a place that is further along an axis before one that is less far.
@@ -772,7 +775,7 @@ pub(crate) mod shapes {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use glam::{Affine3A, DVec3, Quat, Vec2, Vec3};
     use horizon_core::threading::WorkScheduler;
@@ -1040,6 +1043,45 @@ mod tests {
             fn run(&self, _: usize, _: Arc<dyn Fn(usize) + Send + Sync>) {}
         }
         assert_eq!(cook(&torus(8, 8, |_| 1.0), &CookOptions::default(), &Lazy), Err(CookError::Cancelled));
+    }
+
+    /// A loading screen shows it, and one that stands still for a minute looks like a crash.
+    #[test]
+    fn a_cook_says_how_far_it_is_in_small_steps() {
+        #[derive(Default)]
+        struct Told {
+            /// How far it is, and up to where the next jobs take it.
+            shares: Mutex<(f32, f32)>,
+            largest: Mutex<f32>,
+        }
+        impl Told {
+            fn goes_to(&self, share: f32, steps: usize) {
+                let mut shares = self.shares.lock().unwrap();
+                assert!(share >= shares.0, "from {} back to {share}", shares.0);
+                let mut largest = self.largest.lock().unwrap();
+                *largest = largest.max((share - shares.0) / steps as f32);
+                shares.0 = share;
+            }
+        }
+        impl Jobs for Told {
+            fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+                SerialJobs.run(count, job);
+                let to = std::mem::take(&mut self.shares.lock().unwrap().1);
+                if to > 0.0 && count > 0 {
+                    self.goes_to(to, count);
+                }
+            }
+            fn reached(&self, share: f32) {
+                self.goes_to(share, 1);
+            }
+            fn reaches(&self, share: f32) {
+                self.shares.lock().unwrap().1 = share;
+            }
+        }
+        let told = Told::default();
+        cook(&torus(256, 128, |_| 1.0), &CookOptions::default(), &told).unwrap();
+        let (end, largest) = (told.shares.lock().unwrap().0, *told.largest.lock().unwrap());
+        assert!(end == 1.0 && largest < 0.06, "it ends at {end}, and the largest step is {largest}");
     }
 
     /// The same triangles at the same places, in the same clusters, in less room.

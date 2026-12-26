@@ -13,6 +13,9 @@ pub trait Jobs: Sync {
 
     /// The cooker calls it now and then to say how much of its work is done, from 0 to 1.
     fn reached(&self, _share: f32) {}
+
+    /// Says before the next [`run`](Self::run) that its jobs take the cooker up to this share, so that each of them can count.
+    fn reaches(&self, _share: f32) {}
 }
 
 /// Things that jobs use one after the other, so that not every job has to make its own. There are never more of them than

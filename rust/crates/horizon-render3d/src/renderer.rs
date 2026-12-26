@@ -1986,7 +1986,7 @@ mod tests {
     }
 
     /// Runs with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d renderer -- --ignored`, on the backend
-    /// that `WGPU_BACKEND` names, DX12 on Windows if there is none.
+    /// that `HORIZON_RASTER_TEST_BACKEND` names as in all other tests, DX12 on Windows if there is none.
     #[cfg(not(target_arch = "wasm32"))]
     mod on_a_device {
         use super::*;
@@ -2005,7 +2005,11 @@ mod tests {
             /// A row of sheets, 100 units from one to the next, and the camera above the first one.
             fn new(instances: u32) -> Self {
                 assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
-                let instance = GraphicsDevice::instance_3d();
+                let instance = match std::env::var("HORIZON_RASTER_TEST_BACKEND").as_deref() {
+                    Ok("Vulkan") => GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN),
+                    Ok("Metal") => GraphicsDevice::instance_3d_on(wgpu::Backends::METAL),
+                    _ => GraphicsDevice::instance_3d(),
+                };
                 let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
                 println!("{:?}", device.adapter.get_info());
                 let render = Render3D::new(&device, caps, Arc::new(InlineJobs));

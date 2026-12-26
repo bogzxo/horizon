@@ -327,9 +327,6 @@ impl FreshLines {
     fn all() -> Self {
         Self([0..usize::MAX, 0..0])
     }
-    fn is_empty(&self) -> bool {
-        self.0.iter().all(Range::is_empty)
-    }
     fn add(&mut self, lines: Range<usize>) {
         if lines.is_empty() {
             return;
@@ -6114,7 +6111,7 @@ mod tests {
             let whole = overlays::fold_ranges_of(&ed.doc, &lines, ed.language);
             let cache = ed.cache.borrow();
             // Lines read ahead without an edit count from the next edit on.
-            if ed.syntax().fresh.borrow().is_empty() {
+            if ed.syntax().fresh.borrow().0.is_empty() {
                 assert_eq!(cache.syntax_folds, whole, "after step {step}");
                 most = most.max(whole.len());
             }
@@ -6130,7 +6127,7 @@ mod tests {
             .set_caret(TextPosition::new(8_000, 0), TextPosition::new(8_000, 0));
         for text in ["x", "\n", "\n"] {
             ed.insert_text(text);
-            assert!(ed.syntax().fresh.borrow().is_empty(), "after {text:?}");
+            assert!(ed.syntax().fresh.borrow().0.is_empty(), "after {text:?}");
             ed.ensure_syntax_folds();
         }
         // An edit at the top and lines read on far away stay two short stretches.
@@ -6185,7 +6182,7 @@ mod tests {
         let mut short = CodeEditor::new("");
         short.set_text("let value_0: usize = 0 * 2 + 1;\n".repeat(100));
         short.syntax_spans(0);
-        let mut best = |ed: &mut CodeEditor| {
+        let best = |ed: &mut CodeEditor| {
             let strokes = (0..20).map(|_| {
                 let began = std::time::Instant::now();
                 ed.insert_text("x");

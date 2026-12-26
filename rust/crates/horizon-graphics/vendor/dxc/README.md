@@ -15,9 +15,15 @@ without the file: 3D then falls back to vertex pulling, and 2D never asks for it
 
 wgpu 31 needs version 1.8.2502 or newer. `dxil.dll` is not needed.
 
-The SDK licence allows shipping the files that Microsoft's online REDIST list names, on Windows only and
-under its conditions. That list has not been checked. Do so before the first public release that
-contains the file.
+The file is byte for byte the one of the SDK, checked on 26 December 2026 against an installed SDK 10.0.26100.0. The
+builds that Microsoft offers for the same version on GitHub are other files under other terms, so don't put one of them here
+without its own licence.
+
+Microsoft's list of files that may be passed on names it as `Redist\D3D\x64\dxcompiler.dll`
+(https://learn.microsoft.com/en-us/legal/windows-sdk/redist, read on 26 December 2026), for classic Windows applications
+and not for Universal Windows apps. Whoever passes it on with a program does so under section 2a of `x64/LICENSE.rtf`. Among
+other things the program has to add functions of its own to it, run on Windows, show its own copyright notice, and protect
+the file by its terms at least as much as the SDK licence does. The licence of Horizon doesn't cover this file.
 
 `src/dxc.rs` looks for the file beside the program, then at `HORIZON_DXC` (a file or its folder), and in
 debug builds here.

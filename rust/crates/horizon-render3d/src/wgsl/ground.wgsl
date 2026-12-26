@@ -146,6 +146,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     var g: GBuffer;
     var normal = vec3<f32>(0.0);
     var soaked = 0.0;
+    var lost = 0.0;
     for (var i = 0u; i < 2u; i++) {
         let a = amount[i];
         if a <= 0.01 { continue; }
@@ -174,10 +175,11 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let rough = layer.roughness * select(orm[part_of].g, 1.0, bumps == 2.0);
         let kept = select(select(1.0, orm[part_of].a, bumps == 1.0), orm[part_of].g, bumps == 2.0);
         g.roughness += a * widened(rough, kept, layer.normal_scale);
+        lost += a * lost_bumps(kept, layer.normal_scale);
         soaked += a * soaks(layer, rough);
         g.metallic += a * layer.metallic * orm[part_of].b;
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     g.normal = normalize(normal);
-    fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked), s.to_eye);
+    fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost), s.to_eye);
 }

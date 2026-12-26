@@ -113,7 +113,6 @@ enum RepeatKind {
     None,
     Direction(NavDirection),
     Next,
-    Previous,
 }
 
 /// Stateful 2D/gamepad/keyboard navigation controller.
@@ -406,7 +405,6 @@ impl FocusNavigator {
         match kind {
             RepeatKind::Direction(dir) => self.move_direction(host, dir),
             RepeatKind::Next => self.next(host),
-            RepeatKind::Previous => self.previous(host),
             RepeatKind::None => None,
         }
     }

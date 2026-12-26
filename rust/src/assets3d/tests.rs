@@ -65,6 +65,17 @@ impl Drop for Project {
     }
 }
 
+#[test]
+fn a_model_counts_by_the_size_of_its_files() {
+    let project = Project::new();
+    project.write("props/cup.glb", vec![0; 100_000]);
+    project.write("props/tree.gltf", vec![0; 100_000]);
+    project.write("props/tree.bin", vec![0; 2_000_000]);
+    let service = project.service();
+    let effort = |path: &str| service.effort(&MeshSource::File(AssetPath::new(path)));
+    assert_eq!(["props/cup.glb", "props/cup.glb#Handle", "props/tree.gltf", "gone.glb"].map(effort), [2.0, 2.0, 22.0, 1.0]);
+}
+
 fn file(path: &str) -> MeshSource {
     MeshSource::File(AssetPath::new(path))
 }
