@@ -321,6 +321,7 @@ impl GameplayHost {
             self.give_up_orders()?;
             self.give_up_navigation()?;
             self.give_up_animation_events()?;
+            self.give_up_explosions()?;
         }
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);
@@ -349,6 +350,7 @@ impl GameplayHost {
             self.space.environment = None;
             self.space.contacts.clear();
             self.space.touches.clear();
+            self.space.breaks.clear();
             self.space.capture_mouse = None;
             self.space.cut = true;
             self.note_entities();

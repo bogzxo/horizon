@@ -27,6 +27,8 @@ use horizon::{
     scene::{EntityId, World, WorldSnapshot},
 };
 
+#[path = "gameplay3d_runtime/breaking.rs"]
+mod breaking;
 #[path = "gameplay3d_runtime/cutscenes.rs"]
 mod cutscenes;
 
@@ -341,8 +343,8 @@ fn whole_table() -> Files {
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
             "Ray3D" => "ray",
-            // Only `on_contact` and `on_water` get one, and it takes water or a mask that was read. All have tests of their own.
-            "Contact3D" | "GroundUnder" | "WaterAt" | "WaterTouch3D" => continue,
+            // Only `on_contact`, `on_water` and `on_break` get one, and it takes water or a mask that was read. All have tests of their own.
+            "Contact3D" | "GroundUnder" | "Impact3D" | "WaterAt" | "WaterTouch3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);
@@ -772,7 +774,8 @@ fn the_table_and_the_registry_have_the_same_components() {
 /// engine does. The functions that a script calls are all tried by `the_script_that_calls_everything_runs_to_its_end`.
 #[test]
 fn every_event_of_the_tables_is_in_a_test() {
-    let tests = [include_str!("gameplay2d_runtime.rs"), include_str!("gameplay3d_runtime.rs"), include_str!("game_layouts.rs")];
+    let breaking = include_str!("gameplay3d_runtime/breaking.rs");
+    let tests = [include_str!("gameplay2d_runtime.rs"), include_str!("gameplay3d_runtime.rs"), include_str!("game_layouts.rs"), breaking];
     for event in D2.calls.iter().chain(D3.calls).filter(|event| schema::not_yet(event.name).is_none()) {
         let hears = format!("func {}(", event.name);
         assert!(tests.iter().any(|test| test.contains(&hears)), "no script of a test has {}", event.name);

@@ -51,9 +51,9 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
+use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Breakable3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
-use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
+use crate::physics3d::{Break3D, CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
     assets2d::{
         ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, project_layers,
@@ -105,6 +105,8 @@ mod names;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
+#[cfg(feature = "nanite")]
+mod breaking;
 #[cfg(feature = "nanite")]
 mod locomotion;
 #[cfg(feature = "nanite")]
@@ -684,6 +686,9 @@ struct Globals {
     /// `weather`, the weather of the scene as it is now, in a 3D project.
     #[cfg(feature = "nanite")]
     weather: Option<Handle<Object>>,
+    /// Where `physics3d.explode` leaves what it was asked for, in a 3D project.
+    #[cfg(feature = "nanite")]
+    explosions: Option<Handle<Object>>,
 }
 
 /// Hook identity for fault reports.
@@ -802,6 +807,7 @@ struct Space {
     cut: bool,
     contacts: Vec<Contact3D>,
     touches: Vec<WaterTouch3D>,
+    breaks: Vec<Break3D>,
 }
 
 /// Which words of the engine the scripts name, so that what nobody asks for costs nothing. A whole state keeps it, because
@@ -1487,6 +1493,10 @@ impl GameplayHost {
         }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
+        #[cfg(feature = "nanite")]
+        {
+            space.hands.borrow_mut().explosions = globals.explosions;
+        }
         // Put the VM at a clean tick boundary so `record_history()` can checkpoint tick 0.
         vm.finish_tick()?;
         let codecs = standard_snapshot_codecs(assets.clone())
@@ -1575,6 +1585,8 @@ impl GameplayHost {
         let pipeline3d = is_3d.then(|| object(vm, "pipeline3d")).transpose()?;
         #[cfg(feature = "nanite")]
         let weather = is_3d.then(|| object(vm, "weather")).transpose()?;
+        #[cfg(feature = "nanite")]
+        let explosions = is_3d.then(|| object(vm, "explosions_wanted")).transpose()?;
         let world_view = object(vm, "world_view")?;
         let pipeline = object(vm, "pipeline")?;
         let cutscene = object(vm, "cutscene")?;
@@ -1645,6 +1657,8 @@ impl GameplayHost {
             pipeline3d,
             #[cfg(feature = "nanite")]
             weather,
+            #[cfg(feature = "nanite")]
+            explosions,
         })
     }
 
@@ -1904,7 +1918,9 @@ impl GameplayHost {
             3 => {
                 let contacts = self.deliver_contacts(world);
                 let contacts = self.or_later(contacts, || Todo::Water(0, 0));
-                contacts.and_then(|()| self.tell_water(world, 0, 0))
+                let water = contacts.and_then(|()| self.tell_water(world, 0, 0));
+                let water = self.or_later(water, || Todo::Breaks(0, 0));
+                water.and_then(|()| self.tell_breaks(world, 0, 0))
             }
             4 => self.deliver_figures(world),
             5 => self.deliver_tasks(world),
@@ -1920,7 +1936,8 @@ impl GameplayHost {
         }
     }
 
-    /// Carries out what the scripts asked of the weather, of the agents, of figures that walk by themselves and of the cameras.
+    /// Carries out what the scripts asked of the weather, of the agents, of figures that walk by themselves and of the cameras,
+    /// and their explosions.
     fn carry_out(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
@@ -1930,6 +1947,8 @@ impl GameplayHost {
             self.trap(done, "locomotion", None)?;
             let done = self.carry_out_navigation(world);
             self.trap(done, "navigation", None)?;
+            let done = self.carry_out_explosions(world);
+            self.trap(done, "explosions", None)?;
         }
         let done = self.begin_cutscene(world).and_then(|()| self.carry_out_cameras(world)).and_then(|()| self.end_cutscene(world));
         self.trap(done, "cameras", None)
@@ -2713,6 +2732,13 @@ impl GameplayHost {
                     && let Some(animator) = world.get::<Animator3D>(id)
                 {
                     physics3d::show_animation(heap, comp.handle, &mut comp.time, animator)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Breakable)
+                    && let Some(breaks) = world.get::<Breakable3D>(id)
+                {
+                    physics3d::show_breakable(heap, comp.handle, breaks)?;
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d
@@ -3955,10 +3981,12 @@ impl GameplayHost {
         }
         self.space.contacts.clear();
         self.space.touches.clear();
+        self.space.breaks.clear();
         {
             let hands = self.space.hands.borrow();
             self.space.contacts.extend_from_slice(hands.physics().contacts());
             self.space.touches.extend_from_slice(hands.physics().water_touches());
+            self.space.breaks.extend_from_slice(hands.physics().breaks());
         }
         self.tell_contacts(world, 0, 0)
     }
@@ -4003,7 +4031,7 @@ impl GameplayHost {
             ("point", view3d::vec3(contact.point)),
             ("normal", view3d::vec3(contact.normal * -side)),
         ];
-        self.tell_touch(index, ("on_contact", "Contact3D"), other, fields)
+        self.tell_touch(index, ("on_contact", "Contact3D"), Some(other), fields)
     }
 
     /// Tells the behaviours of whatever came into the water in the last physics step or left it, in their `on_water`. It goes on
@@ -4022,7 +4050,7 @@ impl GameplayHost {
                     ("point", view3d::vec3(touch.point)),
                     ("speed", Value::F32(touch.speed)),
                 ];
-                let told = self.tell_touch(index, ("on_water", "WaterTouch3D"), touch.water, fields);
+                let told = self.tell_touch(index, ("on_water", "WaterTouch3D"), Some(touch.water), fields);
                 self.or_later(told, || Todo::Water(at, index + 1))?;
             }
         }
@@ -4035,7 +4063,7 @@ impl GameplayHost {
         &mut self,
         index: usize,
         (function, kind): (&'static str, &'static str),
-        other: EntityId,
+        other: Option<EntityId>,
         fields: impl FnOnce(&Self) -> [(&'static str, Value); N],
     ) -> Result<(), Halt> {
         let instance = &self.state.instances[index];
@@ -4043,7 +4071,7 @@ impl GameplayHost {
         let Value::Object(object) = instance.object else { return Ok(()) };
         let callable = self.vm.heap().object(object).ok().and_then(|f| f.get(function).cloned());
         let Some(Value::Closure(closure)) = callable else { return Ok(()) };
-        let entity = self.state.views.get(&other).map_or(Value::Null, |view| Value::Object(view.handle));
+        let entity = other.and_then(|other| self.state.views.get(&other)).map_or(Value::Null, |view| Value::Object(view.handle));
         let fields = fields(self);
         let event = (|| {
             let heap = self.vm.heap_mut();
