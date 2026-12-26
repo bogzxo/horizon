@@ -31,7 +31,8 @@ impl Picker {
             .enumerate()
             .map(|(i, (title, pick))| (Choice::new(format!("result-{i}"), title), pick))
             .unzip();
-        let mut palette = CommandPalette::new(title, items);
+        let mut palette = CommandPalette::new(items);
+        palette.set_placeholder(title);
         for (i, row) in rows.iter().enumerate() {
             if row.is_none() {
                 palette.set_choice_enabled(&format!("result-{i}"), false);

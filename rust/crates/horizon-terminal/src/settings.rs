@@ -147,7 +147,7 @@ impl TerminalSettingInfo {
 }
 
 /// The keys of every setting, in the order they are written.
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "theme",
     "profile",
     "text_scale",
@@ -173,6 +173,7 @@ pub const KEYS: [&str; 27] = [
     "highlight_output",
     "copy_on_select",
     "right_click_paste",
+    "multi_line_paste_warning",
     "bell",
     "quake_key",
 ];
@@ -364,7 +365,8 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
         info("completion_tools", List, &format!("[{tools}]"), "The tools whose subcommands and flags are completed out of what their --help says, and git's branches, remotes and changed files. Only these are ever run for it, a script that doesn't know --help would just run.".to_owned()),
         info("highlight_output", Flag, "false", "Whether what programs write is coloured by what it looks like where they left it plain, paths, errors and warnings, diffs, stack frames, numbers.".to_owned()),
         info("copy_on_select", Flag, "false", "Whether a selection is copied the moment it is made.".to_owned()),
-        info("right_click_paste", Flag, "false", "Whether a right click pastes instead of opening the menu.".to_owned()),
+        info("right_click_paste", Flag, "false", "Whether a right click pastes. With something selected it copies that.".to_owned()),
+        info("multi_line_paste_warning", Flag, "true", "Whether you are asked before several lines are pasted into a shell that runs each of them at once.".to_owned()),
         choices(
             info("bell", Choice, "\"flash\"", "What the bell does.".to_owned()),
             &["flash", "sound", "none"],
@@ -503,6 +505,8 @@ pub struct TerminalSettings {
     /// Whether a selection is copied the moment it is made, and a right click pastes.
     pub copy_on_select: bool,
     pub right_click_paste: bool,
+    /// Whether somebody is asked before a paste of several lines that the shell would run one by one.
+    pub multi_line_paste_warning: bool,
     /// What the bell does, `flash`, `sound` or `none`.
     pub bell: String,
     /// The key that drops Dusk's window from the top of the screen and takes it back up, empty for none.
@@ -556,6 +560,7 @@ impl TerminalSettings {
             highlight_output: false,
             copy_on_select: false,
             right_click_paste: false,
+            multi_line_paste_warning: true,
             bell: "flash".to_owned(),
             quake_key: String::new(),
             #[cfg(feature = "hidl")]
@@ -809,6 +814,7 @@ mod hidl_values {
             self.highlight_output = flag_of(values, "highlight_output", self.highlight_output);
             self.copy_on_select = flag_of(values, "copy_on_select", self.copy_on_select);
             self.right_click_paste = flag_of(values, "right_click_paste", self.right_click_paste);
+            self.multi_line_paste_warning = flag_of(values, "multi_line_paste_warning", self.multi_line_paste_warning);
             let bell = text_of(values, "bell", &self.bell);
             if matches!(bell.as_str(), "flash" | "sound" | "none") {
                 self.bell = bell;
@@ -886,6 +892,7 @@ mod hidl_values {
                 "highlight_output" => Value::Bool(self.highlight_output),
                 "copy_on_select" => Value::Bool(self.copy_on_select),
                 "right_click_paste" => Value::Bool(self.right_click_paste),
+                "multi_line_paste_warning" => Value::Bool(self.multi_line_paste_warning),
                 "bell" => Value::String(self.bell.clone()),
                 "quake_key" => Value::String(self.quake_key.clone()),
                 _ => return self.extra.iter().find(|(have, _)| have == key).map(|(_, value)| value.clone()),

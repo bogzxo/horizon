@@ -538,7 +538,8 @@ impl DocumentSync {
 
     /// The same for a document held as lines, compared without joining them first.
     pub fn change_lines(&mut self, uri: &str, lines: Vec<String>) -> Option<Notification> {
-        if !self.documents.contains_key(uri) {
+        let document = self.documents.get(uri)?;
+        if matches!(&document.snapshot, Some(Snapshot::Lines(held)) if self.incremental && *held == lines) {
             return None;
         }
         let version = self.bump();

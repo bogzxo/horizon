@@ -60,7 +60,7 @@ impl Rig {
 
 #[test]
 fn no_match_submission_keeps_query_and_does_not_execute_stale_selection() {
-    let p = CommandPalette::new("Pick", vec![Choice::from_legacy_written("Open")]);
+    let p = CommandPalette::new(vec![Choice::from_legacy_written("Open")]);
     let mut rig = Rig::new(p, Vec2::new(500.0, 300.0));
     rig.ui.set_focus(Some(rig.id));
     rig.text("no-match");
@@ -78,7 +78,7 @@ fn no_match_submission_keeps_query_and_does_not_execute_stale_selection() {
 
 #[test]
 fn pending_async_search_enter_waits_and_does_not_pick_stale_result() {
-    let mut p = CommandPalette::new("Go to All", vec![Choice::new("stale", "Earlier")]);
+    let mut p = CommandPalette::new(vec![Choice::new("stale", "Earlier")]);
     let g = p.begin_search("simloop");
     let mut rig = Rig::new(p, Vec2::new(500.0, 300.0));
     rig.ui.set_focus(Some(rig.id));
@@ -110,7 +110,7 @@ fn pending_async_search_enter_waits_and_does_not_pick_stale_result() {
 
 #[test]
 fn stale_disabled_results_cannot_be_selected() {
-    let mut p = CommandPalette::new("Go", vec![Choice::new("old", "Earlier")]);
+    let mut p = CommandPalette::new(vec![Choice::new("old", "Earlier")]);
     let g = p.begin_search("new");
     assert!(p.selected().is_none());
     assert!(!p.apply_search_results(ChooserSearchResults {
@@ -142,7 +142,7 @@ fn stale_disabled_results_cannot_be_selected() {
 
 #[test]
 fn base_updater_preserves_query_and_active_prefix() {
-    let mut p = CommandPalette::new("Go", vec![Choice::new("seed", "Seed.cs")]);
+    let mut p = CommandPalette::new(vec![Choice::new("seed", "Seed.cs")]);
     p.set_query("dawn");
     assert!(p.selected().is_none());
     p.update_base(
@@ -169,7 +169,7 @@ fn base_updater_preserves_query_and_active_prefix() {
 
 #[test]
 fn outside_press_cancels_palette_once_and_restores_focus() {
-    let mut rig = Rig::new(CommandPalette::new("Go", vec![]), Vec2::new(500., 300.));
+    let mut rig = Rig::new(CommandPalette::new(vec![]), Vec2::new(500., 300.));
     let prior = rig.ui.add(horizon_ui::controls::Button::new("Workspace"));
     rig.ui.set_focus(Some(prior));
     rig.ui.set_modal(rig.id, true);
@@ -192,7 +192,6 @@ fn outside_press_cancels_palette_once_and_restores_focus() {
 #[test]
 fn disabled_neighbors_and_page_navigation_use_the_same_rows_as_clicks() {
     let mut palette = CommandPalette::new(
-        "Go",
         (0..20)
             .map(|i| Choice::new(i.to_string(), format!("Item {i:02}")))
             .collect(),
@@ -225,4 +224,22 @@ fn disabled_neighbors_and_page_navigation_use_the_same_rows_as_clicks() {
     let at = rig.ui.bounds(rig.id).unwrap().min() + Vec2::new(20., 48. + 3.5 * 26.);
     rig.click(at);
     assert!(rig.actions().contains(&Action::Command(9)));
+}
+
+/// Three rows in a place for ten: what is below them isn't part of the list, neither to look at nor to press on.
+#[test]
+fn a_list_with_few_rows_is_only_as_tall_as_they_are() {
+    let rows = ["Undo", "Redo", "Cut"].map(|name| Choice::new(name, name));
+    let mut rig = Rig::new(CommandPalette::new(rows.to_vec()), Vec2::new(500., 400.));
+    rig.ui.set_modal(rig.id, true);
+    for _ in 0..60 {
+        rig.ui.update(&InputState::default(), SCREEN, DT);
+    }
+    let corner = rig.ui.bounds(rig.id).unwrap().min();
+    let list = rig.ui.get::<CommandPalette>(rig.id).unwrap();
+    assert_eq!(list.shown().count(), 3);
+    rig.click(corner + Vec2::new(200., 48. + 3. * 36. + 4.));
+    assert_eq!(rig.actions(), [], "the lower edge belongs to the list");
+    rig.click(corner + Vec2::new(200., 48. + 3. * 36. + 40.));
+    assert!(rig.actions().contains(&Action::Custom("dismiss".into())));
 }

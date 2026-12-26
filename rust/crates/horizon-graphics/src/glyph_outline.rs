@@ -53,7 +53,7 @@ impl Font {
         if !px.is_finite() || px > MAX_RASTER * 2. {
             return None;
         }
-        let (m, cells) = face.rasterize_subpixel(face.raster.lookup_glyph_index(ch), px);
+        let (m, cells) = face.rasterize_subpixel(face.raster.lookup_glyph_index(ch), px, false);
         if m.width == 0 || m.height == 0 {
             return None;
         }

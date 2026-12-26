@@ -20,6 +20,7 @@ pub mod textmate;
 mod textmate_regex;
 mod tm_engine;
 mod unicode_props;
+mod unusual;
 
 pub use css_colors::{css_color_like, extract_css_swatches_lines};
 pub use guides::{
@@ -38,6 +39,7 @@ pub use textmate::{
     ReadPart, RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter,
     UnreadPart, UnsupportedPattern,
 };
+pub use unusual::{Unusual, UnusualCharacter, unusual_characters};
 
 /// Byte span within a single line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2996,214 +2998,17 @@ pub struct FoldRange {
     pub kind: FoldKind,
 }
 
+/// What holds the lines of a fold together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldKind {
     Braces,
     Brackets,
     Parens,
+    /// By how far in the lines begin, or by headings.
     Indent,
     Comment,
     Region,
-}
-
-/// Compute simple fold ranges from source text.
-/// Uses bracket/brace/paren nesting and comment blocks. Portable and language-aware enough for editors.
-#[must_use]
-pub fn fold_ranges(source: &str, language: Language) -> Vec<FoldRange> {
-    let lines: Vec<&str> = source
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
-    let mut ranges: Vec<FoldRange> = Vec::new();
-    let mut stack: Vec<(char, usize)> = Vec::new();
-    let mut block_comment_depth: u16 = 0;
-    let mut plus_comment_depth: u16 = 0;
-    let mut comment_start: usize = 0;
-    let mut in_string: Option<char> = None;
-    let mut escape = false;
-
-    let allows_c_block = !matches!(
-        language,
-        Language::Python
-            | Language::Toml
-            | Language::Markdown
-            | Language::Json
-            | Language::Shell
-            | Language::Ini
-            | Language::Xml
-            | Language::Html
-            | Language::Diff
-    );
-    let allows_slash_slash = allows_c_block;
-    let allows_hash_comment = matches!(
-        language,
-        Language::Python | Language::Toml | Language::Shell | Language::Ini
-    );
-    let is_markup = matches!(language, Language::Xml | Language::Html);
-
-    for (line_idx, line) in lines.iter().enumerate() {
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let ch = line[i..].chars().next().unwrap();
-            let cl = ch.len_utf8();
-
-            if block_comment_depth > 0 {
-                let close = if is_markup { "-->" } else { "*/" };
-                let open = if is_markup { "<!--" } else { "/*" };
-                if line[i..].starts_with(close) {
-                    block_comment_depth -= 1;
-                    i += close.len();
-                    if block_comment_depth == 0 && line_idx > comment_start {
-                        ranges.push(FoldRange {
-                            start: comment_start,
-                            end: line_idx,
-                            kind: FoldKind::Comment,
-                        });
-                    }
-                    continue;
-                }
-                if !is_markup && line[i..].starts_with(open) {
-                    block_comment_depth += 1;
-                    i += open.len();
-                    continue;
-                }
-                i += cl;
-                continue;
-            }
-
-            if plus_comment_depth > 0 {
-                if line[i..].starts_with("+/") {
-                    plus_comment_depth -= 1;
-                    i += 2;
-                    if plus_comment_depth == 0 && line_idx > comment_start {
-                        ranges.push(FoldRange {
-                            start: comment_start,
-                            end: line_idx,
-                            kind: FoldKind::Comment,
-                        });
-                    }
-                    continue;
-                }
-                if line[i..].starts_with("/+") {
-                    plus_comment_depth += 1;
-                    i += 2;
-                    continue;
-                }
-                i += cl;
-                continue;
-            }
-
-            if let Some(q) = in_string {
-                if escape {
-                    escape = false;
-                    i += cl;
-                    continue;
-                }
-                if ch == '\\' {
-                    escape = true;
-                    i += cl;
-                    continue;
-                }
-                if ch == q {
-                    in_string = None;
-                }
-                i += cl;
-                continue;
-            }
-
-            // line comments
-            if (allows_slash_slash && line[i..].starts_with("//"))
-                || (allows_hash_comment && ch == '#')
-                || (language == Language::Ini && ch == ';')
-            {
-                break;
-            }
-            if is_markup && line[i..].starts_with("<!--") {
-                block_comment_depth = 1;
-                comment_start = line_idx;
-                i += 4;
-                continue;
-            }
-            if allows_c_block && line[i..].starts_with("/*") {
-                block_comment_depth = 1;
-                comment_start = line_idx;
-                i += 2;
-                continue;
-            }
-            if language == Language::D && line[i..].starts_with("/+") {
-                plus_comment_depth = 1;
-                comment_start = line_idx;
-                i += 2;
-                continue;
-            }
-
-            if language == Language::Rust && (ch == 'r' || ch == 'b') {
-                if let Some(end) = scan_rust_raw_string(line, i) {
-                    i = end;
-                    continue;
-                }
-            }
-
-            if ch == '\'' && language == Language::Rust && !is_rust_char_literal(line, i + cl) {
-                i += cl;
-                continue;
-            }
-
-            match ch {
-                '"' | '\'' | '`' => {
-                    in_string = Some(ch);
-                    i += cl;
-                    continue;
-                }
-                '{' | '[' | '(' => {
-                    stack.push((ch, line_idx));
-                    i += cl;
-                    continue;
-                }
-                '}' | ']' | ')' => {
-                    let open = match ch {
-                        '}' => '{',
-                        ']' => '[',
-                        ')' => '(',
-                        _ => ch,
-                    };
-                    if let Some(pos) = stack.iter().rposition(|(o, _)| *o == open) {
-                        let (_, start) = stack.remove(pos);
-                        if line_idx > start {
-                            let kind = match ch {
-                                '}' => FoldKind::Braces,
-                                ']' => FoldKind::Brackets,
-                                ')' => FoldKind::Parens,
-                                _ => FoldKind::Braces,
-                            };
-                            ranges.push(FoldRange {
-                                start,
-                                end: line_idx,
-                                kind,
-                            });
-                        }
-                    }
-                    i += cl;
-                    continue;
-                }
-                _ => {}
-            }
-
-            i += cl;
-        }
-        in_string = None; // single-line strings end at line break
-        escape = false;
-    }
-
-    // Markdown heading folds (simple: until next heading of same or higher level)
-    if language == Language::Markdown {
-        ranges.extend(markdown_heading_folds(&lines));
-    }
-
-    ranges.sort_by_key(|r| (r.start, r.end));
-    ranges.dedup();
-    ranges
+    Imports,
 }
 
 fn is_rust_char_literal(text: &str, after_quote: usize) -> bool {
@@ -3214,45 +3019,6 @@ fn is_rust_char_literal(text: &str, after_quote: usize) -> bool {
         (Some(c), Some('\'')) if c != '\'' => true,
         _ => false,
     }
-}
-
-fn markdown_heading_folds(lines: &[&str]) -> Vec<FoldRange> {
-    let mut ranges = Vec::new();
-    let mut headings: Vec<(usize, usize)> = Vec::new(); // (line, level)
-    for (i, line) in lines.iter().enumerate() {
-        let t = line.trim_start();
-        let hashes = t.bytes().take_while(|b| *b == b'#').count();
-        if hashes > 0
-            && hashes <= 6
-            && t.as_bytes()
-                .get(hashes)
-                .copied()
-                .map(|b| b == b' ' || b == b'\t')
-                .unwrap_or(t.len() == hashes)
-        {
-            headings.push((i, hashes));
-        }
-    }
-    for (idx, &(start, level)) in headings.iter().enumerate() {
-        let mut end = lines.len().saturating_sub(1);
-        for &(next_line, next_level) in headings.iter().skip(idx + 1) {
-            if next_level <= level {
-                end = next_line.saturating_sub(1);
-                break;
-            }
-        }
-        while end > start && lines[end].trim().is_empty() {
-            end -= 1;
-        }
-        if end > start {
-            ranges.push(FoldRange {
-                start,
-                end,
-                kind: FoldKind::Region,
-            });
-        }
-    }
-    ranges
 }
 
 /// Find the byte range of the word at `offset` (byte offset within `line`).
@@ -3882,30 +3648,6 @@ mod tests {
         let full = h.highlight(after);
         assert_eq!(r.lines, full.lines);
         assert_eq!(r.states, full.states);
-    }
-
-    #[test]
-    fn folding_braces_and_markdown() {
-        let code = "fn main() {\n  if true {\n    x();\n  }\n}\n";
-        let ranges = fold_ranges(code, Language::Rust);
-        assert!(
-            ranges
-                .iter()
-                .any(|r| r.kind == FoldKind::Braces && r.start == 0 && r.end == 4)
-        );
-        assert!(
-            ranges
-                .iter()
-                .any(|r| r.kind == FoldKind::Braces && r.start == 1 && r.end == 3)
-        );
-
-        let md = "# A\ntext\n## B\nmore\n# C\n";
-        let md_ranges = fold_ranges(md, Language::Markdown);
-        assert!(
-            md_ranges
-                .iter()
-                .any(|r| r.kind == FoldKind::Region && r.start == 0)
-        );
     }
 
     #[test]

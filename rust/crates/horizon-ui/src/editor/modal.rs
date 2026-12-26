@@ -191,9 +191,7 @@ impl CodeEditor {
                 ..Default::default()
             };
             let matches = self.doc.find_all(query, options);
-            let mut ranges = matches.into_iter().filter_map(|m| {
-                let a = Pos::new(m.line, m.column);
-                let b = Pos::new(m.line, m.column + m.length);
+            let mut ranges = matches.into_iter().filter_map(|(a, b)| {
                 (a >= start && b <= end).then_some(horizon_text::TextSelection::new(b, a))
             });
             if let Some(first) = ranges.next() {

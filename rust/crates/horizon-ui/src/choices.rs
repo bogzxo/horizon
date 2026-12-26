@@ -1717,6 +1717,8 @@ pub struct TabItem<T = String> {
     pub icon: String,
     pub closable: bool,
     pub disabled: bool,
+    /// The title is in italics, as that of a tab which the next file takes over.
+    pub slanted: bool,
 }
 
 impl<T> TabItem<T> {
@@ -1727,7 +1729,13 @@ impl<T> TabItem<T> {
             icon: String::new(),
             closable: true,
             disabled: false,
+            slanted: false,
         }
+    }
+
+    pub fn with_slanted(mut self, slanted: bool) -> Self {
+        self.slanted = slanted;
+        self
     }
 
     pub fn with_icon(mut self, icon: impl Into<String>) -> Self {

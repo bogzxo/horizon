@@ -894,6 +894,12 @@ impl DesktopServices {
                 let result = self.clipboard.write_text(&text);
                 self.report("copy text", result);
             }
+            DesktopCommand::CopyHtml { html, text } => {
+                // A system without a clipboard for HTML still gets the text.
+                let result = self.clipboard.write_html(&html, Some(&text));
+                let result = result.or_else(|_| self.clipboard.write_text(&text));
+                self.report("copy text", result);
+            }
             DesktopCommand::CopyPng(png) => {
                 let result = self.clipboard.write_png(&png);
                 self.report("copy picture", result);

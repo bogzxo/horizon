@@ -329,7 +329,7 @@ impl CodeEditor {
         let matches = self.prediction_text().is_some_and(|s| s.starts_with(ch));
         let before = self.doc.caret();
         let version = self.doc.version();
-        self.doc.type_char(ch);
+        self.edit_linked(|doc| doc.type_char(ch));
         if ch == '>' && let Some((script, html)) = self.has_tags() {
             self.doc.close_tag(script, html);
         }

@@ -169,6 +169,7 @@ pub enum DesktopCommand {
     SetDocumentEdited(bool),
     SetRepresentedFile(Option<PathBuf>),
     CopyText(String),
+    CopyHtml { html: String, text: String },
     CopyPng(Vec<u8>),
     CopyImage(RgbaImageData),
     CopyFiles(Vec<PathBuf>),
@@ -339,6 +340,11 @@ impl DesktopCommandQueue {
 
     pub fn copy_text(&self, text: impl Into<String>) {
         self.push(DesktopCommand::CopyText(text.into()));
+    }
+
+    /// Copies a text with its form. A program that takes no HTML gets the bare text.
+    pub fn copy_html(&self, html: impl Into<String>, text: impl Into<String>) {
+        self.push(DesktopCommand::CopyHtml { html: html.into(), text: text.into() });
     }
 
     pub fn copy_png(&self, png: Vec<u8>) {

@@ -17,8 +17,10 @@ pub use horizon_syntax::HidlSwatch;
 use pulse::MatchPulse;
 mod caret;
 mod clipboard;
+mod folding;
 mod hosting;
 mod inlays;
+mod links;
 mod marks;
 mod modal;
 mod prediction;
@@ -26,6 +28,7 @@ mod reading;
 mod shaped;
 mod trail;
 mod twin;
+mod unusual;
 pub use marks::SymbolMark;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
@@ -33,6 +36,7 @@ pub use modal::{ModalDialect, ModalMode};
 mod find_bar;
 mod languages;
 mod overlays;
+use folding::{FoldLine, FoldsBy};
 use languages::Selection;
 pub(crate) use overlays::map_semantic_kind;
 
@@ -48,7 +52,7 @@ use horizon_syntax::{
     BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
     SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
 };
-use horizon_text::{BoxCorner, PairRules, TextDocument, TextPosition};
+use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
@@ -58,6 +62,7 @@ use crate::{Cursor, EventCtx, Paint, Widget};
 use self::find_bar::{FindAction, FindField, FindState};
 pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
+pub use self::links::{GO_TO_DEFINITION, OPEN_ADDRESS};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
     BRACKETS_SEEN, LensHitRect, compute_bracket_pair, compute_bracket_scope,
@@ -118,9 +123,9 @@ struct EditorCache {
 
     folds_version: u64,
     folds_native_rev: u64,
-    folds_language: Option<Language>,
+    folds_language: Option<(Language, FoldsBy)>,
     syntax_folds: Vec<FoldRange>,
-    fold_lines: Vec<overlays::FoldLine>,
+    fold_lines: Vec<FoldLine>,
     /// How many of `fold_lines` were read. Frames read those of a long file piece by piece.
     folds_read: usize,
     fold_max_end: Vec<usize>,
@@ -148,6 +153,14 @@ struct EditorCache {
     minimap_bars: Vec<MinimapBar>,
     minimap_key: Option<MinimapCacheKey>,
     painted_view: Option<(Rect, Font)>,
+}
+
+impl EditorCache {
+    /// The range that folds under a line. Of several that begin in it the first one does.
+    fn fold_from(&self, line: usize) -> Option<FoldRange> {
+        let at = self.syntax_folds.partition_point(|fold| fold.start < line);
+        self.syntax_folds.get(at).copied().filter(|fold| fold.start == line)
+    }
 }
 
 /// A caret that a jump brought into view.
@@ -210,6 +223,7 @@ pub struct CodeEditor {
     selection: Selection,
     registry_version: u64,
     plain_text: bool,
+    folds_by: FoldsBy,
     highlighter: Highlighter,
     /// Empty until something asks for it, so an editor that is told its language after it is made reads its text
     /// once and not also as Rust.
@@ -285,10 +299,17 @@ pub struct CodeEditor {
     bracket_scope_guides: bool,
     column_selection: bool,
     highlight_todos: bool,
+    unicode_highlight: bool,
+    in_a_field: bool,
+    linked_editing: bool,
+    continues_lines: bool,
     lenses: Vec<CodeLensItem>,
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
     lines_under_lenses: Vec<usize>,
     hovered_lens: Option<usize>,
+    /// What a click with Ctrl would lead to at the pointer, and what it was when the button went down.
+    link: Option<links::CodeLink>,
+    pressed_link: Option<links::CodeLink>,
     last_clicked_lens: Option<CodeLensItem>,
 
     // Active IME composition preedit text & UTF-8 selection/caret range.
@@ -505,6 +526,7 @@ impl CodeEditor {
             registry_version: registry.version(),
             selection: Selection::Builtin(language),
             plain_text: false,
+            folds_by: FoldsBy::of(Some(language), None),
             registry,
             highlighter,
             syntax: OnceCell::new(),
@@ -575,9 +597,15 @@ impl CodeEditor {
             bracket_scope_guides: true,
             column_selection: false,
             highlight_todos: true,
+            unicode_highlight: false,
+            in_a_field: false,
+            linked_editing: true,
+            continues_lines: true,
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
             hovered_lens: None,
+            link: None,
+            pressed_link: None,
             last_clicked_lens: None,
             on_prediction_ended: None,
             on_prediction_typed_through: None,
@@ -798,7 +826,7 @@ impl CodeEditor {
         if self.read_only {
             return;
         }
-        self.doc.insert(text);
+        self.edit_linked(|doc| doc.insert(text));
         self.sync_snippet_after_edit();
         self.reconcile_folds();
         self.ensure_highlight();
@@ -881,6 +909,7 @@ impl CodeEditor {
     pub fn set_textmate_highlighter(&mut self, tm: Option<TextMateHighlighter>) {
         self.selection = Selection::Manual;
         self.plain_text = false;
+        self.folds_by = FoldsBy::of(Some(self.language), None);
         self.replace_grammar(tm);
         self.invalidate_highlight_dependents();
         self.rehighlight_full();
@@ -896,6 +925,12 @@ impl CodeEditor {
     }
 
     pub fn open_find(&mut self, replace: bool) {
+        if self.find.open {
+            // A selection may take the place of what is in the box.
+            self.find.note(false);
+        } else {
+            self.find.go_on();
+        }
         self.find.open = true;
         self.find.focused = true;
         self.find.focus = FindField::Query;
@@ -934,6 +969,9 @@ impl CodeEditor {
         self.find.focused = false;
     }
     pub fn close_find(&mut self) {
+        if self.find.open {
+            self.find.note(false);
+        }
         self.find.open = false;
         self.find.focused = false;
         self.find.error = None;
@@ -941,6 +979,31 @@ impl CodeEditor {
 
     pub fn find_next(&mut self, forward: bool) -> bool {
         self.perform_find(forward)
+    }
+    /// Selects all matches of the search and gives the keyboard to the text. The one that is selected already, or the next one,
+    /// gets the main caret.
+    pub fn select_all_matches(&mut self) -> bool {
+        if self.find.query.is_empty() {
+            return false;
+        }
+        self.find.note(false);
+        let options = self.find_options();
+        let mut found = if self.find.in_selection && self.find.selection_scope.is_some() {
+            self.scoped_matches().iter().map(|edit| (edit.start, edit.end)).collect()
+        } else {
+            self.doc.find_all(self.find.query.text(), options)
+        };
+        self.find.error = self.doc.find_error().map(str::to_owned);
+        if found.is_empty() {
+            return false;
+        }
+        let here = self.doc.selection_start();
+        let main = found.remove(found.iter().position(|(start, _)| *start >= here).unwrap_or(0));
+        let selection = |(start, end)| horizon_text::TextSelection::new(end, start);
+        self.doc.set_selections(selection(main), found.into_iter().map(selection));
+        self.reveal_caret_if_folded();
+        self.focus_text();
+        true
     }
     pub fn replace_next(&mut self) -> bool {
         self.perform_replace()
@@ -1144,6 +1207,22 @@ impl CodeEditor {
     pub fn set_highlight_todos(&mut self, enabled: bool) {
         self.highlight_todos = enabled;
     }
+    /// For a field with a frame of its own, such as the one of a message: no second frame inside it, and no light band
+    /// behind the line of the caret.
+    pub fn set_in_a_field(&mut self, in_a_field: bool) {
+        self.in_a_field = in_a_field;
+    }
+    /// Whether the name of a tag changes together with the one of the tag that belongs to it.
+    pub fn set_linked_editing(&mut self, enabled: bool) {
+        self.linked_editing = enabled;
+    }
+    /// Whether Enter begins the next item of a list in Markdown and goes on with a comment.
+    pub fn set_continues_lines(&mut self, enabled: bool) {
+        self.continues_lines = enabled;
+    }
+    fn is_markdown(&self) -> bool {
+        self.language == Language::Markdown && !self.plain_text
+    }
     pub fn tab_size(&self) -> usize {
         self.tab_size
     }
@@ -1240,14 +1319,7 @@ impl CodeEditor {
             return;
         }
         self.ensure_syntax_folds();
-        let syn_end = {
-            let cache = self.cache.borrow();
-            cache
-                .syntax_folds
-                .iter()
-                .find(|f| f.start == line && f.end > f.start)
-                .map(|f| f.end)
-        };
+        let syn_end = self.cache.borrow().fold_from(line).map(|fold| fold.end);
         let end = syn_end.or_else(|| self.indent_fold_range_from(line).map(|(_, e)| e));
         if let Some(e) = end {
             if e > line {
@@ -1353,6 +1425,8 @@ impl CodeEditor {
         self.find.selection_scope =
             in_selection.then_some((self.doc.selection_start(), self.doc.selection_end()));
         self.find.invalidate_matches();
+        // It counts as a search, or a closed bar would go on with an older one instead.
+        self.find.note(false);
     }
     fn scoped_matches(&mut self) -> Vec<horizon_text::TextEdit> {
         self.doc.replacement_edits(
@@ -1410,9 +1484,11 @@ impl CodeEditor {
     }
 
     fn perform_find(&mut self, forward: bool) -> bool {
-        if self.find.query.is_empty() {
+        // A closed bar has no say in it, so the key finds here what was searched for in another file.
+        if (!self.find.open && !self.find.go_on()) || self.find.query.is_empty() {
             return false;
         }
+        self.find.note(false);
         let opts = self.find_options();
         let found = if self.find.in_selection && self.find.selection_scope.is_some() {
             let matches = self.scoped_matches();
@@ -1453,6 +1529,7 @@ impl CodeEditor {
         if self.find.query.is_empty() {
             return false;
         }
+        self.find.note(true);
         let opts = self.find_options();
         let ok = if self.find.in_selection {
             self.replace_scoped(false) > 0
@@ -1480,6 +1557,7 @@ impl CodeEditor {
         if self.find.query.is_empty() {
             return 0;
         }
+        self.find.note(true);
         let opts = self.find_options();
         let n = if self.find.in_selection {
             self.replace_scoped(true)
@@ -1775,7 +1853,7 @@ impl CodeEditor {
             let cache = self.cache.borrow();
             if cache.folds_version == ver
                 && cache.folds_read >= self.doc.line_count()
-                && cache.folds_language == Some(self.language)
+                && cache.folds_language == Some((self.language, self.folds_by))
                 && cache.folds_native_rev == self.hosting.native_rev
             {
                 return;
@@ -1786,7 +1864,7 @@ impl CodeEditor {
         ranges = if self.folding { self.merge_native_folds(ranges) } else { Vec::new() };
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
-        cache.folds_language = Some(self.language);
+        cache.folds_language = Some((self.language, self.folds_by));
         fn index(folds: &[FoldRange], ends: &mut [usize]) -> usize {
             if folds.is_empty() {
                 return 0;
@@ -1808,7 +1886,7 @@ impl CodeEditor {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
-        let kept = cache.folds_language == Some(self.language);
+        let kept = cache.folds_language == Some((self.language, self.folds_by));
         let touched = if kept && cache.folds_version == self.doc.version() && known == count {
             Some(0..0)
         } else if kept
@@ -1821,7 +1899,7 @@ impl CodeEditor {
             let lines = edit.start_line..edit.new_end_line + 1;
             cache.fold_lines.splice(
                 edit.start_line..=edit.old_end_line,
-                std::iter::repeat_n(overlays::FoldLine::default(), lines.len()),
+                std::iter::repeat_n(FoldLine::default(), lines.len()),
             );
             if edit.start_line < cache.folds_read {
                 cache.folds_read = (cache.folds_read + lines.end)
@@ -1836,7 +1914,7 @@ impl CodeEditor {
             Some(touched) => (touched, fresh.0),
             None => {
                 cache.fold_lines.clear();
-                cache.fold_lines.resize(count, overlays::FoldLine::default());
+                cache.fold_lines.resize(count, FoldLine::default());
                 cache.folds_read = 0;
                 (0..0, Default::default())
             }
@@ -1846,10 +1924,9 @@ impl CodeEditor {
         let syntax = self.syntax();
         let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
         for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
-            cache.fold_lines[line] =
-                overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
+            cache.fold_lines[line] = FoldLine::read(self.doc.line_at(line), syntax.line(line), self.folds_by);
         }
-        overlays::fold_ranges_of(&self.doc, &cache.fold_lines, self.language)
+        folding::ranges(&cache.fold_lines, self.folds_by)
     }
 
     fn reconcile_folds(&mut self) {
@@ -2913,6 +2990,10 @@ impl CodeEditor {
                 self.perform_find(fwd);
                 self.show_place(bounds, font, 0.);
             }
+            FindAction::SelectAll => {
+                self.select_all_matches();
+                self.show_place(bounds, font, 0.);
+            }
             FindAction::ReplaceOne => {
                 self.perform_replace();
                 self.show_place(bounds, font, 0.);
@@ -3227,7 +3308,7 @@ impl Widget for CodeEditor {
         if point.x < bounds.x + 48.0 {
             return Some(Cursor::Pointer);
         }
-        Some(Cursor::Text)
+        Some(if self.link.is_some() { Cursor::Pointer } else { Cursor::Text })
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -3326,7 +3407,9 @@ impl Widget for CodeEditor {
                 });
             }
         }
-        ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+        if !self.in_a_field {
+            ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+        }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
         let visible_count =
@@ -3442,7 +3525,7 @@ impl Widget for CodeEditor {
                             && line <= d.range.end.line
                     });
                 let told = self.problem_text && error_line != Some(line + 1);
-                if line == caret.line && (!has_error_diag || told) {
+                if line == caret.line && !self.in_a_field && (!has_error_diag || told) {
                     canvas.fill_rect(
                         Rect::new(origin_x, y, text_viewport.width, row_h),
                         theme.text.with_alpha(0.035),
@@ -3548,14 +3631,9 @@ impl Widget for CodeEditor {
                     } else {
                         number(0, line + 1, right);
                     }
-                    let is_collapsed = self.is_collapsed_start(line);
-                    let has_fold = is_collapsed
-                        || self
-                            .cache
-                            .borrow()
-                            .syntax_folds
-                            .iter()
-                            .any(|f| f.start == line && f.end > f.start);
+                    // Whoever folds without letting the user fold shows it in a way of its own.
+                    let is_collapsed = self.folding && self.is_collapsed_start(line);
+                    let has_fold = is_collapsed || self.cache.borrow().fold_from(line).is_some();
                     if has_fold {
                         let alpha = if is_collapsed {
                             1.0
@@ -3796,6 +3874,12 @@ impl Widget for CodeEditor {
                         );
                     }
 
+                    self.paint_link(c, line, (vis_start, vis_end), &row, y + row_h, theme);
+
+                    if self.unicode_highlight {
+                        self.paint_unusual(c, line_text, vis_start..vis_end, &merged_spans, &row, (y, row_h), theme);
+                    }
+
                     // Logical source coordinates survive scrolling and selection.
                     // Gutter, fills, carets and other decorations do not consume
                     // occurrence numbers in this row's text.
@@ -3907,7 +3991,7 @@ impl Widget for CodeEditor {
                             hit_delta,
                             text_viewport,
                         ) + 10.0;
-                        if let Some(fold_end) = self.fold_end_at(line) {
+                        if let Some(fold_end) = self.fold_end_at(line).filter(|_| self.folding) {
                             let hidden = fold_end.saturating_sub(line);
                             let label = format!("... ({hidden})");
                             let lw = font.measure(&label, 11.0).x + 8.0;
@@ -4460,6 +4544,14 @@ impl Widget for CodeEditor {
                 ctx.redraw();
             }
         }
+        let held = match &event.event {
+            InputEvent::Modifiers(held) => Some(*held),
+            InputEvent::Focus(false) => Some(horizon_input::Modifiers::default()),
+            _ => None,
+        };
+        if held.is_some_and(|held| self.follow_link(event.mouse, held)) {
+            ctx.redraw();
+        }
         if let InputEvent::Focus(false) = &event.event {
             self.clear_prediction();
             self.services.close_completions();
@@ -4861,6 +4953,9 @@ impl Widget for CodeEditor {
                         self.last_click_time = event.time;
                         self.last_click_pos = p.position;
                         self.drag_word = None;
+                        if p.button == MouseButton::Left {
+                            self.press_link(p.position, mods);
+                        }
 
                         match self.click_count {
                             2 => {
@@ -4941,6 +5036,9 @@ impl Widget for CodeEditor {
                                 .iter()
                                 .find(|h| h.rect.contains(p.position))
                                 .map(|h| h.index);
+                            if self.follow_link(p.position, event.modifiers) {
+                                ctx.redraw();
+                            }
                             if new_hover != self.hovered_lens {
                                 self.hovered_lens = new_hover;
                                 ctx.redraw();
@@ -4957,6 +5055,9 @@ impl Widget for CodeEditor {
                             self.dragging = false;
                             self.minimap_dragging = false;
                             self.held_bar = None;
+                            if let Some(action) = self.release_link(p.position) {
+                                ctx.emit(crate::Action::Custom(action));
+                            }
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
@@ -4989,6 +5090,9 @@ impl Widget for CodeEditor {
                         .iter()
                         .find(|h| h.rect.contains(*pos_px))
                         .map(|h| h.index);
+                    if self.follow_link(*pos_px, event.modifiers) {
+                        ctx.redraw();
+                    }
                     if new_hover != self.hovered_lens {
                         self.hovered_lens = new_hover;
                         ctx.redraw();
@@ -5424,27 +5528,28 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Backspace => {
-                        match reach {
-                            CaretReach::Word => self.doc.delete_word(-1),
-                            CaretReach::Line => self.doc.delete_to_line_edge(false),
-                            _ => self.doc.backspace(),
-                        }
+                        self.edit_linked(|doc| match reach {
+                            CaretReach::Word => doc.delete_word(-1),
+                            CaretReach::Line => doc.delete_to_line_edge(false),
+                            _ => doc.backspace(),
+                        });
                         edited = true;
                         true
                     }
                     Key::Delete => {
-                        match reach {
-                            CaretReach::Word if cfg!(target_os = "macos") => {
-                                self.doc.delete_word_end();
-                            }
-                            CaretReach::Word => self.doc.delete_word(1),
-                            CaretReach::Line => self.doc.delete_to_line_edge(true),
-                            _ => self.doc.delete(),
-                        }
+                        self.edit_linked(|doc| match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => doc.delete_word_end(),
+                            CaretReach::Word => doc.delete_word(1),
+                            CaretReach::Line => doc.delete_to_line_edge(true),
+                            _ => doc.delete(),
+                        });
                         edited = true;
                         true
                     }
                     Key::Enter | Key::KeypadEnter => {
+                        // With Shift it is a plain new line.
+                        let on = self.continues_lines && !mods.shift && !self.plain_text;
+                        self.doc.set_continues(Continues { lists: on && self.is_markdown(), comments: on });
                         match (ctrl && !mods.alt, mods.shift) {
                             (true, false) => self.doc.new_line_below(),
                             (true, true) => self.doc.new_line_above(),
@@ -5467,6 +5572,8 @@ impl Widget for CodeEditor {
                             self.doc.outdent();
                             edited = true;
                         } else {
+                            let lists = self.continues_lines && self.is_markdown();
+                            self.doc.set_continues(Continues { lists, comments: false });
                             self.doc.indent_lines();
                             edited = true;
                         }
@@ -5500,7 +5607,7 @@ impl Widget for CodeEditor {
                 self.composition_cursor = None;
                 if ime {
                     self.clear_prediction();
-                    self.doc.insert(text);
+                    self.edit_linked(|doc| doc.insert(text));
                 } else {
                     for ch in text.chars() {
                         if ch == '\n' || ch == '\r' || ch == '\t' || ch.is_control() {
@@ -6170,9 +6277,9 @@ mod tests {
             }
             ed.ensure_syntax_folds();
             let lines: Vec<_> = (0..ed.doc.line_count())
-                .map(|line| overlays::FoldLine::read(ed.doc.line_at(line), ed.line_spans(line)))
+                .map(|line| FoldLine::read(ed.doc.line_at(line), ed.line_spans(line), ed.folds_by))
                 .collect();
-            let whole = overlays::fold_ranges_of(&ed.doc, &lines, ed.language);
+            let whole = folding::ranges(&lines, ed.folds_by);
             let cache = ed.cache.borrow();
             // Lines read ahead without an edit count from the next edit on.
             if ed.syntax().fresh.borrow().is_empty() {

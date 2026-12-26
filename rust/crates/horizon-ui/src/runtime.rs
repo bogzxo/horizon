@@ -4712,6 +4712,12 @@ impl Ui {
         self.scroll_speed = if speed.is_finite() { speed.clamp(0.1, 10.0) } else { 1.0 };
     }
 
+    /// How fast the middle button scrolls while it leads, 1 for the usual way. Like [`set_scroll_speed`](Self::set_scroll_speed)
+    /// it is for the outermost `Ui`.
+    pub fn set_autoscroll_speed(&mut self, speed: f32) {
+        self.autoscroll_speed = speed;
+    }
+
     /// Let the system's light or dark and its accent colour choose the theme, as the C# UI does on a Mac.
     pub fn follow_system_appearance(&mut self, follow: bool) {
         if self.follow_system != follow {
@@ -6694,9 +6700,18 @@ mod tests {
 
     #[test]
     fn autoscroll_at_200_pixels_moves_about_1285_pixels_in_one_second() {
+        let usual = autoscrolled(1.0);
+        assert!((1100.0..=1500.0).contains(&usual), "{usual}");
+        let half = autoscrolled(0.5);
+        assert!((half * 2.0 - usual).abs() < 1.0, "{half} is half of {usual}");
+    }
+
+    /// How far the middle button scrolls in a second at this speed, 200 pixels away from where it was pressed.
+    fn autoscrolled(speed: f32) -> f32 {
         let bounds = Rect::new(0.0, 0.0, 600.0, 600.0);
         let anchor = bounds.center();
         let mut ui = Ui::new();
+        ui.set_autoscroll_speed(speed);
         let id = ui.add(ScrollReceiver::default());
         ui.style_mut(id).unwrap().size = bounds.size();
         drive_middle(&mut ui, bounds, 1.0, 0.0, Phase::Down, anchor);
@@ -6714,8 +6729,7 @@ mod tests {
             input.mouse = anchor + Vec2::Y * 200.0;
             ui.update(&input, bounds, 1.0 / 240.0);
         }
-        let offset = ui.get_mut::<ScrollReceiver>(id).unwrap().offset.y;
-        assert!((1100.0..=1500.0).contains(&offset), "{offset}");
+        ui.get_mut::<ScrollReceiver>(id).unwrap().offset.y
     }
 
     #[derive(Default)]

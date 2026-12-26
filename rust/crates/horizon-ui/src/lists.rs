@@ -414,16 +414,6 @@ impl TableView {
         self.last_fit_scale.set(0.0);
     }
 
-    fn apply_fit_columns(&self, font: &Font, text_size: f32) {
-        let Some(fit) = self.pending_fit.get() else {
-            return;
-        };
-        let scale = if text_size > 0.0 { text_size } else { 13.0 };
-        // Apply using interior mutability pattern: widths are on table (needs &mut).
-        // Caller with &mut should use apply_fit_columns_mut; this is a no-op fallback.
-        let _ = (fit, scale, font);
-    }
-
     fn apply_fit_columns_mut(&mut self, font: &Font, text_size: f32) -> bool {
         let Some(fit) = self.pending_fit.get() else {
             return false;
@@ -1618,7 +1608,11 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     TAB_PAD_X * scale
                 };
                 let label_rect = Rect::new(x, r.y, (r.right() - reserve - x).max(0.0), r.height);
-                canvas.clipped(label_rect, |c| {
+                let slanted = tab.slanted.then(|| font.slanted());
+                // The top of the last letter reaches past the width of the text.
+                let lean = if tab.slanted { (size * 0.2).ceil() } else { 0.0 };
+                let shown_in = Rect::new(label_rect.x, label_rect.y, label_rect.width + lean, label_rect.height);
+                canvas.clipped(shown_in, |c| {
                     let shown = if cut {
                         middle_cut(font, &tab.label, size, label_rect.width)
                     } else {
@@ -1626,7 +1620,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     };
                     let text_h = font.measure(&shown, size).y;
                     let ty = r.y + ((r.height - text_h).max(0.0) * 0.5);
-                    c.text(font, &shown, Vec2::new(x, ty), size, label_color);
+                    c.text(slanted.as_ref().unwrap_or(font), &shown, Vec2::new(x, ty), size, label_color);
                 });
                 if tab.closable {
                     let cr = Self::close_rect(r, scale);

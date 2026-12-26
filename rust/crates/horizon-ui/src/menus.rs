@@ -621,7 +621,6 @@ pub struct MenuBar {
     text_scale: f32,
     open_panel: MenuPanelState,
     hovered_title: Option<usize>,
-    popup_bounds: Vec<Rect>, // root + nested submenu bounds
     text_focus: bool,
     chord_hint: Option<ChordHint>,
     last_shortcut: Option<(u64, Key)>,
@@ -767,7 +766,6 @@ impl MenuBar {
             text_scale: 1.0,
             open_panel: MenuPanelState::root(),
             hovered_title: None,
-            popup_bounds: Vec::new(),
             text_focus: false,
             chord_hint: None,
             last_shortcut: None,
@@ -992,11 +990,6 @@ impl MenuBar {
         out
     }
 
-    fn open_root_menu(&self) -> Option<&MenuModel> {
-        let open = self.controller.state.open?;
-        self.controller.model.menus.get(open)
-    }
-
     fn layout_popup_for_menu(
         &self,
         menu: &MenuModel,
@@ -1139,20 +1132,6 @@ impl MenuBar {
         }
         let _ = bounds;
         out
-    }
-
-    fn menu_at_level<'a>(&'a self, root: &'a MenuModel, level: usize) -> &'a MenuModel {
-        let mut cur = root;
-        for &idx in self.open_panel.active_path.iter().take(level) {
-            if let Some(item) = cur.items.get(idx) {
-                if let Some(sub) = &item.submenu {
-                    cur = sub;
-                    continue;
-                }
-            }
-            break;
-        }
-        cur
     }
 
     fn set_keyed(&mut self, level: usize, idx: Option<usize>) {
@@ -1850,7 +1829,6 @@ pub struct CommandPalette {
     prefix_items: std::collections::HashMap<char, Vec<Choice>>,
     saved_base: Option<Vec<Choice>>,
     disabled: std::collections::HashSet<String>,
-    title: String,
     query: String,
     chooser: ChooserState,
     row_h: f32,
@@ -1869,13 +1847,9 @@ impl CommandPalette {
     pub const PREFERRED_TOP: f32 = 96.0;
     const OPEN_TIME: f32 = 0.16;
     const DEFAULT_PLACEHOLDER: &'static str = "Type a command...";
-    #[allow(dead_code)]
-    const DEFAULT_FOOTER: &'static str =
-        "↑↓ to select · Enter or click to run · Esc or click outside to close";
 
-    pub fn new(title: impl Into<String>, items: Vec<Choice>) -> Self {
+    pub fn new(items: Vec<Choice>) -> Self {
         Self {
-            title: title.into(),
             query: String::new(),
             chooser: ChooserState::new(items),
             open: true,
@@ -2181,6 +2155,12 @@ impl CommandPalette {
         n.clamp(1, self.max_visible)
     }
 
+    /// The part of its place that it fills: as tall as its rows, whatever room it was given.
+    fn panel(&self, bounds: Rect) -> Rect {
+        let height = 56.0 + self.visible_rows() as f32 * self.row_h;
+        Rect::new(bounds.x, bounds.y, bounds.width, height.min(bounds.height))
+    }
+
     fn list_rect(&self, bounds: Rect) -> Rect {
         let top = bounds.y + 48.0;
         let h = self.visible_rows() as f32 * self.row_h;
@@ -2469,7 +2449,7 @@ impl Widget for CommandPalette {
         if alpha <= 0.0 {
             return;
         }
-        let b = ctx.bounds;
+        let b = self.panel(ctx.bounds);
         let middle = b.center();
         let matrix = glam::Affine2::from_scale_angle_translation(
             Vec2::splat(scale),
@@ -2765,7 +2745,7 @@ impl Widget for CommandPalette {
                     ctx.focus();
                     ctx.consume();
                     ctx.redraw();
-                } else if !rect_contains(ctx.bounds, p.position) {
+                } else if !rect_contains(self.panel(ctx.bounds), p.position) {
                     self.close();
                     ctx.emit(Action::Custom("dismiss".into()));
                     ctx.consume();
@@ -2868,7 +2848,7 @@ mod tests {
 
     #[test]
     fn command_palette_calculator_evaluates_math() {
-        let mut p = CommandPalette::new("Quick Open", vec![]);
+        let mut p = CommandPalette::new(vec![]);
         p.set_placeholder("Search files, symbols & lines...");
         assert_eq!(p.placeholder(), "Search files, symbols & lines...");
         p.set_query("= (1440 - 280) / 2");
@@ -2886,7 +2866,6 @@ mod tests {
     #[test]
     fn command_palette_filters_and_highlights() {
         let mut p = CommandPalette::new(
-            "Commands",
             vec![
                 Choice::from_legacy_written("File: Save   (Ctrl+S)"),
                 Choice::from_legacy_written("Edit: Find   (Ctrl+F)"),

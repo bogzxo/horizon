@@ -1,5 +1,6 @@
-use super::{CodeEditor, Highlighter, Language};
+use super::{CodeEditor, FoldsBy, Highlighter, Language};
 use horizon_syntax::registry::PLAIN_TEXT;
+use horizon_text::TextDocument;
 
 pub(super) enum Selection {
     Builtin(Language),
@@ -51,16 +52,33 @@ impl CodeEditor {
     /// Whether tags are written at the caret. The first is whether code is there beside them, the second whether they are
     /// those of HTML, some of which have no closing one.
     pub(super) fn has_tags(&self) -> Option<(bool, bool)> {
+        self.kind_of_tags().map(|(beside_code, html)| (beside_code.unwrap_or_else(|| self.is_in_script()), html))
+    }
+
+    /// The same, with `None` where it depends on the caret whether code is there.
+    fn kind_of_tags(&self) -> Option<(Option<bool>, bool)> {
         let ends = |endings: &[&str]| {
             matches!(&self.selection, Selection::File { path, .. } if endings.iter().any(|end| path.ends_with(end)))
         };
         if ends(&[".vue", ".svelte"]) {
-            return Some((true, true));
+            return Some((Some(true), true));
         }
         match self.language {
-            Language::Html => Some((self.is_in_script(), true)),
-            Language::Xml => Some((false, false)),
-            _ => ends(&[".tsx", ".jsx"]).then_some((true, false)),
+            Language::Html => Some((None, true)),
+            Language::Xml => Some((Some(false), false)),
+            _ => ends(&[".tsx", ".jsx"]).then_some((Some(true), false)),
+        }
+    }
+
+    /// Does an edit at the caret. One in the name of a tag changes the tag that belongs to it as well.
+    pub(super) fn edit_linked(&mut self, edit: impl FnOnce(&mut TextDocument)) {
+        let tags = self.kind_of_tags().filter(|_| self.linked_editing);
+        let link = tags.and_then(|(beside_code, _)| {
+            self.doc.linked_tag(|| beside_code.unwrap_or_else(|| self.is_in_script()))
+        });
+        edit(&mut self.doc);
+        if let Some(link) = link {
+            self.doc.rename_linked_tag(&link);
         }
     }
 
@@ -132,6 +150,7 @@ impl CodeEditor {
             .as_deref()
             .and_then(|name| self.registry.textmate_for_scope(name));
         self.plain_text = textmate.is_none() && language.is_none();
+        self.folds_by = FoldsBy::of(language, scope.as_deref());
         self.replace_grammar(textmate);
         // The closed language enum still supplies editing helpers and the lexer fallback.
         self.language = language.unwrap_or(Language::Rust);

@@ -2,8 +2,9 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key, Modifiers, Phase};
-use horizon_text::{FindOptions, TextDocument, TextPosition};
+use horizon_text::{FindOptions, Finder, TextDocument, TextPosition, literal_pattern};
 
+use crate::recalled::{self, Recall, Recalled};
 use crate::settings::LineEdit;
 use crate::{Paint, Theme};
 
@@ -35,6 +36,7 @@ pub(crate) enum FindButton {
 pub(crate) enum FindAction {
     None,
     Find(bool),
+    SelectAll,
     ReplaceOne,
     ReplaceAll,
     Close,
@@ -64,6 +66,8 @@ pub(crate) struct FindBarLayout {
 pub(crate) struct FindState {
     pub(crate) query: LineEdit,
     pub(crate) replace: LineEdit,
+    /// Where each box is in what it had before.
+    recall: [Recall; 2],
     /// The box whose text the pointer is selecting.
     dragging: Option<FindField>,
     pub(crate) open: bool,
@@ -131,6 +135,51 @@ impl FindState {
         }
     }
 
+    /// Shows what was searched for before, or after that, in the box with the keyboard.
+    fn step_back(&mut self, older: bool) -> FindAction {
+        let texts = match self.focus {
+            FindField::Query => Recalled::Searches,
+            FindField::Replace => Recalled::Replacements,
+        };
+        let now = self.field().text().to_owned();
+        match self.recall[self.focus as usize].step(texts, &now, older) {
+            Some(text) => self.edit(|field| {
+                field.set_text(text);
+                true
+            }),
+            None => FindAction::UiChanged,
+        }
+    }
+
+    /// Notes what is in the boxes, so that it can be searched for once more.
+    pub(crate) fn note(&mut self, replaced: bool) {
+        recalled::searched(self.query.text(), self.options());
+        if replaced {
+            Recalled::Replacements.note(self.replace.text());
+        }
+        self.recall = Default::default();
+    }
+
+    /// Goes on with the last search, whichever file it was in. `false` when there was none.
+    pub(crate) fn go_on(&mut self) -> bool {
+        let Some(query) = Recalled::Searches.all().pop() else {
+            return false;
+        };
+        self.query.set_text(query);
+        if self.replace.is_empty()
+            && let Some(replacement) = Recalled::Replacements.all().pop()
+        {
+            self.replace.set_text(replacement);
+        }
+        let options = recalled::last_options();
+        self.case_sensitive = options.match_case;
+        self.whole_word = options.whole_word;
+        self.regex = options.regex;
+        self.keep_case = options.keep_case;
+        self.invalidate_matches();
+        true
+    }
+
     pub(crate) fn options(&self) -> FindOptions {
         FindOptions {
             match_case: self.case_sensitive,
@@ -191,21 +240,18 @@ impl FindState {
         if !self.open || self.query.is_empty() || self.scan_complete {
             return false;
         }
-        let opts = self.options();
-        let Ok(re) = doc.compile_find(self.query.text(), opts) else {
+        let Ok(finder) = Finder::new(self.query.text(), self.options()) else {
             self.scan_complete = true;
             return false;
         };
-        let end_batch =
-            (self.scan_next_line + Self::LINES_PER_FRAME_BUDGET).min(self.scan_end_line_excl);
+        // One that goes over the ends of lines looks at the whole text, so it does that only once.
+        let end_batch = if finder.goes_over_lines() {
+            self.scan_end_line_excl
+        } else {
+            (self.scan_next_line + Self::LINES_PER_FRAME_BUDGET).min(self.scan_end_line_excl)
+        };
         let prev_len = self.matches.len();
-        doc.regex_match_ranges_in_lines(
-            &re,
-            opts.whole_word,
-            self.scan_next_line,
-            end_batch,
-            &mut self.matches,
-        );
+        doc.matches_in_lines(&finder, self.scan_next_line..end_batch, &mut self.matches);
         if self.in_selection {
             if let Some((min_pos, max_pos)) = self.selection_scope {
                 let mut i = prev_len;
@@ -247,15 +293,8 @@ impl FindState {
             }
             return;
         }
-        let opts = self.options();
-        if let Ok(re) = doc.compile_find(self.query.text(), opts) {
-            doc.regex_match_ranges_in_lines(
-                &re,
-                opts.whole_word,
-                first_line,
-                last_line_incl + 1,
-                out,
-            );
+        if let Ok(finder) = Finder::new(self.query.text(), self.options()) {
+            doc.matches_in_lines(&finder, first_line..last_line_incl + 1, out);
             if self.in_selection {
                 if let Some((min_pos, max_pos)) = self.selection_scope {
                     out.retain(|&(s, e)| s >= min_pos && e <= max_pos);
@@ -581,7 +620,9 @@ impl FindState {
                         (true, FindAction::UiChanged)
                     }
                     Key::Enter | Key::KeypadEnter => {
-                        let action = if mods.primary() && self.replace_mode {
+                        let action = if mods.alt && !mods.primary() {
+                            FindAction::SelectAll
+                        } else if mods.primary() && self.replace_mode {
                             FindAction::ReplaceAll
                         } else if self.focus == FindField::Replace && !mods.shift {
                             FindAction::ReplaceOne
@@ -595,11 +636,20 @@ impl FindState {
                         };
                         (true, action)
                     }
-                    Key::Up => (true, FindAction::Find(false)),
-                    Key::Down => (true, FindAction::Find(true)),
+                    Key::Up => (true, self.step_back(true)),
+                    Key::Down => (true, self.step_back(false)),
                     // The box has the keyboard, so nothing it does not know may reach the text behind it.
                     key => (true, self.edit(|field| field.key(key, mods))),
                 }
+            }
+            // Several lines don't fit into the box, but a regular expression can say what they are.
+            InputEvent::Paste(text) if self.focused && self.focus == FindField::Query && text.trim_end().contains(['\n', '\r']) => {
+                let whole = self.query.is_empty() || self.query.selected_text() == self.query.text();
+                if whole {
+                    self.regex = true;
+                }
+                let pattern = if self.regex { literal_pattern(text.trim_end_matches(['\n', '\r'])) } else { text.clone() };
+                (true, self.edit(|field| field.insert(&pattern)))
             }
             InputEvent::Text(text) | InputEvent::Paste(text) if self.focused => {
                 (true, self.edit(|field| field.insert(text)))
@@ -934,5 +984,114 @@ impl FindState {
             px,
             ink,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::CodeEditor;
+
+    fn press(editor: &mut CodeEditor, key: Key) -> FindAction {
+        let document = TextDocument::from_text("");
+        let (taken, action) = editor.find.handle_input(&InputEvent::key(key, true), Modifiers::default(), &document);
+        assert!(taken);
+        action
+    }
+
+    /// Up shows what was searched for before, Down goes back to what was being typed.
+    #[test]
+    fn the_arrows_bring_back_earlier_searches() {
+        Recalled::Searches.restore(vec!["first".to_owned(), "second".to_owned()]);
+        Recalled::Replacements.restore(vec!["other".to_owned()]);
+        let mut editor = CodeEditor::new("first second third");
+        editor.open_find(true);
+        assert_eq!(editor.find_texts(), ("second", "other"), "it goes on with the last search");
+        editor.find.query.set_text("third");
+        for (key, shown) in [(Key::Up, "second"), (Key::Up, "first"), (Key::Up, "first"), (Key::Down, "second"), (Key::Down, "third")] {
+            press(&mut editor, key);
+            assert_eq!(editor.find_texts().0, shown, "{key:?}");
+        }
+        assert!(matches!(press(&mut editor, Key::Enter), FindAction::Find(true)));
+        assert!(editor.find_next(true));
+        assert_eq!(editor.document().selected_text(), "third");
+        assert_eq!(Recalled::Searches.all(), ["first", "second", "third"]);
+
+        // The other box has a list of its own.
+        editor.find.focus = FindField::Replace;
+        editor.find.replace.set_text("new");
+        press(&mut editor, Key::Up);
+        assert_eq!(editor.find_texts(), ("third", "other"));
+    }
+
+    /// Alt+Enter goes on in the text, with a caret at every match and the main one at the match that was selected.
+    #[test]
+    fn every_match_is_selected_at_once() {
+        let mut editor = CodeEditor::new("one two one\none two");
+        editor.open_find(false);
+        editor.find.query.set_text("one");
+        assert!(editor.find_next(true) && editor.find_next(true));
+        let document = TextDocument::from_text("");
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        let (taken, action) = editor.find.handle_input(&InputEvent::key(Key::Enter, true), alt, &document);
+        assert!(taken && matches!(action, FindAction::SelectAll));
+        assert!(editor.select_all_matches());
+        let main = editor.document().selection_start();
+        assert_eq!((main.line, main.column, editor.document().extra_carets().len()), (0, 8, 2));
+        assert!(editor.is_find_open() && !editor.is_find_focused());
+        editor.document_mut().insert("1");
+        assert_eq!(editor.document().text(), "1 two 1\n1 two");
+
+        // With no match everything stays as it is, and the keyboard too.
+        editor.open_find(false);
+        editor.find.query.set_text("three");
+        assert!(!editor.select_all_matches() && editor.is_find_focused());
+    }
+
+    /// The box has one line, so what is pasted into it with more of them becomes a regular expression.
+    #[test]
+    fn several_lines_are_pasted_as_a_regular_expression() {
+        let mut editor = CodeEditor::new("a(\n\tb);\na(\n\tb);\n");
+        editor.open_find(false);
+        editor.find.query.set_text("");
+        editor.find.regex = false;
+        let document = TextDocument::from_text("");
+        let paste = |editor: &mut CodeEditor, text: &str| {
+            let input = InputEvent::Paste(text.to_owned());
+            editor.find.handle_input(&input, Modifiers::default(), &document);
+        };
+        paste(&mut editor, "a(\r\n\tb)\r\n");
+        assert_eq!((editor.find_texts().0, editor.find.regex), (r"a\(\n\tb\)", true));
+        editor.find.sync_matches(&editor.doc);
+        assert_eq!(editor.find.matches.len(), 2);
+        assert!(editor.find.scan_complete);
+
+        // One line stays what it is.
+        editor.find.query.select_all();
+        editor.find.regex = false;
+        paste(&mut editor, "a(\n");
+        assert_eq!((editor.find_texts().0, editor.find.regex), ("a(", false));
+    }
+
+    /// The key for the next match works in every file, not only in the one where the search began.
+    #[test]
+    fn another_editor_goes_on_with_the_last_search() {
+        Recalled::Searches.restore(Vec::new());
+        let mut one = CodeEditor::new("word words word");
+        assert!(!one.find_next(true), "nothing was searched for");
+        one.open_find(false);
+        one.find.query.set_text("word");
+        one.find.whole_word = true;
+        assert!(one.find_next(true));
+        one.close_find();
+
+        let mut other = CodeEditor::new("words and a word");
+        assert!(other.find_next(true));
+        assert_eq!(other.document().selection_start().column, 12, "whole words only, as before");
+
+        // What a program sets counts as a search too, also while the bar is closed.
+        other.set_find_query("and", "", FindOptions::default(), false);
+        assert!(other.find_next(true));
+        assert_eq!(other.document().selected_text(), "and");
     }
 }

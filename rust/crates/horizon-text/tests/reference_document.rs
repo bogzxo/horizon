@@ -15,7 +15,7 @@
 //! - Soft wrap is not a document concern in Rust; see `horizon-ui/tests/reference_editor.rs`.
 
 use horizon_text::{
-    BoxCorner, EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextMatch, TextPosition,
+    BoxCorner, EditRange, FindOptions, FoldRange, LineEnding, TextDocument, TextEdit, TextPosition,
     TextSelection,
 };
 
@@ -567,16 +567,8 @@ fn find_with_options_minds_the_case_whole_words_and_regexes() {
     assert_eq!(
         found,
         vec![
-            TextMatch {
-                line: 0,
-                column: 4,
-                length: 3
-            },
-            TextMatch {
-                line: 0,
-                column: 8,
-                length: 3
-            },
+            (pos(0, 4), pos(0, 7)),
+            (pos(0, 8), pos(0, 11)),
         ]
     );
 
@@ -588,11 +580,7 @@ fn find_with_options_minds_the_case_whole_words_and_regexes() {
         },
     );
     assert_eq!(found.len(), 3);
-    assert!(!found.contains(&TextMatch {
-        line: 0,
-        column: 8,
-        length: 3
-    }));
+    assert!(!found.contains(&(pos(0, 8), pos(0, 11))));
 
     // A regex's matches are as long as they come out, and a bad one finds nothing and says why
     let found = d.find_all(
@@ -602,11 +590,7 @@ fn find_with_options_minds_the_case_whole_words_and_regexes() {
             ..opts()
         },
     );
-    assert!(found.contains(&TextMatch {
-        line: 0,
-        column: 8,
-        length: 6
-    }));
+    assert!(found.contains(&(pos(0, 8), pos(0, 14))));
     let found = d.find_all(
         "(",
         FindOptions {

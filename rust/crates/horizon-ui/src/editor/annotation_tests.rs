@@ -56,6 +56,33 @@ fn inks_above(ed: &CodeEditor, bounds: Rect, y: f32) -> std::collections::BTreeS
         .map(|l| part(l, "start: ["))
         .collect()
 }
+/// How many shapes go from one side of the editor to the other.
+fn as_wide_as_the_editor(ed: &CodeEditor) -> usize {
+    let mut canvas = Canvas::new();
+    ed.paint(&mut Paint {
+        canvas: &mut canvas,
+        font: &Font::mono(),
+        theme: &crate::Theme::dark(),
+        bounds: view(),
+        viewport: view(),
+        scale: 1.,
+        focused: true,
+        hovered: false,
+        pressed: false,
+        enabled: true,
+    });
+    canvas.quad_geometry().filter(|(_, quad)| quad.width > view().width * 0.9).count()
+}
+#[test]
+fn an_editor_in_a_field_has_no_frame_of_its_own() {
+    let mut ed = CodeEditor::new("one line");
+    ed.line_numbers = false;
+    ed.set_minimap(false);
+    ed.set_gutter_interactive(false);
+    assert!(as_wide_as_the_editor(&ed) > 1);
+    ed.set_in_a_field(true);
+    assert_eq!(as_wide_as_the_editor(&ed), 1, "only the background is left");
+}
 fn pointer(ed: &mut CodeEditor, phase: Phase, point: Vec2) {
     ed.event(
         &mut context(view()),
@@ -973,6 +1000,33 @@ fn without_folding_only_the_host_folds() {
     assert!(ed.folded_lines().is_empty(), "what is folded can be opened");
     ed.set_folding(true);
     assert!(ed.can_fold(0));
+}
+
+/// A comparison has a bar of its own between the lines, so nothing in the gutter or behind the text says it once more.
+#[test]
+fn what_the_host_folds_is_shown_by_the_host() {
+    let shapes = |ed: &CodeEditor| {
+        let mut canvas = Canvas::new();
+        ed.paint(&mut Paint {
+            canvas: &mut canvas,
+            font: &Font::mono(),
+            theme: &crate::Theme::dark(),
+            bounds: view(),
+            viewport: view(),
+            scale: 1.,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        });
+        canvas.quad_geometry().count()
+    };
+    let mut ed = CodeEditor::new("a\nb\nc\nd");
+    ed.set_folding(false);
+    ed.fold_lines(&[(0, 2)]);
+    assert_eq!(shapes(&ed), shapes(&CodeEditor::new("a\nd")), "two lines with their numbers");
+    ed.set_folding(true);
+    assert!(ed.is_folded(0) && shapes(&ed) > shapes(&CodeEditor::new("a\nd")));
 }
 
 #[test]

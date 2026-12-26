@@ -16,7 +16,7 @@ fn menu_bar_builds_and_supports_nested_and_overflow_entries() {
 
 #[test]
 fn command_palette_async_generation_rejects_stale_results() {
-    let mut p = CommandPalette::new("Commands", vec![Choice::from_legacy_written("File: Save")]);
+    let mut p = CommandPalette::new(vec![Choice::from_legacy_written("File: Save")]);
     let g1 = p.begin_search("sa");
     let _g2 = p.begin_search("sav");
     // stale generation must be rejected

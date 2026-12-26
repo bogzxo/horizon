@@ -9,7 +9,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, MouseButton};
 use horizon_layout::Style;
-use horizon_ui::tree::{TreeNode, TreeView};
+use horizon_ui::tree::TreeView;
 use horizon_ui::tree_widget::{TreeKeyInput, TreeWidget};
 use horizon_ui::{Action, Ui, WidgetId};
 

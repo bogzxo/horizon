@@ -856,11 +856,11 @@ impl Face {
     fn glyph_metrics(&self, index: u16, px: f32) -> font_raster::Metrics {
         self.raster.metrics(self.file(), index, px)
     }
-    fn rasterize(&self, index: u16, px: f32) -> (font_raster::Metrics, Vec<u8>) {
-        self.raster.rasterize(self.file(), index, px)
+    fn rasterize(&self, index: u16, px: f32, slanted: bool) -> (font_raster::Metrics, Vec<u8>) {
+        self.raster.rasterize(self.file(), index, px, if slanted { SLANT } else { 0. })
     }
-    fn rasterize_subpixel(&self, index: u16, px: f32) -> (font_raster::Metrics, Vec<u8>) {
-        self.raster.rasterize_subpixel(self.file(), index, px)
+    fn rasterize_subpixel(&self, index: u16, px: f32, slanted: bool) -> (font_raster::Metrics, Vec<u8>) {
+        self.raster.rasterize_subpixel(self.file(), index, px, if slanted { SLANT } else { 0. })
     }
 }
 #[derive(Clone, Copy)]
@@ -886,6 +886,8 @@ struct FontData {
     features: FontFeatures,
     /// Synthetic horizontal bolding in `em` units (`0.0` normal, `0.028` semibold, `0.048` bold).
     weight_em: f32,
+    /// The glyphs lean to the right, as those of an italic face do. Their widths are the upright ones.
+    slanted: bool,
     /// When true, the OS colour emoji font (`seguiemj.ttf` / `NotoColorEmoji.ttf`) is loaded
     /// lazily only if a grapheme with codepoint `>= 0x2000` (outside PUA) misses every face.
     lazy_emoji: bool,
@@ -894,6 +896,8 @@ struct FontData {
     /// again gives the same font with the layouts it has.
     derived: Mutex<Vec<Font>>,
 }
+/// How far a slanted glyph leans to the right for each unit of its height, about eleven degrees.
+const SLANT: f32 = 0.2;
 /// How many derived fonts a font remembers.
 const DERIVED_FONTS: usize = 8;
 
@@ -976,12 +980,13 @@ impl Font {
         }
     }
     fn chain(faces: Vec<Arc<Face>>, features: FontFeatures) -> Self {
-        Self::chain_weighted(faces, features, 0.0, false)
+        Self::chain_styled(faces, features, 0.0, false, false)
     }
-    fn chain_weighted(
+    fn chain_styled(
         faces: Vec<Arc<Face>>,
         features: FontFeatures,
         weight_em: f32,
+        slanted: bool,
         lazy_emoji: bool,
     ) -> Self {
         Self(Arc::new(FontData {
@@ -993,25 +998,29 @@ impl Font {
             } else {
                 0.0
             },
+            slanted,
             lazy_emoji,
             layouts: Mutex::new(LayoutCache::default()),
             derived: Mutex::default(),
         }))
     }
-    fn derive(&self, features: &FontFeatures, weight_em: f32) -> Font {
+    fn derive(&self, features: &FontFeatures, weight_em: f32, slanted: bool) -> Font {
         let mut derived = locked(&self.0.derived);
         if let Some(at) = derived.iter().position(|font| {
-            font.0.weight_em.to_bits() == weight_em.to_bits() && font.0.features == *features
+            font.0.weight_em.to_bits() == weight_em.to_bits()
+                && font.0.slanted == slanted
+                && font.0.features == *features
         }) {
             derived[at..].rotate_left(1);
         } else {
             if derived.len() == DERIVED_FONTS {
                 derived.remove(0);
             }
-            derived.push(Self::chain_weighted(
+            derived.push(Self::chain_styled(
                 self.0.faces.clone(),
                 features.clone(),
                 weight_em,
+                slanted,
                 self.0.lazy_emoji,
             ));
         }
@@ -1025,7 +1034,7 @@ impl Font {
         if features == self.0.features {
             return self.clone();
         }
-        self.derive(&features, self.0.weight_em)
+        self.derive(&features, self.0.weight_em, self.0.slanted)
     }
     /// Returns a derived font with synthetic horizontal ink weight (`extra_em`, e.g. `0.028` for
     /// SemiBold, `0.048` for Bold), widening glyph advances and emboldening rasterized outlines.
@@ -1038,7 +1047,7 @@ impl Font {
         if (clamped - self.0.weight_em).abs() <= 1.0e-5 {
             return self.clone();
         }
-        self.derive(&self.0.features, clamped)
+        self.derive(&self.0.features, clamped, self.0.slanted)
     }
     /// Synthetic SemiBold weight (`0.028 em`).
     pub fn semibold(&self) -> Font {
@@ -1047,6 +1056,15 @@ impl Font {
     /// Synthetic Bold weight (`0.048 em`).
     pub fn bold(&self) -> Font {
         self.with_weight(0.048)
+    }
+    /// The same font with its glyphs leaning to the right, for text that a family without an italic face has to show in
+    /// italics. The outlines lean before they're drawn, so the text is as sharp as the upright one, and it takes the
+    /// same place. The top of the last letter reaches past its width by up to a fifth of its height.
+    pub fn slanted(&self) -> Font {
+        if self.0.slanted {
+            return self.clone();
+        }
+        self.derive(&self.0.features, self.0.weight_em, true)
     }
     /// Synthetic horizontal ink weight in `em` units (`0.0` for regular).
     pub fn weight_em(&self) -> f32 {
@@ -1140,7 +1158,7 @@ impl Font {
             let base = Self::inter()
                 .with_fallback(&Self::icons())
                 .with_fallback(&Self::mono());
-            Self::chain_weighted(base.0.faces.clone(), base.0.features.clone(), base.0.weight_em, true)
+            Self::chain_styled(base.0.faces.clone(), base.0.features.clone(), base.0.weight_em, false, true)
         })
         .clone()
     }
@@ -1164,10 +1182,11 @@ impl Font {
                 faces.push(face.clone());
             }
         }
-        Self::chain_weighted(
+        Self::chain_styled(
             faces,
             self.0.features.clone(),
             self.0.weight_em,
+            self.0.slanted,
             self.0.lazy_emoji || fallback.0.lazy_emoji,
         )
     }
@@ -2187,6 +2206,7 @@ struct GlyphKey {
     hint: u8,
     /// Synthetic horizontal bolding in eighth pixels.
     weight: u8,
+    slanted: bool,
     /// `0` = grayscale, `1` = RGB ClearType LCD, `2` = BGR ClearType LCD.
     lcd: u8,
 }
@@ -2400,7 +2420,7 @@ impl Atlas {
     /// The distance field of a glyph for text larger than [`LARGEST_BITMAP`]: rasterized once at the
     /// field size of the HUD fonts and shared by every size above it, so large text costs a quad
     /// per glyph, stays sharp at any size and is not limited by the page.
-    fn field_glyph(&mut self, face: &Face, index: u16) -> Option<(Image, Slot)> {
+    fn field_glyph(&mut self, face: &Face, index: u16, slanted: bool) -> Option<(Image, Slot)> {
         use crate::distance_field::{FIELD_EM, SPREAD};
         self.clock += 1;
         let key = GlyphKey {
@@ -2410,6 +2430,7 @@ impl Atlas {
             phase: 0,
             hint: 0,
             weight: 0,
+            slanted,
             lcd: 0,
         };
         if let Some(entry) = self.glyphs.get(&key) {
@@ -2417,7 +2438,7 @@ impl Atlas {
             self.pages[slot.page].last_use = self.clock;
             return Some((self.pages[slot.page].image.clone(), slot));
         }
-        let (m, coverage) = face.rasterize(index, FIELD_EM as f32);
+        let (m, coverage) = face.rasterize(index, FIELD_EM as f32, slanted);
         if m.width == 0 || m.height == 0 {
             self.glyphs.insert(key, None);
             return None;
@@ -2468,6 +2489,7 @@ impl Atlas {
         phase: u8,
         hint: bool,
         weight: u8,
+        slanted: bool,
         lcd: u8,
     ) -> Option<(Image, Slot)> {
         self.clock += 1;
@@ -2481,6 +2503,7 @@ impl Atlas {
             phase,
             hint: u8::from(use_hint),
             weight: use_weight,
+            slanted: slanted && !face.color,
             lcd: use_lcd,
         };
         if let Some(entry) = self.glyphs.get(&key) {
@@ -2512,14 +2535,14 @@ impl Atlas {
             Filter::Linear
         };
         let (m, left_adj, w, rgba) = if phase == 0 && bold_px == 0.0 && use_lcd == 0 {
-            let (m, c) = face.rasterize(index, px);
+            let (m, c) = face.rasterize(index, px, slanted);
             let mut rgba = Vec::with_capacity(c.len() * 4);
             for a in &c {
                 rgba.extend_from_slice(&[255, 255, 255, *a]);
             }
             (m, 0i32, m.width, rgba)
         } else {
-            let (m, cells) = face.rasterize_subpixel(index, px);
+            let (m, cells) = face.rasterize_subpixel(index, px, slanted);
             if m.width == 0 || m.height == 0 {
                 self.glyphs.insert(key, None);
                 return None;
@@ -2681,7 +2704,7 @@ impl Canvas {
             };
             if field && !face.color {
                 // Large letters are exact in place and in size, there is no pixel grid to keep to.
-                if let Some((image, slot)) = atlas.field_glyph(face, g.index) {
+                if let Some((image, slot)) = atlas.field_glyph(face, g.index, font.0.slanted) {
                     use crate::distance_field::{FIELD_EM, SPREAD};
                     let k = px / FIELD_EM as f32;
                     // A heavier letter grows by half of its weight to each side here, and to the right alone when it is a
@@ -2717,7 +2740,7 @@ impl Canvas {
                 }
             };
             let Some((image, slot)) =
-                atlas.glyph(face, g.index, size, phase, hint, weight, lcd)
+                atlas.glyph(face, g.index, size, phase, hint, weight, font.0.slanted, lcd)
             else {
                 continue;
             };
@@ -3321,6 +3344,37 @@ mod tests {
     }
 
     #[test]
+    fn a_slanted_font_leans_and_takes_the_same_place() {
+        let font = Font::inter();
+        let slanted = font.slanted();
+        assert_eq!(slanted.id(), font.slanted().id());
+        assert_eq!(slanted.slanted().id(), slanted.id());
+        assert_ne!(slanted.id(), font.id());
+        // The widths, the weight and the features are kept in either order.
+        assert_eq!(slanted.measure("Preview.hor", 13.), font.measure("Preview.hor", 13.));
+        assert_eq!(font.bold().slanted().weight_em(), 0.048);
+        assert!(font.slanted().bold().0.slanted);
+
+        // An l is a bar. Upright it's as wide in every row, leaning it moves to the right from the bottom to the top.
+        let face = &font.0.faces[0];
+        let index = face.raster.lookup_glyph_index('l');
+        let middle_of = |slanted: bool, from_top: bool| {
+            let (m, cells) = face.rasterize_subpixel(index, 40., slanted);
+            let row = if from_top { 2 } else { m.height - 3 };
+            let row = &cells[row * m.width * 3..(row + 1) * m.width * 3];
+            let ink: f32 = row.iter().map(|v| f32::from(*v)).sum();
+            let at: f32 = row.iter().enumerate().map(|(x, v)| x as f32 * f32::from(*v)).sum();
+            (at / ink / 3. + m.xmin as f32, m.height as f32 - 5.)
+        };
+        let ((top, _), (bottom, _)) = (middle_of(false, true), middle_of(false, false));
+        assert!((top - bottom).abs() < 0.05, "upright: {bottom} to {top}");
+        let ((top, rows), (bottom, _)) = (middle_of(true, true), middle_of(true, false));
+        assert!((top - bottom - SLANT * rows).abs() < 0.3, "leaning: {bottom} to {top} in {rows} rows");
+        // What is known of the upright glyph stays that of the upright one.
+        assert_eq!(face.glyph_metrics(index, 40.), face.rasterize(index, 40., false).0);
+    }
+
+    #[test]
     fn texts_whose_keys_fall_together_are_all_kept() {
         let mut cache = GrowCache::<(u64, usize)>::default();
         // The same low bits throughout, which used to be all that chose the slot.
@@ -3401,7 +3455,7 @@ impl Font {
                 if !font.has(c) && c != ' ' {
                     continue;
                 }
-                let (m, bitmap) = font.rasterize(font.raster.lookup_glyph_index(c), px);
+                let (m, bitmap) = font.rasterize(font.raster.lookup_glyph_index(c), px, false);
                 let mut glyph = crate::BitmapGlyph {
                     id: c,
                     x_advance: m.advance_width * scale,
@@ -3478,6 +3532,7 @@ struct FontState {
     faces: Vec<(u32, Arc<[u8]>)>,
     features: FontFeatures,
     weight_em: f32,
+    slanted: bool,
 }
 
 impl serde::Serialize for Font {
@@ -3489,6 +3544,7 @@ impl serde::Serialize for Font {
             faces: self.0.faces.iter().map(|face| (face.index, Arc::from(&*face.bytes))).collect(),
             features: self.0.features.clone(),
             weight_em: self.0.weight_em,
+            slanted: self.0.slanted,
         }.serialize(serializer)
     }
 }
@@ -3507,6 +3563,6 @@ impl<'de> serde::Deserialize<'de> for Font {
             let font = Self::from_collection(bytes, index).map_err(serde::de::Error::custom)?;
             faces.push(font.0.faces[0].clone());
         }
-        Ok(Self::chain_weighted(faces, state.features, state.weight_em, false))
+        Ok(Self::chain_styled(faces, state.features, state.weight_em, state.slanted, false))
     }
 }
