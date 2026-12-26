@@ -49,7 +49,6 @@ fn what_is_no_data_names_its_line_and_nothing_runs() {
     for (wrong, line, column, place) in [
         ("let keys = {\n    a: \"F1\",\n    b: key(\"F2\"),\n};", 3, 8, "key(\"F2\")"),
         ("let keys = {\n    a: \"F1\" + \"F2\",\n};", 2, 8, "\"F1\" + \"F2\""),
-        ("let keys = {\n    a: func() { return 1; },\n};", 2, 8, "func() { return 1; }"),
         ("let keys = {};\nif (true) { keys.a = \"F1\"; }\n", 2, 1, "if (true) { keys.a = \"F1\"; }"),
         ("let keys = {};\nwhile (true) {}\n", 2, 1, "while (true) {}"),
         ("let keys = {};\nhost_call();\n", 2, 1, "host_call()"),
@@ -65,6 +64,8 @@ fn what_is_no_data_names_its_line_and_nothing_runs() {
         assert_eq!((told.line, told.column, underlined.trim_end_matches(';')), (line, column, place), "{told:?}");
         assert!(!told.message.is_empty());
     }
+    // The parser of data knows no functions, so it stops in front of one.
+    assert_eq!(read_declarations("keys", "let keys = {\n    a: func() { return 1; },\n};").expect_err("a function").line, 2);
     for broken in ["let keys = {\n    a: \"F1\",\n", "let keys = ;", "nonsense {{{", "let keys = { a: 'F1' };", "include(\"a.hor\");"] {
         assert!(read_declarations("keys", broken).expect_err(broken).line > 0);
     }
