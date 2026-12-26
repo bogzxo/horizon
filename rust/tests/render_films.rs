@@ -105,14 +105,16 @@ fn a_film_without_a_window_has_every_frame_whole() {
         let [first, second] = ["first", "second"].map(|name| film(&root, name, backend));
 
         let bar: Vec<(f32, usize)> = first.iter().map(Frame::bar).collect();
-        let steps: Vec<f32> = bar.windows(2).map(|two| two[1].0 - two[0].0).collect();
-        let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+        // The first frame shows the scene as it begins, and its clock starts with the second.
+        let step = (bar[FRAMES - 1].0 - bar[1].0) / (FRAMES - 2) as f32;
+        let off: Vec<f32> = bar[1..].iter().enumerate().map(|(frame, (at, _))| at - bar[1].0 - step * frame as f32).collect();
         let shade: Vec<f32> = first.iter().map(Frame::shade).collect();
         let apart: Vec<f32> = first.iter().zip(&second).map(|(a, b)| a.apart(b)).collect();
-        println!("{backend}: the bar goes {mean:.2} pixels a frame, {steps:.1?}");
+        println!("{backend}: the bar goes {step:.2} pixels a frame and is {off:.1?} off an even line");
         println!("{backend}: the shade is {shade:.1?} of 255, and the second film is {apart:.2?} apart");
         assert!(bar.iter().all(|(_, pixels)| *pixels > 200), "the bar isn't there: {bar:?}");
-        assert!(mean > 1.0 && steps.iter().all(|step| (step - mean).abs() < mean * 0.25), "the clock isn't even: {steps:?}");
+        // A frame in which the clock stands still, or goes twice as far, puts those before and after it half a step off the line.
+        assert!(step > 1.0 && off.iter().all(|off| off.abs() < step * 0.4), "the clock isn't even: {step}, {off:?}");
         let end = shade[FRAMES - 1];
         assert!(end > 5.0 && shade.iter().all(|shade| (shade - end).abs() < end * 0.05), "the light still comes in: {shade:?}");
         assert!(apart.iter().all(|apart| *apart < 1.5), "it isn't the same twice: {apart:?}");
