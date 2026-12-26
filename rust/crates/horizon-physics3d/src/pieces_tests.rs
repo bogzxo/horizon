@@ -379,18 +379,19 @@ fn twice_in_one_tick_and_again_later() {
 fn mirrored_stretched_and_thin_things_break_too() {
     let cases = [
         // A pane, thinner than a block may be itself.
-        (Vec3::ONE, Vec3::new(1.0, 1.0, 0.004), Pattern::Shards),
-        (Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Pattern::Lumps),
-        (Vec3::ONE, Vec3::new(-2.0, 0.5, 3.0), Pattern::Splinters),
-        (Vec3::splat(0.2), Vec3::ONE, Pattern::Lumps),
-        (Vec3::new(20.0, 4.0, 0.5), Vec3::ONE, Pattern::Crumbs),
+        (Vec3::ONE, Vec3::new(1.0, 1.0, 0.004), Pattern::Shards, 5000.0),
+        (Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Pattern::Lumps, 5000.0),
+        (Vec3::ONE, Vec3::new(-2.0, 0.5, 3.0), Pattern::Splinters, 5000.0),
+        (Vec3::splat(0.2), Vec3::ONE, Pattern::Lumps, 5000.0),
+        // A hundred tonnes in pieces of two square metres, which nothing less than a lorry breaks.
+        (Vec3::new(20.0, 4.0, 0.5), Vec3::ONE, Pattern::Crumbs, 1.0e5),
     ];
-    for (size, scale, pattern) in cases {
+    for (size, scale, pattern, impulse) in cases {
         let mut yard = Yard::new();
         let high = (size * scale).abs();
         let id = yard.breakable(Vec3::new(0.0, high.y * 0.5, 0.0), size, scale, 40, pattern);
         yard.step();
-        yard.physics.shatter(id, Some(Vec3::new(0.0, high.y * 0.5, high.z * 0.5)), Some(5000.0));
+        yard.physics.shatter(id, Some(Vec3::new(0.0, high.y * 0.5, high.z * 0.5)), Some(impulse));
         yard.step();
         assert!(yard.physics.is_broken(id), "{size} {scale}");
         let there = yard.places(id).iter().filter(|place| place.size > 0.0).count();

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use glam::Quat;
 use horizon_mesh3d::primitives;
 use rapier3d::math::{Pose, Vector};
-use rapier3d::parry::query::intersection_test;
+use rapier3d::parry::query::contact;
 use rapier3d::parry::shape::SharedShape;
 
 use super::*;
@@ -42,6 +42,21 @@ fn shape(hull: &Hull, scale: Vec3) -> SharedShape {
     SharedShape::convex_mesh(points, &hull.triangles).expect("a hull that physics can't take")
 }
 
+/// Whether a side of one of the two lies between them, as the border of their cells does for all that are beside each other.
+fn is_beside(hulls: [&Hull; 2], scale: Vec3) -> bool {
+    let [one, other] = hulls.map(|hull| hull.points.iter().map(|p| (*p * scale).as_dvec3()).collect::<Vec<_>>());
+    let lies_between = |hull: &Hull, own: &[DVec3], others: &[DVec3]| {
+        hull.triangles.iter().any(|corners| {
+            let [a, b, c] = corners.map(|corner| own[corner as usize]);
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            let far = own.iter().map(|p| normal.dot(*p)).fold(f64::NEG_INFINITY, f64::max);
+            others.iter().all(|p| normal.dot(*p) > far)
+        })
+    };
+    let [a, b] = hulls;
+    lies_between(a, &one, &other) || lies_between(b, &other, &one)
+}
+
 /// What has to be so for all of them.
 fn check(name: &str, mesh: &TriMesh, cutting: &Cutting) -> Pieces {
     let started = std::time::Instant::now();
@@ -72,12 +87,21 @@ fn check(name: &str, mesh: &TriMesh, cutting: &Cutting) -> Pieces {
     }
     let shapes: Vec<_> = pieces.pieces.iter().map(|piece| shape(&piece.hull, scale)).collect();
     let here = Pose::IDENTITY;
+    let mut deepest = 0.0f32;
     for (a, one) in shapes.iter().enumerate() {
         for (b, other) in shapes.iter().enumerate().skip(a + 1) {
-            let touch = intersection_test(&here, &**one, &here, &**other).unwrap();
-            assert!(!touch.intersecting, "{name}: the pieces {a} and {b} begin inside each other");
+            // Physics can't tell the gap of a few hundredths of a millimetre in a thin sheet from none, and says then that they are
+            // in each other by half of its thickness.
+            if is_beside([&pieces.pieces[a].hull, &pieces.pieces[b].hull], scale) {
+                continue;
+            }
+            // Half of what physics lets things be in each other without pushing them apart.
+            let depth = contact(&here, &**one, &here, &**other, 0.0).unwrap().map_or(0.0, |contact| -contact.dist);
+            assert!(depth < 0.0005, "{name}: the pieces {a} and {b} begin {depth} m inside each other");
+            deepest = deepest.max(depth);
         }
     }
+    println!("{name}: at most {deepest} m inside each other");
     for Bond { pieces: [a, b], area, .. } in &pieces.bonds {
         assert!(a < b && usize::from(*b) < pieces.pieces.len() && *area > 0.0);
     }

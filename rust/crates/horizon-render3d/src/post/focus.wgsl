@@ -22,8 +22,10 @@
 /// Nothing counts as brighter than this many whites, or a lamp far out of focus would be a disc as bright as the sun.
 const GLINT: f32 = 64.0;
 const PI: f32 = 3.14159265;
-/// The discs are collected from the middle and three rings with 8, 16 and 24 places.
+/// The discs are collected from the middle and three rings with 8, 16 and 24 places. Each place stands for an equal part of the disc if
+/// the middle reaches out to 1 / 7 of its radius and the rings are 2 / 7 wide, so they lie at 2, 4 and 6 / 7 of it.
 const PLACES: f32 = 49.0;
+const RINGS: f32 = 3.5;
 
 /// The radius of the blur in pixels of the whole picture, below 0 for what lies in front of the focus.
 fn blur_of(metres: f32) -> f32 { return clamp(lens.spread * (1.0 - lens.focus / metres), -lens.widest, lens.widest); }
@@ -55,7 +57,7 @@ fn cs_focus_half(
     // What is nearest says how much, and pixels that are as much out of focus make up the light. A mean over the edge of a sharp
     // thing would draw its colour out into what is behind it.
     let blur = min(min(each.x, each.y), min(each.z, each.w));
-    let weights = clamp(1.0 - abs(each - blur) * 0.5, vec4<f32>(0.0), vec4<f32>(1.0)) + 1.0e-4;
+    let weights = clamp(1.0 - abs(each - blur) / (2.0 + 0.5 * abs(blur)), vec4<f32>(0.0), vec4<f32>(1.0)) + 1.0e-4;
     let light = (lights[0] * weights.x + lights[1] * weights.y + lights[2] * weights.z + lights[3] * weights.w)
         / dot(weights, vec4<f32>(1.0));
     let most_light = vec3<f32>(GLINT / max(adapted.exposure, 1.0e-9));
@@ -134,11 +136,11 @@ fn cs_focus_gather(
     // The part of the opening that one place stands for, times that of the whole disc.
     let share = widest * widest / PLACES;
     // Each place looks at as much as lies between two of them, or a small lamp would become 49 dots.
-    let level = clamp(log2(max(widest / 3.0, 1.0)), 0.0, 2.0);
+    let level = clamp(log2(max(widest / RINGS, 1.0)), 0.0, 2.0);
     if own.a < -0.5 { near = vec4<f32>(own.rgb, 1.0) * min(share / (own.a * own.a), 1.0); }
     for (var ring = 1u; ring < 4u; ring++) {
         let places = ring * 8u;
-        let out = widest * f32(ring) / 3.0;
+        let out = widest * f32(ring) / RINGS;
         for (var i = 0u; i < places; i++) {
             let angle = 2.0 * PI * (f32(i) + 0.5 * f32(ring & 1u)) / f32(places);
             let shape = opening(angle);

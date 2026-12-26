@@ -119,9 +119,6 @@ const RESTED: f32 = 0.3;
 /// For the test that wants to see what happens without the boxes around things that jump and around the probes beside them.
 #[cfg(test)]
 pub(super) static NO_BOX_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// For the test that wants to see what happens when probes without light keep the least that they were ever told.
-#[cfg(test)]
-pub(super) static KEEPS_FIRST_WORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -275,10 +272,6 @@ impl Heard {
     /// its rounds a probe has no light yet that comes from the walls, a small part of what it has in the end. Whoever is far from the
     /// camera waits for its own turn much longer than that, and would be nearly black until then.
     fn before(self, drawn: &[u32]) -> Self {
-        #[cfg(test)]
-        if KEEPS_FIRST_WORD.load(Ordering::Relaxed) {
-            return self;
-        }
         if drawn.binary_search(&self.by).is_ok() { Self::NOTHING } else { self }
     }
     fn hear(&mut self, light: f32, by: u32) {
@@ -373,10 +366,6 @@ impl Probe {
     /// comes back from the walls, because those around it were dark as well. At the far end of a room that is next to nothing, and the
     /// wall there would go dark for as long as the round takes.
     fn holds_back(&self) -> bool {
-        #[cfg(test)]
-        if KEEPS_FIRST_WORD.load(Ordering::Relaxed) {
-            return false;
-        }
         self.told && self.lit && !self.twice && self.left > 0
     }
     /// The light that it tells the others of, which is what the views see of it. As long as it holds its first light back that is what it

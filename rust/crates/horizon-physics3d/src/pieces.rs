@@ -68,6 +68,21 @@ const LIGHTEST: f32 = 0.05;
 const HEAVY: f32 = 1000.0;
 /// Of a blow, breaking takes at most so much.
 const SPENT: f32 = 0.5;
+/// Metres a second that pieces a metre from the middle get when all of a thing falls apart, and a larger thing falls apart as it would
+/// in a film of a small one. Without that a wall would stand there like one without mortar.
+const CRUMBLES: f32 = 1.5;
+/// To which sides the pieces go then, one after the other. All of a thin wall lies above and beside its middle, so nothing would come
+/// out of it by the way from there alone.
+const SIDES: [Vec3; 8] = [
+    Vec3::new(0.0, 0.0, 1.0),
+    Vec3::new(0.0, 0.0, -1.0),
+    Vec3::new(1.0, 0.0, 0.0),
+    Vec3::new(-1.0, 0.0, 0.0),
+    Vec3::new(0.7, 0.0, 0.7),
+    Vec3::new(-0.7, 0.0, -0.7),
+    Vec3::new(0.7, 0.0, -0.7),
+    Vec3::new(-0.7, 0.0, 0.7),
+];
 /// How close, in metres, things have to come to touch in the next step.
 const TOUCH: f32 = 0.002;
 /// Where a collider has the number of its piece, and one more. Below it are the bits of the figures.
@@ -581,14 +596,23 @@ impl State {
         Some(vec3(pose * vector(sum.0 / sum.1.max(f32::MIN_POSITIVE) * scale)))
     }
 
-    /// Tears everything that still holds together, also from what it stands on.
+    /// Tears everything that still holds together, also from what it stands on, and pushes the pieces apart a little.
     fn crumble(&mut self, id: EntityId, at: Vec3) {
         if !at.is_finite() {
             return;
         }
-        let Some((spent, _)) = self.tear(id, None, at, 0.0, None, |_, _| (f32::INFINITY, 1.0)) else { return };
+        let Some((spent, loose)) = self.tear(id, None, at, 0.0, None, |_, _| (f32::INFINITY, 1.0)) else { return };
         if let Some(one) = self.breaks.last_mut() {
             one.impulse = spent;
+        }
+        let from = |body: &RigidBodyHandle| Some((*body, vec3(self.sim.bodies.get(*body)?.center_of_mass()) - at));
+        let pieces: Vec<_> = loose.iter().filter_map(from).collect();
+        let far = pieces.iter().map(|(_, from)| from.length()).fold(1.0e-3, f32::max);
+        for (number, (body, from)) in pieces.into_iter().enumerate() {
+            let Some(body) = self.sim.bodies.get_mut(body) else { continue };
+            // Nothing goes up, it falls apart and doesn't burst.
+            let way = (from / far).with_y(0.0) + SIDES[number % SIDES.len()];
+            body.set_linvel(vector(faster_by(body, way * CRUMBLES * far.sqrt(), FASTEST)), true);
         }
     }
 

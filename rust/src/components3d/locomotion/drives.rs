@@ -35,6 +35,8 @@ const WALKS: f32 = 0.5;
 /// Such a push is as fast as this at most, for somebody of middling skill, in lengths of a leg while the body topples. A model
 /// without legs that anybody knows falls from `TOPPLES` on.
 const WALKED_OFF: f32 = 0.42;
+/// How much of what they can catch at all an order to stumble makes at most, together with the way they are on.
+const STUMBLES: f32 = 0.95;
 const TOPPLES: f32 = 0.6;
 /// Seconds after which a third of it is left.
 const FADES: f32 = 0.4;
@@ -275,6 +277,8 @@ fn pushed(
     let places: Vec<_> = own.now.pushes.iter().map(|push| push.toward().and_then(|goal| goal.place(world))).collect();
     let way_to = |place: Option<Vec3>| place.map_or(Vec2::ZERO, |place| flat(place - body.at)).normalize_or(body.front);
     for (push, place) in std::mem::take(&mut own.now.pushes).into_iter().zip(places) {
+        // An order to stumble is one also for somebody who would walk such a push off.
+        let mut told = false;
         let by = match (push, &stature) {
             (Push::Falls, _) => {
                 falls_over = true;
@@ -289,7 +293,11 @@ fn pushed(
             }
             (Push::Stumble { strength, .. }, Some(stature)) => {
                 let toward = way_to(place);
-                toward * stature.catches(toward) * (0.35 + 0.6 * strength)
+                // What their way takes already of what they can catch. Nobody who runs has any of it left.
+                let takes = own.now.velocity.length() / stature.catches(own.now.velocity);
+                told = !own.now.lost.is_lost && takes < STUMBLES;
+                let most = if told { STUMBLES - takes } else { STUMBLES };
+                toward * stature.catches(toward) * (0.35 + 0.6 * strength).min(most)
             }
             (Push::Trip(_), Some(stature)) if own.now.velocity.length() > SLOWEST * stature.fast() => {
                 own.trips_over(stature, 0.0, true);
@@ -309,7 +317,7 @@ fn pushed(
         let walks = now.velocity.length() > WALKS;
         let skill = if own.balance.is_finite() { 0.5 + own.balance.clamp(0.0, 1.0) } else { 1.0 };
         match &stature {
-            Some(stature) if now.lost.is_lost || !walks || by.length() > WALKED_OFF * skill * stature.fast() => {
+            Some(stature) if now.lost.is_lost || !walks || told || by.length() > WALKED_OFF * skill * stature.fast() => {
                 if walks && !now.lost.is_lost {
                     now.lost.velocity = now.velocity;
                 }

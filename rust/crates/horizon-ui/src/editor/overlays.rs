@@ -1089,20 +1089,30 @@ pub(crate) fn rebuild_minimap_bars<'a>(
     let rows_f = row_count.max(1) as f32;
     let map_h = (rows_f * pitch).min(rect.height);
     let max_visible = ((map_h / 2.0).floor() as usize).max(1);
-    let step = ((line_count as f32) / (max_visible as f32)).max(1.0);
+    let is_hidden = |line: usize| source_rows.get(line) == Some(&usize::MAX);
+    // Folded lines take no room, so they don't count for how many of the others are left out.
+    let hidden = source_rows.iter().filter(|&&row| row == usize::MAX).count();
+    let step = (line_count.saturating_sub(hidden) as f32 / max_visible as f32).max(1.0);
+    let next_shown = |mut line: usize, count: usize| {
+        if hidden == 0 {
+            return line + count;
+        }
+        for _ in 0..count {
+            line += 1;
+            while is_hidden(line) {
+                line += 1;
+            }
+        }
+        line
+    };
     let row_px = (pitch - 1.0).clamp(1.0, 2.0);
     let inner_x = 4.0f32;
     let inner_w = (rect.width - 8.0).max(8.0);
     let scale_x = inner_w / 100.0;
 
-    let mut idx = 0.0f32;
-    while (idx as usize) < line_count {
-        let line = idx as usize;
+    let (mut idx, mut line) = (0.0f32, 0);
+    while line < line_count {
         let row = source_rows.get(line).copied().unwrap_or(line);
-        if row == usize::MAX {
-            idx += step;
-            continue;
-        }
         let rel_y = row as f32 * pitch;
         let lt = doc.line_at(line);
         if !lt.is_empty() {
@@ -1142,7 +1152,9 @@ pub(crate) fn rebuild_minimap_bars<'a>(
                 }
             }
         }
-        idx += step;
+        let next = idx + step;
+        line = next_shown(line, next as usize - idx as usize);
+        idx = next;
     }
 }
 
