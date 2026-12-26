@@ -159,6 +159,8 @@ pub(super) fn drive(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt:
                 let brakes = (2.0 * own.acceleration.max(0.1) * BRAKES * (far - within + HALTS)).sqrt() + (goes / dt.max(1.0e-4)).max(0.0);
                 let quickens = if on_floor { quickens } else { quickens * IN_THE_AIR };
                 wants = toward(flat(own.now.left), way / far * speed.min(brakes), quickens);
+                // It goes on, even if it has just caught itself and was about to stand.
+                own.now.slows = false;
             }
         }
         // Whoever it went to is gone.

@@ -417,6 +417,27 @@ fn somebody_who_walks_trips_over_what_lies_around_and_catches_themselves() {
 }
 
 #[test]
+fn whoever_catches_themselves_goes_on_to_where_they_were_going() {
+    let ways = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+    for (way, strength, on_the_way) in ways.iter().flat_map(|way| [(*way, 0.4, false), (*way, 0.7, false), (*way, 0.4, true)]) {
+        let (mut world, hero, figure) = world();
+        let goes = |world: &mut World| own(world, hero).walk_to(Vec3::NEG_Z * 6.0, None, None);
+        let sent = on_the_way.then(|| goes(&mut world));
+        go_on(&mut world, if on_the_way { 70 } else { 0 });
+        let toward = at(&world, hero) + way * 10.0;
+        own(&mut world, hero).push(Push::Stumble { toward: toward.into(), strength });
+        go_on(&mut world, 20);
+        assert!(own(&mut world, hero).is_stumbling(), "toward {way}");
+        // Or they are sent off while they take their steps.
+        let number = sent.unwrap_or_else(|| goes(&mut world));
+        let (ended, ticks) = wait(&mut world, hero, number, 900, |_| {});
+        let place = at(&world, hero);
+        assert_eq!(ended, Some(true), "toward {way} with {strength}, on the way {on_the_way}, {ticks} ticks, at {place}");
+        assert!(!world.get::<Ragdoll3D>(figure).unwrap().active);
+    }
+}
+
+#[test]
 fn a_kerb_catches_some_who_run_without_looking_and_nobody_who_walks() {
     // A foot is over the edge or not, so it goes by where they come from.
     let over = |speed: f32, high: f32, skill: f32, looks: bool| {
