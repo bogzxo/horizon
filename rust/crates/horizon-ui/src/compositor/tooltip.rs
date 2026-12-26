@@ -20,7 +20,7 @@
 
 use super::{ModuleId, OFFSCREEN, UiCompositor};
 use crate::{Appearance, WidgetId};
-use glam::{Affine2, Vec2};
+use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextLayout};
 use horizon_input::{Event, InputEvent, Phase};
@@ -474,7 +474,7 @@ impl UiCompositor {
             self.tooltips.area = None;
             return;
         };
-        let (layout, mut area) = layout_box;
+        let (layout, mut area, px) = layout_box;
 
         // Faded in out of the corner it hangs from, unless motion is reduced
         let appearance = self
@@ -531,17 +531,20 @@ impl UiCompositor {
                     canvas.stroke_rect(area, radius, 2.0, theme.hairline_strong());
                 }
             }
-            // The letters go through the scale of the screen as those of a module do, so both are rasterized the same way.
-            let at = area.min() / scale + Vec2::splat(PADDING);
-            canvas.transformed(Affine2::from_scale(Vec2::splat(scale)), |canvas| {
-                canvas.draw_text(&font, &layout, at, TEXT_PX, canvas.text_density(), theme.text);
-            });
+            canvas.draw_text(
+                &font,
+                &layout,
+                Vec2::new(area.x + PADDING * scale, area.y + PADDING * scale),
+                px,
+                scale,
+                theme.text,
+            );
         });
         self.tooltips.area = Some(area);
     }
 }
 
-/// The wrapped text of a tooltip, before it is scaled, and the box it is in, at a pointer, on a screen: under and to the right of the
+/// The wrapped text of a tooltip and the box it is in, at a pointer, on a screen: under and to the right of the
 /// pointer, over it where there is no room under it, always inside the screen with a margin.
 fn place(
     font: &Font,
@@ -549,13 +552,14 @@ fn place(
     point: Vec2,
     screen: Rect,
     scale: f32,
-) -> Option<(TextLayout, Rect)> {
+) -> Option<(TextLayout, Rect, f32)> {
     if text.is_empty() || screen.is_empty() {
         return None;
     }
-    let room = (screen.width / scale - (MARGIN + PADDING) * 2.0).max(TEXT_PX);
-    let layout = even_lines(font, text, TEXT_PX, MAX_WIDTH.min(room), room);
-    let size = (layout.size + Vec2::splat(PADDING * 2.0)) * scale;
+    let px = TEXT_PX * scale;
+    let room = (screen.width - (MARGIN + PADDING) * 2.0 * scale).max(px);
+    let layout = even_lines(font, text, px, (MAX_WIDTH * scale).min(room), room);
+    let size = layout.size + Vec2::splat(PADDING * 2.0 * scale);
 
     let margin = MARGIN * scale;
     let mut top_left = point + OFFSET * scale;
@@ -570,7 +574,7 @@ fn place(
         .y
         .min(screen.bottom() - margin - size.y)
         .max(screen.y + margin);
-    Some((layout, Rect::from_min_size(top_left, size)))
+    Some((layout, Rect::from_min_size(top_left, size), px))
 }
 
 /// The text of a tooltip in lines of at most `width`, or in wider ones up to `room` for a long word.
