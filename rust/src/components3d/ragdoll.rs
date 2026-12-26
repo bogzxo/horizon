@@ -888,11 +888,14 @@ mod tests {
             for tick in 1..=30 {
                 go_on(&mut world, 1);
                 let now = joints(&world, figure, 1.0);
-                // What the push gives to all of it, more of that where it hits, and what falling adds.
-                // Somebody whose knees give way begins to fall at once, so their arms reach for the ground sooner as well.
-                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.5;
+                // What the push gives to all of it, more of that where it hits, and what falling adds. Arms reach for the
+                // ground by themselves, and since the knees give way they do so while the body has hardly begun to fall. The
+                // tips of the fingers go ahead of it by up to 2.1 m/s then.
+                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.0;
+                let is_arm = |at: usize| ["Arm", "Hand"].iter().any(|part| rig.joints[at].name.contains(part));
                 for (at, (now, last)) in now.iter().zip(&last).enumerate() {
                     let speed = now.distance(*last) * 60.0;
+                    let most = if is_arm(at) { most + 1.5 } else { most };
                     assert!(speed < most, "push {push}, tick {tick}: {} has {speed} m/s", rig.joints[at].name);
                 }
                 assert!(now[hips].y < stood + 0.05, "push {push}, tick {tick}: the hips are {} m up", now[hips].y);
