@@ -318,6 +318,45 @@ fn painted_ground_shows_at_once_and_goes_over_to_its_file() {
     });
 }
 
+/// Somebody begins a new mask, and its file comes only when the scene is saved.
+#[test]
+fn a_mask_that_is_painted_is_not_missed_before_it_is_saved() {
+    use crate::components3d::{GroundMasks3D, GroundPaint, GroundPart3D, Terrain3D, TerrainLayer3D};
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    let path = AssetPath::new("never_saved.png");
+    stage.world.add(floor, Terrain3D { mask: path.clone(), size: glam::Vec2::splat(10.0), ..Default::default() });
+    stage.world.add(floor, TerrainLayer3D::default());
+    stage.world.add(floor, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+    let mut paint = GroundPaint::new([512, 512], glam::Vec2::splat(10.0));
+    paint.dab(glam::Vec2::ZERO, 1.0, GroundPart3D::Green, 1.0, 1.0);
+    stage.world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, None);
+    let missed = || {
+        let said = crate::core::logging::logger().buffer().snapshot();
+        said.iter().filter(|record| record.message.contains("never_saved.png")).count()
+    };
+    let mut renderer = FakeRenderer::default();
+    let mut look = || {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        frame.instances[0].flags & INSTANCE_VISIBLE != 0 && !stage.extractor.is_loading()
+    };
+    until("the painted mask", &mut look);
+    for _ in 0..3 {
+        look();
+    }
+    assert_eq!(missed(), 0);
+    // Nobody paints any more and there is still no file.
+    stage.world.resources.get_or_default::<GroundMasks3D>().let_go(&path);
+    until("a word about the file", || {
+        renderer.draw(&stage.frame());
+        missed() == 1
+    });
+}
+
 #[test]
 fn textures_come_in_the_format_that_the_device_reads() {
     use crate::render3d::TextureFormat3D::{self, Bc7, Rgba8};
