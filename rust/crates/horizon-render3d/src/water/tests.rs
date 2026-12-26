@@ -523,6 +523,43 @@ fn nothing_before_the_water_leaves_its_outline_in_it() {
     });
 }
 
+/// A post in shallow water hides the shelf behind it, and what one sees there instead is deep. The water behind the post shows the shelf all the
+/// same, as far as it goes beside the post.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_post_before_a_deep_place_leaves_no_gap_in_the_shallow_one() {
+    Rig::each(module_path!(), "a_post_before_a_deep_place_leaves_no_gap_in_the_shallow_one", |rig| {
+        let [free, hidden] = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 2.6, 9.5), Vec3::new(0.0, 0.0, 3.0)), 0.5, 3.0);
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let light = GpuMaterial { base_color: [4.0, 4.0, 4.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -1.7, 3.0), Quat::IDENTITY, Vec3::new(100.0, 2.6, 8.0), light);
+            if with {
+                let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+                stage.place(cube, Vec3::new(0.0, 0.1, 3.0), Quat::IDENTITY, Vec3::new(1.0, 1.0, 0.6), red);
+            }
+            stage.world.waters.push(Water { foam: 0.0, clear: 20.0, ..lake(Vec3::new(200.0, 3.0, 200.0), None) });
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        let [wide, high] = SIZE.map(|side| side as usize);
+        let is_before = |x: usize, y: usize| hidden.depth[y * wide + x] != free.depth[y * wide + x];
+        let (mut wrong, mut count) = (0, 0);
+        for x in 0..wide {
+            let Some(top) = (0..high).find(|y| is_before(x, *y)) else { continue };
+            for y in top.saturating_sub(40)..top.saturating_sub(1) {
+                let [is, want] = [&hidden, &free].map(|shot| shot.hdr[y * wide + x].y);
+                wrong += usize::from((is - want).abs() > 0.1 * want);
+                count += 1;
+            }
+        }
+        println!("{}: {wrong} of {count} pixels above the post show something else", rig.name);
+        assert!(count > 500, "{}: too little to see, {count} pixels", rig.name);
+        // The edge of the shelf may lie a pixel beside where it is.
+        assert!(wrong * 20 < count, "{}: {wrong} of {count} pixels above the post show something else", rig.name);
+    });
+}
+
 /// A red block close below the surface is seen where the bent way of the light meets it and in no other place, also not above its far edge,
 /// where it hides the ground that one would see there.
 #[test]
@@ -533,7 +570,7 @@ fn a_block_below_the_water_is_seen_once() {
         let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, 0.0, 0.4)), 0.5, 2.0);
         let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
         let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
-        let (middle, half) = (Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.8, 0.3, 0.6));
+        let (middle, half) = (Vec3::new(0.0, -0.35, 0.0), Vec3::new(1.3, 0.3, 0.9));
         stage.place(cube, middle, Quat::IDENTITY, half * 2.0, red);
         stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
         stage.settle(&rig);

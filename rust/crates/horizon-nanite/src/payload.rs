@@ -160,7 +160,7 @@ fn bits_at(words: &[u32], at: usize, count: usize) -> u32 {
 pub const BRICK_TRIANGLES: usize = 6;
 /// Words behind the triangles: where the lattice starts and the size of a cell, and then for each brick.
 const LATTICE_WORDS: usize = 4;
-const BRICK_WORDS: usize = 4;
+pub(crate) const BRICK_WORDS: usize = 5;
 
 /// Words a cluster of bricks takes, see `brick.rs`.
 pub(crate) const fn brick_cluster_words(bricks: usize, attributes: u32) -> usize {

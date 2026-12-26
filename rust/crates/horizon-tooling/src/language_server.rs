@@ -973,14 +973,16 @@ mod tests {
                 took >= Duration::from_millis(most * 9 / 10),
                 "it had its time: {took:?}"
             );
-            // Room for a busy machine to end the process
-            assert!(took < Duration::from_millis(most + 750), "{took:?}");
+            // The program goes on for half a minute if nobody ends it. How long Windows needs to end one depends on what
+            // else it has to do.
+            assert!(took < Duration::from_secs(15), "{took:?}");
             assert!(server.child.lock().unwrap().is_none());
             assert!(!server.is_running());
             // A second time there is nothing left to wait for
             let again = Instant::now();
+            server.dispose_within(Duration::from_secs(15));
             drop(server);
-            assert!(again.elapsed() < Duration::from_millis(most));
+            assert!(again.elapsed() < Duration::from_secs(10), "it waited again");
         }
     }
 

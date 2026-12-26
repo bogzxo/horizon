@@ -705,7 +705,8 @@ fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
 #[test]
 fn the_table_and_the_registry_have_the_same_components() {
     let registry = Registry::standard();
-    let mut listed: Vec<_> = D3.components.iter().map(|c| c.name.to_owned()).collect();
+    // Those that the table marks as not in the engine yet have to be missing. Whoever builds one takes its mark away.
+    let mut listed: Vec<_> = D3.usable().map(|c| c.name.to_owned()).collect();
     let mut registered = registered();
     listed.sort();
     registered.sort();
@@ -713,7 +714,7 @@ fn the_table_and_the_registry_have_the_same_components() {
 
     let fields = |c: &'static Component| c.members.iter().filter(|m| m.kind == MemberKind::Field && !m.default.is_empty());
     let mut count = 0;
-    for component in D3.components {
+    for component in D3.usable() {
         let name = component.name;
         let known = registry.properties(name).unwrap();
         let names = |list: &mut dyn Iterator<Item = &'static str>| {
@@ -753,7 +754,7 @@ fn the_table_and_the_registry_have_the_same_components() {
         assert_eq!(read(&plain), read(&full), "{name}");
     }
     // Later work adds fields. It may not take any away, or old scenes would lose them.
-    assert!(D3.components.len() >= 15 && count >= 126, "{} components, {count} fields", D3.components.len());
+    assert!(listed.len() >= 15 && count >= 126, "{} components, {count} fields", listed.len());
 }
 
 // ---- what scripts ask for -------------------------------------------------------------------
@@ -3274,20 +3275,24 @@ fn the_controller_calculates_with_types() {
 
 /// Whoever goes back may play on from the very tick in which a figure falls or gets up, and that is kept as a whole then.
 ///
-/// Each tick to play on from means 300 ways back and seven seconds, so the ticks are shared out over three tests side by side.
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick() {
-    a_figure_that_falls_is_as_it_was(0);
+/// Each tick to play on from means 300 ways back and seven seconds, so the ticks are shared out over tests side by side.
+macro_rules! a_figure_that_falls_is_as_it_was_in_every_tick {
+    ($($name:ident: $share:literal,)+) => {
+        /// How many share them.
+        const SHARES: usize = [$($share),+].len();
+        $(#[test]
+        fn $name() {
+            a_figure_that_falls_is_as_it_was($share);
+        })+
+    };
 }
-
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_second_share_of_them() {
-    a_figure_that_falls_is_as_it_was(1);
-}
-
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_third_share_of_them() {
-    a_figure_that_falls_is_as_it_was(2);
+a_figure_that_falls_is_as_it_was_in_every_tick! {
+    a_figure_that_falls_is_as_it_was_in_every_tick_1: 0,
+    a_figure_that_falls_is_as_it_was_in_every_tick_2: 1,
+    a_figure_that_falls_is_as_it_was_in_every_tick_3: 2,
+    a_figure_that_falls_is_as_it_was_in_every_tick_4: 3,
+    a_figure_that_falls_is_as_it_was_in_every_tick_5: 4,
+    a_figure_that_falls_is_as_it_was_in_every_tick_6: 5,
 }
 
 fn a_figure_that_falls_is_as_it_was(share: usize) {
@@ -3323,7 +3328,7 @@ fn a_figure_that_falls_is_as_it_was(share: usize) {
     let mut starts: Vec<u64> = changes.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).collect();
     starts.sort_unstable();
     starts.dedup();
-    for from in std::iter::once(TICKS).chain(starts).skip(share).step_by(3) {
+    for from in std::iter::once(TICKS).chain(starts).skip(share).step_by(SHARES) {
         game.host.rewind_to_tick(&mut game.world, from).unwrap();
         (from..TICKS).for_each(|_| game.step());
         for number in 1..=TICKS {
