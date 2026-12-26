@@ -114,7 +114,19 @@ fn noise_at(pixel: vec2<u32>) -> vec2<f32> {
     return vec2<f32>(a, fract(a * 61.8033989 + 0.7548777 * f32(view.frame & 63u)));
 }
 
-struct Under { light: vec3<f32>, way: f32, down: f32, place: vec3<f32>, is_ground: bool }
+/// Whether one of the four texels that a filtered look at `place` takes its colour from has something that stands before the water.
+fn stands_before(place: vec2<f32>) -> bool {
+    let corner = vec2<i32>(floor(place * view.viewport.xy - 0.5));
+    let last = vec2<i32>(view.viewport.xy) - 1;
+    var before = false;
+    for (var i = 0; i < 4; i++) {
+        let texel = clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last);
+        before = before || textureLoad(depth, texel, 0) >= textureLoad(water_depth, texel, 0);
+    }
+    return before;
+}
+
+struct Under { light: vec3<f32>, way: f32, down: f32, place: vec3<f32>, is_ground: bool, texel: vec2<u32> }
 
 /// What is seen through the surface at `p`, along the way that light takes in the water. The picture has it, drawn as if there were no
 /// water, but at another place. The depth there says where the way really ends, and that is looked up a second time.
@@ -124,6 +136,8 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
     var z = textureLoad(depth, pixel, 0);
     var ground = place_of(vec2<f32>(pixel) + 0.5, max(z, 1.0e-9));
     var place = straight;
+    let first = p.y - ground.y;
+    under.texel = pixel;
     let steep = max(-along.y, 0.25);
     for (var i = 0u; i < 2u; i++) {
         let long = clamp(p.y - ground.y, 0.0, w.depth) / steep;
@@ -135,12 +149,46 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
         let asked = mix(straight, clamp(there, view.viewport.zw * 0.5, 1.0 - view.viewport.zw * 0.5), smoothstep(0.0, 0.05, min(border.x, border.y)));
         let texel = vec2<u32>(asked * view.viewport.xy);
         let found = textureLoad(depth, texel, 0);
-        // Something that stands in front of the water, or beside it, isn't under it.
-        if found >= textureLoad(water_depth, texel, 0) { break; }
+        // Something that stands in front of the water, or beside it, isn't under it, and nobody knows what it hides. The last place
+        // before it takes over then. A jump back to the straight way would draw the outline of it into the water a second time.
+        var beyond = asked;
+        var hidden = found >= textureLoad(water_depth, texel, 0);
+        // The way in the water only leads away from the camera. What is nearer than the surface may be the front of a wall below
+        // the water, seen past its top.
+        if !hidden && length(place_of(vec2<f32>(texel) + 0.5, max(found, 1.0e-9))) < length(p) {
+            for (var k = 0u; k < 5u; k++) {
+                let between = mix(place, asked, (f32(k) + 0.5) * 0.2);
+                let there = vec2<u32>(between * view.viewport.xy);
+                if textureLoad(depth, there, 0) >= textureLoad(water_depth, there, 0) { beyond = between; hidden = true; break; }
+            }
+        }
+        if hidden {
+            for (var k = 0u; k < 5u; k++) {
+                let middle = mix(place, beyond, 0.5);
+                let there = vec2<u32>(middle * view.viewport.xy);
+                let seen = textureLoad(depth, there, 0);
+                if seen >= textureLoad(water_depth, there, 0) { beyond = middle; continue; }
+                place = middle;
+                under.texel = there;
+                z = seen;
+            }
+            // The middle of the texel, so that none of what stands beside it gets in.
+            place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw;
+            // The ground goes on behind it as it sank up to there, so a wall gets no lighter patch where only its upper part is seen.
+            let last = p.y - place_of(vec2<f32>(under.texel) + 0.5, max(z, 1.0e-9)).y;
+            let share = distance(place, straight) / max(distance(asked, straight), 1.0e-6);
+            let sinks = (last - first) / clamp(share, 0.03, 1.0);
+            // The pixels beside it look a second time, further along if the ground was deeper there.
+            let again = select(1.0, clamp((first + sinks) / max(first, 0.01), 0.0, 3.0), i == 0u);
+            ground = p + along * clamp(first + sinks * again, 0.0, w.depth) / steep;
+            break;
+        }
         place = asked;
+        under.texel = texel;
         z = found;
         ground = place_of(vec2<f32>(texel) + 0.5, max(found, 1.0e-9));
     }
+    if any(under.texel != pixel) && stands_before(place) { place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw; }
     under.light = textureSampleLevel(behind, smooth_sampler, place, 0.0).rgb;
     under.is_ground = z > 0.0;
     under.place = ground;
@@ -232,7 +280,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let far = length(place);
             let down = clamp(w.place.y - place.y, 0.0, w.depth);
             let wide = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
-            let ground = Under(picture, far, down, place, z_behind > 0.0);
+            let ground = Under(picture, far, down, place, z_behind > 0.0, pixel);
             picture *= sun_below(w, ground, place, wide, light_on(pixel, vec3<f32>(0.0, waters.over, 0.0))) * exp(-w.taken * down);
             picture = through_water(w, pixel, picture, select(1000.0, far, z_behind > 0.0));
         }
