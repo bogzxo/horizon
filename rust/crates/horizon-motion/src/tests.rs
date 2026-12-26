@@ -317,6 +317,52 @@ fn a_foot_that_stands_stays_where_it_is() {
     assert!(low < 0.65, "the hips only go down to {low} m");
 }
 
+#[test]
+fn toes_stay_on_the_ground_while_the_heel_goes_up() {
+    let from = motion(person(USUAL, mixamo));
+    let body = Body::of(&from.rig);
+    let wave = |time: f32| 0.5 - 0.5 * (time * TAU * 0.5).cos();
+    let (bent, heel) = (|time: f32| 0.9 * wave(time), |time: f32| 0.9 * wave(time));
+    // The toes are 14 cm in front of the ankle and 7 cm below it, and the ankle goes about them.
+    let ankle = |time: f32| Vec3::new(0.0, -0.07, 0.14) - Quat::from_rotation_x(heel(time)) * Vec3::new(0.0, -0.07, 0.14);
+    let clip = clip(
+        &from.rig,
+        &body,
+        2.0,
+        |time| ankle(time) + Vec3::Y * 0.9 * (bent(time).cos() - 1.0),
+        |role, time| match role {
+            Role::UpperLeg(_) => Quat::from_rotation_x(-bent(time)),
+            Role::LowerLeg(_) => Quat::from_rotation_x(bent(time)),
+            Role::Foot(_) => Quat::from_rotation_x(heel(time)),
+            _ => Quat::IDENTITY,
+        },
+    );
+    // Toes that lie nearly below the ankle, and ones far in front of it.
+    for front in [0.05, 0.14, 0.24] {
+        let mut rig = person(Build { thigh: 0.36, shin: 0.5, seed: 12, ..USUAL }, unreal);
+        let (own, rest) = (Body::of(&rig), at_rest(&rig.joints));
+        for side in SIDES {
+            let [foot, toes] = [Role::Foot(side), Role::Toes(side)].map(|role| own.get(role).unwrap());
+            let at = Vec3::from(rest[toes].translation).with_z(front);
+            rig.joints[toes].rest.translation = rest[foot].inverse().transform_point3(at);
+        }
+        let to = motion(rig);
+        let carried = carry_over(&from, &body, &clip, &to, &own, &Carry::default()).unwrap();
+        for side in SIDES {
+            let at = |time: f32, role: Role| Vec3::from(places(&to.rig, &carried, time)[own.get(role).unwrap()].translation);
+            let (first, flat) = (at(0.0, Role::Toes(side)), at(0.0, Role::Foot(side)));
+            let mut most = 0.0f32;
+            for step in 0..=60 {
+                let time = step as f32 / 30.0;
+                let went = at(time, Role::Toes(side)) - first;
+                assert!(went.length() < 0.012, "toes {front} m in front went {went} at {time} s");
+                most = most.max(at(time, Role::Foot(side)).y - flat.y);
+            }
+            assert!(most > 0.6 * front * heel(1.0).sin(), "toes {front} m in front: the ankle only went up by {most} m");
+        }
+    }
+}
+
 /// The lowest joint of a hand, and where the hand and the elbow are.
 fn hand_of(rig: &Rig, own: &Body, clip: &Clip, side: Side, time: f32) -> (f32, Vec3, Vec3) {
     let places = places(rig, clip, time);
