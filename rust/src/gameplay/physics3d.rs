@@ -22,7 +22,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
+    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
     assets2d::SceneSpec,
     hidl::Value as Doc,
     nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
@@ -450,6 +450,7 @@ pub(super) enum Kind3D {
     Character,
     Rigid,
     Ragdoll,
+    Locomotion,
     Audio,
     Animator,
     Environment,
@@ -467,6 +468,7 @@ impl Kind3D {
             "Horizon.Physics.CharacterBody3D" => Self::Character,
             "Horizon.Physics.RigidBody3D" => Self::Rigid,
             "Horizon.Physics.Ragdoll3D" => Self::Ragdoll,
+            "Horizon.Physics.Locomotion3D" => Self::Locomotion,
             "Horizon.Physics.NavMeshAgent3D" => Self::NavMeshAgent,
             "Horizon.Physics.NavMesh3D" => Self::NavMesh,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
@@ -482,7 +484,10 @@ impl Kind3D {
 
     /// Whether its view has to know whose it is, because its functions ask for it by number.
     pub fn asks(self) -> bool {
-        matches!(self, Self::Ground | Self::Camera | Self::Path | Self::NavMeshAgent | Self::NavMesh)
+        matches!(
+            self,
+            Self::Ground | Self::Camera | Self::Path | Self::NavMeshAgent | Self::NavMesh | Self::Locomotion | Self::Animator
+        )
     }
 
     /// The function of the prelude that makes its view.
@@ -491,6 +496,7 @@ impl Kind3D {
             Self::Character => "make_character_view3d",
             Self::Rigid => "make_rigid_view3d",
             Self::Ragdoll => "make_ragdoll_view3d",
+            Self::Locomotion => "make_locomotion_view3d",
             Self::Audio => "make_audio_view3d",
             Self::Animator => "make_animator_view3d",
             Self::Ground => "make_ground_view3d",
@@ -572,6 +578,15 @@ pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragd
     let face_up = ragdoll.face_up();
     if !matches!(heap.object(view)?.get("face_up"), Some(Value::Bool(was)) if *was == face_up) {
         heap.set_field(view, "face_up", Value::Bool(face_up))?;
+    }
+    Ok(())
+}
+
+/// Shows a script what a figure that walks by itself is about.
+pub(super) fn show_locomotion(heap: &mut Heap, view: Handle<Object>, walks: &Locomotion3D) -> Result<(), Trap> {
+    let state = walks.state().name();
+    if !matches!(heap.object(view)?.get("state"), Some(Value::Text(was)) if was.as_str() == state) {
+        heap.set_field(view, "state", Value::Text(state.into()))?;
     }
     Ok(())
 }
@@ -686,8 +701,9 @@ pub(super) fn carry_out(
         Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
         Kind3D::Particles => ("_burst", Value::Null),
         Kind3D::Audio => return sounds.take_from(heap, view, entity),
-        // What is asked of the last two of these comes over a list of its own, see `host/navigation.rs`.
-        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::NavMeshAgent | Kind3D::NavMesh => return Ok(()),
+        // What is asked of the last three of these comes over lists of their own, see `host/navigation.rs` and `host/locomotion.rs`.
+        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path => return Ok(()),
+        Kind3D::NavMeshAgent | Kind3D::NavMesh | Kind3D::Locomotion => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) => return Ok(()),

@@ -59,8 +59,11 @@ pub(super) struct Asked {
     pub button_wanted: Global,
     pub button_heard: Global,
     /// Only in 3D.
+    pub locomotion: Option<Global>,
     #[cfg(feature = "nanite")]
     pub navigation: Option<Global>,
+    #[cfg(feature = "nanite")]
+    pub animation_events: Option<Global>,
 }
 
 impl Asked {
@@ -83,8 +86,11 @@ impl Asked {
             buttons: find("buttons")?,
             button_wanted: find("button_wanted")?,
             button_heard: find("button_heard")?,
+            locomotion: find("locomotion_wanted"),
             #[cfg(feature = "nanite")]
             navigation: find("navigation_wanted"),
+            #[cfg(feature = "nanite")]
+            animation_events: find("animation_events_wanted"),
         })
     }
 }
@@ -312,7 +318,9 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.give_up_weather()?;
+            self.give_up_orders()?;
             self.give_up_navigation()?;
+            self.give_up_animation_events()?;
         }
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);

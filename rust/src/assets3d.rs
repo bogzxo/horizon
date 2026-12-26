@@ -18,6 +18,7 @@ use crate::blockout3d::BlockSpec;
 use crate::blockout3d::csg::{BlockTree, CsgError};
 use crate::blockout3d::pieces::PiecesError;
 use crate::blockout3d::shape::ShapeError;
+use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, ModelFormat};
 use crate::render3d::nanite::mesh3d::RasterClass;
 use crate::render3d::nanite::page::StreamedMesh;
@@ -208,6 +209,8 @@ pub struct CookedMesh {
     pub warnings: Arc<[String]>,
     /// What somebody changed about its rig by hand, if there is such a file beside it.
     pub rig_file: Option<Arc<RigFile>>,
+    /// The moments of its clips that have a name.
+    pub events: Arc<[ClipEvent3D]>,
 }
 
 impl CookedMesh {
@@ -232,6 +235,7 @@ impl CookedMesh {
             textures: textures.into(),
             warnings: warnings.into(),
             rig_file: None,
+            events: [].into(),
         }
     }
 }

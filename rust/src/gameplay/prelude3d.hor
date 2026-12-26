@@ -39,6 +39,37 @@ class RagdollView3D { public:
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
+// The orders for all figures, the last one first. The tasks have no parts, as the one of `tween`.
+var locomotion_wanted: dynamic = null;
+func order_locomotion(entity: dynamic, does: text, what: dynamic, facing: dynamic, amount: dynamic): dynamic {
+    let task = all();
+    locomotion_wanted = new { entity: entity, does: does, what: what, facing: facing, amount: amount, task: task, before: locomotion_wanted };
+    return task;
+}
+class LocomotionView3D { public:
+    var _entity: dynamic = null;
+    var state: text = "standing";
+    func walk_to(place: dynamic, facing: dynamic = null, within: dynamic = null): dynamic => order_locomotion(this._entity, "walk_to", place, facing, within);
+    func run_to(place: dynamic, facing: dynamic = null, within: dynamic = null): dynamic => order_locomotion(this._entity, "run_to", place, facing, within);
+    func turn_to(place: dynamic, time: dynamic = null): dynamic => order_locomotion(this._entity, "turn_to", place, null, time);
+    func play(clip: text, fade: dynamic = null): dynamic => order_locomotion(this._entity, "play", clip, null, fade);
+    func stumble(toward: dynamic, strength: dynamic = null): dynamic => order_locomotion(this._entity, "stumble", toward, null, strength);
+    func trip(toward: dynamic = null): dynamic => order_locomotion(this._entity, "trip", toward, null, null);
+    func fall(): dynamic => order_locomotion(this._entity, "fall", null, null, null);
+    func get_up(): dynamic => order_locomotion(this._entity, "get_up", null, null, null);
+    func stop() {
+        order_locomotion(this._entity, "stop", null, null, null);
+    }
+    func face(place: dynamic = null) {
+        order_locomotion(this._entity, "face", place, null, null);
+    }
+    func look_at(place: dynamic = null) {
+        order_locomotion(this._entity, "look_at", place, null, null);
+    }
+    func apply_impulse(impulse: dynamic, at: dynamic = null) {
+        order_locomotion(this._entity, "apply_impulse", impulse, at, null);
+    }
+}
 // What the scripts asked of agents and nav meshes, the last one first. The tasks have no parts, as the one of `tween`.
 var navigation_wanted: dynamic = null;
 class NavMeshAgentView3D { public:
@@ -77,7 +108,10 @@ class AudioView3D { public:
         this._sound = false;
     }
 }
+// Who waits for a moment of a clip, the last one first.
+var animation_events_wanted: dynamic = null;
 class AnimatorView3D { public:
+    var _entity: dynamic = null;
     var clip: dynamic = "";
     var playing: dynamic = true;
     var time: dynamic = 0.0 as f32;
@@ -87,6 +121,11 @@ class AnimatorView3D { public:
     var _asked: dynamic = null;
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
+    func animation_event(name: text): dynamic {
+        let task = all();
+        animation_events_wanted = new { entity: this._entity, name: name, task: task, before: animation_events_wanted };
+        return task;
+    }
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
     func play(clip: text, fade: dynamic = null, sync: dynamic = null) {
         if (this.playing != true) this.playing = true;
@@ -151,6 +190,7 @@ func make_animator_view3d(): AnimatorView3D => AnimatorView3D();
 func make_character_view3d(): CharacterView3D => CharacterView3D();
 func make_rigid_view3d(): RigidView3D => RigidView3D();
 func make_ragdoll_view3d(): RagdollView3D => RagdollView3D();
+func make_locomotion_view3d(): LocomotionView3D => LocomotionView3D();
 func make_nav_mesh_agent_view3d(): NavMeshAgentView3D => NavMeshAgentView3D();
 func make_nav_mesh_view3d(): NavMeshView3D => NavMeshView3D();
 func make_particles_view3d(): ParticlesView3D => ParticlesView3D();

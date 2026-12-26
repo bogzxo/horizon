@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
+use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -85,6 +85,8 @@ pub(super) use sounds::{Sounds, Voices};
 mod changes;
 mod tweens;
 use tweens::Tween;
+#[cfg(feature = "nanite")]
+mod animation_events;
 mod cameras;
 use cameras::Cameras;
 mod cutscenes;
@@ -100,6 +102,8 @@ mod names;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
+#[cfg(feature = "nanite")]
+mod locomotion;
 #[cfg(feature = "nanite")]
 mod weather;
 #[cfg(feature = "nanite")]
@@ -574,6 +578,12 @@ pub(crate) struct State {
     was_skipped: bool,
     #[cfg(feature = "nanite")]
     weather: weather::Weathering,
+    /// The orders for figures whose tasks go on.
+    #[cfg(feature = "nanite")]
+    orders: Vec<locomotion::Ordered>,
+    /// Who waits for a moment of a clip.
+    #[cfg(feature = "nanite")]
+    awaited: Vec<animation_events::Awaited>,
     #[cfg(feature = "nanite")]
     navigation: navigation::Navigation,
     order: Vec<EntityId>,
@@ -1845,6 +1855,8 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.run_weather(world);
+            self.run_orders(world);
+            self.run_animation_events(world);
             self.run_navigation(world);
         }
         self.run_cameras(world, dt);
@@ -1899,12 +1911,14 @@ impl GameplayHost {
         }
     }
 
-    /// Carries out what the scripts asked of the weather, the agents and the cameras.
+    /// Carries out what the scripts asked of the weather, of the agents, of figures that walk by themselves and of the cameras.
     fn carry_out(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
             let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
+            let done = self.carry_out_orders(world);
+            self.trap(done, "locomotion", None)?;
             let done = self.carry_out_navigation(world);
             self.trap(done, "navigation", None)?;
         }
@@ -1916,7 +1930,8 @@ impl GameplayHost {
     fn hold_requests(&mut self) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather().and_then(|()| self.hold_navigation());
+            let held = self.hold_weather().and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            let held = held.and_then(|()| self.hold_animation_events());
             self.trap(held, "requests", None)?;
         }
         let held = self.hold_cameras().and_then(|()| self.hold_cutscene());
@@ -2696,6 +2711,14 @@ impl GameplayHost {
                     && let Some(ragdoll) = world.get::<Ragdoll3D>(id)
                 {
                     physics3d::show_ragdoll(heap, comp.handle, ragdoll)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Locomotion)
+                    && let Some(walks) = world.get::<Locomotion3D>(id)
+                {
+                    restless = true;
+                    physics3d::show_locomotion(heap, comp.handle, walks)?;
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d
@@ -4027,12 +4050,19 @@ impl GameplayHost {
         self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
-    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
-    /// fell or got up, in their `on_ragdoll`, or began to move, stopped or got stuck, in their `on_navigation`.
+    /// Tells the behaviours whose animation came past an event or reached its end in the last step, in their `on_animation_event`
+    /// and `on_finished`, and those whose figure
+    /// fell or got up, in their `on_ragdoll`, stands, moves or stumbles now, in their `on_locomotion`, or began to move, stopped
+    /// or got stuck, in their `on_navigation`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
         let ended = |(id, clip): &(EntityId, String)| (*id, "on_finished", clip.clone());
+        // The last event of a clip comes before its end.
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(events) = world.resources.get::<AnimationEvents3D>() {
+            figures.extend(events.0.iter().map(|(id, name)| (*id, "on_animation_event", name.clone())));
+        }
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(ends) = world.resources.get::<AnimationEnds3D>() {
             figures.extend(ends.0.iter().map(ended));
@@ -4043,6 +4073,10 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<RagdollChanges3D>() {
             figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_ragdoll", state.name().to_owned())));
+        }
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(changes) = world.resources.get::<LocomotionChanges3D>() {
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_locomotion", state.name().to_owned())));
         }
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<NavigationChanges3D>() {

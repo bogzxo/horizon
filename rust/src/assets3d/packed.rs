@@ -16,6 +16,7 @@ use super::CACHE_DIRECTORY;
 use super::{AssetPath, CookId, CookedMesh, MeshSource, PiecesOf};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::csg::BlockTree;
+use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, PlantSway};
 use crate::rig3d::RigFile;
@@ -76,6 +77,9 @@ pub(super) struct PackedMesh {
     /// The text of the file beside the model with what somebody changed about its rig.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<String>,
+    /// The named moments of its clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<ClipEvent3D>,
 }
 
 impl PackedMesh {
@@ -162,7 +166,8 @@ impl PackedIndex {
     pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let rig = cooked.rig_file.as_ref().and_then(|file| file.write().ok());
-        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig };
+        let events = cooked.events.to_vec();
+        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig, events };
         match source {
             MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
             MeshSource::Block(spec) => {
