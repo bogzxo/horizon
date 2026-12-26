@@ -1007,12 +1007,18 @@ fn a_view_that_goes_over_to_another_camera_is_no_cut() {
     };
     assert_eq!(view(stage.frame_at(0.5)), (false, 1.0, 0.0, 0.125));
     fade(&mut stage, [0.5, 1.0]);
-    assert_eq!(view(stage.frame()), (false, 4.0, 1.0, 0.5));
+    assert_eq!(view(stage.frame_at(0.875)), (false, 3.75, 1.0, 0.46875));
+    assert_eq!(view(stage.frame()), (false, 4.0, 3.75, 0.5));
     stage.world.resources.remove::<CameraFade3D>();
     assert!(!view(stage.frame()).0, "its end is where it was already");
     let hero = stage.camera;
     activate(&mut stage, hero);
     assert_eq!(view(stage.frame()), (true, 0.0, 0.0, 0.0), "without a fade it is a cut");
+    activate(&mut stage, door);
+    fade(&mut stage, [0.0, 0.5]);
+    assert!(!view(stage.frame()).0);
+    stage.world.resources.remove::<CameraFade3D>();
+    assert_eq!(view(stage.frame()), (true, 4.0, 4.0, 0.5), "and so is the end of one that is stopped halfway");
 }
 
 #[test]
