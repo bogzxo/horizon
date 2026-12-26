@@ -1190,26 +1190,33 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
 
     // Who waits for longer reads what for.
     let mut told = StartWithRenderer3D::default();
-    let mut after = |drawn, left| {
+    let mut after = |drawn, left, work| {
         told.waits(drawn, left, 0, false, false, 1.0);
-        told.says().unwrap_or_default()
+        told.has_left(work);
+        (told.says().unwrap_or_default(), told.progress().fraction)
     };
-    assert_eq!(after(false, none), "");
-    assert!(after(false, none).starts_with("Preparing the graphics card"));
-    assert_eq!(after(false, (12, 5)), "Loading models, 0 of 12");
-    assert_eq!(after(true, (4, 9)), "Loading models, 8 of 12");
-    assert_eq!(after(true, (0, 2)), "Loading textures, 7 of 9");
-    assert_eq!(after(true, none), "Almost there");
+    assert_eq!(after(false, none, [0.0; 2]), (String::new(), 0.0));
+    assert!(after(false, none, [0.0; 2]).0.starts_with("Preparing the shaders"));
+    assert_eq!(after(false, (12, 9), [91.0; 2]), ("Loading models, 0 %".into(), 0.0));
+    // A large one alone is most of the work.
+    assert_eq!(after(true, (1, 9), [81.0, 91.0]), ("Loading models, 10 %".into(), 0.1));
+    assert_eq!(after(true, (1, 9), [41.0, 91.0]), ("Loading models, 54 %".into(), 0.5));
+    // A script asks for more, and nothing goes back.
+    assert_eq!(after(true, (2, 9), [90.0, 140.0]).0, "Loading models, 54 %");
+    assert_eq!(after(true, (2, 0), [0.0, 91.0]).0, "Preparing the shapes for collisions");
+    assert_eq!(after(true, (0, 2), [0.0, 91.0]), ("Loading textures, 7 of 9".into(), 1.0));
+    assert_eq!(after(true, none, [0.0, 91.0]).0, "Almost there");
     // Nothing is said about cooking before a model takes longer than reading a cooked one does. From then on it stays.
     let mut told = StartWithRenderer3D::default();
-    let mut after = |left, works| {
+    let mut after = |left, work, works| {
         told.waits(true, left, 0, false, works, 2.5);
+        told.has_left([work, 100.0]);
         told.says().unwrap_or_default()
     };
-    assert_eq!([after((3, 0), true), after((3, 0), true)], ["Loading models, 0 of 3"; 2]);
-    assert_eq!(after((3, 0), true), "Preparing models, 0 of 3. The first start takes the longest.");
-    assert_eq!(after((1, 0), true), "Preparing models, 2 of 3. The first start takes the longest.");
-    assert_eq!(after((0, 4), true), "Loading textures, 0 of 4");
+    assert_eq!([after((3, 0), 100.0, true), after((3, 0), 100.0, true)], ["Loading models, 0 %"; 2]);
+    assert_eq!(after((3, 0), 88.5, true), "Preparing models, 11 %. The first start takes the longest.");
+    assert_eq!(after((1, 0), 3.0, true), "Preparing models, 97 %. The first start takes the longest.");
+    assert_eq!(after((0, 4), 0.0, true), "Loading textures, 0 of 4");
 
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());

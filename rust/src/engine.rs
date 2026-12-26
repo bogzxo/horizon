@@ -2450,9 +2450,10 @@ impl GameEngine {
                 frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
             }
             if self.waits_noticeably() {
-                let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
                 let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
+                let unknown = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+                let progress = start.map_or(unknown, |start| start.progress());
+                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
                 if let Some(text) = start.and_then(|start| start.says()) {
                     let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
                     crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
@@ -2557,13 +2558,15 @@ impl GameEngine {
         let Some(i) = self.layer_in_3d() else {
             return false;
         };
-        let scene = &self.scenes.layers[i].scene3d;
+        let scene = &mut self.scenes.layers[i].scene3d;
+        let work = scene.work_to_load();
         let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
         let ([pages, missing], works) = (scene.pages(), scene.is_at_work());
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
+        start.has_left(work);
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);

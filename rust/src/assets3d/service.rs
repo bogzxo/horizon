@@ -319,6 +319,14 @@ impl CookService {
         self.meshes.update(ticket)
     }
 
+    /// How much work a mesh is against others. A model goes by the size of its file, so it is known before anybody reads it.
+    pub fn effort(&self, source: &MeshSource) -> f32 {
+        match source {
+            MeshSource::File(path) => self.kitchen.effort(path),
+            MeshSource::Block(_) | MeshSource::Cut(_) => 1.0,
+        }
+    }
+
     pub fn texture_update(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
         self.textures.update(ticket)
     }
@@ -989,6 +997,9 @@ pub(super) struct Lanes {
     live: Arc<Live>,
     /// The progress at which the cooker began.
     from: OnceLock<f32>,
+    /// How much of its work is done, and up to where the next jobs take it, 0 if it didn't say.
+    share: AtomicU32,
+    next: AtomicU32,
     /// Whether this is for a cook in the line, and not for a thread that found a file damaged.
     #[cfg(not(target_arch = "wasm32"))]
     in_line: bool,
@@ -1000,6 +1011,8 @@ impl Lanes {
             queue,
             live,
             from: OnceLock::new(),
+            share: AtomicU32::new(0),
+            next: AtomicU32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             in_line: true,
         }
@@ -1057,6 +1070,8 @@ impl Lanes {
 impl Jobs for Lanes {
     fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
         let (live, next) = (self.live.clone(), AtomicUsize::new(0));
+        let (share, to) = (f32::from_bits(self.share.load(Ordering::Relaxed)), f32::from_bits(self.next.swap(0, Ordering::Relaxed)));
+        let (from, done) = (*self.from.get_or_init(|| self.live.progress()), AtomicUsize::new(0));
         let work = move || {
             // What is skipped here makes the cooker stop as well.
             while !live.is_cancelled() {
@@ -1065,6 +1080,10 @@ impl Jobs for Lanes {
                     return;
                 }
                 job(index);
+                if to > share {
+                    let part = (done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / count as f32;
+                    live.report(from + (1.0 - from) * (share + (to - share) * part));
+                }
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -1076,13 +1095,39 @@ impl Jobs for Lanes {
 
     fn reached(&self, share: f32) {
         let from = *self.from.get_or_init(|| self.live.progress());
+        self.share.store(share.to_bits(), Ordering::Relaxed);
         self.live.report(from + (1.0 - from) * share);
+    }
+
+    fn reaches(&self, share: f32) {
+        self.next.store(share.to_bits(), Ordering::Relaxed);
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_job_of_a_cook_counts_for_its_progress() {
+        let live = Arc::<Live>::default();
+        live.report(0.2);
+        let lanes = Lanes::new(Arc::new(Queue::new(WorkScheduler::new(1))), live.clone());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let run = |count: usize| {
+            let (seen, live) = (seen.clone(), live.clone());
+            lanes.run(count, Arc::new(move |_| locked(&seen).push((live.progress() * 100.0).round() as u32)));
+        };
+        lanes.reaches(0.5);
+        run(4);
+        assert_eq!(*locked(&seen), [20, 30, 40, 50]);
+        // Nobody said how far these go.
+        lanes.reached(0.5);
+        run(2);
+        assert_eq!((locked(&seen)[4..].to_vec(), live.progress()), (vec![60, 60], 0.6));
+        lanes.reached(1.0);
+        assert_eq!(live.progress(), 1.0);
+    }
 
     #[test]
     fn a_cook_that_panics_ends_and_the_next_one_starts() {

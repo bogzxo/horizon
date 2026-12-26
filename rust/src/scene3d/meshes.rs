@@ -61,6 +61,14 @@ pub trait MeshLibrary3D: Send {
     fn is_replacing(&self, ticket: CookTicket) -> bool;
     /// Asked in every frame while it is `Waiting`, so that must not allocate.
     fn state(&self, ticket: CookTicket) -> MeshState3D;
+    /// How much work a mesh is against others, for the bar of a loading screen.
+    fn effort(&self, _source: &MeshSource) -> f32 {
+        1.0
+    }
+    /// How much of a mesh that is still `Waiting` is done, from 0 to 1.
+    fn progress(&self, _ticket: CookTicket) -> f32 {
+        0.0
+    }
     /// Another number when the state of a mesh that had been ready or had failed may be another one.
     fn version(&self) -> u64;
     /// Nobody needs the mesh or texture any more.
@@ -121,6 +129,17 @@ impl MeshLibrary3D for CookService {
             Some(CookState::Failed(failure)) => MeshState3D::Failed(failure.to_string()),
             Some(CookState::Waiting | CookState::Cooking { .. }) => MeshState3D::Waiting,
             None => MeshState3D::Failed("its ticket is unknown".into()),
+        }
+    }
+
+    fn effort(&self, source: &MeshSource) -> f32 {
+        CookService::effort(self, source)
+    }
+
+    fn progress(&self, ticket: CookTicket) -> f32 {
+        match CookService::update(self, ticket) {
+            Some(CookState::Cooking { progress }) => progress,
+            _ => 0.0,
         }
     }
 
@@ -257,6 +276,8 @@ struct Entry {
     replacing: bool,
     /// What it has is from another library, and this one hasn't answered yet.
     outdated: bool,
+    /// See [`MeshLibrary3D::effort`]. Only the loading screen asks for it.
+    effort: Option<f32>,
 }
 
 impl Entry {
@@ -399,6 +420,7 @@ impl MeshTable {
             failed: false,
             replacing: false,
             outdated: false,
+            effort: None,
         };
         let at = if self.entries.len() < MOST {
             self.entries.push(fresh(1));
@@ -493,6 +515,30 @@ impl MeshTable {
     /// See [`MeshLibrary3D::is_at_work`].
     pub fn is_at_work(&self) -> bool {
         self.library.as_ref().is_some_and(|library| library.lock().is_at_work())
+    }
+
+    /// How much work the meshes of the scene are that aren't there yet, and all of them.
+    pub fn work(&mut self) -> [f32; 2] {
+        let Some(library) = &self.library else { return [0.0; 2] };
+        let library = library.lock();
+        // Whoever draws a model in parts asks for each of them, and all come from the same file.
+        let mut parts: HashMap<String, f32> = HashMap::new();
+        for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
+            entry.effort.get_or_insert_with(|| library.effort(&entry.source));
+            if let Key::File(path, _) = &entry.key {
+                *parts.entry(path.file().to_owned()).or_default() += 1.0;
+            }
+        }
+        let (mut left, mut all) = (0.0, 0.0);
+        for entry in self.entries.iter().filter(|entry| entry.users > 0) {
+            let shared = if let Key::File(path, _) = &entry.key { parts[path.file()] } else { 1.0 };
+            let effort = entry.effort.unwrap_or(1.0) / shared;
+            all += effort;
+            if entry.is_awaited() {
+                left += effort * (1.0 - entry.ticket.map_or(0.0, |ticket| library.progress(ticket)));
+            }
+        }
+        [left, all]
     }
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.
