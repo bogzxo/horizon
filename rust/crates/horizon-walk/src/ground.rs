@@ -116,6 +116,9 @@ fn config(low: Vec3, high: Vec3, figure: &Figure) -> BakeConfig {
     recast.max_edge_len = (12.0 / cell) as i32;
     (recast.detail_sample_dist, recast.detail_sample_max_error) = (cell * 6.0, rise);
     (config.walkable_height, config.walkable_radius, config.walkable_climb) = (figure.height, figure.radius, figure.step_height);
+    // This filter takes a cell away that has a step up on one side and a step down on the other, if both together are more than one
+    // step, and so every flight of stairs whose steps are not much deeper than a cell. The radius keeps everybody away from edges.
+    config.filter_ledge = false;
     config.tile_limits = limits();
     config
 }

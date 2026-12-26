@@ -145,8 +145,10 @@ fn a_figure_goes_along_a_line_and_around_what_stands_on_it() {
     let once = scene.walker(guard).follow(line.clone(), false, false);
     let (there, _, places) = scene.wait(guard, once, 1200);
     assert!(there);
-    let on_it = places.iter().filter(|place| place.z.abs() < 0.2).count();
-    assert!(on_it * 2 > places.len(), "{on_it} of {}", places.len());
+    // The five metres to the line count for neither. Around the crate, two metres to the side, it can't be on it.
+    let along: Vec<_> = places.iter().skip_while(|place| place.z.abs() >= 0.2).collect();
+    let on_it = along.iter().filter(|place| place.z.abs() < 0.2).count();
+    assert!(on_it * 2 > along.len(), "{on_it} of {}", along.len());
 
     let round = scene.walker(guard).follow(line, false, true);
     let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
@@ -222,7 +224,9 @@ fn a_figure_goes_around_water_that_rises() {
     scene.run(5);
     let order = scene.walker(hero).move_to(Vec3::new(-5.0, 0.0, 3.0), 0.0);
     let (there, _, places) = scene.wait(hero, order, 900);
-    assert!(there && places.iter().any(|place| place.z < -4.0), "90 cm are too deep");
+    // Both ends of the lake are seven metres away.
+    let farthest = places.iter().fold([0.0_f32; 2], |far, place| [far[0].min(place.z), far[1].max(place.z)]);
+    assert!(there && (farthest[0] < -4.0 || farthest[1] > 10.0), "90 cm are too deep, {there} {farthest:?}");
 }
 
 #[test]
