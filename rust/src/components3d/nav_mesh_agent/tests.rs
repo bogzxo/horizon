@@ -66,7 +66,8 @@ impl Scene {
             self.run(1);
             places.push(self.at(id));
         }
-        panic!("it is still {:?} at {} after {most} ticks", self.walker(id).walk, self.at(id));
+        let place = self.at(id);
+        panic!("it is still {:?} at {place} after {most} ticks", self.walker(id).walk);
     }
 
     fn changes(&self) -> Vec<(EntityId, NavigationState3D)> {

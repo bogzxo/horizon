@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{AssetPath, Camera3D, WorldEnvironment3D};
+use super::{AssetPath, Camera3D, Environment3D};
 use crate::graphics::{Filter, Image};
 use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableShare};
 use crate::scene::{Entity, SeenChanges, World};
@@ -64,7 +64,7 @@ pub struct LookFiles3D {
 
 /// The files that this entity names.
 pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
-    let tables = entity.components::<WorldEnvironment3D>().map(|world| (LookKind::Table, &world.lut));
+    let tables = entity.components::<Environment3D>().map(|world| (LookKind::Table, &world.lut));
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     tables.chain(masks).filter(|(_, path)| !path.is_empty())
 }
@@ -111,7 +111,7 @@ impl LookFiles3D {
     }
 }
 
-impl WorldEnvironment3D {
+impl Environment3D {
     /// What it does to the finished colours. A table counts as soon as `files` has it.
     pub fn look(&self, files: Option<&LookFiles3D>) -> Look3D {
         let share = self.lut_intensity.clamp(0.0, 1.0);
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn an_environment_and_a_camera_that_say_nothing_leave_the_picture_as_it_is() {
-        assert!(WorldEnvironment3D::default().look(None).is_neutral());
+        assert!(Environment3D::default().look(None).is_neutral());
         assert_eq!(Camera3D::default().lens(None), Lens3D::default());
     }
 
@@ -161,7 +161,7 @@ mod tests {
         let mut world = World::new();
         let (sky, eye) = (world.spawn("Sky"), world.spawn("Eye"));
         let lut = AssetPath::new("warm.cube");
-        let environment = WorldEnvironment3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let environment = Environment3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
         let camera = Camera3D { lens_dirt_intensity: 0.4, lens_dirt_texture: AssetPath::new("dust.png"), ..Default::default() };
         world.add(sky, environment.clone());
         world.add(eye, camera.clone());

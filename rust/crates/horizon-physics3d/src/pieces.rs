@@ -806,7 +806,7 @@ impl State {
                 continue;
             }
             // It stops so far before a wall, and has never touched one.
-            let gap = walk.component.skin.max(0.0) + TOUCH;
+            let gap = walk.component.skin_width.max(0.0) + TOUCH;
             let around = collider.compute_aabb();
             let moved = Aabb::new(around.mins + vector(wanted * dt), around.maxs + vector(wanted * dt));
             let space = around.merged(&moved).loosened(gap);

@@ -2223,7 +2223,7 @@ fn a_closed_model_breaks_and_an_open_one_says_why_not() {
     let mut thing = |file: &str, scale: Vec3| {
         let id = world.spawn(file);
         world.set_spatial(id, Spatial::D3(Transform3D { scale, ..Default::default() }));
-        world.add(id, NaniteMesh3D { asset: AssetPath::new(file), ..Default::default() });
+        world.add(id, Mesh3D { asset: AssetPath::new(file), ..Default::default() });
         world.add(id, Collider3D { shape: ColliderShape3D::Box, ..Default::default() });
         world.add(id, Breakable3D::default());
         id

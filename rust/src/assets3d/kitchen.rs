@@ -424,7 +424,7 @@ impl Kitchen {
         live.check()?;
         let (id, mesh) = self.geometry(mesh, "", options, &SeenThrough::default(), live, jobs)?;
         let materials = vec![None; mesh.slots().len()];
-        let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![] };
+        let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![], rig: None };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, mesh, mender))

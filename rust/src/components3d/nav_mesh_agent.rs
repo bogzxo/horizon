@@ -398,7 +398,7 @@ fn flat(way: Vec3) -> Vec2 {
 
 /// Whether the figure of an entity lies on the ground.
 fn is_limp(world: &World, id: EntityId) -> bool {
-    world.get::<Ragdoll3D>(id).is_some_and(|ragdoll| ragdoll.limp || ragdoll.state() != RagdollState3D::Up)
+    world.get::<Ragdoll3D>(id).is_some_and(|ragdoll| ragdoll.active || ragdoll.state() != RagdollState3D::Up)
         || world.children_of(id).into_iter().flatten().any(|child| is_limp(world, *child))
 }
 
