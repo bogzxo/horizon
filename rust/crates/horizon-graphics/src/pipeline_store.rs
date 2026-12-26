@@ -426,7 +426,8 @@ mod tests {
         assert!(!work.is_due(later));
     }
 
-    /// Whoever adds a pipeline gives it the store, or each start compiles it again.
+    /// Whoever adds a pipeline gives it the store, or each start compiles it again. Tests need none, and `every_shader.rs` is
+    /// one that has to compile everything itself.
     #[test]
     fn every_pipeline_of_the_engine_is_kept() {
         fn visit(folder: &Path, left_out: &mut Vec<String>, kept: &mut usize) {
@@ -437,7 +438,7 @@ mod tests {
                     if !["tests", "target", "examples", "benches"].contains(&name.as_str()) {
                         visit(&path, left_out, kept);
                     }
-                } else if name.ends_with(".rs") && name != "tests.rs" {
+                } else if name.ends_with(".rs") && !["tests.rs", "every_shader.rs"].contains(&name.as_str()) {
                     for (number, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
                         match line.trim().strip_prefix("cache: ") {
                             Some("None,") => left_out.push(format!("{}:{}", path.display(), number + 1)),
