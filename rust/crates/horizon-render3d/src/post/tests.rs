@@ -1528,6 +1528,74 @@ fn a_bolt_in_the_dark_has_no_black_edge() {
     });
 }
 
+/// Small warm lights in the dark, and wet stones below a warm lamp, while the camera moves. The filter that puts the nine pixels
+/// around together goes past the brightest of them, and there the tone curve would make a lamp of a glint, first of its red and then
+/// of its green. So nothing gets brighter than what is drawn, and the hue stays the same from frame to frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_warm_glint_keeps_its_color_in_motion() {
+    Rig::each(module_path!(), "a_warm_glint_keeps_its_color_in_motion", |rig| {
+        const SIZE: [u32; 2] = [640, 360];
+        const EXPOSURE: f32 = 0.3;
+        // A hundred times as bright as middle grey.
+        const WARM: Vec3 = Vec3::new(60.0, 37.0, 18.0);
+        let mut failed = vec![];
+        for wet in [false, true] {
+            let start = if wet { Vec3::new(0.0, 1.5, 6.0) } else { Vec3::new(0.0, 0.0, 10.0) };
+            let at = if wet { Vec3::new(0.0, 0.0, -1.0) } else { Vec3::ZERO };
+            let mut stage = Stage::new(&rig, gi_view(SIZE, looking(start, at), GiMode::Off));
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], tone_map: TONE_AGX, ..Default::default() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let of = |roughness: f32, light: Vec3| GpuMaterial { base_color: [0.05, 0.05, 0.05, 1.0], roughness, emissive: light.into(), ..Default::default() };
+            if wet {
+                let ball = stage.cook(&primitives::sphere(1.0, 24));
+                for i in 0..3_000 {
+                    let (column, row) = ((i % 60) as f32, (i / 60) as f32);
+                    let place = Vec3::new(column * 0.13 - 3.8 + (row * 0.37).fract() * 0.1, 0.0, 3.0 - row * 0.13);
+                    stage.place(ball, place, Quat::IDENTITY, Vec3::new(0.08, 0.05, 0.08), of(0.3, Vec3::ZERO));
+                }
+                stage.world.lights = vec![lamp(Vec3::new(0.0, 2.0, -4.0), WARM * 40.0, 30.0)];
+            } else {
+                stage.place(cube, Vec3::new(0.0, 0.0, -0.5), Quat::IDENTITY, Vec3::new(40.0, 30.0, 0.1), of(1.0, Vec3::splat(0.05)));
+                // About 1/30 m is a pixel. They are one to four of them wide, each somewhere else in its pixel.
+                for i in 0..240 {
+                    let place = Vec3::new((i % 20) as f32 * 0.713 - 6.8, (i / 20) as f32 * 0.517 - 2.8, 0.0);
+                    stage.place(cube, place, Quat::IDENTITY, Vec3::new((1 + i % 4) as f32 / 30.0, 0.1, 0.02), of(1.0, WARM));
+                }
+            }
+            expose(&mut stage, EXPOSURE);
+            stage.world.views[0].settings.bloom = false;
+            stage.settle(&rig);
+            // More than a pixel a frame, as the filter counts for nothing where the mean is long.
+            let step = Vec3::new(1.3, 0.4, 0.0) / 30.0;
+            let (mut hues, mut over) = (vec![], 0.0f32);
+            for frame in 0..24 {
+                let moved = step * frame as f32;
+                film(&rig, &mut stage, looking(start + moved, at + moved), jitter(frame), frame == 0);
+                if frame < 8 {
+                    continue;
+                }
+                let drawn = halves(&read(&rig, &stage.targets.hdr.texture, 2)).into_iter().fold(Vec3::ZERO, Vec3::max);
+                let left = resolved(&rig, &stage);
+                over = left.iter().fold(over, |most, light| most.max((*light / drawn).max_element()));
+                // A single pixel that is far too bright shall count for its color and not for everything.
+                let sum = left.iter().filter(|light| light.x > 5.0).map(|light| light.min(WARM * 10.0)).sum::<Vec3>();
+                hues.push(sum.x / sum.y);
+            }
+            let jump = hues.windows(2).map(|two| (two[1] / two[0] - 1.0).abs()).fold(0.0, f32::max);
+            println!("{} wet {wet}: red against green {hues:.3?}, at most {:.2} % from one frame to the next, a pixel up to {over:.2} times as bright as the brightest that is drawn", rig.name, jump * 100.0);
+            assert!(hues[0] > 1.1, "nothing warm is seen, {hues:?}");
+            if over > 1.05 {
+                failed.push(format!("wet {wet}: a pixel is {over:.2} times as bright as all that is drawn"));
+            }
+            if jump > 0.08 {
+                failed.push(format!("wet {wet}: the hue jumps by {:.1} % in a frame", jump * 100.0));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    });
+}
+
 /// The camera walks up to things that are drawn finer the nearer they are. No frame on the way has a step that can be seen: what a
 /// frame changes besides the walk itself is what it changes against the same walk with everything in its finest level.
 #[test]

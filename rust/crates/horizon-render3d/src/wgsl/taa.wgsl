@@ -77,12 +77,16 @@ var<workgroup> asked: atomic<u32>;
 /// Luma and two chromas, of light below 1.
 fn into_curve(c: vec3<f32>, exposure: f32) -> vec3<f32> {
     let light = c * exposure;
-    let v = sqrt(light / (1.0 + light));
+    return from_channels(sqrt(light / (1.0 + light)));
+}
+/// Red, green and blue on the curve as brightness and two differences of color, and back.
+fn from_channels(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(v, vec3<f32>(0.25, 0.5, 0.25)), 0.5 * (v.r - v.b), dot(v, vec3<f32>(-0.25, 0.5, -0.25)));
 }
+fn to_channels(t: vec3<f32>) -> vec3<f32> { return vec3<f32>(t.x + t.y - t.z, t.x + t.z, t.x - t.y - t.z); }
 fn out_of_curve(t: vec3<f32>, exposure: f32) -> vec3<f32> {
     let most = exposure * BRIGHTEST;
-    let v = clamp(vec3<f32>(t.x + t.y - t.z, t.x + t.z, t.x - t.y - t.z), vec3<f32>(0.0), vec3<f32>(sqrt(most / (1.0 + most))));
+    let v = clamp(to_channels(t), vec3<f32>(0.0), vec3<f32>(sqrt(most / (1.0 + most))));
     let light = v * v;
     return min(light / (exposure * (1.0 - light)), vec3<f32>(BRIGHTEST));
 }
@@ -380,11 +384,18 @@ fn cs_taa(
         let across = weights(t.x, missing);
         let along = weights(t.y, missing);
         var filtered = vec3<f32>(0.0);
+        var low = vec3<f32>(1.0);
+        var high = vec3<f32>(0.0);
         for (var y = 0u; y < 3u; y++) {
             let i = (local.y + y) * ROW + local.x;
-            filtered += (near[i].xyz * across.x + near[i + 1u].xyz * across.y + near[i + 2u].xyz * across.z) * along[y];
+            let three = array(to_channels(near[i].xyz), to_channels(near[i + 1u].xyz), to_channels(near[i + 2u].xyz));
+            filtered += (three[0] * across.x + three[1] * across.y + three[2] * across.z) * along[y];
+            low = min(low, min(three[0], min(three[1], three[2])));
+            high = max(high, max(three[0], max(three[1], three[2])));
         }
-        now = mix(filtered, now, steady);
+        // The parabola goes past the brightest of them beside a glint. This near to 1 the curve makes a lamp of that, first of its
+        // red. So no channel may get brighter or darker than in all nine.
+        now = mix(from_channels(clamp(filtered, low, high)), now, steady);
     }
     let mixed = out_of_curve(mix(kept, now, 1.0 / (count + 1.0)), exposure);
 
