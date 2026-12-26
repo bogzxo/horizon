@@ -765,7 +765,7 @@ impl<'a> Eval<'a> {
                         other => other,
                     };
                 }
-                let left = self.eval(children[0], None)?;
+                let left = self.side(children[0], operator)?;
                 match (operator, &left) {
                     ("&&", Reading::Bool(false)) | ("||", Reading::Bool(true)) => Ok(left),
                     ("&&" | "||", Reading::Bool(_)) => match self.eval(children[1], None)? {
@@ -773,7 +773,7 @@ impl<'a> Eval<'a> {
                         _ => wrong(at, format!("'{}' is neither true nor false", self.text(children[1]))),
                     },
                     _ => {
-                        let right = self.eval(children[1], None)?;
+                        let right = self.side(children[1], operator)?;
                         self.binary(operator, &left, &right, at)
                     }
                 }
@@ -793,6 +793,18 @@ impl<'a> Eval<'a> {
             N::Call => self.call(id),
             _ => wrong(at, format!("A layout can't work out '{}'", self.text(id))),
         }
+    }
+
+    /// One side of an operator. In `scene.Hero.mind.mood == angry` a plain name is the case of an enum.
+    fn side(&mut self, id: NodeId, operator: &str) -> Out<Reading> {
+        let name = self.text(id);
+        let is_case = matches!(operator, "==" | "!=")
+            && self.doc.ast.nodes[id].kind == N::Name
+            && !matches!(name, "scene" | "world")
+            && !self.locals.iter().any(|(local, _)| local == name)
+            && self.scope.known(name).is_none()
+            && self.scope.root(name).is_none();
+        if is_case { Ok(Reading::Word(name.to_owned())) } else { self.eval(id, None) }
     }
 
     /// The value of a branch, `{ 0xff0000 }` of an `if` or what stands behind the `?`.

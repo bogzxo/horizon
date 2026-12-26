@@ -7,11 +7,11 @@
 use std::{borrow::Cow, collections::HashMap, hash::{BuildHasher, RandomState}};
 
 use glam::{Vec2, Vec3};
-use horizon_core::Origin;
+use horizon_core::{Color, Origin};
 use horizon_hidl::Value;
 use horizon_scene::{Component, EntityId, Spatial, Transform2D, Transform3D, World};
 
-use super::props::read_vec3;
+use super::props::{read_color, read_vec3};
 use super::registry::{Registry, SpawnContext};
 use super::scope::SceneAssets;
 
@@ -421,6 +421,12 @@ impl SceneSpec {
 
     pub fn entity_count(&self) -> usize {
         self.entities.iter().map(EntitySpec::count).sum()
+    }
+
+    /// The colour behind everything, `clear` in the scene's `settings`, which is written like every other colour.
+    pub fn clear_color(&self) -> Result<Option<Color>, String> {
+        let clear = self.properties.iter().find(|(name, _)| name == "clear");
+        clear.map(|(_, value)| read_color(value).map_err(|error| format!("clear: {error}"))).transpose()
     }
 
     /// Applies the scene to `world`: an entity named like one already at that level is updated
