@@ -6180,6 +6180,23 @@ mod tests {
             key_warm_us < 200.0,
             "warm single keystroke on 100k-line file took {key_warm_us:.1} us (expected < 200 us)"
         );
+        // Most of that is the grammar that reads the line again. How long the file is may not be in it, and the
+        // best of some strokes says so on a machine with other work too.
+        let mut short = CodeEditor::new("");
+        short.set_text("let value_0: usize = 0 * 2 + 1;\n".repeat(100));
+        short.syntax_spans(0);
+        let mut best = |ed: &mut CodeEditor| {
+            let strokes = (0..20).map(|_| {
+                let began = std::time::Instant::now();
+                ed.insert_text("x");
+                ed.doc.backspace();
+                ed.ensure_highlight();
+                began.elapsed()
+            });
+            strokes.min().expect("some strokes")
+        };
+        let (long, short) = (best(&mut ed), best(&mut short));
+        assert!(long < short * 3, "{long:?} in a long file and {short:?} in a short one");
     }
 
     #[test]
