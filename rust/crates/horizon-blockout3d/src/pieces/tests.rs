@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use glam::Quat;
 use horizon_mesh3d::primitives;
 use rapier3d::math::{Pose, Vector};
-use rapier3d::parry::query::intersection_test;
+use rapier3d::parry::query::contact;
 use rapier3d::parry::shape::SharedShape;
 
 use super::*;
@@ -72,12 +72,17 @@ fn check(name: &str, mesh: &TriMesh, cutting: &Cutting) -> Pieces {
     }
     let shapes: Vec<_> = pieces.pieces.iter().map(|piece| shape(&piece.hull, scale)).collect();
     let here = Pose::IDENTITY;
+    let mut deepest = 0.0f32;
     for (a, one) in shapes.iter().enumerate() {
         for (b, other) in shapes.iter().enumerate().skip(a + 1) {
-            let touch = intersection_test(&here, &**one, &here, &**other).unwrap();
-            assert!(!touch.intersecting, "{name}: the pieces {a} and {b} begin inside each other");
+            // Half of what physics lets things be in each other without pushing them apart. In a thin pane the gap between two pieces is
+            // a tenth of a millimetre, which is too little to be told from none.
+            let depth = contact(&here, &**one, &here, &**other, 0.0).unwrap().map_or(0.0, |contact| -contact.dist);
+            assert!(depth < 0.0005, "{name}: the pieces {a} and {b} begin {depth} m inside each other");
+            deepest = deepest.max(depth);
         }
     }
+    println!("{name}: at most {deepest} m inside each other");
     for Bond { pieces: [a, b], area, .. } in &pieces.bonds {
         assert!(a < b && usize::from(*b) < pieces.pieces.len() && *area > 0.0);
     }

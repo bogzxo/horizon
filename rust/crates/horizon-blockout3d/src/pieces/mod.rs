@@ -135,6 +135,12 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
     if !(scale.is_finite() && scale.min_element() > 0.0) || mesh.is_empty() {
         return Err(PiecesError::Flat);
     }
+    // Thinner than the grid on which it is cut.
+    let places: Vec<DVec3> = mesh.positions.iter().map(|p| (*p * scale).as_dvec3()).collect();
+    let (low, high) = places.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(*p), high.max(*p)));
+    if (high - low).min_element() <= 4.0 / crate::csg::GRID {
+        return Err(PiecesError::Flat);
+    }
     // At its real size, so that metres are metres.
     let stock = Stock::new(mesh, &Affine3A::from_mat3(Mat3::from_diagonal(scale))).map_err(|error| match error {
         CsgError::Flat { .. } => PiecesError::Flat,
@@ -143,14 +149,9 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
     })?;
     let slots = stock.slots();
     let (low, high) = stock.bounds();
-    let places: Vec<DVec3> = mesh.positions.iter().map(|p| (*p * scale).as_dvec3()).collect();
     let whole = volume(places.iter().copied(), &mesh.indices).0;
-    let size = high - low;
-    // Inside out, or thinner than the grid on which it is cut.
-    if !(whole.is_finite() && size.min_element() > 4.0 / crate::csg::GRID) {
-        return Err(PiecesError::Flat);
-    }
-    if whole <= 0.0 {
+    // Inside out.
+    if !(whole.is_finite() && whole > 0.0) {
         return Err(PiecesError::Open);
     }
 
