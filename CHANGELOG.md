@@ -18,6 +18,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Presets of the environment** are files such as `environments/storm.environment.hor`. `environment.blend_to(environments.storm, 20s)` goes over to one, also in the middle of another blend.
 - **`EnvironmentVolume3D`** gives one place the fog, the exposure, the bloom and the color grading of a preset. Each view gets what is around its own camera. With several views at once, the density of the fog is that of the first.
 - **Sculpted terrain:** a `Terrain3D` with `heights` is a surface of its own, drawn in pieces and collided with, and needs no mesh beside it. The heights are files with one square of 128 m each, and a file that changes while the game runs changes the terrain.
+- **Rivers are drawn.** `River3D` shows its water along its `Path3D` from bank to bank, with ripples that go along with the current, foam where it is steep, and a soft end in a lake. A model of the water that lies in the same place isn't needed any more.
 - **Frames without a window:** `horizon-player --render <folder> --size 3840x2160 --fps 30 --frames 300` draws a game into PNG files and writes its sound beside them. A scene that begins and a camera that cuts wait until models, textures, shadows and light probes are there. If something never arrives, the film goes on and says how many frames lack something.
 
 ### Better
@@ -25,6 +26,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **A scene with light probes begins with the light of its room.** Until its own light has been found, the surfaces take an estimate from the probes that really see them. The loading screen waits for the light around the camera, for 15 seconds at most.
 - **Large levels need less memory for their colliders.** A model with `shape: mesh` has one collision mesh for all scales from 0.25 to 4 that are the same on every axis.
 - The letters of a tooltip are sharp on a dense screen.
+- **Shallow water shows more of its ground.** This changes the look of every `Water3D` with a shore, and deep water stays as it was.
 
 ### Known faults
 
