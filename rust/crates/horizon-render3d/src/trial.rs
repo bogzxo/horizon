@@ -1277,6 +1277,58 @@ mod tests {
         }
     }
 
+    /// A shader may compile with what is usual and not with another value of a switch. Whoever turned that switch would see nothing
+    /// of the 3D scene any more. Every value of a switch with a few steps is tried and both ends of the others, each alone and then
+    /// all that a shader has together.
+    #[test]
+    fn shaders_compile_with_every_value_of_a_switch() {
+        let values = |switch: &Switch| -> Vec<f32> {
+            let [least, most, step] = switch.range;
+            let steps = ((most - least) / step).round() as u32;
+            if steps > 4 { vec![least, most] } else { (0..=steps).map(|at| least + step * at as f32).collect() }
+        };
+        let mut shaders: Vec<String> = crate::frame::pass_table().iter().map(|pass| pass.source()).collect();
+        shaders.sort_unstable();
+        shaders.dedup();
+        let mut tried = Vec::new();
+        for own in &shaders {
+            let in_it = |switch: &&Switch| !switch.constant.is_empty() && number_of(own, switch.constant).is_some();
+            let switches: Vec<_> = ALL.iter().copied().filter(in_it).collect();
+            let alone = switches.iter().flat_map(|switch| values(switch).into_iter().map(move |value| vec![(*switch, value)]));
+            let together = (0..5).map(|at| {
+                let value = |switch: &Switch| values(switch).get(at).or(values(switch).last()).copied().unwrap();
+                switches.iter().map(|switch| (*switch, value(switch))).collect()
+            });
+            let given: Vec<Vec<(&Switch, f32)>> = alone.chain(together).collect();
+            for given in given {
+                let mut text = own.clone();
+                for (switch, value) in &given {
+                    let (from, to, number) = number_of(&text, switch.constant).unwrap();
+                    let new = written(number, *value);
+                    text.replace_range(from..to, &new);
+                }
+                // What is usual is checked with the layouts.
+                if text != *own {
+                    let given: Vec<_> = given.iter().map(|(switch, value)| format!("{}={value}", switch.name)).collect();
+                    tried.push((text, given.join(", ")));
+                }
+            }
+        }
+        tried.sort_unstable();
+        tried.dedup_by(|a, b| a.0 == b.0);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mine = std::iter::from_fn(|| tried.get(next.fetch_add(1, Relaxed)));
+            mine.filter_map(|(text, given)| Some(format!("{given}: {}", check(text).err()?))).collect::<Vec<_>>()
+        };
+        let wrong: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+            threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+        });
+        println!("{} shaders with other values", tried.len());
+        assert!(tried.len() > 100 && wrong.is_empty(), "{} of them:\n{}", tried.len(), wrong.join("\n"));
+    }
+
     /// A clamp lets one that is no number through, and a shader with it can't be compiled.
     #[test]
     fn what_is_no_number_is_refused() {
