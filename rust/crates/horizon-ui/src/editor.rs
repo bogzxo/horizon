@@ -19,6 +19,7 @@ mod caret;
 mod clipboard;
 mod hosting;
 mod inlays;
+mod links;
 mod marks;
 mod modal;
 mod prediction;
@@ -59,6 +60,7 @@ use crate::{Cursor, EventCtx, Paint, Widget};
 use self::find_bar::{FindAction, FindField, FindState};
 pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
+pub use self::links::{GO_TO_DEFINITION, OPEN_ADDRESS};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
     BRACKETS_SEEN, LensHitRect, compute_bracket_pair, compute_bracket_scope,
@@ -294,6 +296,9 @@ pub struct CodeEditor {
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
     lines_under_lenses: Vec<usize>,
     hovered_lens: Option<usize>,
+    /// What a click with Ctrl would lead to at the pointer, and what it was when the button went down.
+    link: Option<links::CodeLink>,
+    pressed_link: Option<links::CodeLink>,
     last_clicked_lens: Option<CodeLensItem>,
 
     // Active IME composition preedit text & UTF-8 selection/caret range.
@@ -587,6 +592,8 @@ impl CodeEditor {
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
             hovered_lens: None,
+            link: None,
+            pressed_link: None,
             last_clicked_lens: None,
             on_prediction_ended: None,
             on_prediction_typed_through: None,
@@ -3252,7 +3259,7 @@ impl Widget for CodeEditor {
         if point.x < bounds.x + 48.0 {
             return Some(Cursor::Pointer);
         }
-        Some(Cursor::Text)
+        Some(if self.link.is_some() { Cursor::Pointer } else { Cursor::Text })
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -3823,6 +3830,8 @@ impl Widget for CodeEditor {
                             theme,
                         );
                     }
+
+                    self.paint_link(c, line, (vis_start, vis_end), &row, y + row_h, theme);
 
                     if self.unicode_highlight {
                         self.paint_unusual(c, line_text, vis_start..vis_end, &merged_spans, &row, (y, row_h), theme);
@@ -4492,6 +4501,14 @@ impl Widget for CodeEditor {
                 ctx.redraw();
             }
         }
+        let held = match &event.event {
+            InputEvent::Modifiers(held) => Some(*held),
+            InputEvent::Focus(false) => Some(horizon_input::Modifiers::default()),
+            _ => None,
+        };
+        if held.is_some_and(|held| self.follow_link(event.mouse, held)) {
+            ctx.redraw();
+        }
         if let InputEvent::Focus(false) = &event.event {
             self.clear_prediction();
             self.services.close_completions();
@@ -4893,6 +4910,9 @@ impl Widget for CodeEditor {
                         self.last_click_time = event.time;
                         self.last_click_pos = p.position;
                         self.drag_word = None;
+                        if p.button == MouseButton::Left {
+                            self.press_link(p.position, mods);
+                        }
 
                         match self.click_count {
                             2 => {
@@ -4973,6 +4993,9 @@ impl Widget for CodeEditor {
                                 .iter()
                                 .find(|h| h.rect.contains(p.position))
                                 .map(|h| h.index);
+                            if self.follow_link(p.position, event.modifiers) {
+                                ctx.redraw();
+                            }
                             if new_hover != self.hovered_lens {
                                 self.hovered_lens = new_hover;
                                 ctx.redraw();
@@ -4989,6 +5012,9 @@ impl Widget for CodeEditor {
                             self.dragging = false;
                             self.minimap_dragging = false;
                             self.held_bar = None;
+                            if let Some(action) = self.release_link(p.position) {
+                                ctx.emit(crate::Action::Custom(action));
+                            }
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
@@ -5021,6 +5047,9 @@ impl Widget for CodeEditor {
                         .iter()
                         .find(|h| h.rect.contains(*pos_px))
                         .map(|h| h.index);
+                    if self.follow_link(*pos_px, event.modifiers) {
+                        ctx.redraw();
+                    }
                     if new_hover != self.hovered_lens {
                         self.hovered_lens = new_hover;
                         ctx.redraw();

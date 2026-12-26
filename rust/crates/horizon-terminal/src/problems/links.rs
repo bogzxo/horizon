@@ -46,7 +46,11 @@ fn patterns() -> &'static Patterns {
             Err(error) => panic!("the link pattern {source} is not a pattern: {error}"),
         };
         Patterns {
-            url: make(r#"\b(?:https?|file)://[^\s"'<>()\[\]{}]+[^\s"'<>()\[\]{}.,;:!?]"#, true),
+            // Brackets belong to it when both are there, as in `https://example.org/a_(b)`.
+            url: make(
+                r#"\b(?:https?|file)://(?:[^\s"'<>()\[\]{}]|\([^\s"'<>()]*\))*(?:[^\s"'<>()\[\]{}.,;:!?]|\([^\s"'<>()]*\))"#,
+                true,
+            ),
             // The ways a place in a file is written, the file, then the line, then maybe the column
             places: [
                 r#"File "(?<file>[^"]+)", line (?<line>\d+)"#,
