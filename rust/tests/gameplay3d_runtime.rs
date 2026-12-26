@@ -3274,20 +3274,24 @@ fn the_controller_calculates_with_types() {
 
 /// Whoever goes back may play on from the very tick in which a figure falls or gets up, and that is kept as a whole then.
 ///
-/// Each tick to play on from means 300 ways back and seven seconds, so the ticks are shared out over three tests side by side.
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick() {
-    a_figure_that_falls_is_as_it_was(0);
+/// Each tick to play on from means 300 ways back and seven seconds, so the ticks are shared out over tests side by side.
+macro_rules! a_figure_that_falls_is_as_it_was_in_every_tick {
+    ($($name:ident: $share:literal,)+) => {
+        /// How many share them.
+        const SHARES: usize = [$($share),+].len();
+        $(#[test]
+        fn $name() {
+            a_figure_that_falls_is_as_it_was($share);
+        })+
+    };
 }
-
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_second_share_of_them() {
-    a_figure_that_falls_is_as_it_was(1);
-}
-
-#[test]
-fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_third_share_of_them() {
-    a_figure_that_falls_is_as_it_was(2);
+a_figure_that_falls_is_as_it_was_in_every_tick! {
+    a_figure_that_falls_is_as_it_was_in_every_tick_1: 0,
+    a_figure_that_falls_is_as_it_was_in_every_tick_2: 1,
+    a_figure_that_falls_is_as_it_was_in_every_tick_3: 2,
+    a_figure_that_falls_is_as_it_was_in_every_tick_4: 3,
+    a_figure_that_falls_is_as_it_was_in_every_tick_5: 4,
+    a_figure_that_falls_is_as_it_was_in_every_tick_6: 5,
 }
 
 fn a_figure_that_falls_is_as_it_was(share: usize) {
@@ -3323,7 +3327,7 @@ fn a_figure_that_falls_is_as_it_was(share: usize) {
     let mut starts: Vec<u64> = changes.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).collect();
     starts.sort_unstable();
     starts.dedup();
-    for from in std::iter::once(TICKS).chain(starts).skip(share).step_by(3) {
+    for from in std::iter::once(TICKS).chain(starts).skip(share).step_by(SHARES) {
         game.host.rewind_to_tick(&mut game.world, from).unwrap();
         (from..TICKS).for_each(|_| game.step());
         for number in 1..=TICKS {
