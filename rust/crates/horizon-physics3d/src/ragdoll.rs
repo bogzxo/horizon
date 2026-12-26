@@ -93,6 +93,18 @@ const DROPS: [f32; 2] = [0.3, 0.9];
 const ASIDE: f32 = 0.6;
 /// Radians by which their elbows stay bent.
 const ELBOW: f32 = 0.4;
+/// How far the knees of somebody who goes limp bend, how far their thighs go to the front and out to the side, in radians,
+/// and in how many seconds.
+const KNEEL: [f32; 3] = [1.9, 1.0, 0.25];
+const GIVES: f32 = 0.3;
+/// How much of that the other leg does. Nobody goes down on both knees at once.
+const OTHER: f32 = 0.6;
+/// Only a leg gives way that stands under somebody: how much of its length goes down, and how far the ground is from the foot
+/// at most, against that length.
+const STANDS: f32 = 0.6;
+const NEAR_GROUND: f32 = 0.1;
+/// Seconds after which no leg begins with that any more. Who runs has both feet in the air for a moment.
+const LATEST: f32 = 1.0;
 const TURNS: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
 const LEANS: JointAxesMask = JointAxesMask::ANG_Y.union(JointAxesMask::ANG_Z);
 /// A part right where a push hits gets faster by so many times more than one that is far away, and a part so many metres
@@ -152,6 +164,10 @@ pub struct Ragdoll3DSetup {
     /// an upper arm and the forearm that hangs on it.
     pub brace: f32,
     pub arms: [Option<(u8, Option<u8>)>; 2],
+    /// How hard its knees and hips bend when it goes limp, from 0 for not at all to 1. The legs are those parts, a thigh and
+    /// the shin that hangs on it.
+    pub buckle: f32,
+    pub legs: [Option<(u8, u8)>; 2],
     /// How quickly the joints stop turning, by the second.
     pub damping: f32,
     pub layer: u32,
@@ -202,12 +218,28 @@ struct Arm {
     along: [Vec3; 2],
 }
 
-/// What an arm shall do in this step.
+/// A leg that gives way under somebody.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Leg {
+    /// The thigh and the shin, and how they shall be turned as seen from their parents.
+    parts: [u8; 2],
+    bent: [Quat; 2],
+    /// Where the shin ends, as seen from itself, and how long the whole leg is.
+    ankle: Vec3,
+    long: f32,
+    /// Whether it stands on the ground, and for how many seconds it has given way.
+    stands: bool,
+    given: f32,
+}
+
+/// What an arm or a leg shall do in this step.
 #[derive(Clone, Copy, Debug)]
 struct Reach {
     part: usize,
     /// How it shall be turned as seen from its parent.
     wanted: Quat,
+    /// How hard it tries, from 0 to 1.
+    strength: f32,
     /// See [`Ragdoll::load`].
     load: f32,
 }
@@ -269,6 +301,8 @@ pub struct Ragdoll {
     damping: f32,
     brace: f32,
     arms: [Option<Arm>; 2],
+    buckle: f32,
+    legs: [Option<Leg>; 2],
     /// Seconds since it fell.
     age: f32,
     rest: Rest,
@@ -382,15 +416,15 @@ impl Ragdoll {
     /// How the arms shall be turned as seen from their parents while it falls, by the number of the part, and how hard they
     /// try. They reach for where their shoulders are going, which is the ground on the side to which it falls. Once the
     /// trunk is down they are limp like everything else.
-    fn reach(&self, bodies: &RigidBodySet) -> ([Option<Reach>; 4], f32) {
+    fn reach(&self, bodies: &RigidBodySet) -> [Option<Reach>; 4] {
         let mut reaches = [None; 4];
         let body = |part: u8| bodies.get(self.parts.get(usize::from(part))?.body);
         let shoulders = self.arms.map(|arm| body(arm?.upper).map(|body| vec3(body.translation())));
         let trunk = self.arms.iter().flatten().find_map(|arm| body(self.parts.get(usize::from(arm.upper))?.parent?));
-        let (Some(hips), Some(chest)) = (body(0), trunk) else { return (reaches, 0.0) };
+        let (Some(hips), Some(chest)) = (body(0), trunk) else { return reaches };
         // One that lies on a lift goes down as well.
         if self.brace <= 0.0 || self.age < REACTS || self.rest.is_there() {
-            return (reaches, 0.0);
+            return reaches;
         }
         let down = (hips.linvel().y + chest.linvel().y) * -0.5;
         let share = ((down - DROPS[0]) / (DROPS[1] - DROPS[0])).clamp(0.0, 1.0);
@@ -407,7 +441,7 @@ impl Ragdoll {
             let wanted = above_turn.inverse() * Quat::from_rotation_arc(points, to) * turn;
             let reach = |part: u8, wanted: Quat| {
                 let part = usize::from(part);
-                Some(Reach { part, wanted: wanted.normalize(), load: self.load(bodies, part) })
+                Some(Reach { part, wanted: wanted.normalize(), strength: self.brace * share, load: self.load(bodies, part) })
             };
             reaches[number * 2] = reach(arm.upper, wanted);
             let Some((fore, body)) = arm.fore.and_then(|fore| Some((fore, body(fore)?))) else { continue };
@@ -418,7 +452,21 @@ impl Ragdoll {
             let opens = Quat::IDENTITY.slerp(Quat::from_rotation_arc(forearm, points), 1.0 - ELBOW / bent.max(ELBOW));
             reaches[number * 2 + 1] = reach(fore, turn.inverse() * opens * own);
         }
-        (reaches, self.brace * share)
+        reaches
+    }
+
+    /// The same for the legs right after it went limp. Without muscles a leg doesn't bend by itself where somebody is pushed
+    /// over: the feet stay behind and pull it straight, and the whole body falls like a board. The one that is bent more
+    /// goes down first. A leg without ground below it isn't pulled up, nor that of somebody who lies.
+    fn kneel(&self, bodies: &RigidBodySet) -> [Option<Reach>; 4] {
+        let mut reaches = [None; 4];
+        let legs = self.legs.iter().flatten().filter(|leg| self.buckle > 0.0 && leg.stands && leg.given < GIVES);
+        let legs = legs.flat_map(|leg| leg.parts.into_iter().zip(leg.bent));
+        for (reach, (part, wanted)) in reaches.iter_mut().zip(legs) {
+            let part = usize::from(part);
+            *reach = Some(Reach { part, wanted, strength: self.buckle, load: self.load(bodies, part) });
+        }
+        reaches
     }
 
     /// How many times as hard it is to turn a part about where it hangs, with everything that hangs on it, as rapier takes it
@@ -578,6 +626,49 @@ fn between([parent, part]: [Quat; 2], [middle, frame]: [Quat; 2]) -> [Quat; 2] {
     [(parent.inverse() * half * above).normalize(), (part.inverse() * half.inverse() * own).normalize()]
 }
 
+/// How the legs of somebody bend who goes limp now.
+fn legs(parts: &[RagdollPart3D], legs: [Option<(u8, u8)>; 2]) -> [Option<Leg>; 2] {
+    let legs = legs.map(|leg| {
+        let (thigh, shin) = leg?;
+        let (thigh, shin) = (parts.get(usize::from(thigh))?, parts.get(usize::from(shin))?);
+        let Bend3D::Hinge { axis, from, to } = shin.bend else { return None };
+        let axis = axis.try_normalize()?;
+        let turned = (thigh.rotation * shin.rest).inverse() * shin.rotation;
+        let turned = if turned.w < 0.0 { -turned } else { turned };
+        let bent = Vec3::new(turned.x, turned.y, turned.z).dot(axis).atan2(turned.w) * 2.0;
+        Some((leg?, [parts.get(usize::from(thigh.parent?))?, thigh, shin], axis, [from, to], bent))
+    });
+    let knee = |number: usize| legs[number].map_or(-1.0, |(.., bent)| bent);
+    let first = usize::from(knee(1) > knee(0));
+    let places = legs.map(|leg| leg.map(|(_, [_, thigh, _], ..)| thigh.position));
+    std::array::from_fn(|number| {
+        let ((upper, lower), [hips, thigh, shin], axis, [from, to], bent) = legs[number]?;
+        let share = if number == first { 1.0 } else { OTHER };
+        // As seen from the hips. Out is away from the other leg.
+        let inside = hips.rotation.inverse();
+        let held = (inside * thigh.rotation).normalize();
+        let (along, front) = match thigh.bend {
+            Bend3D::Ball { along, front, .. } => (held * along, thigh.rest * front),
+            Bend3D::Hinge { .. } => return None,
+        };
+        let aside = places[1 - number].map_or(Vec3::ZERO, |other| (inside * (thigh.position - other)).normalize_or_zero());
+        let to_front = along.normalize_or(Vec3::NEG_Y).rotate_towards(front.normalize_or(Vec3::NEG_Z), KNEEL[1] * share);
+        let points = (to_front + aside * (KNEEL[2] * share).tan()).normalize_or(to_front);
+        let knee = (KNEEL[0] * share).max(bent).clamp(from.min(to), to.max(from));
+        Some(Leg {
+            parts: [upper, lower],
+            ankle: shin.ends[1],
+            long: thigh.position.distance(shin.position) + shin.ends[1].length(),
+            stands: false,
+            given: 0.0,
+            bent: [
+                (Quat::from_rotation_arc(along.normalize_or(Vec3::NEG_Y), points) * held).normalize(),
+                ((thigh.rotation.inverse() * shin.rotation) * Quat::from_axis_angle(axis, knee - bent)).normalize(),
+            ],
+        })
+    })
+}
+
 /// `strength` is from 0 to 1, and `load` is what [`Ragdoll::load`] says of the part if it has to get there in time.
 fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32, load: f32) {
     let pull = strength * PULL;
@@ -710,7 +801,8 @@ impl State {
             let (upper, fore) = arm?;
             Some(Arm { upper, fore, along: [along(upper)?, fore.and_then(along).unwrap_or(Vec3::NEG_Y)] })
         });
-        let ragdoll = Ragdoll { parts, pair, arms, carrier: setup.carrier, height, ..setup.muscles() };
+        let legs = legs(setup_parts, setup.legs);
+        let ragdoll = Ragdoll { parts, pair, arms, legs, carrier: setup.carrier, height, ..setup.muscles() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -787,8 +879,42 @@ impl State {
         }
     }
 
+    /// Whether a leg stands under somebody, with the ground right below its foot.
+    fn stands(&self, id: EntityId, ragdoll: &Ragdoll, leg: &Leg) -> bool {
+        let [thigh, shin] = leg.parts.map(|part| ragdoll.parts.get(usize::from(part)));
+        let body = |part: Option<&Part>| self.sim.bodies.get(part?.body);
+        let (Some(upper), Some(lower)) = (body(thigh), body(shin)) else { return false };
+        let ankle = vec3(lower.translation()) + quat(*lower.rotation()) * leg.ankle;
+        let along = ankle - vec3(upper.translation());
+        if -along.y < along.length() * STANDS {
+            return false;
+        }
+        // The lowest of the shin and all that hangs on it.
+        let (mut hangs, mut lowest, mut mask) = (1u128 << leg.parts[1], ankle.y, crate::ALL_LAYERS);
+        for (number, part) in ragdoll.parts.iter().enumerate().skip(usize::from(leg.parts[1])) {
+            hangs |= u128::from(part.parent.is_some_and(|parent| hangs >> parent & 1 == 1)) << number;
+            let collider = self.sim.colliders.get(part.collider).filter(|_| hangs >> number & 1 == 1);
+            let Some(collider) = collider else { continue };
+            (lowest, mask) = (lowest.min(collider.compute_aabb().mins.y), collider.collision_groups().filter.bits());
+        }
+        let filter = Filter { mask, exclude: Some(ragdoll.carrier.unwrap_or(id)), sensors: false };
+        self.raycast(ankle, Vec3::NEG_Y, ankle.y - lowest + leg.long * NEAR_GROUND, filter).is_some()
+    }
+
     /// Before a step: the joints close in on limbs that are bent too far, and the muscles hold on as hard as they still do.
     pub fn tense_ragdolls(&mut self, dt: f32) {
+        let falls = self.ragdolls.iter().filter(|(_, ragdoll)| ragdoll.buckle > 0.0 && ragdoll.age < LATEST);
+        let stands = |id: EntityId, ragdoll: &Ragdoll| {
+            ragdoll.legs.map(|leg| leg.is_some_and(|leg| leg.given < GIVES && self.stands(id, ragdoll, &leg)))
+        };
+        let stand: Vec<_> = falls.map(|(id, ragdoll)| (*id, stands(*id, ragdoll))).collect();
+        for ragdoll in self.ragdolls.values_mut() {
+            ragdoll.legs.iter_mut().flatten().for_each(|leg| leg.stands = false);
+        }
+        for (id, stand) in stand {
+            let legs = self.ragdolls.get_mut(&id).into_iter().flat_map(|ragdoll| ragdoll.legs.iter_mut().zip(stand));
+            legs.for_each(|(leg, stands)| *leg = leg.map(|leg| Leg { stands, ..leg }));
+        }
         let (joints, bodies) = (&mut self.sim.joints, &self.sim.bodies);
         for ragdoll in self.ragdolls.values_mut() {
             ragdoll.were.clear();
@@ -809,7 +935,8 @@ impl State {
             let before = ragdoll.age;
             ragdoll.age += dt;
             let tone = if ragdoll.tone_fade > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.tone_fade).max(0.0) } else { 0.0 };
-            let (reaches, brace) = ragdoll.reach(bodies);
+            let (reaches, kneels) = (ragdoll.reach(bodies), ragdoll.kneel(bodies));
+            let mut gave = 0u128;
             if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
                 && let Some(joint) = joints.get_mut(pair.joint, true)
             {
@@ -834,12 +961,13 @@ impl State {
                     }
                 }
                 let wanted = ragdoll.wanted.get(at).filter(|_| ragdoll.strength > 0.0).copied().unwrap_or(link.held);
-                // Whoever plays a clip while they fall knows better what the arms shall do. And they hold on to the pose they
-                // had until they reach harder than that.
-                let reach = reaches.iter().flatten().find(|reach| reach.part == at);
-                let reach = reach.filter(|reach| brace > ragdoll.strength && brace * reach.load.sqrt() > tone);
+                // Whoever plays a clip while they fall knows better what arms and legs shall do. And they hold on to the pose
+                // they had until they reach harder than that.
+                let reach = reaches.iter().chain(&kneels).flatten().find(|reach| reach.part == at);
+                let reach = reach.filter(|reach| reach.strength > ragdoll.strength.max(tone / reach.load.sqrt()));
+                gave |= u128::from(reach.is_some()) << at;
                 let (wanted, strength, load) = match reach {
-                    Some(reach) => (reach.wanted, brace, reach.load),
+                    Some(reach) => (reach.wanted, reach.strength, reach.load),
                     None => (wanted, ragdoll.strength.max(tone), 1.0),
                 };
                 let turned = wanted.angle_between(link.held) > 1.0e-3;
@@ -850,6 +978,9 @@ impl State {
                     joint.data.local_frame1.rotation = pose(Vec3::ZERO, wanted).rotation;
                     set_muscle(&mut joint.data, strength, ragdoll.damping, load);
                 }
+            }
+            for leg in ragdoll.legs.iter_mut().flatten().filter(|leg| leg.stands && gave >> leg.parts[1] & 1 == 1) {
+                leg.given += dt;
             }
         }
     }
@@ -952,8 +1083,9 @@ impl Ragdoll3DSetup {
     fn muscles(&self) -> Ragdoll {
         let sound = |number: f32| if number.is_finite() { number.max(0.0) } else { 0.0 };
         let (tone, tone_fade, damping) = (sound(self.tone).min(1.0), sound(self.tone_fade), sound(self.damping));
-        let brace = sound(self.brace).min(1.0);
-        Ragdoll { tone, tone_fade, damping, brace, rest: Rest { calm: -TOPPLES, ..Default::default() }, slow: -TOPPLES, ..Default::default() }
+        let (brace, buckle) = (sound(self.brace).min(1.0), sound(self.buckle).min(1.0));
+        let rest = Rest { calm: -TOPPLES, ..Default::default() };
+        Ragdoll { tone, tone_fade, damping, brace, buckle, rest, slow: -TOPPLES, ..Default::default() }
     }
 }
 

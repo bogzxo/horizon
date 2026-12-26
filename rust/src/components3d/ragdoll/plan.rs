@@ -60,6 +60,8 @@ pub struct Plan {
     pub thighs: Option<([u8; 2], f32)>,
     /// The upper arms, and the forearm on each of them. Nobody on four legs has any.
     pub arms: [Option<(u8, Option<u8>)>; 2],
+    /// The thighs with the shin on each of them. Nobody on four legs has any.
+    pub legs: [Option<(u8, u8)>; 2],
 }
 
 /// What a bone is, as far as its name says.
@@ -275,7 +277,7 @@ impl Room {
 
 impl Plan {
     pub fn of(rig: &Rig, anatomy: &Anatomy) -> Self {
-        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None, arms: [None; 2] };
+        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None, arms: [None; 2], legs: [None; 2] };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -486,7 +488,12 @@ impl Plan {
             (upper, (0..).zip(&parts).find(|(_, part)| is_fore(part)).map(|(fore, _)| fore))
         });
         let arms = [arms.next(), arms.next()];
-        Self { parts, front, head, thighs, arms }
+        let mut legs = (0..).zip(&parts).filter(|(_, part)| has_arms && limb(part) == Limb::Thigh).filter_map(|(thigh, _)| {
+            let is_shin = |part: &Planned| part.parent == Some(thigh) && limb(part) == Limb::Shin;
+            Some((thigh, (0..).zip(&parts).find(|(_, part)| is_shin(part))?.0))
+        });
+        let legs = [legs.next(), legs.next()];
+        Self { parts, front, head, thighs, arms, legs }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is

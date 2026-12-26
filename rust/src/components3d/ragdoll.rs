@@ -88,6 +88,9 @@ pub struct Ragdoll3D {
     /// How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. Set it to 0 for somebody
     /// who can't any more.
     pub brace: f32,
+    /// How hard its knees and hips bend when it goes limp while it stands. With 0 somebody who is pushed over falls stiffly
+    /// like a board, and with 1 their legs fold up so fast that the feet leave the ground.
+    pub buckle: f32,
     /// How quickly its joints stop turning, by the second. With less of it the arms and legs fly about.
     pub damping: f32,
     /// How fast a limb turns at most when it goes limp, in radians a second. The clip may have moved it faster.
@@ -168,6 +171,7 @@ impl Default for Ragdoll3D {
             tone: 0.25,
             tone_fade: 0.5,
             brace: 0.2,
+            buckle: 0.2,
             damping: 8.0,
             most_spin: 10.0,
             friction: 0.6,
@@ -361,6 +365,8 @@ fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup,
         tone_fade: ragdoll.tone_fade,
         brace: ragdoll.brace,
         arms: plan.arms,
+        buckle: ragdoll.buckle,
+        legs: plan.legs,
         damping: ragdoll.damping,
         layer: ragdoll.layer,
         mask: ragdoll.mask,
@@ -840,7 +846,8 @@ mod tests {
                 go_on(&mut world, 1);
                 let now = joints(&world, figure, 1.0);
                 // What the push gives to all of it, more of that where it hits, and what falling adds.
-                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.0;
+                // Somebody whose knees give way swings their arms a little faster.
+                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.25;
                 for (at, (now, last)) in now.iter().zip(&last).enumerate() {
                     let speed = now.distance(*last) * 60.0;
                     assert!(speed < most, "push {push}, tick {tick}: {} has {speed} m/s", rig.joints[at].name);
@@ -910,6 +917,80 @@ mod tests {
         for (push, limp, braces) in all {
             assert!(braces > limp + 0.1 && braces > 0.25, "pushed by {push}: {limp} m limp, {braces} m braced");
         }
+    }
+
+    /// Of 42 healthy people who fainted on film, one half went down with their knees bent by more than 90 degrees and the
+    /// other half fell stiffly with their legs straight (Lempert, Bauer and Schmidt, Annals of Neurology 1994).
+    #[test]
+    fn the_knees_of_somebody_who_is_pushed_over_give_way() {
+        let rig = rig();
+        let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+        let legs = [["LeftUpLeg", "LeftLeg", "LeftFoot"], ["RightUpLeg", "RightLeg", "RightFoot"]];
+        let legs = legs.map(|names| names.map(named));
+        // How far a knee bends at most until the hips are down, in degrees, how far a foot goes up meanwhile, and how high the
+        // hips are after at most a second and a half. Somebody may stay on their knees for a while.
+        let bends = |push: Vec3, high: f32, buckle: f32| {
+            let (mut world, _, figure) = world(0.0);
+            go_on(&mut world, 20);
+            let stood = joints(&world, figure, 1.0);
+            let ragdoll = self::ragdoll(&mut world, figure);
+            (ragdoll.limp, ragdoll.buckle) = (true, buckle);
+            ragdoll.push(push * 70.0, Some(Vec3::Y * high));
+            let (mut most, mut up) = (0.0f32, 0.0f32);
+            for tick in 0..90 {
+                go_on(&mut world, 1);
+                let now = joints(&world, figure, 1.0);
+                for [thigh, shin, foot] in legs {
+                    most = most.max((now[shin] - now[thigh]).angle_between(now[foot] - now[shin]).to_degrees());
+                    up = up.max(if tick < 18 { now[foot].y - stood[foot].y } else { 0.0 });
+                }
+                if now[legs[0][0]].y < 0.3 || tick == 89 {
+                    return (most, up, now[legs[0][0]].y);
+                }
+            }
+            unreachable!()
+        };
+        let mut all = vec![];
+        // At the chest, the head and the knees.
+        for high in [1.4, 1.7, 0.5] {
+            for push in [Vec3::Z, Vec3::NEG_Z, Vec3::X].into_iter().flat_map(|way| [way * 0.7, way * 1.5, way * 2.8]) {
+                let own = [0.0, 0.1, 0.2, 0.3].map(|buckle| bends(push, high, buckle));
+                println!("pushed by {push} at {high} m, buckle 0, 0.1, 0.2 and 0.3: knees, feet up, hips {own:.2?}");
+                all.push((push, high, own[0].1, own[2]));
+            }
+        }
+        for (push, high, limp, (knees, up, hips)) in all {
+            assert!(hips < 0.5, "pushed by {push} at {high} m its hips are still {hips} m up");
+            assert!(knees > 90.0, "pushed by {push} at {high} m the knees only bend by {knees} degrees");
+            // Who is hit at the knees loses the ground anyway.
+            let most = (limp + 0.04).max(0.08);
+            assert!(up < most, "pushed by {push} at {high} m it pulls up its feet by {up} m, at most {most}");
+        }
+    }
+
+    #[test]
+    fn nobody_pulls_up_their_legs_in_the_air_or_where_they_lie() {
+        // How far any joint is from where it would be without that, half a second after it went limp.
+        let differs = |feet: f32, lies: bool| {
+            let [with, without] = [0.5, 0.0].map(|buckle| {
+                let (mut world, _, figure) = world(feet);
+                go_on(&mut world, 1);
+                if lies {
+                    ragdoll(&mut world, figure).limp = true;
+                    go_on(&mut world, 300);
+                    ragdoll(&mut world, figure).limp = false;
+                    go_on(&mut world, 1);
+                }
+                let ragdoll = ragdoll(&mut world, figure);
+                (ragdoll.limp, ragdoll.buckle) = (true, buckle);
+                go_on(&mut world, 30);
+                joints(&world, figure, 1.0)
+            });
+            with.iter().zip(&without).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+        };
+        assert!(differs(0.0, false) > 0.05, "who stands gives way at the knees");
+        assert!(differs(6.0, false) < 1.0e-3, "in the air it would pull up its legs");
+        assert!(differs(0.0, true) < 1.0e-3, "it lies already");
     }
 
     #[test]

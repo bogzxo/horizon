@@ -468,8 +468,9 @@ fn limbs(at: Vec3) -> Ragdoll3DSetup {
     };
     let parts = (0..3).map(part).collect();
     let (tone, tone_fade, brace, arms, damping) = (0.0, 0.0, 0.0, [None; 2], 2.0);
+    let (buckle, legs, pair, carrier) = (0.0, [None; 2], None, None);
     let (mass, friction, layer, mask) = (70.0, 0.6, 1, ALL_LAYERS);
-    Ragdoll3DSetup { parts, mass, friction, tone, tone_fade, brace, arms, damping, layer, mask, pair: None, carrier: None }
+    Ragdoll3DSetup { parts, mass, friction, tone, tone_fade, brace, arms, buckle, legs, damping, layer, mask, pair, carrier }
 }
 
 #[test]
