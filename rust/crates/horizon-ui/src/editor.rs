@@ -49,7 +49,7 @@ use horizon_syntax::{
     BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
     SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
 };
-use horizon_text::{BoxCorner, PairRules, TextDocument, TextPosition};
+use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
@@ -289,6 +289,7 @@ pub struct CodeEditor {
     unicode_highlight: bool,
     in_a_field: bool,
     linked_editing: bool,
+    continues_lines: bool,
     lenses: Vec<CodeLensItem>,
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
     lines_under_lenses: Vec<usize>,
@@ -582,6 +583,7 @@ impl CodeEditor {
             unicode_highlight: false,
             in_a_field: false,
             linked_editing: true,
+            continues_lines: true,
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
             hovered_lens: None,
@@ -1159,6 +1161,13 @@ impl CodeEditor {
     /// Whether the name of a tag changes together with the one of the tag that belongs to it.
     pub fn set_linked_editing(&mut self, enabled: bool) {
         self.linked_editing = enabled;
+    }
+    /// Whether Enter begins the next item of a list in Markdown and goes on with a comment.
+    pub fn set_continues_lines(&mut self, enabled: bool) {
+        self.continues_lines = enabled;
+    }
+    fn is_markdown(&self) -> bool {
+        self.language == Language::Markdown && !self.plain_text
     }
     pub fn tab_size(&self) -> usize {
         self.tab_size
@@ -5466,6 +5475,9 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Enter | Key::KeypadEnter => {
+                        // With Shift it is a plain new line.
+                        let on = self.continues_lines && !mods.shift && !self.plain_text;
+                        self.doc.set_continues(Continues { lists: on && self.is_markdown(), comments: on });
                         match (ctrl && !mods.alt, mods.shift) {
                             (true, false) => self.doc.new_line_below(),
                             (true, true) => self.doc.new_line_above(),
@@ -5488,6 +5500,8 @@ impl Widget for CodeEditor {
                             self.doc.outdent();
                             edited = true;
                         } else {
+                            let lists = self.continues_lines && self.is_markdown();
+                            self.doc.set_continues(Continues { lists, comments: false });
                             self.doc.indent_lines();
                             edited = true;
                         }

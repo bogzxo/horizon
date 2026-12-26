@@ -8,9 +8,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod carets;
+mod continuing;
 mod lines;
 mod tags;
 mod typing;
+pub use continuing::Continues;
 pub use lines::LetterCase;
 pub use tags::LinkedTag;
 pub use typing::{PairRules, keep_case};
@@ -217,6 +219,7 @@ pub struct TextDocument {
     block_comment: (String, String),
     close_pairs: bool,
     pair_rules: PairRules,
+    continues: Continues,
     line_ending: LineEnding,
     find_error: Option<String>,
     folds: Vec<FoldRange>,
@@ -469,6 +472,7 @@ impl TextDocument {
             block_comment: ("/*".to_owned(), "*/".to_owned()),
             close_pairs: true,
             pair_rules: PairRules::default(),
+            continues: Continues::default(),
             line_ending: LineEnding::Lf,
             find_error: None,
             folds: Vec::new(),
@@ -1962,6 +1966,10 @@ impl TextDocument {
         }
         self.record(EditKind::Other);
         self.delete_selection_raw();
+        if let Some(how) = self.goes_on() {
+            self.go_on(&how);
+            return;
+        }
         let line = self.lines[self.caret.line].clone();
         let indent_len = leading_whitespace_len(&line).min(self.caret.column);
         let mut indent = line[..indent_len].to_owned();
@@ -2315,7 +2323,7 @@ impl TextDocument {
             self.edit_at_every(EditKind::Other, |d| d.indent_lines());
             return;
         }
-        self.indent_or_fill(false);
+        self.indent_or_fill(self.is_behind_list_sign());
     }
 
     /// Moves the lines of every caret and selection in, wherever in the line the caret is.

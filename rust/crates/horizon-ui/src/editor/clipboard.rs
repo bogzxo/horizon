@@ -116,10 +116,35 @@ impl CodeEditor {
                 self.doc.move_to(to, false);
             }
         } else {
-            let deep = self.doc.as_deep_as_the_caret(text);
-            self.edit_linked(|doc| doc.insert(deep.as_deref().unwrap_or(text)));
+            let other = self.as_link(text).or_else(|| self.doc.as_deep_as_the_caret(text));
+            self.edit_linked(|doc| doc.insert(other.as_deref().unwrap_or(text)));
         }
         self.after_edit();
+    }
+
+    /// In Markdown an address that is pasted over some words becomes their link.
+    fn as_link(&self, text: &str) -> Option<String> {
+        let is_address = |text: &str| ["https://", "http://", "mailto:"].iter().any(|begin| text.starts_with(begin));
+        let (address, start, end) = (text.trim(), self.doc.selection_start(), self.doc.selection_end());
+        if !self.is_markdown() || self.doc.has_extra_carets() || start.line != end.line || start == end {
+            return None;
+        }
+        let before = &self.doc.line_at(start.line)[..start.column];
+        let words = self.doc.selected_text();
+        // Within the brackets of a link the address is meant to stand alone, and in code too.
+        let alone = before.ends_with(['(', '<']) || before.matches('`').count() % 2 == 1;
+        if !is_address(address)
+            || address.contains(char::is_whitespace)
+            || alone
+            || is_address(&words)
+            || words.trim().is_empty()
+            || words.contains(['[', ']'])
+            || self.doc.is_in_fence(start.line)
+        {
+            return None;
+        }
+        let even = address.matches('(').count() == address.matches(')').count();
+        Some(if even { format!("[{words}]({address})") } else { format!("[{words}](<{address}>)") })
     }
 
     pub(super) fn after_edit(&mut self) {
@@ -143,6 +168,25 @@ mod tests {
     use horizon_syntax::SyntaxKind;
 
     use super::*;
+
+    #[test]
+    fn an_address_over_words_of_markdown_becomes_their_link() {
+        let paste = |line: &str, words: &str, text: &str| {
+            let mut ed = CodeEditor::new(line);
+            ed.set_language(Language::Markdown);
+            let at = line.find(words).expect("the words");
+            ed.document_mut().select(TextPosition::new(0, at), TextPosition::new(0, at + words.len()));
+            ed.paste_text(text);
+            ed.document().text()
+        };
+        let page = "https://example.org/a_(b)";
+        assert_eq!(paste("see the guide", "the guide", page), "see [the guide](https://example.org/a_(b))");
+        assert_eq!(paste("see it", "it", " https://example.org/a)\n"), "see [it](<https://example.org/a)>)");
+        for (line, words) in [("[a](b)", "b"), ("`a b`", "a b"), ("http://a.b", "http://a.b"), ("[a]", "[a]")] {
+            assert_eq!(paste(line, words, page), line.replacen(words, page, 1), "{line}");
+        }
+        assert_eq!(paste("see it", "it", "two words"), "see two words");
+    }
 
     #[test]
     fn code_is_copied_with_its_colours() {
