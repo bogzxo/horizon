@@ -873,23 +873,16 @@ impl CodeEditor {
         if free < 40.0 {
             return;
         }
-        let budget = x + free * 0.40;
         let px = (self.font_px - 1.5).max(10.0);
         let ty = y + (row_h - font.line_height(px)) * 0.5;
         for (i, val) in values.iter().take(3).enumerate() {
-            if i > 0 {
-                let sep = "  ·  ";
-                let sw = font.measure(sep, px).x;
-                if x + sw > budget {
-                    break;
-                }
-                canvas.text(font, sep, Vec2::new(x, ty), px, theme.text_faint());
-                x += sw;
-            }
-            let w = font.measure(&val.text, px).x;
-            if x + w > budget {
+            let sep = if i > 0 { "  ·  " } else { "" };
+            let (sw, w) = (font.measure(sep, px).x, font.measure(&val.text, px).x);
+            if x + sw + w > max_right {
                 break;
             }
+            canvas.text(font, sep, Vec2::new(x, ty), px, theme.text_faint());
+            x += sw;
             let ink = if val.changed {
                 theme.accent_text()
             } else {
@@ -1293,6 +1286,33 @@ mod tests {
             assert!((0.01..=0.1001).contains(&heat_alpha(t)), "{t}");
         }
         assert!(heat_ratio(u64::MAX, u64::MAX).is_finite());
+    }
+
+    #[test]
+    fn a_separator_stands_only_before_a_value_that_fits() {
+        let mut editor = CodeEditor::new("a = b");
+        let (font, theme) = (Font::mono(), Theme::dark());
+        let px = (editor.font_px - 1.5).max(10.0);
+        let value = |text: &str| InlineLineValue {
+            line: 0,
+            text: text.to_owned(),
+            changed: false,
+        };
+        let mut painted = |values: &[&str], right: f32| {
+            editor.set_line_values(values.iter().map(|text| value(text)).collect());
+            let mut canvas = Canvas::new();
+            editor.paint_line_values(&mut canvas, &font, &theme, 0, 0.0, right, 0.0, 20.0);
+            canvas.len()
+        };
+        let both = ["asked = 0", "grounded = true"];
+        let one = painted(&both[..1], 2000.0);
+        assert!(one > 0);
+        assert!(painted(&both, 2000.0) > one);
+        // Every width at which the second value has no room, the one with room for the separator too.
+        let (first, second) = (font.measure(both[0], px).x, font.measure(both[1], px).x);
+        for right in [first + 1.0, first + second * 0.5, first + second] {
+            assert_eq!(painted(&both, right), one, "{right}");
+        }
     }
 
     #[test]
