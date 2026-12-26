@@ -73,12 +73,14 @@ fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     if !SOME_DARK || probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
     let untold = guess >= UNTOLD;
     let in_room = !untold && guess >= IN_ROOM;
-    let lux = guess - select(select(0.0, IN_ROOM, in_room), UNTOLD, untold);
+    let told = guess - select(select(0.0, IN_ROOM, in_room), UNTOLD, untold);
+    // Whoever is told of much more than there is around the camera stands in the street before its room, or in the hall above its cellar.
+    let lux = mix(told, min(told, probe_volumes.most), probe_volumes.most_known);
     let open = dot(outside.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Its colour is that of the light around the camera, and no part of it is the sky's.
     let grey = vec4<f32>(lux * thought_tint(), 0.0);
     if in_room || lux >= open { return grey; }
-    let sky = mix(outside, at_most(outside, max(probe_volumes.most, lux)), probe_volumes.most_known);
+    let sky = mix(outside, at_most(outside, probe_volumes.most), probe_volumes.most_known);
     return mix(grey, sky, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
 }
 
@@ -112,14 +114,13 @@ fn brightness(light: vec4<f32>) -> f32 { return dot(light.rgb, vec3<f32>(0.2126,
 
 /// What the dark probes of a cell are thought to have at a point, mixed as the light of probes is, so that no cell shows its
 /// edge. Those behind the surface stand in another room or outside and hardly count. `part` is how much of the point is theirs.
-/// `least` is the darkest of the other probes, and 1e9 without any.
-struct Thought { light: vec4<f32>, part: f32, least: f32 }
-fn thought_at(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Thought {
+/// What the others have says nothing here: the darkest of them may stand in the cellar below the floor.
+struct Thought { light: vec4<f32>, part: f32 }
+fn thought_at(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, outside: vec4<f32>) -> Thought {
     let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     var sum = vec4<f32>(0.0);
     var dark = 0.0;
     var all = 0.0;
-    var least = 1.0e9;
     for (var i = 0u; i < 8u; i++) {
         let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
         let c = vec3<u32>(cell) + corner;
@@ -132,14 +133,11 @@ fn thought_at(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, p: vec3<f32>, no
         let front = select(clamp(dot(way, normal) / max(length(way), 1.0e-4) * 4.0, 0.0, 1.0), 1.0, all_zero(normal));
         let counts = shares.x * shares.y * shares.z * front + 1.0e-5;
         all += counts;
-        if place.w < 0.0 {
-            sum += light_until_then(-1.0 - place.w, outside) * counts;
-            dark += counts;
-        } else {
-            least = min(least, brightness(probe_lux_now(index, towards, place.w, outside)));
-        }
+        if place.w >= 0.0 { continue; }
+        sum += light_until_then(-1.0 - place.w, outside) * counts;
+        dark += counts;
     }
-    return Thought(sum / max(dark, 1.0e-9), dark / max(all, 1.0e-9), least);
+    return Thought(sum / max(dark, 1.0e-9), dark / max(all, 1.0e-9));
 }
 fn all_zero(v: vec3<f32>) -> bool { return all(v == vec3<f32>(0.0)); }
 
@@ -428,7 +426,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<
     if found.weight > 0.0 && !dark && seen_share >= HARDLY_SEEN { return found.light / found.weight; }
     var thought: Thought;
     if dark {
-        thought = thought_at(v, cell, grid, p, normal, towards, outside);
+        thought = thought_at(v, cell, grid, p, normal, outside);
         if found.weight > 0.0 { return with_thought(found.light / found.weight, thought); }
     }
     let doubted = light_in_doubt(v, p, normal, towards, outside);
@@ -468,7 +466,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<
         }
     }
     if doubted.weight > 0.0 { return in_doubt; }
-    if dark { return at_most(thought.light, thought.least); }
+    if dark { return thought.light; }
     return vec4<f32>(0.0);
 }
 
@@ -532,7 +530,7 @@ fn volume_air(v: ProbeVolume, p: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     }
     let light = found.light / max(found.weight, 1.0e-9);
     if !dark { return light; }
-    let thought = thought_at(v, cell, grid, p, vec3<f32>(0.0), vec3<f32>(0.57735), outside);
-    if found.weight <= 0.0 { return at_most(thought.light, thought.least); }
+    let thought = thought_at(v, cell, grid, p, vec3<f32>(0.0), outside);
+    if found.weight <= 0.0 { return thought.light; }
     return with_thought(light, thought);
 }

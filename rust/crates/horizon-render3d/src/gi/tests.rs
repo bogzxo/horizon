@@ -30,8 +30,8 @@ fn layouts_match_wgsl() {
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
     check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 44, 48, 2352]);
-    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108]);
-    check(&PASSES[LIGHT], "Answer", size_of::<super::work::Around>(), &[0, 4, 8, 12, 16, 28, 32, 44, 48, 64]);
+    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108, 112]);
+    check(&PASSES[LIGHT], "Answer", size_of::<super::work::GpuAnswer>(), &[0, 4, 8, 12, 16, 28, 32, 44, 48, 64, 160]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
 }
 
@@ -851,27 +851,27 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             };
             places.iter().filter(is_off).count() as f32 * 100.0 / places.len() as f32
         };
-        let after = |first: f32| {
+        let (mut paper, mut stage, board) = room_with_a_board(&rig);
+        let height = stage.world.instances[board].world[1][3];
+        stage.settle(&rig);
+        lift(&rig, &mut stage, board, height + 40.0);
+        bake(&rig, &mut stage);
+        let wanted: Vec<f32> = lux(&rig, &stage, "patch_wanted").iter().map(|lux| lux.dot(LUMA)).collect();
+        // The room as it is without the board, and the places in it that lie behind that.
+        paper.blocks.pop();
+        let camera = stage.world.views[0].camera;
+        let is_behind = |at: &usize| {
+            let place = paper.seen(&camera, stage.targets.size, *at).map_or(Vec3::ZERO, |(.., place)| place);
+            place.cmpgt(Vec3::new(-3.3, -0.1, -4.0)).all() && place.cmplt(Vec3::new(-1.9, 2.4, -3.35)).all()
+        };
+        let places: Vec<usize> = (0..wanted.len()).filter(is_behind).collect();
+        assert!(places.len() > 200, "{} pixels are too few to tell anything", places.len());
+        let mut after = |first: f32| {
             PROBE_FIRST.set(first);
-            let (mut paper, mut stage, board) = room_with_a_board(&rig);
-            let height = stage.world.instances[board].world[1][3];
-            stage.settle(&rig);
-            lift(&rig, &mut stage, board, height + 40.0);
-            bake(&rig, &mut stage);
-            let wanted: Vec<f32> = lux(&rig, &stage, "patch_wanted").iter().map(|lux| lux.dot(LUMA)).collect();
             stage.world.views[0].settings.light_probe_faces = 384;
             lift(&rig, &mut stage, board, height);
             bake(&rig, &mut stage);
             stage.world.views[0].settings.light_probe_faces = few;
-            // The room as it is without the board, and the places in it that lie behind that.
-            paper.blocks.pop();
-            let camera = stage.world.views[0].camera;
-            let is_behind = |at: &usize| {
-                let place = paper.seen(&camera, stage.targets.size, *at).map_or(Vec3::ZERO, |(.., place)| place);
-                place.cmpgt(Vec3::new(-3.3, -0.1, -4.0)).all() && place.cmplt(Vec3::new(-1.9, 2.4, -3.35)).all()
-            };
-            let places: Vec<usize> = (0..wanted.len()).filter(is_behind).collect();
-            assert!(places.len() > 200, "{} pixels are too few to tell anything", places.len());
             lift(&rig, &mut stage, board, height + 40.0);
             let mut frames = 1;
             let each = FRAMES.map(|frame| {
@@ -883,21 +883,22 @@ fn what_stood_at_a_wall_leaves_no_patch() {
                 }
                 [far_off(&stage, &places, &wanted, 1.5, &name), far_off(&stage, &places, &wanted, 4.0, &name)]
             });
-            // What is left would take minutes with so few.
-            stage.world.views[0].settings.light_probe_faces = 384;
-            bake(&rig, &mut stage);
-            let end = far_off(&stage, &places, &wanted, 1.5, &format!("patch_{first}_end"));
-            println!("{:6} first {first}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
-            (each, end)
+            println!("{:6} first {first}: in frames {FRAMES:?} {each:.1?} % off by half and by four times", rig.name);
+            each
         };
         // As it was before, and as it is usual.
         let old = after(0.0);
-        let (each, end) = after(PROBE_FIRST.usual);
+        let each = after(PROBE_FIRST.usual);
         PROBE_FIRST.set(PROBE_FIRST.usual);
-        assert!(old.0[6][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
+        // What is left would take minutes with so few.
+        stage.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut stage);
+        let end = far_off(&stage, &places, &wanted, 1.5, "patch_end");
+        println!("{:6} {end:.1} % at the end", rig.name);
+        assert!(old[6][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {old:?}");
         // At 60 frames a second the first one has faces for three probes only, and more of them light the wall. All at once would be a jolt.
         let [[_, first], rest @ ..] = &each;
-        assert!(*first < old.0[0][1] * 0.5, "the first frame is hardly better than without the repair: {each:?}, {:?}", old.0);
+        assert!(*first < old[0][1] * 0.5, "the first frame is hardly better than without the repair: {each:?}, {old:?}");
         assert!(rest.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
         assert!(each[6..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
     });
@@ -1229,38 +1230,43 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
     });
 }
 
+/// A room of six by eight metres with windows on both sides, and a camera at one end of it.
+fn long_room() -> (Paper, Camera) {
+    let at = |at: [f32; 3], size: [f32; 3]| block(Vec3::from(at) - Vec3::from(size) * 0.5, Vec3::from(at) + Vec3::from(size) * 0.5, WHITE);
+    let mut paper = noon();
+    paper.blocks = vec![
+        at([0.0, -1.3, 0.0], [200.0, 2.0, 200.0]),
+        at([0.0, -0.15, 0.0], [6.6, 0.3, 8.6]),
+        at([0.0, 3.15, 0.0], [6.6, 0.3, 8.6]),
+        at([0.0, 1.5, -4.15], [6.6, 3.0, 0.3]),
+        at([0.0, 1.5, 4.15], [6.6, 3.0, 0.3]),
+        at([-1.6, 0.5, -2.8], [1.0, 1.0, 1.0]),
+        at([1.7, 0.9, -3.0], [0.8, 1.8, 0.8]),
+        at([0.6, 1.0, -1.4], [1.6, 2.0, 0.1]),
+    ];
+    for side in [-3.15, 3.15] {
+        paper.blocks.extend([
+            at([side, 0.4, 0.0], [0.3, 0.8, 8.0]),
+            at([side, 2.6, 0.0], [0.3, 0.8, 8.0]),
+            at([side, 1.5, -2.75], [0.3, 1.4, 2.5]),
+            at([side, 1.5, 2.25], [0.3, 1.4, 3.5]),
+        ]);
+    }
+    // Half a metre larger on each side than the room, as a game makes it out of a component, with its outer probes in the walls.
+    paper.volumes = vec![LightProbeVolume { spacing: 0.8, blend: 0.5, ..volume(Vec3::new(-3.7, -0.6, -4.7), Vec3::new(3.7, 3.6, 4.7)) }];
+    paper.sun = Some((-Vec3::from(sun_from(35.0, 75.0)), Vec3::splat(60_000.0)));
+    let camera = looking(Vec3::new(0.0, 1.6, 3.7), Vec3::new(0.0, 1.3, -4.0));
+    (paper, camera)
+}
+
 /// A room with a window on each side, seen towards the wall at its far end, in a game that has no light from a start before. The probes
 /// at that wall are the last ones that get light. What is seen until then is an estimate. No part of it may be nearly black or far too
-/// bright, it goes over to the light bit by bit, and nothing that the camera sees waits for the probes in the walls and outside. They are
-/// more than those in the room.
+/// bright, and it goes over to the light bit by bit.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_far_wall_of_a_room_is_never_black() {
     Rig::each(module_path!(), "the_far_wall_of_a_room_is_never_black", |rig| {
-        let at = |at: [f32; 3], size: [f32; 3]| block(Vec3::from(at) - Vec3::from(size) * 0.5, Vec3::from(at) + Vec3::from(size) * 0.5, WHITE);
-        let mut paper = noon();
-        paper.blocks = vec![
-            at([0.0, -1.3, 0.0], [200.0, 2.0, 200.0]),
-            at([0.0, -0.15, 0.0], [6.6, 0.3, 8.6]),
-            at([0.0, 3.15, 0.0], [6.6, 0.3, 8.6]),
-            at([0.0, 1.5, -4.15], [6.6, 3.0, 0.3]),
-            at([0.0, 1.5, 4.15], [6.6, 3.0, 0.3]),
-            at([-1.6, 0.5, -2.8], [1.0, 1.0, 1.0]),
-            at([1.7, 0.9, -3.0], [0.8, 1.8, 0.8]),
-            at([0.6, 1.0, -1.4], [1.6, 2.0, 0.1]),
-        ];
-        for side in [-3.15, 3.15] {
-            paper.blocks.extend([
-                at([side, 0.4, 0.0], [0.3, 0.8, 8.0]),
-                at([side, 2.6, 0.0], [0.3, 0.8, 8.0]),
-                at([side, 1.5, -2.75], [0.3, 1.4, 2.5]),
-                at([side, 1.5, 2.25], [0.3, 1.4, 3.5]),
-            ]);
-        }
-        // Half a metre larger on each side than the room, as a game makes it out of a component, with its outer probes in the walls.
-        paper.volumes = vec![LightProbeVolume { spacing: 0.8, blend: 0.5, ..volume(Vec3::new(-3.7, -0.6, -4.7), Vec3::new(3.7, 3.6, 4.7)) }];
-        paper.sun = Some((-Vec3::from(sun_from(35.0, 75.0)), Vec3::splat(60_000.0)));
-        let camera = looking(Vec3::new(0.0, 1.6, 3.7), Vec3::new(0.0, 1.3, -4.0));
+        let (paper, camera) = long_room();
         let mut stage = paper.stage(&rig, camera);
         let size = stage.targets.size;
         let wall: Vec<usize> = (0..(size[0] * size[1]) as usize)
@@ -1342,7 +1348,179 @@ fn the_far_wall_of_a_room_is_never_black() {
         // game stays for longer than this one, so more of the light is there when it comes off.
         assert!((0.3..1.5).contains(&(first / all)), "{first} of {all}");
         assert!(low > 0.1 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
-        assert!(takes.iter().all(|faces| *faces < 13_000), "{takes:?}");
+        // As long as somebody is dark the probes of the room have only had their first two rounds, and the room has about two thirds of its
+        // light. That is four fifths of the brightness on a screen. All first rounds together are 9,360 faces, and the later ones come after.
+        // Release 15 needs 18,054 faces for the wall and 16,458 for the room. Whoever wants to raise this measures that first.
+        assert!(takes.iter().all(|faces| *faces < 19_000), "{takes:?}");
+    });
+}
+
+/// A part of what a camera sees, with its name.
+type Part<'a> = (&'a str, &'a dyn Fn(Vec3) -> bool);
+
+/// How a scene is seen after its cover comes off, first for two seconds after an early end of the cover and then for ten after the usual one.
+/// It comes off early as soon as anybody knows how bright it is around the camera, as on a computer that is busy with something else.
+///
+/// For each time and each part of the scene the least and the most of the light that it has in the end, for all of its pixels together and for
+/// each of 16 x 9 fields of the image that has enough of them, and the most lux of a pixel.
+fn seen_at_its_start<const PARTS: usize>(rig: &Rig, paper: &Paper, camera: Camera, parts: [Part; PARTS]) -> [[[f32; 5]; PARTS]; 2] {
+    let fields_in = |size: [u32; 2]| {
+        parts.map(|(what, those)| {
+            let mut fields: Vec<Vec<usize>> = vec![vec![]; 144];
+            let is_there = |pixel: &usize| paper.seen(&camera, size, *pixel).is_some_and(|(_, _, _, p)| those(p));
+            for pixel in (0..(size[0] * size[1]) as usize).filter(is_there) {
+                let [x, y] = [pixel as u32 % size[0], pixel as u32 / size[0]];
+                fields[(y * 9 / size[1] * 16 + x * 16 / size[0]) as usize].push(pixel);
+            }
+            let all: Vec<usize> = fields.concat();
+            fields.retain(|field| field.len() as u32 > size[0] * size[1] / 144 / 2);
+            assert!(fields.len() > 3, "{what} fills {} fields", fields.len());
+            fields.insert(0, all);
+            fields
+        })
+    };
+    // For each part the most lux, and the mean of all of it and of each field.
+    let on = |stage: &Stage, fields: &[Vec<Vec<usize>>; PARTS]| -> [(f32, Vec<f32>); PARTS] {
+        let lux: Vec<f32> = texels(rig, &stage.targets.indirect[stage.targets.indirect_now]).iter().map(|lux| lux.dot(LUMA)).collect();
+        let mean = |those: &Vec<usize>| those.iter().map(|pixel| lux[*pixel]).sum::<f32>() / those.len() as f32;
+        fields.each_ref().map(|fields| (fields[0].iter().map(|pixel| lux[*pixel]).fold(0.0, f32::max), fields.iter().map(mean).collect()))
+    };
+    let start = |early: bool, frames: u32| {
+        let mut stage = paper.stage(rig, camera);
+        let fields = fields_in(stage.targets.size);
+        stage.world.views[0].settings.light_probe_faces = if early { 6 } else { 64 };
+        stage.world.views[0].covered = true;
+        let mut hidden = 0;
+        let is_ready = |stage: &Stage| match early {
+            true => stage.passes.gi.field.as_ref().is_some_and(|field| field.most[1] > 0.0),
+            false => stage.passes.gi.has_first_light(),
+        };
+        while hidden < 900 && (hidden < 3 || !is_ready(&stage)) {
+            run(rig, &mut stage, 1);
+            hidden += 1;
+        }
+        let dark = stage.passes.gi.probes_dark();
+        stage.world.views[0].covered = false;
+        stage.world.views[0].settings.light_probe_faces = 6;
+        let mut seen = vec![];
+        for frame in 0..=frames {
+            run(rig, &mut stage, 1);
+            // Reading an image back takes longer than drawing it, and after the first seconds nothing comes and goes within 8 frames.
+            if frame < 60 || frame % 8 == 0 || frame % 60 == 0 {
+                seen.push((frame, on(&stage, &fields)));
+            }
+        }
+        let left = stage.passes.gi.probes_dark();
+        println!("{:6} covered for {hidden} frames, {dark} probes dark then, {left} after {frames} more", rig.name);
+        (stage, fields, seen)
+    };
+    let (_, _, early) = start(true, 120);
+    let (mut stage, fields, usual) = start(false, 600);
+    // Both go to the same light, so it is found once.
+    stage.world.views[0].settings.light_probe_faces = 384;
+    bake(rig, &mut stage);
+    let end = on(&stage, &fields).map(|(_, end)| end);
+    let ends = |shares: &[f32]| shares.iter().fold([f32::INFINITY, 0.0], |[a, b], share| [share.min(a), share.max(b)]);
+    [("after an early end", early), ("as usual", usual)].map(|(when, seen)| {
+        std::array::from_fn(|part| {
+            let what = parts[part].0;
+            let (mut whole, mut each, mut most) = ([f32::INFINITY, 0.0], [f32::INFINITY, 0.0], 0.0f32);
+            for (at, now) in &seen {
+                let (lux, now) = &now[part];
+                // A tenth of a lux keeps a place that has none in the end out of the shares.
+                let shares: Vec<f32> = now.iter().zip(&end[part]).map(|(now, end)| (now + 0.1) / (end + 0.1)).collect();
+                let [low, high] = ends(&shares[1..]);
+                if [0, 60, 120, 300, 600].contains(at) {
+                    println!("{:6} {what}, frame {at}: {:.2} of the light, the fields {low:.2} to {high:.2}, {lux:.0} lux at most", rig.name, shares[0]);
+                }
+                (whole, each) = ([whole[0].min(shares[0]), whole[1].max(shares[0])], [each[0].min(low), each[1].max(high)]);
+                most = most.max(*lux);
+            }
+            let ([low, high], [dark, bright], end) = (whole, each, end[part][0]);
+            println!("{:6} {what} {when}: {low:.2} to {high:.2} of {end:.0} lux, the fields {dark:.2} to {bright:.2}, {most:.0} lux at most", rig.name);
+            [low, high, dark, bright, most]
+        })
+    })
+}
+
+/// In the room of six by eight metres, whichever way the camera looks.
+fn is_in_long_room(p: Vec3) -> bool {
+    p.x.abs() < 3.1 && p.z.abs() < 4.1 && (-0.1..3.1).contains(&p.y)
+}
+
+/// No part of a room is nearly black or far too bright when its cover comes off, nor at any time after it.
+fn looks_like_itself(rig: &Rig, what: &str, (paper, camera): (Paper, Camera), those: impl Fn(Vec3) -> bool) {
+    let found = seen_at_its_start(rig, &paper, camera, [(what, &those)]);
+    // When the cover comes off early only a few probes have light, and those have none of what the walls send back.
+    for ([[low, high, dark, bright, _]], [least, darkest]) in found.into_iter().zip([[0.2, 0.05], [0.3, 0.1]]) {
+        assert!(low > least && high < 1.6 && dark > darkest && bright < 3.0, "{what} has {low} to {high}, and its fields {dark} to {bright}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_room_starts_as_itself_from_end_to_end() {
+    Rig::each(module_path!(), "a_room_starts_as_itself_from_end_to_end", |rig| looks_like_itself(&rig, "the far end", long_room(), is_in_long_room));
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_room_starts_as_itself_beside_its_windows() {
+    let room = (long_room().0, looking(Vec3::new(2.4, 1.6, 1.5), Vec3::new(-3.0, 1.2, -1.0)));
+    Rig::each(module_path!(), "a_room_starts_as_itself_beside_its_windows", |rig| looks_like_itself(&rig, "the window side", room, is_in_long_room));
+}
+
+/// The camera stands in the sun and sees a part of the room through its window.
+fn before_the_window() -> (Paper, Camera) {
+    let (mut paper, _) = long_room();
+    paper.volumes = vec![LightProbeVolume { spacing: 0.8, blend: 0.5, ..volume(Vec3::new(-9.0, -0.6, -4.7), Vec3::new(3.7, 3.6, 4.7)) }];
+    (paper, looking(Vec3::new(-5.5, 1.6, -0.5), Vec3::new(0.0, 1.4, -0.5)))
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_room_starts_as_itself_seen_from_outside() {
+    Rig::each(module_path!(), "a_room_starts_as_itself_seen_from_outside", |rig| {
+        let is_outside = |p: Vec3| !is_in_long_room(p) && p.x < -3.0 && p.x > -8.0;
+        let (paper, camera) = before_the_window();
+        let parts: [Part; 2] = [("the street", &is_outside), ("the room behind the window", &is_in_long_room)];
+        for [street, room] in seen_at_its_start(&rig, &paper, camera, parts) {
+            assert!(street[0] > 0.5 && street[1] < 1.6, "{street:?}");
+            // Nobody in the street knows how dark the room is, so it has the light of the sky until its own probes are lit.
+            assert!(room[0] > 0.3 && room[1] < 6.0, "{room:?}");
+        }
+    });
+}
+
+/// A hall under the open sky, a cellar below it and a room with a lamp far away, all in one volume.
+fn hall_and_cellar() -> Paper {
+    let mut paper = noon();
+    let (hall, cellar) =
+        ((Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0)), (Vec3::new(-3.0, -3.0, -3.0), Vec3::new(3.0, -0.3, 3.0)));
+    paper.blocks = walls(cellar.0, cellar.1, 0.3);
+    // The hall has no roof.
+    paper.blocks.extend(walls(hall.0, hall.1, 0.3).into_iter().enumerate().filter(|(at, _)| *at != 1).map(|(_, wall)| wall));
+    let lamp_room = (Vec3::new(-3.0, -3.0, 18.0), Vec3::new(3.0, 0.0, 24.0));
+    paper.blocks.extend(walls(lamp_room.0, lamp_room.1, 0.3));
+    paper.lamps = vec![(Vec3::new(0.5, -0.8, 21.0), Vec3::new(900.0, 700.0, 400.0))];
+    paper.volumes = vec![LightProbeVolume { spacing: 1.4, ..volume(Vec3::new(-3.5, -3.5, -3.5), Vec3::new(3.5, 3.5, 24.5)) }];
+    paper
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_cellar_starts_dark_below_a_bright_hall() {
+    Rig::each(module_path!(), "a_cellar_starts_dark_below_a_bright_hall", |rig| {
+        let paper = hall_and_cellar();
+        let camera = looking(Vec3::new(2.4, -1.2, 2.4), Vec3::new(-2.0, -2.2, -2.0));
+        let found = seen_at_its_start(&rig, &paper, camera, [("the cellar", &|p| p.y < -0.2)]).map(|[[.., most]]| most);
+        assert!(found.iter().all(|most| *most < 20.0), "{found:?} lux");
+        // The camera in the hall sees none of the dark below it.
+        let camera = looking(Vec3::new(2.4, 1.6, 2.4), Vec3::new(-2.0, 0.4, -2.0));
+        let above = seen_at_its_start(&rig, &paper, camera, [("the hall", &|p| p.y > -0.1)]);
+        for [[low, high, dark, bright, _]] in above {
+            assert!(low > 0.3 && high < 1.6 && dark > 0.1 && bright < 3.0, "{low} to {high}, and its fields {dark} to {bright}");
+        }
     });
 }
 
@@ -1353,16 +1531,7 @@ fn the_far_wall_of_a_room_is_never_black() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_room_around_the_camera_is_lit_first() {
     Rig::each(module_path!(), "the_room_around_the_camera_is_lit_first", |rig| {
-        let mut paper = noon();
-        let (hall, cellar) =
-            ((Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0)), (Vec3::new(-3.0, -3.0, -3.0), Vec3::new(3.0, -0.3, 3.0)));
-        paper.blocks = walls(cellar.0, cellar.1, 0.3);
-        // The hall has no roof.
-        paper.blocks.extend(walls(hall.0, hall.1, 0.3).into_iter().enumerate().filter(|(at, _)| *at != 1).map(|(_, wall)| wall));
-        let lamp_room = (Vec3::new(-3.0, -3.0, 18.0), Vec3::new(3.0, 0.0, 24.0));
-        paper.blocks.extend(walls(lamp_room.0, lamp_room.1, 0.3));
-        paper.lamps = vec![(Vec3::new(0.5, -0.8, 21.0), Vec3::new(900.0, 700.0, 400.0))];
-        paper.volumes = vec![LightProbeVolume { spacing: 1.4, ..volume(Vec3::new(-3.5, -3.5, -3.5), Vec3::new(3.5, 3.5, 24.5)) }];
+        let paper = hall_and_cellar();
         let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32;
         let most = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
         for (name, from, to) in [
@@ -2306,14 +2475,13 @@ fn shade_is_never_black_when_probes_are_turned_on() {
     });
 }
 
-/// A long street begins in an editor, which has no cover, and twice in a game behind its cover, with no light at all and with what
-/// an editor had found around a camera at the other end. The cover comes off far too early, as on a slow computer. Nothing may be
-/// black, and the probes around the camera of the game are the next ones that get light. A lift that never rests is in one of
-/// them, and all probes get light all the same.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn what_has_no_light_yet_is_not_black() {
-    Rig::each(module_path!(), "what_has_no_light_yet_is_not_black", |rig| {
+/// How a long street begins. In an editor it has no cover, and in a game the cover comes off far too early, as on a slow computer. Nothing may
+/// be black. Each case is a test of its own, so that they can run beside each other.
+///
+/// With `kept` the game goes on from what an editor had found around a camera at the other end, and the probes around its own camera are the
+/// next ones that get light.
+fn a_street_begins(test: &str, cover: usize, moves: bool, kept: bool) {
+    Rig::each(module_path!(), test, |rig| {
         let (mut paper, _) = street();
         let ends = [-22.0, 22.0].map(Vec3::splat).map(|v| v * Vec3::X);
         paper.blocks = vec![block(Vec3::new(-24.0, -1.0, -5.0), Vec3::new(24.0, 0.0, 5.0), WHITE)];
@@ -2329,67 +2497,94 @@ fn what_has_no_light_yet_is_not_black() {
             let tenth = all.len() / 10;
             all[..tenth].iter().sum::<f32>() / tenth as f32
         };
-        let start = |files: &std::sync::Arc<dyn crate::LightStore>, end: Vec3| {
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let start = |end: Vec3| {
             let mut stage = paper.stage(&rig, at(end));
-            keep_in(&mut stage, files);
+            keep_in(&mut stage, &files);
             let settings = &mut stage.world.views[0].settings;
             (settings.light_probe_faces, settings.taa, settings.auto_exposure) = (6, false, false);
             stage
         };
-        let files = || -> std::sync::Arc<dyn crate::LightStore> { std::sync::Arc::new(Files::default()) };
-        let editor = files();
-        let mut first = start(&editor, ends[0]);
-        for _ in 0..2_000 {
-            run(&rig, &mut first, 1);
-            if first.passes.gi.has_first_light() {
-                break;
-            }
-        }
-        let dark = first.passes.gi.probes_dark();
-        super::save_now(&mut first.passes, &rig.gpu, &first.world);
-        drop(first);
-        for (name, files, begun, cover) in
-            [("no cover", files(), 0, 0), ("a lift", files(), 0, 0), ("nothing", files(), 0, 12), ("half of it", editor, dark, 12)]
-        {
-            let mut stage = start(&files, ends[1]);
-            stage.world.views[0].covered = cover > 0;
-            // The first frames have neither walls nor shadows.
-            run(&rig, &mut stage, cover.max(3));
-            let light = stage.passes.gi.has_first_light();
-            stage.world.views[0].covered = false;
-            let mut least = (f32::INFINITY, 0);
-            let mut frames = 0;
-            let height = stage.world.instances[lift as usize].world[1][3];
-            while frames < 6_000 && stage.passes.gi.is_starting() {
-                if name == "a lift" {
-                    stage.world.instances[lift as usize].world[1][3] = height + 2.0 - 2.0 * (frames as f32 * 0.03).cos();
-                    stage.world.moved = vec![lift..lift + 1];
-                    stage.world.epoch += 1;
-                }
-                run(&rig, &mut stage, 1);
-                stage.world.moved.clear();
-                frames += 1;
-                let now = shade(&stage);
-                if now < least.0 {
-                    least = (now, frames);
+        let mut begun = 0;
+        if kept {
+            let mut first = start(ends[0]);
+            for _ in 0..2_000 {
+                run(&rig, &mut first, 1);
+                if first.passes.gi.has_first_light() {
+                    break;
                 }
             }
-            assert!(!stage.passes.gi.is_starting(), "{} are dark after {frames} frames with {name}", stage.passes.gi.probes_dark());
-            // Once the lift stands still all that see it are drawn once more.
-            stage.world.views[0].settings.light_probe_faces = 384;
-            run(&rig, &mut stage, 100);
-            bake(&rig, &mut stage);
-            let after = shade(&stage);
-            println!(
-                "{:6} with {name}: {begun} dark at first, the shade has {after:.3} in the end and at least {:.3}, in frame {} of {frames}",
-                rig.name, least.0, least.1
-            );
-            assert!(!light && frames > 60, "the cover was there until the first light, so this tells nothing");
-            // Its light may be half of what it gets in the end, as if there were no probes, but no less.
-            assert!(least.0 > after * 0.5, "{least:?} of {after}");
+            begun = first.passes.gi.probes_dark();
+            super::save_now(&mut first.passes, &rig.gpu, &first.world);
+            assert!(begun > 0, "the editor was through with all of it");
         }
-        assert!(dark > 0, "the editor was through with all of it");
+        let mut stage = start(ends[1]);
+        stage.world.views[0].covered = cover > 0;
+        // The first frames have neither walls nor shadows.
+        run(&rig, &mut stage, cover.max(3));
+        let light = stage.passes.gi.has_first_light();
+        stage.world.views[0].covered = false;
+        let mut least = (f32::INFINITY, 0);
+        let mut frames = 0;
+        let height = stage.world.instances[lift as usize].world[1][3];
+        while frames < 6_000 && stage.passes.gi.is_starting() {
+            if moves {
+                stage.world.instances[lift as usize].world[1][3] = height + 2.0 - 2.0 * (frames as f32 * 0.03).cos();
+                stage.world.moved = vec![lift..lift + 1];
+                stage.world.epoch += 1;
+            }
+            run(&rig, &mut stage, 1);
+            stage.world.moved.clear();
+            frames += 1;
+            // The light of a probe comes in over 20 frames and a pixel asks for it every 8, so after the first ones no dark moment is
+            // over sooner than that. Reading an image back takes longer than drawing it.
+            if frames > 120 && frames % 8 != 0 {
+                continue;
+            }
+            let now = shade(&stage);
+            if now < least.0 {
+                least = (now, frames);
+            }
+        }
+        assert!(!stage.passes.gi.is_starting(), "{} are dark after {frames} frames", stage.passes.gi.probes_dark());
+        // Once the lift stands still all that see it are drawn once more.
+        stage.world.views[0].settings.light_probe_faces = 384;
+        run(&rig, &mut stage, 100);
+        bake(&rig, &mut stage);
+        let after = shade(&stage);
+        println!(
+            "{:6} {begun} dark at first, the shade has {after:.3} in the end and at least {:.3}, in frame {} of {frames}",
+            rig.name, least.0, least.1
+        );
+        assert!(!light && frames > 60, "the cover was there until the first light, so this tells nothing");
+        // Its light may be half of what it gets in the end, as if there were no probes, but no less.
+        assert!(least.0 > after * 0.5, "{least:?} of {after}");
     });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black_without_a_cover() {
+    a_street_begins("what_has_no_light_yet_is_not_black_without_a_cover", 0, false, false);
+}
+
+/// The lift never rests, and all probes get light all the same.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black_beside_a_lift() {
+    a_street_begins("what_has_no_light_yet_is_not_black_beside_a_lift", 0, true, false);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black_in_a_game() {
+    a_street_begins("what_has_no_light_yet_is_not_black_in_a_game", 12, false, false);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black_with_light_from_an_editor() {
+    a_street_begins("what_has_no_light_yet_is_not_black_with_light_from_an_editor", 12, false, true);
 }
 
 /// How bright each pixel of the picture was at most while probes were dark, as an eye sees it, with all that is mirrored. The light

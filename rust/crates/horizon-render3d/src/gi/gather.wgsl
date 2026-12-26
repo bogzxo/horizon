@@ -1,13 +1,14 @@
 // gather.wgsl: from the six faces around a probe to what is kept of it (plan section 7.3). `faces` is what face.wgsl wrote.
-struct Gather {                       // 112 bytes, uniform
+struct Gather {                       // 176 bytes, uniform
     to_world: mat3x4<f32>,            // from the grid, as in gi.wgsl
     moved: vec3<f32>, first: u32,     // how far the probe is from its place in the grid; the first of its volume
     counts: vec3<u32>, index: u32,    // probes along each axis; its own number
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
     // A bit for each part of the light that there is, see shares.rs, and how much each of them counts now, a byte for each.
     held: u32, counts_now: u32, pad0: u32, pad1: u32,
+    eyes: array<vec4<f32>, 4>,        // from the probe to the cameras, with a 1 behind those that there are
 }
-struct Answer {                       // 160 bytes
+struct Answer {                       // 208 bytes
     // Share of directions with backs; distance of the nearest back and front.
     // Red, green and blue are the colour of all light, as if what shines were white. The largest of them is the part of the light
     // that is sent back by what it sees, the sky among it.
@@ -17,6 +18,9 @@ struct Answer {                       // 160 bytes
     light: vec4<f32>,                 // of each part, the mean from everywhere, any unit
     // How far it sees at most in each of 16 pieces of each face, four to a word. See `code_of`.
     far: array<u32, 24>,
+    // A bit for each place up to `TELLS` away along each axis: whether nothing stands between the probe and that place, no pane either.
+    // After those one for each camera.
+    sees: array<u32, 12>,
 }
 @group(0) @binding(0) var<uniform> gather: Gather;
 @group(0) @binding(1) var<storage, read> faces: array<f32>;
@@ -174,6 +178,7 @@ var<workgroup> found: array<vec3<f32>, 64>;      // backs, nearest back, nearest
 var<workgroup> pixels: array<vec2<u32>, 64>;
 var<workgroup> nearest: vec3<f32>;               // the same of all
 var<workgroup> farthest: array<atomic<u32>, 96>; // of each piece of the faces
+var<workgroup> seen: array<atomic<u32>, 12>;     // `Answer::sees`
 
 /// A distance in a byte, which grows by 4.4 % from one to the next. It is rounded up. 255 is 3 km and everything beyond.
 fn code_of(distance: f32) -> u32 {
@@ -185,6 +190,26 @@ fn way_of(pixel: u32) -> vec3<f32> {
     let at = vec2<u32>(pixel % SIDE, pixel / SIDE % SIDE);
     let flat_ = (vec2<f32>(at) + 0.5) / f32(SIDE) * 2.0 - 1.0;
     return forward_of(face) + cross(forward_of(face), up_of(face)) * flat_.x - up_of(face) * flat_.y;
+}
+
+/// `TELLS` in work.rs, and the places along each side of the cube around the probe.
+const TELLS = 3u;
+const AROUND = TELLS * 2u + 1u;
+/// The bit of the first camera. All four are in the last word that is used.
+const EYES = AROUND * AROUND * AROUND;
+/// Whether the probe sees the place of another one, which is where that stands before it is moved.
+fn sees_place(number: u32) -> bool {
+    let to = vec3<f32>(vec3<u32>(number, number / AROUND, number / (AROUND * AROUND)) % vec3<u32>(AROUND)) - f32(TELLS);
+    return is_open(vec4<f32>(to, 0.0) * gather.to_world - gather.moved);
+}
+/// Whether nothing stands between the probe and what lies this way from it, no pane either.
+fn is_open(way: vec3<f32>) -> bool {
+    let far = length(way) * 1.005 + 0.005;
+    return far <= reach(way, 0u) && far <= reach(way, PANES);
+}
+fn sees_eye(number: u32) -> bool {
+    let eye = gather.eyes[number];
+    return eye.w > 0.0 && (length(eye.xyz) < 0.01 || is_open(eye.xyz));
 }
 
 /// Between two walls a probe is as far from one as from the other, and rounding would say which of them is the nearest. So of
@@ -222,6 +247,11 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
         } else if distance <= mine.z * AS_NEAR { at.y = min(at.y, pixel); }
     }
     pixels[local] = at;
+    for (var number = local; number < AROUND * AROUND * AROUND; number += 64u) {
+        // Its own place is no way at all.
+        if number != AROUND * AROUND * AROUND / 2u && sees_place(number) { atomicOr(&seen[number >> 5u], 1u << (number & 31u)); }
+    }
+    if local < 4u && sees_eye(local) { atomicOr(&seen[EYES >> 5u], 1u << ((EYES & 31u) + local)); }
     workgroupBarrier();
     if local != 0u { return; }
     for (var i = 1u; i < 64u; i++) { at = min(at, pixels[i]); }
@@ -266,4 +296,5 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
         answers[slot].far[word] = atomicLoad(&farthest[first]) | (atomicLoad(&farthest[first + 1u]) << 8u)
             | (atomicLoad(&farthest[first + 2u]) << 16u) | (atomicLoad(&farthest[first + 3u]) << 24u);
     }
+    for (var word = 0u; word < 12u; word++) { answers[slot].sees[word] = atomicLoad(&seen[word]); }
 }

@@ -352,8 +352,8 @@ struct Turns {
     groups: [wgpu::BindGroup; 2],
     /// Which of them the last frame had. While the camera stands still it stays the same.
     now: usize,
-    /// That frame, and where its camera was.
-    last: Option<(u32, Camera)>,
+    /// That frame, where its camera was, and whether it was behind a cover.
+    last: Option<(u32, Camera, bool)>,
 }
 
 pub struct Gi {
@@ -657,10 +657,14 @@ impl Gi {
         volumes.tell(&field.jumps, ctx.view.camera.position);
         if let Some(turns) = &mut view.turns {
             let camera = ctx.view.camera;
-            let last = turns.last.replace((ctx.frame, camera)).filter(|(at, _)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);
-            let still = last.is_some_and(|(_, before)| before == camera);
-            // No pixel can wait for its turn when all light is another one, as in a flash.
-            volumes.goes_on = if field.steps { 0.0 } else if still { 2.0 } else { f32::from(last.is_some()) };
+            let covered = ctx.view.covered;
+            let last = turns.last.replace((ctx.frame, camera, covered)).filter(|(at, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);
+            let still = last.is_some_and(|(_, before, _)| before == camera);
+            // No pixel can wait for its turn when all light is another one, as in a flash. Behind a cover the first light comes in at once and
+            // at any time. If the cover came off right after it, the room would be seen as bright as the sky for some frames. So all of them
+            // ask in the first frame without a cover too, for the light of the last one behind it was from before.
+            let was_covered = last.is_some_and(|(_, _, covered)| covered);
+            volumes.goes_on = if field.steps || covered || was_covered { 0.0 } else if still { 2.0 } else { f32::from(last.is_some()) };
             if !still {
                 turns.now ^= 1;
             }
