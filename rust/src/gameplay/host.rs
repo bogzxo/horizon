@@ -3855,7 +3855,7 @@ impl GameplayHost {
     /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
     /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
     /// which its time ends was in time.
-    pub(super) fn deliver_started(&mut self) -> Result<(), Halt> {
+    fn deliver_started(&mut self) -> Result<(), Halt> {
         while self.vm.deliver_started() {
             let ran = self.resume_tasks();
             self.or_later(ran, || Todo::Started)?;
