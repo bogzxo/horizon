@@ -3107,7 +3107,6 @@ fn a_component_that_says_it_stays_as_it_is_does() {
 #[test]
 fn the_character_controller_plays_the_same_on_every_tier() {
     use horizon::gameplay::build_native_image_for;
-    use std::rc::Rc;
 
     let files = Files::course();
     let build = build_native_image_for(&files.project()).unwrap();
@@ -3134,7 +3133,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
     let vm = on_the_vm(files.project(), Some(files.assets(COURSE)));
     let world = play_layer("VM", vm, aot.world);
     let mut jit = from_image(files.project(), Some(files.assets(COURSE)));
-    let module = hidl_native::JitModule::compile(Rc::new(jit.vm().program().clone())).unwrap();
+    let module = hidl_native::JitModule::compile(jit.vm().shared_program().clone()).unwrap();
     assert!(module.install(jit.vm_mut()));
     play_layer("JIT", jit, world);
 }
@@ -3447,7 +3446,7 @@ fn the_cost_of_a_controller_tick() {
         let from_image =
             |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
         let mut jit = boot(&files, COURSE, from_image);
-        let program = std::rc::Rc::new(jit.host.vm().program().clone());
+        let program = jit.host.vm().shared_program().clone();
         assert!(hidl_native::JitModule::compile(program).unwrap().install(jit.host.vm_mut()));
         games.extend([("JIT", jit), ("AOT", boot(&files, COURSE, from_image))]);
     }

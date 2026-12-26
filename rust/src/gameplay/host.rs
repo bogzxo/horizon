@@ -2853,7 +2853,7 @@ impl GameplayHost {
         }
         #[cfg(feature = "nanite")]
         if self.is_3d {
-            let result = self.carry_out(world, &changed);
+            let result = self.carry_out_3d(world, &changed);
             self.trap(result, "requests", None)?;
         }
         self.touched.changed = changed;
@@ -2930,7 +2930,7 @@ impl GameplayHost {
 
     /// Does what the scripts asked for through the functions of the views of these entities.
     #[cfg(feature = "nanite")]
-    fn carry_out(&mut self, world: &mut World, changed: &[EntityId]) -> Result<(), Trap> {
+    fn carry_out_3d(&mut self, world: &mut World, changed: &[EntityId]) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
         if let Some(asked) = heap.object(self.globals.input)?.get("_capture")
             && let Value::Bool(on) = *asked
