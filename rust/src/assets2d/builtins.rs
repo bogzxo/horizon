@@ -586,7 +586,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
     .bool("Active", |s| s.active, |s, v| s.active = v)
     .text("Follow", |s| s.follow(), |s, v| s.set_follow(v))
     .vec2(
-        "At",
+        "Position",
         |s| s.camera.position,
         |s, v| s.camera.position = v,
     )
@@ -648,7 +648,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
         |s, v| s.controller.shake_frequency = v,
     )
     .attach(|world, id, props| {
-        if props::find(props, "At").is_none()
+        if props::find(props, "Position").is_none()
             && let Some(transform) = world.transform(id)
             && let Some(camera) = world.get_mut::<Camera2DControllerComponent>(id)
         {
