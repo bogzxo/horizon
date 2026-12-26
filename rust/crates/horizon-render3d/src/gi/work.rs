@@ -199,9 +199,12 @@ impl Saw {
 /// Whether a probe with such a sight sees the place that is so many probes away from its own.
 fn sees_place(sees: &Sees, to: IVec3) -> bool {
     let (tells, side) = (TELLS as i32, TELLS as usize * 2 + 1);
+    if to.abs().max_element() > tells {
+        return false;
+    }
     let at = (to + tells).to_array().map(|at| at as usize);
     let number = at[0] + side * (at[1] + side * at[2]);
-    to.abs().max_element() <= tells && sees[number / 32] >> (number % 32) & 1 == 1
+    sees[number / 32] >> (number % 32) & 1 == 1
 }
 
 /// What a probe has around it.
