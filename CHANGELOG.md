@@ -29,6 +29,7 @@ What a game or a program has to change when it takes a new version of the engine
 ### Known faults
 
 - At the very first start of a scene a room that is seen from the street through its window can be up to three and a half times too bright for 4 to 8 seconds.
+- In a closed dark room with light probes a little daylight can show for a few seconds where something moves close to a wall.
 
 ## Release 15, 26 December 2026
 
