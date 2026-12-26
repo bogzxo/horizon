@@ -93,18 +93,31 @@ const DROPS: [f32; 2] = [0.3, 0.9];
 const ASIDE: f32 = 0.6;
 /// Radians by which their elbows stay bent.
 const ELBOW: f32 = 0.4;
-/// How far the knees of somebody who goes limp bend, how far their thighs go to the front and out to the side, in radians,
-/// and in how many seconds.
-const KNEEL: [f32; 3] = [1.9, 1.0, 0.25];
+/// How far the knees of somebody who goes limp bend and how far their thighs go to the front, in radians, and in how many
+/// seconds.
+const KNEEL: [f32; 2] = [1.9, 1.0];
 const GIVES: f32 = 0.3;
 /// How much of that the other leg does. Nobody goes down on both knees at once.
-const OTHER: f32 = 0.6;
+const OTHER: f32 = 0.8;
 /// Only a leg gives way that stands under somebody: how much of its length goes down, and how far the ground is from the foot
 /// at most, against that length.
 const STANDS: f32 = 0.6;
 const NEAR_GROUND: f32 = 0.1;
 /// Seconds after which no leg begins with that any more. Who runs has both feet in the air for a moment.
 const LATEST: f32 = 1.0;
+/// How well legs grip, against the rest of the figure. Thighs that lean stand by friction alone, up to the angle whose tangent
+/// it is. With 0.6 on legs as well somebody who fell over their knees stayed on them, with the hips 46 cm above the ground.
+const GRIP: f32 = 0.25;
+/// Whoever lies over their knees slides down from them: between which heights of the hip above the knee the legs begin to
+/// stretch and do it as hard as they gave way, in lengths of a leg, and until how many seconds after the fall. A few models
+/// stay up without it, since their hips bend as far as they go there.
+const STEEP: [f32; 2] = [0.15, 0.3];
+const FLAT: f32 = 2.5;
+/// Metres a second at which the hips go up when the legs stretch no more. They shall slide away below somebody and lift nobody:
+/// a giant of five metres stood up on one leg by it for half a second.
+const LIFTS: f32 = 0.3;
+/// Radians from the middle of what a hip can do back to where the thigh goes on along the trunk.
+const BACK: f32 = 0.6;
 const TURNS: [JointAxis; 3] = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
 const LEANS: JointAxesMask = JointAxesMask::ANG_Y.union(JointAxesMask::ANG_Z);
 /// A part right where a push hits gets faster by so many times more than one that is far away, and a part so many metres
@@ -224,6 +237,8 @@ struct Leg {
     /// The thigh and the shin, and how they shall be turned as seen from their parents.
     parts: [u8; 2],
     bent: [Quat; 2],
+    /// The same for one that is stretched.
+    flat: [Quat; 2],
     /// Where the shin ends, as seen from itself, and how long the whole leg is.
     ankle: Vec3,
     long: f32,
@@ -305,6 +320,11 @@ pub struct Ragdoll {
     legs: [Option<Leg>; 2],
     /// Seconds since it fell.
     age: f32,
+    /// Whether the shoulders were above the hips when it fell. Who lies already and goes limp again stays as they lie.
+    was_up: bool,
+    /// Whether somebody slides down from their knees. It is worked out before each step.
+    #[serde(skip)]
+    slides: bool,
     rest: Rest,
     /// Where the parts were before this step. Nobody needs it between two steps.
     #[serde(skip)]
@@ -461,12 +481,34 @@ impl Ragdoll {
     fn kneel(&self, bodies: &RigidBodySet) -> [Option<Reach>; 4] {
         let mut reaches = [None; 4];
         let legs = self.legs.iter().flatten().filter(|leg| self.buckle > 0.0 && leg.stands && leg.given < GIVES);
-        let legs = legs.flat_map(|leg| leg.parts.into_iter().zip(leg.bent));
-        for (reach, (part, wanted)) in reaches.iter_mut().zip(legs) {
+        let bends = legs.flat_map(|leg| leg.parts.into_iter().zip(leg.bent).map(|(part, wanted)| (part, wanted, self.buckle)));
+        let slides = self.legs.iter().flatten().filter_map(|leg| Some((leg, self.slides(bodies, leg)?)));
+        let slides = slides.flat_map(|(leg, strength)| {
+            leg.parts.into_iter().zip(leg.flat).map(move |(part, wanted)| (part, wanted, strength))
+        });
+        for (reach, (part, wanted, strength)) in reaches.iter_mut().zip(bends.chain(slides)) {
             let part = usize::from(part);
-            *reach = Some(Reach { part, wanted, strength: self.buckle, load: self.load(bodies, part) });
+            *reach = Some(Reach { part, wanted, strength, load: self.load(bodies, part) });
         }
         reaches
+    }
+
+    /// How hard a leg stretches below somebody who lies over their knees: the trunk is down, the thigh stands on the knee, and
+    /// the shin lies on the ground.
+    fn slides(&self, bodies: &RigidBodySet, leg: &Leg) -> Option<f32> {
+        if !self.was_up || self.age > FLAT || leg.stands && leg.given < GIVES {
+            return None;
+        }
+        let place = |part: u8| Some(bodies.get(self.parts.get(usize::from(part))?.body)?.position());
+        let at = |part: u8| place(part).map(|place| vec3(place.translation));
+        let shoulder = at(self.arms.iter().flatten().next()?.upper)?;
+        let (hip, knee) = (at(leg.parts[0])?, at(leg.parts[1])?);
+        let ankle = knee + quat(place(leg.parts[1])?.rotation) * leg.ankle;
+        let steep = ((hip.y - knee.y) / leg.long - STEEP[0]) / (STEEP[1] - STEEP[0]);
+        let lies = shoulder.y < hip.y + 0.1 * leg.long && ankle.y > knee.y - 0.1 * leg.long;
+        let up = bodies.get(self.parts.first()?.body)?.linvel().y;
+        let stays = 1.0 - (up / LIFTS).clamp(0.0, 1.0);
+        Some(self.buckle * steep.min(1.0) * stays).filter(|strength| lies && *strength > 0.0)
     }
 
     /// How many times as hard it is to turn a part about where it hangs, with everything that hangs on it, as rapier takes it
@@ -640,31 +682,29 @@ fn legs(parts: &[RagdollPart3D], legs: [Option<(u8, u8)>; 2]) -> [Option<Leg>; 2
     });
     let knee = |number: usize| legs[number].map_or(-1.0, |(.., bent)| bent);
     let first = usize::from(knee(1) > knee(0));
-    let places = legs.map(|leg| leg.map(|(_, [_, thigh, _], ..)| thigh.position));
     std::array::from_fn(|number| {
         let ((upper, lower), [hips, thigh, shin], axis, [from, to], bent) = legs[number]?;
         let share = if number == first { 1.0 } else { OTHER };
-        // As seen from the hips. Out is away from the other leg.
-        let inside = hips.rotation.inverse();
-        let held = (inside * thigh.rotation).normalize();
-        let (along, front) = match thigh.bend {
-            Bend3D::Ball { along, front, .. } => (held * along, thigh.rest * front),
+        // As seen from the hips.
+        let held = (hips.rotation.inverse() * thigh.rotation).normalize();
+        let (along, front, rests) = match thigh.bend {
+            Bend3D::Ball { along, front, .. } => (held * along, thigh.rest * front, thigh.rest * along),
             Bend3D::Hinge { .. } => return None,
         };
-        let aside = places[1 - number].map_or(Vec3::ZERO, |other| (inside * (thigh.position - other)).normalize_or_zero());
-        let to_front = along.normalize_or(Vec3::NEG_Y).rotate_towards(front.normalize_or(Vec3::NEG_Z), KNEEL[1] * share);
-        let points = (to_front + aside * (KNEEL[2] * share).tan()).normalize_or(to_front);
+        let points = along.normalize_or(Vec3::NEG_Y).rotate_towards(front.normalize_or(Vec3::NEG_Z), KNEEL[1] * share);
         let knee = (KNEEL[0] * share).max(bent).clamp(from.min(to), to.max(from));
+        let thigh_to = |points: Vec3| (Quat::from_rotation_arc(along.normalize_or(Vec3::NEG_Y), points) * held).normalize();
+        let straight = rests.normalize_or(Vec3::NEG_Y).rotate_towards(front.normalize_or(Vec3::NEG_Z), -BACK);
+        let shin_now = thigh.rotation.inverse() * shin.rotation;
+        let shin_to = |knee: f32| (shin_now * Quat::from_axis_angle(axis, knee - bent)).normalize();
         Some(Leg {
             parts: [upper, lower],
             ankle: shin.ends[1],
             long: thigh.position.distance(shin.position) + shin.ends[1].length(),
             stands: false,
             given: 0.0,
-            bent: [
-                (Quat::from_rotation_arc(along.normalize_or(Vec3::NEG_Y), points) * held).normalize(),
-                ((thigh.rotation.inverse() * shin.rotation) * Quat::from_axis_angle(axis, knee - bent)).normalize(),
-            ],
+            bent: [thigh_to(points), shin_to(knee)],
+            flat: [thigh_to(straight), shin_to(0.0f32.clamp(from.min(to), to.max(from)))],
         })
     })
 }
@@ -715,6 +755,10 @@ impl State {
             Default::default(),
         );
         let mut parts: Vec<Part> = Vec::with_capacity(setup_parts.len());
+        let on = |firsts: Vec<u8>| setup_parts.iter().enumerate().fold(0u32, |all, (at, part)| {
+            all | u32::from(firsts.contains(&(at as u8)) || part.parent.is_some_and(|parent| all >> parent & 1 == 1)) << at
+        });
+        let on_legs = on(setup.legs.iter().flatten().map(|leg| leg.0).collect());
         for (at, (part, shape)) in setup_parts.iter().zip(&shapes).enumerate() {
             // Whatever is in one another now would be thrown apart, such as an arm that lies on the chest.
             let apart = (0..setup_parts.len()).filter(|other| *other != at).fold(0u128, |all, other| {
@@ -745,7 +789,7 @@ impl State {
             let builder = shape
                 .clone()
                 .density(0.0)
-                .friction(setup.friction.max(0.0))
+                .friction(setup.friction.max(0.0) * if on_legs >> at & 1 == 1 { GRIP } else { 1.0 })
                 .friction_combine_rule(CoefficientCombineRule::GeometricMean)
                 .collision_groups(groups)
                 .active_collision_types(ActiveCollisionTypes::default())
@@ -802,7 +846,11 @@ impl State {
             Some(Arm { upper, fore, along: [along(upper)?, fore.and_then(along).unwrap_or(Vec3::NEG_Y)] })
         });
         let legs = legs(setup_parts, setup.legs);
-        let ragdoll = Ragdoll { parts, pair, arms, legs, carrier: setup.carrier, height, ..setup.muscles() };
+        let place = |part: u8| setup_parts.get(usize::from(part)).map(|part| part.position);
+        let shoulder = arms.iter().flatten().next().and_then(|arm: &Arm| place(arm.upper));
+        let hip = legs.iter().flatten().next().and_then(|leg| place(leg.parts[0]));
+        let was_up = shoulder.zip(hip).is_some_and(|(shoulder, hip)| shoulder.y - hip.y > 0.5 * shoulder.distance(hip));
+        let ragdoll = Ragdoll { parts, pair, arms, legs, was_up, carrier: setup.carrier, height, ..setup.muscles() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -936,6 +984,7 @@ impl State {
             ragdoll.age += dt;
             let tone = if ragdoll.tone_fade > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.tone_fade).max(0.0) } else { 0.0 };
             let (reaches, kneels) = (ragdoll.reach(bodies), ragdoll.kneel(bodies));
+            ragdoll.slides = ragdoll.legs.iter().flatten().any(|leg| ragdoll.slides(bodies, leg).is_some());
             let mut gave = 0u128;
             if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
                 && let Some(joint) = joints.get_mut(pair.joint, true)
@@ -1014,9 +1063,9 @@ impl State {
                     let turned = turn.angle_between(Quat::from_scaled_axis(spin * dt) * *before);
                     own.length_squared() < SLOW * SLOW && turned < SLOW_TURN * dt
                 });
-            ragdoll.slow = match (slow, gains) {
+            ragdoll.slow = match (slow, gains || ragdoll.slides) {
                 (false, _) => 0.0,
-                // Who rolls over isn't held halfway.
+                // Who rolls over isn't held halfway, nor who slides down from their knees.
                 (true, true) => ragdoll.slow,
                 (true, false) => (ragdoll.slow + dt).min(CREEPS + BRAKES),
             };

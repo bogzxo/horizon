@@ -861,8 +861,8 @@ mod tests {
                 go_on(&mut world, 1);
                 let now = joints(&world, figure, 1.0);
                 // What the push gives to all of it, more of that where it hits, and what falling adds.
-                // Somebody whose knees give way swings their arms a little faster.
-                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.25;
+                // Somebody whose knees give way begins to fall at once, so their arms reach for the ground sooner as well.
+                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.5;
                 for (at, (now, last)) in now.iter().zip(&last).enumerate() {
                     let speed = now.distance(*last) * 60.0;
                     assert!(speed < most, "push {push}, tick {tick}: {} has {speed} m/s", rig.joints[at].name);
@@ -980,6 +980,36 @@ mod tests {
             // Who is hit at the knees loses the ground anyway.
             let most = (limp + 0.04).max(0.08);
             assert!(up < most, "pushed by {push} at {high} m it pulls up its feet by {up} m, at most {most}");
+        }
+    }
+
+    #[test]
+    fn nobody_stays_on_their_knees_with_the_hips_in_the_air() {
+        let rig = rig();
+        let hips = rig.joints.iter().position(|joint| joint.name.ends_with("Hips")).unwrap();
+        let mut all = vec![];
+        for high in [1.4, 1.7, 0.5] {
+            let ways = [Vec3::Z, Vec3::NEG_Z, Vec3::X, Vec3::new(0.7, 0.0, -0.7)];
+            for push in ways.into_iter().flat_map(|way| [0.0, 0.7, 1.0, 1.5, 2.0, 2.8].map(|speed| way * speed)) {
+                let (mut world, _, figure) = world(0.0);
+                go_on(&mut world, 20);
+                let ragdoll = self::ragdoll(&mut world, figure);
+                ragdoll.limp = true;
+                ragdoll.push(push * 70.0, Some(Vec3::Y * high));
+                go_on(&mut world, 120);
+                let now = joints(&world, figure, 1.0);
+                // An arm may still slide off the body for a while, and then nothing moves any more.
+                go_on(&mut world, 150);
+                let before = joints(&world, figure, 1.0);
+                go_on(&mut world, 30);
+                let went = joints(&world, figure, 1.0).iter().zip(&before).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+                all.push((push, high, now[hips].y, went));
+            }
+        }
+        all.iter().for_each(|(push, high, up, went)| println!("pushed by {push} at {high} m: hips {up:.2} m, then {went:.3} m"));
+        for (push, high, up, went) in all {
+            assert!(up < 0.25, "pushed by {push} at {high} m the hips are {up} m up after two seconds");
+            assert!(went < 0.03, "pushed by {push} at {high} m something still goes {went} m in half a second");
         }
     }
 
