@@ -4248,7 +4248,8 @@ pub struct Slider {
     pub max: f32,
     pub step: f32,
     pub enabled: bool,
-    dragging: bool,
+    /// The value it had when the drag began.
+    dragging: Option<f32>,
     handle_style: String,
 }
 
@@ -4277,7 +4278,7 @@ impl Slider {
             max,
             step: 0.0,
             enabled: true,
-            dragging: false,
+            dragging: None,
             handle_style: DEFAULT_SLIDER_HANDLE.to_owned(),
         };
         s.value = s.clamp_value(value);
@@ -4433,21 +4434,21 @@ impl Widget for Slider {
                 {
                     ctx.focus();
                     ctx.capture();
-                    self.dragging = true;
+                    self.dragging = Some(self.value);
                     self.set_from_x(ctx.bounds, p.position.x, ctx);
                     ctx.consume();
                 }
                 // A move carries no button, and the drag is the slider's wherever the pointer is, past either end
                 // the value stops at that end
-                Phase::Move if self.dragging => {
+                Phase::Move if self.dragging.is_some() => {
                     self.set_from_x(ctx.bounds, p.position.x, ctx);
                     ctx.consume();
                 }
-                Phase::Up | Phase::Cancel if self.dragging => {
+                Phase::Up | Phase::Cancel if self.dragging.is_some() => {
                     if p.phase == Phase::Up {
                         self.set_from_x(ctx.bounds, p.position.x, ctx);
                     }
-                    self.dragging = false;
+                    self.dragging = None;
                     ctx.release();
                     ctx.consume();
                 }
@@ -4456,6 +4457,16 @@ impl Widget for Slider {
             // Left and right slide it (C# `OnAdjust`); up and down are not its, they take the selection on to the
             // next control, which a slider that kept them would trap. With no range there is nothing to slide.
             InputEvent::Key { key, down, .. } if *down => match *key {
+                // Whoever thinks better of it while the button is held gets the value back that was there.
+                Key::Escape if self.dragging.is_some() => {
+                    let start = self.dragging.take().unwrap_or(self.value);
+                    if start != self.value {
+                        self.value = start;
+                        ctx.emit(Action::Changed);
+                    }
+                    ctx.release();
+                    ctx.consume();
+                }
                 Key::Left if self.max > self.min => {
                     self.nudge(-1.0, false, ctx);
                     ctx.consume();
@@ -4822,6 +4833,9 @@ impl Widget for NumericBox {
                     return;
                 }
                 Key::Escape if !self.field.has_composition() => {
+                    if let Some((_, start, true)) = self.drag.take() {
+                        self.report(ctx, start);
+                    }
                     self.editing = false;
                     self.sync_text();
                     ctx.consume();

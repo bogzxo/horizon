@@ -1975,6 +1975,38 @@ fn a_slider_dragged_past_either_end_stops_at_that_end() {
     assert!(bounds.width > 0.0);
 }
 
+/// Escape while the button is held puts the value back, and the drag is over.
+#[test]
+fn escape_takes_back_what_a_drag_changed() {
+    use horizon_ui::controls::{NumericBox, Slider};
+    let mut rig = Rig::new(Slider::new(0.0, 100.0, 20.0), vec2(200.0, 24.0));
+    let along = |rig: &Rig, along: f32| {
+        let bounds = rig.bounds();
+        vec2(bounds.x + bounds.width * along, bounds.center().y)
+    };
+    let value = |rig: &Rig| rig.ui.get::<Slider>(rig.id).expect("slider").value;
+    rig.press(along(&rig, 0.5));
+    rig.move_to(along(&rig, 0.8));
+    assert!(near(value(&rig), 80.0), "{}", value(&rig));
+    rig.key(Key::Escape, Modifiers::default());
+    assert_eq!(value(&rig), 20.0);
+    assert_eq!(rig.ui.captured(), None);
+    rig.move_to(along(&rig, 0.9));
+    assert_eq!(value(&rig), 20.0, "it no longer follows the pointer");
+    rig.release(along(&rig, 0.9));
+    assert_eq!(value(&rig), 20.0);
+
+    let mut rig = Rig::new(NumericBox::new(3.0), vec2(200.0, 28.0));
+    let value = |rig: &Rig| rig.ui.get::<NumericBox>(rig.id).expect("a number").value;
+    rig.press(along(&rig, 0.2));
+    rig.move_to(along(&rig, 0.6));
+    assert_ne!(value(&rig), 3.0);
+    rig.key(Key::Escape, Modifiers::default());
+    assert_eq!(value(&rig), 3.0);
+    rig.move_to(along(&rig, 0.7));
+    assert_eq!(value(&rig), 3.0, "it no longer follows the pointer");
+}
+
 #[test]
 fn a_slider_slides_by_left_and_right_and_leaves_up_and_down_to_the_navigation() {
     use horizon_ui::controls::Slider;
