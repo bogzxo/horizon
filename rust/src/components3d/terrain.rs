@@ -478,10 +478,11 @@ mod tests {
         let ball = world.spawn("Ball");
         world.add(ball, RigidBody3D::default());
         world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.4, ..Collider3D::default() });
-        world.entity_mut(ball).unwrap().transform3d_mut().unwrap().position = Vec3::new(-40.0, 40.0 * 0.2 + 0.5, 3.0);
+        world.set_spatial(ball, crate::scene::Spatial::D3(crate::scene::Transform3D::at(Vec3::new(-40.0, 40.0 * 0.2 + 0.5, 3.0))));
         let mut last = f32::NEG_INFINITY;
         let mut highest = 0.0f32;
-        for step in 0..600 {
+        // Without losing anything it takes eleven seconds.
+        for step in 0..900 {
             tick(&mut world);
             let at = world.world_matrix(ball).map(|matrix| Affine3A::from(matrix).translation).unwrap();
             if step > 30 {
