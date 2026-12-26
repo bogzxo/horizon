@@ -285,7 +285,8 @@ fn the_night_has_a_moon_and_stars() {
         let view = View3D { extent: [640, 360], camera, previous: camera, cut: false, settings, ..Default::default() };
         let mut stage = Stage::new(&rig, view);
         let night = |stars: Quat| GpuEnvironment {
-            sun_color: [0.18, 0.21, 0.25],
+            // As bright as the engine's moon is where it takes over.
+            sun_color: [0.36, 0.42, 0.5],
             sun_cos_radius: 0.55f32.to_radians().cos(),
             flags: SKY_ATMOSPHERE | SUN_IS_MOON,
             stars: stars.into(),

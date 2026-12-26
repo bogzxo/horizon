@@ -1011,7 +1011,7 @@ fn the_time_of_day_puts_sun_moon_and_stars_into_the_sky() {
     assert!(noon.sun_direction[1] < -0.8 && noon.sun_direction[2] < -0.5, "it stands high in the south, {:?}", noon.sun_direction);
     let midnight = at(0.0);
     assert_eq!(midnight.flags, SKY_ATMOSPHERE | SUN_SHADOWS | SUN_IS_MOON);
-    assert!(midnight.sun_color[2] < 2.0 && midnight.sun_direction[1] < -0.5, "{midnight:?}");
+    assert!((1.0..5.0).contains(&midnight.sun_color[2]) && midnight.sun_direction[1] < -0.5, "{midnight:?}");
     assert!(Quat::from_array(midnight.stars).is_normalized() && midnight.stars != at(3.0).stars);
 }
 

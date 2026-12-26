@@ -16,9 +16,10 @@ const DECLINATION: f32 = 10.0;
 const MOONRISE: f32 = -10.0;
 /// And at which the moon has its full light.
 const FULL_MOON: f32 = -14.0;
-/// Lux of the full moon where it takes over from the twilight, about as much as the real one has.
-const RISING_LUX: f32 = 0.25;
-/// And high in the night, ten times the real one. A game is played by this light: with less of it the ground is black, and a
+/// Lux of the full moon where it takes over from the twilight, twice what the real one has. With less the sky is suddenly five
+/// times darker than the last twilight was.
+const RISING_LUX: f32 = 0.5;
+/// And high in the night, twelve times the real one. A game is played by this light: with less of it the ground is black, and a
 /// lamp is so much brighter that it burns out what it lights.
 const MOON_LUX: f32 = 3.0;
 /// Degrees of the sun between which it is dusk or dawn. Lamps go on in there.
