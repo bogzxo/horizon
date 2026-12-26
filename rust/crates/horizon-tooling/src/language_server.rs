@@ -570,6 +570,10 @@ impl LanguageServer {
         self.ask(|client, _| client.definition(path, line, character))
     }
 
+    pub fn declaration(&self, path: &str, line: u32, character: u32) -> Option<PendingRequest> {
+        self.ask(|client, _| client.declaration(path, line, character))
+    }
+
     pub fn type_definition(&self, path: &str, line: u32, character: u32) -> Option<PendingRequest> {
         self.ask(|client, _| client.type_definition(path, line, character))
     }

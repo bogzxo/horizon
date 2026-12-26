@@ -101,6 +101,39 @@ impl CodeEditor {
         }
     }
 
+    /// Moves the caret to the next marked place, or to the one before, and round the whole text. Without marks the word
+    /// at the caret is looked for. `false` when there is no other place.
+    pub fn go_to_symbol_mark(&mut self, forward: bool) -> bool {
+        if !self.symbol_is_marked() {
+            self.mark_symbol(None);
+        }
+        let Some(symbol) = self.shown_symbol() else { return false };
+        let (here, end) = symbol.word;
+        let places: Vec<TextPosition> = match &symbol.places {
+            Some(places) => places.iter().map(|mark| mark.start).collect(),
+            None => {
+                let word = &self.doc.line_at(here.line)[here.column..end.column];
+                let on = |line| finds(self.doc.line_at(line), word, true).map(move |(from, _)| TextPosition::new(line, from));
+                (0..self.doc.line_count()).flat_map(on).collect()
+            }
+        };
+        let to = if forward {
+            places.iter().find(|place| **place > here).or(places.first())
+        } else {
+            places.iter().rfind(|place| **place < here).or(places.last())
+        };
+        let Some(&to) = to.filter(|place| **place != here) else { return false };
+        self.doc.move_to(to, false);
+        // The marks are the same ones from here, so they stay.
+        if let Some(word) = self.word_at_caret()
+            && let Some(symbol) = &mut self.marks.symbol
+        {
+            symbol.word = word;
+        }
+        self.reveal_caret();
+        true
+    }
+
     /// The marked pieces of a line, each with whether it is written there.
     pub fn symbol_marks_on(&self, line: usize) -> Vec<(usize, usize, bool)> {
         let Some(symbol) = self.shown_symbol() else {
@@ -209,6 +242,25 @@ mod tests {
         assert_eq!(editor.symbol_marks_on(0), [(4, 7, true)]);
         assert_eq!(editor.symbol_marks_on(1), [(0, 3, false)]);
         assert_eq!(editor.symbol_marks_on(2), [(0, 3, true)]);
+    }
+
+    #[test]
+    fn the_caret_goes_from_one_marked_place_to_the_next_and_round_the_text() {
+        let mut editor = CodeEditor::new("let max = 1;\nmaximum + max\nmax");
+        editor.document_mut().move_to(at(0, 5), false);
+        let mut next = |forward| (editor.go_to_symbol_mark(forward), editor.document().caret());
+        assert_eq!(next(true), (true, at(1, 10)));
+        assert_eq!(next(true), (true, at(2, 0)));
+        assert_eq!(next(true), (true, at(0, 4)));
+        assert_eq!(next(false), (true, at(2, 0)));
+        assert_eq!(editor.symbol_marks_on(1), [(10, 13, false)], "the marks stay");
+
+        let mark = |line, from, to| SymbolMark { start: at(line, from), end: at(line, to), writes: false };
+        editor.mark_symbol(Some(vec![mark(2, 0, 3), mark(0, 4, 7)]));
+        assert!(editor.go_to_symbol_mark(true));
+        assert_eq!(editor.document().caret(), at(0, 4), "only the places that the server named");
+        editor.document_mut().move_to(at(1, 8), false);
+        assert!(!editor.go_to_symbol_mark(true), "no word is there");
     }
 
     /// A file in one line has as many rows as the view, and each search of it takes time.
