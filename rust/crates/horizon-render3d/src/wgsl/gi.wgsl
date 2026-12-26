@@ -17,6 +17,9 @@
 const PROBE_SCALE = 16.0;
 const IN_DOUBT = 1.0e6;
 const UNTOLD = 524288.0;
+/// The share of a probe's first light up to which only what is brighter than the estimate comes in. A probe that has nothing from the
+/// walls yet stays there, see `Probe::holds_back` in work.rs.
+const HALF_IN = 0.5;
 /// Places along each side of a cell.
 const SIGHT = 8;
 /// Whether some probes may have no light yet, or not all of it. A shader that is only there for the time after that is made without.
@@ -68,10 +71,20 @@ fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     return mix(grey, sky, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
 }
 
+/// The first light of a probe on its way in, from the estimate of before. Where it is brighter than that it comes first, and where it is
+/// darker the estimate stays until the other half of the way. So a place in the sun or beside a window is right at once, and no wall goes
+/// dark for the time until the light has gone to and fro.
+fn comes_in(until: vec4<f32>, own: vec4<f32>, share: f32) -> vec4<f32> {
+    let is_brighter = smoothstep(0.8, 1.25, brightness(own) / max(brightness(until), 1.0e-6));
+    let first = min(share / HALF_IN, 1.0);
+    let last = max((share - HALF_IN) / (1.0 - HALF_IN), 0.0);
+    return mix(until, own, mix(last, first, is_brighter));
+}
+
 /// The same while its first light comes in, from what its place had before. `is` is the last number of its place, above 0.
 fn probe_lux_now(index: u32, normal: vec3<f32>, is: f32, outside: vec4<f32>) -> vec4<f32> {
     if !SOME_DARK || is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return probe_lux(index, normal); }
-    return mix(light_until_then(floor(is), outside), probe_lux(index, normal), fract(is));
+    return comes_in(light_until_then(floor(is), outside), probe_lux(index, normal), fract(is));
 }
 
 /// Whether some probes of a cell have no light yet. Nobody knows what those see.
@@ -454,7 +467,7 @@ fn probe_air_now(index: u32, is: f32, outside: vec4<f32>) -> vec4<f32> {
     let light = (probe_lux(index, vec3<f32>(0.57735)) + probe_lux(index, vec3<f32>(0.57735, -0.57735, -0.57735))
         + probe_lux(index, vec3<f32>(-0.57735, 0.57735, -0.57735)) + probe_lux(index, vec3<f32>(-0.57735, -0.57735, 0.57735))) * 0.25;
     if !SOME_DARK || is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return light; }
-    return mix(light_until_then(floor(is), outside), light, fract(is));
+    return comes_in(light_until_then(floor(is), outside), light, fract(is));
 }
 /// What one of the 8 probes of a cell adds to a point in the air.
 fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>, outside: vec4<f32>) -> Counted {
