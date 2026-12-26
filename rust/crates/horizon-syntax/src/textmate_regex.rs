@@ -2905,13 +2905,14 @@ mod tests {
     #[test]
     fn loops_inside_each_other_take_no_longer_than_the_text() {
         let line = "a".repeat(60) + "b\n";
-        for pattern in [
-            "(a+)+$",
-            "(?:a|a?)+$",
-            "^(?:(?:a*)*)*c",
-            "(?:a{1,3}){2,}$",
-            "(?:(?>a)|a(?=a))*$",
-            "(?<x>a(?:\\g<x>|a)?)+$",
+        // Two of them match nothing as well, and that stands before the end of the line, behind the b.
+        for (pattern, found) in [
+            ("(a+)+$", None),
+            ("(?:a|a?)+$", Some(61..61)),
+            ("^(?:(?:a*)*)*c", None),
+            ("(?:a{1,3}){2,}$", None),
+            ("(?:(?>a)|a(?=a))*$", Some(61..61)),
+            ("(?<x>a(?:\\g<x>|a)?)+$", None),
         ] {
             let re = Regex::new(pattern).unwrap();
             let ctx = MatchContext {
@@ -2920,7 +2921,8 @@ mod tests {
                 allow_a: true,
             };
             let mut budget = 300_000;
-            assert_eq!(re.find(&ctx, 0, &mut budget), Ok(None), "{pattern}");
+            let is = re.find(&ctx, 0, &mut budget).map(|is| is.map(|is| is.start..is.end));
+            assert_eq!(is, Ok(found), "{pattern}");
         }
     }
 
