@@ -235,7 +235,9 @@ fn own_components(world: &World, id: EntityId) -> usize {
         + entity.components::<FontSource>().count()
         + entity.components::<super::ComponentNames>().count();
     #[cfg(feature = "nanite")]
-    let count = count + entity.components::<crate::components3d::BlockCollider3D>().count();
+    let count = count
+        + entity.components::<crate::components3d::BlockCollider3D>().count()
+        + entity.components::<crate::components3d::TerrainCollider3D>().count();
     count
 }
 

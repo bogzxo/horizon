@@ -88,6 +88,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             center: Vec2::new(-2.0, 3.0),
             sharpness: 0.4,
             vertex_colors: true,
+            heights: AssetPath::new("terrain/Island"),
+            cell: 0.25,
         },
         TerrainLayer3D {
             paint: GroundPart3D::Green,
@@ -435,7 +437,7 @@ fn state(world: &World) -> Vec<(String, String)> {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
-            Joint3D, CharacterBody3D, Collider3D,
+            Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
     out

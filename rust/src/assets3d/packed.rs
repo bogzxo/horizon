@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use glam::Affine3A;
+use glam::{Affine3A, IVec2};
 use serde::{Deserialize, Serialize};
 
-use super::key::Key;
+use super::key::{Key, part_key};
 use super::texture::{TextureFile, TextureKind, TextureSource};
 #[cfg(not(target_arch = "wasm32"))]
 use super::CACHE_DIRECTORY;
@@ -40,6 +40,11 @@ pub struct PackedIndex {
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
     light: Vec<PackedLight>,
+    /// The pieces of terrains by [`part_key`], and which tiles of heights each folder has.
+    #[serde(default)]
+    ground: BTreeMap<CookId, PackedMesh>,
+    #[serde(default)]
+    terrains: BTreeMap<AssetPath, Vec<[i32; 2]>>,
 }
 
 /// The finished light of a volume of light probes.
@@ -178,7 +183,17 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
             MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
+            MeshSource::Terrain(part) => _ = self.ground.insert(part_key(part), mesh),
         }
+    }
+
+    /// Which tiles of heights come along for a folder.
+    pub fn add_terrain(&mut self, folder: &AssetPath, tiles: impl IntoIterator<Item = IVec2>) {
+        self.terrains.insert(folder.clone(), tiles.into_iter().map(|tile| tile.to_array()).collect());
+    }
+
+    pub(super) fn tiles(&self, folder: &AssetPath) -> impl Iterator<Item = IVec2> + use<> {
+        self.terrains.get(folder).cloned().unwrap_or_default().into_iter().map(IVec2::from_array)
     }
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
@@ -221,6 +236,7 @@ impl PackedIndex {
             MeshSource::Pieces(pieces) => {
                 return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
+            MeshSource::Terrain(part) => return self.ground.get(&part_key(part)),
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
         let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));

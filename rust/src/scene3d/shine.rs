@@ -91,7 +91,7 @@ fn finish_on(
     let meshes = Meshes3D::new(service);
     let mut device = card();
     let (count, mut stopped) = (scenes.len(), false);
-    for (number, (scene, world, volumes)) in scenes.into_iter().enumerate() {
+    for (number, (scene, mut world, volumes)) in scenes.into_iter().enumerate() {
         let done = match &device {
             _ if stopped => Err("it was stopped".into()),
             Err(why) => Err(why.clone()),
@@ -100,7 +100,7 @@ fn finish_on(
                     stopped = !progress(LightProgress { scene: &scene, number, scenes: count, share, left });
                     !stopped
                 };
-                finish(device, &meshes, &world, &volumes, &cache, &mut hears)
+                finish(device, &meshes, &mut world, &volumes, &cache, &mut hears)
             }
         };
         let names = light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &cache);
@@ -130,7 +130,7 @@ fn card(instance: &wgpu::Instance) -> Result<GraphicsDevice, String> {
 fn finish(
     device: &GraphicsDevice,
     meshes: &Meshes3D,
-    world: &World,
+    world: &mut World,
     volumes: &[LightProbeVolume],
     cache: &LightCache,
     hears: &mut dyn FnMut(f32, Option<Duration>) -> bool,
@@ -156,6 +156,9 @@ fn finish(
         device.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|why| format!("the graphics card stopped: {why}"))?;
         let stats = renderer.render().stats();
         let (share, kept) = renderer.render().light_progress();
+        if extractor.waits_for_heights() {
+            meshes.provide_collisions(world);
+        }
         let loading = extractor.is_loading();
         quiet = if loading || stats.pages_missing > 0 || !kept { 0 } else { quiet + 1 };
         // Pages come and go while probes are drawn, so they count only when no probe gets any further.

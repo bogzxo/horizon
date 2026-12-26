@@ -50,6 +50,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "character-body-3d": CharacterBody3D,
         "collider-3d": Collider3D,
         "block-collider-3d": BlockCollider3D,
+        "terrain-collider-3d": TerrainCollider3D,
         "audio-source-3d": AudioSource3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
@@ -93,6 +94,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();
     // Worked out from the scene. What is broken is in the components and in physics.

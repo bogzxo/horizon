@@ -17,6 +17,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Time of day:** with `time_of_day` a scene has the sun, the moon and the stars of that hour, and with `day_length` the day passes by itself.
 - **Presets of the environment** are files such as `environments/storm.environment.hor`. `environment.blend_to(environments.storm, 20s)` goes over to one, also in the middle of another blend.
 - **`EnvironmentVolume3D`** gives one place the fog, the exposure, the bloom and the color grading of a preset. Each view gets what is around its own camera. With several views at once, the density of the fog is that of the first.
+- **Sculpted terrain:** a `Terrain3D` with `heights` is a surface of its own, drawn in pieces and collided with, and needs no mesh beside it. The heights are files with one square of 128 m each, and a file that changes while the game runs changes the terrain.
 
 ## Release 15, 26 December 2026
 

@@ -10,11 +10,11 @@ use crate::core::threading::WorkScheduler;
 use crate::nature::Weather;
 use crate::physics3d::{Collider3D, ColliderShape3D, Filter, Physics3D, RigidBody3D};
 
-struct Project(PathBuf);
+pub(super) struct Project(pub(super) PathBuf);
 
 impl Project {
     /// A square at a height of 1, painted by its own material, and two pictures.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!("horizon-scene3d-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let project = Self(std::env::temp_dir().join(name));
@@ -32,7 +32,7 @@ impl Project {
     fn write(&self, name: &str, text: &str) {
         std::fs::write(self.0.join(name), text).unwrap();
     }
-    fn library(&self) -> Meshes3D {
+    pub(super) fn library(&self) -> Meshes3D {
         Meshes3D::new(CookService::new(&self.0, WorkScheduler::new(3)))
     }
 }
@@ -43,7 +43,7 @@ impl Drop for Project {
     }
 }
 
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
         assert!(started.elapsed() < Duration::from_secs(60), "{what} takes too long");

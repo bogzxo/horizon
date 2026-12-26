@@ -322,7 +322,7 @@ fn material() -> ComponentType<Material3D> {
 
 fn ground() -> ComponentType<Terrain3D> {
     let ground = texts!(component::<Terrain3D>("Rendering", "Terrain3D", "Rendering"); Text: slot = str::to_owned);
-    fields!(texts!(ground; Asset: mask = AssetPath::new); vec2: size, center; float: sharpness; bool: vertex_colors;)
+    fields!(texts!(ground; Asset: mask = AssetPath::new, heights = AssetPath::new); vec2: size, center; float: sharpness, cell; bool: vertex_colors;)
 }
 
 fn ground_layer() -> ComponentType<TerrainLayer3D> {

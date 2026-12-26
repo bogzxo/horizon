@@ -18,7 +18,7 @@ use crate::nature::{Happenings, SurfaceType};
 pub use crate::nature::{Path3D, River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
-    SpringArm3D,
+    SpringArm3D, TerrainCollider3D,
 };
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
@@ -49,6 +49,7 @@ mod registry;
 mod shapes;
 mod snapshot;
 mod steps;
+mod terrain;
 mod volume;
 #[cfg(test)]
 mod tests;
@@ -90,6 +91,8 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
+pub use terrain::TerrainHeights3D;
+pub(crate) use terrain::TerrainLook;
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes, wrong_value};
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
@@ -922,7 +925,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
+    Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
     LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
@@ -943,6 +946,21 @@ impl Component for Mesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
         shapes::attach(ctx);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+impl Component for Terrain3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+        shapes::attach(ctx);
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        if !self.heights.is_empty() {
+            Physics3D::request(ctx);
+        }
     }
     fn stays_as_it_is(&self) -> bool {
         true

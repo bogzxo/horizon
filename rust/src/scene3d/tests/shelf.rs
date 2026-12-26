@@ -49,7 +49,7 @@ impl MeshLibrary3D for Shelf {
         match &self.tickets[ticket.0 as usize - 1] {
             None => MeshState3D::Failed("released".into()),
             Some(MeshSource::File(path)) if path.as_str() == "missing.glb" => MeshState3D::Failed("no file".into()),
-            Some(MeshSource::File(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
+            Some(MeshSource::File(_) | MeshSource::Terrain(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
             Some(MeshSource::Block(spec)) => {
                 let mut blocks = self.blocks.lock().unwrap();
                 let make = || {

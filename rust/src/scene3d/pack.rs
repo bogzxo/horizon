@@ -18,7 +18,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, block_tree, look_files,
+    Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, TerrainLook, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -28,6 +28,7 @@ use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
 use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway};
 use crate::scene::World;
+use crate::terrain::{Area, Heights, read_tile, tile_name, tile_of_name};
 
 /// What a finished game brings.
 #[derive(Default)]
@@ -50,6 +51,8 @@ struct Wanted {
     textures: Vec<(TextureSource, TextureKind)>,
     /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
+    /// Ground that somebody has sculpted.
+    terrains: Vec<TerrainLook>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
     /// What the light of the scenes' light probes is kept under.
@@ -109,6 +112,7 @@ impl Wanted {
             for ground in entity.components::<Terrain3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());
+                self.terrains.extend(ground.look().filter(|look| !self.terrains.contains(look)));
             }
             for layer in entity.components::<TerrainLayer3D>() {
                 self.want(&layer.base_color_map, TextureKind::Color);
@@ -201,9 +205,10 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
+    let ground = pack_terrains(&root, wanted.terrains, &mut game, &mut index);
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
-        .chain(wanted.blocks.into_iter().map(|block| (block, None)))
+        .chain(wanted.blocks.into_iter().chain(ground).map(|block| (block, None)))
         .map(|(source, plant)| {
             let ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
             (source, plant, ticket)
@@ -289,6 +294,33 @@ pub fn cook_game(
     }
     game.index = (format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
     Some(game)
+}
+
+/// Takes along the heights of terrains, and gives all their pieces to be cooked.
+fn pack_terrains(root: &Path, terrains: Vec<TerrainLook>, game: &mut CookedGame, index: &mut PackedIndex) -> Vec<MeshSource> {
+    let mut pieces = vec![];
+    for look in terrains {
+        let mut heights = Heights::new(look.cell);
+        let files = std::fs::read_dir(root.join(look.path.as_str())).into_iter().flatten().flatten();
+        let mut tiles = vec![];
+        for (tile, file) in files.filter_map(|file| Some((tile_of_name(file.file_name().to_str()?)?, file.path()))) {
+            let name = format!("{}/{}", look.path.as_str(), tile_name(tile));
+            match std::fs::read(&file).map_err(|why| why.to_string()).and_then(|bytes| read_tile(&bytes).map_err(|why| why.to_string())) {
+                Ok(read) => {
+                    heights.put_tile(tile, read);
+                    tiles.push(tile);
+                    game.files.insert(format!("{CACHE_DIRECTORY}/{}", crate::assets3d::shipped_tile(&look.path, tile)), file);
+                    game.replaced.insert(name);
+                }
+                Err(why) => game.problems.push(format!("{name}: {why}")),
+            }
+        }
+        // In the same order wherever the disk had them, so that the same project is the same game.
+        tiles.sort_unstable_by_key(|tile| tile.to_array());
+        index.add_terrain(&look.path, tiles);
+        pieces.extend(look.pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))));
+    }
+    pieces
 }
 
 /// Whether the file of a mesh is all right, so that no game gets a page that can't be drawn. Has it cooked again if not.

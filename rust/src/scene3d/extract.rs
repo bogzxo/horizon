@@ -7,9 +7,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
-use glam::{Affine3, Vec3};
+use glam::{Affine3, IVec2, Vec3};
 
-use crate::assets3d::{AssetPath, Keep};
+use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
@@ -57,6 +57,7 @@ mod places;
 mod plants;
 mod rain;
 mod splashes;
+mod terrains;
 mod tracks;
 mod under;
 mod visits;
@@ -159,6 +160,8 @@ enum Shape {
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
     Pieces(Box<breaking::InPieces>),
+    /// A piece of a terrain, by its x and z.
+    Terrain(IVec2),
 }
 
 impl Shape {
@@ -167,7 +170,7 @@ impl Shape {
         match self {
             Self::Mesh(mesh) => Some(mesh),
             Self::Pieces(pieces) => pieces.model.as_ref(),
-            Self::Block(_) | Self::Cut(_) => None,
+            Self::Block(_) | Self::Cut(_) | Self::Terrain(_) => None,
         }
     }
 }
@@ -362,6 +365,7 @@ pub struct Extractor3D {
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
     roofs: Roofs,
+    terrains: terrains::Terrains,
     /// Of what has broken.
     dust: breaking::Dust,
 }
@@ -422,12 +426,17 @@ impl Extractor3D {
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
-        self.meshes.is_loading() || self.textures.is_loading()
+        self.is_loading_models() || self.textures.is_loading()
     }
 
-    /// Whether a model is still on its way. Nothing collides with one before it is there.
+    /// Whether a model or the heights of a terrain are still on their way. Nothing collides with one before it is there.
     pub fn is_loading_models(&self) -> bool {
-        self.meshes.is_loading()
+        self.meshes.is_loading() || self.waits_for_heights()
+    }
+
+    /// Whether the heights of a terrain aren't read yet, which [`Meshes3D::provide_collisions`] does.
+    pub fn waits_for_heights(&self) -> bool {
+        self.meshes.has_library() && self.terrains.is_loading()
     }
 
     /// How many meshes and how many textures [`is_loading`](Self::is_loading) waits for.
@@ -692,6 +701,9 @@ impl Extractor3D {
                     }
                 }
                 self.visit_users_of_what_is_new(known);
+                for id in self.terrains.with_new_heights(world) {
+                    self.visits.now(id);
+                }
                 if horizon_render3d::trial::BY_PLACE.on() {
                     let waiting = self.visits.waiting().to_vec();
                     self.visit_new_by_place(&walk, waiting.into_iter());
@@ -1087,7 +1099,7 @@ impl Extractor3D {
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
         // Whoever is in pieces isn't there whole.
         let broken = self.break_up(walk, id, entity, &mut place);
-        let (mut drawn, mut listed) = (broken, false);
+        let (mut drawn, mut listed, mut has_ground) = (broken, false, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
             if kind == TypeId::of::<Mesh3D>() {
@@ -1126,6 +1138,14 @@ impl Extractor3D {
                 };
                 self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
+            } else if kind == TypeId::of::<Terrain3D>() {
+                // Only the first counts, for physics and for its layers too.
+                if let Some(look) = walk.world.component::<Terrain3D>(info.id).filter(|_| info.enabled && !has_ground).and_then(Terrain3D::look)
+                    && let (shown, Some(matrix)) = place()
+                {
+                    drawn |= self.terrain(walk, entity, info.id, look, (matrix, shown));
+                }
+                has_ground |= info.enabled;
             } else {
                 listed |= is_listed(kind);
             }
@@ -1345,12 +1365,12 @@ impl Extractor3D {
         let mut waits = false;
         if !is_as_it_was(world, entity, block, &cut.tree) {
             let tree = tree();
-            if self.meshes.recut(*mesh, &tree, Keep::Passing) {
+            if self.meshes.recut(*mesh, MeshSource::Cut(tree.clone()), Keep::Passing) {
                 **cut = Cut { tree, calm: CALM };
             } else {
                 waits = true;
             }
-        } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, &cut.tree, Keep::Final)) {
+        } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, MeshSource::Cut(cut.tree.clone()), Keep::Final)) {
             cut.calm -= 1;
         }
         if waits || cut.calm > 0 {
@@ -1396,6 +1416,15 @@ impl Extractor3D {
         }
         let shape = shape();
         let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
+        self.new_slot(id, shape, mesh, scale)
+    }
+
+    /// One more slot for a component, before its others.
+    fn new_slot(&mut self, id: ComponentId, shape: Shape, mesh: Option<MeshHandle>, scale: Vec3) -> usize {
+        let index = id.owner.index();
+        if self.heads.len() <= index {
+            self.heads.resize(index + 1, NONE);
+        }
         let slot = Slot {
             component: id,
             next: self.heads[index],
@@ -1474,7 +1503,7 @@ impl Extractor3D {
             Shape::Block(_) | Shape::Cut(_) => true,
             // The largest part of a crate is still the crate, and its squares stay where they were.
             Shape::Pieces(pieces) => pieces.is_block(),
-            Shape::Mesh(_) => false,
+            Shape::Mesh(_) | Shape::Terrain(_) => false,
         };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -1514,7 +1543,7 @@ impl Extractor3D {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
                         Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
-                        Shape::Mesh(_) | Shape::Pieces(_) => return None,
+                        Shape::Mesh(_) | Shape::Pieces(_) | Shape::Terrain(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
@@ -1703,6 +1732,9 @@ impl Extractor3D {
             for mesh in [slot.mesh, slot.coming].into_iter().flatten() {
                 self.meshes.release(mesh);
             }
+            if let Shape::Terrain(piece) = slot.shape {
+                self.terrains.forget(slot.component, piece);
+            }
             if let Some(run) = slot.materials {
                 self.materials.release(run);
             }
@@ -1813,6 +1845,8 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
         Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
+        // Made with the heights at hand, see `Extractor3D::terrain`.
+        Shape::Terrain(_) => (None, Vec3::ONE),
     }
 }
 

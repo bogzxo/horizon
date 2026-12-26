@@ -28,7 +28,7 @@ pub struct Terrain3D {
     /// base. To the right is along x, and down is along z.
     pub mask: AssetPath,
     /// Metres that the mask covers along x and z of the entity. It turns with the entity, but doesn't grow with its
-    /// scale.
+    /// scale. With `heights` it is also how large the terrain is.
     pub size: Vec2,
     /// Where the middle of the mask is, in metres from the entity along its x and z. So several pieces can share one mask.
     pub center: Vec2,
@@ -36,6 +36,17 @@ pub struct Terrain3D {
     pub sharpness: f32,
     /// Takes the colours of the vertices in place of the mask, for a model that was painted in another program.
     pub vertex_colors: bool,
+    /// Folder with the heights of a terrain that is sculpted, such as `terrain/Island`. Then it is a surface of its own that
+    /// things collide with, and needs no mesh beside it. Without a file in there it is flat.
+    #[serde(default)]
+    pub heights: AssetPath,
+    /// Metres from one height to the next. Smaller ones show more and cost more.
+    #[serde(default = "usual_cell")]
+    pub cell: f32,
+}
+
+fn usual_cell() -> f32 {
+    0.5
 }
 
 impl Default for Terrain3D {
@@ -47,6 +58,8 @@ impl Default for Terrain3D {
             center: Vec2::ZERO,
             sharpness: 0.7,
             vertex_colors: false,
+            heights: AssetPath::default(),
+            cell: usual_cell(),
         }
     }
 }

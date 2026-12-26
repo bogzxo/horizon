@@ -11,13 +11,14 @@ use std::time::Duration;
 use glam::Vec3;
 use web_time::Instant;
 
+use super::key::part_key;
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 #[cfg(not(target_arch = "wasm32"))]
 use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
-    GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, provide_rig_with, provide_shape,
+    GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
 use crate::components3d::{ClipEvent3D, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
@@ -29,6 +30,7 @@ use crate::rig3d::RigFile;
 use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
 use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
+use crate::terrain::Heights;
 
 pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,6 +63,9 @@ pub struct CookService {
     /// Masks of ground as the game asks about them, by the file. They stay as long as the service.
     masks: Desk<Arc<GroundPaint>>,
     mask_tickets: BTreeMap<AssetPath, CookTicket>,
+    /// The heights of terrains, by their folder.
+    heights: Desk<Arc<Heights>>,
+    height_tickets: BTreeMap<AssetPath, CookTicket>,
     /// Tables of colours and masks for the lens, in the same way.
     looks: Desk<LookFile>,
     look_tickets: BTreeMap<(LookKind, AssetPath), CookTicket>,
@@ -172,6 +177,8 @@ impl CookService {
             textures: Desk::default(),
             masks: Desk::default(),
             mask_tickets: BTreeMap::new(),
+            heights: Desk::default(),
+            height_tickets: BTreeMap::new(),
             looks: Desk::default(),
             look_tickets: BTreeMap::new(),
             pieces: HashMap::new(),
@@ -248,7 +255,9 @@ impl CookService {
     /// it says so. Only that shape is written to the disk.
     pub fn replace(&mut self, ticket: CookTicket, source: MeshSource, options: CookOptions, keep: Keep) -> bool {
         let Some(key) = self.meshes.tickets.get(&ticket.0).map(|holder| &holder.key) else { return false };
-        let options = as_tried(options);
+        // Ground under a brush is another one in the next frame, and its coarser levels take five times as long as the finest.
+        let finest_only = keep == Keep::Passing && matches!(source, MeshSource::Terrain(_));
+        let options = as_tried(CookOptions { finest_only, ..options });
         // What is kept already is as good as a passing step.
         if *key == request_key(&source, &options, Keep::Final) || *key == request_key(&source, &options, keep) {
             return true;
@@ -280,6 +289,7 @@ impl CookService {
             MeshSource::Block(_) => "a block".into(),
             MeshSource::Cut(_) => "a cut block".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
+            MeshSource::Terrain(_) => "a piece of a terrain".into(),
         };
         self.collected = None;
         let source_file = match &source {
@@ -337,7 +347,7 @@ impl CookService {
     pub fn effort(&self, source: &MeshSource) -> f32 {
         match source {
             MeshSource::File(path) => self.kitchen.effort(path),
-            MeshSource::Block(_) | MeshSource::Cut(_) => 1.0,
+            MeshSource::Block(_) | MeshSource::Cut(_) | MeshSource::Terrain(_) => 1.0,
             MeshSource::Pieces(pieces) => match &pieces.of {
                 Whole::Model(path) => self.kitchen.effort(path),
                 Whole::Block(_) => 1.0,
@@ -372,6 +382,11 @@ impl CookService {
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
         self.masks.changed(path, &self.queue);
+        self.heights.changed(path, &self.queue);
+        // A tile that is new is nobody's file yet, but its folder is.
+        for folder in self.height_tickets.keys().filter(|folder| *folder != path && is_under(path.as_str(), folder.as_str())) {
+            self.heights.changed(folder, &self.queue);
+        }
         self.looks.changed(path, &self.queue);
     }
 
@@ -402,6 +417,34 @@ impl CookService {
             }
         }
         world.resources.insert(masks);
+        if is_new {
+            world.note_given();
+        }
+    }
+
+    /// Reads the heights of the terrains in `world`, also after a file has changed.
+    fn provide_heights(&mut self, world: &mut World) {
+        let mut heights = std::mem::take(world.resources.get_or_default::<TerrainHeights3D>());
+        let mut is_new = false;
+        for folder in heights.wanted(world) {
+            let ticket = match self.height_tickets.get(&folder) {
+                Some(ticket) => *ticket,
+                None => {
+                    let (kitchen, from) = (self.kitchen.clone(), folder.clone());
+                    let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.heights(&from, live);
+                    let order = Order { run: Arc::new(run), shelf: None, whole: false };
+                    self.tickets += 1;
+                    let (key, title) = (folder.as_str().to_owned(), folder.as_str().to_owned());
+                    let ticket = self.heights.request(self.tickets, key, title, order, &self.queue);
+                    self.height_tickets.insert(folder.clone(), ticket);
+                    ticket
+                }
+            };
+            if let Some(CookState::Ready(file)) = self.heights.state(ticket) {
+                is_new |= heights.bring(&folder, &file);
+            }
+        }
+        *world.resources.get_or_default() = heights;
         if is_new {
             world.note_given();
         }
@@ -490,6 +533,7 @@ impl CookService {
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         self.provide_masks(world);
+        self.provide_heights(world);
         self.provide_looks(world);
         self.provide_pieces(world);
         self.collect();
@@ -589,8 +633,8 @@ fn as_tried(options: CookOptions) -> CookOptions {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles } = options;
-    let tried = (packed, mixed_bricks, cut_leaves, last_bricks, last_triangles);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
+    let tried = (packed, mixed_bricks, cut_leaves, last_bricks, last_triangles, finest_only);
     let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
@@ -601,6 +645,7 @@ fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String
         },
         MeshSource::Cut(tree) => format!("{tree:?}"),
         MeshSource::Pieces(pieces) => format!("{pieces:?}"),
+        MeshSource::Terrain(part) => part_key(part).to_string(),
     };
     format!("{source} {options:?} {keep:?}")
 }
