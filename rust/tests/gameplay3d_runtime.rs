@@ -379,6 +379,7 @@ fn host_binds_every_schema_entry_of_2d() {
     }
     for shape in D2.shapes {
         let on = match shape.name {
+            "Entity" => "nodes.Child",
             "Pose" => "me.pose",
             "Hit2D" => "hit",
             // Only `on_hit` gets one.
@@ -389,7 +390,7 @@ fn host_binds_every_schema_entry_of_2d() {
     }
     let mut scene = String::from(
         "entity Floor { at: (0, -20), layer: world, RigidBody2D body { kind: static }, Collider2D box { size: (400, 8) } }
-        entity Probe { tag: player, Probe probe {} }\n",
+        entity Probe { tag: player, Probe probe {}, entity Child {} }\n",
     );
     for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
         let name = component.name;
@@ -712,7 +713,7 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("float?", PropertyKind::MaybeFloat) | ("int?", PropertyKind::MaybeInt) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
-                ("layers", PropertyKind::Array) => true,
+                ("layers" | "list<vec3>" | "list<float>", PropertyKind::Array) => true,
                 _ => false,
             };
             assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);

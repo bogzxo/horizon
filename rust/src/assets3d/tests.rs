@@ -769,9 +769,10 @@ fn requests_share_a_cook_until_the_last_one_gives_up() {
     project.write("b.obj", field(8, 0.1, ""));
     let mut service = project.service();
     let gate = keep_busy(service.work());
+    assert!(!service.is_at_work());
     let mut ask = |path| service.request(file(path), CookOptions::default());
     let [a, b, c, d] = [ask("a.obj"), ask("a.obj"), ask("b.obj"), ask("b.obj")];
-    assert!(matches!(service.state(a), Some(CookState::Waiting)));
+    assert!(matches!(service.state(a), Some(CookState::Waiting)) && service.is_at_work());
     service.cancel(a);
     service.release(c);
     service.release(d);
@@ -783,6 +784,7 @@ fn requests_share_a_cook_until_the_last_one_gives_up() {
     let late = service.request(file("b.obj"), CookOptions::default());
     cooked(&service, late).unwrap();
     assert_eq!(service.stats().meshes_cooked, 2);
+    wait("resting", || (!service.is_at_work()).then_some(()));
 
     // Nobody can ask a service that is gone, so it stops.
     let work = service.work().clone();

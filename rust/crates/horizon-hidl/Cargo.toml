@@ -3,6 +3,7 @@ name = "horizon-hidl"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 # The reader of files of data. The rest of this crate has a parser of its own.

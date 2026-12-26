@@ -1,7 +1,7 @@
 //! The layouts of the engine and of its samples, and a script that makes widgets and says what they do.
 use horizon_ui::choices::Dropdown;
 use horizon_ui::controls::{Label, ProgressBar, Slider, Toggle};
-use horizon_ui::layout_script::{LayoutOptions, ScriptedLayout, UiLayout, read};
+use horizon_ui::layout_script::{LayoutDocument, LayoutOptions, ScriptedLayout, UiLayout, read};
 use horizon_ui::{Action, Ui};
 
 macro_rules! asset {
@@ -28,6 +28,23 @@ fn shipped_layouts_build_named_controls() {
         let layout = UiLayout::load(&mut ui, source, "fixture").unwrap();
         assert!(!layout.parts.is_empty());
     }
+}
+
+#[test]
+fn shipped_layouts_have_no_mistakes() {
+    for (name, source) in [
+        ("item", asset!("Horizon.Testing/Assets/examples/checks/ui/item.layout.hor")),
+        ("menu", asset!("Horizon.Testing/Assets/examples/checks/ui/menu.layout.hor")),
+        ("gallery", asset!("Horizon.Testing/Assets/examples/ui/gallery.layout.hor")),
+        ("gallery_row", asset!("Horizon.Testing/Assets/examples/ui/gallery_row.layout.hor")),
+        ("mate", asset!("Horizon.Testing/Assets/examples/ui/mate.layout.hor")),
+        ("panel", asset!("Horizon.Testing/Assets/examples/ui/panel.layout.hor")),
+        ("village_hud", asset!("Horizon.Testing/Assets/examples/ui/village_hud.layout.hor")),
+    ] {
+        assert_eq!(LayoutDocument::parse(source).err(), None, "{name}");
+    }
+    let broken = asset!("Horizon.Testing/Assets/examples/checks/ui/broken.layout.hor");
+    assert!(UiLayout::load(&mut Ui::new(), broken, "broken").is_err(), "it's wrong on purpose");
 }
 
 #[test]

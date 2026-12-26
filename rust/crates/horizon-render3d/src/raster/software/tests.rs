@@ -434,6 +434,9 @@ fn software_equals_hardware_except_at_edges() {
 
 /// A ball of loose leaves whose far levels are bricks.
 pub fn bush() -> NaniteMesh {
+    bush_as(None)
+}
+fn bush_as(plant: Option<horizon_nanite::PlantSway>) -> NaniteMesh {
     use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
     let mut random = Random(12);
     let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
@@ -450,9 +453,81 @@ pub fn bush() -> NaniteMesh {
         mesh.indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
         mesh.triangle_slots.extend([0, 0]);
     }
-    let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+    let options = horizon_nanite::CookOptions { plant, ..Default::default() };
+    let cooked = horizon_nanite::cook(&mesh, &options, &horizon_nanite::SerialJobs).unwrap();
     let covers = std::sync::Arc::new(|_, _| true);
-    horizon_nanite::brick::far(&mesh.into(), cooked, covers, &horizon_nanite::CookOptions::default(), &horizon_nanite::SerialJobs).unwrap()
+    horizon_nanite::brick::far(&mesh.into(), cooked, covers, &options, &horizon_nanite::SerialJobs).unwrap()
+}
+
+/// A tree of bricks in a storm. Its top moves as far as that of a tree of triangles, its foot stays where it is, no holes open
+/// between bricks that go different ways, and without wind it stands to the bit as a tree that can't sway.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_top_of_a_tree_of_bricks_moves_in_the_wind() {
+    use horizon_nanite::payload::{ClusterReader, SwayWord, read_sway_word, sway_word};
+    let cooked = bush_as(horizon_nanite::PlantSway::new(horizon_nanite::PlantKind::Tree, 4.0));
+    let cell = cooked.clusters.iter().filter(|c| c.layout_bits & CLUSTER_BRICKS != 0).map(|c| c.self_error).fold(f32::MAX, f32::min);
+    let bricks: Vec<u32> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error == cell).map(|(i, _)| i).collect();
+    let (low, high) = (cooked.header.bounds_min[1], cooked.header.bounds_max[1]);
+    // What the highest leaf has of the stem. Its own swaying and that of its branch go to and fro and are nothing on average.
+    let leaves = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error <= 0.0);
+    let clusters = leaves.map(|(i, c)| ClusterReader::new(cooked.cluster_words(i), c).unwrap());
+    let stems = clusters.flat_map(|c| (0..c.vertex_count()).map(|v| read_sway_word(c.sway(v).unwrap()).stem).collect::<Vec<_>>());
+    let word = sway_word(SwayWord { stem: stems.max().unwrap(), ..SwayWord::default() });
+    crate::trial::FADE.set(0.0);
+    Bench::each("the_top_of_a_tree_of_bricks_moves_in_the_wind", |mut bench| {
+        let view = View3D { extent: [640, 360], ..Default::default() };
+        // A cell is as large as a pixel.
+        let away = cell * uniform_of(&view).view_proj[1][1] * 180.0;
+        let name = bench.rig.name;
+        for tier in bench.tiers() {
+            let mut draw = |flags: u32, wind: Option<f64>| {
+                let mut scene = Scene::of(&cooked);
+                let tree = scene.place(Vec3::NEG_Z * away, Quat::IDENTITY, Vec3::ONE);
+                scene.instances[tree as usize].flags |= flags;
+                bricks.iter().for_each(|cluster| _ = scene.show(BIN_OPAQUE, tree, *cluster));
+                let instance = scene.instances[tree as usize];
+                let mut loaded = bench.load(&Lists::hardware(scene).pick(|_, _| true), HardwareRaster::VertexPulling);
+                bench.wind = wind;
+                (bench.draw(&mut loaded, &view, tier), instance)
+            };
+            // The mean column of the pixels between two heights, 0 for the foot and 1 for the top, and their mean weight.
+            let column = |image: &Image, from: f32, to: f32| {
+                let row = |up: f32| (180.0 - (low + (high - low) * up) / cell) as usize;
+                let (mut count, mut sum, mut weight) = (0.0f32, 0.0f32, 0.0f32);
+                for at in row(to) * 640..row(from) * 640 {
+                    if image.ids[at][0] != 0 {
+                        let up = ((180.0 - (at / 640) as f32 - 0.5) * cell - low) / (high - low);
+                        (count, sum, weight) = (count + 1.0, sum + (at % 640) as f32, weight + up * up);
+                    }
+                }
+                [sum / count, weight / count]
+            };
+            let sways = crate::wind::tests::swaying(7, 0) | INSTANCE_SLOW;
+            let (rest, _) = draw(0, None);
+            assert_eq!(draw(sways, None).0.difference(&rest), 0, "no wind moves nothing");
+            let mut most = 0.0f32;
+            for time in (0..6).map(|i| 3.0 + f64::from(i) * 1.7) {
+                let (storm, instance) = draw(sways, Some(time));
+                let mut uniform = uniform_of(&view);
+                crate::wind::tests::blow(&mut uniform, time);
+                let steps = crate::wind::tests::steps(word, &instance, cooked.header.flags >> SWAY_SHIFT & 31, &uniform.wind);
+                let whole = steps[0] as f32 * cooked.header.grid_step / cell;
+                let moved = |from, to| column(&storm, from, to)[0] - column(&rest, from, to)[0];
+                let (top, foot, expected) = (moved(0.8, 0.95), moved(0.05, 0.2), whole * column(&rest, 0.8, 0.95)[1]);
+                let share = storm.covered() as f32 / rest.covered() as f32;
+                println!(
+                    "{name} {tier:?} at {time:.1} s: the top is {top:.1} px aside, {expected:.1} by its weight, the foot {foot:.1}, {share:.2} of the pixels"
+                );
+                assert!((top - expected).abs() < 1.5 + expected.abs() * 0.2, "{top} px for {expected}");
+                assert!(foot.abs() < 1.0 + expected.abs() * 0.1, "the foot moved {foot} px");
+                assert!((0.93..1.07).contains(&share), "{share} of the pixels");
+                most = most.max(top.abs());
+            }
+            assert!(most > 4.0, "the top moves clearly, {most} px");
+        }
+    });
+    crate::trial::FADE.set(crate::trial::FADE.usual);
 }
 
 /// The bush from the distance where a cell is as large as a pixel. It has to cover about as much as its leaves do, whatever

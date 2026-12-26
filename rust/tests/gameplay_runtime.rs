@@ -206,7 +206,7 @@ component Health {
 }
 
 // Drives the player prefab. The body, sprite and the Muzzle child come from the prefab.
-behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: px = 72px) for prefabs.player {
+behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: f32 = 72) for prefabs.player {
     expects { body: CharacterBody2D, sprite: Sprite2D }
     var ticks: int = 0;
 

@@ -413,6 +413,11 @@ impl Extractor3D {
         (self.meshes.loading(), self.textures.loading())
     }
 
+    /// Whether a worker is busy with a mesh or texture right now.
+    pub fn is_at_work(&self) -> bool {
+        self.meshes.is_at_work()
+    }
+
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
     /// compared with others waits for this and for [`is_loading`](Self::is_loading).
     pub fn is_sharpening(&self) -> bool {

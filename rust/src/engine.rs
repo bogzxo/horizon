@@ -2559,11 +2559,11 @@ impl GameEngine {
         };
         let scene = &self.scenes.layers[i].scene3d;
         let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
-        let [pages, missing] = scene.pages();
+        let ([pages, missing], works) = (scene.pages(), scene.is_at_work());
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
-        let waits = start.waits(drawn, left, pages, whole, elapsed);
+        let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);

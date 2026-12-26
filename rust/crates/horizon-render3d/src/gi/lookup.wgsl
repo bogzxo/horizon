@@ -72,11 +72,16 @@ fn flat_way_of(pixel: vec2<u32>, s: Surface) -> vec3<f32> {
 
 /// The metres that `volume_light` goes before a surface at this point.
 fn place_before(p: vec3<f32>) -> f32 {
+    // It goes on after the loop, because DirectX's compiler gives up on this shader when it returns the number from inside.
+    var before = 0.0;
     for (var i = 0u; i < probe_volumes.count; i++) {
         let v = probe_volumes.volumes[i];
-        if volume_share(v, p) > 0.0 { return max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT); }
+        if volume_share(v, p) > 0.0 {
+            before = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
+            break;
+        }
     }
-    return 0.0;
+    return before;
 }
 /// The way to a place before this surface that is just as far from the walls beside it, in places like `ahead_way`. The picture shows
 /// where these walls are and how they face: two rings of pixels around this one, as wide as the place is far away and a third of that.

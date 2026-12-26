@@ -1467,6 +1467,10 @@ const PAINT: PassDesc = PassDesc {
     ],
 };
 
+/// The passes that aren't in the lists of the folders.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) const OWN_PASSES: [&PassDesc; 2] = [&PICK, &PAINT];
+
 const PAINT_WGSL: &str = "
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
@@ -1962,7 +1966,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
         use wgpu::naga::{front::wgsl, valid};
-        for pass in [&PICK, &PAINT] {
+        for pass in OWN_PASSES {
             let source = pass.source();
             let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());

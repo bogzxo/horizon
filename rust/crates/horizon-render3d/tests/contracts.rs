@@ -258,8 +258,10 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 15] = [
+    const MAKERS: [&str; 16] = [
         "cull/mod.rs",
+        // A test that only compiles all shaders. None of them runs there.
+        "every_shader.rs",
         "gi/mod.rs",
         "glass/mod.rs",
         "light/mod.rs",
