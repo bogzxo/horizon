@@ -12,7 +12,7 @@ use super::{Foot, Known, Locomotion3D, LocomotionChanges3D, LocomotionState3D, S
 use crate::components3d::animator::Stride;
 use crate::components3d::limbs::smooth;
 use crate::components3d::{Animator3D, Poses, Ragdoll3D};
-use crate::physics3d::CharacterBody3D;
+use crate::physics3d::{CharacterBody3D, Filter, Physics3D};
 use crate::render3d::nanite::mesh3d::rig::turn_of;
 use crate::scene::{EntityId, World};
 
@@ -50,6 +50,12 @@ const STUCK: [f32; 2] = [0.04, 0.12];
 const ARMS: f32 = 0.75;
 const ALL_OF_IT: f32 = 0.6;
 const REACHES: f32 = 8.0;
+/// How far above and below the body a foot can still be put down that catches it, and how far it stays away from a wall, for the
+/// toes. In lengths of a leg.
+const STEPS_ON: [f32; 2] = [0.5, 0.55];
+const TOES: f32 = 0.2;
+/// Shares of such a step that somebody tries before an edge.
+const SHORTER: [f32; 3] = [1.0, 0.7, 0.4];
 
 /// Gives how the order ended, if it did.
 pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt: f32) -> Option<bool> {
@@ -110,8 +116,10 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
             *animator.bearing_mut() = bearing;
             clips = ankles(&known.rig, joints, &made);
         }
-        match clips.map(|clips| own.feet_go(&body, &stature, clips, turns, dt)) {
-            Some(Some(Next::Falls)) => {
+        let ground = |from: Vec2, to: Vec2| steps_to(world, id, &body, stature.leg, from, to);
+        let does = clips.and_then(|clips| own.feet_go((&body, &ground), &stature, clips, turns, dt));
+        match does {
+            Some(Next::Falls) => {
                 own.now.lost = Default::default();
                 own.now.slows = true;
                 if falls(world, Some(model)) {
@@ -119,7 +127,7 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
                 }
                 ended = ended.or(own.is_ordered(&What::Stumble).then_some(true));
             }
-            Some(Some(Next::Rests)) => {
+            Some(Next::Rests) => {
                 own.now.slows = true;
                 ended = ended.or(own.is_ordered(&What::Stumble).then_some(true));
             }
@@ -137,6 +145,21 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
         ended = ended.or(Some(joints.is_some()));
     }
     ended
+}
+
+/// Where a foot comes down that is to go from below the body to a place: there, or as far as a wall and the edge of the ground
+/// let it. `None` with nothing to stand on.
+fn steps_to(world: &World, id: EntityId, body: &Body, leg: f32, from: Vec2, to: Vec2) -> Option<Vec2> {
+    let Some(physics) = world.resources.get::<Physics3D>() else { return Some(to) };
+    let filter = Filter { exclude: Some(id), ..Default::default() };
+    let [up, down] = STEPS_ON.map(|far| far * leg);
+    let above = |place: Vec2| super::along(place).with_y(body.at.y + up);
+    let (way, far) = (to - from, from.distance(to));
+    let wall = physics.raycast(above(from), super::along(way), far + TOES * leg, filter).filter(|wall| wall.normal.y < 0.5);
+    let far = wall.map_or(far, |wall| (wall.distance - TOES * leg).clamp(0.0, far));
+    // A ray that begins inside of something says nothing about its top.
+    let below = |place: Vec2| physics.raycast(above(place), Vec3::NEG_Y, up + down, filter).filter(|below| below.distance > 0.0);
+    SHORTER.into_iter().map(|share| from + way.normalize_or_zero() * far * share).find(|place| below(*place).is_some())
 }
 
 impl super::Now {
@@ -280,8 +303,16 @@ impl Locomotion3D {
     }
 
     /// One tick of the feet that stay in the world. `clips` is where the clips have them, and `turns` whether they stay
-    /// because the body turns on the spot. Gives what somebody does about their balance who has lost it.
-    fn feet_go(&mut self, body: &Body, stature: &Stature, clips: [Held; 2], turns: bool, dt: f32) -> Option<Next> {
+    /// because the body turns on the spot. `ground` says where a step to a place ends, see [`steps_to`]. Gives what somebody does
+    /// about their balance who has lost it.
+    fn feet_go(
+        &mut self,
+        (body, ground): (&Body, &dyn Fn(Vec2, Vec2) -> Option<Vec2>),
+        stature: &Stature,
+        clips: [Held; 2],
+        turns: bool,
+        dt: f32,
+    ) -> Option<Next> {
         let now = &mut self.now;
         let turn = turn_of(&body.matrix);
         let middle = flat(body.matrix.translation.into());
@@ -317,10 +348,14 @@ impl Locomotion3D {
         if is_lost {
             let swinging = feet.iter().position(|foot| foot.swing.is_some());
             let at = (here[0].0 + here[1].0) * 0.5;
-            let does = now.lost.go_on(stature, at, [feet[0].at, feet[1].at], swinging, dt);
+            let mut does = now.lost.go_on(stature, at, [feet[0].at, feet[1].at], swinging, dt);
             if let Next::Steps { foot, to, seconds } = does {
-                let foot = &mut feet[foot];
-                foot.swing = Some(Swing { from: (foot.at, foot.turn), to: Some(to), time: 0.0, seconds });
+                if let Some(to) = ground(at, to) {
+                    let foot = &mut feet[foot];
+                    foot.swing = Some(Swing { from: (foot.at, foot.turn), to: Some(to), time: 0.0, seconds });
+                } else {
+                    does = Next::Falls;
+                }
             }
             next = Some(does);
         } else if turns {

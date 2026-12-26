@@ -3,6 +3,7 @@ use std::sync::Arc;
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
 use super::*;
+use crate::assets2d::standard_snapshot_codecs;
 use crate::assets3d::AssetPath;
 use crate::components3d::{Poses, provide_rig, somebody_for_tests};
 use crate::physics3d::{CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D};
@@ -585,4 +586,146 @@ fn it_says_what_it_does_each_time_that_changes() {
     let down = told.iter().position(|state| *state == Down).unwrap();
     assert!(told[after + 1..down].iter().all(|state| matches!(state, Moving | Standing)), "{told:?}");
     assert_eq!((told[down - 1], *told.last().unwrap()), (Standing, Standing), "{told:?}");
+}
+
+/// Pushes somebody who stands at a place. Gives whether they fell, where they are at the end, and how far an ankle came to -Z.
+fn pushed_at(build: impl Fn(&mut World), place: Vec3, impulse: Vec3) -> (bool, Vec3, f32) {
+    let (mut world, hero, figure) = world();
+    build(&mut world);
+    world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = place;
+    go_on(&mut world, 30);
+    assert!(at(&world, hero).distance(place) < 0.05, "it doesn't stand at {place} but at {}", at(&world, hero));
+    own(&mut world, hero).apply_impulse(impulse, None);
+    let mut far = f32::MAX;
+    for _ in 0..240 {
+        world.fixed_update(TICK);
+        if world.get::<Ragdoll3D>(figure).unwrap().active {
+            return (true, at(&world, hero), far);
+        }
+        far = ankles(&world, figure).iter().map(|ankle| ankle.z).fold(far, f32::min);
+    }
+    (false, at(&world, hero), far)
+}
+
+#[test]
+fn a_catching_step_needs_ground_and_stops_before_a_wall() {
+    // Two metres up, and the edge is at 1.5.
+    let stage = |world: &mut World| {
+        block(world, Vec3::Y, Vec3::new(3.0, 2.0, 3.0));
+    };
+    let (fell, place, _) = pushed_at(stage, Vec3::new(-1.0, 2.001, 0.0), Vec3::X * 55.0);
+    assert!(!fell && place.y > 1.9, "in the middle, at {place}");
+    let (fell, place, _) = pushed_at(stage, Vec3::new(1.4, 2.001, 0.0), Vec3::X * 90.0);
+    assert!(fell, "at the edge, at {place}");
+    // The wall begins at -0.7 and is thin enough for a foot to come down behind it.
+    let wall = |world: &mut World| {
+        block(world, Vec3::new(0.0, 1.0, -0.75), Vec3::new(4.0, 2.0, 0.1));
+    };
+    let (fell, place, far) = pushed_at(wall, Vec3::Y * 0.001, Vec3::NEG_Z * 90.0);
+    assert!(!fell && place.z > -0.45, "before the wall, at {place}");
+    assert!(far > -0.68, "an ankle came to {far}, into the wall");
+}
+
+#[test]
+fn somebody_goes_down_stairs_without_falling_or_flying() {
+    for speed in [1.4, 3.6] {
+        let (mut world, hero, _) = world();
+        for step in 0..8 {
+            let high = 0.16 * (8 - step) as f32;
+            block(&mut world, Vec3::new(0.0, high * 0.5, -1.0 - 0.3 * step as f32), Vec3::new(4.0, high, 0.3));
+        }
+        block(&mut world, Vec3::new(0.0, 0.64, 1.15), Vec3::new(4.0, 1.28, 4.0));
+        world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = Vec3::new(0.0, 1.281, 2.5);
+        go_on(&mut world, 30);
+        own(&mut world, hero).can_trip = true;
+        own(&mut world, hero).run_speed = speed;
+        own(&mut world, hero).run_to(Vec3::NEG_Z * 40.0, None, None);
+        let mut flew = 0;
+        for _ in 0..(6.5 / speed / TICK) as usize {
+            world.fixed_update(TICK);
+            flew += usize::from(own(&mut world, hero).now.aloft > 0.07);
+            let state = own(&mut world, hero).state();
+            let keeps_on = matches!(state, LocomotionState3D::Standing | LocomotionState3D::Moving);
+            assert!(keeps_on, "{state:?} at {}", at(&world, hero));
+        }
+        let place = at(&world, hero);
+        assert!(place.y < 0.05 && place.z < -3.0, "at {speed} m/s it has come to {place}");
+        assert!(flew == 0, "at {speed} m/s it was in the air for {flew} ticks");
+    }
+}
+
+#[test]
+fn somebody_walks_and_is_pushed_on_a_slope_as_on_level_ground() {
+    for degrees in [-20.0f32, 20.0] {
+        let (mut world, hero, figure) = world();
+        let slope = block(&mut world, Vec3::ZERO, Vec3::new(20.0, 1.0, 20.0));
+        let turned = Quat::from_rotation_x(degrees.to_radians());
+        // Its top goes through where they stand, well above the level ground.
+        let transform = world.entity_mut(slope).unwrap().transform3d_mut().unwrap();
+        (transform.rotation, transform.position) = (turned, Vec3::Y * 5.0 - turned * Vec3::Y * 0.5);
+        world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = Vec3::Y * 5.02;
+        go_on(&mut world, 60);
+        let began = at(&world, hero);
+        assert!((4.9..5.1).contains(&began.y) && flat(began).length() < 0.1, "it stands at {began}");
+        own(&mut world, hero).can_trip = true;
+        own(&mut world, hero).apply_impulse(Vec3::NEG_Z * 60.0, None);
+        for _ in 0..240 {
+            world.fixed_update(TICK);
+            assert!(!world.get::<Ragdoll3D>(figure).unwrap().active, "it fell on {degrees} degrees");
+        }
+        assert_eq!(own(&mut world, hero).state(), LocomotionState3D::Standing);
+        let (stumbled, fell) = goes(&mut world, (hero, figure), 1.4, 240);
+        assert!(!stumbled && !fell, "on {degrees} degrees");
+        let went = at(&world, hero) - began;
+        assert!(went.z < -4.0 && went.y.abs() > 1.0, "on {degrees} degrees it went {went}");
+    }
+}
+
+#[test]
+fn a_snapshot_goes_on_the_same_way_from_the_middle_of_everything() {
+    let codecs = standard_snapshot_codecs(None).unwrap();
+    let (mut world, hero, figure) = world();
+    let lamp = world.spawn("Lamp");
+    world.set_spatial(lamp, Spatial::D3(Transform3D::at(Vec3::new(3.0, 0.0, -9.0))));
+    let loose = block(&mut world, Vec3::new(1.2, 0.13, -3.6), Vec3::new(1.2, 0.26, 0.3));
+    world.add(loose, RigidBody3D { mass: Some(12.0), ..Default::default() });
+    own(&mut world, hero).can_trip = true;
+    let does = |world: &mut World, tick: usize| {
+        let own = own(world, hero);
+        match tick {
+            10 => drop(own.walk_to(lamp, None, None)),
+            60 => own.look_at(Some(lamp.into())),
+            300 => own.apply_impulse(Vec3::X * 60.0, None),
+            420 => drop(own.turn_to(Vec3::Z * 9.0, Some(0.8))),
+            480 => drop(own.trip(Some(Vec3::X.into()))),
+            600 => own.apply_impulse(Vec3::NEG_X * 40.0, Some(Vec3::new(0.0, 1.4, 0.0))),
+            660 => own.apply_impulse(Vec3::Z * 330.0, None),
+            900 => drop(own.get_up()),
+            _ => {}
+        }
+        world.fixed_update(TICK);
+    };
+    const LAST: usize = 1200;
+    let mut states = vec![];
+    let mut kept = vec![];
+    for tick in 0..LAST {
+        if tick % 47 == 0 {
+            kept.push((tick, world.snapshot(&codecs).unwrap()));
+        }
+        does(&mut world, tick);
+        states.push(own(&mut world, hero).state());
+    }
+    use LocomotionState3D::{Down, Moving, Standing, Stumbling};
+    assert!([Down, Moving, Standing, Stumbling].iter().all(|state| states.contains(state)), "not all of it was seen");
+    let end = world.snapshot(&codecs).unwrap();
+    let place = at(&world, figure);
+    for (begins, snapshot) in kept {
+        world.restore(&snapshot, &codecs).unwrap();
+        for tick in begins..LAST {
+            does(&mut world, tick);
+            assert_eq!(own(&mut world, hero).state(), states[tick], "from {begins} on it does something else in tick {tick}");
+        }
+        assert_eq!(at(&world, figure), place, "from tick {begins} on");
+        assert!(world.snapshot(&codecs).unwrap() == end, "from tick {begins} on it ends another way");
+    }
 }
