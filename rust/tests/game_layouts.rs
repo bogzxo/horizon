@@ -290,6 +290,23 @@ fn a_layout_reads_the_game_after_every_tick() {
 }
 
 #[test]
+fn a_layout_compares_with_the_case_of_an_enum() {
+    let layout = "layout\nstack hud {
+        label mood { text: scene.Hero.control.mood == angry ? \"ANGRY\" : \"CALM\" },
+        label voice { text: scene.Hero.control.mood != angry ? \"QUIET\" : \"LOUD\" },
+        label face { text: if (calm == scene.Hero.control.mood) { \"SMILES\" } else { \"FROWNS\" } },
+    }";
+    let project = Project::new("cases", "2d", layout);
+    let (mut host, mut world) = project.boot();
+    step(&mut host, &mut world);
+    assert_eq!(texts(&world), ["CALM", "QUIET", "SMILES"]);
+    for _ in 0..3 {
+        step(&mut host, &mut world);
+    }
+    assert_eq!(texts(&world), ["ANGRY", "LOUD", "FROWNS"]);
+}
+
+#[test]
 fn going_back_in_time_takes_the_layout_along() {
     let project = Project::new("back", "2d", LAYOUT);
     let (mut host, mut world) = project.boot();
