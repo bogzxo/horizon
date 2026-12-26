@@ -13,7 +13,7 @@ use hidl_compiler::packages;
 use horizon::{
     assets2d::{Assets2D, SceneAssets},
     content::{ContentStore, DiskSource},
-    gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput, set_scene_gravity},
+    gameplay::{DirFiles, GameplayHost, ScriptProject, TestEnd, TickInput, set_scene_gravity},
     glam::Vec2,
     hidl::Value,
     physics2d::PhysicsWorld2D,
@@ -193,7 +193,7 @@ fn purse(game: &Game, field: &str) -> f64 {
 
 #[test]
 fn the_2d_game_can_be_won() {
-    let files = chapter("2d", "4-game-2d.md", 6);
+    let files = chapter("2d", "4-game-2d.md", 7);
     let mut game = Game::new("2d-played", &files);
     let news = |game: &Game| match game.field("Menu", "menu", "news") {
         Value::String(news) => news.to_string(),
@@ -254,6 +254,31 @@ fn the_2d_game_can_be_won() {
     game.step(&TickInput::default());
     assert_eq!(news(&game), "0 coins in 0 seconds");
     assert_eq!(game.said, "");
+}
+
+/// The chapter shows a test and what it says when the hero is too slow.
+#[test]
+fn the_test_of_the_2d_game_plays_it() {
+    let sections = sections("4-game-2d.md");
+    let (_, files) = sections.iter().find(|(title, _)| title == "A test that plays").unwrap();
+    let ends = |name: &str, files: &BTreeMap<String, String>| {
+        let mut game = Game::new(name, files);
+        game.host.run_test("test_the_hero_takes_a_coin").unwrap();
+        for _ in 0..240 {
+            game.step(&TickInput::default());
+            if let Some(end) = game.host.test_end(&game.world) {
+                assert!((60..=62).contains(&game.host.tick()), "{} ticks", game.host.tick());
+                return end;
+            }
+        }
+        panic!("the test doesn't end")
+    };
+    assert_eq!(ends("2d-test", files), TestEnd::Passed);
+    let mut slow = files.clone();
+    let hero = slow.get_mut("scripts/PlayerController.hor").unwrap();
+    *hero = hero.replace("speed: f32 = 180", "speed: f32 = 18");
+    let failed = TestEnd::Failed { why: "0 coins, not 1".into(), at: Some(("scripts/Tests.hor".into(), 9)) };
+    assert_eq!(ends("2d-test-slow", &slow), failed);
 }
 
 #[test]
