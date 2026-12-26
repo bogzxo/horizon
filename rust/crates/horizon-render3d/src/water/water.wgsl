@@ -27,6 +27,8 @@ const FOAM_DEPTH = 0.3;
 const FOAM_REACH = 0.08;
 const FOAM_WASHED = 0.2;
 const FOAM_WHITE = 0.7;
+/// Steps of a ray that a river mirrors. It lies among plants, where rays go slowly, and its ripples hide what is missing.
+const RIVER_STEPS = 24u;
 /// Light patterns get lost further down.
 const PATTERN_DEPTH = 5.0;
 
@@ -598,7 +600,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         }
         let boxed = boxed_light(p, way, roughness, smooth_sampler);
         mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
-        let found = trace(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way);
+        let found = trace_within(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way, select(TRACE_STEPS, RIVER_STEPS, cut != NO_CUT));
         if found.share > 0.0 {
             mirrored = mix(mirrored, textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, 0.0).rgb, found.share);
         }
