@@ -1829,7 +1829,6 @@ pub struct CommandPalette {
     prefix_items: std::collections::HashMap<char, Vec<Choice>>,
     saved_base: Option<Vec<Choice>>,
     disabled: std::collections::HashSet<String>,
-    title: String,
     query: String,
     chooser: ChooserState,
     row_h: f32,
@@ -1848,13 +1847,9 @@ impl CommandPalette {
     pub const PREFERRED_TOP: f32 = 96.0;
     const OPEN_TIME: f32 = 0.16;
     const DEFAULT_PLACEHOLDER: &'static str = "Type a command...";
-    #[allow(dead_code)]
-    const DEFAULT_FOOTER: &'static str =
-        "↑↓ to select · Enter or click to run · Esc or click outside to close";
 
-    pub fn new(title: impl Into<String>, items: Vec<Choice>) -> Self {
+    pub fn new(items: Vec<Choice>) -> Self {
         Self {
-            title: title.into(),
             query: String::new(),
             chooser: ChooserState::new(items),
             open: true,
@@ -2853,7 +2848,7 @@ mod tests {
 
     #[test]
     fn command_palette_calculator_evaluates_math() {
-        let mut p = CommandPalette::new("Quick Open", vec![]);
+        let mut p = CommandPalette::new(vec![]);
         p.set_placeholder("Search files, symbols & lines...");
         assert_eq!(p.placeholder(), "Search files, symbols & lines...");
         p.set_query("= (1440 - 280) / 2");
@@ -2871,7 +2866,6 @@ mod tests {
     #[test]
     fn command_palette_filters_and_highlights() {
         let mut p = CommandPalette::new(
-            "Commands",
             vec![
                 Choice::from_legacy_written("File: Save   (Ctrl+S)"),
                 Choice::from_legacy_written("Edit: Find   (Ctrl+F)"),

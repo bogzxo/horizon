@@ -81,7 +81,6 @@ pub enum Orientation {
 enum HAlign {
     Left,
     Center,
-    Right,
 }
 
 fn text_px(scale: f32) -> f32 {
@@ -137,7 +136,6 @@ fn paint_text(
     let x = match align {
         HAlign::Left => area.x,
         HAlign::Center => area.x + (area.width - size.x) * 0.5,
-        HAlign::Right => area.right() - size.x,
     };
     let y = area.y + (area.height - size.y) * 0.5;
     let at = Vec2::new(x.round(), y.round());
