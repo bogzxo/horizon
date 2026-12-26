@@ -35,6 +35,24 @@ func tween(target: dynamic, field: text, to: dynamic, time: dynamic, ease: dynam
     tweens_wanted = new { target: target, field: field, to: to, time: time, ease: ease, task: task, before: tweens_wanted };
     return task;
 }
+// What scripts asked of cameras, the last one first: to be shown, which has a task, or to look at a place.
+var cameras_wanted: dynamic = null;
+// What a script plays. The task that `play` gives has no parts, as that of `tween`. `_scene` keeps the one of the scene, so that
+// the host can ask how it ended.
+var cutscene_wanted: dynamic = null;
+class CutsceneView { public:
+    var playing: bool = false;
+    var _scene: dynamic = null;
+    func play(task: dynamic, skip: dynamic = null, letterbox: dynamic = null, controls: dynamic = null): dynamic {
+        if (this.playing) throw "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`.";
+        let over = all();
+        cutscene_wanted = new { scene: task, skip: skip, letterbox: letterbox, controls: controls, task: over };
+        this.playing = true;
+        this._scene = task;
+        return over;
+    }
+}
+var cutscene = CutsceneView();
 // What the host set in objects with an `on change` for it: the object, the name of the variable and the value from before,
 // one behind the other.
 var changes_wanted: dynamic = null;
@@ -58,6 +76,7 @@ func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
 }
 // What the game keeps, as JSON by name. The host writes it down when `saves_changed` says so.
 func save(name: text, value: dynamic) {
+    if (cutscene.playing) throw "Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over.";
     if value == null { saves = core.map.without(saves, name); } else {
         __check_saved(value);
         saves[name] = json.stringify(value);

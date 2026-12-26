@@ -129,6 +129,14 @@ class CameraView3D { public:
     var _entity: dynamic = null;
     func screen_to_ray(point: dynamic): dynamic => __camera_ray(this._entity, point);
     func world_to_screen(place: dynamic): dynamic => __camera_project(this._entity, place);
+    func show(fade: dynamic = null, ease: dynamic = null): dynamic {
+        let task = all();
+        cameras_wanted = new { entity: this._entity, fade: fade, ease: ease, task: task, before: cameras_wanted };
+        return task;
+    }
+    func look_at(place: dynamic = null) {
+        cameras_wanted = new { entity: this._entity, place: place, before: cameras_wanted };
+    }
 }
 class PathView3D { public:
     var _entity: dynamic = null;

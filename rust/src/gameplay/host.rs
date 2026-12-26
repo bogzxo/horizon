@@ -85,6 +85,10 @@ pub(super) use sounds::{Sounds, Voices};
 mod changes;
 mod tweens;
 use tweens::Tween;
+mod cameras;
+use cameras::Cameras;
+mod cutscenes;
+use cutscenes::Cutscene;
 mod stops;
 pub use stops::Went;
 pub(super) use stops::PICTURES;
@@ -561,6 +565,13 @@ pub(crate) struct State {
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
     views: Views,
     tweens: Vec<Tween>,
+    cameras: Cameras,
+    /// The scene that plays by itself.
+    cutscene: Option<Cutscene>,
+    /// How far its bars are in the view, from 0 to 1.
+    bars: f32,
+    /// Whether one that somebody skipped has ended in the last tick.
+    was_skipped: bool,
     #[cfg(feature = "nanite")]
     weather: weather::Weathering,
     #[cfg(feature = "nanite")]
@@ -652,6 +663,8 @@ struct Globals {
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
     pipeline: Handle<Object>,
+    /// `cutscene`, whose `playing` the host writes.
+    cutscene: Handle<Object>,
     /// `pipeline3d`, the view of the scene's `Environment3D`, in a 3D project.
     #[cfg(feature = "nanite")]
     pipeline3d: Option<Handle<Object>>,
@@ -1548,6 +1561,7 @@ impl GameplayHost {
         let weather = is_3d.then(|| object(vm, "weather")).transpose()?;
         let world_view = object(vm, "world_view")?;
         let pipeline = object(vm, "pipeline")?;
+        let cutscene = object(vm, "cutscene")?;
         let presets = object(vm, "pipeline_presets")?;
         let spawn_queue = find("spawn_queue")?;
         let destroy_queue = find("destroy_queue")?;
@@ -1555,6 +1569,7 @@ impl GameplayHost {
         let scenes = object(vm, "scenes")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
+        heap.set_field(anchor, "cutscene", Value::Object(cutscene))?;
         #[cfg(feature = "nanite")]
         for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
             if let Some(object) = object {
@@ -1585,6 +1600,7 @@ impl GameplayHost {
         close(heap, world_view, "world")?;
         close(heap, input, "input")?;
         close(heap, pipeline, "pipeline")?;
+        close(heap, cutscene, "cutscene")?;
         #[cfg(feature = "nanite")]
         for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
             if let Some(object) = object {
@@ -1608,6 +1624,7 @@ impl GameplayHost {
             input,
             world_view,
             pipeline,
+            cutscene,
             #[cfg(feature = "nanite")]
             pipeline3d,
             #[cfg(feature = "nanite")]
@@ -1767,6 +1784,9 @@ impl GameplayHost {
         let held = self.input_of_state();
         let input = held.as_ref().unwrap_or(input);
         remember_input(&mut self.last_input, input);
+        // The history keeps what was really pressed, and a replay comes to the same.
+        let quiet = self.input_of_cutscene(input);
+        let input = quiet.as_ref().unwrap_or(input);
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
         self.concluded(result)?;
@@ -1790,7 +1810,7 @@ impl GameplayHost {
 
     fn run_frame(&mut self, world: &mut World, dt: f32) -> Result<(), Halt> {
         self.stops.in_frame = true;
-        self.end_weather(world)?;
+        self.carry_out(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
         let start = web_time::Instant::now();
@@ -1805,7 +1825,7 @@ impl GameplayHost {
     fn end_frame(&mut self, world: &mut World) -> Result<(), Halt> {
         self.wrote_in = Lifecycle::Tick;
         self.writeback(world)?;
-        self.end_weather(world)?;
+        self.carry_out(world)?;
         Ok(self.finish()?)
     }
 
@@ -1821,12 +1841,14 @@ impl GameplayHost {
         self.sync_structure(world)?;
         self.apply_input(input)?;
         // A script that was made at the end of the last tick may have asked for something.
-        self.end_weather(world)?;
+        self.carry_out(world)?;
         #[cfg(feature = "nanite")]
         {
             self.run_weather(world);
             self.run_navigation(world);
         }
+        self.run_cameras(world, dt);
+        self.run_cutscene(world, dt);
         self.refresh_views(world)?;
         let moved = self.run_tweens(world, dt);
         self.trap(moved, "tween", None)?;
@@ -1877,16 +1899,28 @@ impl GameplayHost {
         }
     }
 
-    /// Carries out what the scripts asked of the weather and of the agents.
-    fn end_weather(&mut self, _world: &mut World) -> Result<(), ScriptFault> {
+    /// Carries out what the scripts asked of the weather, the agents and the cameras.
+    fn carry_out(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            let done = self.carry_out_weather(_world);
+            let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
-            let done = self.carry_out_navigation(_world);
+            let done = self.carry_out_navigation(world);
             self.trap(done, "navigation", None)?;
         }
-        Ok(())
+        let done = self.begin_cutscene(world).and_then(|()| self.carry_out_cameras(world)).and_then(|()| self.end_cutscene(world));
+        self.trap(done, "cameras", None)
+    }
+
+    /// Takes the tasks of what the scripts asked for, which would end when tasks are delivered.
+    fn hold_requests(&mut self) -> Result<(), ScriptFault> {
+        #[cfg(feature = "nanite")]
+        {
+            let held = self.hold_weather().and_then(|()| self.hold_navigation());
+            self.trap(held, "requests", None)?;
+        }
+        let held = self.hold_cameras().and_then(|()| self.hold_cutscene());
+        self.trap(held, "requests", None)
     }
 
     /// Runs `scripts`, whose questions about the world are answered by this one.
@@ -1901,7 +1935,7 @@ impl GameplayHost {
     fn end_scripts(&mut self, world: &mut World) -> Result<(), Halt> {
         self.wrote_in = Lifecycle::FixedTick;
         self.writeback(world)?;
-        self.end_weather(world)?;
+        self.carry_out(world)?;
         let ran = self.drain_queues(world);
         self.or_later(ran, || Todo::EndFixed)?;
         self.end_fixed(world)
@@ -4064,11 +4098,7 @@ impl GameplayHost {
         }
         let begun = self.begin_tweens();
         self.trap(begun, "tween", None)?;
-        #[cfg(feature = "nanite")]
-        {
-            let held = self.hold_weather().and_then(|()| self.hold_navigation());
-            self.trap(held, "requests", None)?;
-        }
+        self.hold_requests()?;
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
         for failure in self.vm.unheard_failures(false) {
@@ -4248,7 +4278,7 @@ impl GameplayHost {
     /// runs in the tick that spawned them.
     fn spawned(&mut self, world: &mut World) -> Result<(), Halt> {
         // The last hooks of what was destroyed may have asked for something, and the views are shown anew here.
-        self.end_weather(world)?;
+        self.carry_out(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
         self.with_physics(world, Self::bind_new)
@@ -4403,11 +4433,7 @@ impl GameplayHost {
     /// Forgets instances: their coroutines are cancelled and their heap anchors dropped.
     fn release_instances(&mut self, ids: &[u32]) -> Result<(), ScriptFault> {
         // A change of the weather doesn't end with who asked for it, also when that was their last hook.
-        #[cfg(feature = "nanite")]
-        {
-            let held = self.hold_weather().and_then(|()| self.hold_navigation());
-            self.trap(held, "requests", None)?;
-        }
+        self.hold_requests()?;
         let mut cancelled = Vec::new();
         self.state.suspended.retain(|(handle, owner)| {
             let doomed = ids.contains(owner);

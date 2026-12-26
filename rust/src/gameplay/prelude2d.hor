@@ -34,6 +34,11 @@ class CameraView { public:
     var _shake: dynamic = null;
     func screen_to_world(point: dynamic): dynamic => __view_place(this._entity, point);
     func world_to_screen(place: dynamic): dynamic => __view_project(this._entity, place);
+    func show(fade: dynamic = null, ease: dynamic = null): dynamic {
+        let task = all();
+        cameras_wanted = new { entity: this._entity, fade: fade, ease: ease, task: task, before: cameras_wanted };
+        return task;
+    }
     func shake(strength: dynamic, time: dynamic) {
         this._shake = new { strength: strength, time: time };
     }

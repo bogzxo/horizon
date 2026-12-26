@@ -53,6 +53,18 @@ const EASINGS: [(&str, Easing); 31] = [
     ("in_out_bounce", Easing::InOutBounce),
 ];
 
+/// The curve that a script names, and an even way without a name.
+pub(super) fn easing_of(ease: &Value) -> Result<Easing, String> {
+    match ease {
+        Value::Null => Ok(Easing::Linear),
+        Value::Text(ease) => {
+            let known = EASINGS.iter().find(|(name, _)| *name == ease.as_str());
+            known.map(|(_, easing)| *easing).ok_or_else(|| format!("there is no curve `{}`", ease.as_str()))
+        }
+        _ => Err("`ease` is the name of a curve".into()),
+    }
+}
+
 /// What kind of value a field holds. It keeps it on the way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Form {
@@ -210,7 +222,7 @@ struct Place {
 }
 
 /// Less than this is a matter of rounding, so that a tween ends in the tick in which waiting for its time does.
-const NEARLY: f64 = 1e-4;
+pub(super) const NEARLY: f64 = 1e-4;
 
 impl Tween {
     /// Moves it on by so many seconds. It breaks off with whether it is there. A field with a hook for it is among `changed`
@@ -334,14 +346,7 @@ impl GameplayHost {
         let (form, from) = Form::of(now, is_color).ok_or("it holds nothing that has values in between")?;
         let to = form.read(heap, &to).ok_or("it can't become what `to` says")?;
         let length = f64::from(seconds(&time).ok_or("`time` is a time, such as `0.5s`")?);
-        let easing = match &ease {
-            Value::Null => Easing::Linear,
-            Value::Text(ease) => {
-                let known = EASINGS.iter().find(|(name, _)| *name == ease.as_str());
-                known.ok_or_else(|| format!("there is no curve `{}`", ease.as_str()))?.1
-            }
-            _ => return Err("`ease` is the name of a curve".into()),
-        };
+        let easing = easing_of(&ease)?;
         // The later one goes on from where the field is, and who waited for the other one goes on too.
         let vm = &mut self.vm;
         self.state.tweens.retain(|tween| {
