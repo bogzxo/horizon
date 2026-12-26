@@ -67,6 +67,8 @@ pub struct StartWithRenderer3D {
     /// The most meshes and textures there were to come at once, and whether the renderer has drawn anything yet.
     most: (usize, usize),
     drawn: bool,
+    /// Whether models are cooked, which a large one takes minutes for. They are only read when they were cooked before.
+    cooks: bool,
     /// The most pages of geometry the renderer has held.
     pages: u32,
     /// How many models workers still make collision shapes of, once they were asked.
@@ -77,20 +79,27 @@ impl StartWithRenderer3D {
     /// After this many seconds in which nothing more was loaded the game goes on without a picture. A computer that
     /// can't draw 3D would otherwise never start it.
     pub(crate) const LONGEST: f32 = 60.0;
+    /// The same while the renderer draws and a worker is still busy with a model or texture. Cooking a large tree for the first
+    /// time takes minutes, and the game would start without it.
+    pub(crate) const LONGEST_AT_WORK: f32 = 900.0;
     /// So long a picture that lacks something stays hidden once every mesh and texture is loaded, counted from the last
     /// page of geometry that arrived. A scene that is larger than the memory of the card never gets everything.
     const LONGEST_UNFINISHED: f32 = 10.0;
 
     /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time. `left` is how many meshes
-    /// and textures are still to come, `pages` how many pages of geometry the renderer holds.
+    /// and textures are still to come, `pages` how many pages of geometry the renderer holds, and `works` whether a worker is
+    /// busy with one of them.
     pub(crate) fn waits(
         &mut self,
         drawn: bool,
         left: (usize, usize),
         pages: u32,
         whole: bool,
+        works: bool,
         elapsed: f32,
     ) -> bool {
+        /// Reading a cooked model doesn't take as long as this.
+        const COOKED_BY_THEN: f32 = 4.0;
         self.held += elapsed;
         self.drawn = drawn;
         self.most = (self.most.0.max(left.0), self.most.1.max(left.1));
@@ -101,11 +110,14 @@ impl StartWithRenderer3D {
             return !(drawn && whole);
         }
         self.stuck += elapsed;
+        // In a browser a worker only waits for a file.
+        self.cooks |= !cfg!(target_arch = "wasm32") && works && left.0 > 0 && self.stuck > COOKED_BY_THEN;
         // On a slow or busy computer loading alone takes longer than that, and half a street is worse than a wait.
         if drawn && left == (0, 0) {
             self.unfinished += elapsed;
         }
-        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= Self::LONGEST
+        let longest = if drawn && works && left != (0, 0) { Self::LONGEST_AT_WORK } else { Self::LONGEST };
+        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= longest
     }
 
     /// What is waited for, for somebody who has looked at the bar for a while.
@@ -115,7 +127,9 @@ impl StartWithRenderer3D {
         let ((meshes, textures), (most_meshes, most_textures)) = (self.left, self.most);
         let of = |what: &str, left: usize, most: usize| format!("Loading {what}, {} of {most}", most - left);
         (self.held > WORTH_A_WORD).then(|| {
-            if meshes > 0 {
+            if meshes > 0 && self.cooks {
+                format!("Preparing models, {} of {most_meshes}. The first start takes the longest.", most_meshes - meshes)
+            } else if meshes > 0 {
                 of("models", meshes, most_meshes)
             } else if textures > 0 {
                 of("textures", textures, most_textures)

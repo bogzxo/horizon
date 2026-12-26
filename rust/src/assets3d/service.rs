@@ -195,6 +195,11 @@ impl CookService {
         &self.queue.work
     }
 
+    /// Whether a worker is busy with a mesh or texture right now.
+    pub fn is_at_work(&self) -> bool {
+        locked(&self.queue.jobs).running > 0
+    }
+
     /// Keeps the finished light of light probes beside the cooked meshes. In a browser it only has what the game was
     /// published with.
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {

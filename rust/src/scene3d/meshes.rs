@@ -71,6 +71,10 @@ pub trait MeshLibrary3D: Send {
     }
     /// Whether everybody waits for it now, so that it may take all threads of the machine. Told in every frame.
     fn hurry(&self, _on: bool) {}
+    /// Whether a worker is busy with a mesh or texture right now.
+    fn is_at_work(&self) -> bool {
+        false
+    }
     /// Textures are loaded on it. Without one nothing has any.
     fn work(&self) -> Option<Arc<WorkScheduler>> {
         None
@@ -136,6 +140,10 @@ impl MeshLibrary3D for CookService {
 
     fn hurry(&self, on: bool) {
         CookService::hurry(self, on);
+    }
+
+    fn is_at_work(&self) -> bool {
+        CookService::is_at_work(self)
     }
 
     fn work(&self) -> Option<Arc<WorkScheduler>> {
@@ -480,6 +488,11 @@ impl MeshTable {
     /// How many meshes an instance waits for.
     pub fn loading(&self) -> usize {
         self.library.as_ref().map_or(0, |_| self.entries.iter().filter(|entry| entry.is_awaited()).count())
+    }
+
+    /// See [`MeshLibrary3D::is_at_work`].
+    pub fn is_at_work(&self) -> bool {
+        self.library.as_ref().is_some_and(|library| library.lock().is_at_work())
     }
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.
