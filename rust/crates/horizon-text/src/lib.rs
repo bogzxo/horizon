@@ -329,6 +329,18 @@ fn word_part_at(line: &str, col: usize) -> WordPart {
     WordPart::Symbol
 }
 
+/// Whether a part of a name begins at `at`, which isn't the beginning of the line: `Two` in `oneTwo` and in `one_Two`,
+/// and `Server` in `HTTPServer`.
+fn begins_part(line: &str, at: usize) -> bool {
+    let mut after = line[at..].chars();
+    let (Some(before), Some(first)) = (line[..at].chars().next_back(), after.next()) else {
+        return false;
+    };
+    let small_next = after.next().is_some_and(char::is_lowercase);
+    before == '_' && first != '_' && is_word_char(first)
+        || first.is_uppercase() && (before.is_lowercase() || before.is_numeric() || before.is_uppercase() && small_next)
+}
+
 fn prev_grapheme_boundary(line: &str, col: usize) -> usize {
     if col == 0 {
         return 0;
@@ -1311,6 +1323,20 @@ impl TextDocument {
         }
         TextPosition::new(from.line, col)
     }
+    /// Where [`word_from`](Self::word_from) leads, or the nearest beginning of a part of a name before that, as in
+    /// `oneTwo`, `HTTPServer` or `one_two`.
+    fn word_part_from(&self, from: TextPosition, direction: i32) -> TextPosition {
+        let from = self.snap_grapheme(from, false);
+        let to = self.word_from(from, direction);
+        if to.line != from.line {
+            return to;
+        }
+        let line = &self.lines[from.line];
+        let (low, high) = (from.column.min(to.column), from.column.max(to.column));
+        let mut parts = line[low..high].char_indices().map(|(at, _)| low + at).filter(|at| *at > low && begins_part(line, *at));
+        let stop = if direction < 0 { parts.next_back() } else { parts.next() };
+        TextPosition::new(from.line, stop.unwrap_or(to.column))
+    }
     fn run_at(&self, at: TextPosition) -> (usize, usize) {
         let at = self.snap_grapheme(at, false);
         let line = &self.lines[at.line];
@@ -1422,6 +1448,15 @@ impl TextDocument {
             return;
         }
         let next = self.word_from(self.caret, direction);
+        self.move_to(next, selecting);
+    }
+    /// As [`move_word`](Self::move_word), with a stop at each part of a name.
+    pub fn move_word_part(&mut self, direction: i32, selecting: bool) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.move_at_every(|d| d.move_word_part(direction, selecting));
+            return;
+        }
+        let next = self.word_part_from(self.caret, direction);
         self.move_to(next, selecting);
     }
     /// The end of the word after `from`, where macOS stops. [`Self::move_word`] stops where the next begins.
@@ -2111,6 +2146,13 @@ impl TextDocument {
             return;
         }
         self.delete_word_to(self.word_from(self.caret, direction));
+    }
+    pub fn delete_word_part(&mut self, direction: i32) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Deleting, |d| d.delete_word_part(direction));
+            return;
+        }
+        self.delete_word_to(self.word_part_from(self.caret, direction));
     }
     /// Deletes to the end of the word after every caret.
     pub fn delete_word_end(&mut self) {
@@ -3892,6 +3934,36 @@ mod tests {
         d.move_to(TextPosition::new(line, column), false);
         d
     }
+    #[test]
+    fn the_parts_of_a_name_are_stops() {
+        let line = "let oneTwo_three = HTTPServer2D__x;";
+        // With a `|` at every stop.
+        let stops = |direction: i32| {
+            let mut d = doc(line, 0, if direction < 0 { line.len() } else { 0 });
+            let mut found = vec![d.caret().column];
+            loop {
+                d.move_word_part(direction, false);
+                if found.last() == Some(&d.caret().column) {
+                    break;
+                }
+                found.push(d.caret().column);
+            }
+            found.sort_unstable();
+            let mut marked = line.to_owned();
+            for at in found.into_iter().rev() {
+                marked.insert(at, '|');
+            }
+            marked
+        };
+        assert_eq!(stops(1), "|let |one|Two_|three |= |HTTP|Server2|D__|x|;|");
+        assert_eq!(stops(-1), stops(1));
+        let mut d = doc(line, 0, 10);
+        d.delete_word_part(-1);
+        assert_eq!(d.lines()[0], "let one_three = HTTPServer2D__x;");
+        d.move_word_part(1, true);
+        assert_eq!(d.selected_text(), "_");
+    }
+
     #[test]
     fn the_end_of_a_word_and_the_edge_of_a_line() {
         let mut d = doc("one  two.x\nnext", 0, 0);
