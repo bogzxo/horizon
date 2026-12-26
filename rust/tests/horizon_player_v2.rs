@@ -351,6 +351,19 @@ impl Watched {
 }
 
 #[cfg(feature = "scripting")]
+impl Watched {
+    /// Waits for lines with these texts, whichever comes first. What scripts print and what the player says go through
+    /// two pipes.
+    fn says_all(&mut self, texts: &[&str]) {
+        let mut left = texts.to_vec();
+        while !left.is_empty() {
+            let line = self.says("");
+            left.retain(|text| !line.contains(text));
+        }
+    }
+}
+
+#[cfg(feature = "scripting")]
 impl Drop for Watched {
     fn drop(&mut self) {
         let _ = self.game.kill();
@@ -387,15 +400,13 @@ fn saved_files_come_into_a_game_that_runs() {
 
     // A new file makes it right, and what the game has reached stays.
     save("scripts/Words.hor", "namespace Watched;\n\nfunc word(ticks: int): text {\n    return ticks > 1 ? \"kept\" : \"lost\";\n}\n");
-    game.says("Reloaded scripts/Words.hor");
-    game.says("kept");
+    game.says_all(&["Reloaded scripts/Words.hor", "kept"]);
 
     // The same line may fail before and after, and both are told.
     let fails = "let one = [1]; println($\"{one[7]}\");";
     for number in [3, 4] {
         save("scripts/Counter.hor", &script(number, fails));
-        game.says("Reloaded scripts/Counter.hor");
-        game.says("scripts/Counter.hor:10");
+        game.says_all(&["Reloaded scripts/Counter.hor", "scripts/Counter.hor:10"]);
     }
 
     // An editor may write a new file and give it the name of the old one.
