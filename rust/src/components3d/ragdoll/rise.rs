@@ -6,15 +6,17 @@ use horizon_motion::{Role, Side};
 use serde::{Deserialize, Serialize};
 
 use super::{Lying, Ragdoll3D, carrier_of};
-use crate::components3d::limbs::Bends;
+use crate::components3d::limbs::{Bends, smooth};
 use crate::components3d::{Anatomy, Animator3D, NaniteMesh3D, Rigs3D};
 use crate::physics3d::Physics3D;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig, turn_of};
 use crate::scene::{EntityId, World};
 
-/// Metres a second in which arms and legs go to where the clip has them at its beginning, and the most seconds for that.
-const GENTLE: f32 = 1.5;
+/// Metres a second at which arms and legs go at most to where the clip has them at its beginning, and the most seconds for that.
+const GENTLE: f32 = 2.25;
 const LONGEST: f32 = 1.2;
+/// In how many steps their way there is measured.
+const STEPS: usize = 12;
 /// Metres that hips and head are apart over the ground at least to say in which direction somebody lies.
 const LIES: f32 = 0.15;
 /// Metres a second that the character goes at most to stay below the hips.
@@ -112,6 +114,23 @@ fn rig_and_clip<'a>(world: &'a World, id: EntityId, clip: &str) -> Option<(&'a R
     Some((rig, rig.clip(clip).filter(|clip| clip.seconds > 0.0)?))
 }
 
+/// Seconds in which one pose can become the other with no joint faster than [`GENTLE`]. An arm that lies over the head swings
+/// around its shoulder and its elbow to get to the side, which is far longer than the straight way. `matrix` goes to the world.
+fn seconds_between(rig: &Rig, lies: &Pose, wanted: &Pose, matrix: &Affine3A) -> f32 {
+    let (mut pose, mut now, mut last) = (Pose::default(), vec![], vec![]);
+    let mut farthest = 0.0f32;
+    for step in 0..=STEPS {
+        let share = smooth(step as f32 / STEPS as f32);
+        pose.clear();
+        pose.extend(wanted.iter().zip(lies).map(|(wanted, lies)| wanted.toward(lies, share)));
+        std::mem::swap(&mut now, &mut last);
+        rig.joints_into(&pose, &mut now);
+        let ways = now.iter().zip(&last).map(|(now, last)| matrix.transform_vector3a(now.translation - last.translation).length());
+        farthest = ways.fold(farthest, f32::max);
+    }
+    farthest * STEPS as f32 / GENTLE
+}
+
 /// Takes the pose of somebody who isn't limp any more over into the clip that goes with the way they lie. `None` without
 /// such a clip, and then the clips that play anyway take over at once.
 pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: bool) -> Option<Rising> {
@@ -146,14 +165,18 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let there = turned * (Vec3::from(wanted[hips as usize].translation) - origin);
     let at = origin + flat(Vec3::from(lies[hips as usize].translation) - origin - there);
     let planted = Affine3A::from_translation(at - origin) * after;
-    let farthest = wanted.iter().zip(&lies).map(|(wanted, lies)| {
-        let wanted = at + turned * (Vec3::from(wanted.translation) - origin);
-        wanted.distance(lies.translation.into())
-    });
-    let farthest = farthest.fold(0.0f32, f32::max);
-
     // What stays where it is in the world is somewhere else as seen from a figure that has turned.
     let roots: Vec<usize> = rig.joints.iter().enumerate().filter(|(_, joint)| joint.parent.is_none()).map(|(at, _)| at).collect();
+    let (seen, place) = (after.inverse() * matrix, Placement::of(&(after.inverse() * planted)));
+    let moved = |pose: &mut Pose, by: &Affine3A| {
+        for root in &roots {
+            pose[*root] = Placement::of(&(*by * pose[*root].matrix()));
+        }
+    };
+    let mut own = fall.pose[0].clone();
+    moved(&mut own, &seen);
+    moved(&mut first, &place.matrix());
+    let seconds = seconds_between(rig, &own, &first, &after).min(LONGEST);
     let carrier = carrier_of(world, id);
     if !world.set_world_matrix(id, after.into()) {
         return None;
@@ -161,15 +184,8 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     // It lies as it did, so a picture between the two ticks must not turn it.
     world.snap(id);
     let facing = world.entity(id)?.transform3d().filter(|_| carrier != Some(id)).map(|own| own.rotation);
-    let seen = after.inverse() * matrix;
-    let place = Placement::of(&(after.inverse() * planted));
     let fall = world.get_mut::<Animator3D>(id)?.fall_mut().as_mut()?;
-    for pose in &mut fall.pose {
-        for root in &roots {
-            pose[*root] = Placement::of(&(seen * pose[*root].matrix()));
-        }
-    }
-    let seconds = (farthest / GENTLE).min(LONGEST);
+    fall.pose.iter_mut().for_each(|pose| moved(pose, &seen));
     let fade = fall.fade;
     fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade, holds: true, hands });
     fall.fade = fall.fade.max(seconds);
