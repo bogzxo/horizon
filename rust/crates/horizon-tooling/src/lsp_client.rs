@@ -1399,7 +1399,11 @@ impl LanguageClient {
         range: LspRange,
         only: Option<&str>,
     ) -> Option<RequestId> {
-        if !self.offers("codeActionProvider") {
+        let offers = match only {
+            Some(kind) => self.session.capabilities().offers_action_kind(kind),
+            None => self.offers("codeActionProvider"),
+        };
+        if !offers {
             return None;
         }
         let uri = file_uri(path);
