@@ -1253,7 +1253,7 @@ fn tab_item_width<T>(font: &Font, tab: &crate::choices::TabItem<T>, scale: f32, 
 
 /// A title cut short in the middle with dots, so the start of it and the end of it (the extension) still show,
 /// to fit `room`. A title that fits is returned as it is.
-fn middle_cut<'a>(font: &Font, label: &'a str, size: f32, room: f32) -> std::borrow::Cow<'a, str> {
+pub fn middle_cut<'a>(font: &Font, label: &'a str, size: f32, room: f32) -> std::borrow::Cow<'a, str> {
     if font.measure(label, size).x <= room {
         return std::borrow::Cow::Borrowed(label);
     }
