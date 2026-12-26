@@ -48,6 +48,8 @@ pub(super) enum Todo {
     Bind(VecDeque<(EntityId, String, Vec<(String, Doc)>)>),
     /// The parts of a fixed tick from this one on, with its length.
     Scripts(u8, f32),
+    /// The hooks for what the host set.
+    Changes,
     Hits(usize, VecDeque<Hit>),
     Said(usize, usize),
     #[cfg(feature = "nanite")]
@@ -288,6 +290,7 @@ impl GameplayHost {
             Todo::Bind(pending) => host.bind_all(world, pending),
             Todo::Scripts(from, dt) => host.run_scripts(world, from, dt),
             todo => host.seeing(world, |host| match todo {
+                Todo::Changes => host.tell_changes(),
                 Todo::Hits(index, hits) => host.deliver_hits(world, index, Some(hits)),
                 Todo::Said(at, from) => host.tell_said(world, at, from),
                 #[cfg(feature = "nanite")]

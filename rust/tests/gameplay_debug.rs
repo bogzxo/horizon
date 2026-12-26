@@ -78,10 +78,18 @@ behaviour Patrol(pace: int = 3) {
 }
 // Starts what it calls beside itself, which wins, loses or runs out of time.
 behaviour Racer(pace: int = 2) {
+    var level: float = 0.0;
+    on change level(old) {
+        note(this.level > old ? 81 : 82);
+        await 1fr;
+        note(83);
+    }
     on ready {
         var round = 0;
         while (round < 400) {
             round += 1;
+            if (round % 4 == 1) { tween(this.level, to: round as float, time: 100ms); }
+            if (round % 7 == 0) { this.level = 0.0; }
             let won = await race(this.walk(round % 4, 80), this.nested(round), 3fr);
             note(won == null ? 1 : won as int);
             let (a, b) = await all(this.walk(1, 90), twice(round));

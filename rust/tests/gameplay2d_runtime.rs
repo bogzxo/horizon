@@ -939,6 +939,64 @@ fn a_mistake_in_a_started_call_is_told_of_and_the_game_goes_on() {
     assert_eq!(said.matches("Task 'fails' failed at scripts/Probe.hor:6").count(), 1, "{said}");
 }
 
+/// A script hears of what a tween and an editor set as it does of its own assignments, in front of the rest of the tick.
+#[test]
+fn a_hook_is_called_for_what_a_tween_and_an_editor_set() {
+    let mut game = Game::new(
+        r#"class Lamp { public:
+    var light: int = 0;
+    var said: text = "";
+    on change light(old) { this.said += $"{old}>{this.light} "; }
+}
+behaviour Probe {
+    let lamp = Lamp();
+    var tick: int = 0;
+    var way: float = 0.0;
+    var size: int = 1;
+    var plain: int = 1;
+    var said: text = "";
+    var of_lamp: text = "";
+    on change way(old) { this.said += $"{old}>{this.way} "; }
+    on change size(old) { this.said += $"size {old}>{this.size} "; }
+    on ready { tween(this.way, to: 4.0, time: 62.5ms); tween(this.lamp.light, to: 2, time: 62.5ms); }
+    on fixed_tick(dt) { this.tick += 1; this.said += $"t{this.tick} "; this.of_lamp = this.lamp.said; }
+}"#,
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(100);
+    game.steps(6);
+    let moved = game.text("said");
+    let ticks: Vec<&str> = moved.split(' ').filter(|word| word.starts_with('t')).collect();
+    assert_eq!(ticks, ["t1", "t2", "t3", "t4", "t5", "t6"]);
+    let changes: Vec<&str> = moved.split(' ').filter(|word| word.contains('>')).collect();
+    assert_eq!(changes, ["0>1", "1>2", "2>3", "3>4"], "{moved}");
+    // A whole number that stays the same in a tick is no other one.
+    let lamp: Vec<String> = game.text("of_lamp").split_whitespace().map(str::to_owned).collect();
+    assert_eq!((lamp.first().map(|one| &one[..2]), lamp.last().map(|one| &one[1..])), (Some("0>"), Some(">2")), "{lamp:?}");
+    assert!(lamp.iter().all(|one| one[..1] != one[2..]), "{lamp:?}");
+
+    let probe = game.entity("Probe");
+    let set = |game: &mut Game, field: &str, to: f64| {
+        game.host.set_script_field(probe, "probe", field, &Value::Number(to)).unwrap();
+    };
+    set(&mut game, "size", 5.0);
+    set(&mut game, "size", 3.0);
+    set(&mut game, "plain", 3.0);
+    assert_eq!(game.text("said"), moved, "it runs with the scripts of the next tick");
+    game.step();
+    let once = format!("{moved}size 1>3 t7 ");
+    assert_eq!(game.text("said"), once);
+    // Whoever puts the old value back has changed nothing.
+    set(&mut game, "size", 8.0);
+    set(&mut game, "size", 3.0);
+    game.step();
+    assert_eq!(game.text("said"), format!("{once}t8 "));
+    // What waits for the next tick belongs to the history as well.
+    game.host.rewind_to_tick(&mut game.world, 6).unwrap();
+    game.step();
+    assert_eq!(game.text("said"), once);
+}
+
 /// The saved script has another kind of value there, which the tween knows nothing of.
 #[test]
 fn a_tween_ends_when_a_saved_script_changes_its_field() {

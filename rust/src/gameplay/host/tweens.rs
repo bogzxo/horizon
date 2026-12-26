@@ -10,6 +10,7 @@ use horizon_tween::Easing;
 
 use super::{
     super::{convert::{as_f64, color_of}, plane2d::seconds, view3d::read_vec3},
+    changes::{Changed, hook_of},
     CompType, GameplayHost, Rc, read_vec2,
 };
 use crate::{
@@ -177,6 +178,8 @@ pub(super) struct Tween {
     is_shown: bool,
     pub(super) task: TaskId,
     field: Text,
+    /// Where its object keeps the hook for it, if there is one.
+    hook: Text,
     form: Form,
     from: Lanes,
     to: Lanes,
@@ -210,11 +213,15 @@ struct Place {
 const NEARLY: f64 = 1e-4;
 
 impl Tween {
-    /// Moves it on by so many seconds. It breaks off with whether it is there.
-    fn go_on(&mut self, heap: &mut Heap, seconds: f64) -> Result<ControlFlow<bool>, Trap> {
+    /// Moves it on by so many seconds. It breaks off with whether it is there. A field with a hook for it is among `changed`
+    /// then, with the value it had.
+    fn go_on(&mut self, heap: &mut Heap, seconds: f64, changed: &mut Vec<Changed>) -> Result<ControlFlow<bool>, Trap> {
+        let mut before = None;
         if !self.is_shown {
             // A script that was saved may have another kind of value there now, or no such field.
-            let now = heap.object(self.target)?.get(self.field.as_str());
+            let fields = heap.object(self.target)?;
+            let now = fields.get(self.field.as_str());
+            before = now.filter(|_| fields.get(self.hook.as_str()).is_some()).cloned();
             if now.and_then(|now| Form::of(now, false)).is_none_or(|(form, _)| form != self.form) {
                 return Ok(ControlFlow::Break(false));
             }
@@ -227,6 +234,7 @@ impl Tween {
             self.form.between(self.from, self.to, self.easing.apply((self.age / self.length) as f32))
         };
         heap.set_field(self.target, self.field.as_str(), self.form.write(lanes))?;
+        changed.extend(before.map(|before| (self.target, self.field.clone(), before)));
         Ok(if is_there { ControlFlow::Break(true) } else { ControlFlow::Continue(()) })
     }
 }
@@ -239,7 +247,7 @@ impl GameplayHost {
             return Ok(());
         }
         let before = self.state.tweens.len();
-        let mut fault = None;
+        let (mut fault, mut changed) = (None, vec![]);
         let vm = &mut self.vm;
         self.state.tweens.retain_mut(|tween| {
             // A script may have stopped it, also as the loser of a `race`.
@@ -252,7 +260,7 @@ impl GameplayHost {
             }
             let mut got_there = false;
             if tween.entity.is_none_or(|entity| world.contains(entity)) {
-                match tween.go_on(vm.heap_mut(), f64::from(dt)) {
+                match tween.go_on(vm.heap_mut(), f64::from(dt), &mut changed) {
                     Ok(ControlFlow::Continue(())) => return true,
                     Ok(ControlFlow::Break(there)) => got_there = there,
                     Err(trap) => fault = Some(trap),
@@ -264,6 +272,7 @@ impl GameplayHost {
         if self.state.tweens.len() != before {
             self.keep_targets()?;
         }
+        self.note_changes(changed)?;
         fault.map_or(Ok(()), Err)
     }
 
@@ -343,7 +352,8 @@ impl GameplayHost {
             is_other
         });
         let Place { entity, is_shown, .. } = *place;
-        self.state.tweens.push(Tween { target, entity, is_shown, task, field, form, from, to, easing, age: 0.0, length });
+        let hook = hook_of(name);
+        self.state.tweens.push(Tween { target, entity, is_shown, task, field, hook, form, from, to, easing, age: 0.0, length });
         Ok(())
     }
 
