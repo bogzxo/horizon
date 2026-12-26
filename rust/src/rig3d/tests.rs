@@ -310,6 +310,11 @@ fn what_an_editor_tries_goes_when_the_model_has_other_bones() {
     let is_leaf = !fewer.joints.iter().any(|joint| joint.parent == Some(last as u32));
     assert!(is_leaf && joint("Head") < last as u32);
     fewer.joints.pop();
+    fewer.bones.retain(|bone| bone.joint as usize != last);
+    for clip in &mut fewer.clips {
+        clip.tracks.retain(|(joint, _)| *joint as usize != last);
+    }
+    assert!(fewer.is_sound(), "a model that was cooked is");
     let fewer = Arc::new(fewer);
     provide_rig(&mut world, &asset, Some(&fewer));
     assert!((radius(&world, &fewer).unwrap() - usual).abs() < 1.0e-6, "it counts the bones that are there");
