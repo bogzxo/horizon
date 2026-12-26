@@ -200,7 +200,7 @@ fn mistakes_are_named_with_their_place() {
 /// The layout the specification shows, so that it stays one that works.
 #[test]
 fn the_example_of_the_specification_works() {
-    let text = include_str!("../../../../../hidl/docs/spec/v1/games.md");
+    let text = include_str!("../../../../../../hidl/docs/spec/v1/games.md");
     let chapter = text.split("## Layouts").nth(1).expect("the chapter");
     let example = chapter.split("```hor").nth(1).and_then(|block| block.split("```").next()).expect("the example");
     for (coins, says, bold) in [(4, "4 coins", None), (0, "0 coins", Some(horizon_hidl::Value::Bool(true)))] {

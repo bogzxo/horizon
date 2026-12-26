@@ -150,7 +150,7 @@ fn shipped_title_starts_at_leading_edge_without_explicit_stack_options() {
     use horizon_input::InputState;
     use horizon_ui::menus::MenuBar;
     let mut ui = Ui::new();
-    let source = include_str!("../../../../samples/HelloDesktopApp/Assets/notes.layout.hor");
+    let source = include_str!("../../../../../samples/HelloDesktopApp/Assets/notes.layout.hor");
     let layout =
         ScriptedLayout::load(&mut ui, source, "notes.layout.hor", LayoutOptions::default()).unwrap();
     let menu = layout.get("menu").unwrap();
