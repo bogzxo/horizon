@@ -139,6 +139,11 @@ impl CodeEditor {
         self.cache.borrow().painted_view.clone()
     }
 
+    /// How many rows the whole text takes in this room, long lines wrapped if they are.
+    pub fn rows_in(&self, bounds: Rect, font: &Font) -> usize {
+        self.total_visual_rows(bounds, &self.editor_font(font))
+    }
+
     /// Redraw and forget what was laid out, for a change the document's version does not say.
     pub(super) fn invalidate_view(&mut self) {
         let cache = self.cache.get_mut();
