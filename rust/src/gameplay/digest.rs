@@ -120,6 +120,22 @@ impl GameplayHost {
                 reference!(h, "coroutine");
                 let _ = write!(out, "{:?}", self.vm().timer_delay(*h));
             }
+            Value::Task(h) => {
+                reference!(h, "task");
+                if let Ok(task) = heap.task(*h) {
+                    let (ends, stands) = (self.vm().task_is_done(task.id), self.vm().stands_still(task.id));
+                    let _ = write!(out, "{:?} {ends} {stands}", task.id);
+                }
+            }
+            Value::Buffer(h) => {
+                reference!(h, "buffer");
+                if let Ok(buffer) = heap.buffer(*h) {
+                    let _ = write!(out, "{:?}", buffer.bytes);
+                }
+            }
+            Value::Frozen(h) => {
+                reference!(h, "frozen");
+            }
             Value::Text(t) => {
                 let _ = write!(out, "{:?}", t.as_str());
             }

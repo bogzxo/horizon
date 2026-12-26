@@ -355,6 +355,44 @@ fn a_clip_stays_at_its_end_until_a_script_sets_the_time() {
     assert_eq!(number(&game, "ends"), 2.0);
 }
 
+/// Words such as `play` and `show` are in the engine too, and nothing in a script says what a neighbour is.
+#[test]
+fn a_behaviour_names_its_functions_as_the_engine_does() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var said: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 {
+            me.door.play();
+            me.door.show("a");
+            me.door.show("b", loud: true);
+            me.door.show("c", times: 3);
+            scene.Probe.door.show(times: 2, name: "d");
+            me.animator.play(clip: "run");
+            me.Eye.view.show(fade: 250ms);
+            this.said = me.door.said;
+        }
+    }
+}
+behaviour Door {
+    var said: text = "";
+    func play() { this.said += "played "; }
+    func show(name: text, loud: bool = false, times: int = 1) { this.said += $"{name} {loud} {times} "; }
+}"#,
+        r#"entity Probe {
+    Probe probe {}, Door door {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator {},
+    entity Eye { Camera2D view { viewport: (320, 180), active: false } },
+}"#,
+    );
+    game.steps(40);
+    assert_eq!(game.text("said"), "played a false 1 b true 1 c false 3 d false 2 ");
+    let shown = horizon::camera::ActiveCamera2D::shown(&game.world).unwrap().source.owner;
+    assert_eq!(&*game.world.entity(shown).unwrap().name, "Eye");
+    assert_eq!(game.host.take_output(), "");
+}
+
 #[test]
 fn a_script_gives_a_sprite_a_sheet() {
     let mut game = Game::new(
@@ -902,7 +940,7 @@ fn a_started_call_ends_with_who_made_it() {
         r#"var log: text = "";
 func note(what: text) { log += $"{what} "; }
 behaviour Door { public:
-    async func opens(who: text): int { for (i in 1..=4) { await 2fr; note($"{who}{i}"); } 7 }
+    async func opens(who: text): int { for (i in 1..5) { await 2fr; note($"{who}{i}"); } 7 }
 }
 behaviour First {
     var tick: int = 0;
@@ -939,7 +977,7 @@ fn a_mistake_in_a_started_call_is_told_of_and_the_game_goes_on() {
     assert_eq!(number(&game, "tick"), 80.0);
     assert!(game.text("said").starts_with("ready ") && game.text("said").contains('3'), "{}", game.text("said"));
     let said = game.host.take_output();
-    assert_eq!(said.matches("Task 'fails' failed at scripts/Probe.hor:6").count(), 1, "{said}");
+    assert_eq!(said.matches("Task 'Probe.fails' failed at scripts/Probe.hor:6").count(), 1, "{said}");
 }
 
 /// A script hears of what a tween and an editor set as it does of its own assignments, in front of the rest of the tick.

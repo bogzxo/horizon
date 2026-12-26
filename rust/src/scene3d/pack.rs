@@ -514,7 +514,8 @@ entity Hall {
             service.provide_collisions(&mut world);
             let table = world.resources.get::<LookFiles3D>().and_then(|files| files.table(&warm));
             if let (Some(under), Some(table)) = (Terrain3D::under(&world, yard, glam::Vec3::X), table) {
-                assert_eq!(table.colors(), [[0.1, 0.0, 0.0], [1.0, 1.0, 0.8]]);
+                let ends = [glam::Vec3::ZERO, glam::Vec3::ONE].map(|shown| table.at(shown).to_array());
+                assert_eq!(ends, [[0.1, 0.0, 0.0], [1.0, 1.0, 0.8]]);
                 break under;
             }
             assert!(started.elapsed() < Duration::from_secs(20), "the mask or the table isn't there");

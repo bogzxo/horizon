@@ -94,7 +94,7 @@ pub struct Breakable3DSetup {
 }
 
 /// Something that broke in the last step.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Break3D {
     pub entity: EntityId,
     pub point: Vec3,

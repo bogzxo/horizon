@@ -209,7 +209,7 @@ fn it_stands_whole_until_its_pieces_can_be_drawn() {
     let frame = (0..4).map(|_| late.frame()).last().unwrap();
     assert_eq!(shown(&frame, wall_of_late).len(), 1);
     assert_ne!(bones(&frame, wall_of_late).len(), 0);
-    assert_ne!(whole, MeshHandle(0).0);
+    assert_ne!(shown(&frame, wall_of_late)[0].mesh, whole, "these are its pieces");
 }
 
 /// An editor shows the pieces of what is chosen, without a tick and without telling physics.

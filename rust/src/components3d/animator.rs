@@ -908,7 +908,8 @@ fn passes(moment: f64, [now, before]: [f64; 2], round: Option<f64>, is_last: boo
     let far = (moment - before) * goes.signum();
     let far = round.filter(|round| *round > 0.0).map_or(far, |round| far.rem_euclid(round));
     let whole = goes.abs();
-    (whole > 0.0 && far >= 0.0 && (far < whole || is_last && far <= whole)).then(|| far / whole)
+    // The remainder of whole rounds back is -0, which would stand before the 0 of another event at the same moment.
+    (whole > 0.0 && far >= 0.0 && (far < whole || is_last && far <= whole)).then(|| far / whole + 0.0)
 }
 
 /// The time in a clip after so many seconds of playing.

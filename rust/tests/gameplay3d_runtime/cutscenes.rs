@@ -13,8 +13,8 @@ entity Wolf {
     Collider3D hull { shape: capsule, radius: 0.35, height: 1.8, offset: (0, 0.9, 0) },
     NavMeshAgent3D agent {},
 }
-entity Near { position: (0, 2, 10), Camera3D camera { fov: 60 } }
-entity Far { position: (10, 4, 0), Camera3D camera { active: false, fov: 30 } }";
+entity Near { position: (0, 2, 10), Camera3D camera { fov: 60deg } }
+entity Far { position: (10, 4, 0), Camera3D camera { active: false, fov: 30deg } }";
 
 /// A script that counts the ticks and does `body` in each. Its cutscene shows how the wolf arrives.
 fn script(body: &str) -> String {

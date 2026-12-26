@@ -143,7 +143,7 @@ fn a_cutscene_that_is_skipped_or_stopped_halfway_leaves_everything_as_at_its_end
     for tick in [BEGINS + 1, 20, 50, 95] {
         for is_stopped in [false, true] {
             let what = format!("{} in tick {tick}", if is_stopped { "stopped" } else { "skipped" });
-            let more = format!("if this.tick == {tick} {{ this.playing.stop(); }}");
+            let more = format!("if this.tick == {tick} {{ this.playing?.stop(); }}");
             let mut game = stage("", OPENS, if is_stopped { &more } else { "" });
             play_to(&mut game, tick - 1);
             assert!(!game.host.is_skipping(), "{what}");
@@ -173,7 +173,7 @@ fn a_cutscene_that_breaks_off_gives_everything_back() {
     let halfway = "await scene.Far.view.show(); await tween(scene.Gate.position, to: vec2(0.0, 64.0), time: 1s); say(\"open\");";
     let breaks = "await scene.Far.view.show(); await 250ms; let none: list<int> = []; say($\"{none[3]}\");";
     for (what, scene, more, said) in [
-        ("its own task is stopped", halfway, "if this.tick == 40 { this.own.stop(); }", "play gave false, "),
+        ("its own task is stopped", halfway, "if this.tick == 40 { this.own?.stop(); }", "play gave false, "),
         ("a mistake", breaks, "", "play gave false, "),
         // Who waited is gone too.
         ("its entity is gone", halfway, "if this.tick == 40 { destroy(me); }", ""),
@@ -187,7 +187,7 @@ fn a_cutscene_that_breaks_off_gives_everything_back() {
         assert!(height < 64.0, "{what}: {height}");
         is_back(&mut game, what);
         let output = game.host.take_output();
-        assert_eq!(output.matches("Task 'opening' failed").count(), usize::from(what == "a mistake"), "{what}: {output}");
+        assert_eq!(output.matches("Task 'Stage.opening' failed").count(), usize::from(what == "a mistake"), "{what}: {output}");
     }
 }
 
@@ -373,6 +373,7 @@ fn shows(body: &str) -> Game {
     on fixed_tick(dt) {{ this.tick += 1; {body} }}
     func far() {{ let task = scene.Far.view.show(fade: 1s); this.task = task; this.said += $"far {{await task}} in {{this.tick}} "; }}
     func near() {{ this.said += $"near {{await scene.Near.view.show(fade: 500ms, ease: out_quad)}} in {{this.tick}} "; }}
+    func hold(paused: bool) {{ let task = this.task; if task != null {{ task.paused = paused; }} }}
     func cut() {{ this.said += $"cut {{await scene.Far.view.show()}} in {{this.tick}} "; }}
 }}
 behaviour Stage {{ }}"#
@@ -386,7 +387,8 @@ fn a_camera_is_shown_at_once_or_softly() {
     let seen = views(&mut game, 8);
     assert_eq!(seen[2], ("Near".into(), 0.0, 1.0));
     assert!(seen[3..].iter().all(|view| *view == ("Far".into(), 200.0, 2.0)), "{seen:?}");
-    assert_eq!(game.text("said"), "cut true in 5 ");
+    // It waited to the end of the tick, and goes on in front of the hook that counts the next one.
+    assert_eq!(game.text("said"), "cut true in 4 ");
 
     let mut game = shows("if this.tick == 4 { this.far(); }");
     let seen = views(&mut game, 80);
@@ -417,12 +419,12 @@ fn a_fade_goes_on_to_another_camera_from_where_it_is() {
 
 #[test]
 fn a_fade_can_be_stopped_and_paused() {
-    let mut game = shows("if this.tick == 4 { this.far(); } if this.tick == 20 { this.task.stop(); }");
+    let mut game = shows("if this.tick == 4 { this.far(); } if this.tick == 20 { this.task?.stop(); }");
     let seen = views(&mut game, 30);
     assert!(seen[18].1 < 60.0, "{:?}", seen[18]);
     assert_eq!(seen[21], ("Far".into(), 200.0, 2.0), "there is nothing to be seen halfway");
 
-    let pause = "if this.tick == 4 { this.far(); } if this.tick == 20 { this.task.paused = true; } if this.tick == 50 { this.task.paused = false; }";
+    let pause = "if this.tick == 4 { this.far(); } if this.tick == 20 { this.hold(true); } if this.tick == 50 { this.hold(false); }";
     let mut game = shows(pause);
     let seen = views(&mut game, 110);
     assert_eq!(seen[25], seen[45]);
@@ -435,7 +437,7 @@ fn a_camera_that_is_switched_off_is_not_shown() {
     let mut game = shows("if this.tick == 4 { scene.Far.view.enabled = false; } if this.tick == 6 { this.cut(); this.far(); }");
     let seen = views(&mut game, 12);
     assert!(seen.iter().all(|view| view.0 == "Near"), "{seen:?}");
-    assert_eq!(game.text("said"), "cut false in 7 far false in 7 ");
+    assert_eq!(game.text("said"), "cut false in 6 far false in 7 ");
     let said = game.host.take_output();
     assert_eq!(said, "`show`: the camera of `Far` is switched off, so nothing can be seen through it.\n");
 }

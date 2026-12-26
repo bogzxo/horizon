@@ -18,9 +18,10 @@ const SLOWEST: f32 = 0.15;
 const LOWEST: f32 = 0.01;
 /// How much slower and faster than it was made a clip is played at most. Below that the steps get shorter.
 const PACES: [f32; 2] = [0.75, 1.8];
-/// Clips to the side do as much of a speed to the side as they were made for. Between so many times that much the legs turn
-/// more and more into the way instead, and walk ahead.
-const TURNS: [f32; 2] = [1.2, 1.8];
+/// Clips to the side are made for a slow step. Where they and those that go ahead would have to be played so many times as fast
+/// as they were made to do a speed together, the legs turn more and more into the way instead, and walk ahead. The end of it is
+/// the last of `PACES`, as the feet would slide from there on.
+const TURNS: [f32; 2] = [1.2, PACES[1]];
 /// Radians from ahead up to which legs that are turned walk ahead, and not backwards. The second one counts for somebody who
 /// did so in the tick before.
 const AHEAD: [f32; 2] = [1.4, 1.9];
@@ -182,19 +183,23 @@ impl Gaits {
     /// one said, so that nobody who goes right to the side changes between two ways of doing so.
     pub fn mix(&self, velocity: Vec2, walked_ahead: bool) -> Mix {
         let speed = velocity.length();
-        let stands = Mix { idle: 1.0, ahead: walked_ahead, ..Default::default() };
+        // Whoever has stood goes straight to the side ahead, and not backwards.
+        let stands = Mix { idle: 1.0, ahead: true, ..Default::default() };
         if self.is_empty() || !(speed > 1.0e-4) {
             return stands;
         }
         let way = velocity.x.atan2(velocity.y);
         let beside = if way >= 0.0 { 1 } else { 3 };
         let made_for = self.ways[beside].last().map_or(0.0, Gait::speed);
+        let can = [0, 2].map(|way: usize| !self.ways[way].is_empty());
+        let main = if velocity.y >= 0.0 && can[0] || !can[1] { 0 } else { 2 };
         let legs_turn = if made_for > 0.0 {
-            smooth(((velocity.x.abs() / made_for - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0))
+            let along = self.along(main, speed).map_or(0.0, |(_, made_for, _)| velocity.y.abs() / made_for);
+            let pace = velocity.x.abs() / made_for + along;
+            smooth(((pace - TURNS[0]) / (TURNS[1] - TURNS[0])).clamp(0.0, 1.0))
         } else {
             1.0
         };
-        let can = [0, 2].map(|way: usize| !self.ways[way].is_empty());
         let ahead = can[0] && (!can[1] || way.abs() < AHEAD[usize::from(walked_ahead)]);
         let turned = if !can[0] && !can[1] { 0.0 } else { (way - if ahead { 0.0 } else { PI.copysign(way) }) * legs_turn };
         // What is left of the way for the clips.

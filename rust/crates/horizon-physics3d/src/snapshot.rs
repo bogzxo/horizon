@@ -32,7 +32,7 @@ use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x0b";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x0c";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -58,6 +58,7 @@ struct Out<'a> {
     leaving: &'a [(RigidBodyHandle, ColliderHandle, EntityId)],
     breakables: &'a BTreeMap<EntityId, crate::pieces::Breakable>,
     strikes: &'a [crate::pieces::Strike],
+    breaks: &'a [crate::Break3D],
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -89,6 +90,7 @@ struct In {
     leaving: Vec<(RigidBodyHandle, ColliderHandle, EntityId)>,
     breakables: BTreeMap<EntityId, crate::pieces::Breakable>,
     strikes: Vec<crate::pieces::Strike>,
+    breaks: Vec<crate::Break3D>,
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -138,6 +140,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         leaving: &state.leaving,
         breakables: &state.breakables,
         strikes: &state.strikes,
+        breaks: &state.breaks,
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
@@ -240,6 +243,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         leaving: read.leaving,
         breakables: read.breakables,
         strikes: read.strikes,
+        breaks: read.breaks,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ground: GroundLog::again(read.ground),
