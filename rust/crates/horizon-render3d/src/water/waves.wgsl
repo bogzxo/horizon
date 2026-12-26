@@ -7,6 +7,8 @@
 const MOST_WATERS = 8u;
 const NO_WAVES = 0xffffffffu;
 const IS_DISC = 1u;
+/// Its surface isn't level, see river.wgsl.
+const IS_RIVER = 2u;
 /// Points of a table each way.
 const POINTS = 64.0;
 
@@ -16,14 +18,16 @@ struct Water {
     taken: vec3<f32>, depth: f32,        // what a metre of it takes from light, and how deep it is
     color: vec3<f32>, foam: f32,         // the share of light that deep water sends back
     lengths: vec2<f32>, strengths: vec2<f32>,      // of the two layers of ripples: metres after which they repeat
-    drifts: vec4<f32>,                   // how far each of them has gone, in its own lengths
+    drifts: vec4<f32>,                   // how far each of them has gone, in its own lengths. Of a river see `turns` in river.rs
     table: u32, flags: u32, highest: f32, slope: f32,       // the layer, and what is usual for a slope in it
+    first: u32, cuts: u32, passed: f32, pad: u32,           // of a river its cuts in `river_cuts`, and the seconds since the last frame
 }
 /// `below` is 1 more than the number of the water that the eye may be in, or 0, and `over` how high its surface at rest is over the eye.
 /// `rings_middle` is the middle of the square with the rings from the camera, and `rings_eye` where the camera is in their texture.
 struct Waters {
     count: u32, below: u32, over: f32, has_rings: u32,
     rings_middle: vec2<f32>, rings_eye: vec2<f32>,
+    has_rivers: u32, pad_1: u32, pad_2: u32, pad_3: u32,
     all: array<Water, 8>,
 }
 @group(0) @binding(27) var<uniform> waters: Waters;

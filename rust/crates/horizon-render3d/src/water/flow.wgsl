@@ -1,0 +1,116 @@
+// flow.wgsl (water): how the surface of a river leans, and where it is white. Goes after river.wgsl and before water.wgsl.
+//
+// Ripples go along with the water, faster in the middle than at the bank, and would be drawn out more and more. So two layers of them
+// take turns, after Vlachos, "Water Flow in Portal 2": each goes along for a while, and begins anew while only the other one is seen.
+/// Which piece of which river a pixel shows, see stream.wgsl. One texel in a world without rivers.
+@group(0) @binding(35) var river_map: texture_2d<u32>;
+
+const NO_CUT = 0xffffffffu;
+/// `PERIOD` in river.rs.
+const PERIOD = 1.6;
+
+fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {
+    return textureSampleLevel(wave_tables, around_and_around, place / metres, w.table + 1u, log2(max(wide * POINTS / metres, 1.0)));
+}
+
+/// The river counterpart of `slope_at` in water.wgsl, without rings and rain.
+fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
+    var s: Slope;
+    let place = vec2<f32>(r.gone, r.aside);
+    let back_1 = vec2<f32>(TURN_1.x, -TURN_1.y);
+    let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
+    // How steep ripples usually are. Still water has some from the air, and fast water many.
+    let fast = abs(r.fast);
+    let steep = (0.025 + 0.05 * min(fast, 2.5) + 0.22 * r.white) / max(w.slope, 1.0e-4);
+    var by = vec2<f32>(0.0);
+    var lost = 0.0;
+    var evens = 0.0;
+    for (var i = 0u; i < 2u; i++) {
+        let at = fract(w.drifts.x + 0.5 * f32(i));
+        let share = 1.0 - abs(2.0 * at - 1.0);
+        let jump = fract(select(w.drifts.z, w.drifts.y, i == 0u) * vec2<f32>(0.618034, 0.381966));
+        let with_it = vec2<f32>(place.x - r.speed * (at - 0.5) * PERIOD, place.y);
+        let first = table_at(w, turned(with_it, TURN_1) + jump * w.lengths.x, w.lengths.x, wide);
+        let second = table_at(w, turned(with_it, TURN_2) + jump.yx * w.lengths.y, w.lengths.y, wide);
+        by += (turned(first.xy, back_1) + turned(second.xy, back_2) * 0.7) * share;
+        lost += (max(first.z - dot(first.xy, first.xy), 0.0) + max(second.z - dot(second.xy, second.xy), 0.0) * 0.5) * share;
+        s.foam += (first.x + second.y) * share;
+        s.bend += (first.w * w.metres / w.lengths.x + 0.7 * second.w * w.metres / w.lengths.y) * share;
+        evens += share * share;
+    }
+    // Two halves of different ripples are flatter than one of them.
+    let even = steep / sqrt(evens);
+    by *= even;
+    s.bend *= even;
+    s.foam /= max(w.slope, 1.0e-4) * sqrt(evens);
+    // What the ground does to the surface stands still.
+    let stands = table_at(w, standing_place(r.gone, r.aside) * w.metres, w.metres, wide * w.metres / 2.0);
+    let stiff = (0.045 * min(fast, 2.5) + 0.2 * r.white) / max(w.slope, 1.0e-4);
+    by += stands.xy * stiff;
+    s.spread = lost * steep * steep + max(stands.z - dot(stands.xy, stands.xy), 0.0) * stiff * stiff;
+    s.bend += stands.w * stiff;
+    // From the axes of the river into those of the world.
+    let right = vec2<f32>(-r.along.y, r.along.x);
+    s.by = r.along * (by.x + r.slope) + right * by.y;
+    return s;
+}
+
+/// A shape in the river that stands still, `metres` large. Its parts are about from -1 to 1 and mostly small.
+fn eddies_at(w: Water, r: Reach, metres: f32, wide: f32) -> vec2<f32> {
+    let place = vec2<f32>(r.gone * 0.6, r.aside) / metres;
+    return textureSampleLevel(wave_tables, around_and_around, place, w.table, log2(max(wide * POINTS / metres, 1.0))).yx / max(w.highest, 1.0e-3);
+}
+
+/// How much a river washes against its bank and against stones, from 0 to 1. A calm one does nowhere, and others here and there.
+fn washes_at(w: Water, r: Reach, wide: f32) -> f32 {
+    return mix(1.0, smoothstep(1.1, 2.2, abs(r.fast) + 0.9 * eddies_at(w, r, 4.3, wide).x), r.own);
+}
+
+/// How white the water is that comes from upstream, where it has met something that stands out of it. Four looks at the depth of
+/// the frame, which eddies move to and fro, so that the foam frays out. What isn't in view leaves none.
+fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
+    let fast = abs(r.fast);
+    if fast < 0.25 { return 0.0; }
+    let way = vec3<f32>(r.along.x, r.slope, r.along.y) * sign(r.fast);
+    let aside = vec3<f32>(-r.along.y, 0.0, r.along.x);
+    let step = 0.3 * clamp(fast, 0.5, 2.5);
+    let eddies = eddies_at(w, r, 1.3, wide);
+    var most = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        // The first look goes a little the other way, where the water heaps up before the thing.
+        let far = (f32(i) + 0.5 + 0.8 * eddies.x) * step - 0.12;
+        let at = p - way * far + aside * eddies.y * (0.05 + 0.3 * abs(far));
+        let clip = view.view_proj * vec4<f32>(at, 1.0);
+        if clip.w <= view.near { continue; }
+        let there = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
+        if any(there <= vec2<f32>(0.0)) || any(there >= vec2<f32>(1.0)) { continue; }
+        let texel = vec2<u32>(there * view.viewport.xy);
+        let found = textureLoad(depth, texel, 0);
+        if found <= textureLoad(water_depth, texel, 0) { continue; }
+        let thing = place_of(vec2<f32>(texel) + 0.5, found);
+        // Something far before the water only covers it.
+        if distance(thing.xz, at.xz) > 0.3 + 0.1 * abs(far) || thing.y > at.y + 1.5 { continue; }
+        most = max(most, 1.0 - max(far, 0.0) / (4.0 * step));
+    }
+    return most * smoothstep(0.25, 1.2, fast);
+}
+
+/// How much of the river is white here, from 0 to 1. Foam lies in streaks that go with the water.
+fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
+    let white = max(r.white, 0.8 * wake_at(w, r, p, wide));
+    if white <= 0.02 { return 0.0; }
+    var streaks = 0.0;
+    var evens = 0.0;
+    for (var i = 0u; i < 2u; i++) {
+        let at = fract(w.drifts.x + 0.5 * f32(i));
+        let share = 1.0 - abs(2.0 * at - 1.0);
+        let jump = fract(select(w.drifts.z, w.drifts.y, i == 0u) * vec2<f32>(0.754878, 0.569840));
+        let with_it = vec2<f32>((r.gone - r.speed * (at - 0.5) * PERIOD) * 0.45, r.aside);
+        let large = textureSampleLevel(wave_tables, around_and_around, with_it / 1.9 + jump, w.table, log2(max(wide * POINTS / 1.9, 1.0))).y;
+        let small = textureSampleLevel(wave_tables, around_and_around, turned(with_it, TURN_2) / 0.53 + jump.yx, w.table, log2(max(wide * POINTS / 0.53, 1.0))).y;
+        streaks += (large + 0.8 * small) * share;
+        evens += share * share;
+    }
+    streaks = streaks / (max(w.highest, 1.0e-3) * sqrt(evens));
+    return smoothstep(0.35, 0.9, white + streaks * 0.55 * smoothstep(0.0, 0.3, white));
+}

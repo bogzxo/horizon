@@ -31,7 +31,10 @@ fn metres_of(z: f32) -> f32 {
 }
 
 /// `start` is relative to the camera, and `way` has the length 1.
-fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
+fn trace(start: vec3<f32>, way: vec3<f32>) -> Found { return trace_within(start, way, TRACE_STEPS); }
+
+/// The same with another number of steps. A ray that hasn't met anything after them counts as one that finds nothing.
+fn trace_within(start: vec3<f32>, way: vec3<f32>, steps: u32) -> Found {
     var nothing = Found(vec2<f32>(0.0), 0.0, 0.0, 0.0);
     if all(textureDimensions(near_depth) == vec2<u32>(1u)) { return nothing; }
     let a = view.view_proj * vec4<f32>(start, 1.0);
@@ -62,7 +65,7 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
     var t = 2.0 / longest;
     var level = 1;
     for (var i = 0u; i < TRACE_STEPS; i++) {
-        if t >= end { return nothing; }
+        if t >= end || i >= steps { return nothing; }
         let here = origin + d * t;
         let cells = f32(1u << u32(level));
         let cell = floor((here.xy + nudge) / cells);

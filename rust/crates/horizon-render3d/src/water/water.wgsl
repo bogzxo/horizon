@@ -1,6 +1,6 @@
 // water.wgsl: everything about a pixel of water but its depth. It finds the place on the wave, the slope there, what is seen through
 // the surface, what the surface mirrors, the light on it and its foam. Goes after lighting.wgsl, clear.wgsl, fog_look.wgsl, trace.wgsl,
-// boxes.wgsl, waves.wgsl, cover.wgsl, drops.wgsl and the glass's tiles.wgsl and on_tiles.wgsl.
+// boxes.wgsl, waves.wgsl, river.wgsl, cover.wgsl, drops.wgsl, flow.wgsl and the glass's tiles.wgsl and on_tiles.wgsl.
 @group(0) @binding(16) var water_depth: texture_depth_2d;
 /// The picture without water.
 @group(0) @binding(19) var behind: texture_2d<f32>;
@@ -27,6 +27,8 @@ const FOAM_DEPTH = 0.3;
 const FOAM_REACH = 0.08;
 const FOAM_WASHED = 0.2;
 const FOAM_WHITE = 0.7;
+/// Steps of a ray that a river mirrors. It lies among plants, where rays go slowly, and its ripples hide what is missing.
+const RIVER_STEPS = 24u;
 /// Light patterns get lost further down.
 const PATTERN_DEPTH = 5.0;
 
@@ -38,11 +40,12 @@ fn place_of(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
 }
 fn turned(q: vec2<f32>, by: vec2<f32>) -> vec2<f32> { return vec2<f32>(by.x * q.x - by.y * q.y, by.y * q.x + by.x * q.y); }
 
-/// The water that a point of the surface belongs to.
+/// The lake that a point of the surface belongs to. A river marks its own pixels.
 fn water_at(p: vec3<f32>) -> u32 {
     var best = 0u;
     var least = 1.0e30;
     for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {
+        if (waters.all[i].flags & IS_RIVER) != 0u { continue; }
         let local = into_water(waters.all[i], p - waters.all[i].place);
         // Beside one of them it still is the water of that one if there is no other.
         let away = abs(local.y) + 100.0 * distance(inside(waters.all[i], local.xz), local.xz);
@@ -89,6 +92,15 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
     s.bend = waves.w + first.w * w.strengths.x * w.metres / w.lengths.x + second.w * w.strengths.y * w.metres / w.lengths.y;
     // Two of the slopes lie about evenly on both sides of 0, and nobody sees that a pattern of foam is made of them.
     s.foam = (first.x + second.y + 0.7 * waves.x) / max(w.slope, 1.0e-4);
+    return s;
+}
+
+/// How the surface leans at a place, of a river if `cut` is one of its pieces.
+fn leans_at(w: Water, cut: u32, at: vec3<f32>, wide: f32) -> Slope {
+    let q = into_water(w, at - w.place).xz;
+    if cut == NO_CUT { return slope_at(w, q, wide); }
+    var s = stream_at(w, reach_of(w, cut, at), wide);
+    s.by += rings_at(w, q, wide);
     return s;
 }
 
@@ -378,11 +390,11 @@ fn closeness(w: Water, p: vec3<f32>, texel: vec2<u32>, at: vec3<f32>) -> f32 {
 }
 
 /// How much brighter or darker the ground is where the waves above it gather the light of the sun. A crest does it like a lens.
-fn pattern_at(w: Water, under: Under, p: vec3<f32>, wide: f32) -> f32 {
+fn pattern_at(w: Water, cut: u32, under: Under, wide: f32) -> f32 {
     let sun = refract(environment.sun_direction, vec3<f32>(0.0, 1.0, 0.0), 1.0 / INDEX);
     let above = under.place - sun * (under.down / max(-sun.y, 0.2));
     // The sun isn't a point, and the water between scatters, so the pattern gets softer further down.
-    let s = slope_at(w, into_water(w, above - w.place).xz, max(wide, 0.02 + 0.05 * under.down));
+    let s = leans_at(w, cut, above, max(wide, 0.02 + 0.05 * under.down));
     let gathered = 1.0 / max(abs(1.0 + (1.0 - 1.0 / INDEX) * min(under.down, 1.5) * s.bend), 0.25);
     let fades = 1.0 - smoothstep(0.3, 1.0, under.down / PATTERN_DEPTH);
     return mix(1.0, min(gathered, 3.0), fades);
@@ -417,19 +429,22 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
 }
 
 /// How much brighter or darker the light of the sun is on what lies below the surface, as a factor for all its light.
-fn sun_below(w: Water, under: Under, p: vec3<f32>, wide: f32, light: OnWater) -> f32 {
+fn sun_below(w: Water, cut: u32, under: Under, wide: f32, light: OnWater) -> f32 {
     if !under.is_ground || under.down <= 0.0 || under.down >= PATTERN_DEPTH || all(light.from_sun <= vec3<f32>(0.0)) { return 1.0; }
     if (environment.flags & SUN_SHADOWS) != 0u && !sun_lit(under.place, vec3<f32>(0.0, 1.0, 0.0)) { return 1.0; }
     // Only the part that comes from the sun has the pattern.
     let of_sun = dot(light.from_sun, LUMA) / max(dot(light.from_sun + light.from_above, LUMA), 1.0e-6);
-    return mix(1.0, pattern_at(w, under, p, wide), of_sun);
+    return mix(1.0, pattern_at(w, cut, under, wide), of_sun);
 }
 
 /// Whether the light of a pixel ends its way in the water that the eye may be in, so near to the eye that nothing lies between.
 fn begins_below(pixel: vec2<u32>) -> bool {
     if waters.below == 0u { return false; }
     let w = waters.all[waters.below - 1u];
-    let local = into_water(w, place_of(vec2<f32>(pixel) + 0.5, 1.0) - w.place);
+    let near = place_of(vec2<f32>(pixel) + 0.5, 1.0);
+    // A river is level enough around the eye.
+    if (w.flags & IS_RIVER) != 0u { return near.y < waters.over && near.y > waters.over - w.depth; }
+    let local = into_water(w, near - w.place);
     if any(inside(w, local.xz) != local.xz) || local.y < -w.depth { return false; }
     return local.y < moved_from(w, at_rest(w, local.xz, 0.0), 0.0).y;
 }
@@ -458,10 +473,10 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let w = waters.all[waters.below - 1u];
             let place = place_of(vec2<f32>(pixel) + 0.5, max(z_behind, 1.0e-9));
             let far = length(place);
-            let down = clamp(w.place.y - place.y, 0.0, w.depth);
+            let down = clamp(waters.over - place.y, 0.0, w.depth);
             let wide = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
             let ground = Under(picture, far, down, place, z_behind > 0.0, pixel);
-            picture *= sun_below(w, ground, place, wide, light_on(pixel, vec3<f32>(0.0, waters.over, 0.0))) * exp(-w.taken * down);
+            picture *= sun_below(w, NO_CUT, ground, wide, light_on(pixel, vec3<f32>(0.0, waters.over, 0.0))) * exp(-w.taken * down);
             picture = through_water(w, pixel, picture, select(1000.0, far, z_behind > 0.0));
         }
         textureStore(with_water, pixel, vec4<f32>(clamp(picture, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), 1.0));
@@ -472,17 +487,47 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let is_flat = (view.flags & VIEW_ORTHO) != 0u;
     let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
     let to_eye = normalize(select(-p, along, is_flat));
-    let w = waters.all[water_at(p)];
-    let q = at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far));
+    let lake = water_at(p);
+    var w = waters.all[lake];
+    var cut = NO_CUT;
+    var reach: Reach;
+    let mark = textureLoad(river_map, min(pixel, textureDimensions(river_map) - 1u), 0).x;
+    if waters.has_rivers != 0u && mark != 0u {
+        w = waters.all[(mark - 1u) >> 13u];
+        cut = (mark - 1u) & 8191u;
+        reach = reach_of(w, cut, p);
+    }
+    // Where it goes down steeply its front is seen from below as well.
+    let faces = normalize(vec3<f32>(-reach.along.x * reach.slope, 1.0, -reach.along.y * reach.slope));
 
     // A pixel covers a piece of the surface that gets long where one looks along it.
     let pixel_side = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
-    let wide = pixel_side / sqrt(max(abs(to_eye.y), 0.02));
-    var slope = slope_at(w, q, wide);
+    let wide = pixel_side / sqrt(max(abs(dot(to_eye, faces)), 0.02));
+    let noise = noise_at(pixel);
+    var slope: Slope;
+    var streaks = 0.0;
+    if cut == NO_CUT {
+        slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide);
+    } else {
+        slope = leans_at(w, cut, p, wide);
+        streaks = white_at(w, reach, p, wide);
+        let other = waters.all[lake];
+        if reach.own < 1.0 && (other.flags & IS_RIVER) == 0u {
+            // It becomes the lake that it flows into, before its surface ends there.
+            let its = slope_at(other, into_water(other, p - other.place).xz, wide);
+            slope.by = mix(out_of_water(other, vec3<f32>(its.by.x, 0.0, its.by.y)).xz, slope.by, reach.own);
+            slope.spread = mix(its.spread, slope.spread, reach.own);
+            slope.foam = mix(its.foam, slope.foam, reach.own);
+            w.color = mix(other.color, w.color, reach.own);
+            w.taken = mix(other.taken, w.taken, reach.own);
+            w.depth = mix(other.depth, w.depth, reach.own);
+            w.highest = mix(other.highest, w.highest, reach.own);
+        }
+    }
     let drops = drops_at(view.camera_pos + p, wide);
     slope.by += into_water(w, vec3<f32>(drops.x, 0.0, drops.y)).xz;
     slope.spread += drops.z;
-    let is_below = to_eye.y < 0.0;
+    let is_below = dot(to_eye, faces) < 0.0;
     var n = normalize(out_of_water(w, vec3<f32>(-slope.by.x, 1.0, -slope.by.y)));
     if is_below { n = -n; }
     // A slope that turns away is behind another one in truth.
@@ -519,19 +564,23 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         var under = seen_under(w, pixel, p, bent);
         // Light loses its colour on the way down to the ground and on the way back.
         share_behind = exp(-w.taken * (under.way + under.down));
-        under.light *= sun_below(w, under, p, wide, on_water);
+        under.light *= sun_below(w, cut, under, wide, on_water);
         seen = under.light * share_behind;
-        sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
+        // Shallow water is clear, since what gives water its colour goes down where it rests and along where it flows. So a brook
+        // shows its stones, and only deep water its own colour.
+        let veil = 1.0 - exp(-w.taken * under.way * 2.0);
+        sent = own * veil * veil;
         // Foam where the ground or something that swims lies close below, torn by the same waves. What the pixel would show without
         // water doesn't count, as it is seen elsewhere.
         var close = 0.0;
         if under.is_ground { close = closeness(w, p, under.texel, under.place); }
+        if close > 0.0 && cut != NO_CUT { close *= washes_at(w, reach, wide); }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
         foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.2, 1.0, close + torn * smoothstep(0.0, 0.3, close)) * 0.85;
+        foam = max(foam, clamp(w.foam, 0.0, 1.0) * streaks * 0.95);
     }
 
     // What it mirrors. Each frame takes another one of the slopes that lie within the pixel, and the antialiasing their mean.
-    let noise = noise_at(pixel);
     let off = sqrt(-log(max(1.0 - noise.x * 0.98, 1.0e-3)) * slope.spread) * vec2<f32>(cos(6.2831853 * noise.y), sin(6.2831853 * noise.y));
     var facet = normalize(n + vec3<f32>(off.x, 0.0, off.y));
     facet = normalize(facet + to_eye * max(0.02 - dot(facet, to_eye), 0.0));
@@ -551,7 +600,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         }
         let boxed = boxed_light(p, way, roughness, smooth_sampler);
         mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
-        let found = trace(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way);
+        let found = trace_within(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way, select(TRACE_STEPS, RIVER_STEPS, cut != NO_CUT));
         if found.share > 0.0 {
             mirrored = mix(mirrored, textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, 0.0).rgb, found.share);
         }
@@ -574,11 +623,14 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var light = seen * through + (1.0 - passes) * fog.rgb + (sent * through + mirrored * mirrors * (1.0 - foam * 0.5) + lit.diffuse / PI * from_above) * (1.0 - fog.a);
     light += pane_direct(point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
     if is_inside { light = through_water(w, pixel, light, far); }
+    if cut != NO_CUT && reach.shown < 1.0 { light = mix(textureLoad(behind, pixel, 0).rgb, light, smoothstep(0.0, 1.0, reach.shown)); }
     textureStore(with_water, pixel, vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), 1.0));
 
     // The antialiasing goes with what is mostly seen, the surface or the ground.
     if dot(passes, LUMA) < 0.5 {
-        let before = view.prev_view_proj * vec4<f32>(p + (view.camera_pos - view.prev_camera_pos), 1.0);
+        // What is seen on a river goes along with it.
+        let gone = vec3<f32>(reach.along.x, reach.slope, reach.along.y) * reach.speed * w.passed;
+        let before = view.prev_view_proj * vec4<f32>(p - gone + (view.camera_pos - view.prev_camera_pos), 1.0);
         let now = view.view_proj * vec4<f32>(p, 1.0);
         var moved = vec2<f32>(2.0);
         if before.w > 0.0 { moved = clamp(((now.xy / now.w - view.jitter.xy) - (before.xy / before.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5), vec2<f32>(-2.0), vec2<f32>(2.0)); }
