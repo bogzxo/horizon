@@ -2,7 +2,7 @@
 //! bodies stand on them.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use blake3::Hasher;
@@ -31,6 +31,8 @@ pub struct TerrainHeights3D {
     /// The version that the colliders are made for, and [`losses`](crate::physics3d::ShapeRegistry::losses) then.
     done: (u64, u64),
     bodies: BTreeMap<EntityId, Body>,
+    /// Terrains whose files aren't read yet. Nothing changes about their entities when they are, so somebody has to remember them.
+    waiting: BTreeSet<EntityId>,
     left: VecDeque<ShapeKey>,
 }
 
@@ -263,7 +265,7 @@ impl TerrainHeights3D {
             None => world.iter().map(|(id, _)| id).filter(|id| is_one(*id)).collect(),
         };
         if everybody {
-            ids.extend(self.bodies.keys());
+            ids.extend(self.bodies.keys().chain(&self.waiting));
         }
         ids.sort_unstable();
         ids.dedup();
@@ -273,7 +275,13 @@ impl TerrainHeights3D {
     /// Brings the colliders of one entity up to date.
     fn follow(&mut self, world: &mut World, id: EntityId) {
         let look = terrain_of(world, id);
+        let has_files = look.is_some();
         let now = look.and_then(|look| Some((self.since(&look.path, None)?.version, look)));
+        if has_files && now.is_none() {
+            self.waiting.insert(id);
+        } else {
+            self.waiting.remove(&id);
+        }
         let old = self.bodies.remove(&id);
         let Some((version, look)) = now else {
             // Its files may still be on their way, or it has none any more.
@@ -313,6 +321,7 @@ impl TerrainHeights3D {
 
     /// Gives back what entities that are gone had, and shapes that nobody has any more, once there are many.
     fn forget(&mut self, world: &mut World) {
+        self.waiting.retain(|id| world.contains(*id));
         let left = &mut self.left;
         self.bodies.retain(|id, body| {
             let stays = world.contains(*id);
@@ -521,6 +530,38 @@ mod tests {
         assert!(changed.contains(IVec2::ZERO) && changed.size().max_element() <= 256, "{changed:?}");
         // Somebody who has seen nothing gets all of it.
         assert!(all.since(&folder(), None).unwrap().changed.is_none());
+    }
+
+    /// A game and an editor look at the ground from the first frame on, and the files may take a second. Nothing else has to
+    /// happen before somebody can stand on it.
+    #[test]
+    fn heights_that_come_late_have_colliders_at_once() {
+        let mut world = World::new();
+        let [id, gone] = ["Island", "Rock"].map(|name| world.spawn(name));
+        world.add(id, terrain());
+        world.add(gone, terrain());
+        assert_eq!(world.resources.get_or_default::<TerrainHeights3D>().all.len(), 0);
+        let wanted = |world: &mut World| {
+            let mut all = std::mem::take(world.resources.get_or_default::<TerrainHeights3D>());
+            let folders = all.wanted(world);
+            *world.resources.get_or_default() = all;
+            folders
+        };
+        assert_eq!(wanted(&mut world), [folder()]);
+        for _ in 0..3 {
+            tick(&mut world);
+        }
+        assert_eq!(colliders(&world, id), 0, "its files are still on their way");
+        world.destroy(gone);
+        tick(&mut world);
+
+        let heights = hills(terrain().area().unwrap());
+        assert!(world.resources.get_or_default::<TerrainHeights3D>().bring(&folder(), &Arc::new(heights.clone())));
+        tick(&mut world);
+        assert_eq!(colliders(&world, id), 16);
+        let at = Vec2::new(12.3, -7.7);
+        assert!((down(&world, at).unwrap().point.y - heights.height_at(at)).abs() < 1e-3);
+        assert!(world.resources.get::<TerrainHeights3D>().unwrap().waiting.is_empty());
     }
 
     #[test]

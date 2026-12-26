@@ -43,6 +43,9 @@ const FRESH: f32 = 0.05;
 /// than so many frames. A flash of 0.2 s would be over before a longer one has seen it.
 const STEP: f32 = 0.05;
 const AFTER_STEP: u32 = 2;
+/// When the light outdoors falls to less than this part of itself in a frame, as from a storm by day to a night, nothing is kept. A
+/// day is some 30,000 times as bright, and what the mean still has of it would outshine the night for 250 frames.
+const NIGHTFALL: f32 = 0.01;
 
 const fn written(binding: u32) -> BindGroupLayoutEntry {
     let ty = wgpu::BindingType::StorageTexture {
@@ -355,7 +358,10 @@ impl Fog {
             state.length = 0;
         }
         let factors = Factors::of(ctx.environment(), ctx.shares());
-        if factors.is_apart(&std::mem::replace(&mut state.factors, factors), STEP) {
+        let before = std::mem::replace(&mut state.factors, factors);
+        if factors.outdoors() < before.outdoors() * NIGHTFALL {
+            state.length = 0;
+        } else if factors.is_apart(&before, STEP) {
             state.length = state.length.min(AFTER_STEP);
         }
         let (_, before, from) = last.unwrap_or((0, now, camera));

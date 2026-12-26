@@ -265,6 +265,25 @@ fn still_fog_does_not_flicker() {
     });
 }
 
+/// From a day to a night at once, as when somebody picks another preset. The mean over 20 frames would have the day in it for 250 more.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_forgets_the_day_when_night_comes_at_once() {
+    Rig::each(module_path!(), "fog_forgets_the_day_when_night_comes_at_once", |rig| {
+        let mut stage = shaft(&rig);
+        stage.world.environment.sun_color = [90_000.0; 3];
+        run(&rig, &mut stage, 40);
+        stage.world.environment.sun_color = [3.0; 3];
+        run(&rig, &mut stage, 5);
+        let mean = |stage: &mut Stage| stage.shoot(&rig).hdr.iter().map(|c| c.x).sum::<f32>() / (SIZE[0] * SIZE[1]) as f32;
+        let soon = mean(&mut stage);
+        run(&rig, &mut stage, 400);
+        let late = mean(&mut stage);
+        println!("{:6} {soon:.5} after 6 frames of the night, {late:.5} after 400", rig.name);
+        assert!((soon / late - 1.0).abs() < 0.2, "{soon} soon after the day, {late} in the end");
+    });
+}
+
 /// Two ways to draw the same fog: with light behind walls, and with none there.
 const WAYS: [f32; 2] = [0.0, 1.0];
 
