@@ -579,6 +579,17 @@ fn of_scripts_that_are_saved_quickly_the_last_stays_and_all_are_answered() {
     assert_eq!(game.answers(3), saves.map(|save| (save, None)));
     game.steps(1);
     assert_eq!(game.walker("count"), 33.0);
+
+    // The first one compiles at once and the other two together behind it. A person needs to read one answer for those.
+    let [first, second, third] = [10, 20, 30].map(|step| game.save_beside(&[("Game.hor", &counts(step))]));
+    let (begun, mut said) = (std::time::Instant::now(), vec![]);
+    while said.len() < 3 {
+        assert!(begun.elapsed().as_secs() < 60, "{said:?}");
+        game.host.finish_reloads(&mut game.world);
+        said.extend(game.host.take_reloaded().into_iter().map(|done| (done.save, done.is_last)));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(said, [(first, true), (second, false), (third, true)]);
 }
 
 #[test]
