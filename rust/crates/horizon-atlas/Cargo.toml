@@ -3,6 +3,7 @@ name = "horizon-atlas"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # Loads sprite sheets, Aseprite files and their external tilesets straight out of any
