@@ -2368,3 +2368,37 @@ fn a_part_that_was_read_elsewhere_counts_until_the_text_changes() {
     assert_eq!(grammar.take_part(part), None);
     assert_eq!(grammar.lexed_line_count(), 100);
 }
+
+/// Characters of two, three and four bytes stand anywhere in a line, also right behind an operator, in the middle of a word and where a
+/// text or a comment never ends. The bytes of some of them look like white space of their own.
+#[test]
+fn a_character_of_several_bytes_breaks_no_line() {
+    use Language::*;
+    let languages = [
+        Hidl, Rust, CSharp, Wgsl, Slang, Markdown, Json, Toml, Python, JavaScript, TypeScript, D, Xml, Html, Css, Shell, Ini, Diff,
+    ];
+    let lines = [
+        "let a1 = b.c(1.5e3, 'x') == \"t{d}e\" /* f */; // g",
+        "# include <a> #b @c $d `e ${f} g`",
+        "<a b=\"c\" d='e'>&f;</a><!-- g --> <![CDATA[h]]>",
+        "```rust ~~~ - [ ] **a** _b_ `c` [d](e) 1. f",
+        "@@ -1,2 +3,4 @@ a",
+        "a: \"b\" [c] 0x1F #fff 2px !d %e r#\"f\"# $\"{g}\"",
+    ];
+    for language in languages {
+        let highlighter = Highlighter::new(language).with_fence_delegation(true);
+        for line in lines {
+            for (at, _) in line.char_indices().chain([(line.len(), ' ')]) {
+                for odd in ["\u{e0}", "\u{c5}", "\u{a0}", "\u{2026}", "\u{2192}", "\u{ff08}", "\u{1f600}"] {
+                    let whole = format!("{}{odd}{}", &line[..at], &line[at..]);
+                    let cut = format!("{}{odd}", &line[..at]);
+                    let read = highlighter.highlight(&format!("{whole}\n{cut}\n{whole}"));
+                    for (text, spans) in [&whole, &cut, &whole].into_iter().zip(&read.lines) {
+                        let whole_characters = spans.iter().all(|span| text.get(span.start..span.start + span.length).is_some());
+                        assert!(whole_characters, "{language:?} {text:?} {spans:?}");
+                    }
+                }
+            }
+        }
+    }
+}

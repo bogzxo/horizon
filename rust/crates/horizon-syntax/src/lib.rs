@@ -1466,7 +1466,8 @@ fn classify_word(word: &str, def: &LanguageDef, line: &str, after: usize) -> Syn
         }
         return SyntaxKind::Call;
     }
-    if next == Some(':') && next_non_space(line, after + 1) != Some(':') {
+    // Only a colon right behind the word: `a ? b : c` has no property in it.
+    if line[after..].starts_with(':') && next_non_space(line, after + 1) != Some(':') {
         return SyntaxKind::Property;
     }
     if word.chars().next().is_some_and(|c| c.is_uppercase())
@@ -1901,13 +1902,12 @@ fn scan_code_token(
 }
 
 fn operator_or_punct(line: &str, i: usize) -> (SyntaxKind, usize) {
-    let bytes = line.as_bytes();
     let ch = line[i..].chars().next().unwrap();
     let ch_len = ch.len_utf8();
-    if i + 2 <= bytes.len() {
-        let two = &line[i..i + 2];
-        if matches!(
-            two,
+    // The next two or three bytes can end in the middle of a character.
+    if matches!(
+        line.get(i..i + 2),
+        Some(
             "==" | "!="
                 | "<="
                 | ">="
@@ -1928,15 +1928,12 @@ fn operator_or_punct(line: &str, i: usize) -> (SyntaxKind, usize) {
                 | ">>"
                 | ".."
                 | "##"
-        ) {
-            return (SyntaxKind::Operator, 2);
-        }
+        )
+    ) {
+        return (SyntaxKind::Operator, 2);
     }
-    if i + 3 <= bytes.len() {
-        let three = &line[i..i + 3];
-        if matches!(three, "===" | "!==" | ">>>" | "<<=" | ">>=" | "...") {
-            return (SyntaxKind::Operator, 3);
-        }
+    if matches!(line.get(i..i + 3), Some("===" | "!==" | ">>>" | "<<=" | ">>=" | "...")) {
+        return (SyntaxKind::Operator, 3);
     }
     let kind = match ch {
         '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' | '&' | '|' | '^' | '~' | '?' | ':'
