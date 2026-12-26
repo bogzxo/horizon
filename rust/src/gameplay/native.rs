@@ -211,6 +211,8 @@ impl Declarations {
                     expects: b.expects.into_iter().map(DeclaredField::restore).collect(),
                     constructor: function(b.constructor)?,
                     hooks,
+                    // Tests run from the scripts and never from an image.
+                    test: None,
                 },
             });
         }
