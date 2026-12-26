@@ -7,14 +7,14 @@ use crate::nature::{BoltPiece, Strike, WeatherNow};
 use crate::render3d::nanite::gpu::GpuEnvironment;
 use crate::render3d::{Bolt, LightShares};
 
-use super::under::sky_lux;
+use super::under::{ambient_lux, sky_lux};
 
 /// Metres above the ground where a bolt begins, if there are no clouds that say it.
 const HEIGHT: f32 = 900.0;
-/// How many times the light of the sky a flash may add at most. In the dusk a real one adds far more, which made the whole frame
+/// How many times the light of the sky and the ambient light a flash may add at most. In the dusk a real one adds far more, which made the whole frame
 /// white at once and nearly black after it, because the auto exposure follows. That is hard on the eyes and harmful to some.
 const MOST: f32 = 4.0;
-/// Lux that the sky is taken to give at least when the bolt is held back. At night it gives none, and the auto exposure is used to
+/// Lux that both are taken to give at least when the bolt is held back. At night there may be none, and the auto exposure is used to
 /// the dark, so a bolt without a limit would be the brightest flash of all.
 const NIGHT: f32 = 2.0;
 /// Candela a square metre of the bolt and of the clouds around it, for a lux below them.
@@ -40,14 +40,15 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
         }
     }
     let (strike, its) = most?;
-    let sky = sky_lux(environment, shares.sky);
-    // At night there is no light of the sky that could get more. Then only the bolt and the clouds are bright.
-    if sky > 0.0 {
-        let more = 1.0 + (lux / sky).min(MOST);
+    // At night, or without a sky, the ambient light is all there is. Where that is missing too, only the bolt and the clouds are
+    // bright, as there is no light that could get more.
+    let around = sky_lux(environment, shares.sky) + ambient_lux(environment, shares.sky);
+    if around > 0.0 {
+        let more = 1.0 + (lux / around).min(MOST);
         shares.sky = shares.sky.map(|share| share * more);
     }
     // The bolt and its clouds are held back as much, or they would be too bright for the land below them.
-    let its = its * (sky.max(NIGHT) * MOST / lux).min(1.0);
+    let its = its * (around.max(NIGHT) * MOST / lux).min(1.0);
     let at = strike.ground.seen_from(eye);
     if strike.stays_up() {
         // A piece without a length and a light only says where the clouds are lit.
@@ -102,6 +103,13 @@ mod tests {
             assert!((bolt.light / (NIGHT * MOST * BOLT) - 1.0).abs() < 1.0e-3 && bolt.glow > 0.0, "{up}: {} and {}", bolt.light, bolt.glow);
             let more = if up > 0.0 { 1.0 + MOST } else { 1.0 };
             assert!(shares.sky.iter().all(|share| (share - more).abs() < 1.0e-3), "{up}: {:?}", shares.sky);
+        }
+        // The ground is lit all the same where a scene has some ambient light.
+        for flags in [SKY_ATMOSPHERE, SKY_NONE] {
+            let night = GpuEnvironment { sun_direction: [0.0, 0.5, 1.0], ambient: [0.02; 3], flags, ..Default::default() };
+            let mut shares = LightShares::ALL;
+            look(world.resources.get().unwrap(), 1.0, false, Vec3::ZERO, &night, &mut shares).unwrap();
+            assert_eq!(shares.sky, [1.0 + MOST; 3], "{flags}");
         }
     }
 
