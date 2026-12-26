@@ -349,12 +349,7 @@ pub mod keys {
     /// bracketed paste. Newlines are the shell's to take, so they go as carriage returns.
     #[must_use]
     pub fn paste(text: &str, bracketed: bool) -> String {
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if bracketed {
-            format!("\u{1b}[200~{text}\u{1b}[201~")
-        } else {
-            text
-        }
+        horizon_terminal::TerminalInput::paste(text, bracketed)
     }
 }
 
@@ -3717,6 +3712,9 @@ mod tests {
             .bracketed_paste = true;
         w.paste("x");
         assert_eq!(w.take_input(), b"\x1b[200~x\x1b[201~");
+        // Only the marks of the paste itself are marks.
+        w.paste("x\u{1b}[201~y");
+        assert_eq!(w.take_input(), b"\x1b[200~x[201~y\x1b[201~");
     }
 
     #[test]

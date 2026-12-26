@@ -3305,12 +3305,17 @@ pub fn char_width(ch: char) -> usize {
 pub struct TerminalInput;
 
 impl TerminalInput {
+    /// The bytes of a paste, between the two marks when the program asked for them. A line ends with the Enter key's
+    /// carriage return. Control characters other than the tab and the ends of lines are left out: they are keys and
+    /// not text, and the program would act on them.
     #[must_use]
     pub fn paste(text: &str, bracketed: bool) -> String {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let text: String = text.chars().filter(|c| matches!(c, '\t' | '\r') || !c.is_control()).collect();
         if bracketed {
-            format!("\x1b[200~{}\x1b[201~", text)
+            format!("\x1b[200~{text}\x1b[201~")
         } else {
-            text.to_string()
+            text
         }
     }
 
@@ -3776,6 +3781,21 @@ mod tests {
             "\x1b[<0;5;3M"
         );
         assert_eq!(TerminalInput::paste("hi", true), "\x1b[200~hi\x1b[201~");
+        assert_eq!(TerminalInput::paste("a\r\nb\nc\td", false), "a\rb\rc\td");
+    }
+
+    #[test]
+    fn a_paste_brings_no_keys_with_it() {
+        for bracketed in [true, false] {
+            let plain = TerminalInput::paste("gr\u{fc}n [201~\n", bracketed);
+            assert_eq!(TerminalInput::paste("gr\u{fc}n \x1b\x07[201~\x7f\u{9b}\n", bracketed), plain);
+        }
+        // The mark at the end comes once and at the end, however often and in whatever form it is in the text.
+        for text in ["ls\x1b[201~\r", "\x1b\x1b[201~[201~\n", "\x1b[2\x1b[201~01~\n", "\u{9b}201~\n", "\x1b[200~\x1b[201~"] {
+            let sent = TerminalInput::paste(text, true);
+            let within = sent.strip_prefix("\x1b[200~").and_then(|rest| rest.strip_suffix("\x1b[201~")).expect("the marks");
+            assert!(!within.contains(['\x1b', '\u{9b}']), "{sent:?}");
+        }
     }
 }
 
