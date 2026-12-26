@@ -11,7 +11,6 @@ use horizon::EngineConfig;
 use horizon::{SceneTransition, input::{Key, MouseButton}, layouts::SceneLayouts};
 use horizon::assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers};
 use horizon::content::{ContentSource, ContentStore};
-use horizon::core::Color;
 use horizon::hidl::Value;
 use horizon::scene2d::{Scene2D, Scene2DApp, Scene2DContext};
 #[cfg(feature = "scripting")]
@@ -533,12 +532,8 @@ impl Opened {
             }
             config.physics_hz = tick_rate as u32;
         }
-        if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
-            if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
-                return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
-            }
-            let clear = clear as u32;
-            config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
+        if let Some(clear) = scene.clear_color()? {
+            config.clear_color = clear;
         }
         Ok(Self { title, config, assets, scene })
     }

@@ -1163,6 +1163,20 @@ entity Character {
     }
 
     #[test]
+    fn the_colour_behind_a_scene_is_written_like_every_other() {
+        use horizon_core::Color;
+
+        let clear = |settings: &str| {
+            let doc = DocumentV2::parse(&format!("scene 2d\nsettings {{ {settings} }}")).unwrap();
+            doc.scene("scenes/level.scene.hor", loads(HERO)).unwrap().clear_color()
+        };
+        assert_eq!(clear("tick_rate: 60"), Ok(None));
+        assert_eq!(clear("clear: 0xff8000"), Ok(Some(Color::rgb8(255, 128, 0))));
+        assert_eq!(clear("clear: (0.25, 0.5, 1)"), Ok(Some(Color::rgba(0.25, 0.5, 1.0, 1.0))));
+        assert!(clear("clear: (0.25, 0.5)").unwrap_err().starts_with("clear: "));
+    }
+
+    #[test]
     fn a_scene_can_be_shown_without_a_prefab_that_is_broken() {
         let source = "scene 3d entity Floor { PrototypeBlock3D block {} } \
                       entity Player : prefabs.player { at: (1, 2, 3), nodes.Pivot.at: (0, 1, 0), Sprite2D hat {} }";
