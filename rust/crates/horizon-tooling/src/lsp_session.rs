@@ -440,6 +440,12 @@ pub enum FileChange {
     Deleted = 3,
 }
 
+/// The one way of several to write the address of a file. A server may answer about `file:///c%3A/a.rs` or `file:///c:/a.rs`
+/// when it was told of `file:///C:/a.rs`.
+fn as_written_here(uri: &str) -> String {
+    path_from_uri(uri).map_or_else(|| uri.to_owned(), |path| file_uri(&path))
+}
+
 #[derive(Debug)]
 pub struct LanguageSession {
     options: ClientOptions,
@@ -642,7 +648,7 @@ impl LanguageSession {
         let list = params.get("diagnostics").cloned().unwrap_or(Value::Null);
         // Kept as the server said them, for asking it what fixes there are
         self.raw_diagnostics
-            .insert(uri.to_owned(), list.as_array().cloned().unwrap_or_default());
+            .insert(file_uri(&path), list.as_array().cloned().unwrap_or_default());
         self.published.push_back(PublishedDiagnostics {
             uri: uri.to_owned(),
             path,
@@ -668,13 +674,14 @@ impl LanguageSession {
 
     /// What the server last said is wrong with a file, as it said it, for asking what fixes there are.
     pub fn raw_diagnostics(&self, uri: &str) -> &[Value] {
-        self.raw_diagnostics.get(uri).map_or(&[], Vec::as_slice)
+        self.raw_diagnostics.get(&as_written_here(uri)).map_or(&[], Vec::as_slice)
     }
 
     /// Forgets what was said of a file that was closed.
     pub fn forget(&mut self, uri: &str) {
-        self.raw_diagnostics.remove(uri);
-        self.published.retain(|report| report.uri != uri);
+        let uri = as_written_here(uri);
+        self.raw_diagnostics.remove(&uri);
+        self.published.retain(|report| as_written_here(&report.uri) != uri);
     }
 
     pub fn take_said(&mut self) -> Option<Said> {
@@ -1109,6 +1116,25 @@ pub fn glob_matches(pattern: &str, path: &str, base: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rust-analyzer writes the drive in lower case, others escape its colon. What they said was wrong has to go along when
+    /// they are asked for fixes.
+    #[test]
+    fn what_is_wrong_with_a_file_is_known_however_the_server_writes_its_address() {
+        let mut session = LanguageSession::new(ClientOptions::new("server", "rust", "/project"));
+        let here = file_uri("C:/project/a b.rs");
+        let mut ways = vec!["file:///C%3A/project/a%20b.rs", "file:///C:/project/a%20b.rs"];
+        if cfg!(windows) {
+            ways.extend(["file:///c:/project/a%20b.rs", "file:///c%3A/project/a%20b.rs"]);
+        }
+        for (count, way) in ways.into_iter().enumerate() {
+            let wrong = vec![json!({ "message": way }); count + 1];
+            assert!(session.publish(&json!({ "uri": way, "diagnostics": wrong })), "{way}");
+            assert_eq!(session.raw_diagnostics(&here), wrong, "{way}");
+            session.forget(&here);
+            assert!(session.raw_diagnostics(&here).is_empty() && session.take_diagnostics().is_none(), "{way}");
+        }
+    }
 
     #[test]
     fn the_work_of_a_server_is_known_until_it_is_done() {
