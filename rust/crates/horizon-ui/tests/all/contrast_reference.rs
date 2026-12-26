@@ -19,16 +19,16 @@ use horizon_ui::theme::{
 };
 use horizon_ui::{Paint, Ui, Widget};
 
-const FLAT_SKIN: &str = include_str!("../../../../Horizon/Assets/uix/flat/skin.hor");
-const HORIZON_HOR: &str = include_str!("../../../../Horizon/Assets/uix/flat/themes/horizon.hor");
-const GRAPHITE_HOR: &str = include_str!("../../../../Horizon/Assets/uix/flat/themes/graphite.hor");
-const LIGHT_HOR: &str = include_str!("../../../../Horizon/Assets/uix/flat/themes/light.hor");
+const FLAT_SKIN: &str = include_str!("../../../../../Horizon/Assets/uix/flat/skin.hor");
+const HORIZON_HOR: &str = include_str!("../../../../../Horizon/Assets/uix/flat/themes/horizon.hor");
+const GRAPHITE_HOR: &str = include_str!("../../../../../Horizon/Assets/uix/flat/themes/graphite.hor");
+const LIGHT_HOR: &str = include_str!("../../../../../Horizon/Assets/uix/flat/themes/light.hor");
 const ACRYLIC_DARK_HOR: &str =
-    include_str!("../../../../samples/AcrylicBank/Assets/uix/flat/themes/acrylic_dark.hor");
+    include_str!("../../../../../samples/AcrylicBank/Assets/uix/flat/themes/acrylic_dark.hor");
 const ACRYLIC_LIGHT_HOR: &str =
-    include_str!("../../../../samples/AcrylicBank/Assets/uix/flat/themes/acrylic_light.hor");
+    include_str!("../../../../../samples/AcrylicBank/Assets/uix/flat/themes/acrylic_light.hor");
 const AERO_UTILITY_HOR: &str =
-    include_str!("../../../../samples/SystemMonitor/Assets/uix/flat/themes/aero_utility.hor");
+    include_str!("../../../../../samples/SystemMonitor/Assets/uix/flat/themes/aero_utility.hor");
 
 struct FlatFiles;
 

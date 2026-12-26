@@ -14,7 +14,6 @@
 //!
 //! Nothing here opens a window, asks for a GPU or starts a process: the editor is given events by its own
 //! `Widget::event`, the way the runtime gives them.
-#[path = "reference_multibuffer/fixtures.rs"]
 mod fixtures;
 
 use fixtures::{BACKSPACE, buffer_of, doc, excerpt, line_of, press, shows, type_into};
