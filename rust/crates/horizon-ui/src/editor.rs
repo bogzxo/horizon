@@ -327,9 +327,6 @@ impl FreshLines {
     fn all() -> Self {
         Self([0..usize::MAX, 0..0])
     }
-    fn is_empty(&self) -> bool {
-        self.0.iter().all(Range::is_empty)
-    }
     fn add(&mut self, lines: Range<usize>) {
         if lines.is_empty() {
             return;
@@ -6185,7 +6182,7 @@ mod tests {
         let mut short = CodeEditor::new("");
         short.set_text("let value_0: usize = 0 * 2 + 1;\n".repeat(100));
         short.syntax_spans(0);
-        let mut best = |ed: &mut CodeEditor| {
+        let best = |ed: &mut CodeEditor| {
             let strokes = (0..20).map(|_| {
                 let began = std::time::Instant::now();
                 ed.insert_text("x");

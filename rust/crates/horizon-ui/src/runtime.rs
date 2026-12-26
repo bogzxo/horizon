@@ -4103,9 +4103,7 @@ impl Ui {
                 taker = Some(id);
                 break;
             }
-            if (self.node(id).is_some_and(|n| n.widget.popup_overlay())
-                    && self.overlay_rect(id).is_some())
-            {
+            if self.node(id).is_some_and(|n| n.widget.popup_overlay()) && self.overlay_rect(id).is_some() {
                 break;
             }
             let Some(parent) = self.parent(id) else { break };
