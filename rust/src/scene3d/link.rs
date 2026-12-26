@@ -322,8 +322,8 @@ pub struct SceneRenderer3D {
     card: Option<CardLog>,
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
-    /// Since when a covered picture lacks nothing but the first light of some probes.
-    dark: Option<Stopwatch>,
+    /// The last frame in which a covered picture lacked nothing but the first light of some probes, and for how many seconds it has.
+    dark: Option<(Stopwatch, f32)>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -742,11 +742,14 @@ impl SceneRenderer3D {
     fn waits_for_light(&mut self, frame: &WorldFrame3D, lacks: bool) -> bool {
         if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
             self.dark = None;
-        } else if self.dark.is_none() && !lacks {
-            self.dark = Some(Stopwatch::start());
+        } else if let Some((last, waited)) = &mut self.dark {
+            // The first faces with light may hold up a frame for seconds on a busy computer, and no light comes in meanwhile.
+            *waited += last.lap().min(STANDS_STILL);
+        } else if !lacks {
+            self.dark = Some((Stopwatch::start(), 0.0));
         }
         let longest = if self.render.has_first_light() { LONGEST_DARK } else { LONGEST_FIRST };
-        self.dark.as_ref().is_some_and(|since| since.elapsed() < longest)
+        self.dark.as_ref().is_some_and(|(_, waited)| *waited < longest)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
