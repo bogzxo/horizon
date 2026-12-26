@@ -260,11 +260,20 @@ impl Body {
             };
             all.push((role, at));
         }
+        let places = at_rest(joints);
         // The hips are what both legs hang on. A mesh may have the name of a bone as well, and it carries nothing.
         let first = |role: Role| all.iter().find(|(is, _)| *is == role).map(|(_, joint)| *joint);
         let legs = first(Role::UpperLeg(Side::Left)).zip(first(Role::UpperLeg(Side::Right)));
         let carries = |joint: usize| legs.is_some_and(|(l, r)| is_below(joints, l, joint) && is_below(joints, r, joint));
-        let hips = hips.iter().copied().rfind(|joint| carries(*joint)).or(hips.first().copied());
+        // One that carries no legs is at least where they begin. The mesh of a whole figure may be called body, and it lies on
+        // the ground.
+        let shin = SIDES.into_iter().find_map(|side| first(Role::UpperLeg(side)).zip(first(Role::LowerLeg(side))));
+        let is_near = |joint: usize| {
+            let Some((thigh, shin)) = shin else { return true };
+            let at = |joint: usize| Vec3::from(places[joint].translation);
+            at(joint).distance(at(thigh)) < at(shin).distance(at(thigh))
+        };
+        let hips = hips.iter().copied().rfind(|joint| carries(*joint)).or(hips.iter().copied().find(|joint| is_near(*joint)));
         let hangs = |joint: usize| hips.is_none_or(|hips| is_below(joints, joint, hips));
         let mut set = |role: Role, joint: usize| {
             // The one nearest to the hips. Below it there are often more of the same name that only twist or end.
@@ -308,12 +317,10 @@ impl Body {
             let mut above: Vec<usize> = spine.iter().copied().filter(|joint| !is_below(joints, arm, *joint)).collect();
             if above.len() == spine.len() {
                 // The arm hangs on none of them, so what is higher than the shoulder is the neck.
-                let places = at_rest(joints);
                 above.retain(|joint| places[*joint].translation.y > places[arm].translation.y);
             }
             if let (true, Some(chest)) = (above.is_empty(), spine.last()) {
                 // Rigify exports the neck and the head beside the back, and their names go on counting.
-                let places = at_rest(joints);
                 let is_higher = |joint: &usize| places[*joint].translation.y > places[*chest].translation.y;
                 let beside: Vec<usize> = backs.iter().copied().filter(|joint| !spine.contains(joint) && is_higher(joint)).collect();
                 above = longest_chain(joints, &beside);
