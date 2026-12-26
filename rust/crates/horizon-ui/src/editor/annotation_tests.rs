@@ -150,6 +150,30 @@ fn folds_hide_above_slots_and_keep_below_slots_on_the_header() {
 }
 
 #[test]
+fn a_level_or_all_inside_of_one_range_is_folded() {
+    let text = "{\n  \"a\": {\n    \"b\": {\n      \"c\": 1\n    }\n  },\n  \"d\": {\n    \"e\": 2\n  }\n}\n";
+    let mut ed = CodeEditor::new(text);
+    ed.set_language(Language::Json);
+    ed.fold_all(1);
+    assert_eq!(ed.folded_lines(), [0, 1, 2, 6]);
+    ed.unfold_all();
+    ed.fold_level(2);
+    assert_eq!(ed.folded_lines(), [1, 6]);
+    ed.unfold_all();
+    // The range that is being worked in stays open.
+    ed.doc.move_to(pos(3, 0), false);
+    ed.fold_level(2);
+    assert_eq!(ed.folded_lines(), [6]);
+    ed.fold_level(3);
+    assert_eq!(ed.folded_lines(), [6]);
+    ed.doc.move_to(pos(1, 0), false);
+    ed.fold_at_caret_and_inside();
+    assert_eq!(ed.folded_lines(), [1, 2, 6]);
+    ed.unfold_at_caret_and_inside();
+    assert_eq!(ed.folded_lines(), [6]);
+}
+
+#[test]
 fn wrapped_text_and_lenses_keep_their_own_rows() {
     let mut ed =
         CodeEditor::new("a long line of words that must wrap several times before ending\nnext");
