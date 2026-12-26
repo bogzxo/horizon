@@ -252,7 +252,7 @@ fn right() -> Project {
     let main = "scene 2d\nsettings { gravity: (0, -900), tick_rate: 60 }
 entity Ada: prefabs.hero {
     position: (10, 0), purse.coins: 5, Hand.Ring.glow.enabled: false, remove body,
-    entity Hat { Text2D sign { content: \"Hi\", size: 12 } },
+    entity Hat { Text2D sign { text: \"Hi\", size: 12 } },
 }
 entity \"Bo B\": \"prefabs/hero.prefab.hor\" { Hand.position: (1, 1), mind.way: up }
 entity Bob: prefabs.coin { enabled: false }";

@@ -752,6 +752,7 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
             |s| s.foreground_layer,
             |s, v| s.foreground_layer = v,
         )
+        .layered("ForegroundLayer", LayerUse::Number)
         .bool("Collision", |s| s.collision, |s, v| s.collision = v)
         .bool("CastShadows", |s| s.cast_shadows, |s, v| s.cast_shadows = v)
         .bool(
@@ -817,16 +818,12 @@ mod tests {
     fn canonical_v2_component_names_resolve() {
         let registry = Registry::standard();
         let mut names = vec![
-            "Transform2D", "Sprite2D", "Animator2D", "Text2D", "Camera2D", "Tilemap2D",
+            "Sprite2D", "Animator2D", "Text2D", "Camera2D", "Tilemap2D",
             "Collider2D", "Light2D", "AudioSource2D", "AudioListener2D", "SpawnPoint2D",
             "Hitbox2D", "Hurtbox2D", "CanvasLayer",
         ];
         names.extend(["RigidBody2D", "CharacterBody2D", "ParticleEmitter2D"]);
         for name in names {
-            // Transform2D is the entity's own spatial slot, not a registry component.
-            if name == "Transform2D" {
-                continue;
-            }
             assert!(registry.is_registered(name), "{name} does not resolve");
         }
         #[cfg(feature = "nanite")]
@@ -1156,8 +1153,8 @@ mod emitter_tests {
             r#"scene 2d
             namespace Smoke;
             entity sparks {
-                ParticleRenderer2D particles {
-                    maximum: 32, seed: 9007199254740991, rate: 60, speed: 50, direction: (1, 0),
+                ParticleEmitter2D particles {
+                    max_particles: 32, seed: 9007199254740991, rate: 60, speed: 50, direction: (1, 0),
                     gravity: (0, -12), lifetime: 2, space: local, start_color: (1, 0.5, 0),
                     end_color: (0, 0, 1, 0), start_emissive_strength: 0.5, end_emissive_strength: 0,
                     blend_mode: additive, sorting_layer: 7,
@@ -1186,7 +1183,7 @@ mod emitter_tests {
         assert!(report.is_clean(), "{report:?}");
         let emitter = copy.get::<ParticleEmitter>(copy.roots()[0]).unwrap();
         assert_eq!(emitter.count(), 0);
-        assert_eq!(emitter.seed(), u64::MAX);
+        assert_eq!(emitter.seed(), MOST_SEED);
         assert_eq!(emitter.simulator().maximum(), 32);
         assert_eq!(emitter.simulator().gravity(), Vec2::new(0., -12.));
         assert_eq!(

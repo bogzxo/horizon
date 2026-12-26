@@ -429,7 +429,8 @@ mod tests {
             if info.full_name == super::super::builtins::TILE_MAP {
                 continue;
             }
-            source.push_str(&format!("entity E{index} {{ \"{}\" c {{}} }}\n", info.full_name));
+            let name = info.full_name.rsplit('.').next().unwrap();
+            source.push_str(&format!("entity E{index} {{ {name} c {{}} }}\n"));
             count += 1;
         }
         assert!(count >= 14, "registry lists {count} components");
