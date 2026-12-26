@@ -174,7 +174,7 @@ enum Word {
     Neck,
     Head,
     Clavicle(Side),
-    /// The collarbone, or the upper arm if there is a collarbone or an elbow by name.
+    /// The collarbone, or the upper arm if none is called that.
     Shoulder(Side),
     UpperArm(Side),
     LowerArm(Side),
@@ -241,7 +241,8 @@ impl Body {
                 }
                 Some(Word::Head) => Role::Head,
                 Some(Word::Clavicle(side)) => Role::Clavicle(side),
-                Some(Word::Shoulder(side)) if has(Word::UpperArm(side)) => Role::Clavicle(side),
+                // What is the collarbone on one side is it on the other too, even if the arm there is called something else.
+                Some(Word::Shoulder(side)) if SIDES.into_iter().any(|side| has(Word::UpperArm(side))) => Role::Clavicle(side),
                 Some(Word::Shoulder(side)) => Role::UpperArm(side),
                 Some(Word::UpperArm(side)) => Role::UpperArm(side),
                 Some(Word::LowerArm(side)) => Role::LowerArm(side),
