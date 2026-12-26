@@ -200,7 +200,8 @@ impl TabDrag {
                     while to + 1 < rects.len() && g.x + rect.width > rects[to + 1].center().x {
                         to += 1;
                     }
-                    while to > 0 && g.x < rects[to - 1].center().x {
+                    // Only where it didn't go forth, since its own old slot would count as a neighbour then.
+                    while to <= g.index && to > 0 && g.x < rects[to - 1].center().x {
                         to -= 1;
                     }
                 }
