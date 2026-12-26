@@ -333,9 +333,6 @@ fn loose(joints: &[Joint], by_hand: &ByHand) -> Vec<(usize, usize)> {
     lay_over(&mut body, &said);
     let at: Vec<Vec3> = at_rest(joints).iter().map(|place| place.translation.into()).collect();
     let get = |role: Role| body.get(role);
-    let Some(hips) = get(Role::Hips) else { return vec![] };
-    let back = body.chain(Role::Spine);
-    let chest = back.last().copied().unwrap_or(hips);
     let mut found: Vec<(usize, usize)> = vec![];
     // As it is with all moves so far. Each of two moves can be right by itself, and both together would hang a limb on itself.
     let mut now = joints.to_vec();
@@ -349,30 +346,41 @@ fn loose(joints: &[Joint], by_hand: &ByHand) -> Vec<(usize, usize)> {
             found.push((joint, on));
         }
     };
-    hang(back.first().copied(), hips);
-    hang(get(Role::Neck(0)).or(get(Role::Head)), chest);
-    for side in SIDES {
-        hang(get(Role::UpperLeg(side)), hips);
-        match get(Role::Clavicle(side)) {
-            Some(collar) => {
-                hang(Some(collar), chest);
-                hang(get(Role::UpperArm(side)), collar);
+    // Whether a foot or a hand is where the limb ends. By its name alone it may be a handle for one, which is anywhere.
+    let is_the_end = |role: Role| {
+        let (above, joint) = match role {
+            Role::Foot(side) => (Role::UpperLeg(side), Role::LowerLeg(side)),
+            Role::Hand(side) => (Role::UpperArm(side), Role::LowerArm(side)),
+            _ => return true,
+        };
+        let (Some(above), Some(joint), Some(end)) = (get(above), get(joint), get(role)) else { return false };
+        (0.4..2.5).contains(&(at[joint].distance(at[end]) / at[above].distance(at[joint]).max(1.0e-6)))
+    };
+    if let Some(hips) = get(Role::Hips) {
+        let back = body.chain(Role::Spine);
+        let chest = back.last().copied().unwrap_or(hips);
+        hang(back.first().copied(), hips);
+        hang(get(Role::Neck(0)).or(get(Role::Head)), chest);
+        for side in SIDES {
+            hang(get(Role::UpperLeg(side)), hips);
+            match get(Role::Clavicle(side)) {
+                Some(collar) => {
+                    hang(Some(collar), chest);
+                    hang(get(Role::UpperArm(side)), collar);
+                }
+                None => hang(get(Role::UpperArm(side)), chest),
             }
-            None => hang(get(Role::UpperArm(side)), chest),
-        }
-        // A foot by its name that is where the shin ends. A handle for one would be anywhere.
-        for (above, joint, below) in [(Role::UpperLeg(side), Role::LowerLeg(side), Role::Foot(side)), (Role::UpperArm(side), Role::LowerArm(side), Role::Hand(side))] {
-            if let (Some(above), Some(joint), Some(below)) = (get(above), get(joint), get(below)) {
-                let share = at[joint].distance(at[below]) / at[above].distance(at[joint]).max(1.0e-6);
-                if (0.4..2.5).contains(&share) {
-                    hang(Some(below), joint);
+            for (joint, end) in [(Role::LowerLeg(side), Role::Foot(side)), (Role::LowerArm(side), Role::Hand(side))] {
+                if let Some(joint) = get(joint).filter(|_| is_the_end(end)) {
+                    hang(get(end), joint);
                 }
             }
         }
     }
-    // Whoever chose a bone has seen where it is, so that goes for every part of a limb and for bones of any length.
+    // Whoever chose a bone has seen where it is, so that goes for every part of a limb and for bones of any length, also in a
+    // model whose hips nobody knows.
     let is_said = |role: Role| said.get(&role).is_some_and(Option::is_some);
-    for (above, below) in Body::pairs().filter(|(above, below)| is_said(*above) || is_said(*below)) {
+    for (above, below) in Body::pairs().filter(|(above, below)| is_said(*below) || is_said(*above) && is_the_end(*below)) {
         if let Some(above) = get(above) {
             hang(get(below), above);
         }

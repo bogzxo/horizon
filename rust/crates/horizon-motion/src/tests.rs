@@ -1023,8 +1023,43 @@ fn a_part_of_a_limb_that_somebody_mapped_is_hung_on_it() {
         assert_eq!(before.doubt(above), Some(Doubt::Beside(below)));
         assert!(before.says(above).starts_with(&format!("The {} isn't below this bone", below.says())), "{}", before.says(above));
         hang_together(&mut model, &by_hand);
-        assert!(!matches!(Mapping::of(&rig_of(&model), &by_hand).doubt(above), Some(Doubt::Beside(_) | Doubt::Reversed(_))));
+        let after = Mapping::of(&rig_of(&model), &by_hand).doubt(above);
+        // A hand that only its name tells may be a handle for one if it isn't where the arm ends, so somebody has to choose it too.
+        let is_beside = matches!(after, Some(Doubt::Beside(_) | Doubt::Reversed(_)));
+        assert_eq!(is_beside, share < 0.4, "{above:?} and {below:?} with {share}: {after:?}");
     }
+}
+
+#[test]
+fn a_limb_that_somebody_mapped_is_hung_together_without_hips() {
+    // Nobody can tell anything from the names, and the forearm hangs on the root.
+    let [arm, forearm] = [Role::UpperArm(Side::Left), Role::LowerArm(Side::Left)];
+    let mut rig = person(USUAL, mixamo);
+    let [upper, lower] = [arm, forearm].map(|role| joint_named(&rig, &mixamo(role)));
+    for (at, joint) in rig.joints.iter_mut().enumerate() {
+        joint.name = format!("Bone.{at:03}");
+    }
+    let places = at_rest(&rig.joints);
+    rig.joints[lower].parent = Some(0);
+    rig.joints[lower].rest = Placement::of(&(places[0].inverse() * places[lower]));
+    let node = |joint: &Joint| ImportedNode {
+        name: joint.name.clone(),
+        parent: joint.parent.map(|parent| parent as usize),
+        transform: joint.rest.matrix(),
+        mesh: None,
+        skin: None,
+    };
+    let skins = vec![ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] }];
+    let mut model = ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins, ..Default::default() };
+    let [is_arm, is_forearm] = [upper, lower].map(|at| rig.joints[at].name.clone());
+    let by_hand = ByHand::from([(arm, is_arm.clone()), (forearm, is_forearm.clone())]);
+    let said = hang_together(&mut model, &by_hand).expect("it is hung on the arm");
+    assert!(said.contains(&is_forearm), "{said}");
+    let after = rig_of(&model);
+    assert!(after.is_sound());
+    let forearm = joint_named(&after, &is_forearm);
+    assert_eq!(after.joints[forearm].parent, Some(joint_named(&after, &is_arm) as u32));
+    assert!(at_rest(&after.joints)[forearm].abs_diff_eq(places[lower], 1.0e-4), "it stays where it is");
 }
 
 #[test]

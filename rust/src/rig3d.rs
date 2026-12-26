@@ -50,7 +50,7 @@ pub use edit::{RigEdit, RigEditError};
 
 /// Goes up when models with a file are made differently from it, so that they are cooked anew.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const RIGGED: u32 = 1;
+pub(crate) const RIGGED: u32 = 2;
 /// What the declaration in the file is called.
 const NAME: &str = "rig";
 const MOST_BYTES: usize = 1 << 20;
