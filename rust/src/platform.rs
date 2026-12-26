@@ -1845,11 +1845,12 @@ fn frame_metrics(window: &Window) -> Option<crate::desktop::bounds::FrameMetrics
     })
 }
 
-/// Says where the pointer is before files are held over the window or dropped on it. While they are dragged no
-/// pointer moves on macOS and Windows, and they would land where it was before they were picked up.
+/// Says where the pointer is before files are held over the window or dropped on it, and before each frame while they
+/// are held. While they are dragged no pointer moves on macOS and Windows, and they would land where it was before they
+/// were picked up.
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn point_at_files(window: &Window, engine: &mut GameEngine, event: &WindowEvent, time: f64) {
-    if matches!(event, WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_))
+    if engine.asks_for_the_pointer(event)
         && let Some(position) = crate::desktop::bounds::pointer(window)
     {
         let moved = WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position };
