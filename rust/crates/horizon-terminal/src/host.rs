@@ -28,6 +28,8 @@ pub struct TerminalProcessConfig {
     pub env: Vec<(String, Option<String>)>,
     pub cols: u16,
     pub rows: u16,
+    /// The row and the column of the cursor on the screen that shows the program, from 0. Windows goes on writing there.
+    pub cursor: (usize, usize),
 }
 
 impl Default for TerminalProcessConfig {
@@ -39,6 +41,7 @@ impl Default for TerminalProcessConfig {
             env: Vec::new(),
             cols: 80,
             rows: 24,
+            cursor: (0, 0),
         }
     }
 }
@@ -383,10 +386,15 @@ impl PtyTerminalProcess {
         let bridge = InMemoryTerminalBridge::new(4096, 256);
         let shutdown = Arc::new(AtomicBool::new(false));
         let reading = Arc::new(Reading::default());
+        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
+        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let bridge_for_reader = bridge.clone();
         let shutdown_for_reader = Arc::clone(&shutdown);
         let reading_for_reader = Arc::clone(&reading);
+        let answers = cfg!(windows).then(|| (writer_tx.clone(), config.cursor));
         thread::spawn(move || {
+            let reader = FirstQuestions { reader, answers, read: 0 };
             read_loop(
                 reader,
                 bridge_for_reader,
@@ -395,9 +403,6 @@ impl PtyTerminalProcess {
             );
         });
 
-        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
-        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
-        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let bridge_for_writer = bridge.clone();
         let mut writer = writer;
         let writer_shutdown = Arc::clone(&shutdown);
@@ -605,9 +610,57 @@ impl Drop for PtyTerminalProcess {
     }
 }
 
+/// Answers what the console of Windows asks before it shows anything of a program: where the cursor is, and what this
+/// terminal can do.
+///
+/// It waits about a second for that. The answer about the cursor that comes later is taken for the key F3, after which
+/// PowerShell swallows the next letter. The pane can take longer than that to be drawn for the first time on a busy PC,
+/// so the thread that reads answers, and the pane never sees the questions.
+#[cfg(not(target_arch = "wasm32"))]
+struct FirstQuestions {
+    reader: Box<dyn Read + Send>,
+    /// Where answers go and where the cursor is, until the questions came.
+    answers: Option<(mpsc::Sender<Vec<u8>>, (usize, usize))>,
+    /// How much came without them.
+    read: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Read for FirstQuestions {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        /// They are among the first bytes. Later ones are what a program wrote.
+        const EARLY: usize = 64;
+        loop {
+            let size = self.reader.read(buf)?;
+            let Some((to, (row, column))) = self.answers.as_ref().filter(|_| size > 0) else {
+                return Ok(size);
+            };
+            let cursor = (&b"\x1b[6n"[..], crate::vt_queries::cpr_reply(*row, *column, false));
+            let terminal = (&b"\x1b[c"[..], crate::vt_queries::da1_reply().to_owned());
+            let mut left = size;
+            for (question, answer) in [cursor, terminal] {
+                let early = left.min(EARLY);
+                if let Some(at) = buf[..early].windows(question.len()).position(|bytes| bytes == question) {
+                    buf.copy_within(at + question.len()..left, at);
+                    left -= question.len();
+                    let _ = to.send(answer.into_bytes());
+                }
+            }
+            self.read += size;
+            if left < size || self.read >= EARLY {
+                self.answers = None;
+            }
+            // No byte at all would mean that the program has ended.
+            if left > 0 {
+                return Ok(left);
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_loop(
-    mut reader: Box<dyn Read + Send>,
+    mut reader: impl Read,
     bridge: InMemoryTerminalBridge,
     shutdown: Arc<AtomicBool>,
     reading: Arc<Reading>,
@@ -660,6 +713,84 @@ mod tests {
             search_path(None, None, Some(Path::new("/hex"))).expect("a path"),
             "/hex"
         );
+    }
+
+    /// What comes from a pty, in the pieces it comes in.
+    struct Pieces(Vec<&'static [u8]>);
+
+    impl Read for Pieces {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let piece = self.0.remove(0);
+            buf[..piece.len()].copy_from_slice(piece);
+            Ok(piece.len())
+        }
+    }
+
+    #[test]
+    fn the_first_questions_of_the_console_are_answered_where_they_are_read() {
+        let read = |pieces: &[&'static [u8]]| {
+            let (to, answers) = mpsc::channel();
+            let mut reader = FirstQuestions {
+                reader: Box::new(Pieces(pieces.to_vec())),
+                answers: Some((to, (4, 2))),
+                read: 0,
+            };
+            let (mut shown, mut buf) = (String::new(), [0; 256]);
+            loop {
+                let size = reader.read(&mut buf).expect("bytes");
+                if size == 0 {
+                    break;
+                }
+                shown += std::str::from_utf8(&buf[..size]).expect("text");
+            }
+            drop(reader);
+            (shown, String::from_utf8(answers.iter().flatten().collect()).expect("text"))
+        };
+        let begins: &[u8] = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h";
+        let both = "\x1b[5;3R\x1b[?62;22c";
+        assert_eq!(read(&[begins, b"> "]), ("\x1b[1t\x1b[?1004h> ".to_owned(), both.to_owned()));
+        assert_eq!(read(&[b"\x1b[6n\x1b[c", b"> "]), ("> ".to_owned(), both.to_owned()), "nothing else came with them");
+        // The pane answers a program that asks later.
+        let long = [&b"0123456789012345678901234567890123456789012345678901234567890123"[..], b"\x1b[6n"];
+        assert_eq!(read(&long).1, "");
+        assert_eq!(read(&[begins, b"\x1b[6n"]), ("\x1b[1t\x1b[?1004h\x1b[6n".to_owned(), both.to_owned()));
+    }
+
+    /// The first letter was lost when the pane was drawn for the first time more than a second after its shell had begun.
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_whose_pane_comes_late_gets_the_first_letter() {
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: "powershell.exe".to_owned(),
+            args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
+            cwd: Some(std::env::temp_dir()),
+            ..Default::default()
+        })
+        .expect("a shell");
+        thread::sleep(Duration::from_secs(2));
+
+        let (mut screen, end) = (crate::Terminal::new(80, 24), Instant::now() + Duration::from_secs(40));
+        let mut shows = |wanted: &str| {
+            while !screen.text().contains(wanted) {
+                assert!(Instant::now() < end, "no {wanted:?} in {}", screen.text());
+                for bytes in process.bridge().drain_output() {
+                    screen.feed(&bytes);
+                }
+                let answers = screen.take_responses();
+                if !answers.is_empty() {
+                    process.send_input(answers.as_bytes()).expect("a shell that reads");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        shows(">");
+        for letter in b"print" {
+            process.send_input(&[*letter]).expect("a shell that reads");
+        }
+        shows("> print");
     }
 
     #[test]
