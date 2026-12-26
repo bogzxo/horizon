@@ -149,7 +149,8 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
     })?;
     let slots = stock.slots();
     let (low, high) = stock.bounds();
-    let whole = volume(places.iter().copied(), &mesh.indices).0;
+    // On the grid like its pieces, which makes a sheet of a millimetre up to a tenth thinner or thicker.
+    let whole = volume(places.iter().map(|at| crate::csg::snapped(*at)), &mesh.indices).0;
     // Inside out.
     if !(whole.is_finite() && whole > 0.0) {
         return Err(PiecesError::Open);

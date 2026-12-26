@@ -267,7 +267,7 @@ struct Part {
 }
 
 /// Points count as one if their bits are the same, so there is no -0.
-fn snapped(at: DVec3) -> DVec3 {
+pub(crate) fn snapped(at: DVec3) -> DVec3 {
     (at * GRID).round() / GRID + 0.0
 }
 
