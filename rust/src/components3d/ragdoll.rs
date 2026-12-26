@@ -736,6 +736,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_hips_stay_where_they_lie_until_the_clip_begins() {
+        let rig = rig();
+        let hips = rig.joints.iter().position(|joint| joint.name.ends_with("Hips")).unwrap();
+        // The character has turned meanwhile, so somebody lies there the other way around as well.
+        for (push, turned) in [(Vec3::Z, 0.0), (Vec3::Z, 180.0), (Vec3::NEG_Z, 120.0), (Vec3::X, 0.0), (Vec3::new(0.8, 0.0, 0.6), 0.0)] {
+            let (mut world, _, figure) = world(0.0);
+            let own = world.entity_mut(figure).unwrap().transform3d_mut().unwrap();
+            own.rotation = Quat::from_rotation_y(f32::to_radians(turned));
+            go_on(&mut world, 20);
+            let ragdoll = ragdoll(&mut world, figure);
+            (ragdoll.up_from_back, ragdoll.up_from_front) = ("from the back".into(), "from the belly".into());
+            ragdoll.limp = true;
+            ragdoll.push(push * 70.0, Some(Vec3::Y * 1.4));
+            go_on(&mut world, 360);
+            let lay = joints(&world, figure, 1.0)[hips];
+            self::ragdoll(&mut world, figure).limp = false;
+            let (mut ticks, mut most) = (0, 0.0f32);
+            while world.get::<Animator3D>(figure).unwrap().fall().as_ref().is_none_or(|fall| fall.share != [0.0; 2]) {
+                go_on(&mut world, 1);
+                ticks += 1;
+                most = most.max((joints(&world, figure, 1.0)[hips] - lay).with_y(0.0).length());
+                assert!(ticks < 120, "push {push}, turned by {turned}: the clip never begins");
+            }
+            assert!(ticks > 5 && most < 0.02, "push {push}, turned by {turned}: the hips went {most} m in {ticks} ticks");
+        }
+    }
+
+    #[test]
     fn somebody_gets_up_with_the_clip_for_the_way_they_lie() {
         let rig = rig();
         let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
@@ -894,11 +922,14 @@ pub(crate) mod tests {
             for tick in 1..=30 {
                 go_on(&mut world, 1);
                 let now = joints(&world, figure, 1.0);
-                // What the push gives to all of it, more of that where it hits, and what falling adds.
-                // Somebody whose knees give way begins to fall at once, so their arms reach for the ground sooner as well.
-                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.5;
+                // What the push gives to all of it, more of that where it hits, and what falling adds. Arms reach for the
+                // ground by themselves, and since the knees give way they do so while the body has hardly begun to fall. The
+                // tips of the fingers go ahead of it by up to 2.1 m/s then.
+                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.0;
+                let is_arm = |at: usize| ["Arm", "Hand"].iter().any(|part| rig.joints[at].name.contains(part));
                 for (at, (now, last)) in now.iter().zip(&last).enumerate() {
                     let speed = now.distance(*last) * 60.0;
+                    let most = if is_arm(at) { most + 1.5 } else { most };
                     assert!(speed < most, "push {push}, tick {tick}: {} has {speed} m/s", rig.joints[at].name);
                 }
                 assert!(now[hips].y < stood + 0.05, "push {push}, tick {tick}: the hips are {} m up", now[hips].y);
