@@ -66,6 +66,10 @@ const BELOW: f32 = -0.05;
 const DEEP: f32 = -0.15;
 /// The joints of a hand are inside of it, so the lowest is at least this high.
 const PALM: f32 = 0.012;
+/// Toes that are no higher than this over where they are on a figure that stands bear on the ground, and from the second on
+/// they are in the air.
+const BEARS: f32 = 0.03;
+const SWINGS: f32 = 0.08;
 /// Part of its length that a leg is stretched to at most. A straight one snaps when it bends again.
 const STRETCH: f32 = 0.998;
 /// What keys may be off, in radians and in lengths of a leg.
@@ -148,6 +152,9 @@ struct Frame {
     legs: Vec3,
     feet: [Vec3; 2],
     toes: [f32; 2],
+    /// How far the toes have gone against the ankle since the foot was flat, for a foot that bears on them with its heel up,
+    /// and how much it does.
+    tips: [Option<(Vec3, f32)>; 2],
     hands: [Vec3; 2],
     /// How high the lowest joint of each hand is above the ground of the file.
     palms: [f32; 2],
@@ -214,11 +221,20 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
         let since = places.iter().zip(&source.turns).map(|(place, stood)| {
             (source.turn * turn_of(place) * stood.inverse()).normalize()
         });
+        let since: Vec<Quat> = since.collect();
+        let tip = |side: Side| {
+            let (foot, toes) = (joint(Role::Foot(side)), body.get(Role::Toes(side))?);
+            let way = at(Role::Toes(side)) - at(Role::Foot(side)) - heading(since[foot]) * (source.places[toes] - source.places[foot]);
+            let share = bears((at(Role::Toes(side)).y - source.places[toes].y) / source.leg);
+            (way.y < 0.0 && share > 0.0).then_some((way * scale, share))
+        };
+        let tips = SIDES.map(tip);
         frames.push(Frame {
-            since: since.collect(),
+            since,
             legs: map((at(Role::UpperLeg(Side::Left)) + at(Role::UpperLeg(Side::Right))) * 0.5),
             feet: SIDES.map(|side| map(at(Role::Foot(side)))),
             toes: SIDES.map(|side| toes(side) * scale),
+            tips,
             hands: SIDES.map(|side| map(at(Role::Hand(side)))),
             palms: [0, 1].map(|side: usize| {
                 let lowest = hands[side].iter().map(|role| at(*role).y).fold(f32::MAX, f32::min);
@@ -370,14 +386,16 @@ fn sources(source: &Stand, body: &Body, target: &Stand, own: &Body) -> BTreeMap<
     found
 }
 
-/// Holds each foot still for as long as it stands, and lets it go again within a moment.
+/// Holds each foot still for as long as it stands, and lets it go again within a moment. With the heel up it stands on the
+/// toes, and the ankle goes on.
 fn hold_feet(frames: &mut [Frame], apart: f32, target: &Stand) {
     for side in 0..2 {
-        let mut feet: Vec<Vec3> = frames.iter().map(|frame| frame.feet[side]).collect();
+        let tip = |frame: &Frame| frame.tips[side].map_or(Vec3::ZERO, |(way, share)| way * share);
+        let mut feet: Vec<Vec3> = frames.iter().map(|frame| frame.feet[side] + tip(frame)).collect();
         let low = target.ground + target.ankle + LOW * target.leg;
         let stands: Vec<bool> = (0..feet.len()).map(|at| is_slow(&feet, at, apart, target) && feet[at].y < low).collect();
         hold(&mut feet, &stands, apart);
-        frames.iter_mut().zip(feet).for_each(|(frame, foot)| frame.feet[side] = foot);
+        frames.iter_mut().zip(feet).for_each(|(frame, foot)| frame.feet[side] = foot - tip(frame));
     }
 }
 
@@ -399,6 +417,18 @@ fn on_ground(palm: f32, leg: f32) -> f32 {
     let palm = palm / leg;
     let share = ((HANGS - palm) / (HANGS - PRESSES)).min((palm - DEEP) / (BELOW - DEEP)).clamp(0.0, 1.0);
     share * share * (3.0 - 2.0 * share)
+}
+
+/// 1 for toes on the ground, 0 for those in the air, by how much higher than usual they are in lengths of a leg.
+fn bears(risen: f32) -> f32 {
+    let share = ((SWINGS - risen) / (SWINGS - BEARS)).clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// The part of a turn that goes about the upright axis.
+fn heading(turn: Quat) -> Quat {
+    let upright = Quat::from_xyzw(0.0, turn.y, 0.0, turn.w);
+    if upright.length() > 1.0e-4 { upright.normalize() } else { Quat::IDENTITY }
 }
 
 fn is_slow(places: &[Vec3], at: usize, apart: f32, target: &Stand) -> bool {
@@ -541,6 +571,13 @@ impl<'a> Figure<'a> {
             let [Some(thigh), Some(shin), Some(foot), toes] = leg else { continue };
             let ankle = self.at(foot);
             let mut goal = frame.feet[side];
+            // Somebody who pushes off turns the foot about the toes. How far the ankle goes by that depends on how the foot is
+            // made, so on one of other proportions the toes would hover and slide.
+            if let (Some(toes), Some((way, share))) = (toes, frame.tips[side]) {
+                let turned = self.turns.get(&foot).map_or(Quat::IDENTITY, |turn| *turn * self.target.turns[foot].inverse());
+                let flat = heading(turned) * (self.target.places[toes] - self.target.places[foot]);
+                goal += ((way - (self.at(toes) - ankle - flat)) * share).clamp_length_max(0.2 * self.target.leg);
+            }
             // Toes of another length would go through the ground, unless they are below it in the file as well.
             if let Some(toes) = toes {
                 let lowest = (self.target.places[toes].y).min(self.target.ground + frame.toes[side].max(-0.05 * self.target.leg));

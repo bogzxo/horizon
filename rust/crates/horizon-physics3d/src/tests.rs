@@ -2049,8 +2049,9 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     };
     let (parts, mask) = ((0..3).map(part).collect(), ALL_LAYERS);
     let (tone, settle_time, damping) = (0.0, 0.0, 2.0);
-    let (brace, arms) = (0.0, [None; 2]);
-    Ragdoll3DSetup { parts, pair: None, mass: 30.0, friction: 0.6, settle_strength: tone, settle_time, brace_strength: brace, arms, damping, layer: 1, mask, carrier }
+    let (brace, arms, legs) = (0.0, [None; 2], [None; 2]);
+    let (pair, mass, friction, layer) = (None, 30.0, 0.6, 1);
+    Ragdoll3DSetup { parts, pair, mass, friction, settle_strength: tone, settle_time, brace_strength: brace, arms, buckle_strength: 0.0, legs, damping, layer, mask, carrier }
 }
 
 /// Goes on for so many ticks and says by how much the energy of somebody limp grew at most, above the least that there has
