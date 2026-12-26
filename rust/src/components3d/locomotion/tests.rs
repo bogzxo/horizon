@@ -476,20 +476,27 @@ fn a_kerb_catches_some_who_run_without_looking_and_nobody_who_walks() {
             if kilograms.is_some() {
                 world.add(edge, RigidBody3D { mass: kilograms, ..Default::default() });
             }
-            goes(&mut world, (hero, figure), speed, (420.0 / speed) as usize)
+            // Seven metres, and a second to get going.
+            goes(&mut world, (hero, figure), speed, (420.0 / speed) as usize + 60)
         });
         ways.fold((0, 0), |all, (stumbled, fell)| (all.0 + usize::from(stumbled || fell), all.1 + usize::from(fell)))
     };
-    assert_eq!(over(1.4, 0.14, 0.5, false, None), (0, 0), "a walk");
-    assert_eq!(over(3.6, 0.14, 0.5, true, None), (0, 0), "a run with open eyes");
-    let (tripped, fell) = over(3.6, 0.14, 0.5, false, None);
-    assert!((1..16).contains(&tripped) && fell == 0, "of 32 who run {tripped} tripped and {fell} fell");
-    let (tripped, fell) = over(6.5, 0.14, 0.5, true, None);
-    assert!(tripped > 0 && fell > 0, "of 32 who sprint {tripped} tripped and {fell} fell");
-    let (tripped, fell) = over(3.6, 0.14, 0.0, false, None);
-    assert!(tripped > 0 && fell == tripped, "without any skill {tripped} tripped and {fell} fell");
+    let walk = over(1.4, 0.14, 0.5, false, None);
+    let looks = over(3.6, 0.14, 0.5, true, None);
+    let runs = over(3.6, 0.14, 0.5, false, None);
+    let sprints = over(6.5, 0.14, 0.5, true, None);
+    let clumsy = over(3.6, 0.14, 0.0, false, None);
     // What lies around catches a foot that is still higher, whether they look or not.
-    let (tripped, fell) = over(3.6, 0.26, 0.5, true, Some(12.0));
+    let crates = over(3.6, 0.26, 0.5, true, Some(12.0));
+    println!("tripped and fell: {walk:?} {looks:?} {runs:?} {sprints:?} {clumsy:?} {crates:?}");
+    assert_eq!((walk, looks), ((0, 0), (0, 0)), "a walk, and a run with open eyes");
+    let (tripped, fell) = runs;
+    assert!((1..16).contains(&tripped) && fell == 0, "of 32 who run {tripped} tripped and {fell} fell");
+    let (tripped, fell) = sprints;
+    assert!(tripped > 0 && fell > 0, "of 32 who sprint {tripped} tripped and {fell} fell");
+    let (tripped, fell) = clumsy;
+    assert!(tripped > 0 && fell == tripped, "without any skill {tripped} tripped and {fell} fell");
+    let (tripped, fell) = crates;
     assert!((4..24).contains(&tripped) && fell == 0, "of 32 who run against a crate {tripped} tripped and {fell} fell");
 }
 

@@ -36,9 +36,10 @@ const STEEP: f32 = 0.5;
 /// lengths of a leg.
 const HIGH: [f32; 2] = [0.06, 0.5];
 const CLEARS: f32 = 0.04;
-/// How far behind an edge and before it one looks whether there are more of them, as on stairs, and how high those are. In the
-/// same measure.
+/// How far behind an edge and before it one looks whether there are more of them, as on stairs, and how high those are. Right
+/// before it is the step that the edge belongs to. In the same measure.
 const BEHIND: f32 = 0.55;
+const BEFORE: f32 = 0.1;
 const GOES_UP: f32 = 0.06;
 /// Something loose that is lighter than this is kicked away. In weights of the body.
 const LIGHT: f32 = 0.04;
@@ -113,7 +114,7 @@ impl Toes {
             let is_edge = (HIGH[0] * leg..HIGH[1] * leg).contains(&high) && ground + high > hit.point.y + CLEARS * leg;
             let is_stairs = !is_loose
                 && (height(BEHIND).is_some_and(|next| next > high + GOES_UP * leg)
-                    || height(-BEHIND).is_some_and(|last| last < -GOES_UP * leg));
+                    || height(-BEHIND).is_some_and(|last| last < height(-BEFORE).unwrap_or(0.0).max(0.0) - GOES_UP * leg));
             (is_edge && !is_stairs).then_some(Meets { ankle: ankles[foot], high })
         })
     }
