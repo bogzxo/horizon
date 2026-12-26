@@ -26,8 +26,10 @@ const SPRINTS: f32 = 2.1;
 const ASIDE: f32 = 0.7;
 /// Seconds after which a new way is no longer new.
 const USED_TO: f32 = 0.3;
-/// How much faster than the body a foot goes that is on its way.
-const SWINGS: f32 = 1.25;
+/// How fast a foot goes that is on its way, as a part of the speed of the body. One that carries stands still, or slides a little.
+/// Whoever runs lifts their feet so high that they get caught only while they come down, and then a foot goes no faster than the
+/// body.
+const SWINGS: f32 = 0.5;
 /// The normal of what a foot runs against points up by less than this.
 const STEEP: f32 = 0.5;
 /// How high above the ground something is that a foot can get caught on, and how much higher than the ball of the foot it has to
