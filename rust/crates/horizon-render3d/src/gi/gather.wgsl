@@ -4,13 +4,15 @@ struct Gather {                       // 112 bytes, uniform
     moved: vec3<f32>, first: u32,     // how far the probe is from its place in the grid; the first of its volume
     counts: vec3<u32>, index: u32,    // probes along each axis; its own number
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
-    held: u32, pad0: u32, pad1: u32, pad2: u32,   // a bit for each part of the light that there is, see shares.rs
+    // A bit for each part of the light that there is, see shares.rs, and how much each of them counts now, a byte for each.
+    held: u32, counts_now: u32, pad0: u32, pad1: u32,
 }
 struct Answer {                       // 160 bytes
     // Share of directions with backs; distance of the nearest back and front.
-    backs: f32, back: f32, front: f32, pad0: f32,
-    to_back: vec3<f32>, pad1: f32,
-    to_front: vec3<f32>, pad2: f32,
+    // Red, green and blue are the colour of all light, as if what shines were white. Its strength means nothing.
+    backs: f32, back: f32, front: f32, red: f32,
+    to_back: vec3<f32>, green: f32,
+    to_front: vec3<f32>, blue: f32,
     light: vec4<f32>,                 // of each part, the mean from everywhere, any unit
     // How far it sees at most in each of 16 pieces of each face, four to a word. See `code_of`.
     far: array<u32, 24>,
@@ -225,6 +227,8 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     // With nothing on that side there is no way to it either.
     at = min(at, vec2<u32>(BLOCKS - 1u));
     var light = vec4<f32>(0.0);
+    var color = vec3<f32>(0.0);
+    let counts_now = unpack4x8unorm(gather.counts_now);
     var all = 0.0;
     for (var block = 0u; block < 1536u; block++) {
         let at = BLOCKS + block * 8u;
@@ -233,7 +237,11 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
         for (var part = 0u; part < PARTS; part++) {
             // For FXC again, as in `forward_of`.
             let only = vec4<f32>(vec4<u32>(part) == vec4<u32>(0u, 1u, 2u, 3u));
-            if is_held(part) { bright += only * dot(block_light(block, part), vec3<f32>(0.2126, 0.7152, 0.0722)); }
+            if is_held(part) {
+                let found = block_light(block, part);
+                bright += only * dot(found, vec3<f32>(0.2126, 0.7152, 0.0722));
+                color += found * (dot(only, counts_now) * share);
+            }
         }
         light += bright * share;
         all += share;
@@ -243,6 +251,10 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     answers[slot].back = mine.y;
     answers[slot].front = mine.z;
     answers[slot].light = light / all;
+    color /= max(max(color.r, max(color.g, color.b)), 1.0e-9);
+    answers[slot].red = color.r;
+    answers[slot].green = color.g;
+    answers[slot].blue = color.b;
     answers[slot].to_back = normalize(way_of(at.x));
     answers[slot].to_front = normalize(way_of(at.y));
     for (var word = 0u; word < 24u; word++) {

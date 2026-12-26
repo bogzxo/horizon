@@ -149,6 +149,18 @@ impl Factors {
         self.0.iter().zip(light).map(|(factor, light)| brightness(factor) * light).sum()
     }
 
+    /// How much each part counts beside the one that counts most, a byte for each.
+    pub fn bytes(&self) -> u32 {
+        let counts: [f32; PARTS] = std::array::from_fn(|part| self.sum(&std::array::from_fn(|other| f32::from(u8::from(other == part)))));
+        let most = counts.into_iter().fold(1.0e-9, f32::max);
+        u32::from_le_bytes(counts.map(|count| (count / most * 255.0).round() as u8))
+    }
+
+    /// The colour that a probe's light has from what shines, as bright as that light.
+    pub fn color(&self, light: &Parts) -> glam::Vec3 {
+        self.0.iter().zip(light).map(|(factor, light)| glam::Vec3::from(*factor) * *light).sum()
+    }
+
     /// Whether light has changed so much since `before` that all pixels need the new one in this frame.
     pub fn is_step(&self, before: &Self) -> bool {
         self.is_apart(before, STEP)
@@ -163,6 +175,16 @@ impl Factors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_brightest_part_counts_in_full_for_the_colour() {
+        let factors = Factors([[0.5; 3], [1.0, 0.5, 0.0], [0.0; 3], [0.0; 3]]);
+        let counts = factors.bytes().to_le_bytes();
+        assert_eq!(counts.iter().max(), Some(&255));
+        assert!(counts[0] > 200 && counts[2..] == [0, 0], "{counts:?}");
+        assert_eq!(factors.color(&[2.0, 4.0, 9.0, 9.0]), glam::Vec3::new(5.0, 3.0, 1.0));
+        assert_eq!(Factors([[0.0; 3]; PARTS]).bytes(), 0);
+    }
 
     fn day(flags: u32) -> GpuEnvironment {
         GpuEnvironment {

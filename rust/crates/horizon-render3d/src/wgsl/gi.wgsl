@@ -8,8 +8,9 @@
 @group(1) @binding(2) var probe_sampler: sampler;
 // How far each probe was moved. The last number is 1 for one that counts and 0 for one that never will. While its first light
 // comes in it is that light's share, with the lux that were guessed for it before in front of the point. Without any light yet it
-// is below 0, and that much below -1 are those lux. They begin at UNTOLD if no probe near it has light. From IN_DOUBT on it
-// counts like 1, but something near it moves or has just gone away, and what it is known to see may be from before.
+// is below 0, and that much below -1 are those lux. They begin at IN_ROOM where the place is known to be in a room, and at UNTOLD
+// if no probe near it has light. From IN_DOUBT on it counts like 1, but something near it moves or has just gone away, and what it is
+// known to see may be from before.
 @group(1) @binding(3) var<storage, read> probe_places: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read> probe_sight: array<u32>;    // twice 128 words a cell, 8 bits a place
 
@@ -17,8 +18,9 @@
 const PROBE_SCALE = 16.0;
 const IN_DOUBT = 1.0e6;
 const UNTOLD = 524288.0;
-/// The share of a probe's first light up to which only what is brighter than the estimate comes in. A probe that has nothing from the
-/// walls yet stays there, see `Probe::holds_back` in work.rs.
+const IN_ROOM = 65536.0;
+/// The share of a probe's first light up to which only what is brighter than the estimate comes in. A probe whose light still lacks much
+/// of what the walls send back stays there, see `Probe::holds` in work.rs.
 const HALF_IN = 0.5;
 /// Places along each side of a cell.
 const SIGHT = 8;
@@ -54,6 +56,14 @@ fn probe_lux(index: u32, normal: vec3<f32>) -> vec4<f32> {
     let place = (tile + 1.0 + (to_square(normal) * 0.5 + 0.5) * 6.0) / (vec2<f32>(vec2<u32>(probe_volumes.columns, probe_volumes.rows)) * 8.0);
     return textureSampleLevel(probe_light, probe_sampler, place, 0.0) * vec4<f32>(vec3<f32>(PROBE_SCALE), 1.0);
 }
+/// The colour of light that is only thought to be there, as bright as white.
+fn thought_tint() -> vec3<f32> {
+    if probe_volumes.tint == 0u { return vec3<f32>(1.0); }
+    let shares = unpack2x16unorm(probe_volumes.tint);
+    let color = vec3<f32>(shares.x, max(1.0 - shares.x - shares.y, 0.0), shares.y);
+    return color / max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.1);
+}
+
 /// The light of a place whose probe has none yet, from the lux that were guessed for it and from what it would have `outside` of
 /// all volumes. It keeps the light of the sky, as if there were no probes, so nothing gets darker before its own light is there.
 /// Only where the probes around it have next to nothing of the sky's light it is a room, and has what was guessed. Nor does it
@@ -62,11 +72,12 @@ fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     // Probes that are drawn themselves must not take a guess for light, for it would stay among them.
     if !SOME_DARK || probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
     let untold = guess >= UNTOLD;
-    let lux = select(guess, guess - UNTOLD, untold);
+    let in_room = !untold && guess >= IN_ROOM;
+    let lux = guess - select(select(0.0, IN_ROOM, in_room), UNTOLD, untold);
     let open = dot(outside.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    // Nobody knows a colour, and no part of it is the sky's.
-    let grey = vec4<f32>(vec3<f32>(lux), 0.0);
-    if lux >= open { return grey; }
+    // Its colour is that of the light around the camera, and no part of it is the sky's.
+    let grey = vec4<f32>(lux * thought_tint(), 0.0);
+    if in_room || lux >= open { return grey; }
     let sky = mix(outside, at_most(outside, max(probe_volumes.most, lux)), probe_volumes.most_known);
     return mix(grey, sky, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
 }

@@ -187,6 +187,9 @@ impl Link {
     pub(super) fn waits_for_light(&self) -> bool {
         self.lights.load(Ordering::Acquire)
     }
+    pub(super) fn lacks_only_light(&self, is: bool) {
+        self.lights.store(is, Ordering::Release);
+    }
     /// Says what the device reads before its renderer is made, so that the scene's textures are read beside it.
     fn will_read(&self, device: &GraphicsDevice) {
         let caps = Caps3D::offered(device.device.features(), &device.device.limits());
@@ -320,7 +323,7 @@ pub struct SceneRenderer3D {
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
     /// Since when a covered picture lacks nothing but the first light of some probes.
-    dark: Option<(Stopwatch, f32)>,
+    dark: Option<Stopwatch>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -545,10 +548,10 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
-/// Seconds that a cover stays for nothing but light, and while not even the probes around the camera have any. That takes a
-/// busy computer far longer than others.
+/// Seconds that a cover stays for nothing but light, and while not even the probes around the camera have any. On a busy computer that
+/// may not be enough for them, and an estimate is better to look at than a loading screen.
 const LONGEST_DARK: f32 = 5.0;
-const LONGEST_FIRST: f32 = 20.0;
+const LONGEST_FIRST: f32 = 8.0;
 /// What a frame counts at most of the time that a scene is held for. When the graphics card is busy with something else one can take many
 /// seconds, and the scene would be shown without its light.
 pub(crate) const STANDS_STILL: f32 = 1.0;
@@ -728,7 +731,7 @@ impl SceneRenderer3D {
         let lacks = brings || pages[1] > 0 || self.render.is_making() || self.reads.load(Ordering::Acquire) > 0;
         let waits_for_light = self.waits_for_light(frame, lacks);
         frame.link.drew(lacks || waits_for_light);
-        frame.link.lights.store(!lacks && waits_for_light, Ordering::Release);
+        frame.link.lacks_only_light(!lacks && waits_for_light);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
@@ -740,15 +743,10 @@ impl SceneRenderer3D {
         if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
             self.dark = None;
         } else if self.dark.is_none() && !lacks {
-            self.dark = Some((Stopwatch::start(), 0.0));
+            self.dark = Some(Stopwatch::start());
         }
         let longest = if self.render.has_first_light() { LONGEST_DARK } else { LONGEST_FIRST };
-        self.dark.as_mut().is_some_and(|(last, seconds)| {
-            // One frame that a busy graphics card takes ten seconds for has no more light than any other.
-            *seconds += last.elapsed().min(STANDS_STILL);
-            *last = Stopwatch::start();
-            *seconds < longest
-        })
+        self.dark.as_ref().is_some_and(|since| since.elapsed() < longest)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it

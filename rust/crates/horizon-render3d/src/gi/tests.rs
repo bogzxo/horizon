@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 48, 2352]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 44, 48, 2352]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108]);
     check(&PASSES[LIGHT], "Answer", size_of::<super::work::Around>(), &[0, 4, 8, 12, 16, 28, 32, 44, 48, 64]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
@@ -1230,8 +1230,9 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
 }
 
 /// A room with a window on each side, seen towards the wall at its far end, in a game that has no light from a start before. The probes
-/// at that wall are the last ones that get light. Until then the wall may be darker than in the end, but never black, and no part of what
-/// the camera sees waits for the probes in the walls and outside. They are more than those in the room.
+/// at that wall are the last ones that get light. What is seen until then is an estimate. No part of it may be nearly black or far too
+/// bright, it goes over to the light bit by bit, and nothing that the camera sees waits for the probes in the walls and outside. They are
+/// more than those in the room.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_far_wall_of_a_room_is_never_black() {
@@ -1270,10 +1271,17 @@ fn the_far_wall_of_a_room_is_never_black() {
             .filter(|pixel| paper.seen(&camera, size, *pixel).is_some_and(|(_, _, _, p)| p.x.abs() < 3.1 && p.z.abs() < 4.1 && p.y > -0.1))
             .collect();
         let mean = |lux: &[Vec3], those: &[usize]| those.iter().map(|pixel| lux[*pixel].dot(LUMA)).sum::<f32>() / those.len() as f32;
-        // On the wall and in all of the room.
+        // And in each of 16 x 9 fields of the image, but for those with little of the room in them.
+        let mut fields: Vec<Vec<usize>> = vec![vec![]; 144];
+        for pixel in &room {
+            let [x, y] = [*pixel as u32 % size[0], *pixel as u32 / size[0]];
+            fields[(y * 9 / size[1] * 16 + x * 16 / size[0]) as usize].push(*pixel);
+        }
+        fields.retain(|field| field.len() as u32 > size[0] * size[1] / 144 / 2);
+        // On the wall and in all of the room, and in each field.
         let on = |stage: &Stage| {
             let lux = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
-            [mean(&lux, &wall), mean(&lux, &room)]
+            ([mean(&lux, &wall), mean(&lux, &room)], fields.iter().map(|field| mean(&lux, field)).collect::<Vec<f32>>())
         };
         // As many as a game draws, behind its cover until the first of them have light.
         stage.world.views[0].settings.light_probe_faces = 64;
@@ -1289,11 +1297,13 @@ fn the_far_wall_of_a_room_is_never_black() {
         stage.world.views[0].settings.light_probe_faces = 6;
         let (mut least, mut frames, mut before) = ((f32::INFINITY, 0), 0, 0.0);
         let mut seen: Vec<(u32, [f32; 2])> = vec![];
+        let mut in_fields: Vec<Vec<f32>> = vec![];
         while frames < 8_000 && stage.passes.gi.counts()[1] > 0 {
             run(&rig, &mut stage, 1);
             faces += stage.passes.gi.counts()[2];
-            let [now, all] = on(&stage);
+            let ([now, all], each) = on(&stage);
             seen.push((faces, [now, all]));
+            in_fields.push(each);
             if now < least.0 {
                 least = (now, frames);
             }
@@ -1310,14 +1320,25 @@ fn the_far_wall_of_a_room_is_never_black() {
         stage.world.views[0].settings.light_probe_faces = 384;
         bake(&rig, &mut stage);
         run(&rig, &mut stage, 40);
-        let [end, all] = on(&stage);
+        let ([end, all], each) = on(&stage);
         println!("{:6} covered for {hidden} frames, {:.0} lux at least in frame {} of {frames}, {end:.0} in the end", rig.name, least.0, least.1);
         // How many faces it takes until the light is there for good.
         let takes = |which: usize, whole: f32| seen.iter().rev().find(|(_, lux)| lux[which] < whole * 0.8).map_or(0, |(faces, _)| *faces);
         let (first, takes) = (seen[0].1[1], [takes(0, end), takes(1, all)]);
         println!("{:6} the room has {first:.0} of {all:.0} lux when the cover comes off, {takes:?} faces until the wall and the room have 80 %", rig.name);
-        assert!(least.0 > end * 0.3, "{least:?} of {end}");
-        assert!(first > all * 0.5, "{first} of {all}");
+        // The darkest and the brightest field beside what they have in the end, and how far one goes in a frame.
+        let beside = |now: &[f32]| now.iter().zip(&each).map(|(now, end)| now / end).fold([f32::INFINITY, 0.0], |[a, b], c| [a.min(c), b.max(c)]);
+        let step = |two: &[Vec<f32>]| two[0].iter().zip(&two[1]).zip(&each).map(|((a, b), end)| (a - b).abs() / end).fold(0.0, f32::max);
+        for (at, now) in in_fields.iter().enumerate().filter(|(at, _)| at % 60 == 0) {
+            let [low, high] = beside(now);
+            println!("{:6} frame {at}, {} faces: the fields have {low:.2} to {high:.2} of their light", rig.name, seen[at].0);
+        }
+        let [low, high] = in_fields.iter().map(|now| beside(now)).fold([f32::INFINITY, 0.0], |[a, b], [c, d]| [a.min(c), b.max(d)]);
+        let steps = in_fields.windows(2).map(step).fold(0.0, f32::max);
+        println!("{:6} the fields have {low:.2} to {high:.2} of their light all the time, and go {steps:.2} of it in a frame at most", rig.name);
+        assert!(least.0 > end * 0.4, "{least:?} of {end}");
+        assert!((0.6..1.5).contains(&(first / all)), "{first} of {all}");
+        assert!(low > 0.3 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
         assert!(takes.iter().all(|faces| *faces < 9_000), "{takes:?}");
     });
 }

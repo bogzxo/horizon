@@ -1217,7 +1217,7 @@ fn one_frame_that_takes_ten_seconds_does_not_show_half_a_scene() {
         if let Some(world) = &engine.tick(seconds).world3d {
             renderer.draw(world);
             world.link.drew(true);
-            world.link.lights.store(only_light, std::sync::atomic::Ordering::Release);
+            world.link.lacks_only_light(only_light);
         }
         engine.resources.contains::<StartWithRenderer3D>()
     };

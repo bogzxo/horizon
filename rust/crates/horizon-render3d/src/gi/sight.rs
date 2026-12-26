@@ -81,6 +81,12 @@ impl Tiles {
         })
     }
 
+    /// The part of all pieces in which something stands. Through a window one sees out of a room in a few of them, and in the open they are
+    /// half of all.
+    pub fn closed(far: &Far) -> f32 {
+        far.iter().filter(|far| **far != 255).count() as f32 / TILES as f32
+    }
+
     /// Whether a point is no farther than what the probe sees in the piece that it lies in.
     pub fn reach(far: &Far, from: Vec3, to: Vec3) -> bool {
         let to = to - from;
@@ -159,6 +165,8 @@ mod tests {
             assert!(!Tiles::reach(&far, Vec3::ONE, Vec3::ONE + behind), "{behind}");
         }
         assert!(Tiles::reach(&UNKNOWN, Vec3::ZERO, Vec3::ONE));
+        assert_eq!(Tiles::closed(&UNKNOWN), 0.0);
+        assert!((0.9..1.0).contains(&Tiles::closed(&far)), "{}", Tiles::closed(&far));
     }
 
     #[test]
