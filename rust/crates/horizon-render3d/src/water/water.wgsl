@@ -118,20 +118,67 @@ fn noise_at(pixel: vec2<u32>) -> vec2<f32> {
     return vec2<f32>(a, fract(a * 61.8033989 + 0.7548777 * f32(view.frame & 63u)));
 }
 
-/// Whether one of the four texels that a filtered look at `place` takes its colour from has something that stands before the water.
-fn stands_before(place: vec2<f32>) -> bool {
+/// Whether one of the four texels that a filtered look at `place` takes its colour from has something else than what was found there at
+/// the depth `z`: what stands before the water, or a thing that is a tenth nearer.
+fn has_other(place: vec2<f32>, z: f32) -> bool {
     let corner = vec2<i32>(floor(place * view.viewport.xy - 0.5));
     let last = vec2<i32>(view.viewport.xy) - 1;
     var before = false;
     for (var i = 0; i < 4; i++) {
         let texel = clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last);
-        before = before || textureLoad(depth, texel, 0) >= textureLoad(water_depth, texel, 0);
+        let found = textureLoad(depth, texel, 0);
+        before = before || found > 1.1 * z || found >= textureLoad(water_depth, texel, 0);
     }
     return before;
 }
 
-/// As many pixels as the second look may be beside the way before the way is followed step by step.
+/// How many pixels the second look may be beside the way before the way is followed step by step.
 const UNSETTLED: f32 = 2.0;
+
+/// What lies left and right of something that stands before the water, as places in the picture, how far a pixel is from the left one to
+/// the right one, and how deep the ground is there in between. Nothing is known where the thing is too wide.
+struct Sides { left: vec2<f32>, right: vec2<f32>, share: f32, down: f32, is_known: bool }
+
+/// Looks for the ground beside what stands before the water at `asked`, in the same row, up to a fifth of the height of the picture away.
+/// The ground behind a post is most like the one at both sides of it.
+fn sides_of(p: vec3<f32>, asked: vec2<f32>) -> Sides {
+    let at = asked * view.viewport.xy;
+    var ways = vec2<f32>(0.0);
+    var downs = vec2<f32>(0.0);
+    var texels = array<vec2<u32>, 2>(vec2<u32>(0u), vec2<u32>(0u));
+    for (var side = 0u; side < 2u; side++) {
+        var hides = 0.0;
+        var free = max(view.viewport.y / 200.0, 1.5);
+        var is_free = false;
+        for (var i = 0u; i < 12u; i++) {
+            let step = select(free, mix(hides, free, 0.5), is_free);
+            let x = at.x + select(-step, step, side == 1u);
+            if x < 0.0 || x >= view.viewport.x { break; }
+            let texel = vec2<u32>(vec2<f32>(x, at.y));
+            let found = textureLoad(depth, texel, 0);
+            if found >= textureLoad(water_depth, texel, 0) {
+                hides = step;
+                if !is_free { free *= 1.7; if free > 0.2 * view.viewport.y { break; } }
+                continue;
+            }
+            // From here on the steps between the last place that is hidden and this one are halved, until the edge is found.
+            is_free = true;
+            free = step;
+            ways[side] = step;
+            texels[side] = texel;
+            downs[side] = p.y - place_of(vec2<f32>(texel) + 0.5, max(found, 1.0e-9)).y;
+            if free - hides < 1.0 { break; }
+        }
+    }
+    var sides: Sides;
+    sides.is_known = any(ways > vec2<f32>(0.0));
+    // With one side alone all of it is that side.
+    sides.share = select(ways.x / max(ways.x + ways.y, 1.0e-5), select(0.0, 1.0, ways.x == 0.0), any(ways == vec2<f32>(0.0)));
+    sides.left = (vec2<f32>(texels[0]) + 0.5) * view.viewport.zw;
+    sides.right = (vec2<f32>(texels[1]) + 0.5) * view.viewport.zw;
+    sides.down = mix(downs.x, downs.y, sides.share);
+    return sides;
+}
 
 struct Under { light: vec3<f32>, way: f32, down: f32, place: vec3<f32>, is_ground: bool, texel: vec2<u32> }
 
@@ -204,6 +251,9 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
     let steep = max(-along.y, 0.25);
     var longest = 0.0;
     var is_known = true;
+    // Behind something the ground is taken from both sides of it.
+    var other = straight;
+    var share_of_other = 0.0;
     for (var i = 0u; i < 2u; i++) {
         let long = clamp(p.y - ground.y, 0.0, w.depth) / steep;
         longest = max(longest, long);
@@ -224,6 +274,20 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
                 let there = vec2<u32>(between * view.viewport.xy);
                 if textureLoad(depth, there, 0) >= textureLoad(water_depth, there, 0) { beyond = between; hidden = true; break; }
             }
+        }
+        var sides: Sides;
+        if hidden { sides = sides_of(p, beyond); }
+        if sides.is_known {
+            // The second look goes as deep as the ground is at the sides.
+            is_known = false;
+            ground = p + along * clamp(sides.down, 0.0, w.depth) / steep;
+            let is_left = sides.share < 0.5;
+            place = select(sides.right, sides.left, is_left);
+            other = select(sides.left, sides.right, is_left);
+            share_of_other = select(1.0 - sides.share, sides.share, is_left);
+            under.texel = vec2<u32>(place * view.viewport.xy);
+            z = textureLoad(depth, under.texel, 0);
+            continue;
         }
         if hidden {
             is_known = false;
@@ -247,6 +311,8 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
             ground = p + along * clamp(first + sinks * again, 0.0, w.depth) / steep;
             break;
         }
+        is_known = true;
+        share_of_other = 0.0;
         place = asked;
         under.texel = texel;
         z = found;
@@ -263,12 +329,17 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
             under.texel = vec2<u32>(place * view.viewport.xy);
             z = textureLoad(depth, under.texel, 0);
             ground = place_of(vec2<f32>(under.texel) + 0.5, max(z, 1.0e-9));
-            // Nobody knows the ground behind something, and it goes on as deep as it was before that.
-            if end.y == 0.0 { ground = p + along * clamp(p.y - ground.y, 0.0, w.depth) / steep; }
+            // Nobody knows the ground behind something, and it goes on as deep as it was before that. The last place before it lies right at
+            // its edge, so the middle of the texel is taken, or a filtered look would mix in what hides the ground.
+            if end.y == 0.0 {
+                ground = p + along * clamp(p.y - ground.y, 0.0, w.depth) / steep;
+                place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw;
+            }
         }
     }
-    if any(under.texel != pixel) && stands_before(place) { place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw; }
+    if any(under.texel != pixel) && has_other(place, z) { place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw; }
     under.light = textureSampleLevel(behind, smooth_sampler, place, 0.0).rgb;
+    if share_of_other > 0.0 { under.light = mix(under.light, textureSampleLevel(behind, smooth_sampler, other, 0.0).rgb, share_of_other); }
     under.is_ground = z > 0.0;
     under.place = ground;
     under.down = select(w.depth, clamp(p.y - ground.y, 0.0, w.depth), under.is_ground);
