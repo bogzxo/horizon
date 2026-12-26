@@ -94,7 +94,9 @@ pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::TerrainLook;
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
-pub(crate) use volume::{VolumeNow, with_volumes, wrong_value};
+pub(crate) use volume::{VolumeNow, with_volumes};
+#[cfg(feature = "scripting")]
+pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 

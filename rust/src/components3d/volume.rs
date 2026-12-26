@@ -83,6 +83,7 @@ impl EnvironmentPresets3D {
 }
 
 /// What is wrong with the values of a preset, as far as they count in a volume.
+#[cfg(any(test, feature = "scripting"))]
 pub(crate) fn wrong_value(preset: &EnvironmentPreset3D) -> Option<String> {
     let mut trial = Environment3D::default();
     FIELDS.with(|fields| {
