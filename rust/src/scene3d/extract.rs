@@ -163,7 +163,7 @@ enum Shape {
 
 impl Shape {
     /// The model that it is, or was before it broke.
-    fn model(&self) -> Option<&NaniteMesh3D> {
+    fn model(&self) -> Option<&Mesh3D> {
         match self {
             Self::Mesh(mesh) => Some(mesh),
             Self::Pieces(pieces) => pieces.model.as_ref(),

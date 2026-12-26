@@ -4,7 +4,7 @@ use super::*;
 use crate::assets2d::standard_snapshot_codecs;
 use crate::assets3d::Whole;
 use crate::assets3d::pieces::broken_up;
-use crate::nature::{Happenings, MadeOf, Weather, What};
+use crate::nature::{Happenings, SurfaceType, Weather, What};
 use crate::physics3d::{Collider3D, ColliderShape3D, Physics3D, RigidBody3D};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::render3d::particles::Look;
@@ -31,12 +31,12 @@ fn tick(world: &mut World) {
 }
 
 /// A wall on the ground and a ball that flies at it.
-fn yard(made_of: MadeOf) -> (Stage, EntityId, EntityId) {
+fn yard(surface: SurfaceType) -> (Stage, EntityId, EntityId) {
     let mut stage = Stage::new();
     let ground = place(&mut stage.world, Vec3::Y * -0.5);
     stage.world.add(ground, PrototypeBlock3D { size: Vec3::new(20.0, 1.0, 20.0), ..Default::default() });
     let wall = place(&mut stage.world, Vec3::Y);
-    stage.world.add(wall, PrototypeBlock3D { size: Vec3::new(3.0, 2.0, 0.3), made_of, ..Default::default() });
+    stage.world.add(wall, PrototypeBlock3D { size: Vec3::new(3.0, 2.0, 0.3), surface, ..Default::default() });
     stage.world.add(wall, Breakable3D { seed: 3, ..Default::default() });
     let ball = place(&mut stage.world, Vec3::new(0.3, 1.2, 3.0));
     stage.world.add(ball, RigidBody3D { mass: Some(80.0), velocity: Vec3::Z * -18.0, ..Default::default() });
@@ -68,7 +68,7 @@ fn rig_of(stage: &Stage, id: EntityId) -> Arc<Rig> {
 
 #[test]
 fn a_wall_breaks_in_one_frame_without_a_gap_or_a_jump() {
-    let (mut stage, wall, _) = yard(MadeOf::Stone);
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
     let mut renderer = FakeRenderer::default();
     let mut before = None;
     let mut broke = None;
@@ -122,7 +122,7 @@ fn a_wall_breaks_in_one_frame_without_a_gap_or_a_jump() {
 #[test]
 fn two_runs_end_in_the_same_places() {
     let run = |frames: usize| {
-        let (mut stage, wall, _) = yard(MadeOf::Brick);
+        let (mut stage, wall, _) = yard(SurfaceType::Brick);
         for step in 0..200 {
             tick(&mut stage.world);
             (0..(step + 1) % (frames + 1)).for_each(|part| drop(stage.frame_at(part as f32 * 0.3)));
@@ -135,7 +135,7 @@ fn two_runs_end_in_the_same_places() {
 
 #[test]
 fn a_saved_game_has_the_pieces_where_they_lay() {
-    let (mut stage, wall, _) = yard(MadeOf::Clay);
+    let (mut stage, wall, _) = yard(SurfaceType::Clay);
     let codecs = standard_snapshot_codecs(None).unwrap();
     let whole = stage.world.snapshot(&codecs).unwrap();
     for _ in 0..60 {
@@ -165,7 +165,7 @@ fn a_saved_game_has_the_pieces_where_they_lay() {
 
 #[test]
 fn the_pieces_go_with_their_component_and_come_back_with_mending() {
-    let (mut stage, wall, _) = yard(MadeOf::Stone);
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
     tick(&mut stage.world);
     let physics = stage.world.resources.get_mut::<Physics3D>().unwrap();
     physics.shatter(wall, None, None);
@@ -194,11 +194,11 @@ fn the_pieces_go_with_their_component_and_come_back_with_mending() {
 /// The mesh of the pieces may still be on its way when the thing breaks.
 #[test]
 fn it_stands_whole_until_its_pieces_can_be_drawn() {
-    let (mut stage, wall, _) = yard(MadeOf::Stone);
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
     tick(&mut stage.world);
     stage.frame();
     let whole = shown(&stage.frame(), wall)[0].mesh;
-    let (mut late, wall_of_late, _) = yard(MadeOf::Stone);
+    let (mut late, wall_of_late, _) = yard(SurfaceType::Stone);
     late.shelf.lock().unwrap().slow = true;
     tick(&mut late.world);
     late.frame();
@@ -209,13 +209,13 @@ fn it_stands_whole_until_its_pieces_can_be_drawn() {
     let frame = (0..4).map(|_| late.frame()).last().unwrap();
     assert_eq!(shown(&frame, wall_of_late).len(), 1);
     assert_ne!(bones(&frame, wall_of_late).len(), 0);
-    assert_ne!(whole, MeshHandle(0));
+    assert_ne!(whole, MeshHandle(0).0);
 }
 
 /// An editor shows the pieces of what is chosen, without a tick and without telling physics.
 #[test]
 fn somebody_can_look_at_the_pieces_without_a_game() {
-    let (mut stage, wall, _) = yard(MadeOf::Stone);
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
     let other = place(&mut stage.world, Vec3::X * 8.0);
     stage.world.add(other, PrototypeBlock3D::default());
     stage.world.add(other, Breakable3D::default());
@@ -260,7 +260,7 @@ fn somebody_can_look_at_the_pieces_without_a_game() {
 /// What the rain does to a wall it does to its pieces, and to the faces of the cracks as well.
 #[test]
 fn pieces_soak_up_the_rain_as_the_wall_did() {
-    for made_of in [MadeOf::Brick, MadeOf::Glass] {
+    for made_of in [SurfaceType::Brick, SurfaceType::Glass] {
         let (mut stage, wall, _) = yard(made_of);
         tick(&mut stage.world);
         let soaks = |frame: &WorldFrame3D, slots: usize| {
@@ -280,7 +280,7 @@ fn pieces_soak_up_the_rain_as_the_wall_did() {
 /// The inside of a wall is dry when it breaks, and the rain needs some seconds for it.
 #[test]
 fn a_fresh_crack_is_dry_for_a_while() {
-    let (mut stage, wall, _) = yard(MadeOf::Brick);
+    let (mut stage, wall, _) = yard(SurfaceType::Brick);
     let sky = place(&mut stage.world, Vec3::ZERO);
     stage.world.add(sky, Weather { rain: 1.0, ..Default::default() });
     tick(&mut stage.world);
@@ -304,7 +304,7 @@ fn a_fresh_crack_is_dry_for_a_while() {
 #[test]
 fn there_is_less_dust_in_the_rain_and_none_in_the_water() {
     let dust = |rain: f32, lake: bool| {
-        let (mut stage, wall, _) = yard(MadeOf::Stone);
+        let (mut stage, wall, _) = yard(SurfaceType::Stone);
         let sky = place(&mut stage.world, Vec3::ZERO);
         stage.world.add(sky, Weather { rain, ..Default::default() });
         if lake {
@@ -338,11 +338,11 @@ fn pier() -> (Stage, EntityId) {
     let sky = place(world, Vec3::ZERO);
     world.add(sky, Weather { wind: 0.7, rain: 0.8, clouds: 1.0, ..Default::default() });
     let pier = place(world, Vec3::Y * 0.8);
-    world.add(pier, PrototypeBlock3D { size: Vec3::new(8.0, 0.12, 2.0), made_of: MadeOf::Wood, ..Default::default() });
+    world.add(pier, PrototypeBlock3D { size: Vec3::new(8.0, 0.12, 2.0), surface: SurfaceType::Wood, ..Default::default() });
     world.add(pier, Breakable3D { chunks: 40, ..Default::default() });
     let ball = place(world, Vec3::new(0.5, 5.0, 0.0));
     world.add(ball, RigidBody3D { mass: Some(200.0), ..Default::default() });
-    world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.3, made_of: MadeOf::Stone, ..Default::default() });
+    world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.3, surface: SurfaceType::Stone, ..Default::default() });
     (stage, pier)
 }
 

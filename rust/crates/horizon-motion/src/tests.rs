@@ -1100,7 +1100,7 @@ fn rig_of(model: &ImportedModel) -> Rig {
         parent: node.parent.map(|parent| parent as u32),
         rest: Placement::of(&node.transform),
     };
-    Rig { joints: model.nodes.iter().map(joint).collect(), bones: vec![], clips: model.clips.clone() }
+    Rig { joints: model.nodes.iter().map(joint).collect(), bones: vec![], clips: model.clips.clone(), beside: vec![] }
 }
 
 #[test]

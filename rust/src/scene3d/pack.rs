@@ -376,7 +376,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
 mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
-    use crate::components3d::{GroundPart3D, LookFiles3D, WorldEnvironment3D};
+    use crate::components3d::{GroundPart3D, LookFiles3D, Environment3D};
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
@@ -508,7 +508,7 @@ entity Hall {
         world.add(yard, Terrain3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
         world.add(yard, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
         let warm = AssetPath::new("looks/warm.cube");
-        world.add(yard, WorldEnvironment3D { lut: warm.clone(), ..Default::default() });
+        world.add(yard, Environment3D { lut: warm.clone(), ..Default::default() });
         let started = std::time::Instant::now();
         let under = loop {
             service.provide_collisions(&mut world);

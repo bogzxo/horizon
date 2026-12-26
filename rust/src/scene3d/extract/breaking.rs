@@ -17,7 +17,7 @@ use crate::render3d::particles::{Emitter, Floor, Lands, Look, NO_GROUND, Shape a
 pub(super) struct InPieces {
     pub of: Arc<PiecesOf>,
     /// The model that it was.
-    pub model: Option<NaniteMesh3D>,
+    pub model: Option<Mesh3D>,
     pub interior: AssetPath,
 }
 
@@ -80,7 +80,7 @@ impl Extractor3D {
             return false;
         };
         let model = match of.of {
-            Whole::Model(_) => entity.enabled_components::<NaniteMesh3D>().find(|mesh| !mesh.asset.is_empty()),
+            Whole::Model(_) => entity.enabled_components::<Mesh3D>().find(|mesh| !mesh.asset.is_empty()),
             Whole::Block(_) => None,
         };
         let same = |old: &InPieces| (Arc::ptr_eq(&old.of, of) || old.of == *of) && old.model.as_ref() == model && old.interior == breaks.interior;

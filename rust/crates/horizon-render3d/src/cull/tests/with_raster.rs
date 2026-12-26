@@ -278,7 +278,7 @@ pub(crate) fn column() -> TriMesh {
         low: Vec3::ZERO,
         high: Vec3::ZERO,
     };
-    mesh.rig = Some(Arc::new(Skeleton { joints: (0..4).map(joint).collect(), bones: (0..4).map(bone).collect(), clips: vec![] }));
+    mesh.rig = Some(Arc::new(Skeleton { joints: (0..4).map(joint).collect(), bones: (0..4).map(bone).collect(), clips: vec![], beside: vec![] }));
     mesh
 }
 

@@ -1755,7 +1755,7 @@ const ACTOR: &str = "entity Probe {
 /// The clips of a model, a second each.
 fn clips() -> Rig {
     let clip = |name: &str| Clip { name: name.into(), seconds: 1.0, tracks: vec![] };
-    Rig { joints: vec![], bones: vec![], clips: ["Attack", "Idle"].map(clip).into() }
+    Rig { joints: vec![], bones: vec![], clips: ["Attack", "Idle"].map(clip).into(), beside: vec![] }
 }
 
 fn animator(game: &Game) -> Animator3D {
