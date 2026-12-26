@@ -36,6 +36,7 @@ pub(crate) enum FindButton {
 pub(crate) enum FindAction {
     None,
     Find(bool),
+    SelectAll,
     ReplaceOne,
     ReplaceAll,
     Close,
@@ -619,7 +620,9 @@ impl FindState {
                         (true, FindAction::UiChanged)
                     }
                     Key::Enter | Key::KeypadEnter => {
-                        let action = if mods.primary() && self.replace_mode {
+                        let action = if mods.alt && !mods.primary() {
+                            FindAction::SelectAll
+                        } else if mods.primary() && self.replace_mode {
                             FindAction::ReplaceAll
                         } else if self.focus == FindField::Replace && !mods.shift {
                             FindAction::ReplaceOne
@@ -1019,6 +1022,30 @@ mod tests {
         editor.find.replace.set_text("new");
         press(&mut editor, Key::Up);
         assert_eq!(editor.find_texts(), ("third", "other"));
+    }
+
+    /// Alt+Enter goes on in the text, with a caret at every match and the main one at the match that was selected.
+    #[test]
+    fn every_match_is_selected_at_once() {
+        let mut editor = CodeEditor::new("one two one\none two");
+        editor.open_find(false);
+        editor.find.query.set_text("one");
+        assert!(editor.find_next(true) && editor.find_next(true));
+        let document = TextDocument::from_text("");
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        let (taken, action) = editor.find.handle_input(&InputEvent::key(Key::Enter, true), alt, &document);
+        assert!(taken && matches!(action, FindAction::SelectAll));
+        assert!(editor.select_all_matches());
+        let main = editor.document().selection_start();
+        assert_eq!((main.line, main.column, editor.document().extra_carets().len()), (0, 8, 2));
+        assert!(editor.is_find_open() && !editor.is_find_focused());
+        editor.document_mut().insert("1");
+        assert_eq!(editor.document().text(), "1 two 1\n1 two");
+
+        // With no match everything stays as it is, and the keyboard too.
+        editor.open_find(false);
+        editor.find.query.set_text("three");
+        assert!(!editor.select_all_matches() && editor.is_find_focused());
     }
 
     /// The box has one line, so what is pasted into it with more of them becomes a regular expression.

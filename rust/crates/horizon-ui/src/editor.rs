@@ -980,6 +980,31 @@ impl CodeEditor {
     pub fn find_next(&mut self, forward: bool) -> bool {
         self.perform_find(forward)
     }
+    /// Selects all matches of the search and gives the keyboard to the text. The one that is selected already, or the next one,
+    /// gets the main caret.
+    pub fn select_all_matches(&mut self) -> bool {
+        if self.find.query.is_empty() {
+            return false;
+        }
+        self.find.note(false);
+        let options = self.find_options();
+        let mut found = if self.find.in_selection && self.find.selection_scope.is_some() {
+            self.scoped_matches().iter().map(|edit| (edit.start, edit.end)).collect()
+        } else {
+            self.doc.find_all(self.find.query.text(), options)
+        };
+        self.find.error = self.doc.find_error().map(str::to_owned);
+        if found.is_empty() {
+            return false;
+        }
+        let here = self.doc.selection_start();
+        let main = found.remove(found.iter().position(|(start, _)| *start >= here).unwrap_or(0));
+        let selection = |(start, end)| horizon_text::TextSelection::new(end, start);
+        self.doc.set_selections(selection(main), found.into_iter().map(selection));
+        self.reveal_caret_if_folded();
+        self.focus_text();
+        true
+    }
     pub fn replace_next(&mut self) -> bool {
         self.perform_replace()
     }
@@ -2963,6 +2988,10 @@ impl CodeEditor {
             }
             FindAction::Find(fwd) => {
                 self.perform_find(fwd);
+                self.show_place(bounds, font, 0.);
+            }
+            FindAction::SelectAll => {
+                self.select_all_matches();
                 self.show_place(bounds, font, 0.);
             }
             FindAction::ReplaceOne => {
