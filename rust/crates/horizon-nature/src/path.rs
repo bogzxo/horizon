@@ -66,6 +66,9 @@ pub(crate) struct Lines(RefCell<HashMap<EntityId, Arc<Line>>>);
 pub(crate) const MOST_CUTS: usize = 4_096;
 /// It is nowhere narrower than this share of `width`, or the water of a river would shoot.
 pub(crate) const NARROWEST: f32 = 0.05;
+/// Metres up or down on each along the ground from which on a line is steep, and the most metres between two cuts there.
+const STEEP: f32 = 0.35;
+const FINE: f32 = 0.35;
 /// Points nearer to each other than this many metres are one.
 const APART: f32 = 0.01;
 
@@ -168,13 +171,17 @@ impl Line {
         let point = |number: usize| points[number % many];
         let straight: f32 = (0..ends).map(|number| point(number).0.distance(point(number + 1).0)).sum();
         // A bend of a brook is as round as one of a river.
-        let step = (full * 0.25).clamp(0.25, 1.0).max(straight * 1.5 / (MOST_CUTS - many.min(MOST_CUTS / 2)) as f32);
+        let least = straight * 1.5 / (MOST_CUTS - many.min(MOST_CUTS / 2)) as f32;
+        let usual = (full * 0.25).clamp(0.25, 1.0);
         let mut cuts = vec![Cut { at: points[0].0, along: Vec2::ZERO, half: points[0].1, gone: 0.0 }];
         for number in 0..ends {
             let ((from, wide), (to, next)) = (point(number), point(number + 1));
             // Beyond the ends of an open line it goes straight on.
             let before = if number > 0 || laid.closed { point(number + many - 1).0 } else { from * 2.0 - to };
             let after = if number + 1 < ends || laid.closed { point(number + 2).0 } else { to * 2.0 - from };
+            // One sees the bend at the top of a fall.
+            let is_steep = (to.y - from.y).abs() > STEEP * Vec2::new(to.x - from.x, to.z - from.z).length();
+            let step = if is_steep { usual.min(FINE) } else { usual }.max(least);
             let pieces = (from.distance(to) / step).ceil().max(1.0) as usize;
             for piece in 1..=pieces {
                 let part = piece as f32 / pieces as f32;

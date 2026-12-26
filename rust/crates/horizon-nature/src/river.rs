@@ -58,6 +58,17 @@ const RESTS: f32 = 3.0;
 const SINKS: f32 = 20.0;
 /// Metres up or down between the end of a river and a lake that it still flows into.
 const MEETS: f32 = 1.0;
+/// The steepest that a surface counts as for whoever swims in it, in metres down on each along the ground.
+const STEEPEST: f32 = 2.0;
+/// What pulls the water down, in metres a second in every second.
+const PULL: f32 = 9.81;
+/// So steep a brook may be without getting faster on its way, in metres down on each of it.
+const EVEN: f32 = 0.07;
+/// What each metre takes of the height that has made the water faster, in a fall and where it runs level again.
+const LOSES: [f32; 2] = [0.2, 0.6];
+/// So steep the surface of a fall is, in metres down on each along the ground, and as high it has to be to count as one.
+const FALLS: f32 = 0.35;
+const LOWEST_FALL: f32 = 0.4;
 
 /// The way a river takes through the world, cut about every metre.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +84,8 @@ pub struct Course {
     across: usize,
     starts: Vec<u32>,
     listed: Vec<u32>,
+    /// For each cut the metres that the water has fallen and that are still in its speed.
+    fallen: Vec<f32>,
 }
 
 /// Two are the same if they were laid the same.
@@ -109,6 +122,8 @@ pub struct Spot {
     pub share: f32,
     /// Metres from the beginning.
     pub gone: f32,
+    /// Metres that the water has fallen and that are still in its speed.
+    pub fallen: f32,
 }
 
 impl Course {
@@ -134,7 +149,8 @@ impl Course {
             cell *= 1.25;
         }
         let [across, rows] = count(cell);
-        let mut course = Self { line, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![] };
+        let fallen = fallen(line.cuts());
+        let mut course = Self { line, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![], fallen };
         let squares = |course: &Self, piece: usize| {
             let (from, to) = (around(&course.cuts()[piece]), around(&course.cuts()[piece + 1]));
             let ([left, near], [right, far]) = (course.square(from.0.min(to.0)), course.square(from.1.max(to.1)));
@@ -212,6 +228,7 @@ impl Course {
             across: across * along.perp_dot(away).signum(),
             share: self.share(half),
             gone: from.gone + (to.gone - from.gone) * part,
+            fallen: self.fallen[piece] + (self.fallen[piece + 1] - self.fallen[piece]) * part,
         })
     }
 
@@ -220,19 +237,35 @@ impl Course {
         self.cuts().iter().enumerate().map(|(number, cut)| {
             let slope = self.slope(number.min(self.cuts().len() - 2));
             let along = Vec3::new(cut.along.x, slope, cut.along.y);
-            Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone }
+            Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone, fallen: self.fallen[number] }
         })
     }
 
     /// Metres down for each metre on a piece. A fall has none that its water could take along.
     fn slope(&self, piece: usize) -> f32 {
         let down = self.cuts()[piece + 1].at - self.cuts()[piece].at;
-        (down.y / Vec2::new(down.x, down.z).length().max(1.0e-3)).clamp(-2.0, 2.0)
+        (down.y / Vec2::new(down.x, down.z).length().max(1.0e-3)).clamp(-STEEPEST, STEEPEST)
     }
 
     fn share(&self, half: f32) -> f32 {
         half * 2.0 / (self.line.laid.width * self.line.laid.place.matrix3.x_axis.length())
     }
+}
+
+/// The metres that the water has fallen before each cut and that are still in its speed. What a brook goes down all the time only
+/// keeps it going. In a fall it gets faster, and slower again in the pool below.
+fn fallen(cuts: &[Cut]) -> Vec<f32> {
+    let mut metres = 0.0_f32;
+    let next = cuts.windows(2).map(|pair| {
+        let long = pair[0].at.distance(pair[1].at).max(1.0e-6);
+        let steep = ((pair[0].at.y - pair[1].at.y) / long - EVEN).max(0.0);
+        let loses = LOSES[1] + (LOSES[0] - LOSES[1]) * (steep / 0.3).min(1.0);
+        // As if the piece were cut into many short ones.
+        let ends = steep / loses;
+        metres = ends + (metres - ends) * (-loses * long).exp();
+        metres
+    });
+    std::iter::once(0.0).chain(next).collect()
 }
 
 /// A cut through a river as it flows now, for whoever draws it.
@@ -252,6 +285,59 @@ pub struct Stretch {
     pub gone: f32,
     /// 1 where it is a river, and 0 where it has become the lake that it ends in or comes from.
     pub own: f32,
+    /// Metres that the water has fallen and that are still in its speed.
+    pub fallen: f32,
+}
+
+impl Stretch {
+    /// Metres a second along the surface, which is more than along the ground where it goes down.
+    pub fn runs(&self) -> f32 {
+        self.speed * self.steepness()
+    }
+
+    /// Metres along the surface on each along the ground, as far as whoever swims in it notices.
+    fn steepness(&self) -> f32 {
+        Vec2::new(1.0, self.slope.clamp(-STEEPEST, STEEPEST)).length()
+    }
+}
+
+/// A part of a river where its water falls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fall {
+    /// The middle of the surface where it begins, and where it has come down.
+    pub top: Vec3,
+    pub foot: Vec3,
+    /// Where it flows there, 1 long along x and z.
+    pub along: Vec2,
+    /// Metres from the middle to a bank there.
+    pub half: f32,
+    /// Metres a second with which it comes down.
+    pub speed: f32,
+}
+
+/// The falls of a river, from its beginning to its end. A short level piece doesn't end one.
+pub fn falls(river: &[Stretch]) -> Vec<Fall> {
+    let mut found = vec![];
+    let mut open: Option<(usize, usize)> = None;
+    let mut close = |(first, last): (usize, usize)| {
+        // The steepness of a cut is that around it, so the water is down one cut further.
+        let (top, foot) = (&river[first.saturating_sub(1)], &river[(last + 1).min(river.len() - 1)]);
+        if top.middle.y - foot.middle.y >= LOWEST_FALL {
+            let speed = river[last].runs().max(foot.runs());
+            found.push(Fall { top: top.middle, foot: foot.middle, along: foot.along, half: foot.half, speed });
+        }
+    };
+    for (number, cut) in river.iter().enumerate().filter(|(_, cut)| -cut.slope > FALLS) {
+        open = match open {
+            Some((first, last)) if cut.gone - river[last].gone < 1.0 => Some((first, number)),
+            before => {
+                before.into_iter().for_each(&mut close);
+                Some((number, number))
+            }
+        };
+    }
+    open.into_iter().for_each(&mut close);
+    found
 }
 
 /// The river of a tick.
@@ -307,7 +393,10 @@ impl River {
     pub fn flows(&self, spot: &Spot) -> (f32, Vec3) {
         let level = spot.level + self.risen * self.before_mouths(spot.gone, SINKS);
         // As much water goes through each cut. In the middle it is fastest, and at the bank it stands.
-        let speed = self.speed / spot.share * (1.0 - spot.across * spot.across) * self.before_mouths(spot.gone, RESTS);
+        let even = self.speed / spot.share;
+        // What it has fallen makes it faster along its surface, as it does a stone.
+        let fast = if even > 0.0 { (even * even + 2.0 * PULL * spot.fallen).sqrt() } else { even };
+        let speed = fast / Vec2::new(1.0, spot.along.y).length() * (1.0 - spot.across * spot.across) * self.before_mouths(spot.gone, RESTS);
         (level, spot.along * speed)
     }
 
@@ -326,6 +415,7 @@ impl River {
                 slope: (after.at.y - before.at.y) / way.max(1.0e-2),
                 gone: cut.gone,
                 own: self.before_mouths(cut.gone, RESTS),
+                fallen: spot.fallen,
             }
         })
     }
@@ -431,6 +521,52 @@ mod tests {
             assert!((level - one.middle.y).abs() < 1.0e-2 && (speed - one.speed).abs() < 2.0e-2, "{one:?}: {level}, {speed}");
             assert!((-0.2..=0.0).contains(&one.slope) && one.own == 1.0, "{one:?}");
         }
+    }
+
+    /// Goes level, down 3.4 m in 2 m, and level again.
+    fn cascade() -> (Path3D, River3D) {
+        let points = [(0.0, 5.0), (10.0, 4.9), (12.0, 1.5), (40.0, 1.2)].map(|(x, y)| Vec3::new(x, y, 0.0)).to_vec();
+        (Path3D { points, ..Default::default() }, River3D { speed: 1.5, ..Default::default() })
+    }
+
+    #[test]
+    fn water_gets_faster_in_a_fall_and_slower_in_the_pool() {
+        let world = land(cascade());
+        let river: Vec<_> = river(&world).stretches().collect();
+        let runs = |x: f32| river.iter().min_by(|a, b| (a.middle.x - 100.0 - x).abs().total_cmp(&(b.middle.x - 100.0 - x).abs())).unwrap().runs();
+        // Without any friction it would come down with 8.3 m/s.
+        assert!((1.4..1.6).contains(&runs(9.0)) && (5.0..8.3).contains(&runs(12.0)), "{} and {}", runs(9.0), runs(12.0));
+        assert!(runs(13.0) < runs(12.0) && runs(16.0) < 3.0 && (1.4..1.6).contains(&runs(25.0)), "{} {} {}", runs(13.0), runs(16.0), runs(25.0));
+        // One sees the bend at its top.
+        let steep = river.windows(2).filter(|pair| pair[0].middle.y - pair[1].middle.y > 0.45);
+        assert!(steep.clone().count() == 0, "{:?}", steep.collect::<Vec<_>>());
+        // A leaf goes down it with the water.
+        let waters = waters(&world);
+        let mut leaf = Vec3::new(105.0, 0.0, -7.0);
+        let mut fastest = 0.0_f32;
+        for _ in 0..600 {
+            leaf.y = waters.surface(leaf).expect("it is on the river") - 0.01;
+            let flow = waters.at(leaf).unwrap().flow;
+            fastest = fastest.max(flow.length());
+            leaf += flow * DT;
+        }
+        assert!((5.0..8.3).contains(&fastest) && leaf.x > 113.0, "{fastest} {leaf}");
+    }
+
+    #[test]
+    fn a_river_knows_its_falls() {
+        let found = |water: (Path3D, River3D)| falls(&river(&land(water)).stretches().collect::<Vec<_>>());
+        let all = found(cascade());
+        assert_eq!(all.len(), 1, "{all:?}");
+        let fall = all[0];
+        assert!((109.0..110.5).contains(&fall.top.x) && (111.5..113.0).contains(&fall.foot.x), "{fall:?}");
+        assert!((3.0..3.5).contains(&(fall.top.y - fall.foot.y)) && fall.along.x > 0.99 && fall.speed > 5.0, "{fall:?}");
+        assert!(found(brook()).is_empty() && falls(&[]).is_empty());
+        // Two with a pool between them, and none for a step that one hardly sees.
+        let points = [(0.0, 9.0), (6.0, 9.0), (7.5, 6.0), (12.0, 5.9), (13.5, 3.0), (20.0, 2.9), (20.3, 2.7), (30.0, 2.6)];
+        let points = points.map(|(x, y)| Vec3::new(x, y, 0.0)).to_vec();
+        let all = found((Path3D { points, ..Default::default() }, River3D::default()));
+        assert_eq!(all.len(), 2, "{all:?}");
     }
 
     /// Whatever way a place is looked up, it is the same as asking every piece.
