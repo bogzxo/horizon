@@ -1001,9 +1001,15 @@ fn a_view_that_goes_over_to_another_camera_is_no_cut() {
     };
     activate(&mut stage, door);
     fade(&mut stage, [0.0, 0.5]);
-    let view = |frame: WorldFrame3D| {
+    // Whoever draws a frame holds it for a while. One that is dropped at once counts as never shown, and the next goes on from the one
+    // before it.
+    let mut held = vec![];
+    let mut view = |frame: WorldFrame3D| {
         let view = &frame.views[0];
-        (view.cut, view.camera.position.x, view.previous.position.x, view.settings.lens.vignette)
+        let seen = (view.cut, view.camera.position.x, view.previous.position.x, view.settings.lens.vignette);
+        held.clear();
+        held.push(frame);
+        seen
     };
     assert_eq!(view(stage.frame_at(0.5)), (false, 1.0, 0.0, 0.125));
     fade(&mut stage, [0.5, 1.0]);
