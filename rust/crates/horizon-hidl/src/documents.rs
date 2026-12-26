@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(
             fields,
             [
-                ("at".to_owned(), Value::Vector(vec![1.0, 2.0])),
+                ("position".to_owned(), Value::Vector(vec![1.0, 2.0])),
                 ("mode".to_owned(), text("ranged")),
                 ("name".to_owned(), text("a, b")),
                 ("wait".to_owned(), Value::Measure(90.0, Unit::Degrees)),

@@ -1,7 +1,7 @@
 enum Team { red, blue }
 
 /// Where somebody starts, and which way they look.
-@marker(picture: person, color: 0x5AA9E6, shape: figure)
+@marker(icon: person, color: 0x5AA9E6, shape: figure)
 @needs(each: team)
 component PlayerStart {
     /// Whose place it is.
@@ -30,7 +30,7 @@ behaviour PlayerStartRule() {
 var last_checkpoint: Entity? = null;
 
 /// Whoever comes in here is out.
-@marker(picture: danger, color: 0xE8655F, shape: volume)
+@marker(icon: danger, color: 0xE8655F, shape: volume)
 component KillZone {}
 
 /// Takes whoever plays and comes in here back to the last checkpoint, or to where they began.
@@ -56,7 +56,7 @@ behaviour KillZoneRule() {
 }
 
 /// Where a sound is heard now and then.
-@marker(picture: sound, color: 0x5CCFCB)
+@marker(icon: sound, color: 0x5CCFCB)
 component SoundPlace {
     /// What is heard here.
     @asset("sound") file: text = "",
@@ -77,7 +77,7 @@ behaviour SoundPlaceRule() {
 }
 
 /// Where one goes on after losing.
-@marker(picture: signpost, color: 0x69C28E, shape: volume)
+@marker(icon: signpost, color: 0x69C28E, shape: volume)
 component Checkpoint {
     /// They are passed in this order.
     @range(1, 99) order: int = 1,

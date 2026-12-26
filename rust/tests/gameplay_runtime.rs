@@ -272,7 +272,7 @@ fn a_pure_hidl_scene_runs_its_behaviour() {
     let coin = world.find_by_tag("coin").expect("a coin was spawned");
     let at = world.world_position(coin).unwrap();
     assert!((at.y - 54.0).abs() < 0.01, "{at:?}");
-    // The hazard's hitbox hit the hero; `on_hit` replaced the `Health` record.
+    // The hazard's hitbox hit the hero, and `on_hit` took the damage from its `Health`.
     let health = host.script_field(hero, "health", "current").unwrap();
     assert!(matches!(health, horizon::hidl::Value::Number(n) if n < 120.0), "{health:?}");
     let max = host.script_field(hero, "health", "max").unwrap();

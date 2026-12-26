@@ -25,7 +25,7 @@ behaviour PlayerController(speed: f32 = 240, jump: f32 = 72) for prefabs.Player 
         }
     }
     func on_hit(hit) {
-        let hp: Health = me.health;
-        me.health = hp with { current: hp.current - hit.damage };
+        let had: Health = me.health;
+        me.health.current = had.current - hit.damage;
     }
 }
