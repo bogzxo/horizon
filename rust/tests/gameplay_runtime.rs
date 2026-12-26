@@ -497,7 +497,7 @@ behaviour Good() {
 fn fault_rewinds_fifteen_ticks_and_fix_and_resume_continues() {
     let make_script = |fault_at: Option<u32>| -> ScriptSource {
         let body = match fault_at {
-            Some(t) => format!("if (this.ticks == {t}) {{ let bad = 1 / 0; }}"),
+            Some(t) => format!("if (this.ticks == {t}) {{ let bad = 1 / (this.ticks - {t}); }}"),
             None => "// fixed".to_owned(),
         };
         ScriptSource::new(
