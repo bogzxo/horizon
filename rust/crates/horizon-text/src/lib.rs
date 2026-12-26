@@ -1505,6 +1505,12 @@ impl TextDocument {
         }
         self.group_depth += 1;
     }
+    /// Like [`begin_undo_group`](Self::begin_undo_group), but the changes belong to the step that was made last, as the
+    /// next part of a drag that writes a value again and again. A new step where there is none, or right after an undo.
+    pub fn continue_undo_group(&mut self) {
+        self.begin_undo_group();
+        self.group_recorded |= !self.undo.is_empty() && self.redo.is_empty();
+    }
     pub fn end_undo_group(&mut self) {
         self.group_depth = self.group_depth.saturating_sub(1);
         if self.group_depth == 0 {
