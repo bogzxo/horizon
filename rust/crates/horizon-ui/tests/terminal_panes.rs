@@ -45,11 +45,15 @@ fn panes_are_split_focused_swapped_zoomed_and_closed() {
     assert!(!tab.focus_neighbour(SplitDirection::Left), "nothing lies further left");
     assert!(!tab.focus_neighbour(SplitDirection::Up), "nor above");
 
-    let left = tab.pane_bounds(first);
+    let places = (tab.pane_bounds(first), tab.pane_bounds(second));
     assert!(tab.swap_neighbour(SplitDirection::Right));
     settle(&mut tab);
     assert_eq!(active(&tab), "one", "the pane keeps the keyboard where it goes");
-    assert_eq!(tab.pane_bounds(second), left, "the other one is where it was");
+    assert_eq!(tab.active(), Some(second), "an id is a place, and it stands where the other one was");
+    assert_eq!((tab.pane_bounds(first), tab.pane_bounds(second)), places);
+    assert!(tab.focus_neighbour(SplitDirection::Left));
+    assert_eq!(active(&tab), "two", "the other one is where it was");
+    assert!(tab.focus_neighbour(SplitDirection::Right));
     assert!(!tab.swap_neighbour(SplitDirection::Right));
 
     tab.toggle_zoom();

@@ -43,6 +43,8 @@ fn shipped_layouts_have_no_mistakes() {
     ] {
         assert_eq!(LayoutDocument::parse(source).err(), None, "{name}");
     }
+    let broken = asset!("Horizon.Testing/Assets/examples/checks/ui/broken.layout.hor");
+    assert!(UiLayout::load(&mut Ui::new(), broken, "broken").is_err(), "it's wrong on purpose");
 }
 
 #[test]
