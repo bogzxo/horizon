@@ -984,18 +984,19 @@ impl CodeEditor {
         self.services.semantic_context_version = Some(self.doc.version());
         &mut self.services
     }
-    pub fn insert_snippet(&mut self, snippet: &str) {
-        self.insert_snippet_with_context(snippet, None);
+    /// What the variables of a snippet can say of the file and the world, also for those that are suggested.
+    pub fn set_snippet_context(&mut self, context: crate::snippets::SnippetContext) {
+        self.services.snippet_context = context;
     }
-    pub fn insert_snippet_with_context(
-        &mut self,
-        snippet: &str,
-        context: Option<&crate::snippets::SnippetContext>,
-    ) {
+    pub fn snippet_context(&self) -> &crate::snippets::SnippetContext {
+        &self.services.snippet_context
+    }
+    pub fn insert_snippet(&mut self, snippet: &str) {
         self.prepare_inlays();
         if self.read_only {
             return;
         }
+        let context = &self.services.snippet_context;
         let session = crate::snippets::SnippetSession::start(&mut self.doc, snippet, context);
         self.snippet = if session.is_active() {
             Some(session)

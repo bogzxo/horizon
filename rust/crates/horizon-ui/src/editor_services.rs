@@ -410,6 +410,7 @@ pub struct EditorServices {
     completion_lsp_additional_edits: Vec<Vec<horizon_tooling::lsp_features::TextEdit>>,
     defer_snippet_expansion: bool,
     pending_snippet: Option<crate::snippets::SnippetSession>,
+    pub(crate) snippet_context: crate::snippets::SnippetContext,
     paint_semantic_underlines: bool,
     paint_breakpoint_dots: bool,
     signature_help: Option<SignatureHelp>,
@@ -928,7 +929,11 @@ impl EditorServices {
                 TextPosition::new(from.line + end.line - start.line, end.column)
             };
             self.pending_snippet = Some(crate::snippets::SnippetSession::start_replacing(
-                doc, from, to, &main.text, None,
+                doc,
+                from,
+                to,
+                &main.text,
+                &self.snippet_context,
             ));
             doc.end_undo_group();
         } else {

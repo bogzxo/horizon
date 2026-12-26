@@ -2354,6 +2354,7 @@ dependencies = [
  "mundy",
  "nucleo-matcher",
  "raw-window-handle",
+ "regex",
  "rfd",
  "serde_json",
  "unicode-segmentation",
