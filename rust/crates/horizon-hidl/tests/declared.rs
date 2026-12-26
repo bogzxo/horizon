@@ -1,6 +1,6 @@
 //! Files of data such as `keys.hor` and `settings.hor`, which are read and never run.
 
-use horizon_hidl::{HidlDocument, HidlObject, Unit, Value, read_declarations, run_with_host};
+use horizon_hidl::{HidlDocument, HidlObject, Unit, Value, read_declarations, read_some_declarations, run_with_host};
 use std::path::{Path, PathBuf};
 
 fn keys(text: &str) -> Vec<(String, Value)> {
@@ -68,6 +68,42 @@ fn what_is_no_data_names_its_line_and_nothing_runs() {
     for broken in ["let keys = {\n    a: \"F1\",\n", "let keys = ;", "nonsense {{{", "let keys = { a: 'F1' };", "include(\"a.hor\");"] {
         assert!(read_declarations("keys", broken).expect_err(broken).line > 0);
     }
+}
+
+/// Who starts with a file that has a mistake loses only the entry it is in.
+#[test]
+fn a_mistake_costs_its_own_entry_and_no_other() {
+    let some = |text: &str| {
+        let (declared, wrong) = read_some_declarations("keys", text);
+        let keys = declared.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value);
+        (keys, wrong.map(|wrong| (wrong.line, wrong.column)))
+    };
+    let object = |entries: &[(&str, Value)]| {
+        Some(Value::Object(entries.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect()))
+    };
+    let (one, two) = (Value::Number(1.0), Value::Number(2.0));
+    let usual = object(&[("a", one.clone()), ("b", two.clone())]);
+    // Without a mistake it is the same as reading all of it.
+    assert_eq!(some("let keys = { a: 1, b: 2 };"), (usual.clone(), None));
+    for (text, place) in [
+        // The later one of two counts, as it did when such a file still ran.
+        ("let keys = {\n    a: 9,\n    b: 2,\n    a: 1,\n};", (4, 5)),
+        ("let keys = {\n    a: 1,\n    c: key(6),\n    b: 2,\n};", (3, 8)),
+        ("let keys = {\n    a: 1,\n    c: [1, F2],\n    b: 2,\n};", (3, 12)),
+        ("let keys = { a: 1, b: 2 };\nhost_call();\n", (2, 1)),
+    ] {
+        assert_eq!(some(text), (usual.clone(), Some(place)), "{text}");
+    }
+    // Two objects of one name are put together, and nothing of either is lost.
+    let inner = object(&[("x", one.clone()), ("y", two.clone())]).expect("one");
+    let (keys, wrong) = some("let keys = {\n    a: { x: 9, y: 2 },\n    a: { x: 1 },\n};");
+    assert_eq!((keys, wrong), (object(&[("a", inner)]), Some((3, 5))));
+    // Behind a comma that is missing nothing is taken, and a file that can't be made out has nothing.
+    let (keys, wrong) = some("let keys = {\n    a: 1,\n    b 2,\n    c: 3,\n};");
+    assert_eq!(keys, object(&[("a", one)]));
+    assert_eq!(wrong.map(|(line, _)| line), Some(3));
+    let (keys, wrong) = some("let keys = ;");
+    assert!(keys.is_none() && wrong.is_some());
 }
 
 /// Whatever Hex has written can be read again, and it is the same as when such a file still ran.

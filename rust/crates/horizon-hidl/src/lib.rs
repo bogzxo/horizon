@@ -122,7 +122,7 @@ pub use data::{
     from_json_compact, from_json_literal, read_data, read_data_bytes, serialize, to_json,
     to_json_bytes, write_data,
 };
-pub use declared::read_declarations;
+pub use declared::{read_declarations, read_some_declarations};
 pub use docs::{DocEntry, read_docs};
 pub use document::{HidlDocument, HidlObject, Item, write_styled};
 pub use host::{

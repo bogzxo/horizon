@@ -1907,6 +1907,32 @@ fn a_file_that_does_not_read_is_left_alone_and_the_change_is_written_on_top_of_t
     );
 }
 
+/// A program starts with what can be read of a file with a mistake, whichever of its forms it has.
+#[test]
+fn what_can_be_read_of_a_file_with_a_mistake_is_given_with_the_place_of_the_mistake() {
+    let number = |text: &str, section: &str, key: &str| {
+        let (settings, wrong) = SettingsSections::read_some_text(text);
+        (value_in(&SettingsSections::section(&settings, section), key), wrong.map(|wrong| wrong.line))
+    };
+    let eight = Some(Value::Number(8.0));
+    for (text, line) in [
+        ("let settings = {\n    editor: {\n        tab_size: 4,\n        tab_size: 8,\n    },\n};\n", Some(4)),
+        ("let settings = {\n    editor: { tab_size: 8 },\n    editor: { wrap_code: true },\n};\n", Some(3)),
+        ("let settings = {\n    terminal: { scrollback: more() },\n    editor: { tab_size: 8 },\n};\n", Some(2)),
+        ("let editor = { tab_size: 8 };\nlet terminal = { a: 1, a: 2 };\n", Some(2)),
+        ("editor: {\n    tab_size: 8,\n    tab_size: 8,\n},\n", Some(3)),
+        ("let settings = { editor: { tab_size: 8 } };\n", None),
+    ] {
+        assert_eq!(number(text, "editor", "tab_size"), (eight.clone(), line), "{text}");
+        assert_eq!(SettingsSections::read_text(text).is_ok(), line.is_none(), "{text}");
+    }
+    let (nothing, wrong) = SettingsSections::read_some_text("}}} not settings");
+    assert!(nothing.is_empty() && wrong.is_some());
+
+    let (path, files) = (PathBuf::from("settings.hor"), Files::default());
+    assert_eq!(SettingsSections::try_read_some(&files, &path), (None, None));
+}
+
 /// A write that is refused keeps the change; when the file was edited by hand meanwhile, the change goes on top of the
 /// edit when the file is read again (`reload`) and the write goes through, not over it.
 #[test]

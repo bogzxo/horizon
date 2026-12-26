@@ -735,13 +735,15 @@ impl TerminalCommands {
         for (label, text) in layers {
             last = label;
             let Some(text) = text else { continue };
-            match Self::read_keys_text(text) {
-                Ok(read) => {
-                    for (name, key) in read {
-                        self.bind_from_file(&name, &key);
-                    }
-                }
-                Err(error) => self.problem(format!("{label} didn't read, {error}")),
+            let (read, wrong) = Self::read_some_keys_text(text);
+            if let Some(error) = wrong {
+                self.problem(match read.is_empty() {
+                    true => format!("{label} didn't read, {error}"),
+                    false => format!("{label}: {error}. Everything else in it counts"),
+                });
+            }
+            for (name, key) in read {
+                self.bind_from_file(&name, &key);
             }
         }
         let wanted: Vec<(usize, String)> = self
@@ -810,25 +812,37 @@ impl TerminalCommands {
     /// The first thing in it that isn't data, with its line, or that it declares no object called `keys`.
     #[cfg(feature = "hidl")]
     pub fn read_keys_text(text: &str) -> Result<Vec<(String, String)>, KeysError> {
-        use horizon_hidl::{Value, read_declarations};
+        match Self::read_some_keys_text(text) {
+            (_, Some(wrong)) => Err(wrong),
+            (keys, None) => Ok(keys),
+        }
+    }
 
-        let declared = read_declarations("keys", text).map_err(|wrong| {
-            KeysError(format!("{} (line {}, column {})", wrong.message, wrong.line, wrong.column))
-        })?;
+    /// [`read_keys_text`](Self::read_keys_text) for a file that may have a mistake: what can be read of it, and the first
+    /// mistake. One entry that isn't right costs no other key.
+    #[cfg(feature = "hidl")]
+    pub fn read_some_keys_text(text: &str) -> (Vec<(String, String)>, Option<KeysError>) {
+        use horizon_hidl::{Value, read_some_declarations};
+
+        let (declared, wrong) = read_some_declarations("keys", text);
+        let wrong = wrong
+            .map(|wrong| KeysError(format!("{} (line {}, column {})", wrong.message, wrong.line, wrong.column)));
         let Some(Value::Object(keys)) =
             declared.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value)
         else {
-            return Err(KeysError(
-                "it has to declare an object called 'keys'".to_owned(),
-            ));
+            let none = || KeysError("it has to declare an object called 'keys'".to_owned());
+            return (Vec::new(), Some(wrong.unwrap_or_else(none)));
         };
-        Ok(keys
-            .into_iter()
-            .filter_map(|(name, key)| match key {
-                Value::String(written) => Some((name, written)),
-                _ => None,
-            })
-            .collect())
+        let texts = keys.into_iter().filter_map(|(name, key)| match key {
+            Value::String(written) => Some((name, written)),
+            _ => None,
+        });
+        (texts.collect(), wrong)
+    }
+
+    #[cfg(not(feature = "hidl"))]
+    pub fn read_some_keys_text(text: &str) -> (Vec<(String, String)>, Option<KeysError>) {
+        (Vec::new(), Self::read_keys_text(text).err())
     }
 
     #[cfg(not(feature = "hidl"))]

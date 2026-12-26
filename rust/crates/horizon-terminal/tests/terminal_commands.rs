@@ -522,8 +522,8 @@ mod keys_files {
         assert_eq!(commands.key_of("a"), "F3");
         commands.load_keys_texts([("k.hor", Some("let keys = { a: \"F4\" }; host_call();"))]);
         assert_eq!(commands.take_problems().len(), 1);
-        // Nothing of a file with a mistake is taken, whatever stands in front of the mistake
-        assert_eq!(commands.key_of("a"), "F3");
+        // A mistake costs nobody the keys that can be read, so they count
+        assert_eq!(commands.key_of("a"), "F4");
     }
 
     #[test]
@@ -531,16 +531,19 @@ mod keys_files {
         let mut commands = pc();
         commands.register("a", "", || {}, "F1", None);
         commands.register("b", "", || {}, "F2", None);
+        // What can be read counts, since a mistake in one line may not cost anybody the keys in the others
         for (text, place) in [
             ("#define dusk\nlet keys = {\n    a: \"F5\",\n    b: key(6),\n};", "(line 4, column 8)"),
-            ("let keys = {\n    a: \"F5\",\n    b: \"F\" + \"6\",\n};", "(line 3, column 8)"),
+            ("let keys = {\n    b: \"F\" + \"6\",\n    a: \"F5\",\n};", "(line 2, column 8)"),
             ("let keys = { a: \"F5\" };\nif (true) { keys.b = \"F6\"; }", "(line 2, column 1)"),
+            ("let keys = {\n    a: \"F9\",\n    a: \"F5\",\n};", "(line 3, column 5)"),
         ] {
+            commands.load_keys_texts([("k.hor", Some("let keys = { a: \"F1\", b: \"F2\" };"))]);
             commands.load_keys_texts([("k.hor", Some(text))]);
             let problems = commands.take_problems();
             assert_eq!(problems.len(), 1, "{problems:?}");
-            assert!(problems[0].starts_with("k.hor didn't read, ") && problems[0].ends_with(place), "{problems:?}");
-            assert_eq!(commands.key_of("a"), "F1", "{text}");
+            assert!(problems[0].starts_with("k.hor: ") && problems[0].contains(place), "{problems:?}");
+            assert_eq!(commands.key_of("a"), "F5", "{text}");
             assert_eq!(commands.key_of("b"), "F2", "{text}");
         }
         // Names that nobody knows are passed over, files of users may still have those of a plugin
