@@ -282,6 +282,8 @@ pub struct CodeEditor {
     bracket_scope_guides: bool,
     highlight_todos: bool,
     lenses: Vec<CodeLensItem>,
+    /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
+    lines_under_lenses: Vec<usize>,
     hovered_lens: Option<usize>,
     last_clicked_lens: Option<CodeLensItem>,
 
@@ -566,6 +568,7 @@ impl CodeEditor {
             bracket_scope_guides: true,
             highlight_todos: true,
             lenses: Vec::new(),
+            lines_under_lenses: Vec::new(),
             hovered_lens: None,
             last_clicked_lens: None,
             on_prediction_ended: None,
@@ -1141,6 +1144,9 @@ impl CodeEditor {
         if let Some(revealed) = self.revealed.as_mut().filter(|_| self.lenses != lenses) {
             revealed.has_moved = true;
         }
+        self.lines_under_lenses = lenses.iter().filter(|lens| lens.above).map(|lens| lens.line).collect();
+        self.lines_under_lenses.sort_unstable();
+        self.lines_under_lenses.dedup();
         self.lenses = lenses;
         self.hovered_lens = None;
     }
@@ -1847,7 +1853,7 @@ impl CodeEditor {
     }
 
     fn has_above_lens(&self, line: usize) -> bool {
-        self.lenses.iter().any(|l| l.line == line && l.above)
+        self.lines_under_lenses.binary_search(&line).is_ok()
     }
 
     fn next_visible_line_after(&self, line: usize) -> usize {
