@@ -77,6 +77,29 @@ opt-level = 2
 [profile.dev.package.horizon-syntax]
 opt-level = 2
 
+# The scripts' interpreter runs millions of steps in some tests, and Cranelift makes machine code of many programs. Unoptimised both took most of the
+# time of those tests. Their checks stay on.
+[profile.dev.package.hidl-runtime]
+opt-level = 1
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1
