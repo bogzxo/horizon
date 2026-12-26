@@ -54,6 +54,8 @@ impl PowEach for Vec3 {
 
 /// A look that uses everything there is, against the same steps on the CPU for each pixel, and one that only has a plain table
 /// against the picture without any. The first says that the shader does what it should, the second how much the small table costs.
+/// Above a saturation of 1 the weakest channel of strong colours ends at 0, and the bend there falls between two steps of the table.
+/// By a calculation that is up to 8 of 255 in a channel that is dark beside two bright ones, so that look has wider limits.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_look_matches_the_cpu() {
@@ -69,15 +71,22 @@ fn a_look_matches_the_cpu() {
             lift: Vec3::new(0.02, 0.0, 0.05),
             gamma: Vec3::new(1.1, 1.0, 0.9),
             gain: Vec3::new(1.2, 1.0, 0.8),
-            saturation: 1.3,
+            saturation: 0.8,
             contrast: 1.15,
             tables: [None, None],
         };
         let warm = ColorTable::made(17, |c| Vec3::new(c.x.sqrt(), c.y, c.z * c.z));
         let grey = ColorTable::made(2, |c| Vec3::splat(luma(c)));
         let both = Look3D { tables: [share(warm, 0.5), share(grey, 0.3)], ..one.clone() };
+        let strong = Look3D { saturation: 1.3, ..one.clone() };
         save("look_without", &rig, SIZE, plain.iter().copied());
-        for (name, look, most) in [("plain table", nothing, 1.5), ("numbers", one, 2.5), ("tables", both, 2.5)] {
+        let looks = [
+            ("plain table", nothing, [0.6, 1.5]),
+            ("numbers", one, [0.6, 2.5]),
+            ("tables", both, [0.6, 2.5]),
+            ("strong colours", strong, [1.0, 6.0]),
+        ];
+        for (name, look, most) in looks {
             settings(&mut stage).look = look.clone();
             let found = draw(&rig, &mut stage);
             let expected: Vec<Vec3> = light.iter().map(|c| graded(&look, *c * exposure)).collect();
@@ -85,7 +94,7 @@ fn a_look_matches_the_cpu() {
             println!("{} {name}: off by {mean:.2} of 255, {all_but_one:.2} for 999 of 1000, {worst:.2} at most", rig.name);
             save(&format!("look_{}", name.replace(' ', "_")), &rig, SIZE, found.iter().copied());
             // The dither alone is up to 0.4.
-            assert!(mean < 0.6 && all_but_one < most, "{name}");
+            assert!(mean < most[0] && all_but_one < most[1], "{name}");
         }
         // Without it the picture is the one before, to the last bit.
         settings(&mut stage).look = Look3D::default();
@@ -118,6 +127,10 @@ fn corners_get_darker_and_colours_part_only_at_edges() {
         assert!(worst < 2.5, "{worst}");
         save("vignette", &rig, SIZE, found.iter().copied());
 
+        // AgX mixes some of each channel into the others, so this part has no curve.
+        settings(&mut stage).lens = Lens3D::default();
+        stage.world.environment.tone_map = TONE_NONE;
+        let plain = draw(&rig, &mut stage);
         settings(&mut stage).lens = Lens3D { aberration: 1.0, ..Default::default() };
         let found = draw(&rig, &mut stage);
         save("aberration", &rig, SIZE, found.iter().copied());
@@ -129,7 +142,7 @@ fn corners_get_darker_and_colours_part_only_at_edges() {
             places.iter().map(|i| off(*i).x.max(off(*i).z)).sum::<f32>() / places.len() as f32 * 255.0
         });
         println!("{}: red and blue change by {inside:.3} of 255 in the middle and by {outside:.3} at the edge", rig.name);
-        assert!(green < 1.0e-6, "green stays where it is, and AgX has mixed {green} of it");
+        assert!(green < 1.0e-6, "green moves by {green}");
         assert!(outside > inside * 4.0);
     });
 }
@@ -159,8 +172,8 @@ fn dirt_shows_only_where_something_glows() {
         settings(&mut stage).lens.dirt_mask = None;
         let usual = draw(&rig, &mut stage);
         save("dirt", &rig, SIZE, usual.into_iter());
-        // Too dark for anything to glow.
-        expose(&mut stage, 1.0e-6);
+        // Nothing is bright enough to glow, not even the sun.
+        settings(&mut stage).bloom_threshold = 1.0e12;
         let dirty = draw(&rig, &mut stage);
         settings(&mut stage).lens = Lens3D::default();
         assert!(draw(&rig, &mut stage) == dirty);
@@ -317,8 +330,8 @@ fn what_moves_is_blurred_and_nothing_else() {
         let row = (SIZE[1] / 2 * SIZE[0]) as usize;
         let at = |image: &[Vec3], x: i32| image[row + (SIZE[0] as i32 / 2 + x) as usize].y;
         let edge = (0.5 * metre) as i32;
-        // How far to both sides of the edge it is neither the block nor the wall.
-        let changed: Vec<i32> = (-60..60).filter(|x| (at(&found, edge + x) - at(&sharp, edge + x)).abs() > 0.6).collect();
+        // How far to both sides of the edge it is neither the block nor the wall. The other edge of the block is left out.
+        let changed: Vec<i32> = (-edge..60).filter(|x| (at(&found, edge + x) - at(&sharp, edge + x)).abs() > 0.6).collect();
         let wide = (changed.last().unwrap() - changed.first().unwrap()) as f32;
         println!("{}: the edge is {wide} pixels wide, and the block moves by {:.1}", rig.name, 0.2 * metre);
         assert!((wide / (0.2 * metre) - 1.0).abs() < 0.4);
