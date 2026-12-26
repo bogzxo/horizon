@@ -63,7 +63,6 @@ fn defaults_and_platform_zoom_help_match_csharp() {
     assert_eq!(win.bell, "flash");
     assert_eq!(win.quake_key, "");
     assert!(win.plain_profiles.is_empty());
-    assert!(win.disabled_plugins.is_empty());
     assert!(!win.completion_tools.is_empty());
 
     let linux = TerminalSettings::new(Platform::LINUX);

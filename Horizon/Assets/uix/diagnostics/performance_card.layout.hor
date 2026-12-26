@@ -237,7 +237,7 @@ stack card {
                     color: 0x9ea8bf,
                 },
             },
-            spacer threads_gap { space: 6 },
+            spacer threads_gap { space: (6, 6) },
             panel render_row {
                 size: (404, 17),
                 panel render_dot {

@@ -44,8 +44,6 @@ mod hosting;
 mod ligatures;
 mod line;
 mod overlays;
-#[cfg(feature = "terminal-hidl")]
-pub mod plugin_host;
 #[cfg(test)]
 mod program_tests;
 mod splits;
@@ -1460,8 +1458,6 @@ struct LinkSpan {
     to: usize,
 }
 
-type InputObserver = Box<dyn FnMut(&mut TerminalWidget, &[u8])>;
-
 /// A terminal pane: see the module documentation.
 pub struct TerminalWidget {
     source: Box<dyn TerminalSource>,
@@ -1493,7 +1489,6 @@ pub struct TerminalWidget {
     last_pointer: Vec2,
     hover_link: Option<LinkSpan>,
     on_input: Option<Box<dyn FnMut(&[u8])>>,
-    input_observer: Option<InputObserver>,
     on_resize: Option<Box<dyn FnMut(usize, usize)>>,
     outbox: Vec<u8>,
     overlays: overlays::Overlays,
@@ -1572,7 +1567,6 @@ impl TerminalWidget {
             last_pointer: Vec2::ZERO,
             hover_link: None,
             on_input: None,
-            input_observer: None,
             on_resize: None,
             outbox: Vec::new(),
             overlays: overlays::Overlays::default(),
@@ -1879,27 +1873,6 @@ impl TerminalWidget {
         self.on_input = None;
     }
 
-    /// Follows what the user types, pastes or has typed for them ([`type_text`](Self::type_text)), and nothing else: not
-    /// what the pane answers a program that asked, not what [`type_text_quietly`](Self::type_text_quietly) sends. It is
-    /// called after the bytes went where they go, and it takes nothing from them: the transport, [`set_on_input`](Self::set_on_input) and
-    /// [`take_input`](Self::take_input) get what they got without it. The pane is given so the observer may read the
-    /// screen as it is at the moment of the key; the observer is not called again from inside itself.
-    pub fn set_input_observer(
-        &mut self,
-        observer: impl FnMut(&mut TerminalWidget, &[u8]) + 'static,
-    ) {
-        self.input_observer = Some(Box::new(observer));
-    }
-
-    pub fn clear_input_observer(&mut self) {
-        self.input_observer = None;
-    }
-
-    #[must_use]
-    pub fn has_input_observer(&self) -> bool {
-        self.input_observer.is_some()
-    }
-
     /// Called with the new columns and rows after the pane resized its source.
     pub fn set_on_resize(&mut self, callback: impl FnMut(usize, usize) + 'static) {
         self.on_resize = Some(Box::new(callback));
@@ -1929,35 +1902,16 @@ impl TerminalWidget {
 
     /// Typed bytes: back to the bottom, the selection gone, the cursor lit.
     fn typed(&mut self, bytes: &[u8]) {
-        self.typed_with(bytes, true);
-    }
-
-    fn typed_with(&mut self, bytes: &[u8], observed: bool) {
         self.scrolled = 0;
         self.selection.has = false;
         self.blink = 0.0;
         self.send(bytes);
         self.overlay_typed(bytes);
-        if observed {
-            // Taken out while it runs so it can be given the pane, and put back unless it set another
-            if let Some(mut observer) = self.input_observer.take() {
-                observer(self, bytes);
-                if self.input_observer.is_none() {
-                    self.input_observer = Some(observer);
-                }
-            }
-        }
     }
 
     /// Text sent as if it had been typed.
     pub fn type_text(&mut self, text: &str) {
         self.typed(text.as_bytes());
-    }
-
-    /// Text sent as if it had been typed, which the input observer is not told of: for what a host or a plugin writes to
-    /// the shell (what `Send` is in C#), as opposed to what the user typed.
-    pub fn type_text_quietly(&mut self, text: &str) {
-        self.typed_with(text.as_bytes(), false);
     }
 
     /// Text pasted as a paste is, between the marks of a bracketed paste when the program asked.

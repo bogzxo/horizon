@@ -2253,7 +2253,6 @@ dependencies = [
  "glam 0.34.3",
  "horizon-core",
  "horizon-hidl",
- "horizon-syntax",
  "horizon-tooling",
  "portable-pty",
 ]
