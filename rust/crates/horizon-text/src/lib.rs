@@ -2,17 +2,18 @@
 //!
 //! Ports core editor document behavior from Horizon.UI `UITextDocument`.
 
-use regex::RegexBuilder;
 use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod carets;
 mod continuing;
+mod finding;
 mod lines;
 mod tags;
 mod typing;
 pub use continuing::Continues;
+pub use finding::{Finder, literal_pattern};
 pub use lines::LetterCase;
 pub use tags::LinkedTag;
 pub use typing::{PairRules, keep_case};
@@ -47,13 +48,6 @@ pub struct FindOptions {
     pub regex: bool,
     /// What is put in is written in capitals, small letters or with a capital first like what it replaces.
     pub keep_case: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextMatch {
-    pub line: usize,
-    pub column: usize,
-    pub length: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2962,371 +2956,6 @@ impl TextDocument {
         self.preferred_column = self.grapheme_column(self.caret);
         self.last_kind = EditKind::Other;
         self.touch();
-    } // --- find/replace ---
-    fn compile_find_regex(query: &str, options: FindOptions) -> Result<regex::Regex, String> {
-        let pattern = if options.regex {
-            query.to_owned()
-        } else {
-            regex::escape(query)
-        };
-        let mut b = RegexBuilder::new(&pattern);
-        b.case_insensitive(!options.match_case);
-        b.multi_line(false);
-        b.build().map_err(|e| e.to_string())
-    }
-
-    fn is_word_char_for_find(ch: char) -> bool {
-        ch.is_alphanumeric() || ch == '_'
-    }
-
-    fn is_whole_word_match(line: &str, start: usize, end: usize) -> bool {
-        if start >= end {
-            return true;
-        }
-        let Some(first) = line[start..end].chars().next() else {
-            return true;
-        };
-        let Some(last) = line[start..end].chars().next_back() else {
-            return true;
-        };
-        let left_ok = if !Self::is_word_char_for_find(first) {
-            true
-        } else {
-            line[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !Self::is_word_char_for_find(c))
-        };
-        let right_ok = if !Self::is_word_char_for_find(last) {
-            true
-        } else {
-            line[end..]
-                .chars()
-                .next()
-                .is_none_or(|c| !Self::is_word_char_for_find(c))
-        };
-        left_ok && right_ok
-    }
-
-    fn make_regex(&mut self, query: &str, options: FindOptions) -> Option<regex::Regex> {
-        self.find_error = None;
-        match Self::compile_find_regex(query, options) {
-            Ok(r) => Some(r),
-            Err(e) => {
-                self.find_error = Some(e);
-                None
-            }
-        }
-    }
-
-    pub fn compile_find(&self, query: &str, options: FindOptions) -> Result<regex::Regex, String> {
-        Self::compile_find_regex(query, options)
-    }
-
-    pub fn regex_match_ranges_in_lines(
-        &self,
-        re: &regex::Regex,
-        whole_word: bool,
-        start_line: usize,
-        end_line_excl: usize,
-        out: &mut Vec<(TextPosition, TextPosition)>,
-    ) {
-        let last = end_line_excl.min(self.lines.len());
-        for line_idx in start_line.min(last)..last {
-            let line = &self.lines[line_idx];
-            for m in re.find_iter(line) {
-                if !whole_word || Self::is_whole_word_match(line, m.start(), m.end()) {
-                    out.push((
-                        TextPosition::new(line_idx, m.start()),
-                        TextPosition::new(line_idx, m.end()),
-                    ));
-                }
-            }
-        }
-    }
-
-    pub fn find_next_range_compiled(
-        &self,
-        re: &regex::Regex,
-        whole_word: bool,
-        from: TextPosition,
-    ) -> Option<(TextPosition, TextPosition)> {
-        if self.lines.is_empty() {
-            return None;
-        }
-        let start_line = from.line.min(self.lines.len() - 1);
-        for line_idx in start_line..self.lines.len() {
-            let line = &self.lines[line_idx];
-            let min_col = if line_idx == from.line {
-                clamp_to_char_boundary(line, from.column.min(line.len()))
-            } else {
-                0
-            };
-            for m in re.find_iter(line) {
-                if m.start() >= min_col
-                    && (!whole_word || Self::is_whole_word_match(line, m.start(), m.end()))
-                {
-                    return Some((
-                        TextPosition::new(line_idx, m.start()),
-                        TextPosition::new(line_idx, m.end()),
-                    ));
-                }
-            }
-        }
-        None
-    }
-
-    pub fn find_next_range(
-        &self,
-        query: &str,
-        options: FindOptions,
-        from: TextPosition,
-    ) -> Option<(TextPosition, TextPosition)> {
-        let re = Self::compile_find_regex(query, options).ok()?;
-        self.find_next_range_compiled(&re, options.whole_word, from)
-    }
-
-    pub fn find(&mut self, query: &str, options: FindOptions, forward: bool) -> bool {
-        let start = if forward {
-            self.selection_end()
-        } else {
-            self.selection_start()
-        };
-        self.find_from(query, options, start, forward)
-    }
-
-    pub fn find_from(
-        &mut self,
-        query: &str,
-        options: FindOptions,
-        from: TextPosition,
-        forward: bool,
-    ) -> bool {
-        let Some(re) = self.make_regex(query, options) else {
-            return false;
-        };
-        if let Some((s, e)) = self.search(&re, options.whole_word, from, forward) {
-            self.select(s, e);
-            return true;
-        }
-        let wrap_from = if forward {
-            TextPosition::default()
-        } else {
-            self.end_position()
-        };
-        if let Some((s, e)) = self.search(&re, options.whole_word, wrap_from, forward) {
-            self.select(s, e);
-            return true;
-        }
-        false
-    }
-
-    fn search(
-        &self,
-        re: &regex::Regex,
-        whole_word: bool,
-        from: TextPosition,
-        forward: bool,
-    ) -> Option<(TextPosition, TextPosition)> {
-        if self.lines.is_empty() {
-            return None;
-        }
-        let from_line = from.line.min(self.lines.len() - 1);
-        if forward {
-            for line_idx in from_line..self.lines.len() {
-                let line = &self.lines[line_idx];
-                let min_col = if line_idx == from.line {
-                    clamp_to_char_boundary(line, from.column.min(line.len()))
-                } else {
-                    0
-                };
-                for m in re.find_iter(line) {
-                    if m.start() >= min_col
-                        && (!whole_word || Self::is_whole_word_match(line, m.start(), m.end()))
-                    {
-                        return Some((
-                            TextPosition::new(line_idx, m.start()),
-                            TextPosition::new(line_idx, m.end()),
-                        ));
-                    }
-                }
-            }
-            for line_idx in 0..=from_line {
-                let line = &self.lines[line_idx];
-                let max_col = if line_idx == from.line {
-                    clamp_to_char_boundary(line, from.column.min(line.len()))
-                } else {
-                    line.len()
-                };
-                for m in re.find_iter(line) {
-                    if m.start() < max_col
-                        && m.end() <= max_col
-                        && (!whole_word || Self::is_whole_word_match(line, m.start(), m.end()))
-                    {
-                        return Some((
-                            TextPosition::new(line_idx, m.start()),
-                            TextPosition::new(line_idx, m.end()),
-                        ));
-                    }
-                }
-            }
-            None
-        } else {
-            for line_idx in (0..=from_line).rev() {
-                let line = &self.lines[line_idx];
-                let max_col = if line_idx == from.line {
-                    clamp_to_char_boundary(line, from.column.min(line.len()))
-                } else {
-                    line.len()
-                };
-                let mut last = None;
-                for m in re.find_iter(line) {
-                    if m.end() <= max_col
-                        && (!whole_word || Self::is_whole_word_match(line, m.start(), m.end()))
-                    {
-                        last = Some((m.start(), m.end()));
-                    }
-                }
-                if let Some((s, e)) = last {
-                    return Some((
-                        TextPosition::new(line_idx, s),
-                        TextPosition::new(line_idx, e),
-                    ));
-                }
-            }
-            for line_idx in (from_line..self.lines.len()).rev() {
-                let line = &self.lines[line_idx];
-                let min_col = if line_idx == from.line {
-                    clamp_to_char_boundary(line, from.column.min(line.len()))
-                } else {
-                    0
-                };
-                let mut last = None;
-                for m in re.find_iter(line) {
-                    if m.start() >= min_col
-                        && (!whole_word || Self::is_whole_word_match(line, m.start(), m.end()))
-                    {
-                        last = Some((m.start(), m.end()));
-                    }
-                }
-                if let Some((s, e)) = last {
-                    return Some((
-                        TextPosition::new(line_idx, s),
-                        TextPosition::new(line_idx, e),
-                    ));
-                }
-            }
-            None
-        }
-    }
-
-    pub fn find_all(&mut self, query: &str, options: FindOptions) -> Vec<TextMatch> {
-        let mut out = Vec::new();
-        let Some(re) = self.make_regex(query, options) else {
-            return out;
-        };
-        for (line_idx, line) in self.lines.iter().enumerate() {
-            for m in re.find_iter(line) {
-                if !options.whole_word || Self::is_whole_word_match(line, m.start(), m.end()) {
-                    out.push(TextMatch {
-                        line: line_idx,
-                        column: m.start(),
-                        length: m.end() - m.start(),
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    pub fn replacement_edits(
-        &mut self,
-        query: &str,
-        with: &str,
-        options: FindOptions,
-        scope: Option<(TextPosition, TextPosition)>,
-    ) -> Vec<TextEdit> {
-        let mut edits = Vec::new();
-        let Some(re) = self.make_regex(query, options) else {
-            return edits;
-        };
-        let (lo, hi) = scope.unwrap_or((TextPosition::default(), self.end_position()));
-        for i in lo.line..=hi.line.min(self.line_count() - 1) {
-            let line = self.line_at(i);
-            for caps in re.captures_iter(line) {
-                let m = caps.get(0).unwrap();
-                let start = TextPosition::new(i, m.start());
-                let end = TextPosition::new(i, m.end());
-                if start < lo
-                    || end > hi
-                    || (options.whole_word && !Self::is_whole_word_match(line, m.start(), m.end()))
-                {
-                    continue;
-                }
-                let text = if options.regex {
-                    let mut dst = String::new();
-                    caps.expand(with, &mut dst);
-                    dst
-                } else {
-                    with.to_owned()
-                };
-                let text = if options.keep_case { keep_case(m.as_str(), &text) } else { text };
-                edits.push(TextEdit { start, end, text });
-            }
-        }
-        edits
-    }
-    pub fn replace_all(&mut self, query: &str, with: &str, options: FindOptions) -> usize {
-        let edits = self.replacement_edits(query, with, options, None);
-        if self.apply_edits(&edits) {
-            edits.len()
-        } else {
-            0
-        }
-    }
-
-    pub fn replace_next(&mut self, query: &str, with: &str, options: FindOptions) -> bool {
-        let Some(re) = self.make_regex(query, options) else {
-            return false;
-        };
-        if self.has_selection() && self.selection_start().line == self.selection_end().line {
-            let start = self.selection_start();
-            let end = self.selection_end();
-            let line = &self.lines[start.line];
-            let matched = re
-                .captures_iter(line)
-                .find(|caps| {
-                    let m = caps.get(0).unwrap();
-                    m.start() == start.column
-                        && m.end() == end.column
-                        && (!options.whole_word
-                            || Self::is_whole_word_match(line, m.start(), m.end()))
-                })
-                .map(|caps| {
-                    let text = if options.regex {
-                        let mut dst = String::new();
-                        caps.expand(with, &mut dst);
-                        dst
-                    } else {
-                        with.to_owned()
-                    };
-                    if options.keep_case { keep_case(&caps[0], &text) } else { text }
-                });
-            if let Some(replacement) = matched {
-                self.record(EditKind::Other);
-                self.delete_raw(start, end);
-                let new_end = self.insert_raw(start, &replacement);
-                self.caret = new_end;
-                self.anchor = new_end;
-                self.preferred_column = self.grapheme_column(self.caret);
-                self.last_kind = EditKind::Other;
-                self.touch();
-                let _ = self.find(query, options, true);
-                return true;
-            }
-        }
-        let _ = self.find(query, options, true);
-        false
     } // --- multicaret ---
     fn all_carets_with_primary(&self) -> Vec<(TextSelection, bool)> {
         let mut all = Vec::with_capacity(self.extra_carets.len() + 1);
@@ -4341,16 +3970,8 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                TextMatch {
-                    line: 0,
-                    column: 4,
-                    length: 3
-                },
-                TextMatch {
-                    line: 0,
-                    column: 8,
-                    length: 3
-                }
+                (TextPosition::new(0, 4), TextPosition::new(0, 7)),
+                (TextPosition::new(0, 8), TextPosition::new(0, 11)),
             ]
         );
 
@@ -4364,11 +3985,7 @@ mod tests {
             },
         );
         assert_eq!(found.len(), 3);
-        assert!(!found.contains(&TextMatch {
-            line: 0,
-            column: 8,
-            length: 3
-        }));
+        assert!(!found.contains(&(TextPosition::new(0, 8), TextPosition::new(0, 11))));
 
         let found = d.find_all(
             r"jab\w*",
@@ -4379,11 +3996,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(found.contains(&TextMatch {
-            line: 0,
-            column: 8,
-            length: 6
-        }));
+        assert!(found.contains(&(TextPosition::new(0, 8), TextPosition::new(0, 14))));
 
         let found = d.find_all(
             "(",

@@ -2,7 +2,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key, Modifiers, Phase};
-use horizon_text::{FindOptions, TextDocument, TextPosition};
+use horizon_text::{FindOptions, Finder, TextDocument, TextPosition, literal_pattern};
 
 use crate::recalled::{self, Recall, Recalled};
 use crate::settings::LineEdit;
@@ -239,21 +239,18 @@ impl FindState {
         if !self.open || self.query.is_empty() || self.scan_complete {
             return false;
         }
-        let opts = self.options();
-        let Ok(re) = doc.compile_find(self.query.text(), opts) else {
+        let Ok(finder) = Finder::new(self.query.text(), self.options()) else {
             self.scan_complete = true;
             return false;
         };
-        let end_batch =
-            (self.scan_next_line + Self::LINES_PER_FRAME_BUDGET).min(self.scan_end_line_excl);
+        // One that goes over the ends of lines looks at the whole text, so it does that only once.
+        let end_batch = if finder.goes_over_lines() {
+            self.scan_end_line_excl
+        } else {
+            (self.scan_next_line + Self::LINES_PER_FRAME_BUDGET).min(self.scan_end_line_excl)
+        };
         let prev_len = self.matches.len();
-        doc.regex_match_ranges_in_lines(
-            &re,
-            opts.whole_word,
-            self.scan_next_line,
-            end_batch,
-            &mut self.matches,
-        );
+        doc.matches_in_lines(&finder, self.scan_next_line..end_batch, &mut self.matches);
         if self.in_selection {
             if let Some((min_pos, max_pos)) = self.selection_scope {
                 let mut i = prev_len;
@@ -295,15 +292,8 @@ impl FindState {
             }
             return;
         }
-        let opts = self.options();
-        if let Ok(re) = doc.compile_find(self.query.text(), opts) {
-            doc.regex_match_ranges_in_lines(
-                &re,
-                opts.whole_word,
-                first_line,
-                last_line_incl + 1,
-                out,
-            );
+        if let Ok(finder) = Finder::new(self.query.text(), self.options()) {
+            doc.matches_in_lines(&finder, first_line..last_line_incl + 1, out);
             if self.in_selection {
                 if let Some((min_pos, max_pos)) = self.selection_scope {
                     out.retain(|&(s, e)| s >= min_pos && e <= max_pos);
@@ -648,6 +638,15 @@ impl FindState {
                     // The box has the keyboard, so nothing it does not know may reach the text behind it.
                     key => (true, self.edit(|field| field.key(key, mods))),
                 }
+            }
+            // Several lines don't fit into the box, but a regular expression can say what they are.
+            InputEvent::Paste(text) if self.focused && self.focus == FindField::Query && text.trim_end().contains(['\n', '\r']) => {
+                let whole = self.query.is_empty() || self.query.selected_text() == self.query.text();
+                if whole {
+                    self.regex = true;
+                }
+                let pattern = if self.regex { literal_pattern(text.trim_end_matches(['\n', '\r'])) } else { text.clone() };
+                (true, self.edit(|field| field.insert(&pattern)))
             }
             InputEvent::Text(text) | InputEvent::Paste(text) if self.focused => {
                 (true, self.edit(|field| field.insert(text)))
@@ -1020,6 +1019,31 @@ mod tests {
         editor.find.replace.set_text("new");
         press(&mut editor, Key::Up);
         assert_eq!(editor.find_texts(), ("third", "other"));
+    }
+
+    /// The box has one line, so what is pasted into it with more of them becomes a regular expression.
+    #[test]
+    fn several_lines_are_pasted_as_a_regular_expression() {
+        let mut editor = CodeEditor::new("a(\n\tb);\na(\n\tb);\n");
+        editor.open_find(false);
+        editor.find.query.set_text("");
+        editor.find.regex = false;
+        let document = TextDocument::from_text("");
+        let paste = |editor: &mut CodeEditor, text: &str| {
+            let input = InputEvent::Paste(text.to_owned());
+            editor.find.handle_input(&input, Modifiers::default(), &document);
+        };
+        paste(&mut editor, "a(\r\n\tb)\r\n");
+        assert_eq!((editor.find_texts().0, editor.find.regex), (r"a\(\n\tb\)", true));
+        editor.find.sync_matches(&editor.doc);
+        assert_eq!(editor.find.matches.len(), 2);
+        assert!(editor.find.scan_complete);
+
+        // One line stays what it is.
+        editor.find.query.select_all();
+        editor.find.regex = false;
+        paste(&mut editor, "a(\n");
+        assert_eq!((editor.find_texts().0, editor.find.regex), ("a(", false));
     }
 
     /// The key for the next match works in every file, not only in the one where the search began.
