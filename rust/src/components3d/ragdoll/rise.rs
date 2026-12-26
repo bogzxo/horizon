@@ -134,6 +134,25 @@ fn seconds_between(rig: &Rig, lies: &Pose, wanted: &Pose, matrix: &Affine3A) -> 
     farthest * STEPS as f32 / GENTLE
 }
 
+/// Gives the joints above the hips the places that `like` has them in, and leaves everything else where it is. In many files
+/// the hips hang on a joint that lies on the ground. Where two poses have that one turned, the hips go a detour from one pose
+/// to the other, although they are at the same place in both: up to 40 cm for somebody who lies the other way around.
+fn hang_like(rig: &Rig, pose: &mut Pose, like: &Pose, hips: usize) {
+    let above = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
+    let chain: Vec<usize> = std::iter::successors(above(hips), |joint| above(*joint)).collect();
+    let (places, wanted) = (rig.joints_of(pose), rig.joints_of(like));
+    if chain.iter().any(|joint| wanted[*joint].matrix3.determinant().abs() < 1.0e-12) {
+        return;
+    }
+    for (joint, place) in places.iter().enumerate() {
+        if chain.contains(&joint) {
+            pose[joint] = like[joint];
+        } else if let Some(parent) = above(joint).filter(|parent| chain.contains(parent)) {
+            pose[joint] = Placement::of(&(wanted[parent].inverse() * *place));
+        }
+    }
+}
+
 /// Takes the pose of somebody who isn't limp any more over into the clip that goes with the way they lie. `None` without
 /// such a clip, and then the clips that play anyway take over at once.
 pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: bool) -> Option<Rising> {
@@ -176,10 +195,13 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
             pose[*root] = Placement::of(&(*by * pose[*root].matrix()));
         }
     };
-    let mut own = fall.pose[0].clone();
-    moved(&mut own, &seen);
     moved(&mut first, &place.matrix());
-    let seconds = seconds_between(rig, &own, &first, &after).min(LONGEST);
+    let lay = fall.pose.clone().map(|mut pose| {
+        moved(&mut pose, &seen);
+        hang_like(rig, &mut pose, &first, hips as usize);
+        pose
+    });
+    let seconds = seconds_between(rig, &lay[0], &first, &after).min(LONGEST);
     let carrier = carrier_of(world, id);
     if !world.set_world_matrix(id, after.into()) {
         return None;
@@ -188,7 +210,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     world.snap(id);
     let facing = world.entity(id)?.transform3d().filter(|_| carrier != Some(id)).map(|own| own.rotation);
     let fall = world.get_mut::<Animator3D>(id)?.fall_mut().as_mut()?;
-    fall.pose.iter_mut().for_each(|pose| moved(pose, &seen));
+    fall.pose = lay;
     let fade = fall.fade;
     fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade, holds: true, ends });
     fall.fade = fall.fade.max(seconds);
