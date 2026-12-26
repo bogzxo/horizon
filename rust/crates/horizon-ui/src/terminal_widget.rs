@@ -53,7 +53,7 @@ pub use completer::ShellCompleter;
 pub use emulator::EmulatorSource;
 pub use features::{ACTION_BLOCK_PREFIX, FeatureSettings};
 pub use ligatures::{LigatureRun, TerminalLigatures};
-pub use line::{LineKind, ShellLineColourer, TerminalLineColourer};
+pub use line::{LineKind, ShellHelp, ShellLineColourer, TerminalLineColourer};
 pub use overlays::{
     AccessibleState, FindMatch, SuggestionKind, TerminalCompleter, TerminalCompletion, clean_ghost,
     is_secret, is_secret_prompt, was_echoed,

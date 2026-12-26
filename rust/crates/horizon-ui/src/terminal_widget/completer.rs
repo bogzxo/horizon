@@ -31,15 +31,16 @@ pub struct ShellCompleter {
 
 impl ShellCompleter {
     /// A completer for a shell of this machine: `kind` is "powershell", "bash" or "cmd" (anything
-    /// else is read like bash). `tools` turns on the words after a tool (its help is run to read
-    /// them); off for a shell whose tools aren't this machine's, a WSL one. `tools_only` leaves the
-    /// commands and files to the shell itself, as PowerShell does.
+    /// else is read like bash). `tools` are the programs whose words are completed, which are run to
+    /// read their help, so there are none for a shell whose programs aren't this machine's, a WSL one.
+    /// `tools_only` leaves the commands and files to the shell itself, as PowerShell does.
     #[must_use]
-    pub fn new(kind: &str, tools: bool, tools_only: bool) -> Self {
+    pub fn new(kind: &str, tools: &[String], tools_only: bool) -> Self {
         let host: Arc<dyn IntelliSenseHost + Send + Sync> = Arc::new(SystemHost);
         let lookup = Arc::new(CommandLookup::new(kind));
         let line = ShellLine::new(kind, Arc::clone(&lookup), Arc::clone(&host));
-        let tools = tools.then(|| Arc::new(ToolCompleter::new(tool_runner())));
+        let tools = (!tools.is_empty())
+            .then(|| Arc::new(ToolCompleter::with_tools(tool_runner(), tools.iter().cloned())));
         Self {
             inner: ShellCompletion::new(line, host, tools, tools_only),
             lookup,

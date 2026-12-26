@@ -212,7 +212,7 @@ fn bridge_wakes_on_transition_and_drains_without_lost_bytes() {
 #[test]
 fn written_commands_supply_completion_without_launching_a_tool() {
     use horizon_ui::terminal_widget::{ShellCompleter, TerminalCompleter};
-    let mut c = ShellCompleter::new("bash", false, false);
+    let mut c = ShellCompleter::new("bash", &[], false);
     c.set_commands("horizon-list\nhorizon-build\n");
     let (items, start) = c.complete("horizon-bu", None);
     assert_eq!(start, 0);
