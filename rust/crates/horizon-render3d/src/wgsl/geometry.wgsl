@@ -37,14 +37,16 @@ fn heap_vec4(at: u32) -> vec4<f32> {
 }
 /// 21 bits an axis on the mesh's own grid: a vertex decodes to the same bits in every cluster and LOD.
 /// Clusters of bricks stand for far plants, see horizon-nanite/src/brick.rs. Behind the triangles of such a cluster are
-/// the start of the lattice and the size of a cell, and then 4 words for each brick: 64 cells, full or empty, its place
-/// in the lattice, and its UV a metre as half a float with the material slots of its four vertices, 4 bits each.
+/// the start of the lattice and the size of a cell, and then BRICK_WORDS for each brick: 64 cells, full or empty, its place
+/// in the lattice, its UV a metre as half a float with the material slots of its four vertices, 4 bits each, and how large its
+/// cells are drawn: one less than their side in sixteenths of a cell, 4 bits for each 2 x 2 x 2 of them, X first and then Y.
+const BRICK_WORDS = 5u;
 fn has_bricks(cluster: u32) -> bool { return !PLAIN_ONLY && (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
 fn lattice_of(cluster: u32, data: u32) -> u32 {
     return triangles_at(cluster, data) + triangle_count(cluster);
 }
-/// Of the brick with this vertex. The last of its words.
-fn brick_look(cluster: u32, data: u32, vertex: u32) -> u32 { return geometry_heap[lattice_of(cluster, data) + 4u + (vertex >> 2u) * 4u + 3u]; }
+/// Of the brick with this vertex. The fourth of its words.
+fn brick_look(cluster: u32, data: u32, vertex: u32) -> u32 { return geometry_heap[lattice_of(cluster, data) + 4u + (vertex >> 2u) * BRICK_WORDS + 3u]; }
 /// The material slot of one of a brick's vertices. Large ones have no room there, and then all four have that of the triangles.
 fn slot_in(look: u32, vertex: u32, of_triangles: u32) -> u32 {
     return select((look >> (16u + (vertex & 3u) * 4u)) & 15u, of_triangles, of_triangles >= 16u);
