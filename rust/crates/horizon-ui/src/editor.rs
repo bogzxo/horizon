@@ -925,6 +925,12 @@ impl CodeEditor {
     }
 
     pub fn open_find(&mut self, replace: bool) {
+        if self.find.open {
+            // A selection may take the place of what is in the box.
+            self.find.note(false);
+        } else {
+            self.find.go_on();
+        }
         self.find.open = true;
         self.find.focused = true;
         self.find.focus = FindField::Query;
@@ -963,6 +969,9 @@ impl CodeEditor {
         self.find.focused = false;
     }
     pub fn close_find(&mut self) {
+        if self.find.open {
+            self.find.note(false);
+        }
         self.find.open = false;
         self.find.focused = false;
         self.find.error = None;
@@ -1391,6 +1400,8 @@ impl CodeEditor {
         self.find.selection_scope =
             in_selection.then_some((self.doc.selection_start(), self.doc.selection_end()));
         self.find.invalidate_matches();
+        // It counts as a search, or a closed bar would go on with an older one instead.
+        self.find.note(false);
     }
     fn scoped_matches(&mut self) -> Vec<horizon_text::TextEdit> {
         self.doc.replacement_edits(
@@ -1448,9 +1459,11 @@ impl CodeEditor {
     }
 
     fn perform_find(&mut self, forward: bool) -> bool {
-        if self.find.query.is_empty() {
+        // A closed bar has no say in it, so the key finds here what was searched for in another file.
+        if (!self.find.open && !self.find.go_on()) || self.find.query.is_empty() {
             return false;
         }
+        self.find.note(false);
         let opts = self.find_options();
         let found = if self.find.in_selection && self.find.selection_scope.is_some() {
             let matches = self.scoped_matches();
@@ -1491,6 +1504,7 @@ impl CodeEditor {
         if self.find.query.is_empty() {
             return false;
         }
+        self.find.note(true);
         let opts = self.find_options();
         let ok = if self.find.in_selection {
             self.replace_scoped(false) > 0
@@ -1518,6 +1532,7 @@ impl CodeEditor {
         if self.find.query.is_empty() {
             return 0;
         }
+        self.find.note(true);
         let opts = self.find_options();
         let n = if self.find.in_selection {
             self.replace_scoped(true)

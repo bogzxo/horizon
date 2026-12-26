@@ -58,6 +58,7 @@ pub mod multibuffer;
 pub mod pickers;
 pub mod platform;
 pub mod prelude;
+pub mod recalled;
 pub mod rich_text;
 pub mod settings;
 pub mod skin;
