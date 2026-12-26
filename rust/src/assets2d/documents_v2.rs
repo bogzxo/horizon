@@ -96,6 +96,10 @@ impl EngineFields {
     fn takes_names(&self, _: &str) -> Result<bool, String> {
         Ok(false)
     }
+
+    fn group(&self, _: &str) -> Option<Self> {
+        None
+    }
 }
 
 #[cfg(not(feature = "scripting"))]
@@ -484,6 +488,13 @@ impl Resolved {
         {
             let of = EngineFields::of_component(in_3d, kind)?;
             refused(of, &path[1])?;
+            // The whole group would lose what the line doesn't name, and the check refuses it too.
+            if let ([component, field], Value::Object(new)) = (path, &value)
+                && of.is_some_and(|of| of.group(field).is_some())
+            {
+                let inside = new.first().map_or("name", |(name, _)| name);
+                return Err(format!("a line changes one value of a group, as in '{component}.{field}.{inside}: …'"));
+            }
             self.quoted.retain(|(component, field, _)| *component != path[0] || *field != path[1]);
             if let Some(error) = quoted.filter(|_| of.is_none()) {
                 self.quoted.push((path[0].clone(), path[1].clone(), error.to_owned()));
@@ -874,6 +885,10 @@ mod tests {
         assert_eq!(of(""), expected(0.25, 3.0));
         assert_eq!(of("Environment3D around { fog: { density: 0.5 } }"), expected(0.5, 3.0));
         assert_eq!(of("around.fog.density: 1"), expected(1.0, 3.0));
+        let whole = DocumentV2::parse("scene 3d entity Sky: sky { around.fog: { density: 1 } }").unwrap();
+        let source = "prefab 3d entity Sky { Environment3D around { fog: { density: 0.25, height: 3 } } }";
+        let error = whole.scene("level.scene.hor", |_, name| Ok((name.into(), DocumentV2::parse(source)?))).err().unwrap();
+        assert!(error.contains("one value of a group, as in 'around.fog.density: …'"), "{error}");
     }
 
     /// What the language refuses is tested where its reader is. Here it is only that a game says it with the place.
@@ -1027,19 +1042,12 @@ settings {
 
 entity World {
   Environment3D environment {
-    sky: atmosphere,
-    sky_intensity: 1,
-    gi: probes,
-    gi_intensity: 1,
-    ambient: 0x202632,
-    fog_density: 0.012,
-    fog_height: 2,
-    fog_falloff: 0.25,
-    fog_anisotropy: 0.6,
-    exposure: auto,
-    tonemap: agx,
-    bloom: true,
-    bloom_intensity: 0.25,
+    sky: { mode: atmosphere, intensity: 1 },
+    gi: { mode: probes, intensity: 1, ambient_color: 0x202632 },
+    fog: { density: 0.012, height: 2, falloff: 0.25, anisotropy: 0.6 },
+    exposure: { mode: auto },
+    bloom: { intensity: 0.25 },
+    grading: { tonemap: agx },
   },
 }
 
