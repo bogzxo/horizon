@@ -249,6 +249,8 @@ impl Body {
                 Some(Word::UpperLeg(side)) => Role::UpperLeg(side),
                 Some(Word::Hip(side)) if has(Word::UpperLeg(side)) => continue,
                 Some(Word::Hip(side)) => Role::UpperLeg(side),
+                // The mesh of a thigh is called that in some robots, which have a lower leg as well.
+                Some(Word::Leg(side)) if has(Word::UpperLeg(side)) && has(Word::LowerLeg(side)) => continue,
                 Some(Word::Leg(side)) if has(Word::UpperLeg(side)) || has(Word::Hip(side)) => Role::LowerLeg(side),
                 Some(Word::Leg(side)) => Role::UpperLeg(side),
                 Some(Word::LowerLeg(side)) => Role::LowerLeg(side),
@@ -281,7 +283,8 @@ impl Body {
                 set(Role::Finger(side, finger, number as u8), joint);
             }
         }
-        let mut spine = longest_chain(joints, &spine);
+        let backs = spine;
+        let mut spine = longest_chain(joints, &backs);
         let neck = longest_chain(joints, &neck);
         // Rigify calls the hips the first of the spine, and the neck and the head the last of it.
         if hips.is_none() {
@@ -307,6 +310,13 @@ impl Body {
                 // The arm hangs on none of them, so what is higher than the shoulder is the neck.
                 let places = at_rest(joints);
                 above.retain(|joint| places[*joint].translation.y > places[arm].translation.y);
+            }
+            if let (true, Some(chest)) = (above.is_empty(), spine.last()) {
+                // Rigify exports the neck and the head beside the back, and their names go on counting.
+                let places = at_rest(joints);
+                let is_higher = |joint: &usize| places[*joint].translation.y > places[*chest].translation.y;
+                let beside: Vec<usize> = backs.iter().copied().filter(|joint| !spine.contains(joint) && is_higher(joint)).collect();
+                above = longest_chain(joints, &beside);
             }
             if let Some((head, rest)) = above.split_last().filter(|_| neck.is_empty()) {
                 found.joints.insert(Role::Head, *head as u32);

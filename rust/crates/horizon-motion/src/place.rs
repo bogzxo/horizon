@@ -17,6 +17,8 @@ const MIRRORED: f32 = 0.04;
 const LOW: f32 = 0.12;
 /// The next joint of a limb is at least this part of its longest bone away. A shorter one belongs to the hand or the foot.
 const BONE: f32 = 0.3;
+/// Front legs are about as long as the hind legs, at least this part of it.
+const ALIKE: f32 = 0.7;
 /// Keys a second for a clip whose joints hang on others now.
 const RATE: f32 = 30.0;
 
@@ -169,7 +171,12 @@ pub(crate) fn fill(body: &mut Body, rig: &Rig) -> Vec<Role> {
             pair.iter().all(|top| bones.sole(*top) < LOW * bones.height && bones.at[*top].y - bones.low > 0.15 * bones.height && bones.leg(*top).is_some())
         };
         let long = |pair: &[usize; 2]| bones.at[pair[0]].y - bones.end(pair[0]).y;
-        if let Some(pair) = pairs.iter().filter(is_leg).max_by(|a, b| long(a).total_cmp(&long(b))) {
+        let longest = pairs.iter().filter(is_leg).map(long).fold(0.0, f32::max);
+        // On four legs those next to the hips are the hind ones, even where the front ones are longer.
+        let hips = known(body, Role::Hips);
+        let away = |pair: &[usize; 2]| hips.map_or(-long(pair), |hips| bones.at[pair[0]].distance(bones.at[hips]));
+        let legs = pairs.iter().filter(is_leg).filter(|pair| long(pair) >= ALIKE * longest);
+        if let Some(pair) = legs.min_by(|a, b| away(a).total_cmp(&away(b))) {
             for (side, top) in sides(&bones, *pair, None) {
                 set(body, Role::UpperLeg(side), Some(top));
             }
@@ -198,7 +205,8 @@ pub(crate) fn fill(body: &mut Body, rig: &Rig) -> Vec<Role> {
     if !has_both(body, Role::UpperArm) {
         let legs: Vec<usize> = legs.into_iter().flatten().collect();
         let is_arm = |pair: &&[usize; 2]| {
-            let hips = legs.first().map_or(bones.low, |leg| bones.at[*leg].y);
+            // Front legs may begin a little lower than the hind ones.
+            let hips = legs.first().map_or(bones.low, |leg| bones.at[*leg].y - 0.1 * bones.height);
             pair.iter().all(|top| !legs.contains(top) && bones.at[*top].y > hips && bones.arm(*top, false).is_some())
         };
         let wide = |pair: &[usize; 2]| bones.limb(pair[0]).windows(2).map(|two| bones.at[two[0]].distance(bones.at[two[1]])).sum::<f32>();
@@ -299,14 +307,16 @@ fn sides(bones: &Bones, [a, b]: [usize; 2], front: Option<Vec3>) -> [(Side, usiz
     if (bones.at[b] - bones.at[a]).dot(front.cross(Vec3::Y)) > 0.0 { left } else { right }
 }
 
-/// Whether a body goes on four legs: its back lies more than it stands, and what would be its hands is on the ground.
+/// Whether a body goes on four legs: its back lies more than it stands, and what would be its hands is on the ground, below
+/// its shoulders. Somebody who lies on the back in the file has them all at one height.
 pub(crate) fn has_four_legs(places: &[Vec3], body: &Body) -> bool {
     let middle = |role: fn(Side) -> Role| Some((places[body.get(role(Side::Left))?] + places[body.get(role(Side::Right))?]) * 0.5);
     let found = || {
         let (front, back, foot) = (middle(Role::UpperArm)?, middle(Role::UpperLeg)?, middle(Role::Foot)?);
         let end = middle(Role::Hand).or_else(|| middle(Role::LowerArm))?;
         let along = front - back;
-        Some(along.with_y(0.0).length() > along.y.abs() && end.y - foot.y < 0.35 * (front.y - foot.y))
+        let high = front.y - foot.y;
+        Some(along.with_y(0.0).length() > along.y.abs() && high > 0.1 * along.length() && end.y - foot.y < 0.35 * high)
     };
     found().unwrap_or(false)
 }
