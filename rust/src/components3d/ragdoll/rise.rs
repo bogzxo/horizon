@@ -37,16 +37,16 @@ pub(in crate::components3d) struct Up {
     pub fade: f32,
     /// Somebody said in the last tick that it goes on.
     pub holds: bool,
-    pub hands: [Palm; 2],
+    pub ends: [End; 4],
 }
 
-/// A hand of somebody who gets up. Empty where there is none.
+/// A hand or a foot of somebody who gets up. Empty where there is none.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(in crate::components3d) struct Palm {
-    /// The wrist first.
+pub(in crate::components3d) struct End {
+    /// The wrist or the ankle first.
     pub joints: Vec<u32>,
-    /// The arm that it is on.
-    pub arm: Option<Bends>,
+    /// The arm or the leg that it is on.
+    pub limb: Option<Bends>,
 }
 
 impl Up {
@@ -98,14 +98,17 @@ fn flat(way: Vec3) -> Vec3 {
     Vec3::new(way.x, 0.0, way.z)
 }
 
-/// The left and the right hand.
-pub(super) fn hands_of(rig: &Rig, anatomy: &Anatomy) -> [Palm; 2] {
+/// Both hands and both feet, the left one first.
+pub(super) fn hands_and_feet(rig: &Rig, anatomy: &Anatomy) -> [End; 4] {
     let joints = &anatomy.body.joints;
-    [Side::Left, Side::Right].map(|side| {
-        let Some(wrist) = joints.get(&Role::Hand(side)) else { return Palm::default() };
-        let fingers = joints.iter().filter(|(role, _)| matches!(role, Role::Finger(whose, ..) if *whose == side));
-        let joints = std::iter::once(*wrist).chain(fingers.map(|(_, joint)| *joint)).collect();
-        Palm { joints, arm: Bends::of(rig, anatomy, *wrist as usize) }
+    [Role::Hand(Side::Left), Role::Hand(Side::Right), Role::Foot(Side::Left), Role::Foot(Side::Right)].map(|end| {
+        let Some(first) = joints.get(&end) else { return End::default() };
+        let is_on_it = |role: &Role| match (end, *role) {
+            (Role::Hand(side), Role::Finger(whose, ..)) | (Role::Foot(side), Role::Toes(whose)) => side == whose,
+            _ => false,
+        };
+        let rest = joints.iter().filter(|(role, _)| is_on_it(role)).map(|(_, joint)| *joint);
+        End { joints: std::iter::once(*first).chain(rest).collect(), limb: Bends::of(rig, anatomy, *first as usize) }
     })
 }
 
@@ -147,7 +150,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let [lies, wanted] = [&fall.pose[0], &first].map(|pose| {
         rig.joints_of(pose).into_iter().map(|place| matrix * place).collect::<Vec<Affine3A>>()
     });
-    let hands = hands_of(rig, world.resources.get::<Rigs3D>()?.anatomy(&world.get::<NaniteMesh3D>(id)?.asset)?);
+    let ends = hands_and_feet(rig, world.resources.get::<Rigs3D>()?.anatomy(&world.get::<NaniteMesh3D>(id)?.asset)?);
     let hips = *lying.joints.first()?;
     let points = |places: &[Affine3A]| {
         let hips = &places[hips as usize];
@@ -187,7 +190,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let fall = world.get_mut::<Animator3D>(id)?.fall_mut().as_mut()?;
     fall.pose.iter_mut().for_each(|pose| moved(pose, &seen));
     let fade = fall.fade;
-    fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade, holds: true, hands });
+    fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade, holds: true, ends });
     fall.fade = fall.fade.max(seconds);
     let Placement { translation: at, rotation: turn, scale: size } = Placement::of(&planted);
     Some(Rising { carrier, hips, at, turn, size, facing, speed: Vec3::ZERO })

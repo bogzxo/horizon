@@ -442,7 +442,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::plan::{Limb, helps};
-    use super::rise::Palm;
+    use super::rise::End;
     use super::*;
     use crate::assets3d::AssetPath;
     use crate::components3d::{Anatomy, provide_rig};
@@ -762,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn hands_stay_over_the_ground_while_somebody_begins_to_get_up() {
+    fn hands_and_feet_stay_over_the_ground_while_somebody_begins_to_get_up() {
         fn still<T>(value: T) -> Keys<T> {
             Keys { between: Between::Linear, times: vec![0.0], values: vec![value] }
         }
@@ -777,12 +777,22 @@ mod tests {
             let turn = Quat::from_rotation_z(turn * std::f32::consts::FRAC_PI_2);
             tracks.push((named(arm) as u32, Track::Rotation(still(turn))));
         }
+        // The right leg lies turned out to the side. Then it lies behind, and goes round below the hips on the way there.
+        let mut turned_out = rig.rest();
+        turned_out[hips].translation.y = 95.0 - 80.0;
+        let mut prone = vec![(hips as u32, Track::Translation(still(Vec3::Y * (95.0 - 80.0))))];
+        let quarter = std::f32::consts::FRAC_PI_2;
+        for (leg, out) in [("LeftUpLeg", Quat::from_rotation_x(-quarter)), ("RightUpLeg", Quat::from_rotation_z(quarter))] {
+            turned_out[named(leg)].rotation = out;
+            prone.push((named(leg) as u32, Track::Rotation(still(Quat::from_rotation_x(-quarter)))));
+        }
         rig.clips.push(Clip { name: "leans".into(), seconds: 1.0, tracks });
-        let hands = rise::hands_of(&rig, &Anatomy::of(&rig));
-        assert_eq!(hands.each_ref().map(|hand| hand.joints.len()), [2, 2]);
-        let shown = |share: f32, hands: [Palm; 2]| {
-            let (clip, place) = ("leans".to_string(), [Placement::IDENTITY; 2]);
-            let up = Up { clip, time: [0.0; 2], share: [1.0; 2], place, fade: 0.2, holds: true, hands };
+        rig.clips.push(Clip { name: "prone".into(), seconds: 1.0, tracks: prone });
+        let ends = rise::hands_and_feet(&rig, &Anatomy::of(&rig));
+        assert_eq!(ends.each_ref().map(|end| end.joints.len()), [2; 4]);
+        let shown = |(lies, clip): (&Pose, &str), share: f32, ends: [End; 4]| {
+            let (clip, place) = (clip.to_string(), [Placement::IDENTITY; 2]);
+            let up = Up { clip, time: [0.0; 2], share: [1.0; 2], place, fade: 0.2, holds: true, ends };
             let mut animator = Animator3D::default();
             *animator.fall_mut() =
                 Some(Fall { pose: [lies.clone(), lies.clone()], share: [share; 2], fade: 1.0, holds: true, up: Some(up) });
@@ -791,16 +801,21 @@ mod tests {
             assert!(made.places.iter().zip(rig.joints_of(&made.pose)).all(|(is, own)| is.abs_diff_eq(own, 1.0e-4)));
             made.places.iter().map(|place| Vec3::from(place.translation)).collect::<Vec<_>>()
         };
-        let of = |places: &[Vec3]| hands.iter().flat_map(|hand| &hand.joints).map(|joint| places[*joint as usize]).collect::<Vec<_>>();
-        let lowest = |places: &[Vec3]| of(places).iter().map(|place| place.y).fold(f32::MAX, f32::min);
-        assert!(lowest(&shown(0.5, Default::default())) < -0.05, "they would go through the ground");
-        let mut last = shown(0.0, hands.clone());
-        for step in 0..=40 {
-            let now = shown(step as f32 / 40.0, hands.clone());
-            assert!(lowest(&now) > -0.002, "step {step}: a hand is at {}", lowest(&now));
-            let most = now.iter().zip(&last).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
-            assert!(most < 0.08, "step {step}: it jumped by {most} m");
-            last = now;
+        for (way, which) in [((&lies, "leans"), 0..2), ((&turned_out, "prone"), 2..4)] {
+            let all: Vec<u32> = ends[which].iter().flat_map(|end| end.joints.clone()).collect();
+            let lowest = |places: &[Vec3]| all.iter().map(|joint| places[*joint as usize].y).fold(f32::MAX, f32::min);
+            // Who lies on the belly has the toes a little lower than the ankles.
+            let floor = [0.0, 1.0].map(|share| lowest(&shown(way, share, ends.clone()))).into_iter().fold(0.0, f32::min);
+            let sunk = lowest(&shown(way, 0.5, Default::default()));
+            assert!(sunk < floor - 0.05, "{}: they would go through the ground, and are at {sunk}", way.1);
+            let mut last = shown(way, 0.0, ends.clone());
+            for step in 0..=40 {
+                let now = shown(way, step as f32 / 40.0, ends.clone());
+                assert!(lowest(&now) > floor - 0.002, "{}, step {step}: one is at {}, the ground at {floor}", way.1, lowest(&now));
+                let most = now.iter().zip(&last).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+                assert!(most < 0.08, "{}, step {step}: it jumped by {most} m", way.1);
+                last = now;
+            }
         }
     }
 
