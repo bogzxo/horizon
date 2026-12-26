@@ -53,7 +53,7 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -69,9 +69,9 @@ struct Options {
     history: Option<Duration>,
     #[cfg(feature = "scripting")]
     history_memory: Option<usize>,
-    /// Whether an editor can keep states of the game.
+    /// Whether an editor can save snapshots of the game.
     #[cfg(feature = "scripting")]
-    states: Option<bool>,
+    snapshots: Option<bool>,
     /// Whether machine code is made of the scripts.
     #[cfg(feature = "scripting")]
     code: Option<Code>,
@@ -112,7 +112,7 @@ fn options() -> Result<Option<Options>, String> {
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
     #[cfg(feature = "scripting")]
-    let (mut history, mut history_memory, mut states, mut code) = (None, None, None, None);
+    let (mut history, mut history_memory, mut snapshots, mut code) = (None, None, None, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
     let mut emit_shaders: Option<PathBuf> = None;
     let mut args = env::args_os().skip(1);
@@ -192,7 +192,7 @@ fn options() -> Result<Option<Options>, String> {
                 history_memory = Some(mb << 20);
             }
             #[cfg(feature = "scripting")]
-            "--states" => states = Some(value.parse().map_err(|_| "--states is true or false")?),
+            "--snapshots" => snapshots = Some(value.parse().map_err(|_| "--snapshots is true or false")?),
             #[cfg(feature = "scripting")]
             "--code" => code = Some(Code::parse(&value).ok_or("--code is machine or interpreted")?),
             #[cfg(feature = "scripting")]
@@ -242,7 +242,7 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         history_memory,
         #[cfg(feature = "scripting")]
-        states,
+        snapshots,
         #[cfg(feature = "scripting")]
         code,
         #[cfg(feature = "scripting")]
@@ -1098,7 +1098,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             host.limit_history(options.history_memory.unwrap_or((own.history_memory as usize).saturating_mul(1 << 20)));
         }
         if options.is_looked_into() {
-            host.allow_states(options.states.unwrap_or(own.states));
+            host.allow_states(options.snapshots.unwrap_or(own.snapshots));
             host.await_debugger(options.wait_for_debugger);
         } else if options.headless_ticks.is_none() || options.watch {
             // Nobody can go back to where a script failed, so the game goes on, also while somebody mends the script.
