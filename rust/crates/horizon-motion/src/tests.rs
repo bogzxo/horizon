@@ -361,7 +361,9 @@ fn toes_stay_on_the_ground_while_the_heel_goes_up() {
                 assert!(went.length() < 0.012, "toes {front} m in front went {went} at {time} s");
                 most = most.max(at(time, Role::Foot(side)).y - flat.y);
             }
-            assert!(most > 0.6 * front * heel(1.0).sin(), "toes {front} m in front: the ankle only went up by {most} m");
+            // The ankle goes up around the toes, and comes down a little by it, since it is above them.
+            let up = front * heel(1.0).sin() - (flat.y - first.y) * (1.0 - heel(1.0).cos());
+            assert!(most > 0.6 * up, "toes {front} m in front: the ankle only went up by {most} m of {up} m");
         }
     }
 }
