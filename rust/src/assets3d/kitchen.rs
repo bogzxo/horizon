@@ -707,9 +707,6 @@ impl Kitchen {
         if mesh.rig.is_none() && !model.clips.is_empty() {
             warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));
         }
-        if let (Some(file), Some(rig)) = (&rig, &mesh.rig) {
-            warnings.extend(rig_file.check(rig, &Anatomy::with(rig, &rig_file)).into_iter().map(|said| format!("{file}: {said}")));
-        }
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
         live.report(TEXTURES);
@@ -717,6 +714,10 @@ impl Kitchen {
         let source = name.rsplit('/').next().unwrap_or_default();
         let seen_through = SeenThrough::of(&materials, &textures);
         let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
+        // How large its bones are is only known now, and one without a size has no collider.
+        if let (Some(file), Some(rig)) = (&rig, cooked.rig()) {
+            warnings.extend(rig_file.check(rig, &Anatomy::with(rig, &rig_file)).into_iter().map(|said| format!("{file}: {said}")));
+        }
         let rig = (!rig_file.is_empty()).then(|| rig_file.write().ok()).flatten();
         let record = Record { files, mesh: id, materials, textures, warnings, rig };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
