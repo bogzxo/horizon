@@ -511,6 +511,11 @@ impl Locomotion3D {
         [a, b, c, d, e, f, g, h, i, j, k]
     }
 
+    /// The model that an entity with this component walks with: its own, or the nearest one below it that doesn't walk by itself.
+    pub fn model(world: &World, id: EntityId) -> Option<EntityId> {
+        world.get::<Self>(id).and_then(|_| model_of(world, id))
+    }
+
     fn order(&mut self, what: What) -> u32 {
         self.now.number = self.now.number.wrapping_add(1);
         let before = self.now.order.replace(Order { number: self.now.number, what });

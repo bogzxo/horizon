@@ -2263,6 +2263,46 @@ fn a_script_waits_for_a_moment_of_a_clip() {
     assert_eq!(game.host.take_output(), "");
 }
 
+/// Somebody who walks is asked in the same way, and the clip that an order plays may be on a model below.
+#[test]
+fn a_script_waits_for_a_moment_of_a_clip_that_a_figure_was_ordered_to_play() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready {
+        let guard = nodes.Guard.locomotion;
+        let plays = guard.play("Attack");
+        this.log += $"hit {await guard.animation_event("hit")} {plays.running} ";
+        this.log += $"over {await plays} ";
+        // It stands again, and that clip has nothing of this name.
+        this.log += $"again {await guard.animation_event("hit")} ";
+        guard.play("Attack");
+        let waits = guard.animation_event("hit");
+        await 5fr;
+        destroy(nodes.Guard);
+        this.log += $"gone {await waits}";
+    }
+    on fixed_tick(dt) { this.tick += 1; }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {},
+            Locomotion3D locomotion {},
+            entity Model { Animator3D animator {}, Mesh3D mesh { asset: \"assets/models/hero.glb\" } }
+         } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    let hero = AssetPath::new("assets/models/hero.glb");
+    provide_rig(&mut game.world, &hero, Some(&Arc::new(Rig { clips: clips().clips, ..doll() })));
+    let hit = ClipEvent3D { clip: "Attack".into(), name: "hit".into(), time: 0.5 };
+    provide_events(&mut game.world, &hero, &[hit].into());
+    for _ in 0..200 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "hit true true over true again false gone false");
+    assert_eq!(game.host.take_output(), "");
+}
+
 /// The floor and the clips of a figure are read while the game runs already.
 #[test]
 fn a_model_that_arrives_is_not_there_in_the_ticks_before_it() {

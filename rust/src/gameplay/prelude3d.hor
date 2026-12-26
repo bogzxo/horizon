@@ -65,6 +65,7 @@ class LocomotionView3D { public:
     func turn_to(place: dynamic, time: dynamic = null): dynamic => order_locomotion(this._entity, "turn_to", place, null, time);
     func play(clip: text, fade: dynamic = null): dynamic => order_locomotion(this._entity, "play", clip, null, fade);
     func stumble(toward: dynamic, strength: dynamic = null): dynamic => order_locomotion(this._entity, "stumble", toward, null, strength);
+    func animation_event(name: text): dynamic => wait_for_animation_event(this._entity, name);
     func trip(toward: dynamic = null): dynamic => order_locomotion(this._entity, "trip", toward, null, null);
     func fall(): dynamic => order_locomotion(this._entity, "fall", null, null, null);
     func get_up(): dynamic => order_locomotion(this._entity, "get_up", null, null, null);
@@ -121,6 +122,11 @@ class AudioView3D { public:
 }
 // Who waits for a moment of a clip, the last one first.
 var animation_events_wanted: dynamic = null;
+func wait_for_animation_event(entity: dynamic, name: text): dynamic {
+    let task = all();
+    animation_events_wanted = new { entity: entity, name: name, task: task, before: animation_events_wanted };
+    return task;
+}
 class AnimatorView3D { public:
     var _entity: dynamic = null;
     var clip: dynamic = "";
@@ -132,11 +138,7 @@ class AnimatorView3D { public:
     var _asked: dynamic = null;
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
-    func animation_event(name: text): dynamic {
-        let task = all();
-        animation_events_wanted = new { entity: this._entity, name: name, task: task, before: animation_events_wanted };
-        return task;
-    }
+    func animation_event(name: text): dynamic => wait_for_animation_event(this._entity, name);
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
     func play(clip: text, fade: dynamic = null, sync: dynamic = null) {
         if (this.playing != true) this.playing = true;

@@ -1,4 +1,4 @@
-//! `animation_event` of an `Animator3D`: who waits for a moment of a clip that has a name.
+//! `animation_event` of an `Animator3D` and a `Locomotion3D`: who waits for a moment of a clip that has a name.
 //!
 //! The animations go on in the step of the world, which lists what they came past. So whoever waits is told in front of the
 //! scripts of the next tick, as `on_animation_event` is.
@@ -14,12 +14,17 @@ const PATIENCE: u32 = 3;
 /// Somebody who waits. It belongs to the state of a game, so going back leads into the middle of it.
 #[derive(Clone)]
 pub(super) struct Awaited {
-    /// The one with the animator.
+    /// The one with the animator, or the one that walks with it.
     entity: EntityId,
     name: Text,
     task: TaskId,
     /// For how many ticks nothing has come to it.
     missed: u32,
+}
+
+/// Whose clips are meant. Somebody who walks often has the model below.
+fn animated(world: &World, entity: EntityId) -> EntityId {
+    Locomotion3D::model(world, entity).unwrap_or(entity)
 }
 
 /// Whether the animator on an entity still comes to an event with this name. A model that isn't there yet can have any.
@@ -73,8 +78,9 @@ impl GameplayHost {
             if vm.task_is_done(*task) {
                 return false;
             }
-            let has_come = passed.iter().any(|(who, which)| who == entity && which == name.as_str());
-            *missed = if has_come || comes(world, *entity, name.as_str()) { 0 } else { *missed + 1 };
+            let model = animated(world, *entity);
+            let has_come = passed.iter().any(|(who, which)| *who == model && which == name.as_str());
+            *missed = if has_come || comes(world, model, name.as_str()) { 0 } else { *missed + 1 };
             let is_over = has_come || *missed >= PATIENCE;
             if is_over {
                 vm.end_task(*task, PortableValue::Bool(has_come));
