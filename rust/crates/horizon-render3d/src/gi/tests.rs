@@ -2977,8 +2977,8 @@ struct Shown {
     most: f32,
 }
 
-/// A closed room in bright daylight, in which a bar begins to move to and fro as soon as the cover comes off. Gives every eighth frame
-/// after that, and the stage with the number of the bar.
+/// A closed room in bright daylight, in which a bar begins to move to and fro as soon as the cover comes off. That is early, as on a slow
+/// computer, when only the first few probes have light. Gives every eighth frame after that.
 fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stage, Vec<Shown>) {
     let mut paper = noon();
     paper.lamps.extend(lamp);
@@ -2992,10 +2992,12 @@ fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stag
     stage.world.views[0].settings.light_probe_faces = 6;
     stage.world.views[0].covered = true;
     let mut hidden = 0;
-    while hidden < 900 && !stage.passes.gi.has_first_light() {
+    while hidden < 900 && stage.passes.gi.field.as_ref().is_none_or(|field| field.most[1] == 0.0) {
         run(rig, &mut stage, 1);
         hidden += 1;
     }
+    let dark = stage.passes.gi.probes_dark();
+    assert!(dark > 50, "only {dark} probes are dark, so this tells nothing");
     stage.world.views[0].covered = false;
     let mut seen = vec![];
     for frame in 0..=480 {
@@ -3009,12 +3011,12 @@ fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stag
             let mean = now.iter().sum::<Vec3>() / now.len() as f32;
             seen.push(Shown { frame, dark: stage.passes.gi.probes_dark(), mean, most });
         }
-        if [0, 40, 160, 480].contains(&frame) {
+        if frame % 40 == 0 {
             lux(rig, &stage, &format!("{name}_{frame}"));
         }
     }
     stage.world.moved.clear();
-    println!("{:6} covered for {hidden} frames", rig.name);
+    println!("{:6} covered for {hidden} frames, {dark} probes dark then", rig.name);
     (stage, seen)
 }
 
