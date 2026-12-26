@@ -148,6 +148,8 @@ fn a_cutscene_that_is_skipped_or_stopped_halfway_leaves_everything_as_at_its_end
             let mut game = stage("", OPENS, if is_stopped { &more } else { "" });
             play_to(&mut game, tick - 1);
             assert!(!game.host.is_skipping(), "{what}");
+            let was_open = !game.text("said").is_empty();
+            assert_eq!(was_open, tick == 95, "{what}");
             play(&mut game, 0.0, !is_stopped);
             assert!(game.host.is_skipping(), "{what}");
             let mut skipped = 0;
@@ -159,8 +161,8 @@ fn a_cutscene_that_is_skipped_or_stopped_halfway_leaves_everything_as_at_its_end
             // The scripts have as many ticks for it as without skipping. Whoever waited has heard of it when the view is back.
             assert_eq!(bars(&game), None, "{what}");
             play(&mut game, 0.0, false);
-            // A task that is stopped is over at once, and the scene goes on to its end behind that.
-            let said = if is_stopped { "play gave false, the gate is open, " } else { "the gate is open, play gave false, " };
+            // A task that is stopped is over at once, and what the scene still has to do comes behind that.
+            let said = if is_stopped && !was_open { "play gave false, the gate is open, " } else { "the gate is open, play gave false, " };
             assert_eq!(game.text("said"), said, "{what}");
             assert_eq!(number(&game, "jumps"), 0.0, "{what}: the hero jumps with the button that skips");
             assert_eq!(set(&game), set(&whole), "{what}");
