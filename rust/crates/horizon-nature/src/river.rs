@@ -26,6 +26,10 @@ pub struct River3D {
     pub color: Color,
     /// How much foam there is where it is fast and around what lies in it, from 0 to 1.
     pub foam: f32,
+    /// Whether it digs its bed into the terrains that it flows through.
+    pub carves_terrain: bool,
+    /// Metres beside the water over which the ground goes from the edge of its bed to where it was.
+    pub bank_width: f32,
 }
 
 impl Default for River3D {
@@ -37,6 +41,8 @@ impl Default for River3D {
             visibility: 3.0,
             color: Color::rgba(0.19, 0.44, 0.41, 1.0),
             foam: 1.0,
+            carves_terrain: true,
+            bank_width: 2.0,
         }
     }
 }

@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use blake3::Hasher;
-use glam::{IVec2, Vec3};
+use glam::{Affine3, IVec2, Vec3};
 
+use super::beds::{Beds, Digger};
 use super::{AssetPath, Terrain3D};
+use crate::nature::{Path3D, River3D};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, TerrainCollider3D};
-use crate::scene::{ComponentId, EntityId, SeenChanges, World};
+use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 use crate::terrain::{Area, Heights, PIECE};
 
 /// Changes that a terrain remembers. Who has missed more looks at all of it.
@@ -34,10 +36,33 @@ pub struct TerrainHeights3D {
     /// Terrains whose files aren't read yet. Nothing changes about their entities when they are, so somebody has to remember them.
     waiting: BTreeSet<EntityId>,
     left: VecDeque<ShapeKey>,
+    rivers: Rivers,
+}
+
+/// The rivers of a world, and where they dig.
+#[derive(Default)]
+struct Rivers {
+    seen: SeenChanges,
+    rivers: Vec<EntityId>,
+    terrains: Vec<EntityId>,
+    /// The slots of all of them and of what they hang on, whose changes may move a bed.
+    slots: Vec<usize>,
+    sites: BTreeMap<AssetPath, Site>,
+}
+
+/// The terrains with the heights of one folder, each with its place, and what digs in them.
+#[derive(Clone, Default, PartialEq)]
+struct Site {
+    terrains: Vec<(TerrainLook, Affine3)>,
+    rivers: Vec<Digger>,
 }
 
 #[derive(Default)]
 struct Known {
+    /// As the files or an editor have them.
+    base: Heights,
+    beds: Beds,
+    /// The same with the beds of the rivers in them. This is what everybody sees and stands on.
     heights: Heights,
     /// Whether the files were read, or an editor has given heights before that.
     is_there: bool,
@@ -76,6 +101,19 @@ impl Known {
         self.changes.push_back((version, changed));
     }
 
+    /// Takes heights from the files or an editor. `changed` are the corners where they are others than those before.
+    fn take(&mut self, version: u64, base: &Heights, changed: Option<Area>) {
+        self.base = base.clone();
+        self.lay();
+        self.is_there = true;
+        self.note(version, changed);
+    }
+
+    fn lay(&mut self) {
+        self.heights = self.base.clone();
+        self.beds.dig(&mut self.heights);
+    }
+
     fn since(&self, seen: Option<u64>) -> Option<Area> {
         let seen = seen.filter(|seen| *seen >= self.complete)?;
         let missed = self.changes.iter().filter(|(version, _)| *version > seen);
@@ -89,9 +127,9 @@ impl TerrainHeights3D {
     pub fn sculpt(&mut self, path: &AssetPath, heights: &Heights, changed: Option<Area>) {
         self.version += 1;
         let known = self.all.entry(path.clone()).or_default();
-        let changed = known.is_there.then(|| changed.unwrap_or_else(|| known.heights.differs(heights)));
-        (known.heights, known.is_there, known.by_hand) = (heights.clone(), true, true);
-        known.note(self.version, changed);
+        let changed = known.is_there.then(|| changed.unwrap_or_else(|| known.base.differs(heights)));
+        known.take(self.version, heights, changed);
+        known.by_hand = true;
     }
 
     /// Goes by the files again, as soon as they say something else than before. Call it when they are written. Until then the
@@ -163,14 +201,100 @@ impl TerrainHeights3D {
     /// Nobody has to look at what is the same, such as a file that was written from what is shown.
     fn show(&mut self, path: &AssetPath, heights: &Heights) -> bool {
         let Some(known) = self.all.get_mut(path) else { return false };
-        let changed = known.is_there.then(|| known.heights.differs(heights));
+        let changed = known.is_there.then(|| known.base.differs(heights));
         if changed.is_some_and(|changed| changed.is_empty()) {
             return false;
         }
         self.version += 1;
-        (known.heights, known.is_there) = (heights.clone(), true);
-        known.note(self.version, changed);
+        known.take(self.version, heights, changed);
         true
+    }
+
+    /// Lets the rivers of the world dig their beds. Until one of them or a terrain has changed this only looks through what
+    /// has. Returns whether any heights are new.
+    pub(crate) fn dig(&mut self, world: &World) -> bool {
+        let digging = &mut self.rivers;
+        if !digging.look(world) {
+            return false;
+        }
+        let sites = digging.sites(world);
+        let mut is_new = false;
+        for path in digging.sites.keys().chain(sites.keys()).collect::<BTreeSet<_>>() {
+            let (old, new) = (digging.sites.get(path), sites.get(path));
+            if old == new {
+                continue;
+            }
+            let known = self.all.entry(path.clone()).or_default();
+            let beds = new.map_or_else(Beds::default, |site| Beds::of(&site.terrains, &site.rivers));
+            let changed = known.beds.area().join(&beds.area());
+            known.beds = beds;
+            if known.is_there && !changed.is_empty() {
+                known.lay();
+                self.version += 1;
+                known.note(self.version, Some(changed));
+                is_new = true;
+            }
+        }
+        digging.sites = sites;
+        is_new
+    }
+}
+
+impl Rivers {
+    /// Whether a bed may lie somewhere else than before.
+    fn look(&mut self, world: &World) -> bool {
+        let is_river = |entity: &Entity| entity.components::<River3D>().next().is_some();
+        let is_terrain = |entity: &Entity| entity.components::<Terrain3D>().next().is_some();
+        let Some(changes) = world.changes_since(&mut self.seen) else {
+            let all = |is_one: &dyn Fn(&Entity) -> bool| world.iter().filter(|(_, entity)| is_one(entity)).map(|(id, _)| id).collect();
+            (self.rivers, self.terrains) = (all(&is_river), all(&is_terrain));
+            return !self.rivers.is_empty() || !self.sites.is_empty();
+        };
+        let mut is_new = false;
+        for slot in changes {
+            is_new |= self.slots.contains(&slot);
+            let Some((id, entity)) = world.entity_in(slot) else { continue };
+            for (is_one, all) in [(is_river(entity), &mut self.rivers), (is_terrain(entity), &mut self.terrains)] {
+                if is_one && !all.contains(&id) {
+                    all.push(id);
+                    is_new = true;
+                }
+            }
+        }
+        is_new && (!self.rivers.is_empty() || !self.sites.is_empty())
+    }
+
+    /// Every folder with heights that a river digs into.
+    fn sites(&mut self, world: &World) -> BTreeMap<AssetPath, Site> {
+        self.slots.clear();
+        for all in [&mut self.rivers, &mut self.terrains] {
+            all.retain(|id| world.contains(*id));
+            all.sort_unstable();
+            for id in all.iter() {
+                let above = std::iter::successors(Some(*id), |id| world.parent_of(*id).flatten());
+                self.slots.extend(above.map(EntityId::index));
+            }
+        }
+        self.slots.sort_unstable();
+        self.slots.dedup();
+        let digs = |id: &EntityId| {
+            let river = world.entity(*id)?.enabled_components::<River3D>().next().filter(|river| river.carves_terrain)?;
+            let line = Path3D::line(world, *id).filter(|line| world.hierarchy_enabled(*id) && !line.is_closed())?;
+            let metres = [river.depth, river.rise, river.bank_width].map(|metres| if metres.is_finite() { metres.max(0.0) } else { 0.0 });
+            Some(Digger { line, depth: metres[0], rise: metres[1], banks: metres[2] })
+        };
+        let rivers: Vec<Digger> = self.rivers.iter().filter_map(digs).collect();
+        let mut sites: BTreeMap<AssetPath, Site> = BTreeMap::new();
+        if rivers.is_empty() {
+            return sites;
+        }
+        for id in &self.terrains {
+            if let Some((look, place)) = terrain_of(world, *id).zip(world.world_matrix(*id)) {
+                sites.entry(look.path.clone()).or_default().terrains.push((look, place));
+            }
+        }
+        sites.values_mut().for_each(|site| site.rivers.clone_from(&rivers));
+        sites
     }
 }
 
@@ -239,6 +363,7 @@ fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
 /// changed.
 pub(super) fn update(world: &mut World) {
     let Some(mut all) = world.resources.get_mut::<TerrainHeights3D>().map(std::mem::take) else { return };
+    all.dig(world);
     let ids = all.to_look_at(world);
     for id in ids {
         all.follow(world, id);

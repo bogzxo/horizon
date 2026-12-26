@@ -237,7 +237,7 @@ fn path() -> ComponentType<Path3D> {
 
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
-    fields!(river; float: depth, speed, rise, visibility, foam; color: color;)
+    fields!(river; float: depth, speed, rise, visibility, foam, bank_width; color: color; bool: carves_terrain;)
 }
 
 /// A list of values that are read and written one by one.
