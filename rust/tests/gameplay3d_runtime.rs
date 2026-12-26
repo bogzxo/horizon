@@ -1932,7 +1932,10 @@ fn a_script_sends_a_figure_somewhere_and_waits_for_it() {
         await 500ms;
         this.log += $"{me.agent.state == "standing"} {me.agent.goal == null}";
     }
-    func first() { this.log += $"first {await me.agent.move_to(vec3(9.0, 0.0, 9.0))} "; }
+    async func first() {
+        let there = await me.agent.move_to(vec3(9.0, 0.0, 9.0));
+        this.log += $"first {there} ";
+    }
     func on_navigation(state: text) { this.states += $"{state} "; }
 }"#,
         WALLED,

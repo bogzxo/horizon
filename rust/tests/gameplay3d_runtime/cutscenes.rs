@@ -23,7 +23,10 @@ fn script(body: &str) -> String {
     var tick: int = 0;
     var said: text = "";
     on fixed_tick(dt) {{ this.tick += 1; {body} }}
-    func begin() {{ this.said += $"play gave {{await cutscene.play(this.arrival(), skip: jump)}}"; }}
+    async func begin() {{
+        let was_through = await cutscene.play(this.arrival(), skip: jump);
+        this.said += $"play gave {{was_through}}";
+    }}
     async func arrival() {{
         await scene.Far.camera.show(fade: 500ms);
         scene.Far.camera.look_at(scene.Wolf);
@@ -79,7 +82,8 @@ fn a_cutscene_goes_on_when_a_figure_dies_on_its_way() {
         for tick in 1..=120 {
             let is_pressed = skips && tick == 80;
             game.step_with(&TickInput::default().with("jump", 0.0, is_pressed, is_pressed));
-            assert_eq!(shown(&game).0 == "Far", (30..=92).contains(&tick), "tick {tick}");
+            // The wolf leaves at the end of tick 90, and in the next one the scene is through.
+            assert_eq!(shown(&game).0 == "Far", (30..=90).contains(&tick), "tick {tick}");
         }
         assert_eq!(game.text("said"), format!("the wolf false, play gave {}", !skips));
         assert_eq!(game.host.take_output(), "");

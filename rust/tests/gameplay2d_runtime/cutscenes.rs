@@ -52,12 +52,13 @@ behaviour Stage {{
         if this.tick == {BEGINS} {{ this.begin(); }}
         {more}
     }}
-    func begin() {{
+    async func begin() {{
         let own = this.opening();
         let playing = cutscene.play(own, skip: jump, letterbox: true{options});
         this.own = own;
         this.playing = playing;
-        let was_through = await playing;
+        // Whoever waits for a task that is stopped gets a mistake, also of this one.
+        let was_through = try await playing else false;
         say($"play gave {{was_through}}");
     }}
     async func opening() {{
@@ -158,7 +159,9 @@ fn a_cutscene_that_is_skipped_or_stopped_halfway_leaves_everything_as_at_its_end
             // The scripts have as many ticks for it as without skipping. Whoever waited has heard of it when the view is back.
             assert_eq!(bars(&game), None, "{what}");
             play(&mut game, 0.0, false);
-            assert_eq!(game.text("said"), "the gate is open, play gave false, ", "{what}");
+            // A task that is stopped is over at once, and the scene goes on to its end behind that.
+            let said = if is_stopped { "play gave false, the gate is open, " } else { "the gate is open, play gave false, " };
+            assert_eq!(game.text("said"), said, "{what}");
             assert_eq!(number(&game, "jumps"), 0.0, "{what}: the hero jumps with the button that skips");
             assert_eq!(set(&game), set(&whole), "{what}");
             is_back(&mut game, &what);
@@ -186,6 +189,8 @@ fn a_cutscene_that_breaks_off_gives_everything_back() {
         let height = game.world.transform(game.entity("Gate")).unwrap().position.y;
         assert!(height < 64.0, "{what}: {height}");
         is_back(&mut game, what);
+        // A mistake that nobody waited for is told a second later.
+        play_to(&mut game, 110);
         let output = game.host.take_output();
         assert_eq!(output.matches("Task 'Stage.opening' failed").count(), usize::from(what == "a mistake"), "{what}: {output}");
     }
@@ -371,10 +376,11 @@ fn shows(body: &str) -> Game {
     var said: text = "";
     var task: Task? = null;
     on fixed_tick(dt) {{ this.tick += 1; {body} }}
-    func far() {{ let task = scene.Far.view.show(fade: 1s); this.task = task; this.said += $"far {{await task}} in {{this.tick}} "; }}
-    func near() {{ this.said += $"near {{await scene.Near.view.show(fade: 500ms, ease: out_quad)}} in {{this.tick}} "; }}
+    async func far() {{ let task = scene.Far.view.show(fade: 1s); this.task = task; this.say("far", try await task else false); }}
+    async func near() {{ this.say("near", await scene.Near.view.show(fade: 500ms, ease: out_quad)); }}
+    async func cut() {{ this.say("cut", await scene.Far.view.show()); }}
+    func say(what: text, gave: bool) {{ this.said += $"{{what}} {{gave}} in {{this.tick}} "; }}
     func hold(paused: bool) {{ let task = this.task; if task != null {{ task.paused = paused; }} }}
-    func cut() {{ this.said += $"cut {{await scene.Far.view.show()}} in {{this.tick}} "; }}
 }}
 behaviour Stage {{ }}"#
     );
@@ -398,7 +404,8 @@ fn a_camera_is_shown_at_once_or_softly() {
         assert_eq!(name, "Far");
         assert!((x - 200.0 * share).abs() < 0.01 && (zoom - 1.0 - share).abs() < 1e-3, "tick {}: {x} {zoom}, {share}", at + 1);
     }
-    assert_eq!(game.text("said"), "far true in 68 ");
+    // It is there at the end of that tick, and whoever waited goes on in front of the hook that counts the next one.
+    assert_eq!(game.text("said"), "far true in 67 ");
 }
 
 /// Somebody who shows another camera in the middle of a fade. The view may not jump, and who waited for the first one learns
@@ -429,7 +436,7 @@ fn a_fade_can_be_stopped_and_paused() {
     let seen = views(&mut game, 110);
     assert_eq!(seen[25], seen[45]);
     assert!(seen[25].1 > 10.0 && seen[25].1 < 60.0, "{:?}", seen[25]);
-    assert_eq!(game.text("said"), "far true in 98 ");
+    assert_eq!(game.text("said"), "far true in 97 ");
 }
 
 #[test]
@@ -437,7 +444,7 @@ fn a_camera_that_is_switched_off_is_not_shown() {
     let mut game = shows("if this.tick == 4 { scene.Far.view.enabled = false; } if this.tick == 6 { this.cut(); this.far(); }");
     let seen = views(&mut game, 12);
     assert!(seen.iter().all(|view| view.0 == "Near"), "{seen:?}");
-    assert_eq!(game.text("said"), "cut false in 6 far false in 7 ");
+    assert_eq!(game.text("said"), "cut false in 6 far false in 6 ");
     let said = game.host.take_output();
     assert_eq!(said, "`show`: the camera of `Far` is switched off, so nothing can be seen through it.\n");
 }
