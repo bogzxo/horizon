@@ -83,6 +83,11 @@ impl CodeEditor {
         (symbol.version == self.doc.version() && self.word_at_caret() == Some(symbol.word)).then_some(symbol)
     }
 
+    /// Every place the symbol at the caret is used at, if a language server has said so.
+    pub(super) fn symbol_places(&self) -> &[SymbolMark] {
+        self.shown_symbol().and_then(|symbol| symbol.places.as_deref()).unwrap_or_default()
+    }
+
     /// Marks the places a language server says the symbol at the caret is used at, or with `None` every place its
     /// word is written at. The marks go as soon as the caret leaves the word.
     pub fn mark_symbol(&mut self, places: Option<Vec<SymbolMark>>) {

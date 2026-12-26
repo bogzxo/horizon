@@ -1,8 +1,11 @@
 //! The two bars at the right and the bottom edge of the editor, drawn and dragged. With the minimap on,
-//! it takes the place of the upright one.
-use super::{CodeEditor, minimap_rect};
+//! it takes the place of the upright one. The upright one has marks for what is where in the text, as the minimap does.
+use super::blocks::Uneven;
+use super::{CodeEditor, LineChangeKind, minimap_rect};
+use crate::Theme;
 use horizon_core::{Rect, Vec2};
 use horizon_graphics::{Canvas, Color, Font};
+use horizon_tooling::DiagnosticSeverity;
 
 /// How wide a bar is drawn.
 const WIDTH: f32 = 4.0;
@@ -10,6 +13,10 @@ const WIDTH: f32 = 4.0;
 const REACH: f32 = 10.0;
 /// The least of its track that a thumb takes up.
 const LEAST: f32 = 0.05;
+/// The least height of a mark in the bar.
+const MARK: f32 = 2.0;
+/// More marks of a kind than this can't be told apart in a bar. Of longer lists only every so many are drawn.
+const MOST_MARKS: usize = 4_000;
 
 /// One bar, along x or along y.
 #[derive(Clone, Copy)]
@@ -71,7 +78,120 @@ pub(super) struct Held {
     grip: f32,
 }
 
+/// Where in the bar a mark is, from the edge of the window: what changed is at the text, what was found is in the middle, and what is
+/// wrong is at the edge.
+#[derive(Clone, Copy)]
+enum Lane {
+    Changed,
+    Found,
+    Wrong,
+}
+
+impl Lane {
+    fn place(self) -> (f32, f32) {
+        match self {
+            Self::Changed => (REACH, 3.0),
+            Self::Found => (7.0, 3.0),
+            Self::Wrong => (4.0, 4.0),
+        }
+    }
+}
+
+/// Finds the first row of many lines, faster than one after the other.
+enum Rows {
+    Even(Vec<Uneven>),
+    Wrapped(Vec<usize>),
+}
+
+impl Rows {
+    fn of(&self, line: usize) -> usize {
+        match self {
+            Self::Even(uneven) => {
+                let before = uneven.partition_point(|at| at.line <= line).checked_sub(1);
+                before.map_or(line, |at| {
+                    let at = &uneven[at];
+                    if line >= at.next { at.row + at.rows + line - at.next } else { at.row }
+                })
+            }
+            Self::Wrapped(rows) => rows.get(line).or(rows.last()).copied().unwrap_or(0),
+        }
+    }
+}
+
 impl CodeEditor {
+    fn rows_of_lines(&self, bounds: Rect, font: &Font) -> Rows {
+        let h = self.effective_line_height(font);
+        if !self.word_wrap {
+            return Rows::Even(self.uneven_lines(h));
+        }
+        self.ensure_wrap_counts(font, self.wrap_width(bounds, font));
+        let cache = self.cache.borrow();
+        let count = self.doc.line_count();
+        let mut rows = Vec::with_capacity(count);
+        let (mut line, mut row) = (0, 0);
+        while line < count {
+            let next = self.next_visible_line_after(line);
+            // What is folded away is where the line is that it is folded under.
+            rows.resize(next.min(count), row);
+            row += self.rows_for_visible_line(line, &cache.wrap_counts, h);
+            line = next;
+        }
+        Rows::Wrapped(rows)
+    }
+
+    /// The marks of the upright bar, the more important ones over the others.
+    fn bar_marks(&self, theme: &Theme) -> Vec<(Lane, usize, usize, Color)> {
+        fn some<T>(list: &[T]) -> impl Iterator<Item = &T> {
+            list.iter().step_by((list.len() / MOST_MARKS).max(1))
+        }
+        let mut marks = Vec::new();
+        // The colours of a host are made to lie behind text. Here they stand for themselves.
+        marks.extend(some(self.line_highlights()).map(|run| (Lane::Changed, run.line, run.count, run.color.with_alpha(0.9))));
+        marks.extend(some(self.line_changes()).map(|change| match change.kind {
+            LineChangeKind::Added => (Lane::Changed, change.line, change.count, theme.success),
+            LineChangeKind::Removed => (Lane::Changed, change.line, change.count, theme.danger),
+            LineChangeKind::Deleted => (Lane::Changed, change.line, 0, theme.danger),
+            _ => (Lane::Changed, change.line, change.count, theme.warning()),
+        }));
+        marks.extend(some(self.symbol_places()).map(|place| (Lane::Found, place.start.line, 1, theme.text.with_alpha(0.35))));
+        marks.extend(some(&self.find.matches).map(|(start, _)| (Lane::Found, start.line, 1, theme.warning())));
+        for (severity, color) in [(DiagnosticSeverity::Warning, theme.warning()), (DiagnosticSeverity::Error, theme.danger)] {
+            let wrong = self.services.diagnostics().iter().filter(|found| found.severity == severity);
+            marks.extend(wrong.take(MOST_MARKS).map(|found| (Lane::Wrong, found.range.start.line, 1, color)));
+        }
+        marks
+    }
+
+    fn paint_bar_marks(&self, canvas: &mut Canvas, bar: &Bar, (bounds, font): (Rect, &Font), theme: &Theme) {
+        for (place, color) in self.placed_marks(bar, (bounds, font), theme) {
+            canvas.fill_rect(place, color);
+        }
+    }
+
+    /// Marks that would be drawn over each other in the same colour are one.
+    fn placed_marks(&self, bar: &Bar, (bounds, font): (Rect, &Font), theme: &Theme) -> Vec<(Rect, Color)> {
+        let marks = self.bar_marks(theme);
+        if marks.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.rows_of_lines(bounds, font);
+        // A row of the text is as far down the track as the thumb is when the row is at the top of the view.
+        let scale = self.effective_line_height(font) * bar.track.height / (bounds.height + bar.max);
+        let mut placed: Vec<(Rect, Color)> = Vec::new();
+        for (lane, line, count, color) in marks {
+            let first = rows.of(line);
+            let last = if count > 1 { rows.of(line + count - 1) } else { first };
+            let (from_edge, width) = lane.place();
+            let height = ((last + 1 - first) as f32 * scale).round().max(MARK);
+            let y = (first as f32 * scale).round().min(bar.track.height - height).max(0.0);
+            let place = Rect::new(bounds.right() - from_edge, bar.track.y + y, width, height);
+            if placed.last() != Some(&(place, color)) {
+                placed.push((place, color));
+            }
+        }
+        placed
+    }
+
     fn upright_bar(&self, bounds: Rect, max: Vec2) -> Option<Bar> {
         if max.y <= 0.0 || minimap_rect(bounds, self.minimap).is_some() {
             return None;
@@ -113,15 +233,18 @@ impl CodeEditor {
         canvas: &mut Canvas,
         (bounds, font): (Rect, &Font),
         max: Vec2,
-        (track, thumb): (Color, Color),
+        theme: &Theme,
     ) {
         let bars = [
             self.upright_bar(bounds, max),
             self.level_bar(bounds, font, max),
         ];
         for bar in bars.into_iter().flatten() {
-            canvas.fill_rect(bar.track, track);
-            canvas.fill_rect(bar.thumb(self.scroll.get()), thumb);
+            canvas.fill_rect(bar.track, theme.border);
+            canvas.fill_rect(bar.thumb(self.scroll.get()), theme.muted);
+            if bar.upright {
+                self.paint_bar_marks(canvas, &bar, (bounds, font), theme);
+            }
         }
     }
 
@@ -191,6 +314,7 @@ impl CodeEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::LineChange;
     use crate::{EventCtx, Widget};
     use horizon_input::{Event, InputEvent, Modifiers, MouseButton, Phase, Pointer};
 
@@ -250,6 +374,39 @@ mod tests {
         let _ = editor.cursor(BOUNDS, bar.track.center());
         assert!(!editor.document().has_selection());
         assert_eq!(editor.document().caret().line, 0);
+    }
+
+    #[test]
+    fn a_mark_is_where_the_thumb_goes_for_its_line() {
+        let mut editor = editor();
+        editor.set_line_changes(vec![
+            LineChange { line: 100, count: 1, kind: LineChangeKind::Added },
+            LineChange { line: 200, count: 50, kind: LineChangeKind::Modified },
+        ]);
+        let (font, theme) = (Font::mono(), Theme::default());
+        let h = editor.effective_line_height(&font);
+        let marks = |editor: &CodeEditor| {
+            let bar = editor.upright_bar(BOUNDS, editor.max_scroll(BOUNDS, &font)).unwrap();
+            (bar, editor.placed_marks(&bar, (BOUNDS, &font), &theme))
+        };
+        for wrapped in [false, true] {
+            editor.set_word_wrap(wrapped);
+            let (bar, placed) = marks(&editor);
+            let [(added, green), (modified, amber)] = placed[..] else { panic!("{placed:?}") };
+            assert_eq!((green, amber), (theme.success, theme.warning()));
+            let rows = editor.first_row_of_line(BOUNDS, &font, 100);
+            let thumb = bar.thumb(Vec2::new(0.0, rows as f32 * h));
+            assert!((added.y - thumb.y).abs() < 2.0, "{added:?} {thumb:?}");
+            assert!(modified.height > added.height * 5.0, "{modified:?}");
+        }
+        editor.set_word_wrap(false);
+        let before = marks(&editor).1[1].0;
+        // What is folded above it takes no room, and what is folded away is marked at the line that stays.
+        editor.fold_lines(&[(20, 180)]);
+        let after = marks(&editor).1;
+        assert!(after[1].0.y < before.y, "{after:?}");
+        let (bar, header) = (marks(&editor).0, 20.0 * h);
+        assert!((after[0].0.y - bar.thumb(Vec2::new(0.0, header)).y).abs() < 2.0, "{after:?}");
     }
 
     #[test]

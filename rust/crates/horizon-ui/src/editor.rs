@@ -1,6 +1,6 @@
 mod blocks;
 mod completion;
-pub use blocks::BlockSpace;
+pub use blocks::{BlankRows, BlockSpace};
 mod annotations;
 mod gutter;
 mod pulse;
@@ -257,6 +257,7 @@ pub struct CodeEditor {
     click_count: u32,
     find: FindState,
     pub sticky_scroll: bool,
+    folding: bool,
     folded: Vec<(usize, usize)>,
     /// The state of the editor whose text this one shows, see `follow`.
     followed: Option<twin::Followed>,
@@ -549,6 +550,7 @@ impl CodeEditor {
             click_count: 0,
             find: FindState::default(),
             sticky_scroll: true,
+            folding: true,
             folded: Vec::new(),
             followed: None,
             external_folds_dirty: false,
@@ -1661,10 +1663,8 @@ impl CodeEditor {
     }
 
     fn fold_end_at(&self, line: usize) -> Option<usize> {
-        self.folded
-            .iter()
-            .find(|(s, _)| *s == line)
-            .map(|(_, e)| *e)
+        let at = self.folded.partition_point(|(start, _)| *start < line);
+        self.folded.get(at).filter(|(start, _)| *start == line).map(|(_, end)| *end)
     }
 
     fn collapse_range(&mut self, start: usize, end: usize) {
@@ -1683,7 +1683,7 @@ impl CodeEditor {
     }
 
     fn indent_fold_range_from(&self, line: usize) -> Option<(usize, usize)> {
-        if line >= self.doc.line_count() {
+        if line >= self.doc.line_count() || !self.folding {
             return None;
         }
         let start_indent = leading_indent(self.doc.line_at(line));
@@ -1781,8 +1781,8 @@ impl CodeEditor {
             }
         }
         let mut cache = self.cache.borrow_mut();
-        let ranges = self.read_folds(&mut cache, most);
-        let ranges = self.merge_native_folds(ranges);
+        let mut ranges = self.read_folds(&mut cache, most);
+        ranges = if self.folding { self.merge_native_folds(ranges) } else { Vec::new() };
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
         cache.folds_language = Some(self.language);
@@ -2100,18 +2100,14 @@ impl CodeEditor {
 
     fn total_visual_rows(&self, bounds: Rect, font: &Font) -> usize {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
+        if !self.word_wrap {
+            let count = self.doc.line_count();
+            let uneven = self.uneven_lines(h);
+            return uneven.last().map_or(count, |last| last.row + last.rows + count.saturating_sub(last.next)).max(1);
+        }
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
-        if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            return self.doc.line_count();
-        }
         let mut total = 0usize;
         let mut line = 0usize;
         let n = self.doc.line_count();
@@ -2124,19 +2120,21 @@ impl CodeEditor {
 
     fn first_row_of_line(&self, bounds: Rect, font: &Font, target_line: usize) -> usize {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
+        let target_line = target_line.min(self.doc.line_count().saturating_sub(1));
+        if !self.word_wrap {
+            let uneven = self.uneven_lines(h);
+            let Some(before) = uneven.partition_point(|at| at.line <= target_line).checked_sub(1).map(|at| &uneven[at]) else {
+                return target_line;
+            };
+            if target_line >= before.next {
+                return before.row + before.rows + target_line - before.next;
+            }
+            let line = before.line;
+            return before.row + self.block_counts(line, h).0 + self.predicted_above(line) + usize::from(self.has_above_lens(line));
+        }
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
-        let target_line = target_line.min(self.doc.line_count().saturating_sub(1));
-        if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            return target_line;
-        }
         let mut row = 0usize;
         let mut line = 0usize;
         while line < target_line {
@@ -2174,22 +2172,20 @@ impl CodeEditor {
         count: usize,
     ) -> (usize, Scratch<VisualRow>) {
         let h = self.effective_line_height(font);
-        let no_blocks = self.block_spaces().is_empty();
         let wrap_w = self.wrap_width(bounds, font);
         self.ensure_wrap_counts(font, wrap_w);
         let cache = self.cache.borrow();
         let mut out = Scratch::new();
-        let mut row_cursor = if !self.word_wrap
-            && self.folded.is_empty()
-            && self.lenses.is_empty()
-            && self.prediction.is_none()
-            && no_blocks
-        {
-            first_row
+        let (mut row_cursor, mut line) = if self.word_wrap {
+            (0, 0)
         } else {
-            0
+            let uneven = self.uneven_lines(h);
+            match uneven.partition_point(|at| at.row <= first_row).checked_sub(1).map(|at| &uneven[at]) {
+                None => (first_row, first_row),
+                Some(at) if first_row < at.row + at.rows => (at.row, at.line),
+                Some(at) => (first_row, at.next + first_row - at.row - at.rows),
+            }
         };
-        let mut line = row_cursor;
         let n = self.doc.line_count();
         let end_row = first_row.saturating_add(count);
 
@@ -4236,7 +4232,7 @@ impl Widget for CodeEditor {
             cache.minimap_bars = bars;
         }
 
-        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, (theme.border, theme.muted));
+        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, theme);
 
         self.paint_room(ctx);
 
