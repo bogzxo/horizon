@@ -30,8 +30,9 @@ use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
-/// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it.
-pub(super) const CARRIED: u32 = 3;
+/// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it. 4 is
+/// for rig files beside clips. In 5 a foot with its heel up stands on its toes.
+pub(super) const CARRIED: u32 = 5;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
