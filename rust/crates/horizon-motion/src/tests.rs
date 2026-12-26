@@ -819,12 +819,20 @@ fn a_bone_that_somebody_mapped_counts_before_all_others() {
 
 #[test]
 fn a_joint_that_somebody_mapped_is_nothing_else_any_more() {
-    // Without a thigh of that name the shin is taken for one.
     let [thigh, shin] = [Role::UpperLeg(Side::Right), Role::LowerLeg(Side::Right)];
     let rig = person(USUAL, |role| if role == thigh { "Thing".into() } else { mixamo(role) });
     let [thing, leg] = [joint_named(&rig, "Thing"), joint_named(&rig, &mixamo(shin))];
+    // It is called leg, and without a thigh it would be one. The other side says that it is the shin.
+    let guessed = Mapping::of(&rig, &ByHand::new());
+    assert_eq!([guessed.body.get(thigh), guessed.body.get(shin)], [Some(thing), Some(leg)]);
+    assert_eq!([guessed.by[&thigh], guessed.by[&shin]], [MappedBy::Position, MappedBy::Name]);
     let said = Mapping::of(&rig, &ByHand::from([(shin, mixamo(shin)), (thigh, "Thing".into())]));
     assert_eq!([said.body.get(thigh), said.body.get(shin)], [Some(thing), Some(leg)]);
+    // Chosen for an arm that it doesn't hang on, it isn't found as the thigh again.
+    let arm = Role::LowerArm(Side::Left);
+    let elsewhere = Mapping::of(&rig, &ByHand::from([(arm, "Thing".into())]));
+    assert_eq!((elsewhere.body.get(thigh), elsewhere.state(thigh)), (None, MappingState::Missing));
+    assert_eq!(elsewhere.doubt(arm), Some(Doubt::Beside(Role::UpperArm(Side::Left))));
     let swapped = Mapping::of(&rig, &ByHand::from([(Role::Head, mixamo(shin))]));
     assert_ne!(swapped.body.get(shin), Some(leg), "it is the head now");
 }

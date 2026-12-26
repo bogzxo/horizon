@@ -252,7 +252,8 @@ impl Body {
                 Some(Word::Hip(side)) => Role::UpperLeg(side),
                 // The mesh of a thigh is called that in some robots, which have a lower leg as well.
                 Some(Word::Leg(side)) if has(Word::UpperLeg(side)) && has(Word::LowerLeg(side)) => continue,
-                Some(Word::Leg(side)) if has(Word::UpperLeg(side)) || has(Word::Hip(side)) => Role::LowerLeg(side),
+                // What is the shin on one side is it on the other too, even if the thigh there is called something else.
+                Some(Word::Leg(side)) if SIDES.into_iter().any(|side| has(Word::UpperLeg(side)) || has(Word::Hip(side))) => Role::LowerLeg(side),
                 Some(Word::Leg(side)) => Role::UpperLeg(side),
                 Some(Word::LowerLeg(side)) => Role::LowerLeg(side),
                 Some(Word::Foot(side)) => Role::Foot(side),

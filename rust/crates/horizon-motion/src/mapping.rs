@@ -80,8 +80,10 @@ impl Mapping {
         doubts.extend(by_hand.keys().filter(|role| !said.contains_key(role)).map(|role| (*role, Doubt::Unknown)));
         body.keep_what_hangs_together(joints);
         let mut by_place = place::fill(&mut body, rig);
-        // Fill doesn't know which ones shall stay empty.
-        body.joints.retain(|role, _| said.get(role) != Some(&None));
+        // Fill doesn't know which ones shall stay empty, nor that a joint is taken which somebody chose for a place it doesn't
+        // hang at yet.
+        let is_taken = |role: &Role, joint: u32| said.iter().any(|(other, at)| other != role && *at == Some(joint));
+        body.joints.retain(|role, joint| said.get(role) != Some(&None) && !is_taken(role, *joint));
         body.keep_what_hangs_together(joints);
         by_place.retain(|role| body.joints.contains_key(role));
         let by = body.joints.iter().map(|(role, joint)| {
