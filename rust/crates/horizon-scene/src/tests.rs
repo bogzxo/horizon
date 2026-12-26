@@ -295,19 +295,37 @@ fn world_2d_for_the_fixture() -> (World, SnapshotCodecs) {
     (world, codecs)
 }
 
-/// Written by the code as it was before 3D poses. It must never be recorded again.
-const WORLD_2D_V1: &[u8] = include_bytes!("../tests/fixtures/world2d_v1.bin");
+/// Recorded with release 14, in which an entity has several tags. It is only recorded again when the magic of the format changes,
+/// with `HORIZON_WRITE_FIXTURES=1`.
+const WORLD_2D: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/world2d_v2.bin");
+
+fn recorded_2d() -> Vec<u8> {
+    std::fs::read(WORLD_2D).expect("the recorded world")
+}
 
 #[test]
 fn world_2d_snapshot_is_byte_identical() {
     let (world, codecs) = world_2d_for_the_fixture();
-    assert!(world.snapshot(&codecs).unwrap().as_bytes() == WORLD_2D_V1);
+    let snapshot = world.snapshot(&codecs).unwrap();
+    if std::env::var_os("HORIZON_WRITE_FIXTURES").is_some() {
+        std::fs::write(WORLD_2D, snapshot.as_bytes()).unwrap();
+    }
+    assert!(snapshot.as_bytes() == recorded_2d());
+}
+
+/// The format of release 13, with one tag for an entity, is told apart and not misread.
+#[test]
+fn a_snapshot_of_the_format_before_is_refused() {
+    let mut before = recorded_2d();
+    before[..8].copy_from_slice(b"HZWSNAP1");
+    let said = WorldSnapshot::from_bytes(before).err().expect("a refusal").to_string();
+    assert!(said.contains("invalid snapshot magic"), "{said}");
 }
 
 #[test]
-fn v1_snapshot_still_reads() {
+fn a_recorded_snapshot_still_reads() {
     let (made, codecs) = world_2d_for_the_fixture();
-    let recorded = WorldSnapshot::from_bytes(WORLD_2D_V1.to_vec()).unwrap();
+    let recorded = WorldSnapshot::from_bytes(recorded_2d()).unwrap();
     let mut world = World::new();
     world.identity = WorldIdentity(0x2D);
     world.restore(&recorded, &codecs).unwrap();
