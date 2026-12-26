@@ -2282,7 +2282,9 @@ mod tests {
         for cell in [0.005, 0.04] {
             let part = full(&source, cell, covers) / full(&source, cell, |_, _| true);
             println!("a third of each leaf at {cell} m fills {part}");
-            assert!((0.28..0.42).contains(&part));
+            // The shader draws every cell larger by CELL_GROWTH. Cells with holes are made smaller for that, and those of a wall aren't.
+            let least = 0.3 / (CELL_GROWTH * CELL_GROWTH);
+            assert!((least..0.42).contains(&part), "{part} at {cell} m");
         }
         assert_eq!(full(&source, 0.04, |_, _| false), 0.0);
     }
