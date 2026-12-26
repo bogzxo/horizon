@@ -1255,7 +1255,8 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     let mut after = |drawn, left, work| {
         told.waits(drawn, left, 0, false, false, 1.0);
         told.has_left(work);
-        (told.says(42).unwrap_or_default(), told.progress().fraction)
+        // The work is added up in f32, so the last digits aren't what is asked.
+        (told.says(42).unwrap_or_default(), (told.progress().fraction * 1000.0).round() / 1000.0)
     };
     assert_eq!(after(false, none, [0.0; 2]), (String::new(), 0.0));
     assert_eq!(after(false, none, [0.0; 2]).0, "Compiling shaders, 42 done. This happens once and can take up to a minute.");
