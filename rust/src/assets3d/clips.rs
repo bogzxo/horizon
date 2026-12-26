@@ -31,8 +31,8 @@ use crate::rig3d::{self, RigFile};
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
 /// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it. In 4 the file
-/// of a clip can have a rig beside it.
-pub(super) const CARRIED: u32 = 4;
+/// of a clip can have a rig beside it. In 5 a foot with its heel up stands on its toes.
+pub(super) const CARRIED: u32 = 5;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
