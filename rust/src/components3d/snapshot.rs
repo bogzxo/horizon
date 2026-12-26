@@ -22,19 +22,20 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         };
     }
     components!(
-        "nanite-mesh-3d": NaniteMesh3D,
+        "nanite-mesh-3d": Mesh3D,
         "animator-3d": Animator3D,
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
+        "breakable-3d": Breakable3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
-        "ground-3d": Ground3D,
-        "ground-layer-3d": GroundLayer3D,
+        "ground-3d": Terrain3D,
+        "ground-layer-3d": TerrainLayer3D,
         "directional-light-3d": DirectionalLight3D,
         "omni-light-3d": OmniLight3D,
         "spot-light-3d": SpotLight3D,
-        "world-environment-3d": WorldEnvironment3D,
+        "world-environment-3d": Environment3D,
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
         "plant-field-3d": PlantField3D,
@@ -50,7 +51,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "audio-source-3d": AudioSource3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
-        "step-sound-3d": StepSound3D,
+        "step-sound-3d": FootstepSound3D,
+        "walk-area-3d": WalkArea3D,
+        "walker-3d": Walker3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
@@ -59,7 +62,14 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<RagdollChanges3D>,
         decode_snapshot_state::<RagdollChanges3D>,
     )?;
+    codecs.resource("horizon.ways-3d/1", encode_snapshot_state::<Ways3D>, decode_snapshot_state::<Ways3D>)?;
+    codecs.resource(
+        "horizon.walk-changes-3d/1",
+        encode_snapshot_state::<WalkChanges3D>,
+        decode_snapshot_state::<WalkChanges3D>,
+    )?;
     // Empty between two ticks.
+    codecs.host_resource::<Walkers3D>();
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
@@ -68,6 +78,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     codecs.host_resource::<super::LookFiles3D>();
+    // Worked out from the scene. What is broken is in the components and in physics.
+    codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
     // The engine carries them out with the next frame.

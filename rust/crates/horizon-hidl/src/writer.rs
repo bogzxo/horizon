@@ -8,14 +8,16 @@ use crate::{Value, lexer::is_keyword};
 
 const INDENT: &str = "    ";
 
-/// Whether `name` can be written bare, as a variable or a key.
+/// Whether `name` can be written bare, as a variable or a key. HIDL has names of the letters `a` to `z`, digits and
+/// `_`, so any other stands in quotes.
 pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(c) if c.is_alphabetic() || c == '_' => {}
+        // The language has no other letters in a name.
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
-    chars.all(|c| c.is_alphanumeric() || c == '_') && !is_keyword(name)
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && !is_keyword(name)
 }
 
 pub(crate) fn write_value(value: &Value) -> String {

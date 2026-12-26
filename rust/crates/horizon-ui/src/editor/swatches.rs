@@ -1,9 +1,11 @@
-//! The colours written in the code (`vec(r, g, b)` in HIDL, `float4(...)` in a shader), each with a
+//! The colours written in the code (`vec(r, g, b)` in HIDL, `float4(...)` in a shader, `#rrggbb` in a style sheet), each with a
 //! small swatch after the end of its line, and the editing of one: a press on a swatch is handed to
 //! the host, which picks another colour and has the literal rewritten.
 use std::cell::RefCell;
 
-use horizon_syntax::{HidlSwatch, extract_hidl_swatches_lines, extract_shader_swatches_lines};
+use horizon_syntax::{
+    HidlSwatch, css_color_like, extract_css_swatches_lines, extract_hidl_swatches_lines, extract_shader_swatches_lines,
+};
 
 use super::*;
 use crate::Theme;
@@ -45,13 +47,14 @@ impl CodeEditor {
         found.1 = match (self.plain_text, self.language) {
             (false, Language::Hidl) => extract_hidl_swatches_lines(&lines),
             (false, Language::Wgsl | Language::Slang) => extract_shader_swatches_lines(&lines),
+            (false, Language::Css) => extract_css_swatches_lines(&lines),
             _ => Vec::new(),
         };
         found.0 = Some(key);
     }
 
     /// The colours written in the code, in the order of the text, each with a swatch at the end of
-    /// its line. The colouring is in HIDL and in the shader languages.
+    /// its line. They are in HIDL, in the shader languages and in style sheets.
     pub fn swatches(&self) -> std::cell::Ref<'_, [HidlSwatch]> {
         self.sync_swatches();
         std::cell::Ref::map(self.swatches.found.borrow(), |f| f.1.as_slice())
@@ -213,7 +216,7 @@ impl CodeEditor {
 
     /// Rewrites the colour literal of a swatch with another colour: `vec(r, g, b)` stays three
     /// channels while the colour fits (every channel at most 1) and has its alpha only when it
-    /// had one, `float4(...)` keeps its name. One edit, so one undo. False when the literal is
+    /// had one, `float4(...)` keeps its name, and a style sheet its notation. One edit, so one undo. False when the literal is
     /// no longer where the swatch said it was.
     pub fn replace_swatch_color(&mut self, swatch: &HidlSwatch, color: Color) -> bool {
         if swatch.line >= self.doc.line_count() {
@@ -224,26 +227,13 @@ impl CodeEditor {
         let Some(literal) = text.get(swatch.column..end) else {
             return false;
         };
-        let (Some(open), Some(close)) = (literal.find('('), literal.rfind(')')) else {
+        let replacement = if self.language == Language::Css {
+            css_color_like(literal, [color.r, color.g, color.b, color.a])
+        } else if let Some(new) = vector_like(literal, color) {
+            new
+        } else {
             return false;
         };
-        if close < open {
-            return false;
-        }
-        let had_alpha = literal[open + 1..close].matches(',').count() >= 3;
-        // A bare `vec(r, g, b)` only reads as a colour while every channel is at most 1.
-        let hdr = color.r.max(color.g).max(color.b) > 1.;
-        let wants_alpha = had_alpha || (hdr && literal[..open].trim() == "vec");
-        let limit = |v: f32| v.clamp(0., 16.);
-        let mut channels = vec![
-            channel(limit(color.r)),
-            channel(limit(color.g)),
-            channel(limit(color.b)),
-        ];
-        if wants_alpha {
-            channels.push(channel(color.a.clamp(0., 1.)));
-        }
-        let replacement = format!("{}({})", &literal[..open], channels.join(", "));
         if replacement == literal {
             return true;
         }
@@ -254,4 +244,19 @@ impl CodeEditor {
         });
         true
     }
+}
+
+/// `color` as the vector that `literal` is, `None` when it isn't one.
+fn vector_like(literal: &str, color: Color) -> Option<String> {
+    let (open, close) = (literal.find('(')?, literal.rfind(')')?);
+    let had_alpha = literal.get(open + 1..close)?.matches(',').count() >= 3;
+    // A bare `vec(r, g, b)` only reads as a colour while every channel is at most 1.
+    let hdr = color.r.max(color.g).max(color.b) > 1.;
+    let wants_alpha = had_alpha || (hdr && literal[..open].trim() == "vec");
+    let limit = |v: f32| v.clamp(0., 16.);
+    let mut channels = vec![channel(limit(color.r)), channel(limit(color.g)), channel(limit(color.b))];
+    if wants_alpha {
+        channels.push(channel(color.a.clamp(0., 1.)));
+    }
+    Some(format!("{}({})", &literal[..open], channels.join(", ")))
 }

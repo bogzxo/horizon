@@ -5,7 +5,7 @@ use glam::{Quat, Vec3};
 use super::{Stage, place};
 use crate::assets2d::standard_snapshot_codecs;
 use crate::components3d::*;
-use crate::nature::{Change, MadeOf, Waters, Weather, WeatherNow, change};
+use crate::nature::{Change, SurfaceType, Waters, Weather, WeatherNow, change};
 use crate::render3d::Camera;
 use crate::scene::World;
 use crate::scene3d::extract::ViewRequest3D;
@@ -16,15 +16,15 @@ const DT: f32 = 1.0 / 60.0;
 fn storm() -> Stage {
     let mut stage = Stage::new();
     let world = &mut stage.world;
-    let mut still = |at: Vec3, size: Vec3, made_of: MadeOf| {
+    let mut still = |at: Vec3, size: Vec3, made_of: SurfaceType| {
         let id = place(world, at);
-        world.add(id, Collider3D { size, made_of, ..Default::default() });
+        world.add(id, Collider3D { size, surface: made_of, ..Default::default() });
     };
-    still(Vec3::NEG_Y * 0.5, Vec3::new(80.0, 1.0, 80.0), MadeOf::Stone);
-    still(Vec3::new(-20.0, 5.0, 0.0), Vec3::new(30.0, 0.3, 80.0), MadeOf::Wood);
+    still(Vec3::NEG_Y * 0.5, Vec3::new(80.0, 1.0, 80.0), SurfaceType::Stone);
+    still(Vec3::new(-20.0, 5.0, 0.0), Vec3::new(30.0, 0.3, 80.0), SurfaceType::Wood);
     for i in 0..12 {
         let id = place(world, Vec3::new((i % 4) as f32 * 9.0 - 25.0, 0.6 + i as f32 * 0.2, (i / 4) as f32 * 6.0 - 6.0));
-        world.add(id, Collider3D { made_of: if i % 3 == 0 { MadeOf::Ice } else { MadeOf::Wood }, ..Default::default() });
+        world.add(id, Collider3D { surface: if i % 3 == 0 { SurfaceType::Ice } else { SurfaceType::Wood }, ..Default::default() });
         world.add(id, RigidBody3D { hollow: 0.98, ..Default::default() });
     }
     let pond = place(world, Vec3::new(10.0, 0.4, 20.0));
@@ -35,7 +35,12 @@ fn storm() -> Stage {
 }
 
 fn run(world: &mut World, ticks: u32) {
-    for tick in 0..ticks {
+    run_ticks(world, 0..ticks);
+}
+
+/// In the hundredth tick the wind turns and the rain eases off.
+fn run_ticks(world: &mut World, ticks: std::ops::Range<u32>) {
+    for tick in ticks {
         if tick == 100 {
             change(world, &Change { wind_direction: Some(80.0), rain: Some(0.1), ..Default::default() }, 2.0).unwrap();
         }
@@ -58,6 +63,20 @@ fn a_storm_over_a_pond_goes_the_same_way_every_time() {
     stage.world.restore(&start, &codecs).unwrap();
     run(&mut stage.world, 300);
     assert!(stage.world.snapshot(&codecs).unwrap() == end, "after going back it went another way");
+
+    // The same through what the history of a game keeps, also from a state that shares with the one before it what hasn't changed.
+    let mut room = vec![];
+    stage.world.restore(&start, &codecs).unwrap();
+    let first = stage.world.keep(&codecs, &mut room, None).unwrap();
+    run_ticks(&mut stage.world, 0..130);
+    let second = stage.world.keep(&codecs, &mut room, Some(&first)).unwrap();
+    run_ticks(&mut stage.world, 130..300);
+    assert!(stage.world.snapshot(&codecs).unwrap() == end, "keeping it changed something");
+    for (kept, tick) in [(&first, 0), (&second, 130), (&first, 0)] {
+        stage.world.go_back(kept, &codecs).unwrap();
+        run_ticks(&mut stage.world, tick..300);
+        assert!(stage.world.snapshot(&codecs).unwrap() == end, "from tick {tick} of the history it went another way");
+    }
 
     // From the beginning, with two views of it from places that move. What they see must not reach the game. It is the same
     // world, because each one has a number of its own that its snapshots name.
@@ -130,7 +149,7 @@ fn a_storm_darkens_the_land_and_thickens_the_air() {
     stage.world.add(sun, DirectionalLight3D::default());
     stage.world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_x(-0.9);
     let around = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(around, WorldEnvironment3D::default());
+    stage.world.add(around, Environment3D::default());
     run(&mut stage.world, 1);
     let dark = stage.frame();
     let (shares, clouds) = (dark.shares, dark.clouds);

@@ -1,0 +1,166 @@
+// Northstar Revenue Ops layout — open directly in Hex's visual layout designer.
+layout
+group page {
+    fill: both,
+    title_bar title_bar {
+        title: "Northstar Revenue Ops",
+        icon: "graph",
+        anchor: top,
+        fill: horizontal,
+        height: 38,
+        spacing: 6,
+        menu_bar menu_bar { text_scale: 0.14 },
+    },
+    stack body {
+        anchor: center,
+        fill: both,
+        padding: (16, 44, 16, 36),
+        spacing: 12,
+        stretch,
+        tab_strip tabs { fill: horizontal },
+        // Toolbar card
+        panel toolbar_card {
+            padding: (12, 8),
+            radius: 8,
+            stack toolbar {
+                direction: horizontal,
+                spacing: 14,
+                label region_lbl { text: "Region:", dim, text_scale: 0.13 },
+                selector region_sel {
+                    size: (180, 32),
+                    options: ["Global", "North America", "EMEA", "APAC"],
+                    value: "Global",
+                },
+                label backdrop_lbl { text: "Backdrop:", dim, text_scale: 0.13 },
+                selector backdrop_sel {
+                    size: (150, 32),
+                    options: ["Acrylic", "Mica", "MicaAlt", "Solid"],
+                    value: "Acrylic",
+                },
+                label theme_lbl { text: "Theme:", dim, text_scale: 0.13 },
+                selector theme_sel {
+                    size: (180, 32),
+                    options: ["acrylic_slate", "aero_glass", "horizon", "visual_studio", "light"],
+                    value: "acrylic_slate",
+                },
+                toggle live_toggle { label: "Live Feed", state: false },
+            },
+        },
+        // Row 1: 4 Executive KPI Cards
+        stack kpi_row {
+            direction: horizontal,
+            spacing: 12,
+            panel arr_card {
+                size: (340, 108),
+                padding: 14,
+                radius: 10,
+                stack arr_stack {
+                    spacing: 6,
+                    stretch,
+                    label arr_lbl { text: "Annual Recurring Revenue", dim, text_scale: 0.13 },
+                    readout arr_val { },
+                    badge arr_badge { },
+                },
+            },
+            panel book_card {
+                size: (340, 108),
+                padding: 14,
+                radius: 10,
+                stack book_stack {
+                    spacing: 6,
+                    stretch,
+                    label book_lbl { text: "Q4 Bookings vs Quota", dim, text_scale: 0.13 },
+                    readout book_val { },
+                    progress_bar quota_prog { size: (310, 14), progress: 0.89 },
+                },
+            },
+            panel win_card {
+                size: (340, 108),
+                padding: 14,
+                radius: 10,
+                stack win_stack {
+                    spacing: 6,
+                    stretch,
+                    label win_lbl { text: "Qualified Win Rate", dim, text_scale: 0.13 },
+                    readout win_val { },
+                    meter win_meter { size: (310, 10) },
+                },
+            },
+            panel cycle_card {
+                size: (340, 108),
+                padding: 14,
+                radius: 10,
+                stack cycle_stack {
+                    spacing: 6,
+                    stretch,
+                    label cycle_lbl { text: "Average Sales Cycle", dim, text_scale: 0.13 },
+                    readout cycle_val { },
+                    badge cycle_badge { },
+                },
+            },
+        },
+        // Row 2: Monthly Bookings Graph + Channel Mix
+        stack mid_row {
+            direction: horizontal,
+            spacing: 12,
+            panel revenue_chart_card {
+                size: (860, 196),
+                padding: 14,
+                radius: 10,
+                stack chart_stack {
+                    spacing: 8,
+                    stretch,
+                    label chart_title {
+                        text: "Monthly Bookings vs Target ($K)",
+                        bold,
+                        text_scale: 0.16,
+                    },
+                    graph monthly_graph { size: (830, 132) },
+                },
+            },
+            panel channel_mix_card {
+                size: (536, 196),
+                padding: 14,
+                radius: 10,
+                stack mix_stack {
+                    spacing: 7,
+                    stretch,
+                    label mix_title { text: "Revenue Channel Mix", bold, text_scale: 0.16 },
+                    segments channel_seg { size: (506, 16) },
+                    label ch_lbl_0 { text: "Enterprise Direct (48%)", dim, text_scale: 0.12 },
+                    meter ch_meter_0 { size: (506, 8) },
+                    label ch_lbl_1 { text: "Mid-Market (27%)", dim, text_scale: 0.12 },
+                    meter ch_meter_1 { size: (506, 8) },
+                    label ch_lbl_2 { text: "Self-Serve PLG (16%)", dim, text_scale: 0.12 },
+                    meter ch_meter_2 { size: (506, 8) },
+                    label ch_lbl_3 { text: "Channel Partners (9%)", dim, text_scale: 0.12 },
+                    meter ch_meter_3 { size: (506, 8) },
+                },
+            },
+        },
+        // Row 3: Active Pipeline Table
+        panel pipeline_card {
+            size: (1408, 360),
+            padding: 14,
+            radius: 10,
+            fill: both,
+            stack pipe_stack {
+                spacing: 8,
+                stretch,
+                fill: both,
+                stack pipe_header {
+                    direction: horizontal,
+                    spacing: 12,
+                    label pipe_title { text: "Active Pipeline", bold, text_scale: 0.16 },
+                    textbox search_box {
+                        placeholder: "Filter accounts or owners...",
+                        size: (280, 30),
+                    },
+                },
+                table pipeline_table { size: (1380, 290), fill: both },
+            },
+        },
+    },
+    notifications notifications { anchor: bottom_right, pos: (-18, 40) },
+    status_bar status_bar { anchor: bottom, fill: horizontal },
+}

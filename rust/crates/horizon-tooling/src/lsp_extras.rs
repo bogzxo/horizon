@@ -15,6 +15,8 @@
 //! [`crate::LanguageServer::offers`] with [`DOCUMENT_COLOR_PROVIDER`], [`DOCUMENT_LINK_PROVIDER`] or
 //! [`INLINE_VALUE_PROVIDER`] first.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -322,9 +324,9 @@ impl CustomRequest for InlineValueRequest {
 
 // -- HIDL ------------------------------------------------------------------------------------
 
-/// Parameters of `hidl/liveValues`. The server defines none yet (it answers `noSession` without a
-/// debug session attached), so the document is the only thing said and every other field is left to
-/// `extra`, which is sent as it is.
+/// Parameters of `hidl/liveValues`. With a document the server runs it for a moment with the pure
+/// library and answers with the values it had. Without one it answers with what a debug session told
+/// it, or with `noSession`. Every other field is left to `extra`, which is sent as it is.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveValuesParams {
@@ -343,16 +345,17 @@ impl LiveValuesParams {
     }
 }
 
-/// One live value, as the server reports it from a real debug session. The known fields are read, the
-/// rest kept.
+/// One live value, as the server reports it under its name. The known fields are read, the rest kept.
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct LiveValue {
     #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub range: Option<LspRange>,
-    #[serde(default)]
     pub value: Option<Value>,
+    /// The line it is declared in, counted from 1.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// The tick of the game it is of, when a debug session said it.
+    #[serde(default)]
+    pub tick: Option<u64>,
     #[serde(default, rename = "type")]
     pub type_name: Option<String>,
     #[serde(flatten)]
@@ -370,17 +373,29 @@ impl LiveValue {
     }
 }
 
-/// What `hidl/liveValues` answers: the values of a running session.
+/// What `hidl/liveValues` answers: every value under its name.
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveValuesResult {
-    #[serde(default)]
-    pub values: Vec<LiveValue>,
-    #[serde(default)]
-    pub tick: Option<u64>,
+    pub live_values: BTreeMap<String, LiveValue>,
 }
 
-/// `hidl/liveValues`: the values of a real HIDL debug session. Answered `noSession` while none is
-/// attached to the language server ([`is_no_session`]).
+impl LiveValuesResult {
+    /// The values in the order of their lines, those without a line at the end.
+    pub fn in_order(&self) -> Vec<(&str, &LiveValue)> {
+        let mut all: Vec<_> = self.live_values.iter().map(|(name, value)| (name.as_str(), value)).collect();
+        all.sort_by_key(|(_, value)| value.line.unwrap_or(u32::MAX));
+        all
+    }
+
+    /// The newest tick any of the values is of.
+    pub fn tick(&self) -> Option<u64> {
+        self.live_values.values().filter_map(|value| value.tick).max()
+    }
+}
+
+/// `hidl/liveValues`: the values of a HIDL document or debug session. Answered `noSession` when no
+/// document was named and no session is attached to the language server ([`is_no_session`]).
 pub struct LiveValuesRequest;
 impl CustomRequest for LiveValuesRequest {
     const METHOD: &'static str = "hidl/liveValues";

@@ -99,7 +99,7 @@ fn tiles_and_platform(hz: f32) -> Trace {
         if tick == (0.8 * hz) as usize {
             hero.jump();
         }
-        set_passes_one_way(&mut world, hero.body, (2.5..2.7).contains(&time));
+        set_ignore_one_way(&mut world, hero.body, (2.5..2.7).contains(&time));
         hero.update(&mut world, dt);
         world.step(dt);
         if tick == (2.4 * hz) as usize {

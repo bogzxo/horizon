@@ -27,7 +27,7 @@ pub struct TrailPose {
     pub tick: u64,
     pub position: Vec2,
     pub rotation: f32,
-    /// Of an entity in 3D, which has no `at` and `rotation` in 2D.
+    /// Of an entity in 3D, which has no `position` and `rotation` in 2D.
     pub space: Option<Transform3D>,
 }
 
@@ -527,7 +527,7 @@ fn block_at(
 fn writes_pose(line: &str) -> bool {
     let code = line.split("//").next().unwrap_or("");
     [
-        ".at", ".world_position", ".rotation", ".velocity", ".orientation",
+        ".position", ".world_position", ".rotation", ".velocity", ".orientation",
     ]
         .iter()
         .any(|member| {
@@ -550,14 +550,14 @@ mod tests {
 
     #[test]
     fn finds_assignments_to_the_pose_only() {
-        assert!(writes_pose("me.at = me.at + (1, 0);"));
+        assert!(writes_pose("me.position = me.position + (1, 0);"));
         assert!(writes_pose("    body.velocity.x += 4;"));
-        assert!(writes_pose("me.pose.at = (0, 0);"));
-        assert!(writes_pose("nodes.Pivot.transform.at = vec3(0.0, 1.0, 0.0);"));
+        assert!(writes_pose("me.pose.position = (0, 0);"));
+        assert!(writes_pose("nodes.Pivot.transform.position = vec3(0.0, 1.0, 0.0);"));
         assert!(writes_pose("me.transform.orientation = turned;"));
         assert!(writes_pose("me.body.velocity.z -= 1.0;"));
         assert!(!writes_pose("let q = me.transform.orientation;"));
-        assert!(!writes_pose("if (me.at == (0, 0)) {}"));
+        assert!(!writes_pose("if (me.position == (0, 0)) {}"));
         assert!(!writes_pose("let x = me.rotation; // me.rotation = 1"));
     }
 

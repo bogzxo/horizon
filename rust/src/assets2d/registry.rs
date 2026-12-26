@@ -1087,7 +1087,6 @@ fn ambiguous(wanted: &str, names: &[String]) -> String {
 #[derive(Default)]
 pub struct Registry {
     components: Vec<Box<dyn Registered>>,
-    component_aliases: Vec<(String, String)>,
     layers: Option<Rc<[String]>>,
 }
 
@@ -1186,33 +1185,13 @@ impl Registry {
         }))
     }
 
-    /// Adds a short spelling for a registered component type.
-    pub fn component_alias(
-        &mut self,
-        alias: impl Into<String>,
-        full_name: impl Into<String>,
-    ) -> &mut Self {
-        let alias = alias.into();
-        let full_name = full_name.into();
-        if let Some((_, entry)) = self.component_aliases.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(&alias)) {
-            *entry = full_name;
-        } else {
-            self.component_aliases.push((alias, full_name));
-        }
-        self
-    }
-
     fn component_index(&self, type_name: &str) -> Result<usize, ResolveError> {
-        let name = self.component_aliases.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(type_name))
-            .map_or(type_name, |(_, full_name)| full_name);
-        resolve(self.components.iter().map(|c| c.full_name()), name)
+        resolve(self.components.iter().map(|c| c.full_name()), type_name)
     }
 
     /// What a document calls a component type: `Sprite2D`, say, and not its full name.
     pub(crate) fn written_name<'a>(&'a self, type_name: &'a str) -> &'a str {
-        let Ok(full) = self.resolve_component(type_name) else { return type_name };
-        let mut aliases = self.component_aliases.iter();
-        aliases.find(|(_, name)| name == full).map_or_else(|| short_of(full), |(alias, _)| alias)
+        self.resolve_component(type_name).map_or(type_name, short_of)
     }
 
     /// Whether a property is one of a few names or a layer, which documents write without quotes.

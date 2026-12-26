@@ -27,8 +27,8 @@ Measured directly on `C:\Users\bogdan\AppData\Local\HorizonCompare2D\desktop-202
 
 | Element | C# measured | C# formula prediction | Old Rust measured | Old Rust prediction |
 | --- | --- | --- | --- | --- |
-| `Annual Recurring Revenue` (`text_scale: 0.13`, `dashboard.hor:41`) | `w = 129 px`, solved Inter `em = 10.20 px` (`78.46 * 0.13`) | `10.314 px` (`79.34 * 0.13`, width `129.75 px`) | `w = 156 px`, solved Inter `em = 12.40 px` (`95.38 * 0.13`) | `12.480 px` (`96.00 * 0.13`, width `156.50 px`) |
-| `Monthly Bookings vs Target ($K)` (`text_scale: 0.16`, `dashboard.hor:68`) | (clipped/merged in auto-scan box) | `12.695 px` (`79.34 * 0.16`) | `w = 237 px`, solved Inter `em = 15.20 px` (`95.00 * 0.16`) | `15.360 px` (`96.00 * 0.16`) |
+| `Annual Recurring Revenue` (`text_scale: 0.13`, `dashboard.layout.hor:41`) | `w = 129 px`, solved Inter `em = 10.20 px` (`78.46 * 0.13`) | `10.314 px` (`79.34 * 0.13`, width `129.75 px`) | `w = 156 px`, solved Inter `em = 12.40 px` (`95.38 * 0.13`) | `12.480 px` (`96.00 * 0.13`, width `156.50 px`) |
+| `Monthly Bookings vs Target ($K)` (`text_scale: 0.16`, `dashboard.layout.hor:68`) | (clipped/merged in auto-scan box) | `12.695 px` (`79.34 * 0.16`) | `w = 237 px`, solved Inter `em = 15.20 px` (`95.00 * 0.16`) | `15.360 px` (`96.00 * 0.16`) |
 | `$4.82M ARR` readout (`text_scale: 0.24`, `unit_scale: 0.13`) | `w = 93 px` | `19.04 px` / `10.31 px` | `w = 93 px` | Compensated by `examples/sales_dashboard.rs:217-218` (`* 80.`) |
 
 Note on `comparisons.md` section 15's `9.4 px` (`72.3 * 0.13`): independent re-measurement of the actual `Annual Recurring Revenue` ink box in the C# half gives `w = 129 px` (`em = 10.20 px`, `78.46 * 0.13`), matching `96 * (2048 / 2478) = 79.34` within 1 px rounding. There is no 72 DPI factor in C# `Horizon.UI`.

@@ -1,6 +1,6 @@
 use crate::{Language, SyntaxKind, SyntaxSpan, push_span, split_lines};
 
-/// A color literal written into HIDL or shader code (`vec(r, g, b, a)` / `float4(...)`),
+/// A color literal written into HIDL, shader code or a style sheet (`vec(r, g, b, a)`, `float4(...)`, `#rrggbb`),
 /// used by the editor to render an inline color swatch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HidlSwatch {

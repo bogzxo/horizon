@@ -18,7 +18,7 @@ use glam::Affine3;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, CharacterBody3D, DirectionalLight3D, PlantField3D, LightProbeVolume3D, OmniLight3D,
     ParticleEmitter3D,
-    ReflectionProbe3D, SpotLight3D, WorldEnvironment3D,
+    ReflectionProbe3D, SpotLight3D, Environment3D,
 };
 use crate::nature::{River3D, Water3D, Weather};
 use crate::scene::{EntityId, SeenChanges};
@@ -137,7 +137,7 @@ pub(super) fn is_listed(kind: TypeId) -> bool {
         || kind == TypeId::of::<ParticleEmitter3D>()
         || kind == TypeId::of::<AudioSource3D>()
         || kind == TypeId::of::<AudioListener3D>()
-        || kind == TypeId::of::<WorldEnvironment3D>()
+        || kind == TypeId::of::<Environment3D>()
         || kind == TypeId::of::<Weather>()
         || kind == TypeId::of::<Water3D>()
         || kind == TypeId::of::<River3D>()

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+use std::sync::Arc;
 
 use glam::Affine3A;
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,12 @@ use super::key::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
 #[cfg(not(target_arch = "wasm32"))]
 use super::CACHE_DIRECTORY;
-use super::{AssetPath, CookId, CookedMesh, MeshSource};
+use super::{AssetPath, CookId, CookedMesh, MeshSource, PiecesOf};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::csg::BlockTree;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, PlantSway};
+use crate::rig3d::RigFile;
 
 /// Its place in the project of the finished game, beside the cooked files.
 pub const PACKED_INDEX: &str = "packed.json";
@@ -31,6 +33,9 @@ pub struct PackedIndex {
     /// By their keys.
     blocks: Vec<(BlockKey, PackedMesh)>,
     cuts: Vec<(BlockTree, PackedMesh)>,
+    /// What things break into.
+    #[serde(default)]
+    pieces: Vec<(PiecesOf, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
     light: Vec<PackedLight>,
@@ -68,6 +73,16 @@ pub(super) struct PackedMesh {
     pub mesh: CookId,
     pub materials: Vec<Option<ImportedMaterial>>,
     pub textures: Vec<PackedTexture>,
+    /// The text of the file beside the model with what somebody changed about its rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig: Option<String>,
+}
+
+impl PackedMesh {
+    pub fn rig_file(&self) -> Option<Arc<RigFile>> {
+        // It was written by this engine, so there is nothing to say about it.
+        self.rig.as_ref().and_then(|text| RigFile::read(text).ok()).map(Arc::new)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +161,8 @@ impl PackedIndex {
 
     pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
-        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
+        let rig = cooked.rig_file.as_ref().and_then(|file| file.write().ok());
+        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig };
         match source {
             MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
             MeshSource::Block(spec) => {
@@ -156,6 +172,7 @@ impl PackedIndex {
                 }
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
+            MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
         }
     }
 
@@ -195,6 +212,9 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => {
                 return self.cuts.iter().find(|(other, _)| other.is_like(tree)).map(|(_, mesh)| mesh);
+            }
+            MeshSource::Pieces(pieces) => {
+                return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);

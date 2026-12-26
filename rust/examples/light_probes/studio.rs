@@ -103,7 +103,7 @@ pub fn run() -> Outcome<()> {
             for (asset, place) in &parts {
                 let (scale, rotation, position) = (whole * *place).to_scale_rotation_translation();
                 let id = spawn(&mut world, asset.as_str(), Transform3D { position, rotation, scale });
-                world.add(id, NaniteMesh3D { asset: asset.clone(), cast_shadows: !model.backdrop, ..Default::default() });
+                world.add(id, Mesh3D { asset: asset.clone(), cast_shadows: !model.backdrop, ..Default::default() });
             }
         }
     }
@@ -125,7 +125,7 @@ pub fn run() -> Outcome<()> {
     let shining = DirectionalLight3D { illuminance: hour.sun_lux, cast_shadows: hour.sun_shadows, ..Default::default() };
     world.add(sun, shining);
     let surroundings = spawn(&mut world, "surroundings", Transform3D::default());
-    world.add(surroundings, WorldEnvironment3D::default());
+    world.add(surroundings, Environment3D::default());
     let boxes: Vec<_> = volumes
         .iter()
         .map(|v| {
@@ -164,7 +164,7 @@ pub fn run() -> Outcome<()> {
             let projection = Projection3D::Perspective { fov: shot.fov };
             studio.camera = Camera { position: shot.from, rotation: towards(shot.to - shot.from), projection, near: 0.05 };
             let fill = hour.fill(show.room.as_ref(), shot.from);
-            if let Some(environment) = studio.world.get_mut::<WorldEnvironment3D>(surroundings) {
+            if let Some(environment) = studio.world.get_mut::<Environment3D>(surroundings) {
                 // What the show has in the place of light that bounces is another one in the room, and there the probes know it.
                 let ambient = if probes { hour.fill(show.room.as_ref(), Vec3::splat(1.0e4)).ambient } else { fill.ambient };
                 *environment = look(hour, Fill { ev: fill.ev + shot.ev, ambient, ..fill }, probes);
@@ -203,10 +203,10 @@ pub fn run() -> Outcome<()> {
     Ok(())
 }
 
-fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
+fn look(light: &Light, fill: Fill, probes: bool) -> Environment3D {
     let strongest = fill.ambient.max_element();
     let ambient = fill.ambient / strongest.max(1e-6);
-    WorldEnvironment3D {
+    Environment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         ambient_intensity: strongest * std::f32::consts::PI,
         gi: match probes {

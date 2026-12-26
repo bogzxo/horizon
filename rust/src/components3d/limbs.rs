@@ -2,6 +2,7 @@
 //! that reaches for it. All of it is worked out once a tick, after physics, and a frame goes from one tick to the next.
 
 use glam::{Affine3A, BVec3, Quat, Vec3};
+use horizon_motion::{Role, Side};
 use serde::{Deserialize, Serialize};
 
 use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Collider3D, Filter, Physics3D, RigidBody3D, place};
@@ -10,7 +11,7 @@ use crate::scene::{Component, Context, EntityId, World};
 
 use crate::assets3d::AssetPath;
 
-use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Poses, Rigs3D, attach_to_bone};
+use super::{Anatomy, Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
 
 /// Seconds in which a bone begins and ends to do what a script wants of it.
 const EASE: f32 = 0.2;
@@ -31,6 +32,8 @@ const EDGE: f32 = 0.03;
 const MOST_BACK: f32 = 0.6;
 /// How much of it stays free in front of a step.
 const FREE: f32 = 0.05;
+/// Seconds in which a figure that lands or jumps begins and ends to keep its soles out of the ground.
+const LANDS: f32 = 0.1;
 /// A foot this much of [`IN_THE_AIR`] above the ground is on its way, and goes up.
 const SWINGS: f32 = 0.3;
 
@@ -42,23 +45,24 @@ const SWINGS: f32 = 0.3;
 /// The clips are made for flat ground at the height of the entity. In the air the feet are as in the clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FootPlacement3D {
-    /// The bone of the left ankle, by its name in the file of the model. Without one it is looked for by the usual names.
+    /// The bone of the left ankle, by its name in the file of the model. Without one it is looked for by the usual names, and by where
+    /// it lies. A model with four legs has none unless it is named here.
     pub left: String,
     /// The bone of the right ankle.
     pub right: String,
     /// How far above and below its own height the ground may be, in metres.
-    pub reach: f32,
+    pub max_offset: f32,
     /// How fast a foot finds its height. 15 is usual, and half of it takes twice as long.
     pub speed: f32,
     /// How much a foot is laid on a slope, from 0 for as in the clip to 1.
-    pub tilt: f32,
+    pub slope_weight: f32,
     /// The layers of the colliders it stands on.
     pub layer: u32,
 }
 
 impl Default for FootPlacement3D {
     fn default() -> Self {
-        Self { left: String::new(), right: String::new(), reach: 0.4, speed: 15.0, tilt: 1.0, layer: ALL_LAYERS }
+        Self { left: String::new(), right: String::new(), max_offset: 0.4, speed: 15.0, slope_weight: 1.0, layer: ALL_LAYERS }
     }
 }
 
@@ -96,9 +100,9 @@ pub(super) fn ask(ctx: &mut Context<'_>, dt: f32, feet: bool) {
 pub(super) enum Aim {
     /// Turned beside what the clip does, about the axes of the model.
     Turn(Quat),
-    /// Its model looks along -Z, and this turns it to a place in the world.
+    /// What looks where its model does at rest is turned to a place in the world.
     Look(Vec3),
-    /// The bone is at a place in the world, and the two above it bend for it.
+    /// The bone is at a place in the world, and the limb that it ends bends for it.
     Reach(Vec3),
 }
 
@@ -113,16 +117,41 @@ struct Hold {
     turn: [Quat; 2],
     place: [Vec3; 2],
     joint: Option<u32>,
+    /// The limb that it ends, for one that reaches.
+    limb: Option<Bends>,
+}
+
+/// A limb that turns at one joint and bends at another, so that its end comes to a place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Bends {
+    top: u32,
+    middle: u32,
+    end: u32,
+    /// What it bends about when it is straight, in the space of the model.
+    about: Vec3,
+}
+
+impl Bends {
+    /// `None` for a bone that has no two above it.
+    pub fn of(rig: &Rig, anatomy: &Anatomy, end: usize) -> Option<Self> {
+        let [top, middle] = anatomy.above(rig, end)?.map(|joint| joint as u32);
+        // A knee bends to the front, and an elbow to the back.
+        let about = if anatomy.is_knee(middle as usize) { anatomy.left() } else { -anatomy.left() };
+        Some(Self { top, middle, end: end as u32, about })
+    }
 }
 
 /// All heights in the units of the model.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Foot {
     joint: u32,
+    leg: Bends,
     /// Height of the joint at rest.
     rest: f32,
     /// The tip of the toes seen from the joint, at rest as high as the joint is. Zero if nobody can tell.
     tip: Vec3,
+    /// The ends of its sole in front and behind, seen from the joint.
+    sole: [Vec3; 2],
     /// Of the ground under it, from where the body would be without the jerk of a step.
     ground: f32,
     /// How far it is above the place in the clip. Now, and one tick before.
@@ -138,6 +167,8 @@ struct Feet {
     hips: Option<u32>,
     each: [Foot; 2],
     low: f32,
+    /// How much of a tick on the ground there is, from 0 in the air to 1.
+    stood: f32,
     /// How far the body is above its place in the clip. Now, and one tick before.
     sink: [f32; 2],
 }
@@ -180,6 +211,7 @@ impl Limbs {
                 turn: [Quat::IDENTITY; 2],
                 place: [Vec3::ZERO; 2],
                 joint: None,
+                limb: None,
             }),
         }
     }
@@ -208,19 +240,18 @@ impl Limbs {
             }
             for (foot, was) in feet.each.iter().zip(was) {
                 let joint = foot.joint as usize;
-                // A knee bends forwards, so the axis is to the left.
                 let moved = foot.shift[1].lerp(foot.shift[0], alpha) + Vec3::Y * between(&foot.lift);
-                body.reach(joint, Vec3::from(was.translation) + moved, Vec3::NEG_X);
+                body.reach(&foot.leg, Vec3::from(was.translation) + moved);
                 // The shin has taken the foot along.
                 let wanted = foot.tilt[1].slerp(foot.tilt[0], alpha) * turn_of(&was);
                 body.turn(joint, wanted * body.turn_at(joint).inverse());
             }
         }
         for (hold, joint) in holds().filter(|(hold, _)| matches!(hold.aim, Aim::Reach(_))) {
+            let Some(limb) = &hold.limb else { continue };
             let is = body.place_at(joint);
             let goal = hold.place[1].lerp(hold.place[0], alpha);
-            // An elbow bends the other way.
-            body.reach(joint, is.lerp(goal, smooth(between(&hold.share))), Vec3::X);
+            body.reach(limb, is.lerp(goal, smooth(between(&hold.share))));
         }
     }
 }
@@ -289,11 +320,11 @@ impl Body<'_> {
         self.place_from(joint);
     }
 
-    /// Bends the joint above `end` and turns the one above that, until `end` is at `goal` or as near as it gets. `axis` is
-    /// what the middle one bends about when the limb is straight.
-    fn reach(&mut self, end: usize, goal: Vec3, axis: Vec3) {
-        let Some(middle) = self.above(end) else { return };
-        let Some(top) = self.above(middle) else { return };
+    /// Bends a limb at its middle and turns it at its top, until its end is at `goal` or as near as it gets. What lies between
+    /// these joints goes along.
+    fn reach(&mut self, limb: &Bends, goal: Vec3) {
+        let [top, middle, end] = [limb.top, limb.middle, limb.end].map(|joint| joint as usize);
+        let axis = limb.about;
         let [a, b, c] = [top, middle, end].map(|joint| self.place_at(joint));
         let (upper, lower) = (b - a, c - b);
         let (long, short) = (upper.length(), lower.length());
@@ -319,10 +350,9 @@ impl Body<'_> {
 
 /// Brings the end of a limb this much higher, and leaves it turned as it was. A limb that points to the side is turned at its
 /// top, as one that is stretched out would snap at the middle. One that points down bends.
-pub(super) fn lift(rig: &Rig, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>, end: usize, by: f32) {
+pub(super) fn lift(rig: &Rig, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>, limb: &Bends, by: f32) {
     let mut body = Body { rig, pose, places, moved };
-    let Some(middle) = body.above(end) else { return };
-    let Some(top) = body.above(middle) else { return };
+    let [top, middle, end] = [limb.top, limb.middle, limb.end].map(|joint| joint as usize);
     let turn = body.turn_at(end);
     let [top, middle, from] = [top, middle, end].map(|joint| body.place_at(joint));
     let out = (from - top).with_y(0.0);
@@ -332,8 +362,8 @@ pub(super) fn lift(rig: &Rig, (pose, places): (&mut Pose, &mut Vec<Affine3A>), m
     let goal = top + out.normalize_or_zero() * (reach * reach - up * up).max(0.0).sqrt() + Vec3::Y * up;
     // An elbow bends to the back, and one of an arm that points to the side goes up.
     let along = (middle - top).normalize_or(Vec3::NEG_Y);
-    let axis = Vec3::X.reject_from_normalized(along).normalize_or(along.cross(Vec3::NEG_Y));
-    body.reach(end, goal, axis);
+    let about = limb.about.reject_from_normalized(along).normalize_or(along.cross(Vec3::NEG_Y));
+    body.reach(&Bends { about, ..*limb }, goal);
     body.turn(end, turn * body.turn_at(end).inverse());
 }
 
@@ -356,7 +386,8 @@ fn settle(world: &mut World, id: EntityId, wants_feet: bool, dt: f32) {
 
 fn settled(world: &World, id: EntityId, wants_feet: bool, dt: f32) -> Option<Limbs> {
     let animator = world.get::<Animator3D>(id)?;
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let (rigs, asset) = (world.resources.get::<Rigs3D>()?, &world.get::<Mesh3D>(id)?.asset);
+    let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let matrix = Affine3A::from(world.world_matrix(id)?);
     if matrix.matrix3.determinant().abs() < 1e-12 {
         return None;
@@ -366,19 +397,22 @@ fn settled(world: &World, id: EntityId, wants_feet: bool, dt: f32) -> Option<Lim
     animator.clips(rig, 1.0, &mut made);
     let places = rig.joints_of(&made.pose);
     let inverse = matrix.inverse();
-    limbs.holds.iter_mut().for_each(|hold| hold.go_on(rig, &places, &inverse, dt));
+    limbs.holds.iter_mut().for_each(|hold| hold.go_on((rig, anatomy), &places, &inverse, dt));
     limbs.holds.retain(|hold| hold.goal > 0.0 || hold.share != [0.0; 2]);
     let component = world.get::<FootPlacement3D>(id).filter(|_| wants_feet);
-    limbs.feet = Ground::under(world, id, component, matrix, inverse).feet(rig, &places, limbs.feet, dt);
+    limbs.feet = Ground::under(world, id, component, matrix, inverse).feet((rig, anatomy), &places, limbs.feet, dt);
     Some(limbs)
 }
 
 impl Hold {
-    fn go_on(&mut self, rig: &Rig, places: &[Affine3A], inverse: &Affine3A, dt: f32) {
+    fn go_on(&mut self, (rig, anatomy): (&Rig, &Anatomy), places: &[Affine3A], inverse: &Affine3A, dt: f32) {
         self.joint = match self.joint {
             Some(joint) if rig.joints.get(joint as usize).is_some_and(|joint| joint.name == self.bone) => Some(joint),
             _ => rig.joints.iter().position(|joint| joint.name == self.bone).map(|joint| joint as u32),
         };
+        if matches!(self.aim, Aim::Reach(_)) {
+            self.limb = self.joint.and_then(|joint| Bends::of(rig, anatomy, joint as usize));
+        }
         let begins = self.share == [0.0; 2];
         (self.share[1], self.turn[1], self.place[1]) = (self.share[0], self.turn[0], self.place[0]);
         let step = dt / EASE;
@@ -389,7 +423,7 @@ impl Hold {
             Aim::Look(place) => {
                 let from = self.joint.and_then(|joint| places.get(joint as usize));
                 let from = from.map_or(Vec3::ZERO, |place| place.translation.into());
-                let goal = looking(inverse.transform_point3(place) - from);
+                let goal = looking(inverse.transform_point3(place) - from, anatomy.front);
                 self.turn[0] = if begins { goal } else { self.turn[0].rotate_towards(goal, LOOK_SPEED * dt) };
             }
         }
@@ -399,15 +433,17 @@ impl Hold {
     }
 }
 
-/// How something that looks along -Z is turned to look along `way`, without leaning to a side.
-fn looking(way: Vec3) -> Quat {
-    let Some(way) = way.try_normalize() else { return Quat::IDENTITY };
+/// How something that looks along `front` is turned to look along `way`, without leaning to a side.
+fn looking(way: Vec3, front: Vec3) -> Quat {
+    let faces = Quat::from_rotation_y(f32::atan2(-front.x, -front.z));
+    let Some(way) = (faces.inverse() * way).try_normalize() else { return Quat::IDENTITY };
     let side = f32::atan2(-way.x, -way.z);
     if side.abs() > LOOK_LOST {
         return Quat::IDENTITY;
     }
     let up = way.y.clamp(-1.0, 1.0).asin();
-    Quat::from_rotation_y(side.clamp(-LOOK_SIDE, LOOK_SIDE)) * Quat::from_rotation_x(up.clamp(-LOOK_UP, LOOK_UP))
+    let turn = Quat::from_rotation_y(side.clamp(-LOOK_SIDE, LOOK_SIDE)) * Quat::from_rotation_x(up.clamp(-LOOK_UP, LOOK_UP));
+    faces * turn * faces.inverse()
 }
 
 /// What an entity with feet stands on.
@@ -452,7 +488,7 @@ impl<'a> Ground<'a> {
 
     /// The height of the ground at a place, from the entity's own, and how it lies.
     fn at(&self, place: Vec3) -> Option<(f32, Vec3)> {
-        let reach = self.component?.reach.clamp(0.0, 10.0);
+        let reach = self.component?.max_offset.clamp(0.0, 10.0);
         let from = Vec3::new(place.x, self.matrix.translation.y + reach, place.z);
         let hit = self.physics?.raycast(from, Vec3::NEG_Y, reach * 2.0, self.filter)?;
         // A ray that begins inside of something says nothing about its top.
@@ -477,13 +513,14 @@ impl<'a> Ground<'a> {
         Some(if !swings && 1.0 - free <= MOST_BACK && has_room() { Edge::Back(back) } else { Edge::Up(up) })
     }
 
-    fn feet(&self, rig: &Rig, places: &[Affine3A], was: Option<Feet>, dt: f32) -> Option<Feet> {
+    fn feet(&self, (rig, anatomy): (&Rig, &Anatomy), places: &[Affine3A], was: Option<Feet>, dt: f32) -> Option<Feet> {
         let mut feet = match (self.component, was) {
             (Some(component), was) => {
-                let names = [(&component.left, Side::Left), (&component.right, Side::Right)];
-                match was.filter(|was| was.each.iter().zip(names).all(|(foot, (name, side))| foot.is(rig, name, side))) {
+                let names = [(component.left.as_str(), Side::Left), (component.right.as_str(), Side::Right)];
+                let is = |foot: &Foot, (name, side)| joint_of_foot(rig, anatomy, name, side) == Some(foot.joint as usize);
+                match was.filter(|was| was.each.iter().zip(names).all(|(foot, named)| is(foot, named))) {
                     Some(was) => was,
-                    None => Feet::of(rig, names)?,
+                    None => Feet::of(rig, anatomy, names)?,
                 }
             }
             (None, was) => was?,
@@ -491,10 +528,13 @@ impl<'a> Ground<'a> {
         let is_new = was.is_none_or(|was| was.each.map(|foot| foot.joint) != feet.each.map(|foot| foot.joint));
         let speed = self.component.map_or(15.0, |component| component.speed);
         let near = if is_new || !speed.is_finite() { 1.0 } else { 1.0 - (-speed.max(0.0) * dt).exp() };
-        let tilt = self.component.map_or(0.0, |component| component.tilt.clamp(0.0, 1.0));
+        let tilt = self.component.map_or(0.0, |component| component.slope_weight.clamp(0.0, 1.0));
         // Metres in the units of the model.
         let up = self.inverse.transform_vector3(Vec3::Y).y;
         let mut lowest: Option<f32> = None;
+        let step = dt / LANDS;
+        feet.stood = if is_new { f32::from(self.stands) } else { (feet.stood + if self.stands { step } else { -step }).clamp(0.0, 1.0) };
+        let stood = smooth(feet.stood);
         for foot in &mut feet.each {
             let joint = foot.joint as usize;
             let is = Vec3::from(places.get(joint)?.translation);
@@ -523,14 +563,17 @@ impl<'a> Ground<'a> {
                     }
                 }
                 goal -= self.lag;
-                let room = if back == Vec3::ZERO { None } else { room_for(rig, places, joint, back) };
+                let room = if back == Vec3::ZERO { None } else { room_for(places, &foot.leg, back) };
                 // A leg that stands further back needs the hip lower.
                 let low = goal + room.map_or(0.0, |room| (room / up).min(0.0));
                 lowest = Some(lowest.map_or(low, |other| other.min(low)));
             }
             lies = Quat::IDENTITY.slerp(lies, tilt * (1.0 - lifted));
             foot.ground += (goal * up - foot.ground) * near;
-            foot.lift = [foot.ground + self.lag * up, foot.lift[0]];
+            // A clip that is from somebody with shorter feet has these in the ground, for one that stands on its toes.
+            let place = places.get(joint)?;
+            let deep = foot.sole.iter().map(|end| -place.transform_point3(*end).y).fold(0.0, f32::max) * stood;
+            foot.lift = [foot.ground + self.lag * up + deep, foot.lift[0]];
             foot.shift = [foot.shift[0].lerp(back, near), foot.shift[0]];
             foot.tilt = [foot.tilt[0].slerp(lies, near).normalize(), foot.tilt[0]];
         }
@@ -552,11 +595,9 @@ impl<'a> Ground<'a> {
 
 /// How far the top of a leg can go up, or has to go down if it is negative, for the foot to come to a place `by` beside the one
 /// in the clip.
-fn room_for(rig: &Rig, places: &[Affine3A], foot: usize, by: Vec3) -> Option<f32> {
-    let above = |joint: usize| Some(rig.joints.get(joint)?.parent? as usize);
-    let shin = above(foot)?;
-    let place = |joint: usize| Some(Vec3::from(places.get(joint)?.translation));
-    let (top, knee, ankle) = (place(above(shin)?)?, place(shin)?, place(foot)?);
+fn room_for(places: &[Affine3A], leg: &Bends, by: Vec3) -> Option<f32> {
+    let place = |joint: u32| Some(Vec3::from(places.get(joint as usize)?.translation));
+    let (top, knee, ankle) = (place(leg.top)?, place(leg.middle)?, place(leg.end)?);
     let long = (top.distance(knee) + knee.distance(ankle)) * 0.9995;
     let goal = ankle + by;
     let across = (goal - top).with_y(0.0).length_squared();
@@ -580,11 +621,12 @@ pub(super) struct Soles {
 
 /// `None` for a model without two feet, and until its file is read.
 pub(super) fn soles(world: &World, id: EntityId) -> Option<Soles> {
-    let asset = &world.get::<NaniteMesh3D>(id)?.asset;
-    let rig = world.resources.get::<Rigs3D>()?.get(asset)?;
+    let asset = &world.get::<Mesh3D>(id)?.asset;
+    let rigs = world.resources.get::<Rigs3D>()?;
+    let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let none = String::new();
     let names = world.get::<FootPlacement3D>(id).map_or([&none, &none], |feet| [&feet.left, &feet.right]);
-    let feet = Feet::of(rig, [(names[0], Side::Left), (names[1], Side::Right)])?;
+    let feet = Feet::of(rig, anatomy, [(names[0].as_str(), Side::Left), (names[1].as_str(), Side::Right)])?;
     Some(Soles { asset: asset.clone(), feet })
 }
 
@@ -592,7 +634,7 @@ impl Soles {
     /// Where each ankle is in the world as the clips have it, and how many metres above its height at rest. `None` once the
     /// model is another one.
     pub fn now(&self, world: &World, id: EntityId) -> Option<[(Vec3, f32); 2]> {
-        let mesh = world.get::<NaniteMesh3D>(id).filter(|mesh| mesh.asset == self.asset)?;
+        let mesh = world.get::<Mesh3D>(id).filter(|mesh| mesh.asset == self.asset)?;
         let rig = world.resources.get::<Rigs3D>()?.get(&mesh.asset)?;
         let matrix = Affine3A::from(world.world_matrix(id)?);
         let mut made = Poses::default();
@@ -609,24 +651,25 @@ impl Soles {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Left,
-    Right,
-}
-
 impl Feet {
     /// `None` for a model that has no two legs, or whose feet nobody can tell.
-    fn of(rig: &Rig, names: [(&String, Side); 2]) -> Option<Self> {
+    fn of(rig: &Rig, anatomy: &Anatomy, names: [(&str, Side); 2]) -> Option<Self> {
         let rest = rig.joints_of(&rig.rest());
         let above = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
-        let find = |(name, side): (&String, Side)| {
-            let joint = rig.joints.iter().position(|joint| is_foot(&joint.name, name, side))?;
-            above(above(joint)?)?;
+        let find = |(name, side): (&str, Side)| {
+            let joint = joint_of_foot(rig, anatomy, name, side)?;
+            // One with a name of its own is on a leg as well.
+            let leg = Bends { about: anatomy.left(), ..Bends::of(rig, anatomy, joint)? };
+            let (high, [tip, heel]) = (rest[joint].translation.y, ends_of(rig, &rest, joint));
+            let there = rest[joint].matrix3.determinant().abs() > 1e-12;
+            let seen = |way: Vec3| if there { rest[joint].inverse().transform_vector3(way) } else { Vec3::ZERO };
             Some(Foot {
                 joint: joint as u32,
-                rest: rest[joint].translation.y,
-                tip: tip_of(rig, &rest, joint),
+                leg,
+                rest: high,
+                tip: seen(tip),
+                // The ground of a model is at 0. One whose feet end above it has nothing below its joints to go by.
+                sole: [tip, heel].map(|end| seen(end + Vec3::NEG_Y * high.max(0.0))),
                 ground: 0.0,
                 lift: [0.0; 2],
                 shift: [Vec3::ZERO; 2],
@@ -636,7 +679,7 @@ impl Feet {
         let each = [find(names[0])?, find(names[1])?];
         let path = |foot: Foot| std::iter::successors(above(foot.joint as usize), |joint| above(*joint));
         let hips = path(each[0]).find(|joint| path(each[1]).any(|other| other == *joint));
-        Some(Self { hips: hips.map(|joint| joint as u32), each, low: 0.0, sink: [0.0; 2] })
+        Some(Self { hips: hips.map(|joint| joint as u32), each, low: 0.0, stood: 0.0, sink: [0.0; 2] })
     }
 
     /// What nobody could see is made to rest, so that nothing has to be drawn anew for a figure that stands.
@@ -666,15 +709,19 @@ impl Feet {
     }
 }
 
-impl Foot {
-    fn is(&self, rig: &Rig, name: &str, side: Side) -> bool {
-        rig.joints.get(self.joint as usize).is_some_and(|joint| is_foot(&joint.name, name, side))
+/// The ankle of a side, by the name that is asked for or else by what is known of the body.
+fn joint_of_foot(rig: &Rig, anatomy: &Anatomy, name: &str, side: Side) -> Option<usize> {
+    if name.is_empty() {
+        // Hind legs alone on a step would tilt the whole animal.
+        return anatomy.joint(Role::Foot(side)).filter(|_| !anatomy.four_legs);
     }
+    rig.joints.iter().position(|joint| joint.name == name)
 }
 
-/// The tip of the toes of a foot, seen from its joint and as high as that. What is drawn with the foot says where it is, also in
-/// a model whose feet have no toes to move. Without that the joint of the toes does, which lies where they begin.
-fn tip_of(rig: &Rig, rest: &[Affine3A], foot: usize) -> Vec3 {
+/// The ways from the joint of a foot to the tip of its toes and to the back of its heel, along the ground. What is drawn with the
+/// foot says where they are, also in a model whose feet have no toes to move. Without that the joint of the toes does, which lies
+/// where they begin.
+fn ends_of(rig: &Rig, rest: &[Affine3A], foot: usize) -> [Vec3; 2] {
     let is_of = |mut joint: usize| loop {
         if joint == foot {
             return true;
@@ -693,43 +740,15 @@ fn tip_of(rig: &Rig, rest: &[Affine3A], foot: usize) -> Vec3 {
             (place.transform_point3(at) - ankle).with_y(0.0)
         }));
     }
-    let way = if corners.is_empty() {
+    if corners.is_empty() {
         let toes = rig.joints.iter().position(|joint| joint.parent == Some(foot as u32));
         // They go on for about half of the way that it is to where they begin.
-        toes.map_or(Vec3::ZERO, |toes| (Vec3::from(rest[toes].translation) - ankle).with_y(0.0) * 1.5)
+        [toes.map_or(Vec3::ZERO, |toes| (Vec3::from(rest[toes].translation) - ankle).with_y(0.0) * 1.5), Vec3::ZERO]
     } else {
         let front = (corners.iter().sum::<Vec3>() / corners.len() as f32).normalize_or(Vec3::NEG_Z);
-        front * corners.iter().map(|corner| corner.dot(front)).fold(0.0, f32::max)
-    };
-    if rest[foot].matrix3.determinant().abs() < 1e-12 {
-        return Vec3::ZERO;
+        let along = || corners.iter().map(|corner| corner.dot(front));
+        [front * along().fold(0.0, f32::max), front * along().fold(0.0, f32::min)]
     }
-    rest[foot].inverse().transform_vector3(way)
-}
-
-/// Whether a bone is the ankle of a side, by the name that is asked for or else by the usual ones: `LeftFoot`, `foot_l`,
-/// `mixamorig:LeftFoot`, `J_Bip_L_Foot`, `Foot.L`, `L_Ankle`.
-fn is_foot(bone: &str, wanted: &str, side: Side) -> bool {
-    if !wanted.is_empty() {
-        return bone == wanted;
-    }
-    let lower = bone.to_ascii_lowercase();
-    if !(lower.contains("foot") || lower.contains("ankle")) {
-        return false;
-    }
-    if ["toe", "ctrl", "pole", "twist", "roll", "nub", "_ik", "ik_", ".ik"].iter().any(|other| lower.contains(other)) {
-        return false;
-    }
-    let (word, letter) = match side {
-        Side::Left => ("left", 'l'),
-        Side::Right => ("right", 'r'),
-    };
-    let capital = letter.to_ascii_uppercase();
-    lower.contains(word)
-        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part.len() == 1 && part.starts_with(letter))
-        // `FootL` and `LFoot`, but not `foot` or `Lower`.
-        || bone.ends_with(capital) && bone.chars().rev().nth(1).is_some_and(|c| c.is_ascii_lowercase())
-        || bone.starts_with(capital) && bone.chars().nth(1).is_some_and(|c| c.is_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -761,7 +780,7 @@ mod tests {
         let forearm = add("mixamorig:RightForeArm", arm, (0.0, -0.3, 0.02));
         add("mixamorig:RightHand", forearm, (0.0, -0.3, -0.02));
         add("mixamorig:Head", hips, (0.0, 0.7, 0.0));
-        Arc::new(Rig { joints, bones: vec![], clips: vec![] })
+        Arc::new(Rig { joints, ..Default::default() })
     }
 
     /// A figure at the origin, and boxes as its ground, each by its middle and size.
@@ -775,7 +794,7 @@ mod tests {
         let hero = world.spawn("Hero");
         world.set_spatial(hero, Spatial::D3(Transform3D::default()));
         let asset = AssetPath::new("hero.glb");
-        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(hero, Animator3D::default());
         world.add(hero, FootPlacement3D::default());
         provide_rig(&mut world, &asset, Some(&rig()));
@@ -797,17 +816,6 @@ mod tests {
     }
 
     #[test]
-    fn feet_have_the_usual_names() {
-        for name in ["LeftFoot", "foot_l", "mixamorig:LeftFoot", "J_Bip_L_Foot", "Foot.L", "L_Ankle", "FootL", "LFoot"] {
-            assert!(is_foot(name, "", Side::Left) && !is_foot(name, "", Side::Right), "{name}");
-        }
-        for name in ["LeftToeBase", "foot_ik_l", "LeftLeg", "Foot"] {
-            assert!(!is_foot(name, "", Side::Left), "{name}");
-        }
-        assert!(is_foot("Pfote", "Pfote", Side::Right) && !is_foot("RightFoot", "Pfote", Side::Right));
-    }
-
-    #[test]
     fn a_limb_with_a_joint_on_top_of_another_stays_as_it_is() {
         for (short, bends) in [(0.4, true), (0.01, true), (2e-4, false), (2e-6, false), (0.0, false)] {
             let mut rig = Rig::clone(&rig());
@@ -818,9 +826,57 @@ mod tests {
             let before = places.clone();
             let mut body = Body { rig: &rig, pose: &mut pose, places: &mut places, moved: &mut vec![] };
             let goal = body.place_at(foot) + Vec3::new(0.05, 0.05, 0.0);
-            body.reach(foot, goal, Vec3::X);
+            let [top, middle, end] = [foot - 2, foot - 1, foot].map(|joint| joint as u32);
+            let limb = Bends { top, middle, end, about: Vec3::X };
+            body.reach(&limb, goal);
             assert!(places.iter().all(|place| place.is_finite()), "{short}");
             assert_eq!(places != before, bends, "{short}");
+        }
+    }
+
+    /// glTF says that models look along +Z, and many do.
+    #[test]
+    fn a_model_looks_and_bends_to_its_own_front() {
+        let mut rig = Rig::clone(&rig());
+        rig.joints[0].rest.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+        // Straight legs, so that the pose doesn't say where the knee goes.
+        rig.joints.iter_mut().filter(|joint| joint.name.contains("Leg") || joint.name.contains("Foot")).for_each(|joint| {
+            joint.rest.translation.z = 0.0;
+        });
+        let anatomy = Anatomy::of(&rig);
+        assert!(anatomy.front.distance(Vec3::Z) < 1e-4, "{}", anatomy.front);
+        assert!(looking(Vec3::Z * 3.0, anatomy.front).angle_between(Quat::IDENTITY) < 1e-3, "it looks there already");
+        for way in [Vec3::new(1.0, 0.2, 1.0), Vec3::new(-0.7, -0.3, 1.0)] {
+            assert!((looking(way, anatomy.front) * Vec3::Z).angle_between(way) < 1e-3, "{way}");
+        }
+        let foot = rig.joints.iter().position(|joint| joint.name == "mixamorig:LeftFoot").unwrap();
+        let mut pose = rig.rest();
+        let mut places = rig.joints_of(&pose);
+        let mut body = Body { rig: &rig, pose: &mut pose, places: &mut places, moved: &mut vec![] };
+        let goal = body.place_at(foot) + Vec3::Y * 0.2;
+        body.reach(&Bends::of(&rig, &anatomy, foot).unwrap(), goal);
+        assert!(body.place_at(foot).distance(goal) < 1e-3 && body.place_at(foot - 1).z > 0.1, "{}", body.place_at(foot - 1));
+    }
+
+    #[test]
+    fn a_thigh_of_two_bones_stays_straight() {
+        let joint = |(at, (name, y)): (usize, (&str, f32))| Joint {
+            name: name.into(),
+            parent: at.checked_sub(1).map(|above| above as u32),
+            rest: Placement { translation: Vec3::Y * y, ..Placement::IDENTITY },
+        };
+        let names = [("DEF-spine", 0.9), ("DEF-thigh.L", 0.0), ("DEF-thigh.L.001", -0.2), ("DEF-shin.L", -0.2), ("DEF-shin.L.001", -0.2), ("DEF-foot.L", -0.2)];
+        let rig = Rig { joints: names.into_iter().enumerate().map(joint).collect(), ..Default::default() };
+        let anatomy = Anatomy::of(&rig);
+        assert_eq!(anatomy.above(&rig, 5), Some([1, 3]));
+        let mut pose = rig.rest();
+        let mut places = rig.joints_of(&pose);
+        let mut body = Body { rig: &rig, pose: &mut pose, places: &mut places, moved: &mut vec![] };
+        body.reach(&Bends::of(&rig, &anatomy, 5).unwrap(), Vec3::Y * 0.4);
+        assert!(body.place_at(5).distance(Vec3::Y * 0.4) < 1e-3, "{}", body.place_at(5));
+        for (top, half, end) in [(1, 2, 3), (3, 4, 5)] {
+            let [top, half, end] = [top, half, end].map(|at| body.place_at(at));
+            assert!(half.distance((top + end) * 0.5) < 1e-4, "{top} {half} {end}");
         }
     }
 
@@ -896,7 +952,7 @@ mod tests {
         let mut rig = Rig::clone(&rig());
         let rest = rig.joints_of(&rig.rest());
         let foot = rig.joints.iter().position(|joint| joint.name == "mixamorig:LeftFoot").unwrap();
-        let tip = |rig: &Rig| rest[foot].transform_vector3(tip_of(rig, &rest, foot));
+        let tip = |rig: &Rig| ends_of(rig, &rest, foot)[0];
         assert!(tip(&rig).distance(Vec3::NEG_Z * 0.225) < 1e-5, "{}", tip(&rig));
         rig.joints.iter_mut().for_each(|joint| joint.name = joint.name.replace("ToeBase", "Buckle"));
         let bind = rest[foot].inverse();
@@ -923,7 +979,7 @@ mod tests {
         let place = Vec3::new(0.3, 1.5, -0.3);
         world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = Vec3::X * 5.0;
         let animator = world.get_mut::<Animator3D>(hero).unwrap();
-        animator.reach("mixamorig:RightHand", place + Vec3::X * 5.0, 1.0);
+        animator.ik_to("mixamorig:RightHand", place + Vec3::X * 5.0, 1.0);
         animator.look_at("mixamorig:Head", Vec3::new(8.0, 1.6, 0.0), 1.0);
         go_on(&mut world, 5);
         let on_its_way = bone(&world, hero, "RightHand").0;
@@ -936,8 +992,8 @@ mod tests {
         let looks = bone(&world, hero, "Head").1 * Vec3::NEG_Z;
         assert!(looks.x > 0.9 && looks.y.abs() < 0.05, "{looks}");
         let animator = world.get_mut::<Animator3D>(hero).unwrap();
-        animator.release("mixamorig:RightHand");
-        animator.release("mixamorig:Head");
+        animator.release_bone("mixamorig:RightHand");
+        animator.release_bone("mixamorig:Head");
         go_on(&mut world, 30);
         assert!(bone(&world, hero, "Head").1.angle_between(Quat::IDENTITY) < 1e-3);
         assert!(bone(&world, hero, "RightHand").0.distance(Vec3::new(0.2, 0.8, 0.0)) < 1e-3);

@@ -35,6 +35,12 @@ const QUIET: Duration = Duration::from_secs(2);
 static FOLDER: OnceLock<fn() -> Option<PathBuf>> = OnceLock::new();
 /// Those of the devices there are. A device can't be asked for something of ours.
 static OPEN: Mutex<Vec<Weak<Kept>>> = Mutex::new(Vec::new());
+static COMPILED: AtomicU32 = AtomicU32::new(0);
+
+/// How many pipelines this program has compiled so far, on all devices, for somebody who waits for them.
+pub fn compiled() -> u32 {
+    COMPILED.load(Ordering::Relaxed)
+}
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
@@ -108,6 +114,7 @@ impl Making {
 
 impl Drop for Making {
     fn drop(&mut self) {
+        COMPILED.fetch_add(1, Ordering::Relaxed);
         if let Some(kept) = &self.0 {
             let mut work = locked(&kept.work);
             work.running -= 1;
@@ -419,7 +426,8 @@ mod tests {
         assert!(!work.is_due(later));
     }
 
-    /// Whoever adds a pipeline gives it the store, or each start compiles it again.
+    /// Whoever adds a pipeline gives it the store, or each start compiles it again. Tests need none, and `every_shader.rs` is
+    /// one that has to compile everything itself.
     #[test]
     fn every_pipeline_of_the_engine_is_kept() {
         fn visit(folder: &Path, left_out: &mut Vec<String>, kept: &mut usize) {
@@ -430,7 +438,7 @@ mod tests {
                     if !["tests", "target", "examples", "benches"].contains(&name.as_str()) {
                         visit(&path, left_out, kept);
                     }
-                } else if name.ends_with(".rs") && name != "tests.rs" {
+                } else if name.ends_with(".rs") && !["tests.rs", "every_shader.rs"].contains(&name.as_str()) {
                     for (number, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
                         match line.trim().strip_prefix("cache: ") {
                             Some("None,") => left_out.push(format!("{}:{}", path.display(), number + 1)),

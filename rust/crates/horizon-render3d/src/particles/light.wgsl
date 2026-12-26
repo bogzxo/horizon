@@ -29,6 +29,8 @@ fn onward(cosine: f32) -> f32 {
 
 /// How much more light a drop sends than what the air around it has on average.
 const DROP_LIGHT = 4.0;
+/// The same for the light of a lamp, which shines through it. Rain is seen best close to a street lamp.
+const DROP_LAMP_LIGHT = 3.0;
 
 @compute @workgroup_size(64)
 fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) index: u32) {
@@ -86,6 +88,7 @@ fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
         sum += light;
         source += to_sun * dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     }
+    let gets = select(1.0, DROP_LAMP_LIGHT, shown[at].look == LOOK_DROP);
     let words = min((froxel.light_count + 31u) / 32u, 32u);
     if words != 0u {
         let first = froxel_of(p) * 32u;
@@ -100,7 +103,7 @@ fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
                 if part <= 0.0 || !local_lit(i, p, to_light / far) { continue; }
                 // Within the size of the puff the inverse square has no end.
                 let near = min(far * far / max(size * size, 1.0e-4), 1.0);
-                let light = lights[i].color * part * near * onward(dot(-to_light / far, -along));
+                let light = lights[i].color * gets * part * near * onward(dot(-to_light / far, -along));
                 sum += light;
                 source += to_light / far * dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
             }

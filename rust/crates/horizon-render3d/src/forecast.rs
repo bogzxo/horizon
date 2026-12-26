@@ -239,7 +239,7 @@ impl Forecast {
         let camera = &view.camera;
         let planes = view::planes(camera, size).map(Vec4::from);
         let lod_scale = view::lod_scale(camera, size[1], view.settings.threshold_px);
-        let far = view.settings.detail_distance;
+        let far = view.settings.lod_distance;
         let grows = if far > 0.0 { 1.0 / far.max(1e-3) } else { 0.0 };
         let ortho = matches!(camera.projection, Projection3D::Orthographic { .. });
         for instance in &world.instances {

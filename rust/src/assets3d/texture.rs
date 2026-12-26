@@ -11,6 +11,9 @@ use crate::render3d::api::CookedTexture;
 /// The sizes the renderer has arrays for.
 pub(super) const SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
+/// Part of the cache keys of [`TextureKind::Holes`], whose mips keep their alpha coverage. Change it when they come out otherwise.
+pub(super) const COVERAGE: &[u8] = b"coverage 1";
+
 /// What the numbers of a picture mean, which decides how its mips are made and which array it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextureKind {
@@ -259,6 +262,7 @@ mod native {
                 levels.push(resize(&levels[levels.len() - 1], size >> shift, FilterType::Bilinear)?);
             }
             fill_holes(&mut levels);
+            keep_coverage(&mut levels);
             return Ok(levels.iter().map(|level| narrow(level.pixels(), kind)).collect());
         }
         let mut mips = vec![narrow(level.pixels(), kind)];
@@ -290,6 +294,53 @@ mod native {
                     let [r, g, b, _] = around[row / 2 * (side / 2) + column / 2].0;
                     texel.0 = [r, g, b, texel.0[3]];
                 }
+            }
+        }
+    }
+
+    /// The alpha from which on something is seen, as nearly every material with holes has it.
+    const CUTOUT: u16 = 32_768;
+
+    /// Gives every mip the alpha coverage of the largest one, which is the part of it that passes the alpha test. The mean of a
+    /// thin leaf and the hole beside it is below the cutout, so the smaller the mip, the fewer leaves were left, and a crown got
+    /// thin with the distance. After Castaño, "Computing Alpha Mipmaps" (2010).
+    fn keep_coverage(levels: &mut [Picture]) {
+        let Some((first, smaller)) = levels.split_first_mut() else { return };
+        let seen = first.pixels().iter().filter(|texel| texel.0[3] >= CUTOUT).count();
+        let wanted = seen as f64 / first.pixels().len() as f64;
+        if seen == 0 || seen == first.pixels().len() {
+            return;
+        }
+        let mut counts = vec![0u32; 1 << 16];
+        for level in smaller {
+            let side = level.width() as usize;
+            // The GPU looks between the texels too, which counts more the fewer of them a leaf has.
+            let steps = if side > 256 { 1 } else { 4 };
+            counts.fill(0);
+            let alpha = |x: usize, y: usize| f32::from(level.pixels()[y % side * side + x % side].0[3]);
+            for (y, x) in (0..side * steps).flat_map(|y| (0..side * steps).map(move |x| (y, x))) {
+                // Counted from the middle of the texel before, and a texture repeats.
+                let [(x, right), (y, down)] = [x, y].map(|at| {
+                    let at = (at as f32 + 0.5) / steps as f32 - 0.5 + side as f32;
+                    (at as usize, at.fract())
+                });
+                let row = |y: usize| alpha(x, y) * (1.0 - right) + alpha(x + 1, y) * right;
+                counts[(row(y) * (1.0 - down) + row(y + 1) * down) as usize] += 1;
+            }
+            // The least alpha that has to pass, so that the part that does comes nearest to the one that is wanted.
+            let goal = wanted * (side * side * steps * steps) as f64;
+            let (mut above, mut off, mut least) = (0.0, goal, None);
+            for (alpha, count) in counts.iter().enumerate().skip(1).rev().filter(|(_, count)| **count > 0) {
+                above += f64::from(*count);
+                if (above - goal).abs() > off {
+                    break;
+                }
+                (off, least) = ((above - goal).abs(), Some(alpha as u32));
+            }
+            let Some(least) = least else { continue };
+            for texel in level.pixels_mut() {
+                let scaled = (u32::from(texel.0[3]) * u32::from(CUTOUT)).div_ceil(least);
+                texel.0[3] = scaled.min(u32::from(u16::MAX)) as u16;
             }
         }
     }

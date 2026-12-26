@@ -1,8 +1,8 @@
 prefab 2d
 namespace player;
 entity Player {
-    tag: player,
-    at: (0, 0),
+    tags: [player],
+    position: (0, 0),
     Collider2D body { size: (8, 8) },
     Sprite2D sprite {},
     Health health { max: 120 },
@@ -12,5 +12,5 @@ entity Player {
         mask: 1,
     },
     PlayerController controller { speed: 300 },
-    entity Muzzle { at: (10, 4) },
+    entity Muzzle { position: (10, 4) },
 }

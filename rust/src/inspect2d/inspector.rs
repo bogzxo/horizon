@@ -239,7 +239,11 @@ pub fn entity_type() -> InspectType<Entity> {
             |e: &Entity| e.name.clone(),
             |e, v: String| e.name = v,
         )
-        .field("Tag", |e: &Entity| e.tag.clone(), |e, v: String| e.tag = v)
+        .field(
+            "Tags",
+            |e: &Entity| e.tags.join(", "),
+            |e, v: String| e.tags = v.split(',').map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()).collect(),
+        )
         .field(
             "Enabled",
             |e: &Entity| e.enabled,

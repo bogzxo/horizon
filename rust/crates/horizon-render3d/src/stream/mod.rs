@@ -56,6 +56,9 @@ const RESERVE: u32 = 128;
 const LEFT_FOR: u32 = 600;
 const LEAVING: usize = 64;
 
+/// Pages of a mesh that breaks which are always there, 512 KiB, the coarser ones. At its coarsest level most of the chunks are gone.
+const AT_HAND: u32 = 4;
+
 /// Pages that go to the GPU in one frame, 4 MiB, and 16 MiB while something covers the picture.
 const UPLOADS: usize = 32;
 const UPLOADS_COVERED: usize = 128;
@@ -410,7 +413,9 @@ impl Stream {
         if let Err(error) = check_tables(&**asset) {
             return refuse(&error.to_string());
         }
-        let coarsest = asset.coarsest();
+        // The chunks of something that breaks show up from one frame to the next, all of them and right before the camera.
+        let kept = if asset.rig().is_some_and(|rig| !rig.beside.is_empty()) { AT_HAND } else { 0 };
+        let coarsest = asset.coarsest().filter(|_| kept == 0);
         if coarsest.is_some_and(|coarsest| !coarsest_is_sound(&**asset, coarsest)) {
             return refuse("its coarsest level is damaged");
         }
@@ -480,6 +485,10 @@ impl Stream {
             self.meshes.push(None);
         }
         let mut roots = if coarsest.is_some() { vec![] } else { root_pages(&**asset) };
+        // What a page needs comes before it, so the first ones are whole levels.
+        roots.extend(0..kept.min(asset.pages().len() as u32));
+        roots.sort_unstable();
+        roots.dedup();
         if let Some(residency) = &mut self.residency {
             residency.register(id as u32, pages.start, asset.pages(), asset.page_parents(), &roots);
         }

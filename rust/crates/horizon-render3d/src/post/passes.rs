@@ -306,7 +306,7 @@ pub(super) struct PostInputs {
     pub to_brighter: f32,
     pub to_darker: f32,
     pub glow_taken: f32,
-    pub pad: f32,
+    pub bolt: u32,
 }
 
 /// `Look` in look.wgsl.

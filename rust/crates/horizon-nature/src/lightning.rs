@@ -30,6 +30,13 @@ const OVER: f32 = 0.4;
 const OVER_SOFT: f32 = 1.2;
 /// The most strokes of a strike. More than three flashes in a second are too many.
 const STROKES: u32 = 3;
+/// Seconds that the return stroke takes to the cloud. A real one is there in less than a thousandth of one, and nobody would see it.
+const CLIMBS: f32 = 0.025;
+/// The share of the height that it has at once, and over which it goes over into the leader above it.
+const CLIMBS_FROM: f32 = 0.4;
+const CLIMB_EDGE: f32 = 0.15;
+/// How bright the leader is.
+const LEADER: f32 = 0.15;
 /// A strike that is asked for higher up than this share of the way to the clouds stays in them.
 const UP: f32 = 0.7;
 /// How bright a soft one gets.
@@ -118,32 +125,47 @@ impl Strike {
         self.begun + f64::from(away.max(0.0) / SOUND)
     }
 
-    /// The bolt from a cloud this many metres up, seen from where it comes down. The main one first, from above to below, and
-    /// then its branches.
-    pub fn bolt(&self, height: f32) -> Vec<Piece> {
+    /// The bolt from a cloud this many metres up, seen from where it comes down, so many seconds after it began. The main channel
+    /// first, from above to below, and then its branches, each with its own forks right behind it.
+    pub fn bolt(&self, height: f32, passed: f32) -> Vec<Piece> {
         let mut next = 16;
         let mut any = || {
             next += 1;
             self.any(next)
         };
         let from = Vec3::new((any() - 0.5) * 0.5 * height, height, (any() - 0.5) * 0.5 * height);
-        let trunk = crooked(from, Vec3::ZERO, 32, &mut any);
+        let channel = crooked(from, Vec3::ZERO, CHANNEL, 0.1, &mut any);
         let mut pieces = Vec::with_capacity(PIECES);
-        pieces.extend(trunk.windows(2).map(|ends| Piece { from: ends[0], to: ends[1], strong: 1.0 }));
-        while pieces.len() + 8 <= PIECES {
-            // Branches leave it on their way down and end in the air.
-            let at = 3 + (any() * 22.0) as usize;
-            let start = trunk[at];
-            let turn = any() * std::f32::consts::TAU;
-            let far = height * (0.12 + 0.2 * any());
-            let aside = Vec3::new(libm::cosf(turn), 0.0, libm::sinf(turn)) * far;
-            let end = start + aside - Vec3::Y * (far * (0.5 + any())).min(start.y * 0.9);
-            let strong = 0.25 + 0.3 * any();
-            let branch = crooked(start, end, 8, &mut any);
-            let count = (branch.len() - 1) as f32;
-            pieces.extend(branch.windows(2).enumerate().map(|(piece, ends)| {
-                Piece { from: ends[0], to: ends[1], strong: strong * (1.0 - piece as f32 / count) }
-            }));
+        lay(&mut pieces, &channel, |along| (climbed(passed, 1.0 - along), 1.0 - 0.5 * along));
+        let first_turn = any() * std::f32::consts::TAU;
+        for branch in 0..BRANCHES {
+            // Every other one is large and forks once more. They leave the channel one below the other and to all sides, and end in
+            // the air.
+            let large = branch % 2 == 0;
+            let count = if large { 32 } else { 16 };
+            let at = 16 + ((branch as f32 + any()) * 30.0) as usize;
+            let turn = first_turn + 2.4 * branch as f32 + any();
+            let far = height * if large { 0.16 + 0.16 * any() } else { 0.06 + 0.08 * any() };
+            let end = aside_and_down(channel[at], turn, far, 0.6 + any());
+            let strong = if large { 0.35 + 0.25 * any() } else { 0.2 + 0.2 * any() };
+            // It lights up when the return stroke gets to where it leaves the channel.
+            let (strong, wide) = (strong * pieces[at].strong, 0.5 * pieces[at].wide);
+            let line = crooked(channel[at], end, count, 0.13, &mut any);
+            let start = pieces.len();
+            lay(&mut pieces, &line, |along| (strong * (1.0 - along), wide * (1.0 - 0.7 * along)));
+            if !large {
+                continue;
+            }
+            let side = if any() < 0.5 { 1.0 } else { -1.0 };
+            for (fork, side) in [side, -side].into_iter().enumerate() {
+                let at = 6 + ((fork as f32 + any()) * 9.0) as usize;
+                let turn = turn + side * (0.6 + 0.6 * any());
+                let far = far * (0.25 + 0.2 * any());
+                let end = aside_and_down(line[at], turn, far, 0.5 + any());
+                let Piece { strong, wide, .. } = pieces[start + at];
+                let line = crooked(line[at], end, 8, 0.13, &mut any);
+                lay(&mut pieces, &line, |along| (0.7 * strong * (1.0 - along), 0.6 * wide * (1.0 - 0.7 * along)));
+            }
         }
         pieces
     }
@@ -153,24 +175,37 @@ impl Strike {
     }
 }
 
-/// The most pieces of a bolt: 32 of the main one and 8 of each of four branches.
-pub const PIECES: usize = 64;
+/// The pieces of the main channel, a few metres each, and how many branches leave it.
+const CHANNEL: usize = 256;
+const BRANCHES: usize = 6;
+/// The pieces of a bolt: the main channel, three branches of 32 with two forks of 8 each, and three branches of 16.
+pub const PIECES: usize = CHANNEL + BRANCHES / 2 * (32 + 2 * 8 + 16);
 
 /// A straight piece of a bolt, in metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Piece {
     pub from: Vec3,
     pub to: Vec3,
-    /// How bright and wide it is, 1 for the main one.
+    /// How bright it is, 1 for the main channel.
     pub strong: f32,
+    /// How wide it is, 1 for the main channel where it leaves the cloud.
+    pub wide: f32,
 }
 
-/// A line that is bent in its middle, and each half of it again. `pieces` is a power of two.
-fn crooked(from: Vec3, to: Vec3, pieces: usize, any: &mut impl FnMut() -> f32) -> Vec<Vec3> {
+/// How bright the main channel is at this share of its way up, so many seconds after the strike began. The return stroke climbs from
+/// the ground to the cloud, and above it there is only the faint leader that came down before it.
+fn climbed(passed: f32, up: f32) -> f32 {
+    let top = CLIMBS_FROM + (1.0 + CLIMB_EDGE - CLIMBS_FROM) * passed / CLIMBS;
+    LEADER + (1.0 - LEADER) * ((top - up) / CLIMB_EDGE).clamp(0.0, 1.0)
+}
+
+/// Midpoint displacement: a line that is bent in its middle by `rough` of its length at most, and each half of it again. `pieces`
+/// is a power of two. The bends shrink a little less than the pieces do, so it is rough at every scale.
+fn crooked(from: Vec3, to: Vec3, pieces: usize, rough: f32, any: &mut impl FnMut() -> f32) -> Vec<Vec3> {
     let mut line = vec![Vec3::ZERO; pieces + 1];
     (line[0], line[pieces]) = (from, to);
     let mut step = pieces;
-    let mut aside = from.distance(to) * 0.11;
+    let mut aside = from.distance(to) * rough;
     while step > 1 {
         for start in (0..pieces).step_by(step) {
             let middle = (line[start] + line[start + step]) * 0.5;
@@ -178,9 +213,23 @@ fn crooked(from: Vec3, to: Vec3, pieces: usize, any: &mut impl FnMut() -> f32) -
             line[start + step / 2] = middle + bend;
         }
         step /= 2;
-        aside *= 0.52;
+        aside *= 0.57;
     }
     line
+}
+
+/// Where a branch ends that goes `far` to one side and `down` times as far down, but not into the ground.
+fn aside_and_down(start: Vec3, turn: f32, far: f32, down: f32) -> Vec3 {
+    start + Vec3::new(libm::cosf(turn), 0.0, libm::sinf(turn)) * far - Vec3::Y * (far * down).min(start.y * 0.9)
+}
+
+/// Adds a line. `looks` says how bright and how wide it is at a share of its length.
+fn lay(pieces: &mut Vec<Piece>, line: &[Vec3], looks: impl Fn(f32) -> (f32, f32)) {
+    let count = (line.len() - 1) as f32;
+    pieces.extend(line.windows(2).enumerate().map(|(at, ends)| {
+        let (strong, wide) = looks(at as f32 / count);
+        Piece { from: ends[0], to: ends[1], strong, wide }
+    }));
 }
 
 /// The strikes of a weather.
@@ -303,18 +352,65 @@ mod tests {
     fn a_bolt_goes_from_the_cloud_to_the_ground_without_a_gap() {
         for number in 1..50 {
             let strike = Strike { number, ground: Ground::At(Vec3::ZERO), begun: 0.0 };
-            let bolt = strike.bolt(900.0);
-            assert_eq!((bolt.len(), &bolt), (PIECES, &strike.bolt(900.0)));
-            assert_eq!((bolt[0].from.y, bolt[31].to), (900.0, Vec3::ZERO));
-            assert!(bolt[..32].windows(2).all(|two| two[0].to == two[1].from));
-            for branch in bolt[32..].chunks(8) {
-                assert!(bolt[..32].iter().any(|piece| piece.from == branch[0].from), "it leaves the main one");
-                assert!(branch.windows(2).all(|two| two[0].to == two[1].from && two[0].strong > two[1].strong));
+            let bolt = strike.bolt(900.0, OVER);
+            assert_eq!((bolt.len(), &bolt), (PIECES, &strike.bolt(900.0, OVER)));
+            let (channel, branches) = bolt.split_at(CHANNEL);
+            assert_eq!((channel[0].from.y, channel[CHANNEL - 1].to), (900.0, Vec3::ZERO));
+            assert!(channel.windows(2).all(|two| two[0].to == two[1].from && two[0].wide > two[1].wide && two[1].strong == 1.0));
+            let on = |line: &[Piece], from: Vec3| *line.iter().find(|piece| piece.from == from).expect("it leaves the other one");
+            let thins = |line: &[Piece], of: Piece| {
+                assert!(line[0].strong < of.strong && line[0].wide < of.wide);
+                assert!(line.windows(2).all(|two| two[0].to == two[1].from && two[0].strong > two[1].strong && two[0].wide > two[1].wide));
+            };
+            for pair in branches.chunks(64) {
+                let (large, small) = pair.split_at(48);
+                for line in [&large[..32], small] {
+                    thins(line, on(channel, line[0].from));
+                }
+                for fork in large[32..].chunks(8) {
+                    thins(fork, on(&large[..32], fork[0].from));
+                }
             }
-            assert!(bolt.iter().all(|piece| piece.to.length() < 1_500.0 && piece.to.y > -60.0));
+            assert!(bolt.iter().all(|piece| piece.to.length() < 1_500.0 && piece.to.y > -60.0 && piece.wide > 0.0));
         }
-        let [one, other] = [1, 2].map(|number| Strike { number, ground: Ground::At(Vec3::ZERO), begun: 0.0 }.bolt(900.0));
+        let [one, other] = [1, 2].map(|number| Strike { number, ground: Ground::At(Vec3::ZERO), begun: 0.0 }.bolt(900.0, OVER));
         assert_ne!(one, other);
+    }
+
+    /// Straight lines with a few hard bends look drawn. A bolt turns by about as much from one stretch to the next whether these
+    /// are long or short.
+    #[test]
+    fn a_bolt_is_rough_at_every_scale() {
+        for step in [1, 4, 16, 64] {
+            let (mut turned, mut length, mut count) = (0.0, 0.0, 0.0);
+            for number in 1..40 {
+                let bolt = Strike { number, ground: Ground::At(Vec3::ZERO), begun: 0.0 }.bolt(900.0, OVER);
+                let places: Vec<Vec3> = bolt[..CHANNEL].iter().step_by(step).map(|piece| piece.from).chain([Vec3::ZERO]).collect();
+                for three in places.windows(3) {
+                    let [one, two] = [three[1] - three[0], three[2] - three[1]];
+                    (turned, length, count) = (turned + one.angle_between(two).to_degrees(), length + one.length(), count + 1.0);
+                }
+            }
+            let (turned, length) = (turned / count, length / count);
+            println!("{turned} degrees after {length} m");
+            assert!((10.0..50.0).contains(&turned), "{turned} degrees after {length} m");
+            assert!(step > 1 || length < 8.0, "{length} m");
+        }
+    }
+
+    #[test]
+    fn the_return_stroke_climbs_within_two_frames() {
+        let at = |frame: f32| [0.0, 0.5, 1.0].map(|up| climbed(frame / 60.0, up));
+        assert_eq!((at(0.0), at(2.0)), ([1.0, LEADER, LEADER], [1.0; 3]));
+        for ms in 1..50 {
+            let [before, now] = [ms - 1, ms].map(|ms| [0.0, 0.3, 0.6, 1.0].map(|up| climbed(ms as f32 / 1000.0, up)));
+            assert!(now.windows(2).all(|two| two[0] >= two[1]) && before.iter().zip(now).all(|(before, now)| *before <= now));
+        }
+        // Only the light climbs. The bolt has its shape from the first moment on.
+        let strike = Strike { number: 7, ground: Ground::At(Vec3::ZERO), begun: 0.0 };
+        let [first, later] = [0.0, OVER].map(|passed| strike.bolt(900.0, passed));
+        assert!(first.iter().zip(&later).all(|(first, later)| Piece { strong: later.strong, ..*first } == *later));
+        assert!(first[0].strong < 0.2 * later[0].strong && first[CHANNEL - 1] == later[CHANNEL - 1]);
     }
 
     #[test]

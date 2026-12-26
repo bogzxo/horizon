@@ -103,6 +103,8 @@ impl Order {
 #[derive(Debug)]
 pub struct Reloaded {
     pub save: u64,
+    /// Whether no later save was compiled together with it. So of saves that went the same way one answer is the last.
+    pub is_last: bool,
     /// The scripts that were compiled with it, those saved last first.
     pub paths: Vec<String>,
     /// Whether the game runs them now. It does so too when an `on reload(old)` failed, which `result` says then.
@@ -246,7 +248,8 @@ impl GameplayHost {
         if !is_taken {
             self.reloads.refused.append(&mut batch.edits);
         }
-        let said = |save| Reloaded { save, paths: paths.clone(), is_taken, result: result.clone() };
+        let last = batch.saves.last().copied();
+        let said = |save| Reloaded { save, is_last: Some(save) == last, paths: paths.clone(), is_taken, result: result.clone() };
         let said = batch.saves.into_iter().map(said);
         self.reloads.done.extend(said);
         self.compile_waiting();
@@ -256,6 +259,8 @@ impl GameplayHost {
     pub(super) fn runs_newest(&mut self) {
         self.reloads.newest = Some(self.vm.shared_program().clone());
         self.reloads.is_behind = false;
+        // A line that failed may be right now, and is told again if it isn't.
+        self.said.clear();
     }
 
     /// After going back: finds out whether these are the scripts that were saved last.

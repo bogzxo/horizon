@@ -1220,6 +1220,82 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
     });
 }
 
+/// A room with a window on each side, seen towards the wall at its far end, in a game that has no light from a start before. The probes
+/// at that wall are the last ones that get light. Until then the wall may be darker than in the end, but never black.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_far_wall_of_a_room_is_never_black() {
+    super::work::KEEPS_FIRST_WORD.store(std::env::var_os("HORIZON_TEST_FIRST_WORD").is_some(), std::sync::atomic::Ordering::Relaxed);
+    Rig::each(module_path!(), "the_far_wall_of_a_room_is_never_black", |rig| {
+        let at = |at: [f32; 3], size: [f32; 3]| block(Vec3::from(at) - Vec3::from(size) * 0.5, Vec3::from(at) + Vec3::from(size) * 0.5, WHITE);
+        let mut paper = noon();
+        paper.blocks = vec![
+            at([0.0, -1.3, 0.0], [200.0, 2.0, 200.0]),
+            at([0.0, -0.15, 0.0], [6.6, 0.3, 8.6]),
+            at([0.0, 3.15, 0.0], [6.6, 0.3, 8.6]),
+            at([0.0, 1.5, -4.15], [6.6, 3.0, 0.3]),
+            at([0.0, 1.5, 4.15], [6.6, 3.0, 0.3]),
+            at([-1.6, 0.5, -2.8], [1.0, 1.0, 1.0]),
+            at([1.7, 0.9, -3.0], [0.8, 1.8, 0.8]),
+            at([0.6, 1.0, -1.4], [1.6, 2.0, 0.1]),
+        ];
+        for side in [-3.15, 3.15] {
+            paper.blocks.extend([
+                at([side, 0.4, 0.0], [0.3, 0.8, 8.0]),
+                at([side, 2.6, 0.0], [0.3, 0.8, 8.0]),
+                at([side, 1.5, -2.75], [0.3, 1.4, 2.5]),
+                at([side, 1.5, 2.25], [0.3, 1.4, 3.5]),
+            ]);
+        }
+        // Half a metre larger on each side than the room, as a game makes it out of a component, with its outer probes in the walls.
+        paper.volumes = vec![LightProbeVolume { spacing: 0.8, blend: 0.5, ..volume(Vec3::new(-3.7, -0.6, -4.7), Vec3::new(3.7, 3.6, 4.7)) }];
+        paper.sun = Some((-Vec3::from(sun_from(35.0, 75.0)), Vec3::splat(60_000.0)));
+        let camera = looking(Vec3::new(0.0, 1.6, 3.7), Vec3::new(0.0, 1.3, -4.0));
+        let mut stage = paper.stage(&rig, camera);
+        let size = stage.targets.size;
+        let wall: Vec<usize> = (0..(size[0] * size[1]) as usize)
+            .filter(|pixel| paper.seen(&camera, size, *pixel).is_some_and(|(_, n, _, p)| n.z > 0.9 && p.z < -3.95))
+            .collect();
+        assert!(wall.len() > 500, "{}", wall.len());
+        let on_wall = |stage: &Stage| {
+            let lux = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
+            wall.iter().map(|pixel| lux[*pixel].dot(LUMA)).sum::<f32>() / wall.len() as f32
+        };
+        // As many as a game draws, behind its cover until the first of them have light.
+        stage.world.views[0].settings.light_probe_faces = 6;
+        stage.world.views[0].covered = true;
+        let mut hidden = 0;
+        while hidden < 600 && (hidden < 3 || !stage.passes.gi.has_first_light()) {
+            run(&rig, &mut stage, 1);
+            hidden += 1;
+        }
+        stage.world.views[0].covered = false;
+        let (mut least, mut frames, mut before) = ((f32::INFINITY, 0), 0, 0.0);
+        while frames < 8_000 && stage.passes.gi.counts()[1] > 0 {
+            run(&rig, &mut stage, 1);
+            let now = on_wall(&stage);
+            if now < least.0 {
+                least = (now, frames);
+            }
+            if frames % 120 == 0 {
+                println!("{:6} frame {frames}: {now:.0} lux on the wall, {} probes dark, {:?}", rig.name, stage.passes.gi.probes_dark(), stage.passes.gi.counts());
+            }
+            if now < before * 0.8 || frames % 600 == 60 {
+                println!("{:6} frame {frames}: from {before:.0} to {now:.0} lux", rig.name);
+                say_who_lights(&rig, &stage, Vec3::new(-0.8, 0.7, -4.2));
+            }
+            before = now;
+            frames += 1;
+        }
+        stage.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut stage);
+        run(&rig, &mut stage, 40);
+        let end = on_wall(&stage);
+        println!("{:6} covered for {hidden} frames, {:.0} lux at least in frame {} of {frames}, {end:.0} in the end", rig.name, least.0, least.1);
+        assert!(least.0 > end * 0.3, "{least:?} of {end}");
+    });
+}
+
 /// A scene that starts at noon with a hall under the open sky, a cellar below it and a room with a lamp far away, all in one
 /// volume. Until the first probes have light everything has that of the sky, as without probes. From then on nobody may see the
 /// light of the sky or of the hall in the cellar, and the room around the camera has its light long before all probes have theirs.
@@ -1778,6 +1854,38 @@ fn a_little_light_is_kept_when_a_program_ends() {
         // The first one loses what a few frames draw, and the second one a probe that isn't through. While probes have no light
         // yet four times as many faces are drawn.
         assert!(sum <= all + 6 * 4 * A_FRAME + 6, "{sum} faces in three starts, {all} in one");
+    });
+}
+
+/// Probes are drawn with submissions of their own, also beside a frame that the GPU refuses and whose shadows are then missing. What they
+/// find there is never kept. When frames come through again they get their light as if nothing had been.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_beside_a_refused_frame_is_not_kept() {
+    Rig::each(module_path!(), "light_beside_a_refused_frame_is_not_kept", |rig| {
+        let (paper, camera) = window_room();
+        let kept = std::sync::Arc::new(Files::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let mut stage = paper.stage(&rig, camera);
+        keep_in(&mut stage, &files);
+        stage.world.views[0].settings.light_probe_faces = 0;
+        stage.settle(&rig);
+        stage.world.views[0].settings.light_probe_faces = 96;
+        run(&rig, &mut stage, 30);
+        assert!(stage.passes.gi.has_unsaved(), "no probe was drawn");
+        kept.0.lock().unwrap().clear();
+        stage.passes.begin_again();
+        super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
+        assert!(kept.0.lock().unwrap().is_empty(), "the light of a refused frame was kept");
+
+        stage.world.views[0].settings.light_probe_faces = 384;
+        let frames = (0..5_000).take_while(|_| {
+            run(&rig, &mut stage, 1);
+            stage.passes.gi.probes_left() > 0
+        });
+        println!("{:6} {} frames until the light is there", rig.name, frames.count());
+        run(&rig, &mut stage, 10);
+        assert!(stage.passes.gi.probes_left() == 0 && !kept.0.lock().unwrap().is_empty(), "the light doesn't begin again");
     });
 }
 

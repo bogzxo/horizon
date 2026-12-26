@@ -324,7 +324,7 @@ impl GalleryScene for Lights {
                 l.lights.push(Light2D::spot(
                     r.center + vec2(0., 160.),
                     -1.57 + 0.7 * self.time.sin(),
-                    0.7,
+                    0.35,
                     Vec3::ONE,
                     350.,
                     1.5,

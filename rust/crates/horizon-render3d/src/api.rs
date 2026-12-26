@@ -91,6 +91,8 @@ pub struct RenderWorld3D {
     pub grass: Vec<GrassField>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
+    /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
+    pub bursts: bool,
     pub waters: Vec<Water>,
     /// What has come into them since the last world.
     pub splashes: Vec<Splash>,
@@ -139,6 +141,7 @@ impl RenderWorld3D {
         self.light_probes.clear();
         self.grass.clear();
         self.emitters.clear();
+        self.bursts = false;
         self.waters.clear();
         self.splashes.clear();
         self.ground.clear();
@@ -366,8 +369,8 @@ pub struct Settings3D {
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
     /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
     /// like everything else.
-    pub detail_distance: f32,
-    /// Whether `detail_distance` counts for leaves too. A plant then loses them long before its error can be seen. With
+    pub lod_distance: f32,
+    /// Whether `lod_distance` counts for leaves too. A plant then loses them long before its error can be seen. With
     /// a small `triangle_budget` that happens anyway, and this keeps more for the plants nearby.
     pub coarser_leaves: bool,
     pub render_scale: f32,
@@ -444,7 +447,7 @@ impl Default for Settings3D {
         Self {
             threshold_px: 1.0,
             triangle_budget: 0,
-            detail_distance: 0.0,
+            lod_distance: 0.0,
             coarser_leaves: false,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
@@ -487,7 +490,7 @@ impl Settings3D {
             // One and a half of the pixels that are shown. With twice that, cloth sank below the rods that hold it up.
             threshold_px: 1.0,
             triangle_budget: 2_000_000,
-            detail_distance: 60.0,
+            lod_distance: 60.0,
             coarser_leaves: true,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
@@ -511,7 +514,7 @@ impl Settings3D {
     pub fn balanced() -> Self {
         Self {
             triangle_budget: 3_000_000,
-            detail_distance: 120.0,
+            lod_distance: 120.0,
             geometry_heap_bytes: 256 << 20,
             foliage: 0.6,
             ..Self::default()
@@ -523,7 +526,7 @@ impl Settings3D {
         Self {
             threshold_px: 0.7,
             triangle_budget: 6_000_000,
-            detail_distance: 250.0,
+            lod_distance: 250.0,
             shadow_pool: [8192, 4096],
             shadow_page_limit: 512,
             shadow_work_limit: 24_000,
@@ -607,7 +610,7 @@ pub struct Stats3D {
     /// Those of them that stand for the cubes of far plants, six for each brick of 64 cells.
     pub triangles_of_cubes: u32,
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
-    /// largest of all views, up to `Settings3D::detail_distance`.
+    /// largest of all views, up to `Settings3D::lod_distance`.
     pub error_px: f32,
     /// Some view has more triangles than its budget, and nothing in it may get coarser.
     pub over_budget: bool,

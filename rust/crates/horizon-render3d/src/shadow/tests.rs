@@ -26,6 +26,7 @@ use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
 const SLOT_ROUGH: u32 = 2;
+const SLOT_MIXED: u32 = 16;
 const S_SETTLED: usize = 640;
 const S_USED: usize = 6;
 
@@ -1791,6 +1792,59 @@ fn plants_share_the_places_there_are() {
         let left = plant_places(&rig);
         println!("{name}: {} places are left without the wood", left.len());
         assert!(left.is_empty(), "{name}: {left:?}");
+    });
+}
+
+/// In a wood with more pages than there are places for plants, the camera moves slowly. New pages may do without a place. But whoever
+/// has one keeps it as long as the page is on show, also when the jitter wants the page only now and then, or its shadow would jump
+/// from where the wind has the plants to where they stand upright.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_on_show_keep_their_places() {
+    each("plants_on_show_keep_their_places", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        let mut random = Random(5);
+        for at in 0..60 {
+            let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+            let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+            tree.flags |= crate::wind::tests::swaying(at, 0);
+            world.instances.push(tree);
+        }
+        world.wind.strength = 1.0;
+        let start = world.views[0].camera.position;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        rig.jitter = true;
+        for pool in [[1024, 2048], [2048, 2048], [2048, 4096]] {
+            rig.world.views[0].settings.shadow_pool = pool;
+            rig.world.views[0].camera.position = start;
+            (0..60).for_each(|_| rig.draw());
+            // For each page the last frame in which its plants had a place.
+            let mut had = std::collections::HashMap::new();
+            let [mut looks, mut upright, mut jumps] = [0; 3];
+            for frame in 0..96u32 {
+                rig.world.views[0].camera.position += Vec3::X * 0.02;
+                rig.draw();
+                let places = plant_places(&rig);
+                let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+                for (slot, _) in &places {
+                    had.insert(slots[*slot as usize][0], frame);
+                }
+                looks += places.len();
+                // Nothing moves here, so whatever stands among what is still is a plant without a place.
+                for [page, used, _, state] in slots {
+                    if page != 0 && used == rig.shadow.clock && state & SLOT_MIXED != 0 {
+                        upright += 1;
+                        jumps += usize::from(had.remove(&page).is_some_and(|before| frame - before <= 8));
+                    }
+                }
+            }
+            let plants = rig.pool().plants;
+            println!("{name}: {plants} places, {} of them in use, {} pages without one, {jumps} lost theirs in 96 frames", looks / 96, upright / 96);
+            assert!(jumps * 1000 <= looks, "{name}: {jumps} pages of {plants} places lost their plants while they were on show");
+        }
     });
 }
 

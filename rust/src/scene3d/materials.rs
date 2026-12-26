@@ -15,9 +15,9 @@ use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
+use crate::components3d::{Terrain3D, TerrainLayer3D, Material3D};
 use crate::core::Color;
-use crate::nature::MadeOf;
+use crate::nature::SurfaceType;
 use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -186,10 +186,7 @@ impl MaterialTable {
         self.runs[id as usize].start
     }
 
-    /// Which rasteriser an instance with this run needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a slot
-    /// whether its clusters were cooked for the one for alpha-tested and two-sided materials, and `outlined` whether its triangles
-    /// end where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the surface
-    /// that a slot has, or 1 where nobody knows.
+    /// [`raster_flags`] for a run.
     pub fn raster_flags(
         &self,
         RunId(id): RunId,
@@ -197,20 +194,7 @@ impl MaterialTable {
         outlined: impl Fn(usize) -> bool,
         share: impl Fn(usize) -> f32,
     ) -> u32 {
-        let materials =
-            || self.runs[id as usize].materials.iter().map(|place| &self.materials[*place as usize]).enumerate();
-        let two_sided = |material: &GpuMaterial| material.flags & MATERIAL_TWO_SIDED != 0;
-        let force = materials().any(|(slot, m)| (m.alpha_cutoff > 0.0 || two_sided(m)) && !cooked(slot));
-        let mut masked = materials().filter(|(slot, _)| force || cooked(*slot)).peekable();
-        let solid = masked.peek().is_some() && masked.all(|(slot, m)| two_sided(m) && (m.alpha_cutoff <= 0.0 || outlined(slot)));
-        let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
-        flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
-        // What is two-sided without holes was cooked as leaves. Anything else is a plant if light comes through at least a third of
-        // its surface, as a big trunk under a thin crown is still a tree. A house with a net at its window isn't one.
-        let through = materials().filter(|(_, m)| m.shader_class == CLASS_FOLIAGE);
-        let leaves = solid || through.map(|(slot, _)| share(slot)).sum::<f32>() >= 1.0 / 3.0;
-        flags |= if leaves { INSTANCE_LEAVES } else { 0 };
-        flags
+        raster_flags(self.runs[id as usize].materials.iter().map(|place| &self.materials[*place as usize]), cooked, outlined, share)
     }
 
     /// Whether a material of the run lets light through.
@@ -315,7 +299,7 @@ impl MaterialTable {
     }
 }
 
-/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `metres` is what one
+/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `tile_size` is what one
 /// repeat covers at a scale of 1.
 fn with_maps(
     mut to: GpuMaterial,
@@ -368,7 +352,7 @@ pub(super) fn textured(from: &Material3D, model: FromModel, metres: f32, texture
 
 /// Ground with its layers and their textures.
 pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
-    let Ground3D { mask, size, center, sharpness, .. } = &from.ground;
+    let Terrain3D { mask, size, center, sharpness, .. } = &from.ground;
     let size = size.abs().max(glam::Vec2::splat(1e-3));
     let to = GpuMaterial {
         metallic: sharpness.clamp(0.0, 1.0),
@@ -381,7 +365,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
     };
     // `with_maps` takes a scale of the UVs for repeats, and here a repeat is the whole mask.
     let mut ground = with_maps(to, [textures.named(mask, Data), None, None, None], 1.0, textures, uses);
-    let mut layer = |from: &GroundLayer3D| {
+    let mut layer = |from: &TerrainLayer3D| {
         let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
         let lost = match from.surface_map().and_then(|source| source.lost()) {
             None | Some(Lost::Roughness) => 0.0,
@@ -393,7 +377,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             metallic: if from.orm_map.is_empty() { 0.0 } else { 1.0 },
             roughness: from.roughness,
             normal_scale: from.normal_strength,
-            uv_scale: [1.0 / from.metres.abs().max(1e-3); 2],
+            uv_scale: [1.0 / from.tile_size.abs().max(1e-3); 2],
             flags: MATERIAL_TRIPLANAR,
             reserved: [
                 if from.height_map.is_empty() { 0.0 } else { from.height },
@@ -409,32 +393,32 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             from.surface_map().and_then(|source| textures.source(source, Data)),
             None,
         ];
-        made(with_maps(to, maps, 1.0, textures, uses), Some(from.made_of))
+        made(with_maps(to, maps, 1.0, textures, uses), Some(from.surface))
     };
     ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().map(&mut layer))));
     ground
 }
 
-/// A `Ground3D` and its layers, to see when they change.
+/// A `Terrain3D` and its layers, to see when they change.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GroundLook {
-    pub ground: Ground3D,
-    layers: [Option<GroundLayer3D>; 4],
+    pub ground: Terrain3D,
+    layers: [Option<TerrainLayer3D>; 4],
 }
 
 impl GroundLook {
     /// Of an entity that may have one.
     pub fn of(entity: &Entity) -> Option<Self> {
-        let ground = entity.enabled_components::<Ground3D>().next()?.clone();
-        Some(Self { ground, layers: Ground3D::layers(entity).map(|layer| layer.cloned()) })
+        let ground = entity.enabled_components::<Terrain3D>().next()?.clone();
+        Some(Self { ground, layers: Terrain3D::layers(entity).map(|layer| layer.cloned()) })
     }
 
     /// Whether [`of`](Self::of) would still say the same.
     pub fn is_of(look: Option<&Self>, entity: &Entity) -> bool {
-        match (look, entity.enabled_components::<Ground3D>().next()) {
+        match (look, entity.enabled_components::<Terrain3D>().next()) {
             (None, None) => true,
             (Some(look), Some(ground)) => {
-                look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Ground3D::layers(entity)
+                look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Terrain3D::layers(entity)
             }
             _ => false,
         }
@@ -442,11 +426,44 @@ impl GroundLook {
 }
 
 /// A surface that takes in as much water as this does. One that nobody knows is judged by its roughness.
-pub(super) fn made(mut from: Dressed, of: Option<MadeOf>) -> Dressed {
-    if let Some(of) = of.and_then(MadeOf::known) {
+pub(super) fn made(mut from: Dressed, of: Option<SurfaceType>) -> Dressed {
+    if let Some(of) = of.and_then(SurfaceType::known) {
         from.material = from.material.soaking(of.facts().soaks);
     }
     from
+}
+
+/// A surface that so much of no rain has reached yet, as it was inside something a moment ago.
+pub(super) fn dry_until(mut from: Dressed, dry: f32) -> Dressed {
+    if dry > 0.0 {
+        from.material = from.material.keeping_dry(dry);
+    }
+    from
+}
+
+/// Which rasteriser an instance with these materials needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a
+/// slot whether its clusters were cooked for the one for alpha-tested and two-sided materials, and `outlined` whether its triangles end
+/// where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the surface that a slot
+/// has, or 1 where nobody knows.
+pub(super) fn raster_flags<'a>(
+    materials: impl Iterator<Item = &'a GpuMaterial> + Clone,
+    cooked: impl Fn(usize) -> bool,
+    outlined: impl Fn(usize) -> bool,
+    share: impl Fn(usize) -> f32,
+) -> u32 {
+    let materials = || materials.clone().enumerate();
+    let two_sided = |material: &GpuMaterial| material.flags & MATERIAL_TWO_SIDED != 0;
+    let force = materials().any(|(slot, m)| (m.alpha_cutoff > 0.0 || two_sided(m)) && !cooked(slot));
+    let mut masked = materials().filter(|(slot, _)| force || cooked(*slot)).peekable();
+    let solid = masked.peek().is_some() && masked.all(|(slot, m)| two_sided(m) && (m.alpha_cutoff <= 0.0 || outlined(slot)));
+    let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
+    flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
+    // What is two-sided without holes was cooked as leaves. Anything else is a plant if light comes through at least a third of
+    // its surface, as a big trunk under a thin crown is still a tree. A house with a net at its window isn't one.
+    let through = materials().filter(|(_, m)| m.shader_class == CLASS_FOLIAGE);
+    let leaves = solid || through.map(|(slot, _)| share(slot)).sum::<f32>() >= 1.0 / 3.0;
+    flags |= if leaves { INSTANCE_LEAVES } else { 0 };
+    flags
 }
 
 /// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture. A scene
@@ -472,8 +489,14 @@ pub(super) fn imported(
 ) -> Dressed {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
+    with_maps(material_of(from), maps, metres, textures, uses)
+}
+
+/// The material a model came with, without its textures. Programs that draw a model without a scene take it from here too, so that a
+/// leaf is a leaf in all of them.
+pub fn material_of(from: &ImportedMaterial) -> GpuMaterial {
     let class = class(from.unlit, from.opacity, from.clearcoat, from.translucency);
-    let to = GpuMaterial {
+    GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
         alpha_cutoff: from.alpha_cutout,
@@ -491,8 +514,7 @@ pub(super) fn imported(
         // Glass has something else there.
         reserved: [if class == CLASS_GLASS { from.filled } else { from.translucency }, 0.0, 0.0, 0.0],
         ..Default::default()
-    };
-    with_maps(to, maps, metres, textures, uses)
+    }
 }
 
 fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
@@ -562,6 +584,19 @@ mod tests {
         let thin = ImportedMaterial { base_color: glam::Vec4::new(1.0, 1.0, 1.0, 0.73), ..model.clone() };
         let written = |alpha: u8| Material3D { base_color: glam::Vec4::new(1.0, 1.0, 1.0, f32::from(alpha) / 255.0), ..own.clone() };
         assert!(keeps_holes(Some(&written(186)), Some(&thin)) && !keeps_holes(Some(&written(184)), Some(&thin)));
+    }
+
+    #[test]
+    fn a_model_says_what_is_a_leaf_and_which_glass_is_full() {
+        let seen = |from: ImportedMaterial| {
+            let to = material_of(&from);
+            (to.shader_class, to.reserved[0])
+        };
+        let plain = ImportedMaterial { translucency: 0.0, filled: 0.0, ..Default::default() };
+        assert_eq!(seen(plain.clone()), (CLASS_STANDARD, 0.0));
+        assert_eq!(seen(ImportedMaterial { translucency: 0.6, ..plain.clone() }), (CLASS_FOLIAGE, 0.6));
+        assert_eq!(seen(ImportedMaterial { translucency: 0.6, clearcoat: 1.0, ..plain.clone() }), (CLASS_FOLIAGE, 0.6));
+        assert_eq!(seen(ImportedMaterial { opacity: 0.2, filled: 1.0, ..plain }), (CLASS_GLASS, 1.0));
     }
 
     #[test]

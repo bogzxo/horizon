@@ -108,7 +108,7 @@ pub(super) struct Sky {
 }
 
 impl Rain {
-    /// Where drops end: on the highest thing at each place. The finer level of the cover is wide enough for them.
+    /// Where drops end: on the highest thing at each place, which may be water. The finer level of the cover is wide enough for them.
     pub fn roofs(&mut self, cover: Option<Arc<Cover>>) -> Option<Arc<Floor>> {
         let cover = cover?;
         if let Some((of, floor)) = &self.floor
@@ -120,7 +120,7 @@ impl Rain {
             low: cover.lowest(0)?,
             cell: CELLS[0],
             side: SIDE as u32,
-            heights: cover.heights()[..SIDE * SIDE].to_vec(),
+            heights: cover.heights()[..SIDE * SIDE].iter().map(|above| above.highest()).collect(),
         };
         let floor = Arc::new(floor);
         self.floor = Some((cover, floor.clone()));

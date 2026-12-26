@@ -11,21 +11,23 @@ use glam::{Affine3, Vec3};
 
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
+use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
-    Ground3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
-    Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
     collider_made_of, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Clouds, MadeOf, Outside, River3D, Water3D, Weather, WeatherNow};
+use crate::nature::{Clouds, SurfaceType, Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::cover::Cover;
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
 use crate::render3d::nanite::gpu::*;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
@@ -36,8 +38,10 @@ use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World}
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, textured};
-use super::meshes::{MeshTable, Meshes3D};
+use super::materials::{
+    GroundLook, MaterialTable, RunId, block_material, dry_until, ground, imported, keeps_holes, made, raster_flags, textured,
+};
+use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
 use super::roofs::Roofs;
 use super::textures::{TextureTable, Used};
@@ -45,6 +49,7 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod breaking;
 mod crops;
 mod flash;
 mod particles;
@@ -99,7 +104,7 @@ const REACH: f32 = 0.05;
 pub struct Detail3D {
     pub threshold_px: f32,
     pub triangle_budget: u32,
-    pub detail_distance: f32,
+    pub lod_distance: f32,
 }
 
 /// How a view is drawn, and from where.
@@ -150,9 +155,21 @@ impl Default for ViewRequest3D {
 /// What a slot was made from, to see when it changes.
 #[derive(Clone, PartialEq)]
 enum Shape {
-    Mesh(NaniteMesh3D),
+    Mesh(Mesh3D),
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
+    Pieces(Box<breaking::InPieces>),
+}
+
+impl Shape {
+    /// The model that it is, or was before it broke.
+    fn model(&self) -> Option<&NaniteMesh3D> {
+        match self {
+            Self::Mesh(mesh) => Some(mesh),
+            Self::Pieces(pieces) => pieces.model.as_ref(),
+            Self::Block(_) | Self::Cut(_) => None,
+        }
+    }
 }
 
 /// A block with everything that acts on it.
@@ -181,7 +198,7 @@ struct Slot {
     overrides: Vec<Material3D>,
     ground: Option<Box<GroundLook>>,
     /// What the collider said when the materials were made.
-    made_of: Option<MadeOf>,
+    made_of: Option<SurfaceType>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -194,6 +211,8 @@ struct Slot {
     glass: bool,
     /// It is a block that hangs on a body, whose grid goes with it.
     rides: bool,
+    /// Of something in pieces, how dry its cracks still are.
+    crack: breaking::Crack,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -319,6 +338,8 @@ pub struct Extractor3D {
     free_groups: Vec<u32>,
     /// See [`set_time`](Self::set_time).
     time: f64,
+    /// See [`set_frame_time`](Self::set_frame_time).
+    frame_time: Option<f32>,
     /// See [`cover`](Self::cover).
     covered: bool,
     /// Instances that the wind moves.
@@ -337,6 +358,8 @@ pub struct Extractor3D {
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
     roofs: Roofs,
+    /// Of what has broken.
+    dust: breaking::Dust,
 }
 
 impl Extractor3D {
@@ -370,6 +393,12 @@ impl Extractor3D {
         self.soft_flashes = on;
     }
 
+    /// The seconds that each frame counts as, if that isn't what the clock says, as in a film that is recorded frame by frame.
+    /// Then the exposure gets used to a new light as fast as it does in the game, however long a frame takes to draw.
+    pub fn set_frame_time(&mut self, seconds: Option<f32>) {
+        self.frame_time = seconds;
+    }
+
     /// Whether something covers the picture of the next frame, see [`View3D::covered`].
     pub fn cover(&mut self, on: bool) {
         self.covered = on;
@@ -400,6 +429,17 @@ impl Extractor3D {
     /// How many meshes and how many textures [`is_loading`](Self::is_loading) waits for.
     pub fn left_to_load(&self) -> (usize, usize) {
         (self.meshes.loading(), self.textures.loading())
+    }
+
+    /// Whether a worker is busy with a mesh or texture right now.
+    pub fn is_at_work(&self) -> bool {
+        self.meshes.is_at_work()
+    }
+
+    /// How much work the meshes are that aren't there yet, and all meshes of the scene. A large model counts for many small ones,
+    /// and one that is cooked for as much as is left of it.
+    pub(crate) fn work_to_load(&mut self) -> [f32; 2] {
+        self.meshes.work()
     }
 
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
@@ -682,6 +722,7 @@ impl Extractor3D {
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        self.dust.fly(world, self.time, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
         let weather_now = world.resources.get::<WeatherNow>();
@@ -711,6 +752,7 @@ impl Extractor3D {
             out.ground.presses.extend_from_slice(&self.tracks.out.presses);
             (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);
             out.seconds = self.time;
+            out.bursts = world.resources.get::<Pieces3D>().is_some_and(|all| !all.is_empty());
             if let Some(grown) = world.resources.get::<Plants3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
@@ -759,7 +801,7 @@ impl Extractor3D {
                     camera,
                     previous,
                     cut: last.is_none(),
-                    seconds: None,
+                    seconds: self.frame_time,
                     covered: self.covered,
                     settings,
                     debug: request.debug,
@@ -991,7 +1033,7 @@ impl Extractor3D {
         let new: Vec<(Vec3, EntityId)> = ids
             .filter(|id| self.heads.get(id.index()).is_none_or(|head| *head == NONE))
             .filter_map(|id| {
-                let shown = [TypeId::of::<NaniteMesh3D>(), TypeId::of::<PrototypeBlock3D>()];
+                let shown = [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>()];
                 walk.world.entity(id)?.component_infos().find(|info| shown.contains(&info.type_id))?;
                 Some((walk.matrix(id)?.translation, id))
             })
@@ -1016,18 +1058,20 @@ impl Extractor3D {
         // Found once an entity, and only if it has something to show.
         let mut place = None;
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
-        let (mut drawn, mut listed) = (false, false);
+        // Whoever is in pieces isn't there whole.
+        let broken = self.break_up(walk, id, entity, &mut place);
+        let (mut drawn, mut listed) = (broken, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
-            if kind == TypeId::of::<NaniteMesh3D>() {
-                let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<NaniteMesh3D>(info.id), place())
+            if kind == TypeId::of::<Mesh3D>() {
+                let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<Mesh3D>(info.id), place())
                 else {
                     continue;
                 };
                 let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if old == mesh), || {
                     Shape::Mesh(mesh.clone())
                 });
-                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible && !broken);
                 drawn = true;
             } else if kind == TypeId::of::<PlantKind3D>() {
                 let (Some(plant), (shown, Some(_))) = (walk.world.component::<PlantKind3D>(info.id), place()) else {
@@ -1053,7 +1097,7 @@ impl Extractor3D {
                     }
                     Role::Part => continue,
                 };
-                self.instance(walk, entity, at, matrix, shown && info.enabled);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
             } else {
                 listed |= is_listed(kind);
@@ -1108,7 +1152,7 @@ impl Extractor3D {
         id: EntityId,
         entity: &'w Entity,
         environment: &mut GpuEnvironment,
-        look: &mut Option<&'w WorldEnvironment3D>,
+        look: &mut Option<&'w Environment3D>,
     ) {
         // Found once an entity, and only if it has something to show.
         let mut place = None;
@@ -1234,10 +1278,10 @@ impl Extractor3D {
                 }
             } else if kind == TypeId::of::<CharacterBody3D>() && walk.world.hierarchy_enabled(id) {
                 self.tracks.listed.push(id);
-            } else if kind == TypeId::of::<WorldEnvironment3D>()
+            } else if kind == TypeId::of::<Environment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
-                && let Some(from) = walk.world.component::<WorldEnvironment3D>(info.id)
+                && let Some(from) = walk.world.component::<Environment3D>(info.id)
             {
                 *look = Some(from);
                 *environment = GpuEnvironment {
@@ -1340,6 +1384,7 @@ impl Extractor3D {
             sways: false,
             glass: false,
             rides: false,
+            crack: Default::default(),
             run: None,
             plant: None,
             crop: None,
@@ -1392,7 +1437,12 @@ impl Extractor3D {
         let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
-        let is_block = !matches!(slot.shape, Shape::Mesh(_));
+        let is_block = match &slot.shape {
+            Shape::Block(_) | Shape::Cut(_) => true,
+            // The largest part of a crate is still the crate, and its squares stay where they were.
+            Shape::Pieces(pieces) => pieces.is_block(),
+            Shape::Mesh(_) => false,
+        };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         // What a field stands on may be beside it, and its materials aren't those of the plants.
@@ -1414,7 +1464,7 @@ impl Extractor3D {
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 slot.made_of = collider_made_of(entity);
                 if slot.ground.is_some()
-                    && let Some(fault) = Ground3D::fault(entity)
+                    && let Some(fault) = Terrain3D::fault(entity)
                 {
                     crate::core::log_warning!("{}: {fault}.", entity.name);
                 }
@@ -1430,26 +1480,43 @@ impl Extractor3D {
                     let mut material = match &slot.shape {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
-                        Shape::Mesh(_) => return None,
+                        Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
+                        Shape::Mesh(_) | Shape::Pieces(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
                 };
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 // Of a model with several materials each says by its name what it is, and the collider speaks for the rest.
-                let whole = match count {
+                // The faces of the cracks are no material that somebody has given it.
+                let own_slots = count - usize::from(count > 1 && matches!(slot.shape, Shape::Pieces(_)) && ready.slots.last().is_some_and(|name| name == INTERIOR));
+                let whole = match own_slots {
                     1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
                     _ => slot.made_of,
                 };
+                let dry = slot.crack.dry();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
+                    let (mut i, mut name) = (i, name);
+                    let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INTERIOR { dry } else { 0.0 };
+                    if let Shape::Pieces(pieces) = &slot.shape
+                        && name == INTERIOR
+                        && !slot.overrides.iter().any(|m| m.slot == INTERIOR)
+                    {
+                        if let Some(from) = pieces.picture(name) {
+                            // Water gets into the cracks as it does into the thing itself.
+                            return dry_until(made(textured(&from, None, metres, &mut self.textures, &mut self.used), whole), dry);
+                        }
+                        // It looks like the thing itself.
+                        (i, name) = (0, ready.slots.first().map_or("", String::as_str));
+                    }
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
                     let over = slot.overrides.iter().rfind(named);
-                    let by_name = || if count > 1 { MadeOf::of_name(name) } else { None };
-                    let of = over.and_then(|from| from.made_of.known()).filter(|_| count > 1).or_else(by_name).or(whole);
+                    let by_name = || if own_slots > 1 { SurfaceType::of_name(name) } else { None };
+                    let of = over.and_then(|from| from.surface.known()).filter(|_| own_slots > 1).or_else(by_name).or(whole);
                     let dressed = if let Some(look) = slot.ground.as_ref().filter(on) {
                         return ground(look, &mut self.textures, &mut self.used);
                     } else if let Some(from) = over {
@@ -1461,14 +1528,11 @@ impl Extractor3D {
                     } else {
                         GpuMaterial::default().into()
                     };
-                    made(dressed, of)
+                    dry_until(made(dressed, of), dry)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);
-                let cooked = |slot: usize| {
-                    let from = ready.materials.get(slot).and_then(Option::as_ref);
-                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
-                };
+                let cooked = |slot: usize| is_masked(&ready.materials, slot);
                 let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
                 let outlined = |i: usize| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
@@ -1476,7 +1540,7 @@ impl Extractor3D {
                     ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
                 };
                 let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
-                let share = |i: usize| if sways { 1.0 } else { own(i).map_or(1.0, |own| own.share) };
+                let share = |i: usize| share_of(&ready.materials, i, sways);
                 slot.raster = self.materials.raster_flags(run, cooked, outlined, share);
                 slot.glass = self.materials.has_glass(run);
                 slot.sways = sways;
@@ -1502,7 +1566,7 @@ impl Extractor3D {
         }
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
-            let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
+            let cast_shadows = slot.shape.model().is_none_or(|mesh| mesh.cast_shadows);
             let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
@@ -1517,16 +1581,8 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
+            now.flags = INSTANCE_VISIBLE | coarser | drawn_as(slot.raster, slot.glass, &matrix);
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
-            if matrix.matrix3.determinant() < 0.0 {
-                now.flags |= INSTANCE_MIRRORED;
-            }
-            if slot.glass {
-                // Glass goes the masked way, which the compute rasteriser doesn't have.
-                now.flags &= !INSTANCE_NO_HOLES;
-                now.flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
-            }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;
             }
@@ -1723,19 +1779,20 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
+        Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
     }
 }
 
 /// See `Slot::look`.
 fn look_of(shape: &Shape) -> (u32, f32, u32) {
-    match shape {
+    match shape.model() {
         // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
         // of the LOD test, and then a cut could have holes, so a coarser mesh says so in its flags.
-        Shape::Mesh(mesh) => {
+        Some(mesh) => {
             let finer = (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2();
             (tint_of(mesh.tint), finer, coarser_flags(mesh.lod_bias.clamp(0.0, 8.0).exp2()))
         }
-        Shape::Block(_) | Shape::Cut(_) => (0, 1.0, 0),
+        None => (0, 1.0, 0),
     }
 }
 
@@ -1789,13 +1846,61 @@ fn tint_of(color: Color) -> u32 {
     }
 }
 
+/// Whether the clusters of a slot were cooked for the rasteriser for alpha-tested and two-sided materials.
+fn is_masked(materials: &[Option<ImportedMaterial>], slot: usize) -> bool {
+    materials.get(slot).and_then(Option::as_ref).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+}
+
+/// The part of a model's surface that a slot has, or 1 where nobody knows. All of a plant counts as leaves.
+fn share_of(materials: &[Option<ImportedMaterial>], slot: usize, sways: bool) -> f32 {
+    if sways { 1.0 } else { materials.get(slot).and_then(Option::as_ref).map_or(1.0, |own| own.share) }
+}
+
+/// The bits of `GpuInstance::flags` that say how something is drawn, from those of [`raster_flags`] and where it stands.
+fn drawn_as(raster: u32, glass: bool, matrix: &Affine3) -> u32 {
+    let mut flags = raster;
+    if matrix.matrix3.determinant() < 0.0 {
+        flags |= INSTANCE_MIRRORED;
+    }
+    if glass {
+        // Glass goes the masked way, which the compute rasteriser doesn't have.
+        flags &= !INSTANCE_NO_HOLES;
+        flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
+    }
+    flags
+}
+
+/// A model at a place as a scene draws it, for programs that measure or show one without a scene. `materials` are those of its slots, see
+/// [`material_of`](super::material_of). The number of the mesh and the place of the materials are left to the caller.
+pub fn instance_of(model: &ReadyMesh3D, materials: &[GpuMaterial], wind: WindKind3D, place: glam::Affine3A) -> GpuInstance {
+    let place = Affine3::from(place);
+    let rows = place.matrix3.transpose();
+    let t = place.translation;
+    let world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
+    let sways = model.mesh.header().flags & CLUSTER_SWAYS != 0;
+    let raster = raster_flags(
+        materials.iter(),
+        |slot| is_masked(&model.materials, slot),
+        |slot| model.outlined.get(slot) == Some(&true),
+        |slot| share_of(&model.materials, slot, sways),
+    );
+    let glass = materials.iter().any(|material| material.shader_class == CLASS_GLASS);
+    let (tint, finer, coarser) = look_of(&Shape::Mesh(Mesh3D::default()));
+    let mut flags = INSTANCE_VISIBLE | coarser | drawn_as(raster, glass, &place);
+    if sways && !glass {
+        flags |= INSTANCE_SWAYS | phase(t.into()) << INSTANCE_PHASE_SHIFT | turn(&place) << INSTANCE_TURN_SHIFT;
+        flags |= if wind == WindKind3D::Tree { INSTANCE_SLOW } else { 0 };
+    }
+    GpuInstance { world, prev_world: world, max_scale: largest_scale(&place) * finer, tint, flags, ..Zeroable::zeroed() }
+}
+
 /// Where the x axis of an instance points to on the ground, in 64ths of a turn.
 fn turn(matrix: &Affine3) -> u32 {
     let axis = matrix.matrix3.x_axis;
     (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
 }
 
-fn sky_flags(from: &WorldEnvironment3D) -> u32 {
+fn sky_flags(from: &Environment3D) -> u32 {
     match from.sky {
         Sky3D::None => SKY_NONE,
         Sky3D::Atmosphere => SKY_ATMOSPHERE,
@@ -1803,7 +1908,7 @@ fn sky_flags(from: &WorldEnvironment3D) -> u32 {
     }
 }
 
-fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
+fn environment_of(from: &Environment3D) -> GpuEnvironment {
     GpuEnvironment {
         sky_intensity: from.sky_intensity,
         // The renderer counts in the radiance that comes from each direction.
@@ -1830,7 +1935,7 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
 /// The one place that says how a view is drawn, for the running game, the published one and an editor alike. Each goes
 /// before the ones in front of it: what the host has, the quality for the card, the scene's quality and its single values,
 /// the quality a player or a script chose, their single values, and what an editor tries out.
-fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Settings3D {
+fn settings_of(request: &ViewRequest3D, look: Option<&Environment3D>) -> Settings3D {
     let mut settings = request.settings.clone();
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
     let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
@@ -1844,15 +1949,15 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
     }
     request.by_hand.apply(&mut settings);
     settings.foliage *= look.map_or(1.0, |look| look.foliage_amount.max(0.0));
-    if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
-        settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
+    if let Some(Detail3D { threshold_px, triangle_budget, lod_distance }) = request.detail {
+        settings = Settings3D { threshold_px, triangle_budget, lod_distance, ..settings };
     }
     if cfg!(target_arch = "wasm32") { settings.in_a_browser() } else { settings }
 }
 
 /// What the scene decides although it is a setting of the view. When the player has `chosen` a quality, a scene may ask
 /// for less than that and not for more, because it doesn't know their card.
-fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Settings3D) {
+fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D) {
     let is_free = chosen == Quality3D::Auto;
     let of = |wanted: Quality3D| if is_free { wanted } else { wanted.min(chosen) };
     ByHand3D { shadows: of(look.shadows), textures: of(look.textures), foliage: of(look.foliage), ..Default::default() }
@@ -1875,16 +1980,16 @@ fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Setti
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
     // The renderer divides by these, and code can set what a document can't.
-    if let Some(error) = look.detail_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
+    if let Some(error) = look.lod_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
         settings.threshold_px = error;
     }
     let fewer = |budget: &u32| *budget > 0 && (is_free || settings.triangle_budget == 0 || *budget < settings.triangle_budget);
     if let Some(budget) = look.triangle_budget.filter(fewer) {
         settings.triangle_budget = budget;
     }
-    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.detail_distance <= 0.0 || *metres < settings.detail_distance);
-    if let Some(metres) = look.detail_distance.filter(nearer) {
-        settings.detail_distance = metres;
+    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.lod_distance <= 0.0 || *metres < settings.lod_distance);
+    if let Some(metres) = look.lod_distance.filter(nearer) {
+        settings.lod_distance = metres;
     }
 }
 
@@ -1896,21 +2001,21 @@ mod look_tests {
 
     #[test]
     fn single_values_of_a_scene_go_before_its_quality_and_a_player_may_ask_for_less() {
-        let after = |look: &WorldEnvironment3D, chosen: Quality3D, settings: Settings3D| {
+        let after = |look: &Environment3D, chosen: Quality3D, settings: Settings3D| {
             let mut settings = settings;
             apply_look(look, chosen, &mut settings);
-            (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
+            (settings.threshold_px, settings.triangle_budget, settings.lod_distance)
         };
-        let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
-        let look = WorldEnvironment3D { detail_error: Some(2.0), triangle_budget: Some(500), detail_distance: Some(40.0), ..Default::default() };
+        let of = |threshold_px, triangle_budget, lod_distance| Settings3D { threshold_px, triangle_budget, lod_distance, ..Default::default() };
+        let look = Environment3D { lod_error: Some(2.0), triangle_budget: Some(500), lod_distance: Some(40.0), ..Default::default() };
         for chosen in [Quality3D::Auto, Quality3D::Balanced] {
-            assert_eq!(after(&WorldEnvironment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
+            assert_eq!(after(&Environment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
             assert_eq!(after(&look, chosen, of(1.0, 0, 0.0)), (2.0, 500, 40.0));
         }
         assert_eq!(after(&look, Quality3D::Auto, of(4.0, 300, 20.0)), (2.0, 500, 40.0));
         assert_eq!(after(&look, Quality3D::Balanced, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
 
-        let rich = WorldEnvironment3D {
+        let rich = Environment3D {
             quality: Quality3D::Performance,
             shadows: Quality3D::Quality,
             textures: Quality3D::Balanced,
@@ -1984,7 +2089,7 @@ mod look_tests {
 
         let of = |quality, scene| {
             let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
-            settings_of(&request, Some(&WorldEnvironment3D { quality: scene, ..Default::default() }))
+            settings_of(&request, Some(&Environment3D { quality: scene, ..Default::default() }))
         };
         let room = |mesh_room, quality| settings_of(&ViewRequest3D { mesh_room, quality, ..Default::default() }, None).geometry_heap_bytes;
         assert_eq!([0, 512 << 20].map(|more| room(more, Quality3D::Balanced)), [256 << 20, 512 << 20]);
@@ -2004,7 +2109,7 @@ mod look_tests {
         let host = Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..Default::default() };
         let of = |script, scene: Option<Quality3D>| {
             let request = ViewRequest3D { settings: host.clone(), quality: script, ..Default::default() };
-            settings_of(&request, scene.map(|quality| WorldEnvironment3D { quality, ..Default::default() }).as_ref())
+            settings_of(&request, scene.map(|quality| Environment3D { quality, ..Default::default() }).as_ref())
         };
         assert_eq!(of(Quality3D::Auto, None), host);
         assert_eq!(of(Quality3D::Auto, Some(Quality3D::Auto)), host);
@@ -2017,17 +2122,17 @@ mod look_tests {
         same(of(Quality3D::Quality, Some(Quality3D::Performance)), high);
         same(of(Quality3D::Balanced, None), Settings3D::balanced());
 
-        let look = WorldEnvironment3D {
+        let look = Environment3D {
             quality: Quality3D::Quality,
             ambient_occlusion: Switch3D::Off,
             antialiasing: false,
             reflections: Switch3D::Off,
             ..Default::default()
         };
-        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, detail_distance: 9.0 });
+        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, lod_distance: 9.0 });
         let settings = settings_of(&ViewRequest3D { detail, ..Default::default() }, Some(&look));
         assert!(!settings.gtao && !settings.taa && !settings.reflections);
-        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.detail_distance), (5.0, 7, 9.0));
+        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.lod_distance), (5.0, 7, 9.0));
         assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
     }
 }

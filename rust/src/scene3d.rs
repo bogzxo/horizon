@@ -34,13 +34,14 @@ mod tests;
 #[doc(hidden)]
 pub mod window_test;
 
-pub use extract::{Detail3D, Extractor3D, ViewRequest3D};
+pub use extract::{Detail3D, Extractor3D, ViewRequest3D, instance_of};
 pub use link::{SceneRenderer3D, WorldFrame3D};
 pub(crate) use link::Making3D;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shine::{FinishedLight, LightProgress, finish_light};
+pub use materials::material_of;
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
 use crate::components3d::{ByHand3D, Quality3D};
@@ -66,30 +67,43 @@ pub struct StartWithRenderer3D {
     /// The most meshes and textures there were to come at once, and whether the renderer has drawn anything yet.
     most: (usize, usize),
     drawn: bool,
+    /// Whether models are cooked, which a large one takes minutes for. They are only read when they were cooked before.
+    cooks: bool,
     /// The most pages of geometry the renderer has held.
     pages: u32,
     /// How many models workers still make collision shapes of, once they were asked.
     pub(crate) shapes: Option<usize>,
+    /// How much of the work on the models is done, and on models and textures together, from 0 to 1. Neither goes back when a
+    /// script asks for more.
+    models: f32,
+    share: f32,
 }
 
 impl StartWithRenderer3D {
     /// After this many seconds in which nothing more was loaded the game goes on without a picture. A computer that
     /// can't draw 3D would otherwise never start it.
     pub(crate) const LONGEST: f32 = 60.0;
+    /// The same while the renderer draws and a worker is still busy with a model or texture. Cooking a large tree for the first
+    /// time takes minutes, and the game would start without it.
+    pub(crate) const LONGEST_AT_WORK: f32 = 900.0;
     /// So long a picture that lacks something stays hidden once every mesh and texture is loaded, counted from the last
     /// page of geometry that arrived. A scene that is larger than the memory of the card never gets everything.
     const LONGEST_UNFINISHED: f32 = 10.0;
 
     /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time. `left` is how many meshes
-    /// and textures are still to come, `pages` how many pages of geometry the renderer holds.
+    /// and textures are still to come, `pages` how many pages of geometry the renderer holds, and `works` whether a worker is
+    /// busy with one of them.
     pub(crate) fn waits(
         &mut self,
         drawn: bool,
         left: (usize, usize),
         pages: u32,
         whole: bool,
+        works: bool,
         elapsed: f32,
     ) -> bool {
+        /// Reading a cooked model doesn't take as long as this.
+        const COOKED_BY_THEN: f32 = 4.0;
         self.held += elapsed;
         self.drawn = drawn;
         self.most = (self.most.0.max(left.0), self.most.1.max(left.1));
@@ -100,26 +114,49 @@ impl StartWithRenderer3D {
             return !(drawn && whole);
         }
         self.stuck += elapsed;
+        // In a browser a worker only waits for a file.
+        self.cooks |= !cfg!(target_arch = "wasm32") && works && left.0 > 0 && self.stuck > COOKED_BY_THEN;
         // On a slow or busy computer loading alone takes longer than that, and half a street is worse than a wait.
         if drawn && left == (0, 0) {
             self.unfinished += elapsed;
         }
-        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= Self::LONGEST
+        let longest = if drawn && works && left != (0, 0) { Self::LONGEST_AT_WORK } else { Self::LONGEST };
+        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= longest
     }
 
-    /// What is waited for, for somebody who has looked at the bar for a while.
-    pub(crate) fn says(&self) -> Option<String> {
+    /// Tells it how much work the models are that aren't there yet, and all of them.
+    pub(crate) fn has_left(&mut self, [left, all]: [f32; 2]) {
+        let done = |left: f32, all: f32| if all > 0.0 { 1.0 - left / all } else { 0.0 };
+        self.models = self.models.max(done(left, all));
+        self.share = self.share.max(done(left + self.left.1 as f32, all + self.most.1 as f32));
+    }
+
+    /// What the bar shows. Something moves over it all the same, as a large model can take seconds for a percent and nobody knows
+    /// how long a GPU driver takes for its shaders.
+    pub(crate) fn progress(&self) -> crate::loading::ScreenProgress {
+        crate::loading::ScreenProgress { fraction: self.share, indeterminate: true }
+    }
+
+    /// What is waited for, for somebody who has looked at the bar for a while. `compiled` is how many pipelines are done, or 0 if
+    /// that isn't known. How many there will be nobody knows, as each part of the renderer makes its own when it is needed.
+    pub(crate) fn says(&self, compiled: u32) -> Option<String> {
         /// Before this many seconds a text would only flash.
         const WORTH_A_WORD: f32 = 1.5;
-        let ((meshes, textures), (most_meshes, most_textures)) = (self.left, self.most);
-        let of = |what: &str, left: usize, most: usize| format!("Loading {what}, {} of {most}", most - left);
+        let ((meshes, textures), most) = (self.left, self.most.1);
+        // A few large models can be most of the work, so counting them would stand still for minutes.
+        let models = (self.models * 100.0) as u32;
         (self.held > WORTH_A_WORD).then(|| {
-            if meshes > 0 {
-                of("models", meshes, most_meshes)
+            if meshes > 0 && models == 100 {
+                "Preparing the shapes for collisions".into()
+            } else if meshes > 0 && self.cooks {
+                format!("Preparing models, {models} %. The first start takes the longest.")
+            } else if meshes > 0 {
+                format!("Loading models, {models} %")
             } else if textures > 0 {
-                of("textures", textures, most_textures)
+                format!("Loading textures, {} of {most}", most - textures)
             } else if !self.drawn {
-                "Preparing the graphics card. The first start takes the longest.".into()
+                let done = if compiled > 0 { format!(", {compiled} done") } else { String::new() };
+                format!("Compiling shaders{done}. This happens once and can take up to a minute.")
             } else {
                 "Almost there".into()
             }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Animator3D, Poses};
+use crate::components3d::{Animator3D, Breakable3D, Poses};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::render3d::trial::POSES_AT_ONCE;
 
@@ -37,9 +37,29 @@ struct Places {
     stretch: f32,
 }
 
+/// Who says where the bones are.
+#[derive(Clone, Copy)]
+enum Mover<'w> {
+    Animator(&'w Animator3D),
+    /// Something that is broken, and where it is.
+    Breaks(&'w Breakable3D, Affine3A),
+}
+
+impl Mover<'_> {
+    fn is_moving(self) -> bool {
+        match self {
+            Self::Animator(animator) => animator.is_moving(),
+            Self::Breaks(breaks, _) => breaks.is_moving(),
+        }
+    }
+}
+
 impl Places {
-    fn make(&mut self, animator: &Animator3D, rig: &Rig, alpha: f32, poses: &mut Poses) {
-        animator.pose(rig, alpha, poses);
+    fn make(&mut self, mover: Mover<'_>, rig: &Rig, alpha: f32, poses: &mut Poses) {
+        match mover {
+            Mover::Animator(animator) => animator.pose(rig, alpha, poses),
+            Mover::Breaks(breaks, matrix) => breaks.joints(rig, &matrix, alpha, &mut poses.places),
+        }
         rig.bones_into(&poses.places, &mut self.places);
         self.room = room_of(rig, &self.places);
         self.stretch = self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
@@ -119,8 +139,15 @@ impl Extractor3D {
     pub(super) fn pose(&mut self, walk: &Walk, entity: &Entity, at: usize) -> Posed {
         let Some(slot) = &mut self.slots[at] else { return Posed::default() };
         let rig = || self.meshes.get(slot.mesh?).1?.mesh.rig().cloned();
-        let found = matches!(slot.shape, Shape::Mesh(_)).then(|| component::<Animator3D>(walk.world, entity)).flatten();
-        let Some((animator, rig)) = found.and_then(|(_, animator)| Some((animator, rig()?))) else {
+        let found = match slot.shape {
+            Shape::Mesh(_) => component::<Animator3D>(walk.world, entity).map(|(_, animator)| Mover::Animator(animator)),
+            Shape::Pieces(_) => {
+                let breaks = walk.world.component::<Breakable3D>(slot.component).filter(|breaks| breaks.is_broken());
+                breaks.zip(walk.matrix(slot.component.owner)).map(|(breaks, matrix)| Mover::Breaks(breaks, matrix.into()))
+            }
+            Shape::Block(_) | Shape::Cut(_) => None,
+        };
+        let Some((mover, rig)) = found.and_then(|mover| Some((mover, rig()?))) else {
             let Some(run) = slot.run.take() else { return Posed::default() };
             self.bones.free.entry(run.bones).or_default().push(run.start);
             return Posed { changed: true, ..Default::default() };
@@ -139,7 +166,7 @@ impl Extractor3D {
         // Taken out while the list of instances is written, and put back so that its room is used again.
         let mut posed = std::mem::take(self.bones.places_of(made));
         if made.is_none() {
-            posed.make(animator, &rig, walk.alpha, &mut self.bones.poses);
+            posed.make(mover, &rig, walk.alpha, &mut self.bones.poses);
         }
         #[cfg(test)]
         {
@@ -183,8 +210,8 @@ impl Extractor3D {
         }
         posed.rig = None;
         *self.bones.places_of(made) = posed;
-        let moving = !settled || animator.is_moving();
-        if moving {
+        let moving = !settled || mover.is_moving();
+        if moving && matches!(mover, Mover::Animator(_)) {
             self.bones.expected.push(at);
         }
         Posed { start, changed, moving }
@@ -236,7 +263,7 @@ fn make_at_once(asked: &[(&Animator3D, Arc<Rig>)], into: &mut [Places], hands: &
     let Some(pool) = pool() else { return };
     let make = |((asked, into), poses): ((&[(&Animator3D, Arc<Rig>)], &mut [Places]), &mut Poses)| {
         for ((animator, rig), places) in asked.iter().zip(into) {
-            places.make(animator, rig, alpha, poses);
+            places.make(Mover::Animator(animator), rig, alpha, poses);
             places.rig = Some(rig.clone());
         }
     };

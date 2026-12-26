@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use horizon_terminal::intellisense::help::{SystemToolRunner, ToolCompleter};
+use horizon_terminal::intellisense::help::{ToolCompleter, tool_runner};
 use horizon_terminal::intellisense::shell::{CommandLookup, ShellCompletion, ShellLine};
 use horizon_terminal::intellisense::{IntelliSenseHost, SuggestionKind as Kind, SystemHost};
 
@@ -39,7 +39,7 @@ impl ShellCompleter {
         let host: Arc<dyn IntelliSenseHost + Send + Sync> = Arc::new(SystemHost);
         let lookup = Arc::new(CommandLookup::new(kind));
         let line = ShellLine::new(kind, Arc::clone(&lookup), Arc::clone(&host));
-        let tools = tools.then(|| Arc::new(ToolCompleter::new(Arc::new(SystemToolRunner::new()))));
+        let tools = tools.then(|| Arc::new(ToolCompleter::new(tool_runner())));
         Self {
             inner: ShellCompletion::new(line, host, tools, tools_only),
             lookup,

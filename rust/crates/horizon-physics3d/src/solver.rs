@@ -131,6 +131,10 @@ pub struct Record {
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
     pub grip: crate::weather::Grip,
+    /// The box in which its body is at rest.
+    pub lies: Option<(Vec3, Vec3)>,
+    /// How many more steps a platform has to stand until it is at rest.
+    pub moves: u8,
     /// The last [`State::sync`] that brought it up to date.
     #[serde(skip)]
     pub seen: u32,
@@ -164,6 +168,10 @@ pub struct State {
     pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     /// The parts of those who aren't limp any more. They touch nothing, and the next step takes them out.
     pub leaving: Vec<(RigidBodyHandle, ColliderHandle, EntityId)>,
+    /// What breaks when something hits it, whole or not.
+    pub breakables: BTreeMap<EntityId, crate::pieces::Breakable>,
+    /// Blows and explosions that somebody has asked for since the last step.
+    pub strikes: Vec<crate::pieces::Strike>,
     pub syncs: u32,
     /// What has a [`Record`] that may say something new in every step: whatever has a body, and arms.
     pub lively: BTreeSet<EntityId>,
@@ -189,6 +197,8 @@ pub struct State {
     pub unheld: BTreeSet<EntityId>,
     /// Where something that stands still has changed. A snapshot leaves it out, and begins a new one.
     pub ground: crate::ground::GroundLog,
+    /// The same for bodies that came to rest or were moved again.
+    pub laid: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
     /// How fast characters go in the next step, whatever their component says.
@@ -203,6 +213,10 @@ pub struct State {
     pub splashes: Vec<horizon_nature::Happening>,
     pub wet: crate::floats::Scratch,
     pub walk: crate::character::Scratch,
+    /// What the last step has broken.
+    pub breaks: Vec<crate::Break3D>,
+    pub dust: Vec<crate::Dust3D>,
+    pub explosions: Vec<crate::Explosion3D>,
 }
 
 /// Two things that have run into each other.
@@ -268,6 +282,7 @@ impl State {
         }
         self.change_ragdolls();
         self.tense_ragdolls(dt);
+        self.break_things(dt, gravity);
         let (params, shares) = self.care();
         for left in (1..=shares).rev() {
             // What is guided goes an even share of the rest of its way each time, so it is as fast in all of them.
@@ -315,6 +330,7 @@ impl State {
         }
         self.read_events();
         self.watch_ragdolls(dt);
+        self.watch_pieces(dt);
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
@@ -334,6 +350,7 @@ impl State {
         }
         self.ids = ids;
         self.contacts.finish();
+        self.note_lying();
     }
 
     /// Tells the queries what [`State::sync`] has moved, when no step follows that would.

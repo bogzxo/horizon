@@ -870,13 +870,21 @@ fn the_glyph_atlas_reports_what_it_holds_and_its_generation_only_goes_up() {
 }
 
 #[test]
-fn a_tab_is_as_wide_as_the_spaces_it_stands_for() {
+fn a_tab_reaches_to_the_next_stop() {
     let font = Font::mono();
-    let space = font.measure(" ", 16.0).x;
-    let plain = font.measure("ab", 16.0).x;
+    // Every letter is as wide as a space, which alone has no width, as the end of a line leaves its spaces out.
+    let space = font.measure("b", 16.0).x;
+    // Four spaces by default. What stands before a tab only counts as far as the stop.
+    for (text, cells) in [("\tb", 5.0), ("a\tb", 5.0), ("abc\tb", 5.0), ("abcd\tb", 9.0), ("a\tb\tc", 9.0), ("a\t\tb", 9.0)] {
+        let width = font.measure(text, 16.0).x;
+        assert!((width - cells * space).abs() < 0.05, "{text:?} is {width} wide and not {cells} times {space}");
+    }
+    // Far to the right the stops are still where they were, for the width of the line and for what stands there.
+    let long = format!("{}|", "abcdefg\t".repeat(4000));
+    let layout = font.layout(&long, 16.0);
+    let (width, last) = (font.measure(&long, 16.0).x, layout.glyphs.last().unwrap().baseline.x);
+    assert!((width - 32_001.0 * space).abs() < 1.0 && (last - 32_000.0 * space).abs() < 1.0, "{width}, the last letter at {last}");
     let tabbed = font.measure("a\tb", 16.0).x;
-    // Four spaces by default, a tab being at least that
-    assert!(tabbed >= plain + 3.0 * space, "{tabbed} {plain} {space}");
     let none = TextOptions {
         tab_width: 0.0,
         ..TextOptions::default()

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use glam::Vec3;
 use horizon_scene::{Context, EntityId};
 
-use crate::{MadeOf, turns};
+use crate::{SurfaceType, turns};
 
 /// The most of them in a tick. Of more the strongest stay.
 pub const MOST_HAPPENINGS: usize = 256;
@@ -32,7 +32,7 @@ pub struct Happening {
     /// Newton seconds of a blow, and what comes closest to that for the others.
     pub strength: f32,
     /// Of what was hit.
-    pub made_of: MadeOf,
+    pub made_of: SurfaceType,
     /// What was hit, and what hit it.
     pub on: Option<EntityId>,
     pub by: Option<EntityId>,
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn the_strongest_stay() {
         let mut all = Happenings::default();
-        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: MadeOf::Wood, on: None, by: None };
+        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: SurfaceType::Wood, on: None, by: None };
         for strength in 0..=MOST_HAPPENINGS as u32 + 10 {
             all.tell(blow(strength as f32));
         }
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_game_that_went_back_begins_with_nothing() {
         let mut all = Happenings::default();
-        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: MadeOf::Wood, on: None, by: None };
+        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: SurfaceType::Wood, on: None, by: None };
         let mut seen = 0;
         all.tell(blow(1.0));
         all.pass();
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn a_picture_sees_what_several_ticks_told() {
         let mut all = Happenings::default();
-        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: MadeOf::Wood, on: None, by: None };
+        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: SurfaceType::Wood, on: None, by: None };
         let mut seen = 0;
         for tick in 1..=3 {
             all.tell(blow(tick as f32));

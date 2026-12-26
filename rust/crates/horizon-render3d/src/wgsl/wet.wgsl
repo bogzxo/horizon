@@ -13,6 +13,10 @@ const WALL = 0.3333333;
 const OUT = 0.4;
 /// Nothing gets smoother than this by a film of water alone.
 const TRIAL_WET_FILM = 0.08;
+/// How far the film fills the bumps of a surface. With much less, wet stone glitters in single pixels.
+const FILLS = 0.55;
+/// How much of the normal variance below a pixel goes into the roughness of the wetness layer, against specular aliasing.
+const FILM_BUMPS = 0.1;
 /// Leaves stay too rough for a ray of their own, which would sparkle on every one of them.
 const TRIAL_WET_LEAF = 0.42;
 /// The drops on them are smooth, and only shown where each is some pixels wide.
@@ -23,6 +27,9 @@ fn soaks(material: GpuMaterial, roughness: f32) -> f32 {
     let told = material.flags >> 24u;
     return select(clamp((roughness - 0.5) / 0.4, 0.0, 1.0), f32(told - 1u) / 254.0, told != 0u);
 }
+
+/// How much of it is still as dry as it was inside, from 0 to 1, see `GpuMaterial::keeping_dry`.
+fn dry_inside(material: GpuMaterial) -> f32 { return f32((material.flags >> 18u) & 63u) / 63.0; }
 
 /// How wet a surface is that faces this way, from 0 to 1, and how much of the sky is above it.
 struct Rained { wet: f32, open: f32 }
@@ -67,7 +74,8 @@ fn bead_at(s: Surface, wet: f32) -> Bead {
     return Bead(shown * (1.0 - smoothstep(1.0 - edge, 1.0 + edge, far)), away * min(1.0 / max(far, 1.0e-4), 1.0));
 }
 
-fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
+fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32, bumps: f32, inside: f32) -> GBuffer {
+    if inside >= 1.0 { return dry; }
     let place = s.position + view.camera_pos;
     let rained = rained_at(place, s.normal);
     if rained.open <= 0.0 { return dry; }
@@ -75,14 +83,16 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     var water = 0.0;
     if kind != FOLIAGE && kind != CLEARCOAT { water = puddle_at(place, s.normal, rained.open, 1.0 - dry.occlusion); }
     // Under a puddle everything is wet, also when all around it has dried.
-    let wet = max(rained.wet, water);
+    water *= 1.0 - inside;
+    let wet = max(rained.wet * (1.0 - inside), water);
     if wet <= 0.0 { return dry; }
     var g = dry;
     g.color = soaked_color(g.color, clamp(soaked, 0.0, 1.0) * (1.0 - g.metallic) * wet);
-    let film = max(g.roughness * TRIAL_WET_ROUGH, select(TRIAL_WET_FILM, TRIAL_WET_LEAF, kind == FOLIAGE));
+    let smooth_film = max(g.roughness * TRIAL_WET_ROUGH, select(TRIAL_WET_FILM, TRIAL_WET_LEAF, kind == FOLIAGE));
+    let film = min(sqrt(sqrt(pow(smooth_film, 4.0) + 2.0 * FILM_BUMPS * bumps)), 1.0);
     g.roughness = mix(g.roughness, min(g.roughness, film), wet);
     if kind == CLEARCOAT { g.coat_roughness = mix(g.coat_roughness, min(g.coat_roughness, max(g.coat_roughness * 0.5, TRIAL_WET_FILM)), wet); }
-    g.normal = normalize(mix(g.normal, s.normal, 0.3 * wet));
+    g.normal = normalize(mix(g.normal, s.normal, FILLS * wet));
     if kind == FOLIAGE || kind == CLEARCOAT {
         let bead = bead_at(s, rained.wet);
         if bead.covers > 0.0 {
@@ -92,7 +102,8 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     }
     if water <= 0.0 { return g; }
     // Standing water is level, whatever lies under it, and mirrors what is above.
-    let wide = max(length(s.position_dx), length(s.position_dy));
+    // Seen at a low angle a pixel is long and narrow, and rings still show across it.
+    let wide = sqrt(length(s.position_dx) * length(s.position_dy));
     let rings = rings_at(place.xz, view.weather.rain * rained.open, wide);
     g.normal = normalize(mix(g.normal, normalize(vec3<f32>(-rings.x, 1.0, -rings.y)), water));
     let rough = min(sqrt(sqrt(pow(TRIAL_PUDDLE_ROUGH, 4.0) + 2.0 * rings.z)), 1.0);

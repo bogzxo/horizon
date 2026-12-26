@@ -84,7 +84,7 @@ impl Knob {
         match self {
             Self::Error => settings.threshold_px = (-value).exp2(),
             Self::Budget => settings.triangle_budget = if off { 0 } else { value as u32 * 1000 },
-            Self::Distance => settings.detail_distance = if off { 0.0 } else { value.exp2() },
+            Self::Distance => settings.lod_distance = if off { 0.0 } else { value.exp2() },
             Self::Trial(at) => trial::ALL[at].set(value),
         }
     }
@@ -94,8 +94,8 @@ impl Knob {
             Self::Error => format!("Detail: {:.2} pixels off at most", settings.threshold_px),
             Self::Budget if settings.triangle_budget == 0 => "Triangle budget: none".into(),
             Self::Budget => format!("Triangle budget: {}", grouped(settings.triangle_budget.into())),
-            Self::Distance if settings.detail_distance == 0.0 => "Coarser with distance: no".into(),
-            Self::Distance => format!("Coarser from {:.1} m on", settings.detail_distance),
+            Self::Distance if settings.lod_distance == 0.0 => "Coarser with distance: no".into(),
+            Self::Distance => format!("Coarser from {:.1} m on", settings.lod_distance),
             Self::Trial(at) => format!("Trial {}: {}", trial::ALL[at].name, trial::ALL[at].get()),
         }
     }
@@ -370,7 +370,7 @@ impl Viewer {
                     let id = place(world, piece.asset.as_str(), Transform3D { position, rotation, scale });
                     let asset = piece.asset.clone();
                     self.models.push((id, model.light.clone(), asset.clone()));
-                    world.add(id, NaniteMesh3D { asset, cast_shadows: !model.backdrop, ..Default::default() });
+                    world.add(id, Mesh3D { asset, cast_shadows: !model.backdrop, ..Default::default() });
                 }
             }
         }
@@ -400,7 +400,7 @@ impl Viewer {
         let sun = place(world, "sun", Transform3D::default());
         world.add(sun, DirectionalLight3D::default());
         let environment = place(world, "environment", Transform3D::default());
-        world.add(environment, WorldEnvironment3D::default());
+        world.add(environment, Environment3D::default());
         let camera = place(world, "camera", Transform3D::default());
         world.add(camera, Camera3D { fov: self.lens.0, ..Default::default() });
         (self.sun, self.environment, self.camera) = (Some(sun), Some(environment), Some(camera));
@@ -425,7 +425,7 @@ impl Viewer {
     fn shine(&self, world: &mut World) {
         let light = &self.show.lights[self.light];
         for (id, belongs, _) in &self.models {
-            if let Some(mut mesh) = world.get_mut::<NaniteMesh3D>(*id) {
+            if let Some(mut mesh) = world.get_mut::<Mesh3D>(*id) {
                 mesh.visible = belongs.as_ref().is_none_or(|name| *name == light.name);
             }
         }
@@ -459,7 +459,7 @@ impl Viewer {
         // Until they are drawn the sky lights the room as if it had no roof, and the EV of the room would show only white.
         let ev = if probes && self.unlit > PATIENCE { f32::NAN } else { wanted.ev + ev };
         let wanted = surroundings(light, Fill { ev, ..wanted }, probes);
-        if let Some(environment) = self.environment.and_then(|id| world.get_mut::<WorldEnvironment3D>(id))
+        if let Some(environment) = self.environment.and_then(|id| world.get_mut::<Environment3D>(id))
             && *environment != wanted
         {
             *environment = wanted;
@@ -644,7 +644,7 @@ fn turn(world: &mut World, id: EntityId, change: impl FnOnce(&mut Transform3D)) 
     }
 }
 
-fn surroundings(light: &Light, mut fill: Fill, probes: bool) -> WorldEnvironment3D {
+fn surroundings(light: &Light, mut fill: Fill, probes: bool) -> Environment3D {
     if probes {
         // They know what the walls send back and how much of the sky reaches each place. All of them would be drawn again
         // if this changed with the place of the eye, so only the EV does.
@@ -652,7 +652,7 @@ fn surroundings(light: &Light, mut fill: Fill, probes: bool) -> WorldEnvironment
     }
     let strongest = fill.ambient.max_element();
     let ambient = fill.ambient / strongest.max(1e-6);
-    WorldEnvironment3D {
+    Environment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         // The file has what comes from each direction, and the component what arrives on a surface.
         ambient_intensity: strongest * std::f32::consts::PI,

@@ -53,6 +53,8 @@ const GONE_ROOT = 0.022;
 const GONE_LEAST = 0.02;
 /// Of two colours, one is at least half their distance from the mean. This leaves some room.
 const GONE_SHARE = 0.45;
+/// How much darker than all pixels around the history has to be for a bolt of lightning to have lit the sky there.
+const BOLT_STEP = 0.01;
 /// Of the cubic filter that reads the history. 0.5 is Catmull-Rom, and more makes up for what each reading blurs, which
 /// only a short history bears.
 const SHARP = 0.5;
@@ -75,12 +77,16 @@ var<workgroup> asked: atomic<u32>;
 /// Luma and two chromas, of light below 1.
 fn into_curve(c: vec3<f32>, exposure: f32) -> vec3<f32> {
     let light = c * exposure;
-    let v = sqrt(light / (1.0 + light));
+    return from_channels(sqrt(light / (1.0 + light)));
+}
+/// Red, green and blue on the curve as brightness and two differences of color, and back.
+fn from_channels(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(v, vec3<f32>(0.25, 0.5, 0.25)), 0.5 * (v.r - v.b), dot(v, vec3<f32>(-0.25, 0.5, -0.25)));
 }
+fn to_channels(t: vec3<f32>) -> vec3<f32> { return vec3<f32>(t.x + t.y - t.z, t.x + t.z, t.x - t.y - t.z); }
 fn out_of_curve(t: vec3<f32>, exposure: f32) -> vec3<f32> {
     let most = exposure * BRIGHTEST;
-    let v = clamp(vec3<f32>(t.x + t.y - t.z, t.x + t.z, t.x - t.y - t.z), vec3<f32>(0.0), vec3<f32>(sqrt(most / (1.0 + most))));
+    let v = clamp(to_channels(t), vec3<f32>(0.0), vec3<f32>(sqrt(most / (1.0 + most))));
     let light = v * v;
     return min(light / (exposure * (1.0 - light)), vec3<f32>(BRIGHTEST));
 }
@@ -326,6 +332,17 @@ fn cs_taa(
         workgroupBarrier();
     }
     if !inside { return; }
+    // A bolt comes out of the dark within one frame. The pixels around differ so much beside it that the dark sky of the history
+    // would pass as one of them and stay as a black line along the bolt. Only this frame counts there. That is steady enough, as
+    // the bolt is drawn without the jitter. Beside a raindrop the history is the sky that is still there, so it stays.
+    if inputs.bolt != 0u && nearest <= 0.0 {
+        var darkest = near[middle].x;
+        for (var i = 0u; i < 9u; i++) { darkest = min(darkest, near[(local.y + i / 3u) * ROW + local.x + i % 3u].x); }
+        if old.x < darkest - BOLT_STEP {
+            textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u))));
+            return;
+        }
+    }
     if asks {
         var left: bool;
         if TRIAL_LEFT_TILES != 0u {
@@ -358,20 +375,29 @@ fn cs_taa(
     let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 
     // The frame's samples lie off the middle of the pixels by the jitter. In a long mean that evens out, and in a short one
-    // the samples around are put together to one at the middle.
+    // the samples around are put together to one at the middle. A bolt is drawn without the jitter, so its samples are in the
+    // middle already, and the weights below zero would make the pixels beside it black.
     var now = near[middle].xyz;
-    let steady = clamp(0.25 * count - 1.0, 0.0, 1.0);
+    let unmoved = inputs.bolt != 0u && nearest <= 0.0;
+    let steady = select(clamp(0.25 * count - 1.0, 0.0, 1.0), 1.0, unmoved);
     if steady < 1.0 {
         let t = view.jitter.xy * view.viewport.xy * vec2<f32>(0.5, -0.5);
         let missing = clamp(1.0 - count, 0.0, 1.0);
         let across = weights(t.x, missing);
         let along = weights(t.y, missing);
         var filtered = vec3<f32>(0.0);
+        var low = vec3<f32>(1.0);
+        var high = vec3<f32>(0.0);
         for (var y = 0u; y < 3u; y++) {
             let i = (local.y + y) * ROW + local.x;
-            filtered += (near[i].xyz * across.x + near[i + 1u].xyz * across.y + near[i + 2u].xyz * across.z) * along[y];
+            let three = array(to_channels(near[i].xyz), to_channels(near[i + 1u].xyz), to_channels(near[i + 2u].xyz));
+            filtered += (three[0] * across.x + three[1] * across.y + three[2] * across.z) * along[y];
+            low = min(low, min(three[0], min(three[1], three[2])));
+            high = max(high, max(three[0], max(three[1], three[2])));
         }
-        now = mix(filtered, now, steady);
+        // The parabola goes past the brightest of them beside a glint. This near to 1 the curve makes a lamp of that, first of its
+        // red. So no channel may get brighter or darker than in all nine.
+        now = mix(from_channels(clamp(filtered, low, high)), now, steady);
     }
     let mixed = out_of_curve(mix(kept, now, 1.0 / (count + 1.0)), exposure);
 

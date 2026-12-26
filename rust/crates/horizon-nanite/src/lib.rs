@@ -75,6 +75,9 @@ pub struct CookOptions {
     /// Bricks go on getting coarser when all of them fit a cluster, down to one or two. For meadows, where every clump of grass is a
     /// mesh and few pixels high.
     pub last_bricks: bool,
+    /// The last cluster of a mesh goes on getting coarser, down to about a dozen triangles. For stones, debris and all else
+    /// that is small and stands around in numbers.
+    pub last_triangles: bool,
 }
 
 /// What a plant bends like.
@@ -125,7 +128,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false, last_triangles: false }
     }
 }
 

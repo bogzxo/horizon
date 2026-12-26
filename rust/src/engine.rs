@@ -14,6 +14,7 @@ use crate::core::{
 use crate::graphics::Canvas;
 use crate::input::{InputEvent, InputScript, InputState, KeyboardGamepad, ScriptPlayer};
 use crate::presentation::{Presentation2D, Transition2D, TransitionSpec2D};
+use crate::refused::{self, RefusedFrames, TellsReasons};
 use crate::scene::{Resources, World};
 use glam::{Affine2, Vec2};
 #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -201,11 +202,21 @@ impl Frame {
     /// Draws a UI tree into the screen-space overlay, and its panes of glass into
     /// the presentation to be blurred behind it.
     pub fn draw_ui(&mut self, ui: &mut crate::ui::Ui) {
+        self.draw_ui_made_for(ui, None);
+    }
+    /// The same for a tree that [`SceneContext::update_ui_made_for`] has laid out for a screen of its own.
+    pub fn draw_ui_made_for(&mut self, ui: &mut crate::ui::Ui, design: Option<crate::ui::layout_script::Design>) {
         // The widget paint path records panes even for a retained tree. A culled
         // or fully transparent widget must not resurrect its pane via a second walk.
-        ui.set_scales(self.scale_factor, self.scale_factor);
+        let scale = design.map_or(1.0, |design| design.on(self.viewport).0);
+        let density = self.scale_factor * scale;
+        ui.set_scales(density, self.scale_factor);
         self.ui_canvas.set_pixel_scale(self.scale_factor);
-        ui.draw(&mut self.ui_canvas, self.scale_factor);
+        if design.is_some() {
+            self.ui_canvas.transformed(Affine2::from_scale(Vec2::splat(scale)), |canvas| ui.draw(canvas, density));
+        } else {
+            ui.draw(&mut self.ui_canvas, density);
+        }
         if let Some(after) = ui.redraw_after_seconds() {
             self.wake_after = Some(self.wake_after.map_or(after, |a| a.min(after)));
         }
@@ -975,9 +986,20 @@ impl SceneContext<'_> {
     }
     /// Updates a retained UI tree and forwards host-facing outputs to scene commands.
     pub fn update_ui(&mut self, ui: &mut crate::ui::Ui, dt: f32) {
-        crate::ui::localization::with_game(game_locale(self.resources), || {
-            ui.set_scales(self.scale_factor, self.scale_factor);
-            ui.update(self.input, self.viewport, dt);
+        self.update_ui_made_for(ui, None, dt);
+    }
+    /// The same for a tree that is made for a screen of its own and shown on this one as big as it fits. Draw it with
+    /// [`Frame::draw_ui_made_for`].
+    pub fn update_ui_made_for(&mut self, ui: &mut crate::ui::Ui, design: Option<crate::ui::layout_script::Design>, dt: f32) {
+        let scale = crate::ui::localization::with_game(game_locale(self.resources), || {
+            let (scale, room) = design.map_or((1.0, self.viewport), |design| design.on(self.viewport));
+            ui.set_scales(self.scale_factor * scale, self.scale_factor);
+            if design.is_some() {
+                ui.update(&self.input.shown_at(scale), room, dt);
+            } else {
+                ui.update(self.input, room, dt);
+            }
+            scale
         });
         self.commands.ui_smooth |= ui.take_smooth_requested();
         if ui.needs_redraw() {
@@ -995,6 +1017,7 @@ impl SceneContext<'_> {
         self.commands
             .set_ui_ime(ui.ime_enabled(), ui.soft_keyboard_requested());
         if let Some(area) = ui.ime_area() {
+            let area = Rect::from_corners(area.min() * scale, area.max() * scale);
             self.commands.set_ime_cursor_area(area, area);
         }
     }
@@ -1269,6 +1292,8 @@ pub struct GameEngine {
     pub input: InputState,
     haptics: haptics::Gestures,
     control_click: crate::keys::ControlClick,
+    /// Files are dragged over the window.
+    files_held: bool,
     layout: crate::keys::Layout,
     pub resources: Resources,
     pub time_scale: f32,
@@ -1367,6 +1392,7 @@ impl GameEngine {
             input: InputState::default(),
             haptics: haptics::Gestures::new(),
             control_click: Default::default(),
+            files_held: false,
             layout: Default::default(),
             resources,
             time_scale: 1.,
@@ -1620,7 +1646,18 @@ impl GameEngine {
         let allow = scene.close_requested(&mut ctx);
         allow && !self.scenes.commands.close_veto
     }
+    /// Whether files are dragged over the window or let go there, which hides the moves of the pointer from it.
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) fn asks_for_the_pointer(&self, event: &winit::event::WindowEvent) -> bool {
+        use winit::event::WindowEvent;
+        match event {
+            WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) => true,
+            WindowEvent::RedrawRequested => self.files_held,
+            _ => false,
+        }
+    }
     pub fn file_hovered(&mut self, path: Option<std::path::PathBuf>) {
+        self.files_held = path.is_some();
         let _gesture = haptics::Scope::enter(self.input.focused && path.is_some());
         let index = self.scenes.depth();
         if self.scenes.layers.is_empty() {
@@ -1638,6 +1675,7 @@ impl GameEngine {
         scene.files_opened(&mut ctx, paths);
     }
     pub fn file_dropped(&mut self, path: std::path::PathBuf) {
+        self.files_held = false;
         let index = self.scenes.depth();
         if self.scenes.layers.is_empty() {
             return;
@@ -2208,11 +2246,8 @@ impl GameEngine {
         self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
-        let elapsed = match self.capture.options().frame_time {
-            Some(fixed) => fixed as f32,
-            None if elapsed.is_finite() => elapsed.max(0.),
-            None => 0.,
-        };
+        let real = if elapsed.is_finite() { elapsed.max(0.) } else { 0. };
+        let elapsed = self.capture.options().frame_time.map_or(real, |fixed| fixed as f32);
         self.runtime += elapsed as f64;
         let dt = elapsed.min(self.config.max_delta.max(0.));
         let _gesture = haptics::Scope::enter(false);
@@ -2242,7 +2277,8 @@ impl GameEngine {
         self.tell_sounds();
         let single = std::mem::take(&mut self.scenes.single_step);
         #[cfg(feature = "nanite")]
-        let waits = !single && self.waits_for_3d(elapsed);
+        // Shaders and meshes take their time however long a film says that a frame is.
+        let waits = !single && self.waits_for_3d(real);
         #[cfg(not(feature = "nanite"))]
         let waits = false;
         let paused = self.scenes.paused || waits;
@@ -2412,10 +2448,11 @@ impl GameEngine {
                 frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
             }
             if self.waits_noticeably() {
-                let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
                 let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
-                if let Some(text) = start.and_then(|start| start.says()) {
+                let unknown = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+                let progress = start.map_or(unknown, |start| start.progress());
+                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+                if let Some(text) = start.and_then(|start| start.says(crate::graphics::pipeline_store::compiled())) {
                     let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
                     crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
                 }
@@ -2434,6 +2471,12 @@ impl GameEngine {
                 loading.scene_drawn();
             }
             loading.draw(&mut frame);
+        }
+        // Over the loading screen too, which would wait for a scene that can't be drawn.
+        let words = self.resources.get::<RefusedFrames>().and_then(|refused| refused.says(self.resources.get::<TellsReasons>()));
+        if let Some(words) = words {
+            let font = &self.resources.get_or_default::<refused::WordsFont>().0;
+            refused::draw(&mut frame.ui_canvas, frame.viewport, font, &words);
         }
         // The cover goes over everything, drawn by the pipeline on the finished frame.
         if let Some(fade) = &self.scenes.fade {
@@ -2513,13 +2556,15 @@ impl GameEngine {
         let Some(i) = self.layer_in_3d() else {
             return false;
         };
-        let scene = &self.scenes.layers[i].scene3d;
+        let scene = &mut self.scenes.layers[i].scene3d;
+        let work = scene.work_to_load();
         let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
-        let [pages, missing] = scene.pages();
+        let ([pages, missing], works) = (scene.pages(), scene.is_at_work());
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
-        let waits = start.waits(drawn, left, pages, whole, elapsed);
+        let waits = start.waits(drawn, left, pages, whole, works, elapsed);
+        start.has_left(work);
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);
@@ -2577,6 +2622,7 @@ impl GameEngine {
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         layer.scene3d.set_time(layer.time);
         layer.scene3d.set_soft_flashes(soft_flashes);
+        layer.scene3d.set_frame_time(self.capture.options().frame_time.map(|seconds| seconds as f32));
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
@@ -3080,6 +3126,25 @@ mod replacement_tests {
         assert_eq!(draws.get(), 2);
         assert_eq!(e.scenes.generation, generation + 1);
         assert!(e.scenes.active::<Probe>().is_some());
+    }
+    #[test]
+    fn the_pointer_is_asked_for_while_files_are_held() {
+        use winit::event::WindowEvent;
+        let mut e = GameEngine::new(Default::default());
+        let file = || std::path::PathBuf::from("hero.png");
+        let frame = WindowEvent::RedrawRequested;
+        assert!(!e.asks_for_the_pointer(&frame));
+        for end in [WindowEvent::HoveredFileCancelled, WindowEvent::DroppedFile(file())] {
+            assert!(e.asks_for_the_pointer(&WindowEvent::HoveredFile(file())));
+            e.file_hovered(Some(file()));
+            assert!(e.asks_for_the_pointer(&frame));
+            assert!(!e.asks_for_the_pointer(&WindowEvent::Focused(true)));
+            match end {
+                WindowEvent::DroppedFile(path) => e.file_dropped(path),
+                _ => e.file_hovered(None),
+            }
+            assert!(!e.asks_for_the_pointer(&frame));
+        }
     }
     #[cfg(feature = "assets")]
     #[test]

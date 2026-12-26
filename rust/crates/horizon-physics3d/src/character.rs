@@ -75,6 +75,8 @@ pub struct Character {
     on_wall: bool,
     on_ceiling: bool,
     platform_velocity: Vec3,
+    /// How fast it really went in the last step, without the platform that carries it. Whoever leans on a wall stands still.
+    pub went: Vec3,
     /// The height of the feet, and how far the camera is off it and how fast that changes.
     feet: f32,
     lag: f32,
@@ -96,7 +98,7 @@ impl Character {
     pub fn lie_down(&mut self, feet: f32) {
         self.component.velocity = Vec3::ZERO;
         (self.floor, self.on_wall, self.on_ceiling) = (None, false, false);
-        self.platform_velocity = Vec3::ZERO;
+        (self.platform_velocity, self.went) = (Vec3::ZERO, Vec3::ZERO);
         (self.feet, self.lag, self.lag_speed) = (feet, 0.0, 0.0);
     }
 
@@ -399,6 +401,7 @@ impl State {
         let Some([radius, height, x, y, z]) = c.hull else {
             // Nothing to run into things with.
             place.position += velocity * dt;
+            c.went = velocity;
             (c.floor, c.on_wall, c.on_ceiling) = (None, false, false);
             c.platform_velocity = Vec3::ZERO;
             (c.feet, c.lag, c.lag_speed) = (place.position.y, 0.0, 0.0);
@@ -408,7 +411,7 @@ impl State {
 
         let settings = &c.component;
         // The radius is never so small that nothing is left between the two, see `LEAST_RADIUS` in sync.rs.
-        let skin = settings.skin.clamp(0.001, radius * 0.5);
+        let skin = settings.skin_width.clamp(0.001, radius * 0.5);
         let slim = (radius - skin) * 0.02;
         let limit = (settings.slope_limit.clamp(0.0, 89.0) + SLOPE_SLACK).to_radians();
         let step = settings.step_height.max(0.0);
@@ -586,6 +589,7 @@ impl State {
         c.lag_speed = (c.lag_speed - SPRING * pull) * fade;
         c.lag = (c.lag + pull) * fade;
 
+        c.went = (at - start) / dt;
         c.feet = feet;
         c.floor = floor;
         c.component.velocity = velocity;

@@ -89,7 +89,7 @@ impl Scene for Gallery {
             Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.9);
         world.add(sun, DirectionalLight3D::default());
         let sky = place(world, Vec3::ZERO);
-        world.add(sky, WorldEnvironment3D::default());
+        world.add(sky, Environment3D::default());
         let mut block = |shape, at: Vec3, size: Vec3, material: &str| {
             let id = place(world, at);
             world.add(id, PrototypeBlock3D { shape, size, material: material.into(), ..Default::default() });
@@ -112,7 +112,7 @@ impl Scene for Gallery {
         let stone = place(world, Vec3::new(0.0, 1.45, 1.0));
         world.entity_mut(stone).unwrap().name = "stone".into();
         world.entity_mut(stone).unwrap().transform3d_mut().unwrap().scale = Vec3::splat(1.45);
-        world.add(stone, NaniteMesh3D { asset: AssetPath::new("stone.glb"), ..Default::default() });
+        world.add(stone, Mesh3D { asset: AssetPath::new("stone.glb"), ..Default::default() });
         world.add(stone, Material3D { base_color: glam::Vec4::new(0.72, 0.75, 0.62, 1.0), ..Default::default() });
     }
 
@@ -241,10 +241,10 @@ impl Show {
         ];
         let world = engine.scenes.world_mut().unwrap();
         let sun = world.query::<DirectionalLight3D>().next().unwrap().0;
-        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
+        let sky = world.query::<Environment3D>().next().unwrap().0;
         world.get_mut::<DirectionalLight3D>(sun).unwrap().cast_shadows = false;
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() =
-            WorldEnvironment3D { gi: Gi3D::Off, ambient: Color::WHITE, ..Default::default() };
+        *world.get_mut::<Environment3D>(sky).unwrap() =
+            Environment3D { gi: Gi3D::Off, ambient: Color::WHITE, ..Default::default() };
         let first = settle(engine, presenter);
         let mut holes = vec![];
         for (name, settings) in ways {
@@ -264,7 +264,7 @@ impl Show {
         }
         let world = engine.scenes.world_mut().unwrap();
         world.get_mut::<DirectionalLight3D>(sun).unwrap().cast_shadows = true;
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D::default();
+        *world.get_mut::<Environment3D>(sky).unwrap() = Environment3D::default();
         assert!(holes.iter().all(|open| *open == 0), "{holes:?}");
     }
 
@@ -287,9 +287,9 @@ impl Show {
         let lamp = place(world, Vec3::new(-3.5, 3.5, 4.0));
         let color = Color::rgb(1.0, 0.72, 0.42);
         world.add(lamp, OmniLight3D { color, intensity: 300.0, range: 40.0, cast_shadows: true, ..Default::default() });
-        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() =
-            WorldEnvironment3D { exposure: Exposure3D::Manual, exposure_ev100: 1.5, ..Default::default() };
+        let sky = world.query::<Environment3D>().next().unwrap().0;
+        *world.get_mut::<Environment3D>(sky).unwrap() =
+            Environment3D { exposure: Exposure3D::Manual, exposure_ev100: 1.5, ..Default::default() };
         let picture = settle(engine, presenter);
         self.keep(&picture, "lamp");
         let [near, shade] = [[544, 375], [734, 375]].map(|[x, y]: [usize; 2]| {
@@ -300,7 +300,7 @@ impl Show {
         assert!(near[0] > near[2] && near[0] > 4 * shade[0], "the lamp is warm and the stone casts a shadow");
         let world = engine.scenes.world_mut().unwrap();
         world.destroy(lamp);
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D::default();
+        *world.get_mut::<Environment3D>(sky).unwrap() = Environment3D::default();
         world.get_mut::<DirectionalLight3D>(sun).unwrap().illuminance = day;
     }
 
@@ -340,9 +340,9 @@ impl Show {
     /// preset can change in it, and the second time it looks as it did the first time.
     fn presets(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
         let world = engine.scenes.world_mut().unwrap();
-        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
-        let before = world.get::<WorldEnvironment3D>(sky).unwrap().clone();
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D {
+        let sky = world.query::<Environment3D>().next().unwrap().0;
+        let before = world.get::<Environment3D>(sky).unwrap().clone();
+        *world.get_mut::<Environment3D>(sky).unwrap() = Environment3D {
             exposure: Exposure3D::Manual,
             exposure_ev100: 14.0,
             fog_density: 0.01,
@@ -411,7 +411,7 @@ impl Show {
         for id in panes.into_iter().chain([ball, lamp, probes, lawn]) {
             world.destroy(id);
         }
-        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = before;
+        *world.get_mut::<Environment3D>(sky).unwrap() = before;
         engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
         settle(engine, presenter);
     }

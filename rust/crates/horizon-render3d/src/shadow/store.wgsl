@@ -76,7 +76,7 @@ const S_SHOWN = 760u;                 // a bit for the first view of a lamp's ne
 const S_LATE = 752u;                  // a bit for each view of a lamp with a page that has nothing to show and has to wait, once a frame
 const S_SWAY_FREE = 768u; const S_SWAY_TAKEN = 769u;         // places for plants
 const S_SWAY_PAIRS = 770u;
-const S_SWAY_SHORT = 771u;            // the last frame with too few places, which lasts
+const S_SWAY_SHORT = 771u;            // the last frame with hardly any place left, which lasts
 const S_INSIDE = 772u;                // pairs whose cluster stays inside the page
 const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from the end of SHORT_PAIRS on
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame

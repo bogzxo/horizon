@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::assets3d::{
-    AssetPath, CookService, CookState, CookTicket, Keep, MeshSource, TextureFile, TextureKind, TextureSource,
+    AssetPath, CookId, CookService, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, TextureFile, TextureKind,
+    TextureSource,
 };
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
@@ -30,6 +31,19 @@ pub struct ReadyMesh3D {
     pub textures: Arc<[TextureFile]>,
 }
 
+impl From<CookedMesh> for ReadyMesh3D {
+    fn from(cooked: CookedMesh) -> Self {
+        Self {
+            mesh: cooked.mesh,
+            slots: cooked.slots,
+            texture_metres: cooked.texture_metres,
+            outlined: cooked.outlined,
+            materials: cooked.materials,
+            textures: cooked.textures,
+        }
+    }
+}
+
 pub enum MeshState3D {
     Waiting,
     Ready(ReadyMesh3D),
@@ -48,6 +62,14 @@ pub trait MeshLibrary3D: Send {
     fn is_replacing(&self, ticket: CookTicket) -> bool;
     /// Asked in every frame while it is `Waiting`, so that must not allocate.
     fn state(&self, ticket: CookTicket) -> MeshState3D;
+    /// How much work a mesh is against others, for the bar of a loading screen.
+    fn effort(&self, _source: &MeshSource) -> f32 {
+        1.0
+    }
+    /// How much of a mesh that is still `Waiting` is done, from 0 to 1.
+    fn progress(&self, _ticket: CookTicket) -> f32 {
+        0.0
+    }
     /// Another number when the state of a mesh that had been ready or had failed may be another one.
     fn version(&self) -> u64;
     /// Nobody needs the mesh or texture any more.
@@ -58,6 +80,10 @@ pub trait MeshLibrary3D: Send {
     }
     /// Whether everybody waits for it now, so that it may take all threads of the machine. Told in every frame.
     fn hurry(&self, _on: bool) {}
+    /// Whether a worker is busy with a mesh or texture right now.
+    fn is_at_work(&self) -> bool {
+        false
+    }
     /// Textures are loaded on it. Without one nothing has any.
     fn work(&self) -> Option<Arc<WorkScheduler>> {
         None
@@ -100,19 +126,21 @@ impl MeshLibrary3D for CookService {
 
     fn state(&self, ticket: CookTicket) -> MeshState3D {
         match CookService::state(self, ticket) {
-            Some(CookState::Ready(cooked)) => {
-                MeshState3D::Ready(ReadyMesh3D {
-                    mesh: cooked.mesh,
-                    slots: cooked.slots,
-                    texture_metres: cooked.texture_metres,
-                    outlined: cooked.outlined,
-                    materials: cooked.materials,
-                    textures: cooked.textures,
-                })
-            }
+            Some(CookState::Ready(cooked)) => MeshState3D::Ready(cooked.into()),
             Some(CookState::Failed(failure)) => MeshState3D::Failed(failure.to_string()),
             Some(CookState::Waiting | CookState::Cooking { .. }) => MeshState3D::Waiting,
             None => MeshState3D::Failed("its ticket is unknown".into()),
+        }
+    }
+
+    fn effort(&self, source: &MeshSource) -> f32 {
+        CookService::effort(self, source)
+    }
+
+    fn progress(&self, ticket: CookTicket) -> f32 {
+        match CookService::update(self, ticket) {
+            Some(CookState::Cooking { progress }) => progress,
+            _ => 0.0,
         }
     }
 
@@ -132,6 +160,10 @@ impl MeshLibrary3D for CookService {
 
     fn hurry(&self, on: bool) {
         CookService::hurry(self, on);
+    }
+
+    fn is_at_work(&self) -> bool {
+        CookService::is_at_work(self)
     }
 
     fn work(&self) -> Option<Arc<WorkScheduler>> {
@@ -218,13 +250,15 @@ enum Key {
     Block(BlockKey),
     /// Each cut block has a mesh of its own, so that it can change in place.
     Cut(ComponentId),
+    /// By what is broken and how, see [`PiecesOf::id`].
+    Pieces(CookId),
 }
 
 impl Key {
     fn plant(&self) -> Option<PlantSway> {
         match self {
             Key::File(_, plant) => *plant,
-            Key::Block(_) | Key::Cut(_) => None,
+            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) => None,
         }
     }
 }
@@ -245,6 +279,8 @@ struct Entry {
     replacing: bool,
     /// What it has is from another library, and this one hasn't answered yet.
     outdated: bool,
+    /// See [`MeshLibrary3D::effort`]. Only the loading screen asks for it.
+    effort: Option<f32>,
 }
 
 impl Entry {
@@ -293,6 +329,8 @@ impl Entry {
                     match &self.key {
                         Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
+                        // Physics gets them from the same place and says so.
+                        Key::Pieces(_) => {}
                     }
                 }
             }
@@ -354,6 +392,11 @@ impl MeshTable {
         self.acquire(Key::Cut(block), source)
     }
 
+    /// What something breaks into.
+    pub fn pieces(&mut self, pieces: &Arc<PiecesOf>) -> Option<MeshHandle> {
+        self.acquire(Key::Pieces(pieces.id()), || MeshSource::Pieces(pieces.clone()))
+    }
+
     /// Gives a cut block another shape. The old one is drawn until the new one is ready. `false`, with nothing
     /// changed, while the last change isn't done: then ask again in the next frame.
     pub fn recut(&mut self, handle: MeshHandle, tree: &BlockTree, keep: Keep) -> bool {
@@ -387,6 +430,7 @@ impl MeshTable {
             failed: false,
             replacing: false,
             outdated: false,
+            effort: None,
         };
         let at = if self.entries.len() < MOST {
             self.entries.push(fresh(1));
@@ -476,6 +520,35 @@ impl MeshTable {
     /// How many meshes an instance waits for.
     pub fn loading(&self) -> usize {
         self.library.as_ref().map_or(0, |_| self.entries.iter().filter(|entry| entry.is_awaited()).count())
+    }
+
+    /// See [`MeshLibrary3D::is_at_work`].
+    pub fn is_at_work(&self) -> bool {
+        self.library.as_ref().is_some_and(|library| library.lock().is_at_work())
+    }
+
+    /// How much work the meshes of the scene are that aren't there yet, and all of them.
+    pub fn work(&mut self) -> [f32; 2] {
+        let Some(library) = &self.library else { return [0.0; 2] };
+        let library = library.lock();
+        // Whoever draws a model in parts asks for each of them, and all come from the same file.
+        let mut parts: HashMap<String, f32> = HashMap::new();
+        for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
+            entry.effort.get_or_insert_with(|| library.effort(&entry.source));
+            if let Key::File(path, _) = &entry.key {
+                *parts.entry(path.file().to_owned()).or_default() += 1.0;
+            }
+        }
+        let (mut left, mut all) = (0.0, 0.0);
+        for entry in self.entries.iter().filter(|entry| entry.users > 0) {
+            let shared = if let Key::File(path, _) = &entry.key { parts[path.file()] } else { 1.0 };
+            let effort = entry.effort.unwrap_or(1.0) / shared;
+            all += effort;
+            if entry.is_awaited() {
+                left += effort * (1.0 - entry.ticket.map_or(0.0, |ticket| library.progress(ticket)));
+            }
+        }
+        [left, all]
     }
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.

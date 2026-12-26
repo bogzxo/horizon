@@ -8,6 +8,7 @@ use crate::desktop::{BackdropSurfacePlan, DesktopServices};
 use crate::engine::FramePacing;
 use crate::graphics::{GraphicsDevice, GraphicsError};
 use crate::pipeline2d::{FrameInput2D, Pipeline2D, Pipeline2DStats};
+use crate::refused::{RefusedFrames, ReportedErrors};
 use crate::secondary::{SecondaryWindowQueue, SecondaryWindowRegistry};
 use crate::{Frame, GameEngine, RunMode, Scene, SceneCommands, WindowConfig};
 use crate::{FramePolicy, ThermalLevel};
@@ -371,6 +372,9 @@ pub struct Presenter {
     /// Whether the last frame came to the display.
     #[cfg(feature = "nanite")]
     showed: bool,
+    /// What the device refused since it is there, and the frames in a row it did so in.
+    errors: Arc<ReportedErrors>,
+    refused_frames: RefusedFrames,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -542,14 +546,16 @@ impl Presenter {
                 }
             }
         });
-        let (errors, gone) = (ReportedErrors::default(), Arc::downgrade(&lost));
+        let (errors, gone) = (Arc::new(ReportedErrors::default()), Arc::downgrade(&lost));
+        let told = errors.clone();
         gpu.device.on_uncaptured_error(Arc::new(move |error| {
             let gone = gone.upgrade().is_none_or(|lost| lost.lock().is_ok_and(|reason| reason.is_some()));
-            if let Some(line) = errors.line(gone, &error) {
+            if let Some(line) = told.line(gone, &error) {
                 crate::core::log_error!("{line}");
             }
         }));
         let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
+        presenter.errors = errors;
         #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
         {
             presenter.making3d = early::take_3d(&presenter.gpu);
@@ -622,6 +628,8 @@ impl Presenter {
             making3d: None,
             #[cfg(feature = "nanite")]
             showed: false,
+            errors: Default::default(),
+            refused_frames: Default::default(),
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -986,7 +994,12 @@ impl Presenter {
             status.error = error;
             status.last_request = id;
         }
+        let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
+        // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
+        if matches!(result, Ok(true)) && self.refused_frames.count(&self.errors, errors) {
+            engine.resources.insert(self.refused_frames.clone());
+        }
         engine.clear_scale_sample();
         #[cfg(feature = "nanite")]
         if let Some(scene) = &mut self.scene3d {
@@ -1094,7 +1107,7 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         if ahead {
             let _submitting = stage(FrameStage::Submit);
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
         }
         // Waiting for the display to give a frame back is the program waiting, not working.
         let acquiring = stage(FrameStage::Present);
@@ -1217,7 +1230,7 @@ impl Presenter {
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
         #[cfg(feature = "nanite")]
         if !ahead {
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
         }
         #[cfg(feature = "nanite")]
         if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
@@ -1282,6 +1295,7 @@ impl Presenter {
         renderer: &mut Option<Box<crate::scene3d::SceneRenderer3D>>,
         making: &mut Option<crate::scene3d::Making3D>,
         frame: &Frame,
+        errors: &ReportedErrors,
     ) {
         let Some(world) = &frame.world3d else {
             if let Some(scene) = renderer {
@@ -1293,6 +1307,7 @@ impl Presenter {
             *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making).map(Box::new);
         }
         let Some(scene) = renderer else { return };
+        let before = errors.count();
         let mut encoder = gpu.encoder("Horizon 3D");
         {
             let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "record");
@@ -1300,6 +1315,10 @@ impl Presenter {
         }
         let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "submit");
         gpu.submit(encoder);
+        // wgpu checks a submission before it gives back.
+        if errors.count() != before {
+            scene.render_mut().frame_was_refused();
+        }
     }
     /// Gives the surface the copy usage a capture needs, when it can have it.
     fn allow_capture(&mut self) -> bool {
@@ -1845,11 +1864,12 @@ fn frame_metrics(window: &Window) -> Option<crate::desktop::bounds::FrameMetrics
     })
 }
 
-/// Says where the pointer is before files are held over the window or dropped on it. While they are dragged no
-/// pointer moves on macOS and Windows, and they would land where it was before they were picked up.
+/// Says where the pointer is before files are held over the window or dropped on it, and before each frame while they
+/// are held. While they are dragged no pointer moves on macOS and Windows, and they would land where it was before they
+/// were picked up.
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn point_at_files(window: &Window, engine: &mut GameEngine, event: &WindowEvent, time: f64) {
-    if matches!(event, WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_))
+    if engine.asks_for_the_pointer(event)
         && let Some(position) = crate::desktop::bounds::pointer(window)
     {
         let moved = WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position };
@@ -2320,27 +2340,6 @@ impl HostEvent {
             // Device completion is separately guarded by the GPU generation.
             Self::Ready(..) | Self::Redraw | Self::Nudge => true,
         }
-    }
-}
-
-/// What a program with a window says about errors of its graphics device. wgpu's own answer is a panic, which takes
-/// everything unsaved with it, and a device that goes away causes such errors by itself: what is still made from it is
-/// invalid.
-#[derive(Default)]
-struct ReportedErrors(std::sync::atomic::AtomicU32);
-
-impl ReportedErrors {
-    /// An error of one frame mostly comes back in every other.
-    const MOST: u32 = 8;
-
-    /// What to log, if anything. `gone` is a device that is known to be lost or replaced.
-    fn line(&self, gone: bool, error: &dyn std::fmt::Display) -> Option<String> {
-        if gone {
-            return None;
-        }
-        let before = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let more = if before + 1 == Self::MOST { " More of them are not logged." } else { "" };
-        (before < Self::MOST).then(|| format!("The graphics device refused something: {error}{more}"))
     }
 }
 
@@ -3933,15 +3932,6 @@ mod pacing_tests {
             engine.resources.remove::<TitleBarDragArea>();
             assert_eq!(click(&mut engine, 400., 12.), None);
         }
-    }
-
-    #[test]
-    fn errors_of_a_lost_device_are_not_logged_and_others_not_forever() {
-        let errors = ReportedErrors::default();
-        assert_eq!(errors.line(true, &"invalid texture"), None);
-        let lines: Vec<_> = (0..20).filter_map(|_| errors.line(false, &"out of memory")).collect();
-        assert_eq!(lines.len(), 8);
-        assert!(lines[0].ends_with("out of memory") && lines[7].ends_with("not logged."));
     }
 
     #[test]

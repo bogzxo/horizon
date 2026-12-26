@@ -258,8 +258,10 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 15] = [
+    const MAKERS: [&str; 16] = [
         "cull/mod.rs",
+        // A test that only compiles all shaders. None of them runs there.
+        "every_shader.rs",
         "gi/mod.rs",
         "glass/mod.rs",
         "light/mod.rs",
@@ -275,7 +277,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 135] = [
+    const LOOPS: [&str; 137] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -286,6 +288,9 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 8u; i++) {",
         "for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {",
         "for (var i = 1u; i < 8u; i++) {",
+        "for (var i = 1u; i < 16u; i++) {",
+        "for (var side = 0u; side < 2u; side++) {",
+        "for (var i = 0u; i < 12u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
         "for (var layer = 0u; layer < 6u; layer++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
@@ -420,7 +425,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The renderer writes these counts: the lights of a frame, and one or six views for each.
         "for (var i = local; i < shadows.light_count; i += 64u) {",
         "for (var i = 0u; i < light.count; i++) {",
-        "for (var i = 0u; i < probe_volumes.count; i++) {",
         // The vertices of a cluster, whose count has 8 bits.
         "for (var vertex = 0u; vertex < count; vertex++) {",
         // The corners of a triangle that is cut to a page, at most eight.
@@ -488,7 +492,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
                 continue;
             }
             let known = LOOPS.iter().position(|head| code.trim().starts_with(head));
-            seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked at: {line}", pass.entry))] = true;
+            seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked position: {line}", pass.entry))] = true;
             if let Some(word) = code.trim().strip_prefix("while ").and_then(|rest| rest.strip_suffix(" != 0u {")) {
                 let takes = format!("{word} &= {word} - 1u;");
                 let body = lines[at + 1..].iter().take(2).any(|line| line.trim() == takes);

@@ -189,9 +189,9 @@ impl PhysicsWorld {
             mass: 1.0,
             gravity_scale: 1.0,
             max_fall_speed: 0.0,
-            stops_flush: false,
+            character_contacts: false,
             continuous_collision: false,
-            passes_one_way: false,
+            ignore_one_way: false,
             material: crate::body::BodyMaterial::default(),
             filter: CollisionFilter::default(),
             colliders: Vec::new(),
@@ -861,7 +861,7 @@ impl PhysicsWorld {
                 }
                 if collider.one_way {
                     let top = collider.shape.local_bounds().map_or(f32::MAX, |(_, max)| other.position.y + max.y);
-                    let on = !body.passes_one_way && !rises(body) && body.position.y + high.y >= top - ONE_WAY_TOLERANCE;
+                    let on = !body.ignore_one_way && !rises(body) && body.position.y + high.y >= top - ONE_WAY_TOLERANCE;
                     if !on {
                         continue;
                     }

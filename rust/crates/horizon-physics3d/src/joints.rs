@@ -55,7 +55,7 @@ pub struct Joint3D {
     /// How strongly that is slowed down.
     pub damping: f32,
     /// Whether the two bodies can hit each other.
-    pub collide: bool,
+    pub collision: bool,
 }
 
 impl Default for Joint3D {
@@ -72,7 +72,7 @@ impl Default for Joint3D {
             motor_force: 0.0,
             spring: 0.0,
             damping: 0.0,
-            collide: false,
+            collision: false,
         }
     }
 }
@@ -93,7 +93,7 @@ impl Joint3D {
         let mut joint = GenericJointBuilder::new(locked)
             .local_frame1(frames.0)
             .local_frame2(frames.1)
-            .contacts_enabled(self.collide)
+            .contacts_enabled(self.collision)
             .build();
         // Degrees for people, radians for the solver.
         let (axis, unit) = match self.kind {

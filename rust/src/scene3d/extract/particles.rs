@@ -33,8 +33,8 @@ const TEXELS: f32 = 256.0;
 const BACK: f64 = 1.0;
 
 /// What is known of the ground below an emitter.
-struct Ground {
-    floor: Arc<Floor>,
+pub(super) struct Ground {
+    pub floor: Arc<Floor>,
     /// The cell whose height is in each place, and whether it is still right.
     of: Vec<IVec2>,
     right: Vec<bool>,
@@ -47,7 +47,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn new(cell: f32, side: i32, top: f32, layer: u32) -> Self {
+    pub fn new(cell: f32, side: i32, top: f32, layer: u32) -> Self {
         let count = (side * side) as usize;
         let floor = Floor { low: IVec2::ZERO, cell, side: side as u32, heights: vec![NO_GROUND; count] };
         // Nobody asks for this cell.
@@ -56,7 +56,7 @@ impl Ground {
     }
 
     /// Looks down on the cells around `middle` that nobody knows yet, or where something has changed.
-    fn look_down(&mut self, middle: Vec2, physics: &Physics3D, budget: &mut u32) {
+    pub fn look_down(&mut self, middle: Vec2, physics: &Physics3D, budget: &mut u32) {
         let (cell, side) = (self.floor.cell, self.floor.side as i32);
         let low = (middle / cell).floor().as_ivec2() - side / 2;
         let version = physics.ground_version();
@@ -208,7 +208,7 @@ impl Flows {
                     id: self.ids,
                     time: around.time,
                     born: 0.0,
-                    since: if from.warm { f64::INFINITY } else { 0.0 },
+                    since: if from.prewarm { f64::INFINITY } else { 0.0 },
                     age: 0.0,
                     thrown,
                     fresh: 0,
@@ -226,7 +226,7 @@ impl Flows {
             {
                 place.translation += camera;
             }
-            if from.lands != ParticleLands3D::Passes {
+            if from.collision != ParticleLands3D::Passes {
                 self.lands = true;
                 if let Some(physics) = physics {
                     flow.look_down(from, place.translation.into(), half, wind, physics, &mut budget);
@@ -298,7 +298,7 @@ impl Flow {
         let went_on = std::mem::replace(&mut self.walk, walk) == walk.wrapping_sub(1);
         self.time = around.time;
         if gap < -BACK {
-            (self.since, self.age, self.until) = (if from.warm { f64::INFINITY } else { 0.0 }, 0.0, f64::MIN);
+            (self.since, self.age, self.until) = (if from.prewarm { f64::INFINITY } else { 0.0 }, 0.0, f64::MIN);
         }
         let step = if went_on { gap.max(0.0) } else { 0.0 };
         let rate = f64::from(from.rate.max(0.0));
@@ -386,7 +386,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, mat
         since: flow.since as f32,
         rate: from.rate,
         thrown: flow.fresh,
-        maximum: from.maximum,
+        maximum: from.max_particles,
         seed: from.seed,
         follows: from.follows_camera,
         local: from.space == ParticleSpace::Local,
@@ -409,7 +409,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, mat
         wind: from.wind,
         turbulence: from.turbulence,
         turbulence_size: from.turbulence_size,
-        lands: match from.lands {
+        lands: match from.collision {
             ParticleLands3D::Passes => Lands::Passes,
             ParticleLands3D::Ends => Lands::Ends,
             ParticleLands3D::Bounces => Lands::Bounces,
@@ -418,7 +418,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, mat
         },
         bounce: from.bounce,
         floor: flow.ground.as_ref().map(|ground| ground.floor.clone()),
-        look: match from.look {
+        look: match from.sprite {
             ParticleLook3D::Dot => Look::Dot,
             ParticleLook3D::Smoke => Look::Smoke,
             ParticleLook3D::Spark => Look::Spark,
@@ -430,7 +430,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, mat
         end_size: from.end_size * 0.5,
         size_spread: from.size_spread,
         stretch: from.stretch,
-        turn: from.turn,
+        turn: from.max_spin_speed,
         start_color: linear(from.start_color),
         end_color: linear(from.end_color),
         start_glow: from.start_emissive_strength,
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn a_warm_one_has_always_been_there_and_one_with_an_end_stops() {
-        let mut scene = Scene::new(ParticleEmitter3D { warm: true, duration: 1.0, lifetime: 0.5, lifetime_spread: 0.0, ..Default::default() });
+        let mut scene = Scene::new(ParticleEmitter3D { prewarm: true, duration: 1.0, lifetime: 0.5, lifetime_spread: 0.0, ..Default::default() });
         assert_eq!(scene.frame(0.0, Vec3::ZERO).unwrap().since, f32::INFINITY);
         assert!(scene.frame(1.0, Vec3::ZERO).is_some());
         scene.frame(1.1, Vec3::ZERO);
@@ -511,7 +511,7 @@ mod tests {
             size: Vec3::new(8.0, 10.0, 8.0),
             speed: 0.0,
             lifetime: 1.0,
-            lands: ParticleLands3D::Splashes,
+            collision: ParticleLands3D::Splashes,
             follows_camera: true,
             ..Default::default()
         };

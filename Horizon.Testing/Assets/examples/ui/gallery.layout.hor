@@ -1,0 +1,157 @@
+// One of everything UIX has, a page at a time (UIControlsExample.cs). The game only adds what each thing does,
+// what there is and where it sits is all in here.
+layout
+@design { size: (1600, 900), fit: contain }
+stack panel {
+    background: "panel",
+    padding: (40, 28),
+    spacing: 16,
+    intro: pop,
+    intro_time: 0.3,
+    label title { text: "Every control", text_scale: 0.5 },
+    tabs tabs {
+        tabs: ["Pick", "Colour", "Lists", "Text", "Ask"],
+        text_scale: 0.3,
+        spacing: 40,
+        prev_hint: "Q",
+        next_hint: "E",
+        // Pick, the controls that hold one value
+        stack pick {
+            spacing: 12,
+            // More options than the list shows at once, it scrolls, and it opens over whatever is under it
+            dropdown fruit {
+                size: (480, 44),
+                text_scale: 0.26,
+                max_rows: 5,
+                options: ["apple", "banana", "cherry", "damson", "elderberry", "fig", "grape", "honeydew", "kiwi", "lemon", "mango", "nectarine"],
+                value: "elderberry",
+            },
+            selector difficulty {
+                size: (480, 44),
+                text_scale: 0.26,
+                options: ["Easy", "Normal", "Hard"],
+                value: "Normal",
+            },
+            // A slider with ends and steps of its own, and a bar that follows it
+            slider volume { size: (480, 28), min: 0, max: 100, step: 5, value: 40 },
+            progress_bar volume_bar { size: (480, 26), progress: 0.4 },
+            // Drag across it to change the number
+            number_box lives { size: (480, 40), value: 3 },
+            toggle music { label: "Music", size: (480, 44), state },
+        },
+        // Colour
+        stack colour {
+            spacing: 12,
+            panel swatch { size: (480, 44), color: 0x4cb2ff, radius: 8 },
+            color_picker paint { size: (480, 240), color: 0x4cb2ff },
+        },
+        // Lists, things there are a lot of
+        stack lists {
+            direction: horizontal,
+            spacing: 24,
+            // A list box walks its own rows with up and down, and scrolls to keep the chosen one in sight
+            stack stage_column {
+                spacing: 8,
+                anchor: top,
+                label stage_title { text: "A list box", text_scale: 0.24 },
+                list stage {
+                    size: (260, 0),
+                    rows: 6,
+                    text_scale: 0.24,
+                    items: ["Dojo", "Harbour", "Rooftop", "Subway", "Temple", "Junkyard", "Arcade", "Bridge", "Cellar", "Town"],
+                },
+            },
+            // A scroll panel is a window onto something taller than it. Its rows come out of a template, the game says how many
+            stack scroll_column {
+                spacing: 8,
+                anchor: top,
+                label scroll_title { text: "A scroll panel", text_scale: 0.24 },
+                scroll scroll {
+                    size: (260, 236),
+                    color: 0x08080d,
+                    padding: 4,
+                    stack rows { spacing: 4, template: "gallery_row.layout.hor", preview_count: 4 },
+                },
+            },
+            stack grid_column {
+                spacing: 8,
+                anchor: top,
+                label grid_title { text: "A grid", text_scale: 0.24 },
+                grid cells {
+                    columns: 3,
+                    spacing: 8,
+                    button cell_1 {
+                        label: "1",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                    button cell_2 {
+                        label: "2",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                    button cell_3 {
+                        label: "3",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                    button cell_4 {
+                        label: "4",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                    button cell_5 {
+                        label: "5",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                    button cell_6 {
+                        label: "6",
+                        style: "button_flat",
+                        size: (80, 44),
+                        lbl_scale: 0.26,
+                    },
+                },
+            },
+        },
+        // Text
+        stack text {
+            spacing: 12,
+            textbox player_name { text: "Dave", size: (620, 44), text_scale: 0.26, max_length: 24 },
+            textbox clan {
+                placeholder: "clan, tab gets you here",
+                size: (620, 44),
+                text_scale: 0.26,
+                max_length: 24,
+            },
+            // Give a label a width and tell it to wrap, and it breaks its own lines and grows downwards to fit them
+            label about {
+                size: (620, 0),
+                wrap,
+                align: top_left,
+                text_scale: 0.22,
+                text: "This label wraps. Whatever does not fit on a line goes onto the next one, broken between words, and the label grows to make room. Icons go in the middle of text too, [icon:pad_a] to confirm and [icon:pad_b] to go back.",
+            },
+            // The game puts the on screen keyboard in here, it types into the first box
+            stack keys { },
+        },
+        // Ask, things that come up over everything else
+        stack ask {
+            spacing: 12,
+            button hover {
+                label: "Rest the pointer here",
+                size: (480, 0),
+                tooltip: "A tooltip. Anything can have one, it comes up when the pointer has been still on it for a moment.",
+            },
+            button question { label: "Ask me something", size: (480, 0) },
+            button menu { label: "Right click me", size: (480, 0), style: "button_flat" },
+            button locked { label: "Locked", size: (480, 0), enabled: false },
+        },
+    },
+    label status { text: "", text_scale: 0.22 },
+}

@@ -14,12 +14,17 @@ const INSIDE = 1u << 24u;
 /// The most a full weight can move something, in steps of 1 / 256 m. For a lamp the steps are 1 / 1024 of the distance to it, so
 /// nobody who reads the field has to know how far from the lamp the plant is.
 const MOST_PUSH = 1023.0;
+/// Frames for which a page that nobody wants keeps its place when hardly any are left. The jitter wants some pages in one frame of
+/// eight only. They are on show all the time, and with their place gone for a moment their plants would stand upright from then on.
+const SWAY_HOLD = 8u;
+/// Hardly any are left below this part of all places.
+const SWAY_SPARE = 8u;
 
 fn is_drawn_still(page: u32) -> bool { return ((atomicLoad(&masks[M_STILL + page / 32u]) >> (page % 32u)) & 1u) != 0u; }
 fn wants_place(slot: u32) -> bool { return ((atomicLoad(&state[S_SWAYS + slot / 32u]) >> (slot % 32u)) & 1u) != 0u; }
 
-/// Lists the places that are free: those whose page is gone or was drawn without plants. When there were too few, also
-/// those of pages nobody wants now.
+/// Lists the places that are free: those whose page is gone or was drawn without plants. When hardly any were left, also
+/// those of pages that nobody has wanted for some frames.
 @compute @workgroup_size(64)
 fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shadows.plants { return; }
@@ -29,7 +34,7 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
         let page = slots[owner].page;
         let mine = slots[SWAY_OF + owner].page == place + 1u;
         var keep = mine && page != 0u && slots[SWAY_OF + owner].used == page && (!is_drawn_still(page - 1u) || wants_place(owner));
-        if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && slots[owner].used != shadows.frame {
+        if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && shadows.frame - slots[owner].used > SWAY_HOLD {
             keep = false;
             pages[page - 1u] = 0u;
             slots[owner].state |= SLOT_STALE | SLOT_FRESH;
@@ -49,9 +54,11 @@ fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
     var place = slots[SWAY_OF + id.x].page;
     if place == 0u {
         let at = atomicAdd(&state[S_SWAY_TAKEN], 1u);
-        if at >= atomicLoad(&state[S_SWAY_FREE]) {
+        let free = atomicLoad(&state[S_SWAY_FREE]);
+        // Said before the last one is gone, so that the next frame finds some.
+        if at + shadows.plants / SWAY_SPARE >= free { atomicStore(&state[S_SWAY_SHORT], shadows.frame); }
+        if at >= free {
             // They stand upright among what is still. What is kept under the movers lacks them, so it can't be used.
-            atomicStore(&state[S_SWAY_SHORT], shadows.frame);
             atomicOr(&state[S_MIXED + id.x / 32u], 1u << (id.x % 32u));
             slots[id.x].state &= ~SLOT_KEPT;
             return;

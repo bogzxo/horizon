@@ -1,47 +1,19 @@
-use std::collections::HashMap;
-use std::path::Path;
+//! Snippets, the templates of VS Code and of language servers, and the places in them that are filled in one after the other.
 
-use horizon_text::{TextDocument, TextEdit, TextPosition};
+use std::collections::HashMap;
+
+use horizon_text::{TextDocument, TextEdit, TextPosition, TextSelection};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod parse;
+mod transform;
+mod variables;
+use parse::{Parsed, Parser};
+use transform::Transform;
+use variables::Place;
+pub use variables::{SnippetContext, SnippetTime};
+
 const SAMPLE_CHARS: usize = 8;
-
-/// Context supplied when expanding an LSP snippet so built-in variables such as
-/// `$TM_FILENAME` and `$CLIPBOARD` resolve without external editor state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SnippetContext {
-    pub file_path: Option<String>,
-    pub line_number: Option<usize>,
-    pub clipboard: Option<String>,
-    /// Optional calendar date `(year, month, day)` for `$CURRENT_YEAR` / `$CURRENT_MONTH` / `$CURRENT_DATE`.
-    pub date: Option<(i32, u32, u32)>,
-}
-
-impl SnippetContext {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_file_path(mut self, path: impl Into<String>) -> Self {
-        self.file_path = Some(path.into());
-        self
-    }
-
-    pub fn with_line_number(mut self, line_number: usize) -> Self {
-        self.line_number = Some(line_number);
-        self
-    }
-
-    pub fn with_clipboard(mut self, clipboard: impl Into<String>) -> Self {
-        self.clipboard = Some(clipboard.into());
-        self
-    }
-
-    pub fn with_date(mut self, year: i32, month: u32, day: u32) -> Self {
-        self.date = Some((year, month, day));
-        self
-    }
-}
 
 /// A live occurrence of a snippet tabstop inside a [`TextDocument`], stored as UTF-8 byte offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,13 +44,6 @@ pub struct SnippetTabstop {
     pub choices: Option<Vec<String>>,
 }
 
-/// Result of parsing an LSP `InsertTextFormat.Snippet` template prior to document insertion.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedSnippet {
-    pub text: String,
-    pub tabstops: Vec<SnippetTabstop>,
-}
-
 /// Visual highlight descriptor for an occurrence of the active tabstop in `CodeEditor`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnippetHighlight {
@@ -88,226 +53,130 @@ pub struct SnippetHighlight {
     pub is_empty: bool,
 }
 
-#[derive(Clone, Debug)]
-struct RawOccurrence {
-    tab_index: u32,
-    start_offset: usize,
-    length: usize,
-    default_text: Option<String>,
-    choices: Option<Vec<String>>,
-    order: usize,
-}
-
-#[derive(Clone, Debug, Default)]
-struct CanonicalDefaults {
-    default_text: Option<String>,
-    choices: Option<Vec<String>>,
-}
-
-/// Zero-reflection parser and live editing session for LSP `InsertTextFormat.Snippet` templates.
+/// A snippet that was written and whose places are being filled in.
 ///
-/// Supports `$0`, `$1`, `${1:placeholder}` (including nested/interpolated tabstops),
-/// mirrored tabstops, choice lists (`${1|a,b|}`), escaped `\$` / `\}` / `\\`,
-/// multiline auto-indentation, built-in variables (`$TM_FILENAME`, `$TM_FILENAME_BASE`,
-/// `$TM_FILEPATH`, `$TM_LINE_NUMBER`, `$TM_LINE_INDEX`, `$CLIPBOARD`, `$CURRENT_YEAR`,
-/// `$CURRENT_YEAR_SHORT`, `$CURRENT_MONTH`, `$CURRENT_DATE`), Tab / Shift+Tab navigation,
-/// choice cycling, and UTF-8 / grapheme-safe [`TextDocument`] synchronization.
+/// A snippet has `$0`, `$1`, `${1:placeholder}` with others inside it, the same place several times, lists to choose from
+/// (`${1|a,b|}`), the variables of VS Code with a default (`${TM_SELECTED_TEXT:$1}`), and transforms of both
+/// (`${1/(.*)/${1:/upcase}/}`). `\$`, `\}` and `\\` stand for the sign itself.
+///
+/// With several carets it is written at each of them. The keyboard goes to the places of one, the same places of the others
+/// take over what is typed, and in the end there is a caret at each again.
 #[derive(Clone, Debug)]
 pub struct SnippetSession {
     tabstops: Vec<SnippetTabstop>,
+    /// What the places write that repeat another one in a changed form, by the order of the place.
+    transforms: HashMap<usize, Transform>,
+    /// The order of the first place at each caret.
+    copies: Vec<usize>,
     active_index: usize,
     active_occurrence_index: usize,
     active: bool,
     syncing: bool,
     prev_doc_len: usize,
     prev_caret_offset: usize,
+    prev_text: String,
+    prev_selected: bool,
     prev_prefix: String,
     prev_suffix: String,
 }
 
+/// What a snippet replaces at one caret.
+struct Target {
+    start: TextPosition,
+    end: TextPosition,
+    caret: TextPosition,
+    /// What it can put something around.
+    selected: String,
+    /// The caret that the keyboard goes on from.
+    is_main: bool,
+}
+
 impl SnippetSession {
-    /// Parses an LSP snippet template into expanded text and ordered tabstops
-    /// without mutating any document.
-    pub fn parse(
-        snippet: &str,
-        context: Option<&SnippetContext>,
-        line_indent: &str,
-    ) -> ParsedSnippet {
-        let normalized = snippet.replace("\r\n", "\n").replace('\r', "\n");
-        let bytes = normalized.as_bytes();
-        let mut output = String::with_capacity(normalized.len());
-        let mut raw = Vec::new();
-        let mut pos = 0usize;
-        let mut order = 0usize;
-
-        parse_segment(
-            bytes,
-            &normalized,
-            &mut pos,
-            false,
-            &mut output,
-            &mut raw,
-            &mut order,
-            context,
-            line_indent,
-        );
-
-        // Collect canonical placeholder/choice defaults per tabstop index.
-        let mut defaults_by_index: HashMap<u32, CanonicalDefaults> = HashMap::new();
-        for entry in &raw {
-            let slot = defaults_by_index.entry(entry.tab_index).or_default();
-            if slot.default_text.is_none() && entry.default_text.is_some() {
-                slot.default_text = entry.default_text.clone();
+    /// Expands `snippet` at each selection or caret of `doc`, preserving line indentation,
+    /// and returns a session focused on the first non-zero tabstop (if any). `$TM_SELECTED_TEXT` in it is what was selected.
+    pub fn start(doc: &mut TextDocument, snippet: &str, context: &SnippetContext) -> Self {
+        let around = snippet.contains("TM_SELECTED_TEXT");
+        let every = doc.selections();
+        let last = every.len() - 1;
+        let target = |(index, at): (usize, &TextSelection)| {
+            let (mut start, mut end, mut caret) = (at.start(), at.end(), at.caret);
+            if around {
+                (start, end) = without_indentation(doc, start, end);
+                caret = end;
             }
-            if slot.choices.is_none() && entry.choices.is_some() {
-                slot.choices = entry.choices.clone();
-            }
-        }
-
-        // Propagate canonical placeholder/choice defaults to empty mirrored occurrences (e.g. "$1 ${1:name}").
-        for i in 0..raw.len() {
-            let needs_fill = raw[i].default_text.is_none();
-            if !needs_fill {
-                continue;
-            }
-            let tab_index = raw[i].tab_index;
-            let Some(canonical) = defaults_by_index.get(&tab_index) else {
-                continue;
-            };
-            let Some(fill) = canonical.default_text.as_deref() else {
-                continue;
-            };
-            if fill.is_empty() {
-                continue;
-            }
-            let start = raw[i].start_offset;
-            let occ_order = raw[i].order;
-            let delta = fill.len();
-            output.insert_str(start, fill);
-
-            raw[i].length = delta;
-            raw[i].default_text = Some(fill.to_owned());
-            raw[i].choices = canonical.choices.clone();
-
-            for (j, other) in raw.iter_mut().enumerate() {
-                if j == i {
-                    continue;
-                }
-                if other.start_offset > start
-                    || (other.start_offset == start && other.order > occ_order)
-                {
-                    other.start_offset += delta;
-                }
-            }
-        }
-
-        let mut has_zero = false;
-        let mut grouped: HashMap<u32, (Vec<SnippetOccurrence>, Option<Vec<String>>)> =
-            HashMap::new();
-        for entry in raw {
-            if entry.tab_index == 0 {
-                has_zero = true;
-            }
-            let choices = defaults_by_index
-                .get(&entry.tab_index)
-                .and_then(|d| d.choices.clone());
-            let bucket = grouped
-                .entry(entry.tab_index)
-                .or_insert_with(|| (Vec::new(), choices));
-            bucket.0.push(SnippetOccurrence {
-                start_offset: entry.start_offset,
-                length: entry.length,
-                order: entry.order,
-            });
-        }
-
-        if !has_zero {
-            grouped.insert(
-                0,
-                (
-                    vec![SnippetOccurrence {
-                        start_offset: output.len(),
-                        length: 0,
-                        order,
-                    }],
-                    None,
-                ),
-            );
-        }
-
-        let mut keys: Vec<u32> = grouped.keys().copied().collect();
-        keys.sort_by(|&a, &b| match (a, b) {
-            (x, y) if x == y => std::cmp::Ordering::Equal,
-            (0, _) => std::cmp::Ordering::Greater,
-            (_, 0) => std::cmp::Ordering::Less,
-            (x, y) => x.cmp(&y),
-        });
-
-        let tabstops = keys
-            .into_iter()
-            .filter_map(|idx| {
-                grouped.remove(&idx).map(|(occs, choices)| SnippetTabstop {
-                    index: idx,
-                    occurrences: occs,
-                    choices,
-                })
-            })
-            .collect();
-
-        ParsedSnippet {
-            text: output,
-            tabstops,
-        }
+            let selected = doc.text_between(start, end);
+            Target { start, end, caret, selected, is_main: index == last }
+        };
+        let targets = every.iter().enumerate().map(target).collect();
+        Self::expand(doc, snippet, context, targets)
     }
 
-    /// Expands `snippet` at `doc`'s current selection/caret, preserving line indentation,
-    /// and returns a session focused on the first non-zero tabstop (if any).
-    pub fn start(doc: &mut TextDocument, snippet: &str, context: Option<&SnippetContext>) -> Self {
-        doc.collapse_carets();
-        let insert_pos = doc.selection_start();
-        let line_text = doc.line_at(insert_pos.line);
-        let limit = insert_pos.column.min(line_text.len());
-        let leading = line_text[..limit]
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
-        let line_indent = &line_text[..leading];
-
-        let mut effective = context.cloned().unwrap_or_default();
-        if effective.line_number.is_none() {
-            effective.line_number = Some(insert_pos.line + 1);
-        }
-
-        let parsed = Self::parse(snippet, Some(&effective), line_indent);
-        let base_offset = offset_of(doc, insert_pos);
-        doc.insert(&parsed.text);
-
-        let tabstops: Vec<SnippetTabstop> = parsed
-            .tabstops
-            .into_iter()
-            .map(|stop| SnippetTabstop {
-                index: stop.index,
-                choices: stop.choices,
-                occurrences: stop
-                    .occurrences
-                    .into_iter()
-                    .map(|occ| SnippetOccurrence {
-                        start_offset: base_offset + occ.start_offset,
-                        length: occ.length,
-                        order: occ.order,
-                    })
-                    .collect(),
-            })
+    fn expand(doc: &mut TextDocument, snippet: &str, context: &SnippetContext, mut targets: Vec<Target>) -> Self {
+        targets.sort_by_key(|target| (target.start, target.end));
+        let parse = |(index, target): (usize, &Target)| {
+            let place = Place::of(doc, target.caret, target.selected.clone(), index);
+            let line_text = doc.line_at(target.start.line);
+            let limit = target.start.column.min(line_text.len());
+            let leading = line_text[..limit]
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            let variables = |name: &str| variables::value_of(name, context, &place);
+            Parser { snippet, variables: &variables, indent: &line_text[..leading], step: doc.indent() }.parse()
+        };
+        let texts: Vec<Parsed> = targets.iter().enumerate().map(parse).collect();
+        let edits: Vec<TextEdit> = targets
+            .iter()
+            .zip(&texts)
+            .map(|(target, parsed)| TextEdit { start: target.start, end: target.end, text: parsed.text.clone() })
             .collect();
+        let starts = doc.replace_each(&edits);
+        if starts.is_none() && targets.len() > 1 {
+            // Carets that are so close that what they replace overlaps.
+            targets.retain(|target| target.is_main);
+            return Self::expand(doc, snippet, context, targets);
+        }
+        doc.collapse_carets();
+
+        let main = targets.iter().position(|target| target.is_main).unwrap_or(0);
+        let mut tabstops: Vec<SnippetTabstop> = Vec::new();
+        let mut transforms = HashMap::new();
+        let mut copies = Vec::with_capacity(targets.len());
+        let mut order = 0;
+        for (parsed, start) in texts.into_iter().zip(starts.unwrap_or_default()) {
+            let first = order;
+            copies.push(first);
+            transforms.extend(parsed.transforms.into_iter().map(|(order, transform)| (first + order, transform)));
+            for mut stop in parsed.tabstops {
+                order += stop.occurrences.len();
+                for place in &mut stop.occurrences {
+                    place.start_offset += start;
+                    place.order += first;
+                }
+                match tabstops.iter_mut().find(|known| known.index == stop.index) {
+                    Some(known) => {
+                        // The keyboard goes to the first of them.
+                        let at = if copies.len() - 1 == main { 0 } else { known.occurrences.len() };
+                        known.occurrences.splice(at..at, stop.occurrences);
+                    }
+                    None => tabstops.push(stop),
+                }
+            }
+        }
+        tabstops.sort_by_key(|stop| stop.index.checked_sub(1).unwrap_or(u32::MAX));
 
         let mut session = Self {
             tabstops,
+            transforms,
+            copies,
             active_index: 0,
             active_occurrence_index: 0,
             active: false,
             syncing: false,
             prev_doc_len: doc_byte_len(doc),
             prev_caret_offset: offset_of(doc, doc.caret()),
+            prev_text: String::new(),
+            prev_selected: false,
             prev_prefix: String::new(),
             prev_suffix: String::new(),
         };
@@ -316,9 +185,8 @@ impl SnippetSession {
             if first.index != 0 {
                 session.active = true;
                 session.focus_tabstop(doc, 0);
-            } else if let Some(&occ) = first.occurrences.first() {
-                select_occurrence(doc, occ);
-                session.active = false;
+            } else {
+                session.finish(doc, 0);
             }
         }
 
@@ -326,15 +194,20 @@ impl SnippetSession {
     }
 
     /// Replaces `[replace_start..replace_end]` and expands `snippet` there, returning an active session if tabstops exist.
+    /// The other carets get it in the place of the same word.
     pub fn start_replacing(
         doc: &mut TextDocument,
         replace_start: TextPosition,
         replace_end: TextPosition,
         snippet: &str,
-        context: Option<&SnippetContext>,
+        context: &SnippetContext,
     ) -> Self {
-        doc.select(replace_start, replace_end);
-        Self::start(doc, snippet, context)
+        // That is the word the snippet was found by, and nothing that somebody selected.
+        let target = |(start, end), is_main| Target { start, end, caret: end, selected: String::new(), is_main };
+        let others = doc.same_at_other_carets(replace_start, replace_end);
+        let mut targets: Vec<Target> = others.into_iter().map(|range| target(range, false)).collect();
+        targets.push(target((replace_start, replace_end), true));
+        Self::expand(doc, snippet, context, targets)
     }
 
     pub fn is_active(&self) -> bool {
@@ -375,11 +248,7 @@ impl SnippetSession {
             return true;
         }
         if self.tabstops[next].index == 0 {
-            if let Some(&occ) = self.tabstops[next].occurrences.first() {
-                select_occurrence(doc, occ);
-            }
-            self.active = false;
-            self.active_index = next;
+            self.finish(doc, next);
             return true;
         }
         self.focus_tabstop(doc, next);
@@ -480,6 +349,7 @@ impl SnippetSession {
             return false;
         }
         self.prev_caret_offset = offset_of(doc, doc.caret());
+        self.prev_selected = doc.has_selection();
         true
     }
 
@@ -565,10 +435,39 @@ impl SnippetSession {
             .collect()
     }
 
+    /// Which of the carets a place belongs to.
+    fn copy_of(&self, place: &SnippetOccurrence) -> usize {
+        self.copies.partition_point(|first| *first <= place.order)
+    }
+
+    /// Ends it at the last place, with a caret wherever it was written.
+    fn finish(&mut self, doc: &mut TextDocument, index: usize) {
+        self.active = false;
+        self.active_index = index;
+        let mut ends: Vec<SnippetOccurrence> = Vec::new();
+        for place in &self.tabstops[index].occurrences {
+            if ends.iter().all(|end| self.copy_of(end) != self.copy_of(place)) {
+                ends.push(*place);
+            }
+        }
+        let Some((&main, others)) = ends.split_first() else { return };
+        select_occurrence(doc, main);
+        let others: Vec<TextSelection> = others
+            .iter()
+            .map(|place| {
+                let (start, end) = place.position_range(doc);
+                TextSelection::new(end, start)
+            })
+            .collect();
+        doc.set_extra_carets(others);
+    }
+
     fn focus_tabstop(&mut self, doc: &mut TextDocument, index: usize) {
         self.active_index = index;
-        self.active_occurrence_index = 0;
-        let Some(&occ) = self.tabstops.get(index).and_then(|s| s.occurrences.first()) else {
+        let places = self.tabstops.get(index).map_or(&[][..], |stop| &stop.occurrences[..]);
+        // Not in one that repeats another in a changed form.
+        self.active_occurrence_index = places.iter().position(|place| !self.transforms.contains_key(&place.order)).unwrap_or(0);
+        let Some(&occ) = places.get(self.active_occurrence_index) else {
             self.cancel();
             return;
         };
@@ -596,24 +495,28 @@ impl SnippetSession {
         let rel_caret = caret_off.saturating_sub(primary_occ.start_offset);
         let rel_anchor = anchor_off.saturating_sub(primary_occ.start_offset);
 
+        let text_at = |place: &SnippetOccurrence| {
+            let (from, to) = place.position_range(doc);
+            doc.text_between(from, to)
+        };
+        // What it says at each caret now. It can be another text there, such as what was selected at that caret.
+        let own = |text: String| {
+            if self.prev_selected { new_text.to_owned() } else { changed_alike(&self.prev_text, new_text, &text) }
+        };
+        let mut says: HashMap<usize, String> = HashMap::from([(self.copy_of(&primary_occ), new_text.to_owned())]);
+        for place in stop.occurrences.iter().filter(|place| !self.transforms.contains_key(&place.order)) {
+            says.entry(self.copy_of(place)).or_insert_with(|| own(text_at(place)));
+        }
         let mut mirrors: Vec<(usize, SnippetOccurrence, TextEdit)> = Vec::new();
         for (oi, &mirror) in stop.occurrences.iter().enumerate() {
             if oi == primary_index {
                 continue;
             }
-            let from = position_of(doc, mirror.start_offset);
-            let to = position_of(doc, mirror.end_offset());
-            let existing = doc.text_between(from, to);
-            if existing != new_text {
-                mirrors.push((
-                    oi,
-                    mirror,
-                    TextEdit {
-                        start: from,
-                        end: to,
-                        text: new_text.to_owned(),
-                    },
-                ));
+            let says = says.get(&self.copy_of(&mirror)).map_or(new_text, String::as_str);
+            let text = self.transforms.get(&mirror.order).map_or_else(|| says.to_owned(), |transform| transform.apply(says));
+            if text_at(&mirror) != text {
+                let (start, end) = mirror.position_range(doc);
+                mirrors.push((oi, mirror, TextEdit { start, end, text }));
             }
         }
 
@@ -631,11 +534,11 @@ impl SnippetSession {
             self.cancel();
             return;
         }
-        for (oi, mirror, _) in mirrors {
+        for (oi, mirror, edit) in mirrors {
             let old_end = mirror.end_offset();
-            let mirror_delta = new_text.len() as isize - mirror.length as isize;
+            let mirror_delta = edit.text.len() as isize - mirror.length as isize;
             self.shift_occurrences_after((stop_index, oi), mirror_delta, Some(old_end));
-            self.tabstops[stop_index].occurrences[oi].length = new_text.len();
+            self.tabstops[stop_index].occurrences[oi].length = edit.text.len();
         }
         let updated_primary = self.tabstops[stop_index].occurrences[primary_index];
         let new_caret = position_of(
@@ -693,11 +596,15 @@ impl SnippetSession {
     fn capture_tracking_state(&mut self, doc: &TextDocument) {
         self.prev_doc_len = doc_byte_len(doc);
         self.prev_caret_offset = offset_of(doc, doc.caret());
+        self.prev_selected = doc.has_selection();
         let Some(&occ) = self.active_occurrence() else {
+            self.prev_text.clear();
             self.prev_prefix.clear();
             self.prev_suffix.clear();
             return;
         };
+        let (from, to) = occ.position_range(doc);
+        self.prev_text = doc.text_between(from, to);
 
         let prefix_window_start = sample_start_before(doc, occ.start_offset, SAMPLE_CHARS);
         self.prev_prefix = if occ.start_offset > prefix_window_start {
@@ -720,6 +627,38 @@ impl SnippetSession {
             String::new()
         };
     }
+}
+
+/// What `own` becomes when `before` was changed to `now` at another caret. What was added to that one or taken from its end is
+/// added or taken here too, and any other change is made to be the same.
+fn changed_alike(before: &str, now: &str, own: &str) -> String {
+    if own == before {
+        return now.to_owned();
+    }
+    if let Some(added) = now.strip_prefix(before) {
+        return format!("{own}{added}");
+    }
+    if let Some(added) = now.strip_suffix(before) {
+        return format!("{added}{own}");
+    }
+    let Some(taken) = before.strip_prefix(now) else { return now.to_owned() };
+    let keeps = own.chars().count().saturating_sub(taken.chars().count());
+    own.chars().take(keeps).collect()
+}
+
+/// Lines that were selected as a whole keep what stands before the first of them and the break after the last, so what is put around them is
+/// in line with them.
+fn without_indentation(doc: &TextDocument, mut start: TextPosition, mut end: TextPosition) -> (TextPosition, TextPosition) {
+    let whole = (start, end);
+    if end.line > start.line && end.column == 0 {
+        end = TextPosition::new(end.line - 1, doc.line_at(end.line - 1).len());
+    }
+    let line = doc.line_at(start.line);
+    let text = line.len() - line.trim_start().len();
+    if text < line.len() {
+        start.column = start.column.max(text);
+    }
+    if start < end { (start, end) } else { whole }
 }
 
 /* TextDocument UTF-8 byte & grapheme mapping helpers */
@@ -872,354 +811,93 @@ fn matches_sample_after(doc: &TextDocument, offset: usize, expected: &str) -> bo
     actual == expected
 }
 
-/* LSP Snippet Parser */
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[allow(clippy::too_many_arguments)]
-fn parse_segment(
-    bytes: &[u8],
-    src: &str,
-    pos: &mut usize,
-    stop_at_brace: bool,
-    output: &mut String,
-    raw: &mut Vec<RawOccurrence>,
-    order: &mut usize,
-    context: Option<&SnippetContext>,
-    line_indent: &str,
-) {
-    while *pos < bytes.len() {
-        let b = bytes[*pos];
-        if stop_at_brace && b == b'}' {
-            *pos += 1;
-            return;
-        }
-
-        if b == b'\\' && *pos + 1 < bytes.len() {
-            let esc = bytes[*pos + 1];
-            if matches!(esc, b'$' | b'}' | b'\\') {
-                output.push(esc as char);
-                *pos += 2;
-                continue;
-            }
-        }
-
-        if b == b'$' {
-            if *pos + 1 >= bytes.len() {
-                output.push('$');
-                *pos += 1;
-                continue;
-            }
-            let next = bytes[*pos + 1];
-            if next == b'{' {
-                let saved = *pos;
-                *pos += 2;
-                if try_parse_braced(bytes, src, pos, output, raw, order, context, line_indent) {
-                    continue;
-                }
-                *pos = saved + 2;
-                output.push_str("${");
-                continue;
-            }
-            if next.is_ascii_digit() {
-                *pos += 1;
-                let index = read_digits(bytes, pos);
-                let cur_order = *order;
-                *order += 1;
-                raw.push(RawOccurrence {
-                    tab_index: index,
-                    start_offset: output.len(),
-                    length: 0,
-                    default_text: None,
-                    choices: None,
-                    order: cur_order,
-                });
-                continue;
-            }
-            if is_var_start(next) {
-                *pos += 1;
-                let var_name = read_ident(bytes, src, pos);
-                if let Some(value) = resolve_variable(var_name, context) {
-                    append_with_indent(output, &value, line_indent);
-                } else {
-                    output.push('$');
-                    output.push_str(var_name);
-                }
-                continue;
-            }
-            output.push('$');
-            *pos += 1;
-            continue;
-        }
-
-        let ch = src[*pos..].chars().next().unwrap();
-        append_char_with_indent(output, ch, line_indent);
-        *pos += ch.len_utf8();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn try_parse_braced(
-    bytes: &[u8],
-    src: &str,
-    pos: &mut usize,
-    output: &mut String,
-    raw: &mut Vec<RawOccurrence>,
-    order: &mut usize,
-    context: Option<&SnippetContext>,
-    line_indent: &str,
-) -> bool {
-    if *pos >= bytes.len() {
-        return false;
+    fn at(line: usize, column: usize) -> TextPosition {
+        TextPosition::new(line, column)
     }
 
-    if bytes[*pos].is_ascii_digit() {
-        let index = read_digits(bytes, pos);
-        if *pos >= bytes.len() {
-            let cur_order = *order;
-            *order += 1;
-            raw.push(RawOccurrence {
-                tab_index: index,
-                start_offset: output.len(),
-                length: 0,
-                default_text: None,
-                choices: None,
-                order: cur_order,
-            });
-            return true;
-        }
-
-        let delim = bytes[*pos];
-        if delim == b'}' {
-            *pos += 1;
-            let cur_order = *order;
-            *order += 1;
-            raw.push(RawOccurrence {
-                tab_index: index,
-                start_offset: output.len(),
-                length: 0,
-                default_text: None,
-                choices: None,
-                order: cur_order,
-            });
-            return true;
-        }
-
-        if delim == b':' {
-            *pos += 1;
-            let my_order = *order;
-            *order += 1;
-            let start = output.len();
-            let slot = raw.len();
-            raw.push(RawOccurrence {
-                tab_index: index,
-                start_offset: start,
-                length: 0,
-                default_text: None,
-                choices: None,
-                order: my_order,
-            });
-            parse_segment(
-                bytes,
-                src,
-                pos,
-                true,
-                output,
-                raw,
-                order,
-                context,
-                line_indent,
-            );
-            let len = output.len() - start;
-            let default_text = output[start..start + len].to_owned();
-            raw[slot] = RawOccurrence {
-                tab_index: index,
-                start_offset: start,
-                length: len,
-                default_text: Some(default_text),
-                choices: None,
-                order: my_order,
-            };
-            return true;
-        }
-
-        if delim == b'|' {
-            *pos += 1;
-            let choices = parse_choices(bytes, src, pos);
-            let first = choices.first().cloned().unwrap_or_default();
-            let start = output.len();
-            append_with_indent(output, &first, line_indent);
-            let len = output.len() - start;
-            let cur_order = *order;
-            *order += 1;
-            raw.push(RawOccurrence {
-                tab_index: index,
-                start_offset: start,
-                length: len,
-                default_text: Some(first),
-                choices: Some(choices),
-                order: cur_order,
-            });
-            return true;
-        }
-
-        return false;
+    #[test]
+    fn a_snippet_goes_around_the_lines_that_are_selected() {
+        let mut doc = TextDocument::from_text("fn a() {\n    one();\n    two();\n}\n");
+        doc.set_indent("    ");
+        // As a press on the line numbers selects them.
+        doc.select(at(1, 0), at(3, 0));
+        let snippet = "if ${1:true} {\n\t$TM_SELECTED_TEXT\n}";
+        let session = SnippetSession::start(&mut doc, snippet, &SnippetContext::default());
+        assert_eq!(doc.text(), "fn a() {\n    if true {\n        one();\n        two();\n    }\n}\n");
+        assert!(session.is_active());
+        assert_eq!(doc.selected_text(), "true");
+        doc.undo();
+        assert_eq!(doc.text(), "fn a() {\n    one();\n    two();\n}\n");
     }
 
-    if is_var_start(bytes[*pos]) {
-        let var_name = read_ident(bytes, src, pos);
-        let mut fallback: Option<String> = None;
-        if *pos < bytes.len() && bytes[*pos] == b':' {
-            *pos += 1;
-            let mut fb = String::new();
-            let mut dummy_raw = Vec::new();
-            let mut dummy_order = 0usize;
-            parse_segment(
-                bytes,
-                src,
-                pos,
-                true,
-                &mut fb,
-                &mut dummy_raw,
-                &mut dummy_order,
-                context,
-                "",
-            );
-            fallback = Some(fb);
-        } else if *pos < bytes.len() && bytes[*pos] == b'}' {
-            *pos += 1;
-        } else if *pos < bytes.len() {
-            return false;
+    #[test]
+    fn a_place_in_another_form_follows_what_is_typed() {
+        let mut doc = TextDocument::new();
+        // The changed one comes first, and the keyboard still goes to the other.
+        let snippet = "${1/(.*)/${1:/pascalcase}/}: ${1:name};";
+        let mut session = SnippetSession::start(&mut doc, snippet, &SnippetContext::default());
+        assert_eq!((doc.text().as_str(), doc.selected_text().as_str()), ("Name: name;", "name"));
+        for (typed, expected) in [("b", "B: b;"), ("i", "Bi: bi;"), ("_", "Bi: bi_;"), ("g", "BiG: bi_g;")] {
+            doc.insert(typed);
+            session.on_document_changed(&mut doc);
+            assert_eq!(doc.text(), expected);
         }
+        assert!(session.next(&mut doc));
+        assert_eq!(doc.caret(), at(0, 10));
+    }
 
-        if let Some(resolved) = resolve_variable(var_name, context).filter(|s| !s.is_empty()) {
-            append_with_indent(output, &resolved, line_indent);
-        } else if let Some(fb) = fallback {
-            append_with_indent(output, &fb, line_indent);
+    #[test]
+    fn a_snippet_is_written_at_every_caret() {
+        let mut doc = TextDocument::from_text("a\n  b\n");
+        doc.select(at(0, 0), at(0, 1));
+        doc.set_extra_carets([TextSelection::new(at(1, 3), at(1, 2))]);
+        let snippet = "$CURSOR_NUMBER(${1:$TM_SELECTED_TEXT}, ${2:x}, $1)$0;";
+        let mut session = SnippetSession::start(&mut doc, snippet, &SnippetContext::default());
+        assert_eq!(doc.text(), "1(a, x, a);\n  2(b, x, b);\n");
+        assert_eq!(doc.selected_text(), "a");
+        // Behind the text and not over it, so what the other one says stays.
+        doc.move_to(at(0, 3), false);
+        assert!(session.check_caret_bounds(&doc));
+        for (typed, expected) in [("c", "1(ac, x, ac);\n  2(bc, x, bc);\n"), ("d", "1(acd, x, acd);\n  2(bcd, x, bcd);\n")] {
+            doc.insert(typed);
+            session.on_document_changed(&mut doc);
+            assert_eq!(doc.text(), expected);
         }
-        return true;
+        doc.backspace();
+        session.on_document_changed(&mut doc);
+        assert!(session.next(&mut doc));
+        doc.insert("y");
+        session.on_document_changed(&mut doc);
+        assert_eq!(doc.text(), "1(ac, y, ac);\n  2(bc, y, bc);\n");
+        assert!(session.next(&mut doc));
+        assert!(!session.is_active());
+        doc.insert("!");
+        assert_eq!(doc.text(), "1(ac, y, ac)!;\n  2(bc, y, bc)!;\n");
     }
 
-    false
-}
-
-fn parse_choices(bytes: &[u8], src: &str, pos: &mut usize) -> Vec<String> {
-    let mut choices = Vec::new();
-    let mut current = String::new();
-    while *pos < bytes.len() {
-        let b = bytes[*pos];
-        if b == b'\\' && *pos + 1 < bytes.len() {
-            let esc = bytes[*pos + 1];
-            if matches!(esc, b',' | b'|' | b'\\' | b'}' | b'$') {
-                current.push(esc as char);
-                *pos += 2;
-                continue;
-            }
-        }
-        if b == b',' {
-            choices.push(std::mem::take(&mut current));
-            *pos += 1;
-            continue;
-        }
-        if b == b'|' {
-            choices.push(std::mem::take(&mut current));
-            *pos += 1;
-            if *pos < bytes.len() && bytes[*pos] == b'}' {
-                *pos += 1;
-            }
-            return choices;
-        }
-        let ch = src[*pos..].chars().next().unwrap();
-        current.push(ch);
-        *pos += ch.len_utf8();
+    /// Two texts that differ are the same after something was typed over one of them.
+    #[test]
+    fn what_is_typed_over_a_place_goes_to_every_caret() {
+        let mut doc = TextDocument::from_text("name value");
+        doc.select(at(0, 0), at(0, 4));
+        doc.set_extra_carets([TextSelection::new(at(0, 10), at(0, 5))]);
+        let mut session = SnippetSession::start(&mut doc, "<${1:$TM_SELECTED_TEXT}>", &SnippetContext::default());
+        assert_eq!(doc.text(), "<name> <value>");
+        doc.insert("n");
+        session.on_document_changed(&mut doc);
+        assert_eq!(doc.text(), "<n> <n>");
     }
-    if !current.is_empty() {
-        choices.push(current);
-    }
-    choices
-}
 
-fn read_digits(bytes: &[u8], pos: &mut usize) -> u32 {
-    let mut value = 0u32;
-    while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
-        value = value
-            .saturating_mul(10)
-            .saturating_add((bytes[*pos] - b'0') as u32);
-        *pos += 1;
-    }
-    value
-}
-
-fn is_var_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-fn is_var_part(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn read_ident<'a>(bytes: &[u8], src: &'a str, pos: &mut usize) -> &'a str {
-    let start = *pos;
-    while *pos < bytes.len() && is_var_part(bytes[*pos]) {
-        *pos += 1;
-    }
-    &src[start..*pos]
-}
-
-fn resolve_variable(name: &str, context: Option<&SnippetContext>) -> Option<String> {
-    let (year, month, day) = context.and_then(|c| c.date).unwrap_or((1970, 1, 1));
-    match name {
-        "TM_FILENAME" => Some(
-            context
-                .and_then(|c| c.file_path.as_deref())
-                .and_then(|p| Path::new(p).file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
-        "TM_FILENAME_BASE" => Some(
-            context
-                .and_then(|c| c.file_path.as_deref())
-                .and_then(|p| Path::new(p).file_stem())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
-        "TM_FILEPATH" => Some(
-            context
-                .and_then(|c| c.file_path.clone())
-                .unwrap_or_default(),
-        ),
-        "TM_LINE_NUMBER" => Some(context.and_then(|c| c.line_number).unwrap_or(1).to_string()),
-        "TM_LINE_INDEX" => Some(
-            context
-                .and_then(|c| c.line_number)
-                .unwrap_or(1)
-                .saturating_sub(1)
-                .to_string(),
-        ),
-        "CLIPBOARD" => Some(
-            context
-                .and_then(|c| c.clipboard.clone())
-                .unwrap_or_default(),
-        ),
-        "CURRENT_YEAR" => Some(format!("{year:04}")),
-        "CURRENT_YEAR_SHORT" => Some(format!("{:02}", year.rem_euclid(100))),
-        "CURRENT_MONTH" => Some(format!("{month:02}")),
-        "CURRENT_DATE" => Some(format!("{day:02}")),
-        _ => None,
-    }
-}
-
-fn append_with_indent(output: &mut String, text: &str, line_indent: &str) {
-    if line_indent.is_empty() || !text.contains('\n') {
-        output.push_str(text);
-        return;
-    }
-    for ch in text.chars() {
-        append_char_with_indent(output, ch, line_indent);
-    }
-}
-
-fn append_char_with_indent(output: &mut String, ch: char, line_indent: &str) {
-    output.push(ch);
-    if ch == '\n' && !line_indent.is_empty() {
-        output.push_str(line_indent);
+    /// The word that finds a snippet is replaced by it, and it was never selected.
+    #[test]
+    fn a_suggestion_puts_nothing_around_its_own_word() {
+        let mut doc = TextDocument::from_text("try");
+        let snippet = "try { ${TM_SELECTED_TEXT:$1} }";
+        SnippetSession::start_replacing(&mut doc, at(0, 0), at(0, 3), snippet, &SnippetContext::default());
+        assert_eq!((doc.text().as_str(), doc.caret()), ("try {  }", at(0, 6)));
     }
 }

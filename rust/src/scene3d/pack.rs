@@ -18,8 +18,8 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Ground3D, GroundLayer3D, LookFile, LookKind, Material3D, NaniteMesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, block_tree,
-    look_files,
+    Breakable3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, block_tree, look_files,
+    pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
@@ -71,7 +71,7 @@ impl Wanted {
 
     fn read(&mut self, world: &World) {
         for (id, entity) in world.iter() {
-            for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
+            for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant()));
             }
             for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {
@@ -84,6 +84,11 @@ impl Wanted {
                     Role::Part => None,
                 };
                 self.blocks.extend(source.filter(|source| !self.blocks.contains(source)));
+            }
+            let breaks = pieces_of(world, id).map(|pieces| MeshSource::Pieces(Arc::new(pieces)));
+            self.blocks.extend(breaks.filter(|source| !self.blocks.contains(source)));
+            for breaks in entity.components::<Breakable3D>() {
+                self.want(&breaks.interior, TextureKind::Color);
             }
             for material in entity.components::<Material3D>() {
                 let maps = [
@@ -100,11 +105,11 @@ impl Wanted {
                 self.want(&emitter.asset, TextureKind::Color);
             }
             self.looks.extend(look_files(entity).map(|(kind, path)| (kind, path.clone())));
-            for ground in entity.components::<Ground3D>() {
+            for ground in entity.components::<Terrain3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());
             }
-            for layer in entity.components::<GroundLayer3D>() {
+            for layer in entity.components::<TerrainLayer3D>() {
                 self.want(&layer.base_color_map, TextureKind::Color);
                 self.want(&layer.normal_map, TextureKind::Normal);
                 if let Some(source) = layer.surface_map() {
@@ -382,24 +387,24 @@ entity Hall {
   entity Floor { PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
   entity Wall {
     PrototypeBlock3D block { shape: box, size: (4, 3, 0.2) },
-    entity Door { at: (0.5, -0.5, 0), PrototypeBlock3D block { size: (1, 2, 1), csg: subtract } }
+    entity Door { position: (0.5, -0.5, 0), PrototypeBlock3D block { size: (1, 2, 1), csg: subtract } }
   },
   entity Chair {
     enabled: false,
-    NaniteMesh3D mesh { asset: "models/chair.obj" },
+    Mesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
   },
-  entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
-  entity Lamp { at: (1, 2, 1), OmniLight3D light { range: 5 } },
+  entity Bush { Mesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
+  entity Lamp { position: (1, 2, 1), OmniLight3D light { range: 5 } },
   entity Yard {
     PrototypeBlock3D block { shape: box, size: (9, 1, 9) },
-    Ground3D ground { mask: "models/mask.png", size: (9, 9) },
-    GroundLayer3D earth { height_map: "models/wood.png" },
-    GroundLayer3D grass { paint: green, base_color_map: "models/wood.png" }
+    Terrain3D ground { mask: "models/mask.png", size: (9, 9) },
+    TerrainLayer3D earth { height_map: "models/wood.png" },
+    TerrainLayer3D grass { paint: green, base_color_map: "models/wood.png" }
   },
-  entity Sky { WorldEnvironment3D sky { lut: "looks/warm.cube" } },
+  entity Sky { Environment3D sky { lut: "looks/warm.cube" } },
   entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
-  entity Dark { at: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
+  entity Dark { position: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
 "#;
     const CHAIR: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
@@ -494,21 +499,21 @@ entity Hall {
         let wood = service.request_texture(wood, TextureKind::Color);
         let wood = wait(|| service.texture_state(wood), &mut || true).unwrap().unwrap();
         assert!(!wood.load_bc7().unwrap().mips.is_empty());
-        let heights = GroundLayer3D { height_map: AssetPath::new("models/wood.png"), ..Default::default() }.surface_map();
+        let heights = TerrainLayer3D { height_map: AssetPath::new("models/wood.png"), ..Default::default() }.surface_map();
         let heights = service.request_texture(heights.unwrap(), TextureKind::Data);
         assert!(wait(|| service.texture_state(heights), &mut || true).unwrap().is_ok());
         // Who stands on the ground learns on what, though the picture itself didn't come along.
         let mut world = World::new();
         let yard = world.spawn("Yard");
-        world.add(yard, Ground3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
-        world.add(yard, GroundLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+        world.add(yard, Terrain3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
+        world.add(yard, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
         let warm = AssetPath::new("looks/warm.cube");
         world.add(yard, WorldEnvironment3D { lut: warm.clone(), ..Default::default() });
         let started = std::time::Instant::now();
         let under = loop {
             service.provide_collisions(&mut world);
             let table = world.resources.get::<LookFiles3D>().and_then(|files| files.table(&warm));
-            if let (Some(under), Some(table)) = (Ground3D::under(&world, yard, glam::Vec3::X), table) {
+            if let (Some(under), Some(table)) = (Terrain3D::under(&world, yard, glam::Vec3::X), table) {
                 assert_eq!(table.colors(), [[0.1, 0.0, 0.0], [1.0, 1.0, 0.8]]);
                 break under;
             }

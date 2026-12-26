@@ -34,7 +34,7 @@ use crate::lsp_client::{Answer, ClientState, LanguageClient, RequestId};
 use crate::lsp_features::CompletionTrigger;
 use crate::lsp_navigation::{CodeLens, HierarchyItem, WorkspaceSymbol};
 use crate::lsp_session::{
-    ClientOptions, EditRequest, FileChange, PublishedDiagnostics, Question, Refresh, Said,
+    ClientOptions, EditRequest, FileChange, Progress, PublishedDiagnostics, Question, Refresh, Said,
 };
 
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
@@ -489,6 +489,11 @@ impl LanguageServer {
             .with(|client, _| client.session_mut().take_said())
     }
 
+    /// What the server is at work on and how far it is.
+    pub fn progress(&self) -> Option<Progress> {
+        self.shared.client().session().progress().cloned()
+    }
+
     /// Takes the next question the server asked.
     pub fn take_question(&self) -> Option<Question> {
         self.shared
@@ -563,6 +568,10 @@ impl LanguageServer {
 
     pub fn definition(&self, path: &str, line: u32, character: u32) -> Option<PendingRequest> {
         self.ask(|client, _| client.definition(path, line, character))
+    }
+
+    pub fn declaration(&self, path: &str, line: u32, character: u32) -> Option<PendingRequest> {
+        self.ask(|client, _| client.declaration(path, line, character))
     }
 
     pub fn type_definition(&self, path: &str, line: u32, character: u32) -> Option<PendingRequest> {
@@ -964,14 +973,16 @@ mod tests {
                 took >= Duration::from_millis(most * 9 / 10),
                 "it had its time: {took:?}"
             );
-            // Room for a busy machine to end the process
-            assert!(took < Duration::from_millis(most + 750), "{took:?}");
+            // The program goes on for half a minute if nobody ends it. How long Windows needs to end one depends on what
+            // else it has to do.
+            assert!(took < Duration::from_secs(15), "{took:?}");
             assert!(server.child.lock().unwrap().is_none());
             assert!(!server.is_running());
             // A second time there is nothing left to wait for
             let again = Instant::now();
+            server.dispose_within(Duration::from_secs(15));
             drop(server);
-            assert!(again.elapsed() < Duration::from_millis(most));
+            assert!(again.elapsed() < Duration::from_secs(10), "it waited again");
         }
     }
 

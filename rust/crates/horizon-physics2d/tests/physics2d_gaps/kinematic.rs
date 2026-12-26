@@ -165,7 +165,7 @@ fn a_pushed_box_never_ends_inside_scenery() {
         false,
     );
     let body = crate_at(&mut world, Vec2::new(12.0, 10.0));
-    set_stops_flush(&mut world, body, true);
+    set_character_contacts(&mut world, body, true);
     // A box bounces off scenery at the default restitution of 0.3 (as in C#, `Restitution = 0.3f`),
     // and with no gravity and no drag the bounce carries it away for good. The box is to stay
     // against the scenery, so it does not bounce.
@@ -230,7 +230,7 @@ fn a_one_way_platform_does_not_push_from_the_side() {
     assert_places(12.0, position(&world, body).x, 2, "box is not pushed");
 }
 
-fn one_way_ride(velocity_y: f32, passes_one_way: bool) -> (PhysicsWorld, BodyHandle, BodyHandle) {
+fn one_way_ride(velocity_y: f32, ignore_one_way: bool) -> (PhysicsWorld, BodyHandle, BodyHandle) {
     let mut world = world_with_gravity(Vec2::new(0.0, -600.0));
     let deck = create(&mut world, BodyKind::Kinematic, Vec2::ZERO);
     one_way_rect(
@@ -242,7 +242,7 @@ fn one_way_ride(velocity_y: f32, passes_one_way: bool) -> (PhysicsWorld, BodyHan
     set_velocity(&mut world, deck, Vec2::new(60.0, 0.0));
     let body = crate_at(&mut world, Vec2::new(10.0, 0.2));
     set_velocity(&mut world, body, Vec2::new(0.0, velocity_y));
-    set_passes_one_way(&mut world, body, passes_one_way);
+    set_ignore_one_way(&mut world, body, ignore_one_way);
     (world, deck, body)
 }
 
@@ -292,7 +292,7 @@ fn a_box_standing_on_a_solid_platform_is_carried() {
 /// Guards the exact-flush rider. C#: `PhysicsWorld.IsStandingOnBody` wants no overlap where the body
 /// is and an overlap 1.5 units below, and two rectangles that only touch do not overlap
 /// (`RectanglePhysicsFixture.TestIntersection` compares strictly), so a box sitting exactly on the
-/// platform is carried. Placed flush, with `stops_flush` so it stays flush while it rides.
+/// platform is carried. Placed flush, with `character_contacts` so it stays flush while it rides.
 #[test]
 fn a_box_placed_exactly_flush_on_a_platform_is_carried() {
     let mut world = world_with_gravity(Vec2::new(0.0, -600.0));
@@ -304,7 +304,7 @@ fn a_box_placed_exactly_flush_on_a_platform_is_carried() {
         false,
     );
     let body = crate_at(&mut world, Vec2::new(10.0, 0.0));
-    set_stops_flush(&mut world, body, true);
+    set_character_contacts(&mut world, body, true);
     world.step(STEP);
     assert_places(
         11.0,
@@ -335,7 +335,7 @@ fn a_box_placed_exactly_flush_on_a_one_way_platform_is_carried() {
     );
     set_velocity(&mut world, deck, Vec2::new(60.0, 0.0));
     let body = crate_at(&mut world, Vec2::new(10.0, 0.0));
-    set_stops_flush(&mut world, body, true);
+    set_character_contacts(&mut world, body, true);
     world.step(STEP);
     assert_places(
         11.0,

@@ -53,7 +53,7 @@ pub struct GpuWeather {
 /// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `gusts.wgsl` reads it.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuWind {
-    /// x is how many 64ths of a cell of `gusts` a metre has. The rest is 0.
+    /// How many 64ths of a cell of `gusts` a metre has, what makes the number of a usual gust 1, and metres a second on average.
     pub about: [f32; 4],
     /// By phase, and from 64 on for large plants, which are slower. Two numbers of 16 bits in each: how far a full gust leans a
     /// stem, and how a branch swings in a breeze. How it swings in a full gust, and how a leaf flutters in a breeze. How it does
@@ -338,6 +338,8 @@ pub const MATERIAL_VERTEX_MASK: u32 = 8;
 pub const MATERIAL_OWN_GRID: u32 = 16;
 /// With [`CLASS_UNLIT`]: its colour is what the screen shows, at any exposure. Without it the colour is light in cd/m².
 pub const MATERIAL_SHOWN: u32 = 32;
+/// From this bit on, in 6 bits, how dry a fresh crack still is, see [`GpuMaterial::keeping_dry`].
+pub const MATERIAL_DRY_SHIFT: u32 = 18;
 /// From this bit on, how much water a material soaks up, see [`GpuMaterial::soaking`].
 pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
 
@@ -347,6 +349,13 @@ impl GpuMaterial {
     pub fn soaking(mut self, share: f32) -> Self {
         let told = 1 + (share.clamp(0.0, 1.0) * 254.0 + 0.5) as u32;
         self.flags = self.flags & ((1 << MATERIAL_SOAKS_SHIFT) - 1) | told << MATERIAL_SOAKS_SHIFT;
+        self
+    }
+
+    /// Says how much of it no rain has reached yet, from 0 for nothing to 1 for the inside of something that has just broken.
+    pub fn keeping_dry(mut self, share: f32) -> Self {
+        let told = (share.clamp(0.0, 1.0) * 63.0 + 0.5) as u32;
+        self.flags = self.flags & !(63 << MATERIAL_DRY_SHIFT) | told << MATERIAL_DRY_SHIFT;
         self
     }
 }

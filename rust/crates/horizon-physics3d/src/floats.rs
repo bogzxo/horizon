@@ -2,7 +2,7 @@
 //! water nothing of this runs.
 
 use glam::{DMat3, DVec2, DVec3, Vec3};
-use horizon_nature::{Basin, Happening, Happenings, MadeOf, Waters, What};
+use horizon_nature::{Basin, Happening, Happenings, SurfaceType, Waters, What};
 use horizon_scene::{EntityId, World};
 use rapier3d::dynamics::{RigidBody, RigidBodyHandle};
 use rapier3d::geometry::ColliderHandle;
@@ -29,6 +29,15 @@ const LEAST: f32 = 0.5;
 /// The shortest wave goes 20 times into the length after which waves repeat. Half of one is no longer nearly flat.
 const PIECES: f64 = 40.0;
 
+/// One collider of a body, for the water.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub collider: ColliderHandle,
+    /// Its middle in its own space, and how far it reaches from there at most, whichever way it is turned.
+    pub middle: Vec3,
+    pub reach: f32,
+}
+
 /// Something that has come into the water and isn't out of it yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Afloat {
@@ -47,9 +56,14 @@ pub struct Scratch {
     points: Vec<(DVec3, f64)>,
     /// The bodies that somebody stands on, and where.
     loads: Vec<(RigidBodyHandle, Vec3)>,
-    parts: Vec<(ColliderHandle, f32)>,
+    parts: Vec<Part>,
     bodies: Vec<(EntityId, f32)>,
+    /// Loose pieces of what is broken, by the thing and the number of their group.
+    loose: Vec<(EntityId, usize)>,
 }
+
+/// What is known of a body from before: the water that it was in, and how fast it went and turned. `None` when nobody knows.
+type Known = (Option<EntityId>, Option<[Vec3; 2]>);
 
 /// The waters of this step, and which of them are as they were in the last one.
 struct Sea<'a> {
@@ -172,7 +186,8 @@ impl State {
         ids.clear();
         ids.extend(self.lively().filter(|(id, record)| record.kind != Kind::Static && !self.lies(*id)).map(|(id, _)| id));
         // What sleeps in water that lies still goes on doing so.
-        if stirred || basins.iter().any(|basin| sea.moves(basin)) {
+        let everything = stirred || basins.iter().any(|basin| sea.moves(basin));
+        if everything {
             ids.extend(self.resting.iter());
         }
         for id in &ids {
@@ -182,9 +197,15 @@ impl State {
                 Kind::Dynamic | Kind::Kinematic => {
                     let Some(body) = record.body else { continue };
                     scratch.parts.clear();
-                    scratch.parts.extend(record.colliders.iter().filter_map(|c| Some((c.handle?, c.reach))));
-                    let volume: f32 = record.colliders.iter().map(|c| c.volume).sum();
-                    if let Some(found) = self.soak(&sea, *id, body, 1.0, &mut scratch) {
+                    // Of a thing that is broken its first pieces are what is left of it.
+                    let broken = self.breakables.get(id).and_then(|thing| thing.parts_of(0, &mut scratch.parts));
+                    let [volume, fills] = broken.unwrap_or_else(|| {
+                        let part = |c: &crate::solver::ColliderRecord| Some(Part { collider: c.handle?, middle: Vec3::ZERO, reach: c.reach });
+                        scratch.parts.extend(record.colliders.iter().filter_map(part));
+                        [record.colliders.iter().map(|c| c.volume).sum(), 1.0]
+                    });
+                    let known = self.afloat.get(id).map_or((None, None), |known| (known.water, Some(known.moved)));
+                    if let Some(found) = self.soak(&sea, known, body, fills, &mut scratch) {
                         self.note_water(&sea, *id, found, volume);
                     }
                 }
@@ -193,6 +214,7 @@ impl State {
         }
         self.ids = ids;
         self.soak_ragdolls(&sea, &mut scratch);
+        self.soak_pieces(&sea, everything, &mut scratch);
         // Somebody who was limp may be gone without having been a body of their own.
         let (records, ragdolls) = (&self.records, &self.ragdolls);
         self.afloat.retain(|id, _| records.contains_key(id) || ragdolls.contains_key(id));
@@ -224,6 +246,8 @@ impl State {
         for (id, _) in &limp {
             let Some(ragdoll) = self.ragdolls.get(id) else { continue };
             let who = ragdoll.carrier.unwrap_or(*id);
+            // How fast each part was is written down nowhere.
+            let known = (self.afloat.get(&who).and_then(|known| known.water), None);
             bodies.clear();
             bodies.extend(ragdoll.bodies());
             let (mut nearest, mut volume): (Option<Option<Found>>, f32) = (None, 0.0);
@@ -234,13 +258,13 @@ impl State {
                 };
                 let around = shape.compute_local_aabb();
                 let reach = around.mins.abs().max(around.maxs.abs()).length();
-                let flesh = mass / MadeOf::Flesh.facts().density;
+                let flesh = mass / SurfaceType::Flesh.facts().density;
                 let own = shape.mass_properties(1.0).mass();
                 let fills = if own > 0.0 { flesh / own } else { 0.0 };
                 volume += flesh;
                 scratch.parts.clear();
-                scratch.parts.push((*collider, reach));
-                let Some(found) = self.soak(sea, who, *body, fills, scratch) else { continue };
+                scratch.parts.push(Part { collider: *collider, middle: Vec3::ZERO, reach });
+                let Some(found) = self.soak(sea, known, *body, fills, scratch) else { continue };
                 let nearer = match (&nearest, &found) {
                     (Some(Some(known)), Some(found)) => found.above < known.above,
                     (Some(Some(_)), None) => false,
@@ -257,16 +281,45 @@ impl State {
         scratch.bodies = limp;
     }
 
+    /// Loose pieces of what is broken, which are bodies of their own and no entities. `all` says whether those that sleep have to be
+    /// looked at too. They make rings and sprays, but no script hears of each of them.
+    fn soak_pieces(&mut self, sea: &Sea<'_>, all: bool, scratch: &mut Scratch) {
+        let mut loose = std::mem::take(&mut scratch.loose);
+        loose.clear();
+        for (id, thing) in &self.breakables {
+            let awake = |body| all || self.sim.bodies.get(body).is_some_and(|body| !body.is_sleeping());
+            loose.extend(thing.loose().filter(|(_, body)| awake(*body)).map(|(group, _)| (*id, group)));
+        }
+        for (id, group) in &loose {
+            let Some(thing) = self.breakables.get(id) else { continue };
+            scratch.parts.clear();
+            let (Some([volume, fills]), Some(body)) = (thing.parts_of(*group, &mut scratch.parts), thing.body_of(*group)) else { continue };
+            let was = thing.afloat(*group);
+            let known = was.map_or((None, None), |known| (known.water, Some(known.moved)));
+            let Some(found) = self.soak(sea, known, body, fills, scratch) else { continue };
+            let Some(there) = self.sim.bodies.get(body) else { continue };
+            let (mass, moved) = (there.mass(), [vec3(there.linvel()), vec3(there.angvel())]);
+            let (now, splash) = go_on(was, found.as_ref(), moved, mass.min(volume * DENSITY as f32), sea.dt);
+            if let Some(thing) = self.breakables.get_mut(id) {
+                thing.set_afloat(*group, now);
+            }
+            if let Some((water, at, strength)) = splash {
+                self.splash(*id, water, at, volume, strength);
+            }
+        }
+        scratch.loose = loose;
+    }
+
     /// Gives a body what the water does to it. `None` for one that sleeps and is left alone, and `Some(None)` for one that is
     /// nowhere near any water.
-    fn soak(&mut self, sea: &Sea<'_>, id: EntityId, handle: RigidBodyHandle, fills: f32, scratch: &mut Scratch) -> Option<Option<Found>> {
+    fn soak(&mut self, sea: &Sea<'_>, known: Known, handle: RigidBodyHandle, fills: f32, scratch: &mut Scratch) -> Option<Option<Found>> {
         let sim = &self.sim;
         let body = sim.bodies.get(handle)?;
         let solid = |handle: &ColliderHandle| sim.colliders.get(*handle).filter(|collider| !collider.is_sensor());
-        let place = |handle: &ColliderHandle| solid(handle).map(|collider| vec3(collider.translation()));
+        let place = |part: &Part| solid(&part.collider).map(|collider| vec3(*collider.position() * vector(part.middle)));
         if body.is_sleeping() {
-            let left = self.afloat.get(&id).and_then(|known| known.water).is_some_and(|water| !sea.is_same(water));
-            if !left && !scratch.parts.iter().any(|(part, reach)| place(part).is_some_and(|at| sea.stirs(at, *reach))) {
+            let left = known.0.is_some_and(|water| !sea.is_same(water));
+            if !left && !scratch.parts.iter().any(|part| place(part).is_some_and(|at| sea.stirs(at, part.reach))) {
                 return None;
             }
         }
@@ -275,13 +328,14 @@ impl State {
         let wide = moves.map(|way| way.as_dvec3());
         let is_dynamic = body.is_dynamic();
         let scale = if is_dynamic { body.gravity_scale().max(0.0) } else { 0.0 };
-        let near = |(part, reach): &&(ColliderHandle, f32)| {
-            place(part).is_some_and(|at| at.is_finite() && sea.basins.iter().any(|basin| at.y - reach < basin.middle.y + sea.highest(basin) + OUT))
+        let near = |part: &&Part| {
+            let over = |at: Vec3| sea.basins.iter().any(|basin| at.y - part.reach < basin.middle.y + sea.highest(basin) + OUT);
+            place(part).is_some_and(|at| at.is_finite() && over(at))
         };
         let mut wet = Wet::new(middle, wide, f64::from(fills), f64::from(sea.pull * scale), f64::from(sea.dt), &mut scratch.points);
         if middle.is_finite() && wide.iter().all(|way| way.is_finite()) {
-            for (part, _) in scratch.parts.iter().filter(near) {
-                if let Some(collider) = solid(part) {
+            for part in scratch.parts.iter().filter(near) {
+                if let Some(collider) = solid(&part.collider) {
                     wet.add(collider.shape(), collider.position(), &|middle, low, high| sea.find(middle, low, high));
                 }
             }
@@ -304,13 +358,12 @@ impl State {
             push = wet.force(f64::from(body.mass()), inertia(body), (sea.gravity * scale).as_dvec3(), load);
         }
         // Of a limp figure nobody knows how fast each part was.
-        let known = self.afloat.get(&id).filter(|_| self.records.get(&id).is_some_and(|record| record.body == Some(handle)));
-        let known = known.map_or(moves, |known| known.moved);
+        let known = known.1.unwrap_or(moves);
         let slow = moves[0].length() < STILL && moves[1].length() < STILL_TURN;
         let calm = (moves[0] - known[0]).length() < CALM * sea.dt && (moves[1] - known[1]).length() < CALM * sea.dt;
         // What lies on the ground of the water rests there as anywhere, if nothing of it is above.
         let floats = push.is_some() && (wet.crosses || !lies(sim, &scratch.parts));
-        let waves = floats && scratch.parts.iter().any(|(part, reach)| place(part).is_some_and(|at| sea.stirs(at, *reach)));
+        let waves = floats && scratch.parts.iter().any(|part| place(part).is_some_and(|at| sea.stirs(at, part.reach)));
         let stays = loaded || waves || floats && !(slow && calm);
         let Some(body) = self.sim.bodies.get_mut(handle) else { return Some(found) };
         let had = body.user_force() != vector(Vec3::ZERO) || body.user_torque() != vector(Vec3::ZERO);
@@ -398,7 +451,7 @@ impl State {
     fn splash(&mut self, by: EntityId, on: Option<EntityId>, place: Vec3, volume: f32, strength: f32) {
         // Of a ball that is as large.
         let size = 0.62 * volume.max(0.0).cbrt();
-        self.splashes.push(Happening { what: What::Splash, place, size, strength, made_of: MadeOf::Auto, on, by: Some(by) });
+        self.splashes.push(Happening { what: What::Splash, place, size, strength, made_of: SurfaceType::Auto, on, by: Some(by) });
     }
 
     /// Puts what went in and out among what has happened, if somebody wants to know.
@@ -426,8 +479,39 @@ fn inertia(body: &RigidBody) -> Option<DMat3> {
     Some(axes * DMat3::from_diagonal(light.recip()) * axes.transpose())
 }
 
+/// What has become of a piece in the water, and where on which water it splashes, with how many newton seconds. `takes` are the
+/// kilograms of water that it can take along.
+#[allow(clippy::type_complexity)]
+fn go_on(
+    was: Option<Afloat>,
+    found: Option<&Found>,
+    moved: [Vec3; 2],
+    takes: f32,
+    dt: f32,
+) -> (Option<Afloat>, Option<(Option<EntityId>, Vec3, f32)>) {
+    let is_in = found.is_some_and(|found| found.above < 0.0);
+    let Some(was) = was else {
+        let Some(found) = found.filter(|_| is_in) else { return (None, None) };
+        let now = Afloat { water: Some(found.water), dry: 0, moved, ringed: 0 };
+        let strength = found.speed * takes;
+        return (Some(now), (strength > LEAST).then_some((now.water, found.point, strength)));
+    };
+    let mut now = Afloat { dry: if is_in { 0 } else { was.dry + 1 }, moved, ringed: was.ringed.saturating_add(1), ..was };
+    let there = found.filter(|found| was.water == Some(found.water));
+    // A piece that goes from a river into its lake comes into that in the next step.
+    if there.is_none_or(|found| found.above >= OUT || !is_in && now.dry as f32 * dt > DRY - 0.5 * dt) {
+        return (None, None);
+    }
+    let rings = there.and_then(|found| found.stirs).map(|(at, force)| (now.water, at, force * RINGS));
+    let rings = rings.filter(|(.., strength)| *strength > LEAST && now.ringed as f32 * dt >= RINGS);
+    if rings.is_some() {
+        now.ringed = 0;
+    }
+    (Some(now), rings)
+}
+
 /// Whether one of these colliders touches something.
-fn lies(sim: &Sim, parts: &[(ColliderHandle, f32)]) -> bool {
-    let mut pairs = parts.iter().flat_map(|(part, _)| sim.narrow.contact_pairs_with(*part));
+fn lies(sim: &Sim, parts: &[Part]) -> bool {
+    let mut pairs = parts.iter().flat_map(|part| sim.narrow.contact_pairs_with(part.collider));
     pairs.any(|pair| pair.has_any_active_contact())
 }

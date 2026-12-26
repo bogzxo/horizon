@@ -16,7 +16,7 @@ struct PostInputs {                   // 112 bytes, uniform
     to_brighter: f32,                 // how fast the eye gets used to more light, of the way that is left, as a rate a second
     to_darker: f32,
     glow_taken: f32,                  // the share of what glows that is missing where it came from, so that no light is added
-    pad: f32,
+    bolt: u32,                        // whether lightning is seen in the sky
 }
 /// The start of the buffer that cs_exposure_adapt leaves for the next frame.
 struct Adapted {

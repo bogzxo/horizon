@@ -6,7 +6,7 @@ entity Sun {
 }
 
 entity Sky {
-    WorldEnvironment3D environment {},
+    Environment3D environment {},
     // The storm sets all of it but these two and the volume.
     Weather weather {
         dry_time: 60,
@@ -15,7 +15,7 @@ entity Sky {
 }
 
 entity Ground {
-    at: (0, -0.1, 0),
+    position: (0, -0.1, 0),
     PrototypeBlock3D block {
         size: (40, 0.2, 40),
         material: "slate",
@@ -23,6 +23,6 @@ entity Ground {
 }
 
 entity Camera {
-    at: (0, 1.7, 8),
+    position: (0, 1.7, 8),
     Camera3D camera {},
 }

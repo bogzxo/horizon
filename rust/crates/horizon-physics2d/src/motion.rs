@@ -114,7 +114,7 @@ impl PhysicsWorld {
         let mut near = vec![];
         self.solids_near(body, swept(bounds, Vec2::new(0.0, -reach), 0.0), &mut near, |other, collider| {
             let top = collider.shape.local_bounds().map_or(f32::MAX, |(_, max)| other.position.y + max.y);
-            !collider.one_way || !body.passes_one_way && bounds.mins.y >= top - ONE_WAY_TOLERANCE
+            !collider.one_way || !body.ignore_one_way && bounds.mins.y >= top - ONE_WAY_TOLERANCE
         });
         self.free_way(body, -Vec2::Y, reach, &near) < reach
     }
@@ -201,7 +201,7 @@ impl PhysicsWorld {
         // rule landing on one follows.
         // One that rapier moves may still be settling, with a speed that gravity ends within two steps.
         let settles = (self.gravity * rider.gravity_scale).length() * dt * 2.0;
-        let leaves = rider.passes_one_way || rises(rider) && (rider.walks() || rider.velocity.y > settles);
+        let leaves = rider.ignore_one_way || rises(rider) && (rider.walks() || rider.velocity.y > settles);
         self.placed_parts(rider).any(|(_, foot)| {
             self.placed_parts(platform).any(|(deck, top)| {
                 !(deck.one_way && leaves)
@@ -323,7 +323,7 @@ impl PhysicsWorld {
             return;
         };
         let mut near = std::mem::take(&mut self.near);
-        let falls = by.y < 0.0 && !body.passes_one_way;
+        let falls = by.y < 0.0 && !body.ignore_one_way;
         self.solids_near(body, swept(bounds, by, 1.0), &mut near, |other, collider| {
             let top = collider.shape.local_bounds().map_or(f32::MAX, |(_, max)| other.position.y + max.y);
             !collider.one_way || falls && bounds.mins.y >= top - ONE_WAY_TOLERANCE

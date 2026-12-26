@@ -340,7 +340,7 @@ impl Post {
             to_brighter: settings.exposure_to_brighter.max(0.0),
             to_darker: settings.exposure_to_darker.max(0.0),
             glow_taken: if switches[2] && GLOW_KEPT.on() { settings.bloom_intensity.min(1.0) } else { 0.0 },
-            pad: 0.0,
+            bolt: ctx.world.bolt.as_ref().is_some_and(|bolt| bolt.light > 0.0).into(),
         };
         view.inputs.write(0, bytemuck::bytes_of(&inputs));
         (view.frame, view.seconds) = (Some(ctx.frame), now);

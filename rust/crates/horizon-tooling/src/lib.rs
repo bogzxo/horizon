@@ -101,7 +101,7 @@ pub use lsp_semantic::{
 };
 pub use lsp_session::{
     ClientOptions, EditRequest, FileChange, LanguageSession, PublishedDiagnostics, Question,
-    Refresh, RequestOutcome, Said, ServerCapabilities,
+    Progress, Refresh, RequestOutcome, Said, ServerCapabilities,
 };
 pub use lsp_sync::{DocumentSync, LineSplice, file_uri, path_from_uri};
 

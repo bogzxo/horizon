@@ -1,0 +1,96 @@
+enum Team { red, blue }
+
+/// Where somebody starts, and which way they look.
+@marker(icon: person, color: 0x5AA9E6, shape: figure)
+@needs(each: team)
+component PlayerStart {
+    /// Whose place it is.
+    team: Team = red,
+    /// What begins here with the scene. Empty if a script decides.
+    @asset("prefab") who: text = "",
+}
+
+/// Lets whoever starts here begin at the place, looking the way that it looks.
+behaviour PlayerStartRule() {
+    expects { playerStart: PlayerStart }
+
+    on ready {
+        if me.playerStart.who == "" { return; }
+        spawn(me.playerStart.who, at: me.world_position);
+        await 1fr;
+        let ahead = me.transform.forward;
+        for one in world.query(player) {
+            if distance(one.world_position, me.world_position) > 0.5 { continue; }
+            one.transform.orientation = quat.look_at(vec3(0, 0, 0), vec3(ahead.x, 0, ahead.z));
+        }
+    }
+}
+
+/// The checkpoint that whoever plays has passed last.
+var last_checkpoint: Entity? = null;
+
+/// Whoever comes in here is out.
+@marker(icon: danger, color: 0xE8655F, shape: volume)
+component KillZone {}
+
+/// Takes whoever plays and comes in here back to the last checkpoint, or to where they began.
+behaviour KillZoneRule() {
+    expects { killZone: KillZone }
+
+    var began: vec3? = null;
+
+    on fixed_tick(dt) {
+        if this.began != null { return; }
+        for one in world.query(player) { this.began = one.world_position; }
+    }
+
+    func on_contact(contact) {
+        if !contact.began || !(player in contact.entity.tags) { return; }
+        let point = last_checkpoint;
+        if point != null && point.enabled {
+            contact.entity.world_position = point.world_position;
+        } else {
+            contact.entity.world_position = this.began ?? me.world_position;
+        }
+    }
+}
+
+/// Where a sound is heard now and then.
+@marker(icon: sound, color: 0x5CCFCB)
+component SoundPlace {
+    /// What is heard here.
+    @asset("sound") file: text = "",
+    /// About how many seconds until it is heard again.
+    @range(1, 600) every: float = 8,
+}
+
+/// Plays the sound now and then, never quite in step.
+behaviour SoundPlaceRule() {
+    expects { soundPlace: SoundPlace }
+
+    on ready {
+        while me.soundPlace.file != "" {
+            await (me.soundPlace.every * random.float(0.7, 1.3) * 1s);
+            play_sound(me.soundPlace.file, at: me.world_position);
+        }
+    }
+}
+
+/// Where one goes on after losing.
+@marker(icon: signpost, color: 0x69C28E, shape: volume)
+component Checkpoint {
+    /// They are passed in this order.
+    @range(1, 99) order: int = 1,
+}
+
+/// From now on whoever plays goes on here after losing. One that comes before the last doesn't count any more.
+behaviour CheckpointRule() {
+    expects { checkpoint: Checkpoint }
+
+    func on_contact(contact) {
+        if !contact.began || !(player in contact.entity.tags) { return; }
+        let last = last_checkpoint;
+        if last != null && last.enabled && last.checkpoint.order > me.checkpoint.order { return; }
+        last_checkpoint = me;
+    }
+}

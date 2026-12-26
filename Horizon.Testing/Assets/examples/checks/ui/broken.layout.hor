@@ -1,0 +1,6 @@
+// Wrong on purpose, the check wants to see a layout that fails say why and leave nothing behind
+layout
+stack box {
+    label fine { text: "this one is fine" },
+    label wrong { no_such_property: 1 },
+}

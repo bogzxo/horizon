@@ -22,9 +22,9 @@ func note(n: int): int {
 behaviour Faller(weight: int = 3) {
     var ticks: int = 0;
     on ready {
-        await wait(5fr);
+        await 5fr;
         println($"waited {this.ticks}");
-        await wait(0.25s);
+        await 0.25s;
         println($"slept {this.ticks}");
     }
     on fixed_tick(dt) {
@@ -32,18 +32,18 @@ behaviour Faller(weight: int = 3) {
         note(this.ticks * this.weight);
     }
     on tick(dt) {
-        println($"{this.ticks} {total} {me.at.y}");
+        println($"{this.ticks} {total} {me.position.y}");
     }
 }
 "#;
 const PROJECT: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }";
 const FLAT: &str = r#"scene 2d
 settings { gravity: (0, -980), tick_rate: 60 }
-entity Stone { at: (0, 60), Faller faller {}, RigidBody2D body { kind: dynamic }, Collider2D box { size: (16, 16) } }
+entity Stone { position: (0, 60), Faller faller {}, RigidBody2D body { kind: dynamic }, Collider2D box { size: (16, 16) } }
 "#;
 const SPACE: &str = r#"scene 3d
 settings { tick_rate: 60 }
-entity Stone { at: (0, 60, 0), Faller faller {}, RigidBody3D body {}, Collider3D hull {} }
+entity Stone { position: (0, 60, 0), Faller faller {}, RigidBody3D body {}, Collider3D hull {} }
 "#;
 
 fn project(name: &str, scene: &str) -> PathBuf {
@@ -407,7 +407,7 @@ fn a_stopped_player_answers_and_goes_on_where_it_was() {
         assert_eq!(editor.value("n"), "3");
 
         // In the half after it, and in a routine that waited.
-        let print = editor.breakpoint("{total} {me.at.y}", "this.ticks == 7 || this.ticks == 20");
+        let print = editor.breakpoint("{total} {me.position.y}", "this.ticks == 7 || this.ticks == 20");
         for ticks in ["7", "20"] {
             editor.ask("continue", json!({"threadId":1}));
             assert_eq!(editor.stop(), ("breakpoint".into(), print));
@@ -446,7 +446,7 @@ fn a_debugger_that_comes_back_at_once_keeps_its_breakpoints() {
     let reader = std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
     let source = json!({"path": root.canonicalize().unwrap().join("scripts/Faller.hor")});
     let line = |text: &str| 1 + SCRIPT.lines().position(|l| l.contains(text)).unwrap() as u64;
-    let lines = [line("this.ticks += 1;"), line("{total} {me.at.y}")];
+    let lines = [line("this.ticks += 1;"), line("{total} {me.position.y}")];
     for round in 1..60u64 {
         editor.session = round;
         let line = lines[round as usize % 2];

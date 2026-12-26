@@ -1,9 +1,9 @@
 //! Pulse System Monitor: the Rust port of `samples/SystemMonitor`.
 //!
-//! The C# sample's own layout (`Assets/ui/monitor.hor`) and its own `aero_utility` theme over the engine's flat skin,
+//! The C# sample's own layout (`Assets/ui/monitor.layout.hor`) and its own `aero_utility` theme over the engine's flat skin,
 //! a half-second sampling loop that sleeps in between (`RequestTickIn` is `request_redraw_after` here), a title bar
 //! with a menu, a theme selector, window backdrop buttons and the engine's performance overlay (F3), whose two faces
-//! are the shared `performance_pill.hor` and `performance_card.hor`.
+//! are the shared `performance_pill.layout.hor` and `performance_card.layout.hor`.
 //!
 //! ```text
 //! system_monitor [--theme aero_utility|horizon|graphite|light] [--backdrop acrylic|mica|mica_alt|none] [--quit-after SECONDS]
@@ -64,7 +64,7 @@ use metrics::Reading;
 use theme::Surfaces;
 
 /// The C# sample's layout, byte for byte.
-const LAYOUT: &str = include_str!("../../samples/SystemMonitor/Assets/ui/monitor.hor");
+const LAYOUT: &str = include_str!("../../samples/SystemMonitor/Assets/ui/monitor.layout.hor");
 /// How often the monitor reads, and so how long it sleeps in between.
 const SAMPLE_EVERY: f32 = 0.5;
 /// The longest the monitor sleeps, so a sleeping window still notices its own timer.
@@ -118,7 +118,7 @@ impl Args {
     }
 }
 
-/// The parts of `monitor.hor` the scene works with, found by the names the layout gave them.
+/// The parts of `monitor.layout.hor` the scene works with, found by the names the layout gave them.
 struct Parts {
     toolbar_card: WidgetId,
     tree_card: WidgetId,
@@ -158,7 +158,7 @@ impl Parts {
         let part = |name: &str| {
             layout
                 .get(name)
-                .ok_or_else(|| format!("monitor.hor has no part named `{name}`"))
+                .ok_or_else(|| format!("monitor.layout.hor has no part named `{name}`"))
         };
         Ok(Self {
             toolbar_card: part("toolbar_card")?,
@@ -289,8 +289,8 @@ impl MonitorScene {
     // ---- building ---------------------------------------------------------------------------------------------
 
     fn build(&mut self) -> Result<(), String> {
-        let layout = UiLayout::load(&mut self.ui, LAYOUT, "Assets/ui/monitor.hor")
-            .map_err(|error| format!("monitor.hor: {error}"))?;
+        let layout = UiLayout::load(&mut self.ui, LAYOUT, "Assets/ui/monitor.layout.hor")
+            .map_err(|error| format!("monitor.layout.hor: {error}"))?;
         let parts = Parts::find(&layout)?;
         self.fill_tree(parts.sub_tree);
 
@@ -355,7 +355,7 @@ impl MonitorScene {
         let selector = self
             .ui
             .get_mut::<Selector>(parts.theme_sel)
-            .ok_or("monitor.hor theme_sel must be a selector")?;
+            .ok_or("monitor.layout.hor theme_sel must be a selector")?;
         if !selector.set_value(&self.active_theme) {
             return Err(format!("Unknown monitor theme {}", self.active_theme));
         }
@@ -709,7 +709,7 @@ impl MonitorScene {
         }
         self.last_viewport = viewport;
         let inner_width = (viewport.x - 28.0).max(600.0);
-        // Match monitor.hor: 44 + 34 outer padding, 50 toolbar and 12 gap.
+        // Match monitor.layout.hor: 44 + 34 outer padding, 50 toolbar and 12 gap.
         let inner_height = (viewport.y - 140.0).max(420.0);
         let tree_width = (inner_width * 0.25).clamp(220.0, 280.0);
         let right_width = (inner_width - tree_width - 12.0).max(340.0);

@@ -1,5 +1,5 @@
 use glam::Vec3;
-use horizon_nature::MadeOf;
+use horizon_nature::SurfaceType;
 use horizon_scene::{Component, Context, EntityId, Resources};
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ pub struct CharacterBody3D {
     /// Metres. How far down it keeps to the floor on stairs and slopes.
     pub snap_distance: f32,
     /// Metres it keeps away from walls, so that it never gets stuck in one.
-    pub skin: f32,
+    pub skin_width: f32,
     /// Newtons it pushes loose bodies with. 600 get a wooden crate of a metre going.
     pub push_force: f32,
     /// Is carried along by the platform it stands on.
@@ -89,7 +89,7 @@ impl Default for CharacterBody3D {
             slope_limit: 46.0,
             step_height: 0.35,
             snap_distance: 0.25,
-            skin: 0.02,
+            skin_width: 0.02,
             push_force: 600.0,
             inherit_platform: true,
             velocity: Vec3::ZERO,
@@ -134,7 +134,7 @@ pub struct Collider3D {
     /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
     /// goes by what the painted ground, the material or a word in a name says.
     #[serde(default)]
-    pub made_of: MadeOf,
+    pub surface: SurfaceType,
     /// The shape `Convex` and `Mesh` stand for. The engine fills it in from the sibling's `.hmesh`, and it
     /// is no document field.
     pub geometry: Option<ShapeKey>,
@@ -152,7 +152,7 @@ impl Default for Collider3D {
             enabled: true,
             layer: 1,
             mask: ALL_LAYERS,
-            made_of: MadeOf::Auto,
+            surface: SurfaceType::Auto,
             geometry: None,
         }
     }

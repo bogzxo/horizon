@@ -1,5 +1,5 @@
 //! The files that the look of a picture comes from: tables of colours, and masks with the dirt on a lens. A
-//! [`WorldEnvironment3D`] and a [`Camera3D`] name them, and whoever cooks for the world reads them.
+//! [`Environment3D`] and a [`Camera3D`] name them, and whoever cooks for the world reads them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

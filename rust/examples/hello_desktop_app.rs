@@ -38,7 +38,7 @@ use std::{
 };
 
 /// The C# sample's layout, byte for byte.
-const LAYOUT: &str = include_str!("../../samples/HelloDesktopApp/Assets/layout.hor");
+const LAYOUT: &str = include_str!("../../samples/HelloDesktopApp/Assets/notes.layout.hor");
 const FLAT_SKIN: &str = include_str!("../../Horizon/Assets/uix/flat/skin.hor");
 /// How long the sample's background job takes.
 const JOB_DELAY: Duration = Duration::from_millis(600);
@@ -166,7 +166,7 @@ impl Controls {
     fn find(ui: &Ui) -> Self {
         let named = |name: &str| {
             ui.find(name)
-                .unwrap_or_else(|| panic!("layout.hor has no control named `{name}`"))
+                .unwrap_or_else(|| panic!("notes.layout.hor has no control named `{name}`"))
         };
         Self {
             input: named("input"),
@@ -504,7 +504,7 @@ impl Scene for NotesScene {
         ));
         self.ui
             .load_layout(LAYOUT)
-            .unwrap_or_else(|error| panic!("layout.hor does not load: {error}"));
+            .unwrap_or_else(|error| panic!("notes.layout.hor does not load: {error}"));
         let controls = Controls::find(&self.ui);
         self.controls = Some(controls);
         // In a Rust stack, Fill::Both fills the cross axis. The list is the

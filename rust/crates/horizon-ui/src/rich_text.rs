@@ -2749,6 +2749,42 @@ fn wrap_code(code: &str, columns: usize) -> Vec<&str> {
     out
 }
 
+/// The rows inline code takes. Each but the last ends at a space, or in the middle of a word that alone is wider than
+/// `room`. The first one has only `first` behind the words before it, and is empty when nothing fits there. The last has
+/// room for `behind`, the full stop that would else begin a row of its own.
+fn wrap_inline_code<'a>(code: &'a str, wide: impl Fn(&str) -> f32, first: f32, room: f32, behind: f32) -> Vec<&'a str> {
+    if wide(code) + behind <= first {
+        return vec![code];
+    }
+    // As a whole it is read best, on the next row if it has to be.
+    if wide(code) + behind <= room {
+        return vec!["", code];
+    }
+    let mut rows = Vec::new();
+    let mut left = code;
+    let mut has = first;
+    while wide(left) + behind > has {
+        let spaces = left.match_indices(' ').map(|(at, _)| at + 1);
+        let at_space = spaces.take_while(|&at| wide(left[..at].trim_end()) <= has).last();
+        let cut = at_space.filter(|&at| at < left.len()).unwrap_or_else(|| {
+            if rows.is_empty() && first < room {
+                return 0;
+            }
+            let letters = left.char_indices().map(|(at, letter)| at + letter.len_utf8());
+            let fits = letters.take_while(|&at| wide(&left[..at]) <= has).last();
+            fits.or_else(|| left.chars().next().map(char::len_utf8)).unwrap_or(0)
+        });
+        rows.push(&left[..cut]);
+        left = &left[cut..];
+        has = room;
+        if left.is_empty() {
+            return rows;
+        }
+    }
+    rows.push(left);
+    rows
+}
+
 fn split_table_row(line: &str) -> Vec<String> {
     let t = line.trim().trim_start_matches('|').trim_end_matches('|');
     t.split('|').map(|c| c.trim().to_owned()).collect()
@@ -3284,23 +3320,32 @@ fn paint_md_inline_flow(
     let mut y = y0;
     let limit = x0 + max_w.max(20.0);
     let semibold = font.semibold();
-    for sp in spans {
+    for (at, sp) in spans.iter().enumerate() {
         if sp.code {
             let code_px = (px - 1.0).max(10.0);
-            let tw = mono.measure(&sp.text, code_px).x;
-            let pill_w = tw + 10.0;
-            if x > x0 && x + pill_w > limit {
-                x = x0;
-                y += line_h;
+            let wide = |text: &str| mono.measure(text, code_px).x + 10.0;
+            let next = spans.get(at + 1).filter(|next| !next.code).map_or("", |next| next.text.as_str());
+            let mark = &next[..next.find(|c: char| !c.is_ascii_punctuation()).unwrap_or(next.len())];
+            let behind = if mark.is_empty() { 0.0 } else { 2.0 + font.measure(mark, px).x };
+            let rows = wrap_inline_code(&sp.text, wide, limit - x, limit - x0, behind);
+            for (row, text) in rows.into_iter().enumerate() {
+                if row > 0 {
+                    x = x0;
+                    y += line_h;
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                let pill_w = wide(text.trim_end());
+                if let Some(c) = canvas.as_deref_mut() {
+                    let pill = Rect::new(x, y + 1.0, pill_w, (line_h - 2.0).max(14.0));
+                    c.rounded_rect(pill, 4.0, theme.sunken());
+                    c.stroke_rect(pill, 4.0, 1.0, theme.hairline());
+                    let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
+                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.text);
+                }
+                x += pill_w + 2.0;
             }
-            if let Some(c) = canvas.as_deref_mut() {
-                let pill = Rect::new(x, y + 1.0, pill_w, (line_h - 2.0).max(14.0));
-                c.rounded_rect(pill, 4.0, theme.sunken());
-                c.stroke_rect(pill, 4.0, 1.0, theme.hairline());
-                let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
-                c.text(mono, &sp.text, Vec2::new(x + 5.0, ty), code_px, theme.text);
-            }
-            x += pill_w + 2.0;
             continue;
         }
         let run_font = if sp.bold { &semibold } else { font };
@@ -3470,6 +3515,37 @@ mod card_tests {
             ["int area(int ", "width, int ", "height);"]
         );
         assert_eq!(wrap_code("ab\n\ncd", 16), ["ab", "", "cd"]);
+    }
+
+    #[test]
+    fn long_inline_code_wraps_and_keeps_its_full_stop() {
+        // Every letter is one wide.
+        let wrap = |code: &'static str, first: usize, room: usize, behind: usize| {
+            let wide = |text: &str| text.chars().count() as f32;
+            wrap_inline_code(code, wide, first as f32, room as f32, behind as f32)
+        };
+        assert_eq!(wrap("lo", 5, 20, 1), ["lo"]);
+        assert_eq!(wrap("a longer one", 5, 20, 1), ["", "a longer one"], "whole on the next row");
+        assert_eq!(wrap("lo", 2, 20, 1), ["", "lo"], "with its full stop");
+        assert_eq!(
+            wrap("tween(me.at, to: place, time: 300ms)", 14, 20, 1),
+            ["tween(me.at, ", "to: place, time: ", "300ms)"]
+        );
+        assert_eq!(wrap("tween(me.at, to: place, time: 300ms)", 4, 20, 1)[0], "");
+        assert_eq!(wrap("averylongword", 5, 5, 0), ["avery", "longw", "ord"]);
+        assert_eq!(wrap("averylongword", 3, 5, 0), ["", "avery", "longw", "ord"]);
+        for room in 0..30 {
+            for first in 0..=room {
+                let code = "é tween(me.at, to: place)  time";
+                assert_eq!(wrap(code, first, room, 1).concat(), code, "{first} of {room}");
+            }
+        }
+        // No row of a real one is wider than its card.
+        let doc = MarkdownDoc::parse("Moves it, as in `tween(me.at, to: place, time: 300ms, ease: out_back)`. It begins at once.");
+        let (font, mono, theme) = (Font::ui(), Font::mono(), Theme::dark());
+        let row = theme.type_scale().body.line_height;
+        let rows = |width: f32| (doc.measure_card(width, &font, &mono, &theme) / row).round();
+        assert!(rows(2_000.0) == 1.0 && rows(400.0) > 1.0, "{} {}", rows(2_000.0), rows(400.0));
     }
 
     #[test]

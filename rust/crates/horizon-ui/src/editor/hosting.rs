@@ -4,7 +4,6 @@
 //! decorations after the end of a line (`InlineHints`, `LineNote`), behind a line
 //! (`LineHighlights`) and behind a piece of one (`RangeHighlights`), and folding by level or from
 //! a language server (`FoldAll`, `CanFold`, `SetNativeFoldingRanges`).
-use std::collections::HashMap;
 
 use horizon_syntax::FoldKind;
 
@@ -84,7 +83,8 @@ pub(super) struct Hosting {
     inline_hints: Vec<InlineHint>,
     line_note: Option<InlineHint>,
     line_highlights: Vec<LineHighlight>,
-    highlighted: HashMap<usize, Color>,
+    /// The runs of lines are in order and none meets another one.
+    highlights_in_order: bool,
     range_highlights: Vec<RangeHighlight>,
     native_folds: Option<NativeFolds>,
     pub(super) native_rev: u64,
@@ -96,8 +96,6 @@ const NOTE_INK: f32 = 0.55;
 const PROBLEM_INK: f32 = 0.9;
 /// A message with less room than this after a line isn't started.
 const LEAST_PROBLEM: f32 = 80.0;
-/// Most lines one highlight may cover, a count that was never meant is not walked.
-const MOST_HIGHLIGHTED: usize = 1 << 20;
 
 fn floor_boundary(text: &str, column: usize) -> usize {
     let mut column = column.min(text.len());
@@ -137,6 +135,11 @@ fn ranked(items: &[CompletionItem], typed: &str) -> Vec<usize> {
 impl CodeEditor {
     pub(super) fn painted(&self) -> Option<(Rect, Font)> {
         self.cache.borrow().painted_view.clone()
+    }
+
+    /// How many rows the whole text takes in this room, long lines wrapped if they are.
+    pub fn rows_in(&self, bounds: Rect, font: &Font) -> usize {
+        self.total_visual_rows(bounds, &self.editor_font(font))
     }
 
     /// Redraw and forget what was laid out, for a change the document's version does not say.
@@ -327,6 +330,19 @@ impl CodeEditor {
             self.cache.get_mut().lens_hits.clear();
             self.annotations.begin_paint();
         }
+    }
+
+    /// Where the row of a line begins on the screen, as painted last, also for one that is out of view. A line that is folded away
+    /// has the row of the one it is folded under. `None` before the first paint.
+    pub fn line_top(&self, line: usize) -> Option<f32> {
+        let (bounds, font) = self.painted()?;
+        let row = self.first_row_of_line(bounds, &font, line);
+        Some(bounds.y - self.scroll.get().y + row as f32 * self.effective_line_height(&font))
+    }
+
+    /// How high a row of text is, as painted last.
+    pub fn row_height(&self) -> Option<f32> {
+        self.painted().map(|(_, font)| self.effective_line_height(&font))
     }
 
     /// How far down the code is, 0 at the top and 1 at the end of what scrolls.
@@ -538,9 +554,9 @@ impl CodeEditor {
             return;
         }
         let start = narrowing.start;
+        // Further carets write the same, so the list goes by the one that was set last.
         let typed = ((fresh || !self.services.completions().is_empty())
             && !self.doc.has_selection()
-            && self.doc.extra_carets().is_empty()
             && caret.line == start.line
             && caret.column >= start.column)
             .then(|| self.doc.line_at(caret.line).get(start.column..caret.column))
@@ -627,15 +643,8 @@ impl CodeEditor {
     /// Runs of lines with a colour behind them, under the selection. Where runs meet the last one
     /// is the colour. Empty for none.
     pub fn set_line_highlights(&mut self, highlights: Vec<LineHighlight>) {
-        self.hosting.highlighted.clear();
-        for highlight in &highlights {
-            let end = highlight
-                .line
-                .saturating_add(highlight.count.min(MOST_HIGHLIGHTED));
-            for line in highlight.line..end {
-                self.hosting.highlighted.insert(line, highlight.color);
-            }
-        }
+        self.hosting.highlights_in_order =
+            highlights.is_sorted_by(|one, next| one.line.saturating_add(one.count) <= next.line);
         self.hosting.line_highlights = highlights;
         self.annotations.request_redraw();
     }
@@ -656,7 +665,14 @@ impl CodeEditor {
     }
 
     pub(super) fn line_highlight_color(&self, line: usize) -> Option<Color> {
-        self.hosting.highlighted.get(&line).copied()
+        let runs = &self.hosting.line_highlights;
+        let has = |run: &&LineHighlight| run.line <= line && line - run.line < run.count;
+        let found = if self.hosting.highlights_in_order {
+            runs[..runs.partition_point(|run| run.line <= line)].last().filter(has)
+        } else {
+            runs.iter().rev().find(has)
+        };
+        found.map(|run| run.color)
     }
 
     pub(super) fn paint_range_highlights(
@@ -887,6 +903,16 @@ impl CodeEditor {
         true
     }
 
+    /// Without it nothing folds by a key or the pointer, and there are no chevrons. What the host folds with
+    /// [`fold_lines`](Self::fold_lines) still does.
+    pub fn set_folding(&mut self, enabled: bool) {
+        if self.folding != enabled {
+            self.folding = enabled;
+            self.hosting.native_rev += 1;
+            self.annotations.request_redraw();
+        }
+    }
+
     /// Whether a line starts a range that folds (the chevron in the gutter is there for it).
     pub fn can_fold(&self, line: usize) -> bool {
         if line >= self.doc.line_count() {
@@ -916,6 +942,59 @@ impl CodeEditor {
     /// outermost open (the keys of a file's top object, folded each). The caret goes to the end of
     /// the line that stays when it was in what folded.
     pub fn fold_all(&mut self, level: usize) {
+        self.close_ranges(|at, _, _| at >= level);
+    }
+
+    /// Fold the ranges of just this level, 1 for the outermost. The one the caret is in stays open.
+    pub fn fold_level(&mut self, level: usize) {
+        let caret = self.doc.caret().line;
+        self.close_ranges(|at, start, end| at == level && !(start..=end).contains(&caret));
+    }
+
+    /// Fold the innermost range around the caret and all that is in it.
+    pub fn fold_at_caret_and_inside(&mut self) {
+        let Some((from, to)) = self.range_around_caret() else {
+            return;
+        };
+        self.close_ranges(|_, start, end| start >= from && end <= to);
+    }
+
+    /// Open the innermost range around the caret and all that is folded in it.
+    pub fn unfold_at_caret_and_inside(&mut self) {
+        let Some((from, to)) = self.range_around_caret() else {
+            return;
+        };
+        let inside = |start: usize, end: usize| start >= from && end <= to;
+        for &(start, _) in self.folded.iter().filter(|&&(start, end)| inside(start, end)) {
+            self.doc.unfold(start);
+        }
+        self.folded.retain(|&(start, end)| !inside(start, end));
+        self.annotations.request_redraw();
+    }
+
+    /// Opens what is folded under each of these lines.
+    pub fn unfold_lines(&mut self, starts: &[usize]) {
+        for &start in starts {
+            self.doc.unfold(start);
+        }
+        self.folded.retain(|(start, _)| !starts.contains(start));
+        self.annotations.request_redraw();
+    }
+
+    /// The innermost range that can be folded and has the caret in it, open or not.
+    fn range_around_caret(&self) -> Option<(usize, usize)> {
+        self.ensure_syntax_folds();
+        let caret = self.doc.caret().line;
+        let cache = self.cache.borrow();
+        let folds = || cache.syntax_folds.iter().filter(|fold| fold.end > fold.start);
+        let around = folds().filter(|fold| fold.start <= caret && caret <= fold.end);
+        let start = around.min_by_key(|fold| fold.end - fold.start)?.start;
+        // Of several that begin in one line the first is the one that folds.
+        folds().find(|fold| fold.start == start).map(|fold| (start, fold.end))
+    }
+
+    /// Folds the ranges `which` picks by how deep they lie, 1 for the outermost, and by their first and last line.
+    fn close_ranges(&mut self, which: impl Fn(usize, usize, usize) -> bool) {
         self.ensure_syntax_folds();
         let folds: Vec<(usize, usize)> = self
             .cache
@@ -925,7 +1004,6 @@ impl CodeEditor {
             .filter(|fold| fold.end > fold.start)
             .map(|fold| (fold.start, fold.end))
             .collect();
-        let level = level.max(1);
         let mut ends: Vec<usize> = Vec::new();
         let mut last = None;
         let mut targets = Vec::new();
@@ -937,15 +1015,21 @@ impl CodeEditor {
             while ends.last().is_some_and(|&open| open < start) {
                 ends.pop();
             }
-            if ends.len() + 1 >= level {
+            if which(ends.len() + 1, start, end) {
                 targets.push((start, end));
             }
             ends.push(end);
         }
-        if targets.is_empty() {
+        self.fold_lines(&targets);
+    }
+
+    /// Folds lines whatever they are, such as those that a comparison has nothing to say about. The first one of each range stays, and
+    /// the caret goes to its end when it was in what folded.
+    pub fn fold_lines(&mut self, ranges: &[(usize, usize)]) {
+        if ranges.is_empty() {
             return;
         }
-        for (start, end) in targets {
+        for &(start, end) in ranges {
             self.collapse_range(start, end);
         }
         let caret = self.doc.caret();
