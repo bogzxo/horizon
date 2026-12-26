@@ -194,11 +194,13 @@ impl TabDrag {
                         ctx.emit(Action::Custom(format!("tab-tear-off:{}", g.index)));
                     }
                 } else if g.moving {
-                    let center = g.x + rect.width * 0.5;
-                    while to + 1 < rects.len() && center > rects[to + 1].center().x {
+                    // The edge that goes ahead counts, not the middle: past the middle of a neighbour the two change
+                    // places, and on the way back they do so again at the same spot, however wide each of them is. A
+                    // tab that is brought back to where it was taken is then in its old place.
+                    while to + 1 < rects.len() && g.x + rect.width > rects[to + 1].center().x {
                         to += 1;
                     }
-                    while to > 0 && center < rects[to - 1].center().x {
+                    while to > 0 && g.x < rects[to - 1].center().x {
                         to -= 1;
                     }
                 }
