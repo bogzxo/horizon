@@ -12,11 +12,15 @@
 //!             part: [0.2, 1.4],
 //!         },
 //!     ],
+//!     events: [{ clip: "swim", name: "stroke", time: 0.6 }],
 //! };
 //! ```
 //!
 //! `part` cuts out what is between two moments, in seconds. Without it the clip is taken whole. `[1.4, 0.2]` plays the same
 //! part backwards, so that somebody who lies down in the file gets up.
+//!
+//! `events` gives names to moments of clips, also of those that the model brings itself. Whenever a clip comes past one, scripts
+//! are told, see [`AnimationEvents3D`](crate::components3d::AnimationEvents3D). `time` is in seconds from where the clip begins.
 //!
 //! They are carried over to the skeleton of the model while it is cooked, so a game only sees one model with more clips. The
 //! file stays as it was downloaded, and a clip is made anew when the model or the file changes.
@@ -26,6 +30,7 @@ use std::collections::HashMap;
 use horizon_hidl::Value;
 use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over};
 
+use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
 use crate::rig3d::{self, RigFile};
 
@@ -36,6 +41,7 @@ pub(super) const CARRIED: u32 = 5;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
+const MOST_EVENTS: usize = 10000;
 const MOST_BYTES: usize = 4 << 20;
 
 /// One clip of the list.
@@ -54,6 +60,7 @@ pub struct TakenClip {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipList {
     pub clips: Vec<TakenClip>,
+    pub events: Vec<ClipEvent3D>,
 }
 
 /// Where the list of a model lies, or would.
@@ -70,7 +77,7 @@ impl ClipList {
         }
         let value = horizon_hidl::read_data(NAME, text).map_err(|e| format!("line {}: {e}", e.line))?;
         let all = fields(&value, "the list")?;
-        only(all, &["clips"], "the list")?;
+        only(all, &["clips", "events"], "the list")?;
         let mut list = Self::default();
         for (number, entry) in items(all, "clips")?.iter().enumerate() {
             let what = format!("clip {}", number + 1);
@@ -105,11 +112,28 @@ impl ClipList {
         if list.clips.len() > MOST_CLIPS {
             return Err(format!("it has more than {MOST_CLIPS} clips"));
         }
+        for (number, entry) in items(all, "events")?.iter().enumerate() {
+            let what = format!("event {}", number + 1);
+            let entry = fields(entry, &what)?;
+            only(entry, &["clip", "name", "time"], &what)?;
+            let clip = text_of(entry, "clip", &what)?.ok_or_else(|| format!("{what} has no clip"))?;
+            let name = text_of(entry, "name", &what)?.ok_or_else(|| format!("{what} has no name"))?;
+            let time = match find(entry, "time") {
+                Some(Value::Number(time)) if *time >= 0.0 && time.is_finite() => *time as f32,
+                _ => return Err(format!("{what}: time says when it is, in seconds from where the clip begins")),
+            };
+            list.events.push(ClipEvent3D { clip, name, time });
+        }
+        if list.events.len() > MOST_EVENTS {
+            return Err(format!("it has more than {MOST_EVENTS} events"));
+        }
         Ok(list)
     }
 
     pub fn write(&self) -> Result<String, String> {
         let text = |text: &str| Value::String(text.into());
+        // 0.7 and not 0.699999988079071.
+        let digits = |time: f32| Value::Number(time.to_string().parse().unwrap_or(time as f64));
         let clip = |clip: &TakenClip| {
             let way = if clip.how.way == Way::Root { "root" } else { "in_place" };
             let mut fields = vec![
@@ -119,12 +143,17 @@ impl ClipList {
                 ("way".into(), text(way)),
                 ("hold_feet".into(), Value::Bool(clip.how.feet)),
             ];
-            // 0.7 and not 0.699999988079071.
-            let digits = |time: f32| Value::Number(time.to_string().parse().unwrap_or(time as f64));
             fields.extend(clip.how.part.map(|part| ("part".into(), Value::Array(part.map(digits).to_vec()))));
             Value::Object(fields)
         };
-        let all = vec![("clips".to_string(), Value::Array(self.clips.iter().map(clip).collect()))];
+        let mut all = vec![("clips".to_string(), Value::Array(self.clips.iter().map(clip).collect()))];
+        if !self.events.is_empty() {
+            let event = |event: &ClipEvent3D| {
+                let ClipEvent3D { clip, name, time } = event;
+                Value::Object(vec![("clip".into(), text(clip)), ("name".into(), text(name)), ("time".into(), digits(*time))])
+            };
+            all.push(("events".into(), Value::Array(self.events.iter().map(event).collect())));
+        }
         horizon_hidl::write_data(NAME, &Value::Object(all)).map_err(|e| e.to_string())
     }
 }
@@ -189,17 +218,23 @@ pub fn bones_of(motion: &Motion, own: &RigFile, model: &RigFile) -> Body {
     if other.missing().len() < body.missing().len() { other } else { body }
 }
 
-/// Gives a model the clips of its list. `rig` is what somebody changed about the model by hand. What is wrong with a clip is a
-/// warning, and the model comes without it.
-pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, files: &dyn ImportFiles) {
+/// Gives a model the clips of its list, and says what events those and its own have. `rig` is what somebody changed about the
+/// model by hand. What is wrong with a clip or an event is a warning, and the model comes without it.
+pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, files: &dyn ImportFiles) -> Vec<ClipEvent3D> {
     let bytes = match files.read(list) {
         Ok(bytes) => bytes,
-        Err(error) => return model.warnings.push(format!("{list} can't be read: {error}")),
+        Err(error) => {
+            model.warnings.push(format!("{list} can't be read: {error}"));
+            return vec![];
+        }
     };
     let read = String::from_utf8(bytes).map_err(|_| "it is no text".to_string()).and_then(|text| ClipList::read(&text));
     let read = match read {
         Ok(read) => read,
-        Err(message) => return model.warnings.push(format!("{list}: {message}. The model comes without its clips.")),
+        Err(message) => {
+            model.warnings.push(format!("{list}: {message}. The model comes without its clips."));
+            return vec![];
+        }
     };
     let bare = ImportedModel { nodes: model.nodes.clone(), skins: model.skins.clone(), ..ImportedModel::default() };
     let to = Motion::of_model(bare, &rig.bones);
@@ -241,6 +276,18 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
         let which = if let [name] = names[..] { format!("The clip {name} is") } else { format!("The clips {} are", names.join(", ")) };
         model.warnings.push(format!("{which} missing: {message}."));
     }
+    let mut events = read.events;
+    events.retain(|event| {
+        let ClipEvent3D { clip, name, time } = event;
+        let wrong = match model.clips.iter().find(|own| own.name == *clip) {
+            None => format!("there is no clip {clip}"),
+            Some(own) if *time > own.seconds => format!("{clip} is over after {:.2} s", own.seconds),
+            Some(_) => return true,
+        };
+        model.warnings.push(format!("The event {name} at {time} s is missing: {wrong}."));
+        false
+    });
+    events
 }
 
 #[cfg(test)]
@@ -264,7 +311,13 @@ mod tests {
                     how: Carry { way: Way::Root, feet: false, part: Some([1.25, 0.7]), ..Carry::default() },
                 },
             ],
+            events: vec![],
         };
+        let text = list.write().unwrap();
+        assert!(!text.contains("events"), "nobody has to read of what isn't there: {text}");
+        let events = [("swim", "stroke", 0.6), ("Walk", "step", 0.0)];
+        let events = events.map(|(clip, name, time)| ClipEvent3D { clip: clip.into(), name: name.into(), time });
+        let list = ClipList { events: events.to_vec(), ..list };
         let text = list.write().unwrap();
         assert_eq!(ClipList::read(&text), Ok(list), "{text}");
         assert!(text.contains("0.7") && !text.contains("0.69"), "{text}");
@@ -277,7 +330,7 @@ mod tests {
         let says = |text: &str| ClipList::read(&format!("let clips = {text};")).unwrap_err();
         for (text, wanted) in [
             ("[]", "the list is not in braces"),
-            ("{ clip: [] }", "the list has a field clip that nobody knows. There are clips"),
+            ("{ clip: [] }", "the list has a field clip that nobody knows. There are clips, events"),
             ("{ clips: [{ file: \"a.glb\" }] }", "clip 1 has no name"),
             ("{ clips: [{ name: \"a\", file: 3 }] }", "clip 1: file is a text in quotes"),
             ("{ clips: [{ name: \"a\", file: \"a\", way: \"up\" }] }", "clip 1 has the way up. It can be in_place or root"),
@@ -286,6 +339,11 @@ mod tests {
                 "clip 1: part is where it begins and where it ends, in seconds",
             ),
             ("{ clips: [{ name: \"a\", file: \"a\" }, { name: \"a\", file: \"b\" }] }", "two clips are called a"),
+            ("{ events: [{ name: \"a\", time: 1 }] }", "event 1 has no clip"),
+            (
+                "{ events: [{ clip: \"a\", name: \"a\", time: -1 }] }",
+                "event 1: time says when it is, in seconds from where the clip begins",
+            ),
         ] {
             assert_eq!(says(text), wanted);
         }

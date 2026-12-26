@@ -51,7 +51,9 @@ mod nav_mesh;
 mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
-pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, preview_rig, provide_rig, provide_rig_with};
+pub use animator::{
+    AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
+};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};

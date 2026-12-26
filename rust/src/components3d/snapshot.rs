@@ -103,6 +103,11 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<AnimationEnds3D>,
         decode_snapshot_state::<AnimationEnds3D>,
     )?;
+    codecs.resource(
+        "horizon.animation-events-3d/1",
+        encode_snapshot_state::<AnimationEvents3D>,
+        decode_snapshot_state::<AnimationEvents3D>,
+    )?;
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();
     codecs.resource(

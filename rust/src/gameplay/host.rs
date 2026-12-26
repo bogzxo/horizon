@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
+use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -4009,13 +4009,19 @@ impl GameplayHost {
         self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
-    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
+    /// Tells the behaviours whose animation came past an event or reached its end in the last step, in their `on_animation_event`
+    /// and `on_finished`, and those whose figure
     /// fell or got up, in their `on_ragdoll`, stands, moves or stumbles now, in their `on_locomotion`, or began to move, stopped
     /// or got stuck, in their `on_navigation`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
         let ended = |(id, clip): &(EntityId, String)| (*id, "on_finished", clip.clone());
+        // The last event of a clip comes before its end.
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(events) = world.resources.get::<AnimationEvents3D>() {
+            figures.extend(events.0.iter().map(|(id, name)| (*id, "on_animation_event", name.clone())));
+        }
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(ends) = world.resources.get::<AnimationEnds3D>() {
             figures.extend(ends.0.iter().map(ended));

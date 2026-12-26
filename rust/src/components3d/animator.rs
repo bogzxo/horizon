@@ -32,6 +32,7 @@ pub struct Rigs3D {
     models: HashMap<AssetPath, (Arc<Rig>, Arc<Anatomy>)>,
     /// What an editor tries on, see [`preview_rig`].
     previews: HashMap<AssetPath, Arc<Anatomy>>,
+    events: HashMap<AssetPath, Arc<[ClipEvent3D]>>,
 }
 
 impl Rigs3D {
@@ -43,6 +44,11 @@ impl Rigs3D {
     /// What its joints are, in the same cases.
     pub fn anatomy(&self, asset: &AssetPath) -> Option<&Arc<Anatomy>> {
         self.previews.get(asset).or_else(|| self.models.get(asset).map(|(_, anatomy)| anatomy))
+    }
+
+    /// The moments of its clips that have a name.
+    pub fn events(&self, asset: &AssetPath) -> &[ClipEvent3D] {
+        self.events.get(asset).map_or(&[], |events| events)
     }
 }
 
@@ -67,6 +73,13 @@ pub fn provide_rig_with(world: &mut World, asset: &AssetPath, rig: Option<&Arc<R
     }
 }
 
+/// Says which moments of the clips of a model have a name, from the next tick on.
+pub fn provide_events(world: &mut World, asset: &AssetPath, events: &Arc<[ClipEvent3D]>) {
+    world.note_given();
+    let all = &mut world.resources.get_or_default::<Rigs3D>().events;
+    if events.is_empty() { drop(all.remove(asset)) } else { drop(all.insert(asset.clone(), events.clone())) }
+}
+
 /// Lets IK and ragdolls in this world go by what an editor has and hasn't saved yet, from the next tick on. A ragdoll that
 /// lies already stays as it is. `None` takes it back.
 pub fn preview_rig(world: &mut World, asset: &AssetPath, anatomy: Option<Arc<Anatomy>>) {
@@ -87,6 +100,29 @@ impl AnimationEnds3D {
     fn forget(resources: &mut Resources, owner: EntityId) {
         if let Some(ends) = resources.get_mut::<Self>().filter(|ends| !ends.0.is_empty()) {
             ends.0.retain(|(entity, _)| *entity != owner);
+        }
+    }
+}
+
+/// A moment of a clip that has a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipEvent3D {
+    pub clip: String,
+    pub name: String,
+    /// Seconds from where the clip begins.
+    pub time: f32,
+}
+
+/// The names of the moments that clips came past in the last tick, with the entity of their animator, the first one first. The
+/// list of clips beside a model, `figure.clips.hor`, gives moments their names. Of a clip that fades out nobody hears.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnimationEvents3D(pub Vec<(EntityId, String)>);
+
+impl AnimationEvents3D {
+    /// See [`AnimationEnds3D::forget`].
+    fn forget(resources: &mut Resources, owner: EntityId) {
+        if let Some(events) = resources.get_mut::<Self>().filter(|events| !events.0.is_empty()) {
+            events.0.retain(|(entity, _)| *entity != owner);
         }
     }
 }
@@ -438,6 +474,36 @@ impl Animator3D {
     fn finished(&self) -> impl Iterator<Item = &String> {
         let whole = self.top().filter(|layer| layer.end == End::Now).map(|layer| &layer.clip);
         whole.into_iter().chain(self.parts.iter().filter(|part| part.end == End::Now).map(|part| &part.clip))
+    }
+
+    /// The events that the clip that is set and the clips on single bones came past in the last tick, the first one first. Of a
+    /// walk it is the clip there is most of.
+    fn passed<'a>(&self, events: &'a [ClipEvent3D], length: impl Fn(&str) -> Option<f32>) -> Vec<&'a ClipEvent3D> {
+        let mut all: Vec<(f64, &ClipEvent3D)> = vec![];
+        // `each` is how long a second is in the times, and `round` how long they take to come back to the same moment.
+        let mut add = |clip: &str, times: [f64; 2], each: f64, round: Option<f64>, is_over: bool| {
+            for event in events.iter().filter(|event| event.clip == clip) {
+                all.extend(passes(f64::from(event.time) * each, times, round, is_over).map(|share| (share, event)));
+            }
+        };
+        if let Some(top) = self.top().filter(|_| !events.is_empty()) {
+            let round = |looping: bool, clip: &str| if looping { length(clip).map(f64::from) } else { None };
+            match top.steps.iter().find(|step| step.clip == top.clip) {
+                Some(step) => {
+                    let (seconds, from, each) = (f64::from(step.seconds), f64::from(step.from), f64::from(step.each));
+                    match step.own {
+                        Some(own) => add(&step.clip, own, 1.0, Some(seconds), false),
+                        None => add(&step.clip, top.time.map(|time| from + each * time), seconds.recip(), Some(1.0), false),
+                    }
+                }
+                None => add(&top.clip, top.time, 1.0, round(top.looping, &top.clip), top.end == End::Now),
+            }
+            for part in &self.parts {
+                add(&part.clip, part.time, 1.0, round(part.looping, &part.clip), part.end == End::Now);
+            }
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().map(|(_, event)| event).collect()
     }
 
     /// `blend_weight`, whatever a script wrote into it.
@@ -817,6 +883,16 @@ fn between64([now, before]: [f64; 2], alpha: f32) -> f64 {
     before + (now - before) * f64::from(alpha)
 }
 
+/// How much of a tick is gone when a clip comes past a moment. `None` if it doesn't, and at most once in a tick. What is right at
+/// the end of a tick belongs to the next one, or to this one if it is the last.
+fn passes(moment: f64, [now, before]: [f64; 2], round: Option<f64>, is_last: bool) -> Option<f64> {
+    let goes = now - before;
+    let far = (moment - before) * goes.signum();
+    let far = round.filter(|round| *round > 0.0).map_or(far, |round| far.rem_euclid(round));
+    let whole = goes.abs();
+    (whole > 0.0 && far >= 0.0 && (far < whole || is_last && far <= whole)).then(|| far / whole)
+}
+
 /// The time in a clip after so many seconds of playing.
 fn inside(time: f64, seconds: f32, looping: bool) -> f32 {
     let length = f64::from(seconds);
@@ -835,6 +911,13 @@ impl Component for Animator3D {
             self.fall = None;
         }
         self.root_motion_delta = rig.filter(|_| self.root_motion).map_or(Vec3::ZERO, |rig| self.way(rig));
+        let events = mesh.zip(ctx.resources.get::<Rigs3D>()).map_or(&[][..], |(mesh, rigs)| rigs.events(&mesh.asset));
+        let passed = self.passed(events, |clip| Some(rig?.clip(clip)?.seconds));
+        let passed: Vec<_> = passed.into_iter().map(|event| (ctx.entity, event.name.clone())).collect();
+        AnimationEvents3D::forget(ctx.resources, ctx.entity);
+        if !passed.is_empty() {
+            ctx.resources.get_or_default::<AnimationEvents3D>().0.extend(passed);
+        }
         AnimationEnds3D::forget(ctx.resources, ctx.entity);
         for clip in self.finished() {
             ctx.resources.get_or_default::<AnimationEnds3D>().0.push((ctx.entity, clip.clone()));
@@ -845,6 +928,7 @@ impl Component for Animator3D {
     }
     fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
         if !active {
+            AnimationEvents3D::forget(resources, owner);
             AnimationEnds3D::forget(resources, owner);
         }
     }
@@ -1131,6 +1215,78 @@ mod tests {
         (0..5).for_each(|_| animator.go_on(1.0, |_| None));
         assert!(animator.finished().next().is_none());
         assert_eq!(ends(&mut animator, 2), [true, false]);
+    }
+
+    /// The names of what is passed in each tick of a quarter of a second.
+    fn hears(animator: &mut Animator3D, ticks: usize) -> Vec<String> {
+        let event = |(clip, name, time): (&str, &str, f32)| ClipEvent3D { clip: clip.into(), name: name.into(), time };
+        let of_walk = [("walk", "ends", 2.0), ("walk", "begins", 0.0), ("walk", "b", 0.7), ("walk", "a", 0.6)];
+        let events: Vec<_> = of_walk.into_iter().chain([("run", "fast", 1.0)]).map(event).collect();
+        let mut tick = || {
+            go_on(animator, 0.25);
+            let passed = animator.passed(&events, |clip| rig().clip(clip).map(|clip| clip.seconds));
+            passed.iter().map(|event| event.name.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        (0..ticks).map(|_| tick()).collect()
+    }
+
+    #[test]
+    fn an_event_is_told_each_time_a_clip_comes_past_it() {
+        let mut animator = Animator3D { looping: false, ..Animator3D::new("walk") };
+        assert_eq!(hears(&mut animator, 10), ["begins", "", "a b", "", "", "", "", "ends", "", ""]);
+        // In a loop the end is the beginning.
+        let mut animator = Animator3D::new("walk");
+        let round = ["ends begins", "", "a b", "", "", "", "", ""];
+        assert_eq!(hears(&mut animator, 16), [round, round].concat());
+        // Backwards, with the first one last.
+        animator.speed = -1.0;
+        assert_eq!(hears(&mut animator, 8), ["ends begins", "", "", "", "", "b a", "", ""]);
+        // Held, nothing passes, and whatever is jumped over isn't told.
+        animator.playing = false;
+        assert_eq!(hears(&mut animator, 3), ["", "", ""]);
+        (animator.playing, animator.speed) = (true, 1.0);
+        animator.set_time(0.65);
+        assert_eq!(hears(&mut animator, 2), ["b", ""]);
+        // Of the one that fades out nobody hears.
+        animator.set_time(0.5);
+        animator.play("run", 1.0);
+        assert_eq!(hears(&mut animator, 5), ["", "", "", "", "fast"]);
+        // A clip on a bone has its own.
+        let mut animator = Animator3D { looping: false, ..Animator3D::new("run") };
+        animator.set_time(1.75);
+        assert_eq!(hears(&mut animator, 2), ["", ""]);
+        animator.play_layer("hip", "walk", 0.0, false);
+        assert_eq!(hears(&mut animator, 4), ["begins", "", "a b", ""]);
+    }
+
+    #[test]
+    fn a_walk_tells_the_events_of_its_strongest_clip() {
+        let stride = |clip, seconds, from, each, share| Stride { clip, seconds, from, each, travels: true, steps: true, share };
+        // Two rounds are in the clip for walking, which goes one a second, and it begins at a quarter.
+        let mut animator = Animator3D::default();
+        let mut all = vec![];
+        for _ in 0..8 {
+            animator.walk(&[stride("walk", 2.0, 0.25, 0.5, 0.8), stride("run", 2.0, 0.0, 1.0, 0.2)], 1.0, 0.0);
+            all.append(&mut hears(&mut animator, 1));
+        }
+        let told = |name: &str| all.iter().filter(|names| names.split(' ').any(|other| other == name)).count();
+        assert_eq!(["begins", "a", "b", "fast"].map(told), [1, 1, 1, 0], "{all:?}");
+    }
+
+    #[test]
+    fn a_world_lists_events_for_one_tick() {
+        let (mut world, asset) = (World::new(), AssetPath::new("hero.glb"));
+        let hero = world.spawn("hero");
+        world.set_spatial(hero, crate::scene::Spatial::D3(Default::default()));
+        world.add(hero, Animator3D { clip: "walk".into(), looping: false, ..Default::default() });
+        world.add(hero, Mesh3D { asset: asset.clone(), ..Default::default() });
+        provide_rig(&mut world, &asset, Some(&Arc::new(rig())));
+        provide_events(&mut world, &asset, &[ClipEvent3D { clip: "walk".into(), name: "ends".into(), time: 2.0 }].into());
+        let told = |world: &World| world.resources.get::<AnimationEvents3D>().map_or(0, |events| events.0.len());
+        let all: Vec<_> = (0..5).map(|_| (world.fixed_update(0.75), told(&world)).1).collect();
+        assert_eq!(all, [0, 0, 1, 0, 0]);
+        provide_events(&mut world, &asset, &[].into());
+        assert!(world.resources.get::<Rigs3D>().unwrap().events(&asset).is_empty());
     }
 
     #[test]
