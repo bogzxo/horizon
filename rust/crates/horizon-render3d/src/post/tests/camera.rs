@@ -330,9 +330,11 @@ fn what_moves_is_blurred_and_nothing_else() {
         let row = (SIZE[1] / 2 * SIZE[0]) as usize;
         let at = |image: &[Vec3], x: i32| image[row + (SIZE[0] as i32 / 2 + x) as usize].y;
         let edge = (0.5 * metre) as i32;
-        // How far to both sides of the edge it is neither the block nor the wall. The other edge of the block is left out.
-        let changed: Vec<i32> = (-edge..60).filter(|x| (at(&found, edge + x) - at(&sharp, edge + x)).abs() > 0.6).collect();
-        let wide = (changed.last().unwrap() - changed.first().unwrap()) as f32;
+        // How many pixels to both sides of the edge are neither the block nor the wall, without the other edge of the block. There are
+        // only four samples on so short a way, and they begin elsewhere in every pixel, so it takes the mean of 16 rows. The last
+        // pixel on each side has too little of the other colour to count.
+        let mean = |image: &[Vec3], x: i32| (0..16).map(|down| at(&image[(down * SIZE[0]) as usize..], x)).sum::<f32>() / 16.0;
+        let wide = (-edge..60).filter(|x| (mean(&found, edge + x) - mean(&sharp, edge + x)).abs() > 0.3).count() as f32;
         println!("{}: the edge is {wide} pixels wide, and the block moves by {:.1}", rig.name, 0.2 * metre);
         assert!((wide / (0.2 * metre) - 1.0).abs() < 0.4);
         let others = (0..SIZE[0] as i32).filter(|x| (x - SIZE[0] as i32 / 2).abs() > edge + (0.3 * metre) as i32 + 8);
