@@ -60,6 +60,7 @@ fn defaults_and_platform_zoom_help_match_csharp() {
     assert!(!win.highlight_output);
     assert!(!win.copy_on_select);
     assert!(!win.right_click_paste);
+    assert!(win.multi_line_paste_warning);
     assert_eq!(win.bell, "flash");
     assert_eq!(win.quake_key, "");
     assert!(win.plain_profiles.is_empty());

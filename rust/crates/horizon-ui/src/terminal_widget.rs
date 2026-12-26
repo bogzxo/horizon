@@ -2331,6 +2331,8 @@ impl TerminalWidget {
                             // As Windows Terminal does: a right click copies a selection
                             ctx.copy_text(self.selected_text());
                             self.selection.has = false;
+                        } else {
+                            self.right_click_without_selection();
                         }
                         ctx.consume();
                         ctx.redraw();
@@ -2633,8 +2635,9 @@ impl Widget for TerminalWidget {
                 if self.overlay_text(ctx, text) {
                     // The find bar took it
                 } else if !text.is_empty() {
-                    self.paste(text);
-                    ctx.emit(Action::Custom(ACTION_INPUT.to_owned()));
+                    if self.paste_or_ask(text) {
+                        ctx.emit(Action::Custom(ACTION_INPUT.to_owned()));
+                    }
                     ctx.consume();
                     ctx.redraw();
                 }
@@ -4001,6 +4004,49 @@ mod tests {
         );
         assert_eq!(c.take_clipboard().as_deref(), Some("abc"));
         assert!(!w.has_selection());
+    }
+
+    #[test]
+    fn a_right_click_pastes_only_when_it_is_set_and_nothing_is_selected() {
+        let mut w = TerminalWidget::test_grid(20, 3);
+        let wanted = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = wanted.clone();
+        w.set_on_right_click_paste(move || count.set(count.get() + 1));
+        let b = bounds_for(&w, 20, 3);
+        let at = point(&w, b, 1, 0);
+        let press = |w: &mut TerminalWidget| {
+            w.event(&mut ctx(b, true), &timed(1.0, pointer(Phase::Down, at, MouseButton::Right), at));
+        };
+        press(&mut w);
+        assert_eq!(wanted.get(), 0);
+        w.set_right_click_pastes(true);
+        press(&mut w);
+        assert_eq!(wanted.get(), 1);
+        w.feed_str("abc");
+        w.select((0, 0), (2, 0));
+        press(&mut w);
+        assert_eq!(wanted.get(), 1, "it copied");
+    }
+
+    #[test]
+    fn several_lines_are_asked_about_where_a_shell_would_run_them_at_once() {
+        let mut w = TerminalWidget::test_grid(20, 5);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = asked.clone();
+        w.set_on_paste_of_lines(move |text| kept.borrow_mut().push(text.to_owned()));
+        let paste = |w: &mut TerminalWidget, text: &str| {
+            let mut c = ctx(bounds_for(w, 20, 5), true);
+            w.event(&mut c, &event(InputEvent::Paste(text.into()), NONE, Vec2::ZERO));
+            w.take_input()
+        };
+        assert_eq!(paste(&mut w, "a\nb"), b"a\rb", "nobody wants to be asked");
+        w.set_asks_before_lines(true);
+        assert_eq!(paste(&mut w, "a\nb"), b"");
+        assert_eq!(asked.borrow().as_slice(), ["a\nb"]);
+        assert_eq!(paste(&mut w, "a\r\n"), b"a\r", "one line with its end");
+        w.source_as_mut::<TerminalGrid>().unwrap().modes_mut().bracketed_paste = true;
+        assert_eq!(paste(&mut w, "a\nb"), b"\x1b[200~a\rb\x1b[201~", "the shell waits for Enter");
+        assert_eq!(asked.borrow().len(), 1);
     }
 
     #[test]

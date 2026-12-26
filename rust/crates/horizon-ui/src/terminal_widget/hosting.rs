@@ -16,6 +16,10 @@ pub(super) struct Hosting {
     name: Option<String>,
     pub(super) on_file: Option<Box<dyn FnMut(TerminalLink)>>,
     pub(super) exists: Option<Box<dyn Fn(&str) -> bool>>,
+    on_lines: Option<Box<dyn FnMut(&str)>>,
+    on_right_click: Option<Box<dyn FnMut()>>,
+    pub(super) asks_before_lines: bool,
+    pub(super) right_click_pastes: bool,
     reader: Option<(ProblemReader, Box<dyn FnMut(Problem)>)>,
     pub(super) rules: Option<OutputHighlighter>,
     pub(super) colouring: RefCell<OutputColouring>,
@@ -55,6 +59,45 @@ impl TerminalWidget {
     /// decides how to open it. OSC 8 targets retain their normal link action.
     pub fn set_on_file_link(&mut self, callback: impl FnMut(TerminalLink) + 'static) {
         self.hosting.on_file = Some(Box::new(callback));
+    }
+    /// Called with a text of several lines instead of pasting it, when the shell would run each line at once. The host
+    /// asks somebody and hands it to [`paste`](Self::paste).
+    pub fn set_on_paste_of_lines(&mut self, callback: impl FnMut(&str) + 'static) {
+        self.hosting.on_lines = Some(Box::new(callback));
+    }
+    pub fn set_asks_before_lines(&mut self, asks: bool) {
+        self.hosting.asks_before_lines = asks;
+    }
+    /// Called on a right click with nothing selected, for the host to paste what the clipboard holds.
+    pub fn set_on_right_click_paste(&mut self, callback: impl FnMut() + 'static) {
+        self.hosting.on_right_click = Some(Box::new(callback));
+    }
+    pub fn set_right_click_pastes(&mut self, pastes: bool) {
+        self.hosting.right_click_pastes = pastes;
+    }
+    pub(super) fn right_click_without_selection(&mut self) {
+        if self.hosting.right_click_pastes
+            && let Some(callback) = &mut self.hosting.on_right_click
+        {
+            callback();
+        }
+    }
+    /// Pastes `text`, or leaves it to the host to ask first. Whether it was pasted.
+    pub fn paste_or_ask(&mut self, text: &str) -> bool {
+        // One line with its end is what somebody copied to run it. A program over the whole screen is no shell.
+        let modes = self.source.modes();
+        let has_lines = text.trim_end_matches(['\r', '\n']).contains(['\r', '\n']);
+        if has_lines
+            && self.hosting.asks_before_lines
+            && !modes.bracketed_paste
+            && !modes.alternate_screen
+            && let Some(callback) = &mut self.hosting.on_lines
+        {
+            callback(text);
+            return false;
+        }
+        self.paste(text);
+        true
     }
     /// Supply a workspace file lookup instead of the local filesystem.
     pub fn set_link_file_exists(&mut self, exists: impl Fn(&str) -> bool + 'static) {
