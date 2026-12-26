@@ -111,7 +111,7 @@ fn corners_get_darker_and_colours_part_only_at_edges() {
     Rig::each(module_path!(), "corners_get_darker_and_colours_part_only_at_edges", |rig| {
         let mut stage = evening(&rig);
         settings(&mut stage).bloom = false;
-        let plain = draw(&rig, &mut stage);
+        draw(&rig, &mut stage);
         let (exposure, light) = (counted(&rig, &stage).exposure, resolved(&rig, &stage));
         let corner = Vec2::new(SIZE[0] as f32, SIZE[1] as f32).length();
         let away = |i: usize| {

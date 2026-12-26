@@ -20,6 +20,7 @@ struct ProbeVolumes {                 // 48 + 16 * 144 + 8 * 32 bytes, uniform. 
     // that is known, from 0 to 1.
     most: f32, most_known: f32,
     jumps: u32,                                      // how many of `jump_boxes` there are
+    tint: u32,                                       // the red and the blue share of the light that is only thought to be there, 0 for white
     volumes: array<ProbeVolume, 16>,
     jump_boxes: array<JumpBox, 8>,
 }
