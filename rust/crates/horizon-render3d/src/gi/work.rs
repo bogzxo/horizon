@@ -119,6 +119,9 @@ const RESTED: f32 = 0.3;
 /// For the test that wants to see what happens without the boxes around things that jump and around the probes beside them.
 #[cfg(test)]
 pub(super) static NO_BOX_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// For the test that wants to see what happens when probes without light keep the least that they were ever told.
+#[cfg(test)]
+pub(super) static KEEPS_FIRST_WORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -242,7 +245,7 @@ struct Probe {
     /// Somebody has told it that.
     told: bool,
     /// The least light of all that told it, and of those that nearly see it.
-    hears: [f32; 2],
+    hears: [Heard; 2],
     /// Something that it sees moved a moment ago or still does. The places behind it are seen by nobody, wherever it is by
     /// now, and without this they would be black.
     doubts: bool,
@@ -254,6 +257,33 @@ struct Probe {
     /// Something beside it came, went or moved far in one frame, and it hasn't been drawn with light since. What moves a little in each
     /// frame is none of that, or the pixels around it would never take turns.
     jumped: bool,
+}
+
+/// The least light that a probe without any was told, and the probe that told it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Heard {
+    light: f32,
+    by: u32,
+}
+
+impl Heard {
+    const NOTHING: Self = Self { light: f32::INFINITY, by: NOBODY };
+
+    /// Without what it was told by one of `drawn`, in order of their numbers, which are about to tell their light of now. In the first of
+    /// its rounds a probe has no light yet that comes from the walls, a small part of what it has in the end. Whoever is far from the
+    /// camera waits for its own turn much longer than that, and would be nearly black until then.
+    fn before(self, drawn: &[u32]) -> Self {
+        #[cfg(test)]
+        if KEEPS_FIRST_WORD.load(Ordering::Relaxed) {
+            return self;
+        }
+        if drawn.binary_search(&self.by).is_ok() { Self::NOTHING } else { self }
+    }
+    fn hear(&mut self, light: f32, by: u32) {
+        if light < self.light {
+            *self = Self { light, by };
+        }
+    }
 }
 
 /// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
@@ -317,7 +347,10 @@ impl Probe {
             change: from.change,
             guess: if from.guess >= 0.0 { from.guess } else { UNTOLD },
             told: from.guess >= 0.0,
-            hears: [if from.guess >= 0.0 { from.guess / (std::f32::consts::PI * GUESS) } else { f32::INFINITY }, f32::INFINITY],
+            hears: [
+                Heard { light: if from.guess >= 0.0 { from.guess / (std::f32::consts::PI * GUESS) } else { f32::INFINITY }, by: NOBODY },
+                Heard::NOTHING,
+            ],
             doubts: is(9),
             skips: false,
             first: false,
@@ -907,7 +940,7 @@ impl Work {
             change: Parts::default(),
             guess: UNTOLD,
             told: false,
-            hears: [f32::INFINITY; 2],
+            hears: [Heard::NOTHING; 2],
             doubts: false,
             skips: false,
             first: false,
@@ -1692,13 +1725,15 @@ impl Work {
 
     /// Probes that have light now say so to those around them that have none and that they may see. What a probe sees is only
     /// known in large pieces, so some that stand behind a floor are told as well. So each takes the least that it was told, and
-    /// a cellar doesn't shine because the court above it does.
+    /// a cellar doesn't shine because the court above it does. Those that say it again say how much light they have by now.
     ///
     /// Those that still stand in the walls of a room are seen by nobody in it, but by probes outside that seem to see past the
     /// edges of the house. So they are told of the room as well, see [`thought_of`].
+    ///
+    /// `drawn` are the probes of this round in order of their numbers.
     fn tell(&mut self, gpu: &Gpu, passes: &Passes, drawn: &[u32]) {
         let Some(field) = &passes.gi.field else { return };
-        let mut told: std::collections::BTreeMap<u32, [f32; 2]> = Default::default();
+        let mut told: std::collections::BTreeMap<u32, [Heard; 2]> = Default::default();
         for index in drawn.iter().copied().filter(|index| self.probes[*index as usize].lit) {
             let probe = &self.probes[index as usize];
             let grid = &field.grids[probe.grid as usize];
@@ -1707,14 +1742,14 @@ impl Work {
             let light = self.seen.factors.sum(&probe.light);
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
-                let least = told.entry(beside).or_insert(self.probes[beside as usize].hears);
+                let least = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.map(|heard| heard.before(drawn)));
                 if Tiles::reach(far, place, there) {
-                    least[0] = least[0].min(light);
+                    least[0].hear(light, index);
                 }
                 // This one takes longer, so only those are asked that would change something.
                 let ball = Ball { center: grid.home(beside), radius: grid.step.min_element() * NEARLY };
-                if light < least[1] && self.tiles.see(far, place, ball) {
-                    least[1] = light;
+                if light < least[1].light && self.tiles.see(far, place, ball) {
+                    least[1].hear(light, index);
                 }
             }
         }
@@ -1722,7 +1757,7 @@ impl Work {
         told.retain(|index, least| {
             let probe = &mut self.probes[*index as usize];
             probe.hears = *least;
-            let Some(guess) = thought_of(probe.hears, most) else { return false };
+            let Some(guess) = thought_of(probe.hears.map(|heard| heard.light), most) else { return false };
             let is_other = !probe.told || probe.guess != guess;
             (probe.guess, probe.told) = (guess, true);
             is_other
@@ -2296,6 +2331,29 @@ mod tests {
     }
 
     #[test]
+    fn whoever_has_more_light_by_now_says_so() {
+        // The seventh probe has little light in its first round, and the ninth has more.
+        let mut heard = Heard::NOTHING;
+        for (light, by) in [(9.0, 7), (30.0, 9)] {
+            heard.hear(light, by);
+        }
+        assert_eq!(heard, Heard { light: 9.0, by: 7 });
+        // A round without the seventh one changes nothing.
+        let mut other = heard.before(&[3, 9]);
+        other.hear(60.0, 9);
+        assert_eq!(other, heard);
+        // In the next one both have more, and the darker of the two counts, also when it is the first to say it.
+        for (seventh, ninth, least) in [(80.0, 60.0, 60.0), (50.0, 60.0, 50.0), (2.0, 60.0, 2.0)] {
+            let mut now = heard.before(&[7, 9]);
+            now.hear(seventh, 7);
+            now.hear(ninth, 9);
+            assert_eq!(now.light, least);
+        }
+        // Nobody knows who told what comes from a file.
+        assert_eq!(Heard { light: 5.0, by: NOBODY }.before(&[0, 7]).light, 5.0);
+    }
+
+    #[test]
     fn a_probe_leaves_a_wall_or_is_switched_off() {
         // In the middle of a wall of 25 cm.
         assert_eq!(judge(&around(1.0, 0.125, 9.0), Vec3::ZERO, 1.0, true), Verdict::Moves(Vec3::X * 0.325));
@@ -2462,7 +2520,7 @@ mod tests {
             change: [0.5, 0.0, 0.0, 2.0],
             guess: 40.0,
             told: true,
-            hears: [40.0 / (std::f32::consts::PI * GUESS), f32::INFINITY],
+            hears: [Heard { light: 40.0 / (std::f32::consts::PI * GUESS), by: NOBODY }, Heard::NOTHING],
             doubts: true,
             skips: false,
             first: false,
