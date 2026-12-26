@@ -980,6 +980,41 @@ fn a_view_has_the_look_of_the_scene_and_the_lens_of_its_own_camera() {
     assert_eq!(editor.settings.lens, crate::render3d::Lens3D::default(), "an editor looks through no lens");
 }
 
+/// From one camera to the next without a jump, and with one when somebody cuts.
+#[test]
+fn a_view_that_goes_over_to_another_camera_is_no_cut() {
+    use crate::components3d::{CameraFade3D, SeenView3D};
+    let mut stage = Stage::new();
+    let door = place(&mut stage.world, Vec3::new(4.0, 0.0, 10.0));
+    let look = Camera3D { active: false, vignette: 0.5, fov: 40.0, ..Default::default() };
+    stage.world.add(door, look);
+    stage.frame();
+    stage.frame();
+    let activate = |stage: &mut Stage, id: EntityId| {
+        for camera in [stage.camera, door] {
+            stage.world.get_mut::<Camera3D>(camera).unwrap().active = camera == id;
+        }
+    };
+    let fade = |stage: &mut Stage, share: [f32; 2]| {
+        let view = SeenView3D::of(&stage.world, stage.camera, 1.0).unwrap();
+        stage.world.resources.insert(CameraFade3D { from: Some(stage.camera), view, to: door, share });
+    };
+    activate(&mut stage, door);
+    fade(&mut stage, [0.0, 0.5]);
+    let view = |frame: WorldFrame3D| {
+        let view = &frame.views[0];
+        (view.cut, view.camera.position.x, view.previous.position.x, view.settings.lens.vignette)
+    };
+    assert_eq!(view(stage.frame_at(0.5)), (false, 1.0, 0.0, 0.125));
+    fade(&mut stage, [0.5, 1.0]);
+    assert_eq!(view(stage.frame()), (false, 4.0, 1.0, 0.5));
+    stage.world.resources.remove::<CameraFade3D>();
+    assert!(!view(stage.frame()).0, "its end is where it was already");
+    let hero = stage.camera;
+    activate(&mut stage, hero);
+    assert_eq!(view(stage.frame()), (true, 0.0, 0.0, 0.0), "without a fade it is a cut");
+}
+
 #[test]
 fn views_of_the_caller_and_of_the_scene_mix() {
     let mut stage = Stage::new();

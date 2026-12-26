@@ -27,6 +27,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
+        "locomotion-3d": Locomotion3D,
         "breakable-3d": Breakable3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
@@ -62,12 +63,26 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<RagdollChanges3D>,
         decode_snapshot_state::<RagdollChanges3D>,
     )?;
+    codecs.resource(
+        "horizon.locomotion-ends-3d/1",
+        encode_snapshot_state::<LocomotionEnds3D>,
+        decode_snapshot_state::<LocomotionEnds3D>,
+    )?;
+    codecs.resource(
+        "horizon.locomotion-changes-3d/1",
+        encode_snapshot_state::<LocomotionChanges3D>,
+        decode_snapshot_state::<LocomotionChanges3D>,
+    )?;
+    // Empty between two ticks, but for what the models say, which is always the same.
+    codecs.host_resource::<Locomotions3D>();
     codecs.resource("horizon.nav-meshes-3d/1", encode_snapshot_state::<NavMeshes3D>, decode_snapshot_state::<NavMeshes3D>)?;
     codecs.resource(
         "horizon.navigation-changes-3d/1",
         encode_snapshot_state::<NavigationChanges3D>,
         decode_snapshot_state::<NavigationChanges3D>,
     )?;
+    codecs.resource("horizon.camera-fade-3d/1", encode_snapshot_state::<CameraFade3D>, decode_snapshot_state::<CameraFade3D>)?;
+    codecs.resource("horizon.camera-aims-3d/1", encode_snapshot_state::<CameraAims3D>, decode_snapshot_state::<CameraAims3D>)?;
     // Empty between two ticks.
     codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
@@ -89,6 +104,11 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "horizon.animation-ends-3d/1",
         encode_snapshot_state::<AnimationEnds3D>,
         decode_snapshot_state::<AnimationEnds3D>,
+    )?;
+    codecs.resource(
+        "horizon.animation-events-3d/1",
+        encode_snapshot_state::<AnimationEvents3D>,
+        decode_snapshot_state::<AnimationEvents3D>,
     )?;
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();

@@ -13,11 +13,11 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
-    collider_made_of, made_of_painted,
+    collider_made_of, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -255,6 +255,8 @@ struct LastView {
     camera: Camera,
     /// Of the frame that was drawn before that one.
     previous: Camera,
+    /// How much of the way to the camera of `from` was done, see [`CameraFade3D`].
+    share: f32,
 }
 
 /// Faces of light probes in a frame that nobody sees. It may take longer, and the less is dark when the cover comes off.
@@ -591,14 +593,11 @@ impl Extractor3D {
     }
 
     /// The camera that a [`ViewRequest3D`] without one of its own takes, where it really stands: at the end of its
-    /// [`SpringArm3D`] if it has one. An editor starts here to show a scene as the game does.
+    /// [`SpringArm3D`] if it has one, and on its way there during a [`CameraFade3D`]. An editor starts here to show a
+    /// scene as the game does.
     pub fn own_camera(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Camera)> {
         let id = self.active_camera(world)?;
-        let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
-        let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
-        let position = position + behind_the_pivot(world, id, interpolation);
-        let projection = camera.projection();
-        Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
+        Some((id, CameraFade3D::shown(world, id, interpolation)?.as_drawn()))
     }
 
     /// Every [`AudioSource3D`] that is switched on, where the last frame had it.
@@ -612,6 +611,10 @@ impl Extractor3D {
     #[cfg(feature = "audio")]
     pub(crate) fn ears(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Affine3)> {
         let id = self.listener.or_else(|| self.active_camera(world))?;
+        if self.listener.is_none() && CameraFade3D::running(world, id).is_some() {
+            let seen = CameraFade3D::shown(world, id, interpolation)?;
+            return Some((id, Affine3::from_rotation_translation(seen.rotation, seen.position)));
+        }
         let mut place = world.interpolated_matrix(id, interpolation)?;
         place.translation += behind_the_pivot(world, id, interpolation);
         Some((id, place))
@@ -770,13 +773,20 @@ impl Extractor3D {
                     (None, None) => continue,
                 };
                 let at = out.views.len();
-                let last = self.views.get(at).filter(|last| last.from == from && !cut).copied();
+                let share = from.map_or(1.0, |id| CameraFade3D::share_of(world, id, interpolation));
+                // A view that leaves for another camera goes on from where it was.
+                let fades = from.is_some_and(|id| CameraFade3D::running(world, id).is_some());
+                let goes_on = |last: &&LastView| match last.from == from {
+                    true => !jumps(last.share, share),
+                    false => fades && last.from.is_some(),
+                };
+                let last = self.views.get(at).filter(|last| !cut && goes_on(last)).copied();
                 let previous = match last {
                     Some(last) if drawn => last.camera,
                     Some(last) => last.previous,
                     None => camera,
                 };
-                let now = LastView { from, camera, previous };
+                let now = LastView { from, camera, previous, share };
                 match self.views.get_mut(at) {
                     Some(view) => *view = now,
                     None => self.views.push(now),
@@ -786,8 +796,8 @@ impl Extractor3D {
                     settings.look = look.look(files);
                 }
                 // The lens belongs to the camera of the scene. An editor looks through none.
-                if let Some(own) = from.and_then(|id| component::<Camera3D>(world, world.entity(id)?)) {
-                    settings.lens = own.1.lens(files);
+                if let Some(own) = from.and_then(|id| CameraFade3D::shown(world, id, interpolation)) {
+                    settings.lens = own.camera.lens(files);
                 }
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.

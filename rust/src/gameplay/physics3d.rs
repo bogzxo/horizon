@@ -22,7 +22,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
+    components3d::{Animator3D, Breakable3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
     assets2d::SceneSpec,
     hidl::Value as Doc,
     nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
@@ -79,6 +79,9 @@ pub(super) struct Shared {
     entities: Vec<Option<(EntityId, Handle<Object>)>>,
     /// The entity whose script is running. Its own colliders are not in its way.
     pub asker: Option<EntityId>,
+    /// `explosions_wanted` of the prelude. What `explode` is asked for stays in the heap until the scripts are through, so that
+    /// a game that goes back in time forgets it with everything else.
+    pub explosions: Option<Handle<Object>>,
     /// Whether any script asks what something is made of.
     pub tells_kinds: bool,
     layers: Rc<[String]>,
@@ -226,9 +229,11 @@ const DIRECTION: (&str, &str) = ("direction", "vec3");
 const DISTANCE: (&str, &str) = ("distance", "f32");
 const RADIUS: (&str, &str) = ("radius", "f32");
 const LAYER: (&str, &str) = ("layer", "dynamic");
+const AT: (&str, &str) = ("at", "vec3");
+const IMPULSE: (&str, &str) = ("impulse", "f32");
 
 /// The names scripts call the queries by. The compiler makes a direct call of each.
-pub(super) const QUERIES: [&str; 16] = [
+pub(super) const QUERIES: [&str; 17] = [
     "physics3d.raycast",
     "physics3d.sweep_sphere",
     "physics3d.sweep_capsule",
@@ -249,6 +254,8 @@ pub(super) const QUERIES: [&str; 16] = [
     // And these for a path.
     "__path_position",
     "__path_distance",
+    // Not a question. It leaves what it is asked for in the heap, as the functions of the prelude do.
+    "physics3d.explode",
 ];
 
 /// Installs the functions of `physics3d`. They only read the bodies, and a rewind puts those back exactly, so
@@ -259,7 +266,23 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         let done = vm.bindings_mut().install_query(name, params, "dynamic", call);
         done.map_err(|error| GameplayError::Script(format!("{name}: {error:?}")))
     };
-    let [raycast, sphere, capsule, overlap, under, ray, project, water, surface, weather, wind, sky, path, nearest, position, distance] = QUERIES;
+    let [raycast, sphere, capsule, overlap, under, ray, project, water, surface, weather, wind, sky, path, nearest, position, distance, explode] = QUERIES;
+    add(explode, &[AT, RADIUS, IMPULSE], |heap, args| {
+        let (at, radius, impulse) = (vector(heap, args, 0)?, length(args, 1)?, length(args, 2)?);
+        let wanted = ask(|hands| Ok(hands.explosions.map_or(Value::Null, Value::Object)))?;
+        let Value::Object(wanted) = wanted else { return Ok(Value::Null) };
+        let left = (|| {
+            let before = heap.object(wanted)?.get("last").cloned().unwrap_or(Value::Null);
+            let one = heap.alloc_object()?;
+            heap.set_field(one, "at", vec3(at))?;
+            heap.set_field(one, "radius", Value::F32(radius))?;
+            heap.set_field(one, "impulse", Value::F32(impulse))?;
+            heap.set_field(one, "before", before)?;
+            heap.set_field(wanted, "last", Value::Object(one))?;
+            Ok(Value::Null)
+        })();
+        left.map_err(memory)
+    })?;
     add(water, &[PLACE], |heap, args| {
         let place = vector(heap, args, 0)?;
         let there = |world: &World| world.resources.get::<Waters>()?.at(place);
@@ -449,7 +472,9 @@ fn point_of(camera: &Camera, place: Vec3) -> Option<Vec2> {
 pub(super) enum Kind3D {
     Character,
     Rigid,
+    Breakable,
     Ragdoll,
+    Locomotion,
     Audio,
     Animator,
     Environment,
@@ -466,7 +491,9 @@ impl Kind3D {
         Some(match type_name {
             "Horizon.Physics.CharacterBody3D" => Self::Character,
             "Horizon.Physics.RigidBody3D" => Self::Rigid,
+            "Horizon.Physics.Breakable3D" => Self::Breakable,
             "Horizon.Physics.Ragdoll3D" => Self::Ragdoll,
+            "Horizon.Physics.Locomotion3D" => Self::Locomotion,
             "Horizon.Physics.NavMeshAgent3D" => Self::NavMeshAgent,
             "Horizon.Physics.NavMesh3D" => Self::NavMesh,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
@@ -482,7 +509,10 @@ impl Kind3D {
 
     /// Whether its view has to know whose it is, because its functions ask for it by number.
     pub fn asks(self) -> bool {
-        matches!(self, Self::Ground | Self::Camera | Self::Path | Self::NavMeshAgent | Self::NavMesh)
+        matches!(
+            self,
+            Self::Ground | Self::Camera | Self::Path | Self::NavMeshAgent | Self::NavMesh | Self::Locomotion | Self::Animator
+        )
     }
 
     /// The function of the prelude that makes its view.
@@ -490,7 +520,9 @@ impl Kind3D {
         Some(match self {
             Self::Character => "make_character_view3d",
             Self::Rigid => "make_rigid_view3d",
+            Self::Breakable => "make_breakable_view3d",
             Self::Ragdoll => "make_ragdoll_view3d",
+            Self::Locomotion => "make_locomotion_view3d",
             Self::Audio => "make_audio_view3d",
             Self::Animator => "make_animator_view3d",
             Self::Ground => "make_ground_view3d",
@@ -563,6 +595,15 @@ pub(super) fn show_path(heap: &mut Heap, view: Handle<Object>, world: &World, en
     Ok(())
 }
 
+/// Shows a script how much of something has come loose.
+pub(super) fn show_breakable(heap: &mut Heap, view: Handle<Object>, breaks: &Breakable3D) -> Result<(), Trap> {
+    let broken = breaks.broken();
+    if heap.object(view)?.get("broken").and_then(read_f32) != Some(broken) {
+        heap.set_field(view, "broken", Value::F32(broken))?;
+    }
+    Ok(())
+}
+
 /// Shows a script how a limp figure lies.
 pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragdoll3D) -> Result<(), Trap> {
     let state = ragdoll.state().name();
@@ -572,6 +613,15 @@ pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragd
     let face_up = ragdoll.face_up();
     if !matches!(heap.object(view)?.get("face_up"), Some(Value::Bool(was)) if *was == face_up) {
         heap.set_field(view, "face_up", Value::Bool(face_up))?;
+    }
+    Ok(())
+}
+
+/// Shows a script what a figure that walks by itself is about.
+pub(super) fn show_locomotion(heap: &mut Heap, view: Handle<Object>, walks: &Locomotion3D) -> Result<(), Trap> {
+    let state = walks.state().name();
+    if !matches!(heap.object(view)?.get("state"), Some(Value::Text(was)) if was.as_str() == state) {
+        heap.set_field(view, "state", Value::Text(state.into()))?;
     }
     Ok(())
 }
@@ -684,10 +734,12 @@ pub(super) fn carry_out(
     let (field, nothing) = match kind {
         Kind3D::Character => ("_leave", Value::Bool(false)),
         Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
+        Kind3D::Breakable => ("_shatters", Value::Null),
         Kind3D::Particles => ("_burst", Value::Null),
         Kind3D::Audio => return sounds.take_from(heap, view, entity),
-        // What is asked of the last two of these comes over a list of its own, see `host/navigation.rs`.
-        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::NavMeshAgent | Kind3D::NavMesh => return Ok(()),
+        // What is asked of the last three of these comes over lists of their own, see `host/navigation.rs` and `host/locomotion.rs`.
+        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path => return Ok(()),
+        Kind3D::NavMeshAgent | Kind3D::NavMesh | Kind3D::Locomotion => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) => return Ok(()),
@@ -702,6 +754,22 @@ pub(super) fn carry_out(
             if let (Some(count), Some(emitter)) = (read_f32(&count), world.get_mut::<ParticleEmitter3D>(entity)) {
                 emitter.burst(count.clamp(0.0, MOST_PARTICLES) as u32);
             }
+        }
+        (Kind3D::Breakable, mut last) => {
+            let mut blows = Vec::new();
+            while let Value::Object(blow) = last {
+                let fields = heap.object(blow)?;
+                let given = |name: &str| fields.get(name).filter(|value| !matches!(value, Value::Null));
+                let at = given("at").map(|at| read_vec3(heap, at).filter(|at| at.is_finite()));
+                let impulse = given("impulse").map(|impulse| read_f32(impulse).filter(|impulse| impulse.is_finite()));
+                // One with a place or a strength that is no number does nothing. Without either the middle and all of it are meant.
+                if at != Some(None) && impulse != Some(None) {
+                    blows.push((at.flatten(), impulse.flatten()));
+                }
+                last = fields.get("before").cloned().unwrap_or(Value::Null);
+            }
+            let physics = world.resources.get_or_default::<Physics3D>();
+            blows.into_iter().rev().for_each(|(at, impulse)| physics.shatter(entity, at, impulse));
         }
         (Kind3D::Rigid | Kind3D::Ragdoll, mut last) => {
             let mut pushes = Vec::new();

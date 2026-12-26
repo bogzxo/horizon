@@ -11,7 +11,7 @@ use horizon::{
     assets3d::AssetPath,
     components3d::{
         Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, Environment3D, provide_collision,
-        provide_rig,
+        ClipEvent3D, provide_events, provide_rig,
     },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, SoundRequest, TickInput, set_scene_gravity},
@@ -26,6 +26,11 @@ use horizon::{
     render3d::DebugView,
     scene::{EntityId, World, WorldSnapshot},
 };
+
+#[path = "gameplay3d_runtime/breaking.rs"]
+mod breaking;
+#[path = "gameplay3d_runtime/cutscenes.rs"]
+mod cutscenes;
 
 const DT: f32 = 1.0 / 60.0;
 const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
@@ -216,6 +221,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("int", _) => "2".into(),
         ("text?", _) => "\"G\"".into(),
         ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
+        ("place", _) => "scene.Floor".into(),
         ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
         ("vec2", _) => "vec2(0.0, 0.0)".into(),
         ("quat", _) => "quat.axis_angle(vec3(0.0, 1.0, 0.0), 90deg)".into(),
@@ -260,8 +266,9 @@ fn without_what_is_missing(mut scene: String, mut calls: String) -> (String, Str
 fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
     for member in members {
         let name = member.name;
-        // The table of 2D has it, and no entity does.
-        if (on, name) == ("me", "layer") {
+        // The table of 2D has it, and no entity does. One cutscene plays at a time, so `play` can't be called in a row and
+        // has tests of its own.
+        if matches!((on, name), ("me", "layer") | ("cutscene", "play")) {
             continue;
         }
         match member.kind {
@@ -336,8 +343,8 @@ fn whole_table() -> Files {
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
             "Ray3D" => "ray",
-            // Only `on_contact` and `on_water` get one, and it takes water or a mask that was read. All have tests of their own.
-            "Contact3D" | "GroundUnder" | "WaterAt" | "WaterTouch3D" => continue,
+            // Only `on_contact`, `on_water` and `on_break` get one, and it takes water or a mask that was read. All have tests of their own.
+            "Contact3D" | "GroundUnder" | "Impact3D" | "WaterAt" | "WaterTouch3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);
@@ -533,12 +540,18 @@ fn the_script_that_calls_everything_runs_to_its_end() {
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
         files.0.insert("assets/tone.wav".into(), tone());
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-        game.step();
-        // It stands at `input.next_button()` until the player presses one.
-        assert!(game.host.wants_button(), "{world}: {}", game.host.take_output());
-        game.step_with(&a_button());
-        // Its last line is `quit()`.
-        assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
+        // It waits for each cutscene that it plays, and stands at `input.next_button()` until the player presses one. Its last
+        // line is `quit()`.
+        let (mut was_asked, mut has_quit) = (false, false);
+        for _ in 0..200 {
+            match game.host.wants_button() {
+                true => game.step_with(&a_button()),
+                false => game.step(),
+            }
+            was_asked |= game.host.wants_button();
+            has_quit |= game.host.take_quit();
+        }
+        assert_eq!((was_asked, has_quit, game.host.take_output().as_str()), (true, true, ""), "{world}");
     }
 }
 
@@ -755,6 +768,18 @@ fn the_table_and_the_registry_have_the_same_components() {
     }
     // Later work adds fields. It may not take any away, or old scenes would lose them.
     assert!(listed.len() >= 15 && count >= 126, "{} components, {count} fields", listed.len());
+}
+
+/// `hidl check` takes a function with one of these names for one that the engine calls, so there has to be a test in which the
+/// engine does. The functions that a script calls are all tried by `the_script_that_calls_everything_runs_to_its_end`.
+#[test]
+fn every_event_of_the_tables_is_in_a_test() {
+    let breaking = include_str!("gameplay3d_runtime/breaking.rs");
+    let tests = [include_str!("gameplay2d_runtime.rs"), include_str!("gameplay3d_runtime.rs"), include_str!("game_layouts.rs"), breaking];
+    for event in D2.calls.iter().chain(D3.calls).filter(|event| schema::not_yet(event.name).is_none()) {
+        let hears = format!("func {}(", event.name);
+        assert!(tests.iter().any(|test| test.contains(&hears)), "no script of a test has {}", event.name);
+    }
 }
 
 // ---- what scripts ask for -------------------------------------------------------------------
@@ -2006,6 +2031,94 @@ fn doll() -> Rig {
     rig
 }
 
+/// It goes on in the middle of an order after going back in time too, and an order that is cancelled or taken over ends.
+#[test]
+fn a_script_orders_somebody_to_walk_and_waits_for_it() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var x: float = 0;
+    on ready {
+        let walks = nodes.Guard.locomotion;
+        let there = await walks.walk_to(vec3(1.5, 0, 0));
+        this.log += $"there {there} ";
+        let turned = await walks.turn_to(vec3(1.5, 0, 5), time: 500ms);
+        this.log += $"turned {turned} ";
+        let first = walks.run_to(vec3(9, 0, 0));
+        await 10fr;
+        walks.stop();
+        this.log += $"stopped {await first} ";
+        let second = walks.walk_to(vec3(-9, 0, 0));
+        await 10fr;
+        second.cancel();
+        await 60fr;
+        this.x = nodes.Guard.world_position.x;
+        this.log += $"{walks.state} ";
+        this.log += $"{await walks.fall()}";
+    }
+    on fixed_tick(dt) { this.tick += 1; }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8, offset: (0, 0.9, 0) },
+            Locomotion3D locomotion {},
+         } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    game.host.record_history(400);
+    let mut states = Vec::new();
+    for _ in 0..300 {
+        game.step();
+        states.push(game.state());
+    }
+    // There is no model, so nothing of it can fall.
+    assert_eq!(game.text("log"), "there true turned true stopped false standing false");
+    assert!(game.number("x") > 1.4 && game.number("x") < 3.5, "it stands at {}", game.number("x"));
+    for back in [30, 90, 130] {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        for state in &states[back as usize..] {
+            game.step();
+            assert!(game.state() == *state, "from tick {back} on, tick {} went another way", game.host.tick());
+        }
+    }
+}
+
+/// An order takes an entity as well as a place, follows it, and ends with it. `on_locomotion` says what the figure does.
+#[test]
+fn a_script_orders_somebody_to_walk_to_another_entity() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var told: text = "";
+    on ready {
+        let walks = nodes.Guard.locomotion;
+        let first = walks.walk_to(nodes.Lamp, facing: nodes.Lamp, within: 0.3);
+        await 5fr;
+        nodes.Lamp.position = vec3(-1, 0, 1);
+        this.log += $"there {await first} ";
+        await 30fr;
+        let second = walks.run_to(nodes.Lamp, within: 0.1);
+        nodes.Lamp.position = vec3(-9, 0, 1);
+        await 10fr;
+        destroy(nodes.Lamp);
+        this.log += $"gone {await second}";
+    }
+    func on_locomotion(state) {
+        this.told += $"{state} ";
+        if state == down { this.told += "never"; }
+    }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8, offset: (0, 0.9, 0) },
+            Locomotion3D locomotion {},
+         }, entity Lamp { position: (1, 0, 1) } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    (0..300).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "there true gone false");
+    assert_eq!(game.text("told"), "moving standing moving standing ");
+}
+
 #[test]
 fn a_script_lets_a_figure_fall_and_get_up() {
     let mut game = Game::new(
@@ -2093,6 +2206,101 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
         assert_eq!(game.text("log"), log, "from tick {back}");
     }
     assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
+}
+
+/// A script waits for a moment of a clip that has a name, and learns when none can come any more.
+#[test]
+fn a_script_waits_for_a_moment_of_a_clip() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var heard: int = 0;
+    var log: text = "";
+    var told: text = "";
+    on ready {
+        let animator = nodes.Model.animator;
+        animator.loop = false;
+        animator.play("Attack");
+        this.log += $"hit {await animator.animation_event("hit")} {this.heard == this.tick} ";
+        // It is past it now, and it doesn't begin again.
+        this.log += $"again {await animator.animation_event("hit")} ";
+        animator.loop = true;
+        animator.play("Idle", 200ms);
+        this.log += $"breath {await animator.animation_event("breath")} {await animator.animation_event("breath")} ";
+        this.log += $"none {await animator.animation_event("laugh")} ";
+        let waits = animator.animation_event("breath");
+        destroy(nodes.Model);
+        this.log += $"gone {await waits}";
+    }
+    on fixed_tick(dt) { this.tick += 1; }
+    func on_animation_event(name: text) { this.heard = this.tick; this.told += $"{name}@{this.tick} "; }
+}"#,
+        "entity Probe { Probe probe {}, entity Model { Animator3D animator {}, Mesh3D mesh { asset: \"assets/models/hero.glb\" } } }",
+    );
+    game.host.record_history(400);
+    let hero = AssetPath::new("assets/models/hero.glb");
+    let run = |game: &mut Game, to: u64| {
+        while game.host.tick() < to {
+            game.step();
+        }
+    };
+    // The model is still on its way. Nobody knows what its clips have.
+    run(&mut game, 20);
+    assert_eq!(game.text("log"), "");
+    provide_rig(&mut game.world, &hero, Some(&Arc::new(clips())));
+    let event = |(clip, name, time): (&str, &str, f32)| ClipEvent3D { clip: clip.into(), name: name.into(), time };
+    provide_events(&mut game.world, &hero, &[("Attack", "hit", 0.5), ("Idle", "breath", 0.25)].map(event).into());
+    run(&mut game, 300);
+    let (log, told) = (game.text("log"), game.text("told"));
+    assert_eq!(log, "hit true true again false breath true true none false gone false");
+    let names: Vec<_> = told.split_whitespace().map(|told| told.split_once('@').unwrap().0).collect();
+    assert_eq!(names, ["hit", "breath", "breath"], "{told}");
+    for back in [30, 60, 100, 150] {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        run(&mut game, 300);
+        assert_eq!((game.text("log"), game.text("told")), (log.clone(), told.clone()), "from tick {back}");
+    }
+    assert_eq!(game.host.take_output(), "");
+}
+
+/// Somebody who walks is asked in the same way, and the clip that an order plays may be on a model below.
+#[test]
+fn a_script_waits_for_a_moment_of_a_clip_that_a_figure_was_ordered_to_play() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready {
+        let guard = nodes.Guard.locomotion;
+        let plays = guard.play("Attack");
+        this.log += $"hit {await guard.animation_event("hit")} {plays.running} ";
+        this.log += $"over {await plays} ";
+        // It stands again, and that clip has nothing of this name.
+        this.log += $"again {await guard.animation_event("hit")} ";
+        guard.play("Attack");
+        let waits = guard.animation_event("hit");
+        await 5fr;
+        destroy(nodes.Guard);
+        this.log += $"gone {await waits}";
+    }
+    on fixed_tick(dt) { this.tick += 1; }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {},
+            Locomotion3D locomotion {},
+            entity Model { Animator3D animator {}, Mesh3D mesh { asset: \"assets/models/hero.glb\" } }
+         } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    let hero = AssetPath::new("assets/models/hero.glb");
+    provide_rig(&mut game.world, &hero, Some(&Arc::new(Rig { clips: clips().clips, ..doll() })));
+    let hit = ClipEvent3D { clip: "Attack".into(), name: "hit".into(), time: 0.5 };
+    provide_events(&mut game.world, &hero, &[hit].into());
+    for _ in 0..200 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "hit true true over true again false gone false");
+    assert_eq!(game.host.take_output(), "");
 }
 
 /// The floor and the clips of a figure are read while the game runs already.
@@ -2899,7 +3107,6 @@ fn a_component_that_says_it_stays_as_it_is_does() {
 #[test]
 fn the_character_controller_plays_the_same_on_every_tier() {
     use horizon::gameplay::build_native_image_for;
-    use std::rc::Rc;
 
     let files = Files::course();
     let build = build_native_image_for(&files.project()).unwrap();
@@ -2926,7 +3133,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
     let vm = on_the_vm(files.project(), Some(files.assets(COURSE)));
     let world = play_layer("VM", vm, aot.world);
     let mut jit = from_image(files.project(), Some(files.assets(COURSE)));
-    let module = hidl_native::JitModule::compile(Rc::new(jit.vm().program().clone())).unwrap();
+    let module = hidl_native::JitModule::compile(jit.vm().shared_program().clone()).unwrap();
     assert!(module.install(jit.vm_mut()));
     play_layer("JIT", jit, world);
 }
@@ -3239,7 +3446,7 @@ fn the_cost_of_a_controller_tick() {
         let from_image =
             |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
         let mut jit = boot(&files, COURSE, from_image);
-        let program = std::rc::Rc::new(jit.host.vm().program().clone());
+        let program = jit.host.vm().shared_program().clone();
         assert!(hidl_native::JitModule::compile(program).unwrap().install(jit.host.vm_mut()));
         games.extend([("JIT", jit), ("AOT", boot(&files, COURSE, from_image))]);
     }

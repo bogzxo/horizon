@@ -56,6 +56,8 @@ pub(super) enum Todo {
     Contacts(usize, usize),
     #[cfg(feature = "nanite")]
     Water(usize, usize),
+    #[cfg(feature = "nanite")]
+    Breaks(usize, usize),
     Figures(usize, usize),
     Tasks,
     /// The round of the started calls that are through.
@@ -297,6 +299,8 @@ impl GameplayHost {
                 Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
                 #[cfg(feature = "nanite")]
                 Todo::Water(at, from) => host.tell_water(world, at, from),
+                #[cfg(feature = "nanite")]
+                Todo::Breaks(at, from) => host.tell_breaks(world, at, from),
                 Todo::Figures(at, from) => host.tell_figures(world, at, from),
                 Todo::Tasks => host.resume_tasks(),
                 Todo::Started => {

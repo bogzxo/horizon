@@ -48,14 +48,6 @@ fn path_of(heap: &Heap, found: Option<&Value>) -> PortableValue {
 }
 
 impl GameplayHost {
-    /// The entity whose number the host wrote into the view of a component.
-    fn entity_of(&self, key: Option<&Value>) -> Option<EntityId> {
-        let Some(Value::Int(key)) = key else { return None };
-        let slot = usize::try_from(*key as u64 & u64::from(u32::MAX)).ok()?;
-        let (id, _) = self.state.views.0.get(slot)?.as_ref()?;
-        (entity_key(*id) == *key as u64).then_some(*id)
-    }
-
     /// Takes what scripts asked for since the last time, with the tasks, which would end when tasks are delivered.
     pub(super) fn hold_navigation(&mut self) -> Result<(), Trap> {
         let Some(wanted) = self.globals.asked.navigation else { return Ok(()) };

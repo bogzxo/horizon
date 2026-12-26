@@ -49,6 +49,8 @@ pub(super) struct Asked {
     pub drawings: Global,
     pub tweens: Global,
     pub tweens_running: Global,
+    pub cameras: Global,
+    pub cutscene: Global,
     /// What the host set in scripts that have a hook for it.
     pub changes: Global,
     pub saves: Global,
@@ -57,8 +59,11 @@ pub(super) struct Asked {
     pub button_wanted: Global,
     pub button_heard: Global,
     /// Only in 3D.
+    pub locomotion: Option<Global>,
     #[cfg(feature = "nanite")]
     pub navigation: Option<Global>,
+    #[cfg(feature = "nanite")]
+    pub animation_events: Option<Global>,
 }
 
 impl Asked {
@@ -73,14 +78,19 @@ impl Asked {
             drawings: find("drawings_wanted")?,
             tweens: find("tweens_wanted")?,
             tweens_running: find("tweens_running")?,
+            cameras: find("cameras_wanted")?,
+            cutscene: find("cutscene_wanted")?,
             changes: find("changes_wanted")?,
             saves: find("saves")?,
             saves_changed: find("saves_changed")?,
             buttons: find("buttons")?,
             button_wanted: find("button_wanted")?,
             button_heard: find("button_heard")?,
+            locomotion: find("locomotion_wanted"),
             #[cfg(feature = "nanite")]
             navigation: find("navigation_wanted"),
+            #[cfg(feature = "nanite")]
+            animation_events: find("animation_events_wanted"),
         })
     }
 }
@@ -226,6 +236,7 @@ impl GameplayHost {
             let instances = self.state.instances.iter().filter(|_| self.fault.is_none());
             let calls = instances.flat_map(|i| [(i.id, Lifecycle::Disable), (i.id, Lifecycle::Destroy)]).collect();
             self.last = Some(Last { calls, left: None });
+            let _ = self.give_up_cutscene();
         }
         let is_over = self.run_last(world);
         if is_over {
@@ -302,10 +313,15 @@ impl GameplayHost {
         for tween in &self.state.tweens {
             self.vm.end_task(tween.task, hidl_runtime::PortableValue::Bool(false));
         }
+        self.give_up_cutscene()?;
+        self.give_up_cameras()?;
         #[cfg(feature = "nanite")]
         {
             self.give_up_weather()?;
+            self.give_up_orders()?;
             self.give_up_navigation()?;
+            self.give_up_animation_events()?;
+            self.give_up_explosions()?;
         }
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);
@@ -334,6 +350,7 @@ impl GameplayHost {
             self.space.environment = None;
             self.space.contacts.clear();
             self.space.touches.clear();
+            self.space.breaks.clear();
             self.space.capture_mouse = None;
             self.space.cut = true;
             self.note_entities();
@@ -366,6 +383,7 @@ impl GameplayHost {
             let on = instances.filter(|i| i.kind == Kind::Behaviour && i.ready && self.is_on(world, i.entity));
             let calls = on.map(|i| (i.id, Lifecycle::Quit)).collect();
             self.last = Some(Last { calls, left: Some(limit) });
+            let _ = self.give_up_cutscene();
         }
         if !self.run_last(world) {
             return false;

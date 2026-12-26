@@ -31,9 +31,11 @@ mod anatomy;
 mod animator;
 mod attachment;
 mod breaking;
+mod camera;
 mod ground;
 mod help;
 mod limbs;
+mod locomotion;
 mod look;
 mod made;
 mod particles;
@@ -50,14 +52,19 @@ mod nav_mesh;
 mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
-pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, preview_rig, provide_rig, provide_rig_with};
+pub use animator::{
+    AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
+};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
+pub(crate) use camera::{active_camera, jumps};
+pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
+pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
 pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, look_files};
 pub use made::made_of;
@@ -1068,7 +1075,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
-    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for PlantField3D {

@@ -582,10 +582,7 @@ fn camera(world: &World, size: Vec2) -> Camera2D {
     if let Some(editor) = world.resources.get::<EditorCamera2D>() {
         return editor.apply_to(default);
     }
-    world
-        .resources
-        .get::<ActiveCamera2D>()
-        .map_or(default, |active| active.camera)
+    ActiveCamera2D::shown(world).map_or(default, |active| active.camera)
 }
 
 #[cfg(all(test, feature = "assets"))]

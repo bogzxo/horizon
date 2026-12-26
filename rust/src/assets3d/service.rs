@@ -19,7 +19,7 @@ use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, provide_rig_with, provide_shape,
 };
-use crate::components3d::{shape_of_mesh, wanted_of_meshes};
+use crate::components3d::{ClipEvent3D, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, SharedData};
 use crate::render3d::LightStore;
@@ -85,6 +85,7 @@ struct Collision {
     asked: Option<Vec<(Vec3, bool)>>,
     rig: Option<Arc<Rig>>,
     rig_file: Option<Arc<RigFile>>,
+    events: Arc<[ClipEvent3D]>,
 }
 
 /// What physics gets of a model. A worker or the first world makes it, and all worlds share it.
@@ -502,6 +503,7 @@ impl CookService {
             let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
             if rig.map(Arc::as_ptr) != collision.rig.as_ref().map(Arc::as_ptr) {
                 provide_rig_with(world, asset, collision.rig.as_ref(), collision.rig_file.as_deref());
+                provide_events(world, asset, &collision.events);
             }
         }
     }
@@ -559,8 +561,8 @@ impl CookService {
                 let old = before.remove(asset).filter(|old| old.id == cooked.id);
                 let (shape, solid, asked) = old.map_or_else(Default::default, |old| (old.shape, old.solid, old.asked));
                 let rig = cooked.mesh.rig().cloned();
-                let rig_file = cooked.rig_file.clone();
-                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig, rig_file };
+                let (rig_file, events) = (cooked.rig_file.clone(), cooked.events.clone());
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig, rig_file, events };
                 self.collisions.insert(asset.clone(), collision);
             }
         }

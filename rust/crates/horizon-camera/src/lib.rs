@@ -13,7 +13,7 @@ mod component;
 pub use component::register_snapshot_codecs;
 #[cfg(feature = "scene")]
 pub use component::{
-    ActiveCamera2D, ActiveCamera2DCursor, Camera2DControllerComponent, snap_camera_to_target,
+    ActiveCamera2D, ActiveCamera2DCursor, Camera2DControllerComponent, CameraFade2D, Letterbox, show_camera, snap_camera_to_target,
 };
 
 fn sanitize_positive(v: f32, fallback: f32) -> f32 {

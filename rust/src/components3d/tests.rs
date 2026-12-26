@@ -362,8 +362,20 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (ragdoll.up_from_back, ragdoll.up_from_front) = ("up".into(), "up_too".into());
             (ragdoll.motor_strength, ragdoll.friction, ragdoll.brace_strength) = (0.25, 0.9, 0.35);
             (ragdoll.settle_strength, ragdoll.settle_time, ragdoll.damping, ragdoll.max_angular_velocity) = (0.6, 0.9, 1.5, 7.0);
-            (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
+            (ragdoll.buckle_strength, ragdoll.layer, ragdoll.mask) = (0.45, 0b100, 0b1011);
             ragdoll
+        },
+        {
+            let mut walks = Locomotion3D::default();
+            for (at, clip) in [
+                &mut walks.idle_clip, &mut walks.walk_clip, &mut walks.run_clip, &mut walks.sprint_clip, &mut walks.walk_back_clip, &mut walks.step_left_clip,
+                &mut walks.step_right_clip, &mut walks.crouch_clip, &mut walks.crouch_walk_clip, &mut walks.jump_clip, &mut walks.fall_clip,
+            ].into_iter().enumerate() {
+                *clip = format!("clip {at}");
+            }
+            (walks.walk_speed, walks.run_speed, walks.acceleration) = (1.2, 5.0, 8.0);
+            (walks.turn_speed, walks.balance, walks.can_trip, walks.crouching) = (270.0, 0.7, true, true);
+            walks
         },
         NavMesh3D {
             size: Vec3::new(30.0, 8.0, 20.0),
@@ -420,7 +432,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
     out
 }

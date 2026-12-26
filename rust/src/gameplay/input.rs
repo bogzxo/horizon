@@ -16,6 +16,9 @@ use super::{TickInput, host::buttons_of};
 /// What a gamepad's stick held all the way adds to `look_x` and `look_y` in a second, in pixels of the mouse.
 const STICK_LOOK: f32 = 1500.0;
 
+/// The two that say where the pointer is, see [`InputBinder::point_in`].
+pub(super) const POINTER: [&str; 2] = ["pointer_x", "pointer_y"];
+
 /// The `actions` of a `project.hor`, each as it stands there with its keys: `map: [M, Tab]`.
 pub fn parse_manifest_actions(manifest_text: &str) -> Vec<String> {
     packages::actions(manifest_text).iter().map(Action::to_string).collect()

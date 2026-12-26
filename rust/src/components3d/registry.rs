@@ -130,6 +130,7 @@ pub fn register(registry: &mut Registry) {
         .register(attachment())
         .register(feet())
         .register(ragdoll())
+        .register(locomotion())
         .register(breakable())
         .register(nav_mesh())
         .register(nav_mesh_agent())
@@ -432,11 +433,20 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
 fn ragdoll() -> ComponentType<Ragdoll3D> {
     let ragdoll = fields!(component::<Ragdoll3D>("Physics", "Ragdoll3D", "Physics");
         bool: active;
-        float: fade, mass, motor_strength, settle_strength, settle_time, brace_strength, damping, max_angular_velocity, friction;
+        float: fade, mass, motor_strength, settle_strength, settle_time, brace_strength, buckle_strength, damping, max_angular_velocity, friction;
     );
     let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
+}
+
+fn locomotion() -> ComponentType<Locomotion3D> {
+    let locomotion = texts!(component::<Locomotion3D>("Physics", "Locomotion3D", "Physics"); Text:
+        idle_clip = str::to_owned, walk_clip = str::to_owned, run_clip = str::to_owned, sprint_clip = str::to_owned,
+        walk_back_clip = str::to_owned, step_left_clip = str::to_owned, step_right_clip = str::to_owned,
+        crouch_clip = str::to_owned, crouch_walk_clip = str::to_owned, jump_clip = str::to_owned, fall_clip = str::to_owned
+    );
+    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: can_trip, crouching;)
 }
 
 fn breakable() -> ComponentType<Breakable3D> {

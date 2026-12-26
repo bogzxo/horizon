@@ -4,7 +4,7 @@
 //! through [`World::world_position`]) or a position provider, and publishes the active camera as
 //! the [`ActiveCamera2D`] scene resource each turn.
 
-use crate::{Camera2D, Camera2DController, Camera2DSnapshot};
+use crate::{Camera2D, Camera2DController, Camera2DSnapshot, shortest_angle_delta_deg};
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_core::threading::SnapshotClock;
@@ -20,6 +20,91 @@ pub struct ActiveCamera2D {
     pub source: ComponentId,
     /// Counts continuity breaks (C# `Camera.Snap()`); changes whenever the camera was snapped.
     pub snaps: u32,
+}
+
+/// The way of the view from one camera to another. As long as it is among the resources of a world, what
+/// [`ActiveCamera2D::shown`] gives lies between the two. Whoever puts it there moves it on and takes it away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct CameraFade2D {
+    /// The entity whose camera it comes from. That one may still move. None in the middle of another fade.
+    pub from: Option<EntityId>,
+    /// What is shown at its beginning if there is no such camera, or none any more.
+    pub view: Camera2D,
+    /// The entity whose camera it goes to. For any other one that is active it does nothing.
+    pub to: EntityId,
+    /// How much of the way is done. A curve may go beyond 0 and 1 for a while.
+    pub share: f32,
+}
+
+/// `share` of the way from one view to another.
+fn between(from: &Camera2D, to: &Camera2D, share: f32) -> Camera2D {
+    let way = |from: f32, to: f32| from + (to - from) * share;
+    Camera2D {
+        position: from.position.lerp(to.position, share),
+        view_size: from.view_size.lerp(to.view_size, share).max(Vec2::ONE * 1e-3),
+        zoom: way(from.zoom, to.zoom).max(1e-3),
+        rotation: from.rotation + shortest_angle_delta_deg(from.rotation, to.rotation) * share,
+        // Halfway between two grids there is none.
+        ..if share < 1.0 { Camera2D { pixel_snap: 0.0, ..*from } } else { *to }
+    }
+}
+
+impl ActiveCamera2D {
+    /// The camera the world is seen through: the active one, or what lies on the way to it during a [`CameraFade2D`].
+    pub fn shown(world: &World) -> Option<Self> {
+        let active = *world.resources.get::<Self>()?;
+        let Some(fade) = world.resources.get::<CameraFade2D>().filter(|fade| fade.to == active.source.owner) else {
+            return Some(active);
+        };
+        let from = fade.from.and_then(|id| world.get::<Camera2DControllerComponent>(id));
+        let from = from.map_or(fade.view, |from| from.camera);
+        Some(Self { camera: between(&from, &active.camera, fade.share), ..active })
+    }
+}
+
+/// The bars at the top and at the bottom of a view while a scene plays by itself, as a resource of the world.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Letterbox {
+    /// How far they were in the view one tick ago, and how far they are now, from 0 to 1.
+    pub share: [f32; 2],
+}
+
+impl Letterbox {
+    /// The shape of what is left between them, the one of a wide film.
+    const SHAPE: f32 = 2.39;
+    /// No bar takes more of the height than this, also in a window that is higher than it is wide.
+    const MOST: f32 = 0.2;
+
+    /// How high each of the two is in a view of this size.
+    pub fn height(&self, view: Vec2, interpolation: f32) -> f32 {
+        let share = (self.share[0] + (self.share[1] - self.share[0]) * interpolation).clamp(0.0, 1.0);
+        let whole = ((view.y - view.x / Self::SHAPE) * 0.5).clamp(0.0, view.y * Self::MOST);
+        // They start and stop gently.
+        whole * share * share * (3.0 - 2.0 * share)
+    }
+}
+
+/// Makes the camera of an entity the only active one, and shows it from now on. `false` if it has none.
+pub fn show_camera(world: &mut World, id: EntityId) -> bool {
+    if world.get::<Camera2DControllerComponent>(id).is_none() {
+        return false;
+    }
+    let others = world.query::<Camera2DControllerComponent>().filter(|(other, camera)| camera.active && *other != id);
+    let others: Vec<EntityId> = others.map(|(other, _)| other).collect();
+    for other in others {
+        if let Some(camera) = world.get_mut::<Camera2DControllerComponent>(other) {
+            // It takes back what it published in its next turn, if that is still there.
+            camera.active = false;
+        }
+    }
+    let Some(camera) = world.get_mut::<Camera2DControllerComponent>(id) else { return false };
+    camera.active = true;
+    if let Some(component) = camera.id {
+        Camera2DControllerComponent::finish_publish(world, component);
+    }
+    true
 }
 
 /// Remembers which camera and snap count were last captured so continuity breaks reach a [`Camera2DSnapshot`].
@@ -357,6 +442,71 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn a_fade_goes_from_a_camera_that_still_moves_to_the_active_one() {
+        let mut world = World::new();
+        let mut camera = |x: f32, zoom: f32, active: bool| {
+            let mut camera = Camera2DControllerComponent::new(Camera2D::new(Vec2::new(320.0, 180.0)));
+            (camera.camera.position.x, camera.camera.zoom, camera.active) = (x, zoom, active);
+            let id = world.spawn("Camera");
+            world.add(id, camera).unwrap();
+            id
+        };
+        let (hero, eye) = (camera(0.0, 1.0, false), camera(100.0, 3.0, true));
+        world.initialize_all();
+        let view = Camera2D { position: Vec2::new(0.0, 40.0), ..Camera2D::new(Vec2::new(320.0, 180.0)) };
+        let mut fade = CameraFade2D { from: Some(hero), view, to: eye, share: 0.5 };
+        let shown = |world: &mut World, fade| {
+            world.resources.insert(fade);
+            ActiveCamera2D::shown(world).unwrap().camera
+        };
+        let now = shown(&mut world, fade);
+        assert_eq!((now.position, now.zoom), (Vec2::new(50.0, 0.0), 2.0));
+        world.get_mut::<Camera2DControllerComponent>(hero).unwrap().camera.position.x = 20.0;
+        assert_eq!(shown(&mut world, fade).position, Vec2::new(60.0, 0.0), "the hero walks on");
+        world.destroy(hero);
+        assert_eq!(shown(&mut world, fade).position, Vec2::new(50.0, 20.0), "what was seen last");
+        fade.share = 1.0;
+        assert_eq!(shown(&mut world, fade).position, Vec2::new(100.0, 0.0));
+        (fade.share, fade.to) = (0.5, hero);
+        assert_eq!(shown(&mut world, fade).position, Vec2::new(100.0, 0.0), "it goes to another camera");
+    }
+
+    #[test]
+    fn a_camera_that_is_shown_is_the_only_active_one() {
+        let mut world = World::new();
+        let mut camera = |active: bool| {
+            let id = world.spawn("Camera");
+            let camera = Camera2DControllerComponent::new(Camera2D::new(Vec2::new(320.0, 180.0)));
+            world.add(id, Camera2DControllerComponent { active, ..camera }).unwrap();
+            id
+        };
+        let (hero, eye) = (camera(true), camera(false));
+        world.initialize_all();
+        let shown = |world: &World| world.resources.get::<ActiveCamera2D>().map(|active| active.source.owner);
+        assert_eq!(shown(&world), Some(hero));
+        assert!(show_camera(&mut world, eye));
+        assert_eq!(shown(&world), Some(eye), "at once, and not only after the next turn");
+        world.update(0.1);
+        assert_eq!(shown(&world), Some(eye), "the other one doesn't take it away");
+        assert!(show_camera(&mut world, hero));
+        world.update(0.1);
+        assert_eq!(shown(&world), Some(hero));
+        let nobody = world.spawn("Nobody");
+        assert!(!show_camera(&mut world, nobody));
+        assert_eq!(shown(&world), Some(hero));
+    }
+
+    #[test]
+    fn the_bars_leave_a_wide_view() {
+        let view = Vec2::new(1920.0, 1080.0);
+        let there = Letterbox { share: [0.0, 1.0] };
+        assert!((view.y - 2.0 * there.height(view, 1.0) - 1920.0 / 2.39).abs() < 0.01);
+        assert_eq!(there.height(view, 0.0), 0.0);
+        assert_eq!(there.height(Vec2::new(2400.0, 800.0), 1.0), 0.0, "it is wide enough already");
+        assert_eq!(there.height(Vec2::new(400.0, 1000.0), 1.0), 200.0, "a phone keeps most of it");
+    }
+
+    #[test]
     fn removing_an_older_controller_preserves_its_sibling_view() {
         let mut world = World::new();
         let rig = world.spawn("rig");
@@ -385,6 +535,9 @@ pub fn register_snapshot_codecs(
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
     codecs.resource("horizon.active-camera-2d/1", encode_snapshot_state::<ActiveCamera2D>,
         decode_snapshot_state::<ActiveCamera2D>)?;
+    codecs.resource("horizon.letterbox/1", encode_snapshot_state::<Letterbox>, decode_snapshot_state::<Letterbox>)?;
+    codecs.resource("horizon.camera-fade-2d/1", encode_snapshot_state::<CameraFade2D>,
+        decode_snapshot_state::<CameraFade2D>)?;
     codecs.component("horizon.camera-2d/1", |value: &Camera2DControllerComponent| {
         if value.has_target_provider() {
             return Err("camera has an external target provider".into());

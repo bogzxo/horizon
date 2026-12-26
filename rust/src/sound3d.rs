@@ -55,6 +55,11 @@ impl SoundRequests3D {
         }
     }
 
+    /// Lets go of the sounds at places that were asked for in ticks which nobody saw or heard.
+    pub(crate) fn forget_placed(&mut self) {
+        self.placed.clear();
+    }
+
     #[cfg(test)]
     pub(crate) fn take_placed(&mut self) -> Vec<(AudioSource3D, Vec3)> {
         std::mem::take(&mut self.placed)
