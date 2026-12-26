@@ -2,6 +2,47 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 14, 26 December 2026
+
+### What a game has to change
+
+- **Components and fields have the names that other engines use.** `NaniteMesh3D` is `Mesh3D`, `Ground3D` is `Terrain3D`, `made_of` is `surface`, and the place of an entity is its `position`. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has the whole table. Nothing reads the old names any more, and `hidl check` names the new word when it finds an old one.
+- **A river takes its line from a `Path3D` beside it.** `points`, `widths` and `width` moved there from `River3D`, and `closed` is new.
+- **An entity has several tags:** `tags: [player, hero]` in place of `tag: player`.
+- **The place of an entity stands in the entity alone.** A `Transform2D` or a `Transform3D` component in a scene is refused. An entity in 2D that doesn't move with its parent has `inherit_parent: false`.
+- **A scene that the check refuses is refused by the game too,** in the same words and at the same line. Both read documents with the same reader now. A prefab is called by its file alone, as in `prefabs.coin`, in whatever folder it lies.
+- **What stands in a list or a map of a scene has the type of the field.** What can't become that type is refused when the scene opens. The seed of 2D particles is a number, as in 3D.
+- **Saved states are called snapshots,** in `project.hor` and in the player's option `--snapshots`.
+- **The player ends with 1 after a script fault,** also in a run without a window, so that a build server notices.
+- **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
+- A ragdoll reaches for the ground with its arms. Set `brace_strength: 0` for a character who is dead.
+
+### New
+
+- **`Path3D`** is a curve through a scene for rivers, patrols and platforms. A script asks it for the place so many metres from its start, for the way back and for its length.
+- **One bone mapping** for clips, foot IK, look-at IK, hand IK and ragdolls. It goes by the names of the bones and by their place where the names say nothing, also for characters on four legs. Where it is wrong, a file such as `giant.rig.hor` beside `giant.glb` says it right for all of them at once, and changes the colliders and joint limits of a ragdoll.
+- A game can begin from a marker, and a script asks for every component of a kind.
+- Functions that wait can run beside each other, and a script waits for all of them, for the first or for a limited time.
+- The player has the option `--watch`, which takes over scripts, images, sounds, layouts and models that are saved while a game is played.
+- When the GPU refuses the frames of a game, the window says so in place of staying black.
+
+### Better
+
+- Rain stays on the surface of a lake and leaves its bed dry.
+- What lies below the surface of water is seen once. A block just below it no longer has a second edge, and a post in shallow water has no gap of deep water behind it.
+- Ragdolls get up sooner and don't hang in their old pose while they fall. Nobody who gets up swings an arm faster than a person does.
+- A flash at night lights the ground.
+- Wet stone glitters less, and the rings in puddles run across a street that is seen at a low angle.
+- The shadows of plants that sway no longer jump for a moment.
+- Light probes no longer keep the darkness of a frame that the GPU refused. A project that has it already loses it when its folder `.hex/cache/nanite` is deleted. Its models are prepared again after that.
+- The loading screen counts by work and not by models, and says when shaders are compiled at the first start.
+- A film with a fixed frame time waits until its scene is whole.
+- In text fields, tabs reach to the next tab stop, long code in a sentence wraps, and snippets know their variables and transforms.
+
+### Known faults
+
+- In a small room with light probes, the wall that gets its light last can be nearly black for up to half a minute after the first start.
+
 ## Release 13.1, 26 December 2026
 
 A repair of `Water3D`. A game has nothing to change.
@@ -14,7 +55,7 @@ A repair of `Water3D`. A game has nothing to change.
 
 ### Known faults
 
-- A block just below the surface shows a second edge above itself.
+- A block just below the surface shows a second edge above itself. Release 14 repairs that.
 
 ## Release 13, 26 December 2026
 
