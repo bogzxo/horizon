@@ -651,12 +651,13 @@ fn smoke_before_the_water_lies_over_it() {
 
 /// A cut every metre along x from `from` on, 4 m wide, which goes down by `slope` at each.
 fn stream(from: f32, cuts: usize, speed: f32, slope: impl Fn(f32) -> f32) -> Water {
-    let mut level = 0.0;
+    let (mut level, mut fallen) = (0.0, 0.0_f32);
     let cut = |number: usize| {
         let x = from + number as f32;
         let slope = slope(x);
+        fallen = (fallen + (-slope - 0.07).max(0.0)) * 0.8;
         level += if number > 0 { slope } else { 0.0 };
-        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0 }
+        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0, fallen }
     };
     let river: Vec<Stretch> = (0..cuts).map(cut).collect();
     let lowest = river[cuts - 1].middle.y;

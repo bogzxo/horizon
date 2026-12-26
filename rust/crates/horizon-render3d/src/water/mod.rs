@@ -144,7 +144,8 @@ struct GpuWaters {
     rings_middle: [f32; 2],
     rings_eye: [f32; 2],
     has_rivers: u32,
-    pad: [u32; 3],
+    clock: f32,
+    pad: [u32; 2],
     all: [GpuWater; MOST_WATERS],
 }
 
@@ -924,6 +925,7 @@ impl Lakes {
             rings_middle: seen.middle,
             rings_eye: seen.eye,
             has_rivers: u32::from(shown.iter().any(|water| water.river.is_some())),
+            clock: river::clock(ctx.world.seconds),
             ..Zeroable::zeroed()
         };
         let mut list = vec![];

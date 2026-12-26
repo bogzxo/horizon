@@ -49,9 +49,45 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     by += stands.xy * stiff;
     s.spread = lost * steep * steep + max(stands.z - dot(stands.xy, stands.xy), 0.0) * stiff * stiff;
     s.bend += stands.w * stiff;
-    // From the axes of the river into those of the world.
-    let right = vec2<f32>(-r.along.y, r.along.x);
-    s.by = r.along * (by.x + r.slope) + right * by.y;
+    s.by = into_world(r, by);
+    return s;
+}
+
+/// The slope of a river that leans by `by` along its way and aside from it, over a surface that goes down itself.
+fn into_world(r: Reach, by: vec2<f32>) -> vec2<f32> {
+    // The two angles add up along the way. To the side a steep surface leans as much as a level one.
+    let along = (r.slope + by.x) / max(1.0 - r.slope * by.x, 0.2);
+    return r.along * along + vec2<f32>(-r.along.y, r.along.x) * by.y * sqrt(1.0 + r.slope * r.slope);
+}
+
+/// The sheet of a fall: how much of it is white, how much light that sends back, how its strands lean, and how much of it is still
+/// there at its sides.
+struct Sheet { white: f32, tone: f32, by: vec2<f32>, whole: f32 }
+
+/// What a pattern `metres` wide has there that begins anew every `seconds`.
+fn strands_at(w: Water, r: Reach, metres: f32, seconds: f32, layer: u32, wide: f32) -> vec4<f32> {
+    let place = vec2<f32>(r.aside / metres, (r.since - waters.clock) / seconds);
+    return textureSampleLevel(wave_tables, around_and_around, place, w.table + layer, log2(max(wide * POINTS / metres, 1.0)));
+}
+
+/// Water gets faster as it falls, which draws out what is in it and tears it into strands. The pattern goes by the second in which the
+/// water of a place began its way, so it falls along with the water and gets longer by itself where that gets faster.
+fn sheet_at(w: Water, r: Reach, wide: f32) -> Sheet {
+    let high = max(w.highest, 1.0e-3);
+    // The lip parts the water always at the same places. The times go into `ROUND` in river.rs without a rest.
+    let lip = textureSampleLevel(wave_tables, around_and_around, vec2<f32>(r.aside / 2.9 + 0.13, r.gone / 11.0), w.table, 0.0).y;
+    let curtains = strands_at(w, r, 3.1, 3.2, 0u, wide).y;
+    let strands = strands_at(w, r, 1.1, 1.6, 0u, wide).y;
+    let threads = strands_at(w, r, 0.43, 0.64, 0u, wide).y;
+    let thick = 0.5 + (0.6 * lip + 0.5 * curtains + 0.5 * strands + 0.35 * threads) / high * (0.6 + 0.4 * r.white);
+    let leans = strands_at(w, r, 1.1, 1.6, 1u, wide).xy + 0.8 * strands_at(w, r, 0.43, 0.64, 1u, wide).xy;
+    var s: Sheet;
+    // Thin places let one see what is behind them.
+    s.white = r.white * smoothstep(0.28, 0.74, thick + 0.1 * r.white);
+    // Light gets lost between the strands, and comes back from where they are thick.
+    s.tone = mix(0.42, 1.0, smoothstep(0.25, 1.05, thick));
+    s.by = vec2<f32>(0.2 * leans.y, 0.5 * leans.x) / max(w.slope, 1.0e-4);
+    s.whole = smoothstep(0.0, 0.35, r.rest + 0.3 * (thick - 0.5));
     return s;
 }
 

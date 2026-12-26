@@ -15,6 +15,12 @@ pub const ACROSS: u32 = 8;
 const MOST: usize = 1 << 16;
 /// Seconds after which a layer of ripples begins anew, see stream.wgsl.
 const PERIOD: f64 = 1.6;
+/// After so many seconds [`clock`] begins anew. Each of the times in `sheet_at` in flow.wgsl goes into it without a rest.
+const ROUND: f64 = 64.0;
+/// The slowest that water counts as for the seconds that it has been on its way, in metres a second.
+const SLOWEST: f32 = 0.15;
+/// Metres that water falls until most of it is white.
+const CLEAR_FALL: f32 = 0.22;
 /// Metres over which a river begins and ends where it isn't a lake.
 const FADES: f32 = 0.8;
 
@@ -32,16 +38,19 @@ pub struct GpuCut {
     own: f32,
     white: f32,
     shown: f32,
+    since: f32,
+    pad: [f32; 3],
 }
 
 /// How much of the water is white where it goes down so steeply, or so fast by itself. A meadow has brooks that go down 2 cm on a
-/// metre, and rapids begin at about 8.
+/// metre, and rapids begin at about 8. A fall begins clear at its top, and takes air in on its way down.
 fn breaks(cut: &Stretch) -> f32 {
     let between = |value: f32, from: f32, to: f32| {
         let part = ((value - from) / (to - from)).clamp(0.0, 1.0);
         part * part * (3.0 - 2.0 * part)
     };
-    between(-cut.slope, 0.07, 0.4).max(0.8 * between(cut.speed.abs(), 1.6, 4.5))
+    let has_air = 1.0 - (-cut.fallen / CLEAR_FALL).exp();
+    (between(-cut.slope, 0.07, 0.4) * has_air).max(0.8 * between(cut.runs().abs(), 1.6, 4.5) * has_air.max(1.0 - between(-cut.slope, 0.07, 0.4)))
 }
 
 /// What the shaders know of each cut. Foam goes with the water, so there is some behind each steep piece.
@@ -53,20 +62,26 @@ pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut
         _ => 1.0,
     };
     let (first, last) = (river.first(), river.last());
-    let (mut white, mut gone) = (0.0_f32, 0.0);
+    let (mut white, mut gone, mut since, mut before) = (0.0_f32, 0.0, 0.0, None);
     river.iter().map(move |cut| {
-        let carried = white * (-(cut.gone - gone) / (0.6 + 1.1 * cut.speed.abs())).exp();
+        let runs = cut.runs();
+        let carried = white * (-(cut.gone - gone) / (0.6 + 1.1 * runs.abs())).exp();
+        // Against its way for one that flows back to where it begins.
+        let mean = (runs + before.replace(runs).unwrap_or(runs)) * 0.5;
+        since += (cut.gone - gone) / mean.abs().max(SLOWEST) * if mean < 0.0 { -1.0 } else { 1.0 };
         (white, gone) = (breaks(cut).max(carried), cut.gone);
         GpuCut {
             middle: (cut.middle - position).into(),
             half: cut.half.max(1.0e-3),
             along: cut.along.into(),
-            speed: cut.speed,
+            speed: runs,
             slope: cut.slope.clamp(-4.0, 4.0),
             gone: cut.gone,
             own: cut.own,
             white,
             shown: end(first, cut.gone).min(end(last, length - cut.gone)),
+            since,
+            pad: [0.0; 3],
         }
     })
 }
@@ -77,6 +92,11 @@ pub fn turns(seconds: f64) -> [f32; 3] {
     let time = seconds / PERIOD;
     let number = |time: f64| time.floor().rem_euclid(1024.0) as f32;
     [time.rem_euclid(1.0) as f32, number(time), number(time + 0.5)]
+}
+
+/// The seconds that the patterns of falls go by.
+pub fn clock(seconds: f64) -> f32 {
+    seconds.rem_euclid(ROUND) as f32
 }
 
 /// How far the surface of a river is over the eye, and the metres to it from above. `None` for an eye that isn't over or under it.
@@ -160,18 +180,36 @@ mod tests {
             level += slope(number);
             let own = if number == 0 { own[0] } else if number + 1 == cuts { own[1] } else { 1.0 };
             let middle = Vec3::new(number as f32, level, 0.0);
-            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own }
+            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0 }
         };
         (0..cuts).map(cut).collect()
     }
 
     #[test]
     fn foam_begins_where_it_is_steep_and_goes_out_after_it() {
-        let river = river(30, [1.0; 2], |number| if (10..12).contains(&number) { -0.6 } else { -0.01 });
+        let mut river = river(30, [1.0; 2], |number| if (10..12).contains(&number) { -0.6 } else { -0.01 });
+        // It has hardly fallen yet at the first of the steep cuts.
+        for (number, fallen) in [(10, 0.05), (11, 0.9)] {
+            river[number].fallen = fallen;
+        }
         let white: Vec<_> = cuts_of(&river, Vec3::ZERO).map(|cut| cut.white).collect();
         assert!(white[..10].iter().all(|white| *white < 0.01), "{white:?}");
-        assert!(white[10] == 1.0 && white[11] == 1.0 && white[13] > 0.2 && white[13] < 0.6 && white[25] < 0.01, "{white:?}");
+        assert!((0.1..0.4).contains(&white[10]) && white[11] > 0.95 && white[13] > 0.2 && white[13] < 0.6 && white[25] < 0.01, "{white:?}");
         assert!(white[11..].windows(2).all(|pair| pair[1] <= pair[0]), "{white:?}");
+    }
+
+    /// The pattern of a fall hangs on the second at which its water has come by, so it has to go along as fast as that.
+    #[test]
+    fn a_second_later_the_water_is_as_far_on_as_its_speed() {
+        for back in [1.0, -1.0] {
+            let mut river = river(20, [1.0; 2], |_| -1.0);
+            river.iter_mut().for_each(|cut| cut.speed = (1.0 + 0.3 * cut.gone) * back);
+            let cuts: Vec<_> = cuts_of(&river, Vec3::ZERO).collect();
+            for pair in cuts.windows(2) {
+                let speed = (pair[1].gone - pair[0].gone) / (pair[1].since - pair[0].since);
+                assert!((speed - (pair[0].speed + pair[1].speed) * 0.5).abs() < 1.0e-3 && speed * back > 1.4, "{speed}");
+            }
+        }
     }
 
     #[test]

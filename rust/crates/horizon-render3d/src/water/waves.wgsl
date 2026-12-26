@@ -27,7 +27,7 @@ struct Water {
 struct Waters {
     count: u32, below: u32, over: f32, has_rings: u32,
     rings_middle: vec2<f32>, rings_eye: vec2<f32>,
-    has_rivers: u32, pad_1: u32, pad_2: u32, pad_3: u32,
+    has_rivers: u32, clock: f32, pad_1: u32, pad_2: u32,
     all: array<Water, 8>,
 }
 @group(0) @binding(27) var<uniform> waters: Waters;
