@@ -268,6 +268,8 @@ pub(crate) fn route_with(
         WindowEvent::CursorMoved { position, .. } => {
             input.push_at(time, Input::moved(logical(position.x, position.y)))
         }
+        WindowEvent::CursorEntered { .. } => input.pointer_entered(),
+        WindowEvent::CursorLeft { .. } => input.pointer_left(),
         WindowEvent::MouseInput { state, button, .. } => {
             use winit::event::MouseButton as M;
             let b = match button {
@@ -547,6 +549,33 @@ mod tests {
         e.resize([900, 600], 2.);
         route_input(&cursor(206.), 2., &mut e.input, 2.);
         assert_eq!(e.input.mouse_delta, Vec2::new(3., 0.));
+    }
+    #[test]
+    fn a_pointer_that_left_the_window_is_away_unless_a_button_holds_it() {
+        use winit::event::MouseButton as M;
+        let mut input = InputState::default();
+        let mut send = |event: &WindowEvent| {
+            assert!(route_input(event, 1., &mut input, 0.).handled);
+            (input.is_pointer_away(), input.mouse)
+        };
+        let device_id = DeviceId::dummy();
+        let to = |x| WindowEvent::CursorMoved { device_id, position: PhysicalPosition::new(x, 100.) };
+        let button = |state| WindowEvent::MouseInput { device_id, state, button: M::Left };
+        let left = WindowEvent::CursorLeft { device_id };
+        assert_eq!(send(&to(200.)), (false, Vec2::new(200., 100.)));
+        assert_eq!(send(&left), (true, Vec2::new(200., 100.)));
+        assert!(!send(&to(300.)).0);
+        // A drag goes on outside, and only its end leaves nothing under the pointer.
+        assert!(!send(&button(ElementState::Pressed)).0);
+        assert!(!send(&left).0);
+        assert_eq!(send(&to(-50.)), (false, Vec2::new(-50., 100.)));
+        assert!(send(&button(ElementState::Released)).0);
+        assert!(!send(&to(5.)).0);
+        // One that came back before its end does.
+        send(&button(ElementState::Pressed));
+        send(&left);
+        send(&WindowEvent::CursorEntered { device_id });
+        assert!(!send(&button(ElementState::Released)).0);
     }
     #[test]
     fn control_and_a_click_are_the_right_button_from_the_press_to_the_release() {

@@ -63,6 +63,22 @@ impl TerminalLineColourer for ShellLineColourer {
     }
 }
 
+/// What a pane does for the line typed at its shell's prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellHelp {
+    /// "powershell", "bash" or "cmd", anything else is read like bash.
+    pub kind: String,
+    /// The line is coloured as it is typed.
+    pub colour: bool,
+    /// The word being typed is completed out of a list.
+    pub complete: bool,
+    /// The programs whose words are completed too. They are run to read their help, so there are none for a shell
+    /// whose programs aren't this machine's (a WSL one).
+    pub tools: Vec<String>,
+    /// The commands and files are left to the shell, which PowerShell has a list of its own for.
+    pub tools_only: bool,
+}
+
 /// What the colour of a typed line was worked out from, so it is worked out again only when that changed.
 type Signature = (String, usize, usize, u64, Option<String>);
 
@@ -73,6 +89,8 @@ pub(super) struct LineColour {
     /// What each cell of the typed line is, from where the line starts.
     pub kinds: Vec<LineKind>,
     pub signature: Option<Signature>,
+    /// What [`TerminalWidget::set_shell`] was asked for last.
+    pub help: Option<ShellHelp>,
 }
 
 impl LineColour {
@@ -97,27 +115,26 @@ impl TerminalWidget {
     }
 
     /// Makes the pane a shell's: the line typed at its prompt coloured and the words completed, from one lookup of the
-    /// shell's commands. `kind` is "powershell", "bash" or "cmd" (anything else is read like bash). `tools` turns on
-    /// the words after a tool, which are read by running the tool's help, so it is off for a shell whose tools aren't
-    /// this machine's (a WSL one). `tools_only` leaves the commands and files to the shell, as PowerShell does.
-    /// `colour` and `complete` turn each part on.
-    pub fn set_shell(
-        &mut self,
-        kind: &str,
-        colour: bool,
-        complete: bool,
-        tools: bool,
-        tools_only: bool,
-    ) {
-        let completer = ShellCompleter::new(kind, tools, tools_only);
-        let colourer = colour.then(|| {
-            Box::new(ShellLineColourer::with_lookup(kind, completer.lookup()))
+    /// shell's commands. The lookup is given back, to be told the commands that the shell writes down as it starts.
+    pub fn set_shell(&mut self, help: &ShellHelp) -> Arc<CommandLookup> {
+        let completer = ShellCompleter::new(&help.kind, &help.tools, help.tools_only);
+        let lookup = completer.lookup();
+        let colourer = help.colour.then(|| {
+            Box::new(ShellLineColourer::with_lookup(&help.kind, Arc::clone(&lookup)))
                 as Box<dyn TerminalLineColourer>
         });
         self.set_line_colourer(colourer);
         self.set_completer(
-            complete.then(|| Box::new(completer) as Box<dyn super::TerminalCompleter>),
+            help.complete.then(|| Box::new(completer) as Box<dyn super::TerminalCompleter>),
         );
+        self.overlays.line_colour.help = Some(help.clone());
+        lookup
+    }
+
+    /// What the pane does for its shell's line, `None` before [`set_shell`](Self::set_shell).
+    #[must_use]
+    pub fn shell_help(&self) -> Option<&ShellHelp> {
+        self.overlays.line_colour.help.as_ref()
     }
 
     /// The colour of the typed line, worked out again when the line, where it is or what the colourer knows changed.

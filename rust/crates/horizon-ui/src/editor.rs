@@ -62,7 +62,7 @@ use crate::{Cursor, EventCtx, Paint, Widget};
 use self::find_bar::{FindAction, FindField, FindState};
 pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
-pub use self::links::{GO_TO_DEFINITION, OPEN_ADDRESS};
+pub use self::links::{DEFINITION_BESIDE, GO_TO_DEFINITION, OPEN_ADDRESS};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
     BRACKETS_SEEN, LensHitRect, compute_bracket_pair, compute_bracket_scope,
@@ -4931,7 +4931,9 @@ impl Widget for CodeEditor {
                             ctx.redraw();
                             return;
                         }
-                        if mods.alt && !mods.shift {
+                        // On a name Ctrl and Alt go to its definition beside this text, elsewhere they add a caret as Alt does.
+                        let leads = p.button == MouseButton::Left && self.press_link(p.position, mods);
+                        if mods.alt && !mods.shift && !leads {
                             self.doc.add_caret(pos);
                             self.drag_anchor = Some(pos);
                             self.caret_visible = true;
@@ -4953,9 +4955,6 @@ impl Widget for CodeEditor {
                         self.last_click_time = event.time;
                         self.last_click_pos = p.position;
                         self.drag_word = None;
-                        if p.button == MouseButton::Left {
-                            self.press_link(p.position, mods);
-                        }
 
                         match self.click_count {
                             2 => {

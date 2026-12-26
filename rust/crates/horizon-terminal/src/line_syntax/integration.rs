@@ -1,5 +1,6 @@
 //! Shell integration, the marks (OSC 133) and the folder (OSC 7, or ConEmu's 9;9) a shell says when it is given a
-//! script for it as it starts, never written into anybody's profile. `TerminalIntegration` of the C#.
+//! script for it as it starts, never written into anybody's profile. The scripts are [`SCRIPTS`], and whoever starts
+//! shells writes them into a folder of its own.
 //!
 //! cmd has no script: it says its marks and its folder through the `PROMPT` variable it is started with (its `$e` is
 //! an escape), and it can't say where a command's output starts or how it ended, so those are worked out round it
@@ -12,6 +13,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::profiles::{ProfileKind, TerminalProfile};
+
+/// The scripts, each with its name in the folder that [`Scripts`] looks in.
+pub const SCRIPTS: [(&str, &str); 7] = [
+    ("integration.ps1", include_str!("../../shell/integration.ps1")),
+    ("integration.bash", include_str!("../../shell/integration.bash")),
+    ("integration.fish", include_str!("../../shell/integration.fish")),
+    ("integration.zsh", include_str!("../../shell/integration.zsh")),
+    ("zsh/.zprofile", include_str!("../../shell/zsh/.zprofile")),
+    ("zsh/.zshenv", include_str!("../../shell/zsh/.zshenv")),
+    ("zsh/.zshrc", include_str!("../../shell/zsh/.zshrc")),
+];
 
 /// Which shell a profile starts, for its script and the commands it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +38,7 @@ pub enum ShellKind {
 }
 
 impl ShellKind {
-    /// The name the C# gave it and [`CommandLookup`](crate::intellisense::shell::CommandLookup) and
+    /// The name [`CommandLookup`](crate::intellisense::shell::CommandLookup) and
     /// [`ShellLine`](crate::intellisense::shell::ShellLine) take as their `kind`: "powershell", "bash", "cmd", "zsh",
     /// "fish", and "" for [`ShellKind::Other`].
     #[must_use]
@@ -91,14 +103,10 @@ fn program_of(command: &str) -> &str {
 
 /// What the machine says that the environment of a profile's process is made of. The caller reads it (the process
 /// environment, whether a folder is there) and this decides, so nothing here asks the operating system.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct IntegrationInputs<'a> {
-    /// Whether the terminal is on Windows, which a Unix shell's script is told (`DUSK_HOST`) to know what paths to say.
-    pub windows: bool,
     /// The `PROMPT` the machine has, `None` for none.
     pub prompt: Option<&'a str>,
-    /// The `PATH` the process would have, for cmd's to put the scripts' folder in front of.
-    pub path: Option<&'a str>,
     /// The `ZDOTDIR` the machine has, which zsh is told the user's own is.
     pub zdotdir: Option<&'a str>,
     /// The `WSLENV` the machine has.
@@ -107,23 +115,6 @@ pub struct IntegrationInputs<'a> {
     pub scripts: Option<&'a str>,
     /// Whether the scripts' `zsh` folder is there.
     pub zsh_scripts: bool,
-}
-
-impl IntegrationInputs<'_> {
-    /// Inputs for a machine that says nothing: no prompt, no `PATH`, no scripts, so only what a profile's own
-    /// identity decides is in the environment.
-    #[must_use]
-    pub const fn bare(windows: bool) -> Self {
-        Self {
-            windows,
-            prompt: None,
-            path: None,
-            zdotdir: None,
-            wslenv: None,
-            scripts: None,
-            zsh_scripts: false,
-        }
-    }
 }
 
 /// cmd's prompt with the marks round it and the folder said, whatever `PROMPT` the machine had (`$P$G`, the usual
@@ -136,8 +127,8 @@ pub fn cmd_prompt(prompt: Option<&str>) -> String {
 }
 
 /// What a profile's process is started with on top of the machine's environment: the file the shell writes what
-/// commands it has into (`DUSK_COMMANDS_FILE`, passed through to WSL), cmd's prompt with its marks and the folder of
-/// the scripts on its `PATH`, the Unix shells' `DUSK_HOST`, zsh's `ZDOTDIR`. Nothing when `enabled` is false.
+/// commands it has into (`HORIZON_COMMANDS_FILE`, passed through to WSL), cmd's prompt with its marks, zsh's `ZDOTDIR`.
+/// Nothing when `enabled` is false.
 #[must_use]
 pub fn integration_environment(
     profile: &TerminalProfile,
@@ -153,13 +144,6 @@ pub fn integration_environment(
     let kind = shell_kind_of(profile);
     if kind == ShellKind::Cmd {
         environment.insert("PROMPT".to_owned(), cmd_prompt(inputs.prompt));
-        if let Some(scripts) = inputs.scripts {
-            let separator = if inputs.windows { ';' } else { ':' };
-            environment.insert(
-                "PATH".to_owned(),
-                format!("{scripts}{separator}{}", inputs.path.unwrap_or_default()),
-            );
-        }
     }
 
     // zsh reads its dotfiles from ZDOTDIR, which is the integration's, and the user's own one is passed along for it to read
@@ -168,38 +152,22 @@ pub fn integration_environment(
             let folder = Path::new(scripts).join("zsh");
             environment.insert("ZDOTDIR".to_owned(), folder.to_string_lossy().into_owned());
             environment.insert(
-                "DUSK_USER_ZDOTDIR".to_owned(),
+                "HORIZON_USER_ZDOTDIR".to_owned(),
                 inputs.zdotdir.unwrap_or_default().to_owned(),
             );
         }
     }
 
-    // Which side the terminal is on, for the dawn command of the Unix shells' scripts: a Windows terminal wants a
-    // Windows path (a WSL distribution's shell, Git Bash's), one on Linux or a Mac the path as it is
-    let mut to_wsl: Vec<&str> = Vec::new();
-    let unix_shell = matches!(kind, ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish);
-    if unix_shell {
-        let host = if inputs.windows { "windows" } else { "unix" };
-        environment.insert("DUSK_HOST".to_owned(), host.to_owned());
-        to_wsl.push("DUSK_HOST");
-    }
-
-    if let Some(file) = commands_file {
-        if unix_shell || kind == ShellKind::PowerShell {
-            environment.insert("DUSK_COMMANDS_FILE".to_owned(), file.replace('\\', "/"));
-            to_wsl.push("DUSK_COMMANDS_FILE/p");
+    let writes = matches!(kind, ShellKind::PowerShell | ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish);
+    if let Some(file) = commands_file.filter(|_| writes) {
+        environment.insert("HORIZON_COMMANDS_FILE".to_owned(), file.replace('\\', "/"));
+        if profile.is_wsl() {
+            let passed = inputs.wslenv.filter(|passed| !passed.is_empty()).map(|passed| format!("{passed}:"));
+            environment.insert(
+                "WSLENV".to_owned(),
+                format!("{}HORIZON_COMMANDS_FILE/p", passed.unwrap_or_default()),
+            );
         }
-    }
-
-    if profile.is_wsl() && !to_wsl.is_empty() {
-        let passed = inputs.wslenv.unwrap_or_default();
-        let joined = to_wsl.join(":");
-        let value = if passed.is_empty() {
-            joined
-        } else {
-            format!("{passed}:{joined}")
-        };
-        environment.insert("WSLENV".to_owned(), value);
     }
 
     environment
@@ -209,8 +177,8 @@ pub fn integration_environment(
 /// the profile's id with what isn't an ASCII letter or digit made `_`. An id past 80 characters (an application
 /// profile can encode a path in it) is named by a hash of it instead, to keep the name short.
 ///
-/// The hash is FNV-1a over the id's UTF-8 bytes, 16 hex digits: the C# uses SHA-256, which would be a dependency
-/// for a name nobody reads. It names the same file every time, which is all that is asked of it.
+/// The hash is FNV-1a over the id's UTF-8 bytes, 16 hex digits. It names the same file every time, which is all
+/// that is asked of it.
 #[must_use]
 pub fn commands_file(profile: &TerminalProfile, user_folder: &str) -> String {
     let name = if profile.id.chars().count() > 80 {
@@ -243,7 +211,7 @@ pub fn commands_file(profile: &TerminalProfile, user_folder: &str) -> String {
 /// file being touched here: `exists` answers whether a file is there (the caller's `Path::is_file`, or a fixture).
 #[derive(Clone, Copy)]
 pub struct Scripts<'a> {
-    /// The folder of the shell scripts (`dusk.ps1`, `dusk.bash`, `dusk.fish`, `dusk.zsh`, `zsh/`).
+    /// The folder that [`SCRIPTS`] were written into.
     pub folder: &'a str,
     /// Whether the terminal is on Windows, which Git Bash's path to a script needs written the Unix way for.
     pub windows: bool,
@@ -280,14 +248,14 @@ pub fn missing_marks_reason(
         return None;
     }
     let script = match kind {
-        ShellKind::PowerShell => "dusk.ps1",
-        ShellKind::Bash => "dusk.bash",
+        ShellKind::PowerShell => "integration.ps1",
+        ShellKind::Bash => "integration.bash",
         ShellKind::Zsh => "zsh/.zshrc",
-        ShellKind::Fish => "dusk.fish",
+        ShellKind::Fish => "integration.fish",
         ShellKind::Cmd | ShellKind::Other => return Some("this shell has no integration"),
     };
     let missing = !scripts.has(script)
-        || (kind == ShellKind::Zsh && !(scripts.has("zsh/.zshenv") && scripts.has("dusk.zsh")));
+        || (kind == ShellKind::Zsh && !(scripts.has("zsh/.zshenv") && scripts.has("integration.zsh")));
     missing.then_some("the shell integration scripts are missing")
 }
 
@@ -310,47 +278,30 @@ pub fn wsl_path(path: &str) -> String {
     format!("/mnt{}", msys_path(path))
 }
 
-/// Whether a PowerShell command line gives its own policy, `-ExecutionPolicy` or how PowerShell lets it be cut
-/// short (`-ep`, `-ex`, `-exec`), with `-` or `/`.
-fn has_execution_policy(command: &str) -> bool {
-    command.split_whitespace().any(|word| {
-        let Some(name) = word.strip_prefix(['-', '/']) else {
-            return false;
-        };
-        let name = name.to_ascii_lowercase();
-        name == "ep" || (name.starts_with("ex") && name.chars().all(|c| c.is_ascii_lowercase()))
-    })
-}
-
 /// The command line a profile is started with to say its marks, its own when its shell has no script (or the script
-/// is not there). Nothing is run: the line is the plan, the host starts it. `ExecutionPolicy Bypass` is for that
-/// process only and writes no policy anywhere; one the profile already picks is left alone.
+/// is not there). Nothing is run: the line is the plan, the host starts it. PowerShell reads the text of its script and
+/// not the file as a script, so its execution policy stays what it is for everything that is run in the shell. Where
+/// that isn't allowed the shell starts as it would without.
 #[must_use]
 pub fn launch_command(profile: &TerminalProfile, scripts: &Scripts<'_>) -> String {
     let command = profile.command.as_str();
     match shell_kind_of(profile) {
         ShellKind::PowerShell => {
-            if !scripts.has("dusk.ps1") {
+            if !scripts.has("integration.ps1") {
                 return command.to_owned();
             }
-            let script = scripts.path("dusk.ps1");
-            let policy = if has_execution_policy(command) {
-                ""
-            } else {
-                " -ExecutionPolicy Bypass"
-            };
+            let script = scripts.path("integration.ps1").replace('\'', "''");
             format!(
-                "{command}{policy} -NoExit -Command \". '{}'\"",
-                script.replace('\'', "''")
+                "{command} -NoExit -Command \"try {{ . ([ScriptBlock]::Create([IO.File]::ReadAllText('{script}'))) }} catch {{ }}\""
             )
         }
         ShellKind::Bash => {
-            if !scripts.has("dusk.bash") {
+            if !scripts.has("integration.bash") {
                 return command.to_owned();
             }
-            let script = scripts.path("dusk.bash");
+            let script = scripts.path("integration.bash");
             if profile.is_wsl() {
-                return format!("{command} -- bash --init-file '{}' -i", wsl_path(&script));
+                return format!("{command} -- bash --init-file \"{}\" -i", wsl_path(&script));
             }
             // Git Bash's own login is read by the script, a second --login would skip it
             let shell = command.replace(" --login", "").replace(" -i", "");
@@ -360,13 +311,13 @@ pub fn launch_command(profile: &TerminalProfile, scripts: &Scripts<'_>) -> Strin
             } else {
                 script
             };
-            format!("{shell} --init-file '{script}' -i")
+            format!("{shell} --init-file \"{script}\" -i")
         }
         ShellKind::Fish => {
-            if !scripts.has("dusk.fish") {
+            if !scripts.has("integration.fish") {
                 return command.to_owned();
             }
-            let script = scripts.path("dusk.fish");
+            let script = scripts.path("integration.fish");
             format!(
                 "{command} --init-command \"source '{}'\"",
                 script.replace('\'', "\\'")

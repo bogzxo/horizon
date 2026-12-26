@@ -1,5 +1,5 @@
-//! A click with Ctrl, on a Mac with Command, opens the address in the text or goes to where a name comes from. What it
-//! would lead to is underlined as long as the key is held.
+//! A click with Ctrl, on a Mac with Command, opens the address in the text or goes to where a name comes from. With Alt
+//! as well that comes up beside this text. What it would lead to is underlined as long as the key is held.
 
 use horizon_core::{Rect, Vec2};
 use horizon_graphics::Canvas;
@@ -15,6 +15,8 @@ use crate::editor_services::TextRange;
 
 /// The action of such a click on a name. The caret is in the name then.
 pub const GO_TO_DEFINITION: &str = "code.definition";
+/// The same with Alt, for a definition beside this text.
+pub const DEFINITION_BESIDE: &str = "code.definition_beside";
 /// How the action of such a click on an address begins. The address follows, in Markdown also the one of a file beside
 /// this one.
 pub const OPEN_ADDRESS: &str = "code.open:";
@@ -27,11 +29,13 @@ pub(super) struct CodeLink {
     range: TextRange,
     /// `None` for a name.
     address: Option<String>,
+    beside: bool,
 }
 
 impl CodeLink {
     pub(super) fn action(self) -> String {
-        self.address.map_or_else(|| GO_TO_DEFINITION.to_owned(), |address| format!("{OPEN_ADDRESS}{address}"))
+        let definition = if self.beside { DEFINITION_BESIDE } else { GO_TO_DEFINITION };
+        self.address.map_or_else(|| definition.to_owned(), |address| format!("{OPEN_ADDRESS}{address}"))
     }
 }
 
@@ -57,13 +61,13 @@ fn address_at(line: &str, column: usize, markdown: bool) -> Option<(usize, usize
 }
 
 impl CodeEditor {
-    fn link_at(&self, point: Vec2) -> Option<CodeLink> {
+    fn link_at(&self, point: Vec2, beside: bool) -> Option<CodeLink> {
         let at = self.text_position_over(point)?;
         let line = self.doc.line_at(at.line);
         let markdown = self.is_markdown();
         if let Some((from, to, address)) = address_at(line, at.column, markdown) {
             let range = TextRange::new(TextPosition::new(at.line, from), TextPosition::new(at.line, to));
-            return Some(CodeLink { range, address: Some(address) });
+            return Some(CodeLink { range, address: Some(address), beside });
         }
         let data = matches!(
             self.language,
@@ -82,26 +86,28 @@ impl CodeEditor {
             Some(SyntaxKind::Text) => !imports,
             _ => line[start..].starts_with(|ch: char| ch.is_ascii_digit()),
         };
-        (!leads_nowhere).then_some(CodeLink { range, address: None })
+        (!leads_nowhere).then_some(CodeLink { range, address: None, beside })
     }
 
     /// Whether another part of the text is underlined now that the pointer is at `point` with these keys held.
     pub(super) fn follow_link(&mut self, point: Vec2, held: Modifiers) -> bool {
-        let link = if held.primary() && !held.shift && !held.alt { self.link_at(point) } else { None };
+        let link = if held.primary() && !held.shift { self.link_at(point, held.alt) } else { None };
         let changed = link != self.link;
         self.link = link;
         changed
     }
 
-    pub(super) fn press_link(&mut self, point: Vec2, held: Modifiers) {
+    /// Whether something there leads somewhere with these keys held.
+    pub(super) fn press_link(&mut self, point: Vec2, held: Modifiers) -> bool {
         self.follow_link(point, held);
         self.pressed_link.clone_from(&self.link);
+        self.pressed_link.is_some()
     }
 
     /// The button is up again. What the click leads to, if it was one and not the beginning of a selection.
     pub(super) fn release_link(&mut self, point: Vec2) -> Option<String> {
         let pressed = self.pressed_link.take()?;
-        let same = !self.doc.has_selection() && self.link_at(point).as_ref() == Some(&pressed);
+        let same = !self.doc.has_selection() && self.link_at(point, pressed.beside).as_ref() == Some(&pressed);
         self.link = None;
         same.then(|| pressed.action())
     }
@@ -179,6 +185,9 @@ mod tests {
         assert_eq!(click(rust, Language::Rust, "one", Modifiers::default()), None, "without the key");
         let with_shift = Modifiers { shift: true, ..held() };
         assert_eq!(click(rust, Language::Rust, "one", with_shift), None);
+        let with_alt = Modifiers { alt: true, ..held() };
+        assert_eq!(click(rust, Language::Rust, "one", with_alt).as_deref(), Some(DEFINITION_BESIDE));
+        assert_eq!(click(rust, Language::Rust, "https", with_alt), address, "an address is the same with Alt");
 
         let page = "See [the guide](docs/guide.md) and more.";
         assert_eq!(click(page, Language::Markdown, "docs", held()).as_deref(), Some("code.open:docs/guide.md"));

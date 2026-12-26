@@ -1,4 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
+use std::ffi::{OsStr, OsString};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +28,8 @@ pub struct TerminalProcessConfig {
     pub env: Vec<(String, Option<String>)>,
     pub cols: u16,
     pub rows: u16,
+    /// The row and the column of the cursor on the screen that shows the program, from 0. Windows goes on writing there.
+    pub cursor: (usize, usize),
 }
 
 impl Default for TerminalProcessConfig {
@@ -33,6 +41,7 @@ impl Default for TerminalProcessConfig {
             env: Vec::new(),
             cols: 80,
             rows: 24,
+            cursor: (0, 0),
         }
     }
 }
@@ -285,6 +294,35 @@ impl<T> BoundedQueue<T> {
     }
 }
 
+/// Where a shell looks for programs: in the folders that this program has from whoever started it, such as an
+/// environment of Python that is active, then in those that were installed since, and last beside this program, so that
+/// what comes with it can be called by its name.
+#[cfg(not(target_arch = "wasm32"))]
+fn search_path(
+    own: Option<&OsStr>,
+    installed: Option<&OsStr>,
+    beside: Option<&Path>,
+) -> Option<OsString> {
+    let name = |folder: &Path| {
+        let name = folder.to_string_lossy();
+        let name = name.trim_end_matches(std::path::is_separator);
+        if cfg!(windows) {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut known = HashSet::new();
+    let folders = own
+        .into_iter()
+        .chain(installed)
+        .flat_map(std::env::split_paths)
+        .chain(beside.map(Path::to_path_buf));
+    let folders =
+        folders.filter(|folder| !folder.as_os_str().is_empty() && known.insert(name(folder)));
+    std::env::join_paths(folders.collect::<Vec<_>>()).ok()
+}
+
 /// Native PTY-backed terminal process. Spawn is explicit; no shell is launched by this module.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PtyTerminalProcess {
@@ -314,6 +352,15 @@ impl PtyTerminalProcess {
         if let Some(cwd) = &config.cwd {
             cmd.cwd(cwd);
         }
+        let own = std::env::var_os("PATH");
+        let program = std::env::current_exe().ok();
+        if let Some(path) = search_path(
+            own.as_deref(),
+            cmd.get_env("PATH"),
+            program.as_deref().and_then(Path::parent),
+        ) {
+            cmd.env("PATH", path);
+        }
         for (k, v) in &config.env {
             match v {
                 Some(v) => cmd.env(k, v),
@@ -339,10 +386,15 @@ impl PtyTerminalProcess {
         let bridge = InMemoryTerminalBridge::new(4096, 256);
         let shutdown = Arc::new(AtomicBool::new(false));
         let reading = Arc::new(Reading::default());
+        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
+        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let bridge_for_reader = bridge.clone();
         let shutdown_for_reader = Arc::clone(&shutdown);
         let reading_for_reader = Arc::clone(&reading);
+        let answers = cfg!(windows).then(|| (writer_tx.clone(), config.cursor));
         thread::spawn(move || {
+            let reader = FirstQuestions { reader, answers, read: 0 };
             read_loop(
                 reader,
                 bridge_for_reader,
@@ -351,9 +403,6 @@ impl PtyTerminalProcess {
             );
         });
 
-        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
-        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
-        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let bridge_for_writer = bridge.clone();
         let mut writer = writer;
         let writer_shutdown = Arc::clone(&shutdown);
@@ -561,9 +610,57 @@ impl Drop for PtyTerminalProcess {
     }
 }
 
+/// Answers what the console of Windows asks before it shows anything of a program: where the cursor is, and what this
+/// terminal can do.
+///
+/// It waits about a second for that. The answer about the cursor that comes later is taken for the key F3, after which
+/// PowerShell swallows the next letter. The pane can take longer than that to be drawn for the first time on a busy PC,
+/// so the thread that reads answers, and the pane never sees the questions.
+#[cfg(not(target_arch = "wasm32"))]
+struct FirstQuestions {
+    reader: Box<dyn Read + Send>,
+    /// Where answers go and where the cursor is, until the questions came.
+    answers: Option<(mpsc::Sender<Vec<u8>>, (usize, usize))>,
+    /// How much came without them.
+    read: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Read for FirstQuestions {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        /// They are among the first bytes. Later ones are what a program wrote.
+        const EARLY: usize = 64;
+        loop {
+            let size = self.reader.read(buf)?;
+            let Some((to, (row, column))) = self.answers.as_ref().filter(|_| size > 0) else {
+                return Ok(size);
+            };
+            let cursor = (&b"\x1b[6n"[..], crate::vt_queries::cpr_reply(*row, *column, false));
+            let terminal = (&b"\x1b[c"[..], crate::vt_queries::da1_reply().to_owned());
+            let mut left = size;
+            for (question, answer) in [cursor, terminal] {
+                let early = left.min(EARLY);
+                if let Some(at) = buf[..early].windows(question.len()).position(|bytes| bytes == question) {
+                    buf.copy_within(at + question.len()..left, at);
+                    left -= question.len();
+                    let _ = to.send(answer.into_bytes());
+                }
+            }
+            self.read += size;
+            if left < size || self.read >= EARLY {
+                self.answers = None;
+            }
+            // No byte at all would mean that the program has ended.
+            if left > 0 {
+                return Ok(left);
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_loop(
-    mut reader: Box<dyn Read + Send>,
+    mut reader: impl Read,
     bridge: InMemoryTerminalBridge,
     shutdown: Arc<AtomicBool>,
     reading: Arc<Reading>,
@@ -590,4 +687,140 @@ fn read_loop(
         }
     }
     reading.done.store(true, Ordering::Relaxed);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_finds_what_whoever_started_this_program_finds() {
+        let join = |folders: &[&str]| std::env::join_paths(folders).expect("folders");
+        let own = join(&["/active/bin", "/usr/bin", "/tools/"]);
+        let installed = join(&["/usr/bin", "/tools", "/new/bin"]);
+        let path =
+            search_path(Some(&own), Some(&installed), Some(Path::new("/hex"))).expect("a path");
+        assert_eq!(
+            path,
+            join(&["/active/bin", "/usr/bin", "/tools/", "/new/bin", "/hex"])
+        );
+        // Nothing stands twice, also when this program is found already.
+        assert_eq!(
+            search_path(Some(&own), None, Some(Path::new("/tools"))).expect("a path"),
+            own
+        );
+        assert_eq!(
+            search_path(None, None, Some(Path::new("/hex"))).expect("a path"),
+            "/hex"
+        );
+    }
+
+    /// What comes from a pty, in the pieces it comes in.
+    struct Pieces(Vec<&'static [u8]>);
+
+    impl Read for Pieces {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let piece = self.0.remove(0);
+            buf[..piece.len()].copy_from_slice(piece);
+            Ok(piece.len())
+        }
+    }
+
+    #[test]
+    fn the_first_questions_of_the_console_are_answered_where_they_are_read() {
+        let read = |pieces: &[&'static [u8]]| {
+            let (to, answers) = mpsc::channel();
+            let mut reader = FirstQuestions {
+                reader: Box::new(Pieces(pieces.to_vec())),
+                answers: Some((to, (4, 2))),
+                read: 0,
+            };
+            let (mut shown, mut buf) = (String::new(), [0; 256]);
+            loop {
+                let size = reader.read(&mut buf).expect("bytes");
+                if size == 0 {
+                    break;
+                }
+                shown += std::str::from_utf8(&buf[..size]).expect("text");
+            }
+            drop(reader);
+            (shown, String::from_utf8(answers.iter().flatten().collect()).expect("text"))
+        };
+        let begins: &[u8] = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h";
+        let both = "\x1b[5;3R\x1b[?62;22c";
+        assert_eq!(read(&[begins, b"> "]), ("\x1b[1t\x1b[?1004h> ".to_owned(), both.to_owned()));
+        assert_eq!(read(&[b"\x1b[6n\x1b[c", b"> "]), ("> ".to_owned(), both.to_owned()), "nothing else came with them");
+        // The pane answers a program that asks later.
+        let long = [&b"0123456789012345678901234567890123456789012345678901234567890123"[..], b"\x1b[6n"];
+        assert_eq!(read(&long).1, "");
+        assert_eq!(read(&[begins, b"\x1b[6n"]), ("\x1b[1t\x1b[?1004h\x1b[6n".to_owned(), both.to_owned()));
+    }
+
+    /// The first letter was lost when the pane was drawn for the first time more than a second after its shell had begun.
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_whose_pane_comes_late_gets_the_first_letter() {
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: "powershell.exe".to_owned(),
+            args: vec!["-NoLogo".to_owned(), "-NoProfile".to_owned()],
+            cwd: Some(std::env::temp_dir()),
+            ..Default::default()
+        })
+        .expect("a shell");
+        thread::sleep(Duration::from_secs(2));
+
+        let (mut screen, end) = (crate::Terminal::new(80, 24), Instant::now() + Duration::from_secs(40));
+        let mut shows = |wanted: &str| {
+            while !screen.text().contains(wanted) {
+                assert!(Instant::now() < end, "no {wanted:?} in {}", screen.text());
+                for bytes in process.bridge().drain_output() {
+                    screen.feed(&bytes);
+                }
+                let answers = screen.take_responses();
+                if !answers.is_empty() {
+                    process.send_input(answers.as_bytes()).expect("a shell that reads");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        shows(">");
+        for letter in b"print" {
+            process.send_input(&[*letter]).expect("a shell that reads");
+        }
+        shows("> print");
+    }
+
+    #[test]
+    fn a_program_beside_this_one_is_called_by_its_name() {
+        let program = std::env::current_exe().expect("this program");
+        let name = program.file_name().expect("a name").to_string_lossy();
+        let (shell, switch, line) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                "/c",
+                format!("where /q {name} && echo it is there"),
+            )
+        } else {
+            (
+                "/bin/sh",
+                "-c",
+                format!("command -v {name} > /dev/null && echo it is there"),
+            )
+        };
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: shell.to_owned(),
+            args: vec![switch.to_owned(), line],
+            ..Default::default()
+        })
+        .expect("a shell");
+        let (mut said, end) = (Vec::new(), Instant::now() + Duration::from_secs(20));
+        while !String::from_utf8_lossy(&said).contains("it is there") {
+            assert!(Instant::now() < end, "{}", String::from_utf8_lossy(&said));
+            said.extend(process.bridge().drain_output().concat());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
