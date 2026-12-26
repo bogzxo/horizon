@@ -16,10 +16,12 @@ mod carry;
 #[cfg(not(target_arch = "wasm32"))]
 mod fbx;
 mod gltf;
+mod place;
 mod thin;
 
 pub use body::{Body, Finger, Role, Side};
 pub use carry::{Carry, Way, carry_over};
+pub use place::{hang_together, known_by_place};
 
 /// More than any figure has.
 pub const MOST_JOINTS: usize = 4096;
@@ -42,6 +44,9 @@ pub enum MotionError {
     /// The figure isn't built like a person, or the names of its bones say nothing.
     #[error("these bones are not known: {}", missing.iter().map(|role| role.says()).collect::<Vec<_>>().join(", "))]
     Unknown { missing: Vec<Role> },
+    /// All its parts are known, but it isn't built like a person.
+    #[error("it goes on four legs, and clips made for two don't fit it. Its own clips play as they are")]
+    FourLegs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

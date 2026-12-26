@@ -30,8 +30,8 @@ use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
-/// ground as well as feet.
-pub(super) const CARRIED: u32 = 2;
+/// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it.
+pub(super) const CARRIED: u32 = 3;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
@@ -255,6 +255,8 @@ pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn Impor
         ..ImportedModel::default()
     });
     let own = read.body_of(&to.rig);
+    // The same is wrong with many of them at once if the figure itself isn't known.
+    let mut missing: Vec<(String, Vec<&str>)> = vec![];
     // Many clips can be in one file.
     let mut open: HashMap<&str, Result<Motion, String>> = HashMap::new();
     for clip in &read.clips {
@@ -275,8 +277,15 @@ pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn Impor
                 model.clips.retain(|own| own.name != made.name);
                 model.clips.push(made);
             }
-            Err(message) => model.warnings.push(format!("The clip {} is missing: {message}.", clip.name)),
+            Err(message) => match missing.iter_mut().find(|(other, _)| *other == message) {
+                Some((_, names)) => names.push(&clip.name),
+                None => missing.push((message, vec![&clip.name])),
+            },
         }
+    }
+    for (message, names) in missing {
+        let which = if let [name] = names[..] { format!("The clip {name} is") } else { format!("The clips {} are", names.join(", ")) };
+        model.warnings.push(format!("{which} missing: {message}."));
     }
 }
 

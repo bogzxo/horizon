@@ -163,6 +163,10 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
             return Err(MotionError::Unknown { missing });
         }
     }
+    // The hands of a person would wave where it has its front legs.
+    if body.has_four_legs(&from.rig) != own.has_four_legs(&to.rig) {
+        return Err(MotionError::FourLegs);
+    }
     let odd = |message: &str| MotionError::Damaged { name: clip.name.clone(), message: message.into() };
     let flat = || odd("one of the two figures has no legs that one could measure");
     let (to, rest) = (&to.rig, &to.stance);

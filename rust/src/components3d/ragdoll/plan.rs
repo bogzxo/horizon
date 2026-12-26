@@ -3,6 +3,9 @@
 
 use glam::{Affine3A, Quat, Vec3};
 
+use horizon_motion::{Role, Side};
+
+use crate::components3d::Anatomy;
 use crate::physics3d::{Bend3D, RagdollPart3D};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 
@@ -55,6 +58,8 @@ pub struct Plan {
     pub head: Option<u32>,
     /// The two thighs, and how far they lean from each other at most, in radians.
     pub thighs: Option<([u8; 2], f32)>,
+    /// The upper arms, and the forearm on each of them. Nobody on four legs has any.
+    pub arms: [Option<(u8, Option<u8>)>; 2],
 }
 
 /// What a bone is, as far as its name says.
@@ -117,6 +122,48 @@ impl Limb {
             limbs.push(limb);
         }
         limbs
+    }
+
+    /// What all of them are to the body, and by their names where it says nothing. The second says which lie between two parts
+    /// of an arm or a leg and go along with the upper one, as the halves do that Rigify makes.
+    pub fn known(rig: &Rig, anatomy: &Anatomy) -> (Vec<Self>, Vec<bool>) {
+        let mut limbs = Self::all(rig);
+        if let Some(hips) = anatomy.joint(Role::Hips) {
+            limbs.iter_mut().enumerate().filter(|(at, limb)| *at != hips && **limb == Self::Hips).for_each(|(_, limb)| *limb = Self::Other);
+        }
+        for (role, joint) in &anatomy.body.joints {
+            limbs[*joint as usize] = match role {
+                Role::Hips => Self::Hips,
+                Role::Spine(_) => Self::Spine,
+                Role::Neck(_) => Self::Neck,
+                Role::Head => Self::Head,
+                Role::Clavicle(_) => Self::Collar,
+                Role::UpperArm(_) => Self::UpperArm,
+                Role::LowerArm(_) => Self::Forearm,
+                Role::Hand(_) => Self::Hand,
+                Role::UpperLeg(_) => Self::Thigh,
+                Role::LowerLeg(_) => Self::Shin,
+                Role::Foot(_) => Self::Foot,
+                Role::Finger(..) | Role::Toes(_) => continue,
+            };
+        }
+        let mut along = vec![false; limbs.len()];
+        for side in [Side::Left, Side::Right] {
+            for (above, below) in [
+                (Role::Clavicle(side), Role::UpperArm(side)),
+                (Role::UpperArm(side), Role::LowerArm(side)),
+                (Role::LowerArm(side), Role::Hand(side)),
+                (Role::UpperLeg(side), Role::LowerLeg(side)),
+                (Role::LowerLeg(side), Role::Foot(side)),
+            ] {
+                let (Some(above), Some(below)) = (anatomy.joint(above), anatomy.joint(below)) else { continue };
+                let up = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
+                for joint in std::iter::successors(up(below), |joint| up(*joint)).take_while(|joint| *joint > above) {
+                    along[joint] = true;
+                }
+            }
+        }
+        (limbs, along)
     }
 
     /// Of a hundred kilograms of somebody, how many are in it, on both sides together.
@@ -227,8 +274,8 @@ impl Room {
 }
 
 impl Plan {
-    pub fn of(rig: &Rig) -> Self {
-        let none = Self { parts: vec![], front: Vec3::NEG_Z, head: None, thighs: None };
+    pub fn of(rig: &Rig, anatomy: &Anatomy) -> Self {
+        let none = Self { parts: vec![], front: anatomy.front, head: None, thighs: None, arms: [None; 2] };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -240,7 +287,8 @@ impl Plan {
                 own[bone.joint as usize].take(place.transform_point3(Vec3::select(far, bone.high, bone.low)));
             }
         }
-        let helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
+        let mut helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
+        anatomy.body.joints.values().for_each(|joint| helps[*joint as usize] = false);
         let mut below: Vec<Room> =
             own.iter().zip(&helps).map(|(own, helps)| if *helps { Room::NONE } else { *own }).collect();
         let mut all = Room::NONE;
@@ -264,7 +312,7 @@ impl Plan {
             return none;
         }
         let counts = |joint: usize| !helps[joint] && !below[joint].is_empty();
-        let limbs = Limb::all(rig);
+        let (limbs, along) = Limb::known(rig, anatomy);
         // The hips by their name, or else the joint on which most of the model hangs, as far down as it forks.
         let carries = |joint: usize| below[joint].size().max_element() > 0.6 * height;
         let named = (0..places.len()).find(|joint| counts(*joint) && limbs[*joint] == Limb::Hips && carries(*joint));
@@ -288,7 +336,7 @@ impl Plan {
             let Some(above) = rig.joints[joint].parent.and_then(|parent| holder[parent as usize]) else { continue };
             let is_large = below[joint].size().max_element() >= LARGE * height;
             let is_apart = points[joint].distance(points[above]) >= limbs[joint].apart() * height;
-            holder[joint] = Some(if counts(joint) && is_large && is_apart { joint } else { above });
+            holder[joint] = Some(if counts(joint) && is_large && is_apart && !along[joint] { joint } else { above });
             if holder[joint] == Some(joint) {
                 kept.push(joint);
             }
@@ -316,7 +364,7 @@ impl Plan {
         let feet = kept.iter().filter(|joint| limbs[**joint] == Limb::Foot);
         let toes: Vec3 = feet.map(|joint| below[*joint].middle() - points[*joint]).sum();
         let toes = Vec3::new(toes.x, 0.0, toes.z);
-        let front = if toes.length() > 0.02 * height { toes.normalize() } else { Vec3::NEG_Z };
+        let front = if toes.length() > 0.02 * height { toes.normalize() } else { anatomy.front };
 
         let parts = kept.iter().enumerate().map(|(at, &joint)| {
             let (limb, from) = (limbs[joint], points[joint]);
@@ -370,7 +418,8 @@ impl Plan {
             // A leg goes further to the front than to the back, and an arm all around where it points to the side.
             let middle = match limb {
                 Limb::Thigh => along.rotate_towards(front, degrees(35.0)),
-                Limb::UpperArm => {
+                // Front legs go to the front and back.
+                Limb::UpperArm if !anatomy.four_legs => {
                     let side = (from - points[top]).reject_from(Vec3::Y).reject_from(front).normalize_or(along);
                     (side * 0.8 + Vec3::NEG_Y * 0.3 + front * 0.4).normalize_or(along)
                 }
@@ -431,7 +480,13 @@ impl Plan {
         let mut legs = (0..).zip(&parts).filter(|(_, part)| limb(part) == Limb::Thigh);
         let thighs = legs.next().zip(legs.next()).filter(|((_, one), (_, other))| one.parent == other.parent);
         let thighs = thighs.map(|((one, _), (other, _))| ([one, other], SPLITS.to_radians()));
-        Self { parts, front, head, thighs }
+        let has_arms = !anatomy.four_legs;
+        let mut arms = (0..).zip(&parts).filter(|(_, part)| has_arms && limb(part) == Limb::UpperArm).map(|(upper, _)| {
+            let is_fore = |part: &Planned| part.parent == Some(upper) && limb(part) == Limb::Forearm;
+            (upper, (0..).zip(&parts).find(|(_, part)| is_fore(part)).map(|(fore, _)| fore))
+        });
+        let arms = [arms.next(), arms.next()];
+        Self { parts, front, head, thighs, arms }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is

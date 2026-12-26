@@ -413,7 +413,7 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
 fn ragdoll() -> ComponentType<Ragdoll3D> {
     let ragdoll = fields!(component::<Ragdoll3D>("Physics", "Ragdoll3D", "Physics");
         bool: limp;
-        float: fade, mass, muscles, tone, tone_fade, damping, most_spin, friction;
+        float: fade, mass, muscles, tone, tone_fade, brace, damping, most_spin, friction;
     );
     let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
