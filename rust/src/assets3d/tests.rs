@@ -1132,20 +1132,14 @@ fn what_lies_in_a_hole_is_never_seen_beside_it() {
 #[test]
 fn small_levels_have_as_many_leaves() {
     let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
-    // The part that passes the test, looked up between the texels as the GPU does it.
+    // The part that passes the test, looked up between the texels as the GPU does it. All rows are the same, so one will do, but
+    // it has to be looked at closely, because in the smallest level a leaf is a third of a texel wide.
     let seen = |mip: &[u8]| {
         let side = ((mip.len() / 4) as f32).sqrt() as usize;
-        let alpha = |x: usize, y: usize| f32::from(mip[(y % side * side + x % side) * 4 + 3]) / 255.0;
-        let places = (0..side * 8).map(|at| (at as f32 + 0.5) / 8.0 + side as f32 - 0.5);
-        let across = places.clone().flat_map(|y| places.clone().map(move |x| (x, y)));
-        let passes = across.filter(|(x, y)| {
-            let row = |down: usize| {
-                let (left, y) = (*x as usize, *y as usize + down);
-                alpha(left, y) * (1.0 - x.fract()) + alpha(left + 1, y) * x.fract()
-            };
-            row(0) * (1.0 - y.fract()) + row(1) * y.fract() >= 0.5
-        });
-        passes.count() as f32 / (side * side * 64) as f32
+        let alpha = |x: usize| f32::from(mip[x % side * 4 + 3]) / 255.0;
+        let places = (0..side * 64).map(|at| (at as f32 + 0.5) / 64.0 + side as f32 - 0.5);
+        let passes = places.filter(|x| alpha(*x as usize) * (1.0 - x.fract()) + alpha(*x as usize + 1) * x.fract() >= 0.5);
+        passes.count() as f32 / (side * 64) as f32
     };
     // Leaves three texels wide and gaps of thirteen.
     let thin = picture(512, 512, |x, _| if x % 16 < 3 { [90, 160, 40, 255] } else { [0, 0, 0, 0] });

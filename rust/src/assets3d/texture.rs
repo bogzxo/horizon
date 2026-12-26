@@ -12,7 +12,7 @@ use crate::render3d::api::CookedTexture;
 pub(super) const SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
 /// Part of the cache keys of [`TextureKind::Holes`], whose mips keep their alpha coverage. Change it when they come out otherwise.
-pub(super) const COVERAGE: &[u8] = b"coverage 1";
+pub(super) const COVERAGE: &[u8] = b"coverage 2";
 
 /// What the numbers of a picture mean, which decides how its mips are made and which array it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -315,7 +315,7 @@ mod native {
         for level in smaller {
             let side = level.width() as usize;
             // The GPU looks between the texels too, which counts more the fewer of them a leaf has.
-            let steps = if side > 256 { 1 } else { 4 };
+            let steps = if side > 256 { 2 } else { 4 };
             counts.fill(0);
             let alpha = |x: usize, y: usize| f32::from(level.pixels()[y % side * side + x % side].0[3]);
             for (y, x) in (0..side * steps).flat_map(|y| (0..side * steps).map(move |x| (y, x))) {
@@ -327,17 +327,22 @@ mod native {
                 let row = |y: usize| alpha(x, y) * (1.0 - right) + alpha(x + 1, y) * right;
                 counts[(row(y) * (1.0 - down) + row(y + 1) * down) as usize] += 1;
             }
-            // The least alpha that has to pass, so that the part that does comes nearest to the one that is wanted.
+            // The alpha that the wanted part of the level is above. Of the places that have the same one half count as above it, and
+            // between two that are met it lies as far from them as the wanted part does. Without that a level whose few alphas are
+            // far apart came out up to a third too thin.
             let goal = wanted * (side * side * steps * steps) as f64;
-            let (mut above, mut off, mut least) = (0.0, goal, None);
-            for (alpha, count) in counts.iter().enumerate().skip(1).rev().filter(|(_, count)| **count > 0) {
-                above += f64::from(*count);
-                if (above - goal).abs() > off {
+            let (mut above, mut last, mut least) = (0.0, None, None);
+            for (alpha, count) in counts.iter().enumerate().rev().filter(|(_, count)| **count > 0) {
+                let (alpha, count) = (alpha as f64, f64::from(*count));
+                let part = above + count * 0.5;
+                if part >= goal {
+                    least = last.map(|(before, less)| before + (alpha - before) * (goal - less) / (part - less));
                     break;
                 }
-                (off, least) = ((above - goal).abs(), Some(alpha as u32));
+                above += count;
+                (last, least) = (Some((alpha, part)), Some(alpha));
             }
-            let Some(least) = least else { continue };
+            let Some(least) = least.map(|least: f64| least.round().max(1.0) as u32) else { continue };
             for texel in level.pixels_mut() {
                 let scaled = (u32::from(texel.0[3]) * u32::from(CUTOUT)).div_ceil(least);
                 texel.0[3] = scaled.min(u32::from(u16::MAX)) as u16;
