@@ -48,12 +48,11 @@ func order_locomotion(entity: dynamic, does: text, what: dynamic, facing: dynami
 }
 class LocomotionView3D { public:
     var _entity: dynamic = null;
-    var busy: bool = false;
-    var stumbling: bool = false;
+    var state: text = "standing";
     func walk_to(place: dynamic, facing: dynamic = null, within: dynamic = null): dynamic => order_locomotion(this._entity, "walk_to", place, facing, within);
     func run_to(place: dynamic, facing: dynamic = null, within: dynamic = null): dynamic => order_locomotion(this._entity, "run_to", place, facing, within);
     func turn_to(place: dynamic, time: dynamic = null): dynamic => order_locomotion(this._entity, "turn_to", place, null, time);
-    func play(clip: text): dynamic => order_locomotion(this._entity, "play", clip, null, null);
+    func play(clip: text, fade: dynamic = null): dynamic => order_locomotion(this._entity, "play", clip, null, fade);
     func stumble(toward: dynamic, strength: dynamic = null): dynamic => order_locomotion(this._entity, "stumble", toward, null, strength);
     func trip(toward: dynamic = null): dynamic => order_locomotion(this._entity, "trip", toward, null, null);
     func fall(): dynamic => order_locomotion(this._entity, "fall", null, null, null);

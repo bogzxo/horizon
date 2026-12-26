@@ -8,7 +8,7 @@ use super::balance::{Next, Stature, swings};
 use super::bearing::{Bearing, Held, Joints, Stance, ankles};
 use super::drives::{Body, falls, mass_of};
 use super::trips::{SLOWEST, Toes, feet_at};
-use super::{Foot, Known, Locomotion3D, Swing, What, flat, is_limp, known_of, model_of};
+use super::{Foot, Known, Locomotion3D, LocomotionChanges3D, LocomotionState3D, Swing, What, flat, is_limp, known_of, model_of};
 use crate::components3d::animator::Stride;
 use crate::components3d::limbs::smooth;
 use crate::components3d::{Animator3D, Poses, Ragdoll3D};
@@ -75,8 +75,10 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
         }
     }
 
+    let looks = own.looks.and_then(|goal| goal.seen(world));
+    own.looks = own.looks.filter(|_| looks.is_some());
     let animator = world.get_mut::<Animator3D>(model)?;
-    own.looks_at(animator, &known);
+    own.looks_at(animator, &known, looks);
     let (plays, mut ended) = own.plays(animator, &known);
     let mut stands = false;
     let mut turned = 0.0;
@@ -143,13 +145,29 @@ impl super::Now {
         (self.lost, self.swept, self.turns, self.legs) = Default::default();
         (self.lean, self.arms, self.feet, self.held) = Default::default();
         (self.aloft, self.slows) = (0.0, false);
-        (self.hits, self.toes, self.wary, self.bent) = Default::default();
+        (self.hits, self.toes, self.wary, self.bent, self.course) = Default::default();
     }
 }
 
 impl Locomotion3D {
     fn is_ordered(&self, what: &What) -> bool {
         self.now.order.as_ref().is_some_and(|order| order.what == *what)
+    }
+
+    /// Notes what it does now, for the scripts too if that is something else.
+    pub(super) fn says(&mut self, world: &mut World, id: EntityId) {
+        let is_down = model_of(world, id).is_some_and(|model| is_limp(world, model).is_some());
+        // So that somebody who hardly moves doesn't do something else in every tick.
+        let stands = if self.now.state == LocomotionState3D::Moving { STANDS * 0.5 } else { STANDS };
+        let state = match () {
+            () if is_down => LocomotionState3D::Down,
+            () if self.is_stumbling() => LocomotionState3D::Stumbling,
+            () if self.now.velocity.length() > stands || self.now.aloft > ALOFT => LocomotionState3D::Moving,
+            () => LocomotionState3D::Standing,
+        };
+        if std::mem::replace(&mut self.now.state, state) != state {
+            world.resources.get_or_default::<LocomotionChanges3D>().0.push((id, state));
+        }
     }
 
     /// How fast it really goes over what it stands on.
@@ -181,25 +199,25 @@ impl Locomotion3D {
     }
 
     /// Turns the head to where it looks.
-    fn looks_at(&mut self, animator: &mut Animator3D, known: &Known) {
+    fn looks_at(&mut self, animator: &mut Animator3D, known: &Known, looks: Option<Vec3>) {
         let head = known.anatomy.joint(Role::Head).and_then(|joint| known.rig.joints.get(joint));
-        let Some(head) = head.filter(|_| self.looks.is_some() || self.now.looks) else { return };
-        match self.looks {
+        let Some(head) = head.filter(|_| looks.is_some() || self.now.looks) else { return };
+        match looks {
             Some(place) => animator.look_at(&head.name, place, 1.0),
             None => animator.release_bone(&head.name),
         }
-        self.now.looks = self.looks.is_some();
+        self.now.looks = looks.is_some();
     }
 
     /// Whether a clip plays that isn't one of its own, which has precedence until it ends. And how an order for one ended.
     fn plays(&mut self, animator: &mut Animator3D, known: &Known) -> (bool, Option<bool>) {
-        if let Some(What::Play { clip, began }) = self.now.order.as_mut().map(|order| &mut order.what) {
+        if let Some(What::Play { clip, fade, began }) = self.now.order.as_mut().map(|order| &mut order.what) {
             if !*began {
                 if known.rig.clip(clip).is_none() {
                     return (false, Some(false));
                 }
                 animator.looping = false;
-                animator.play(clip, TAKES_OVER);
+                animator.play(clip, fade.unwrap_or(TAKES_OVER));
                 *began = true;
                 return (true, None);
             }
@@ -339,17 +357,19 @@ impl Locomotion3D {
         walks: bool,
         dt: f32,
     ) -> bool {
+        let looks = self.looks.and_then(|goal| goal.place(world)).map(|place| flat(place - body.at));
+        let sees = self.sees_its_way(stature, looks, dt);
         let now = &mut self.now;
         now.wary = (now.wary - dt).max(0.0);
         let velocity = now.velocity;
-        let looks = self.trips && walks && !now.lost.is_lost && now.wary <= 0.0 && velocity.length() > SLOWEST * stature.fast();
+        let looks = self.can_trip && walks && !now.lost.is_lost && now.wary <= 0.0 && velocity.length() > SLOWEST * stature.fast();
         let feet = world.get::<Animator3D>(model).filter(|_| looks).and_then(|animator| feet_at(animator, known, &body.matrix));
         let Some(feet) = feet else {
             now.toes = Toes::default();
             return false;
         };
         let mass = mass_of(world, Some(model));
-        let Some(meets) = now.toes.go_on(world, (id, body, stature, mass), feet, velocity, dt) else { return false };
+        let Some(meets) = now.toes.go_on(world, (id, body, stature, mass), feet, (velocity, sees), dt) else { return false };
         let stops = super::along(-velocity);
         self.is_hit(world, (model, body, known), stops * STUCK[0], Some(meets.ankle));
         if !self.trips_over(stature, meets.high, false) || !falls(world, Some(model)) {

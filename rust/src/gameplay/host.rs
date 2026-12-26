@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, Ragdoll3D, RagdollChanges3D};
+use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -3984,8 +3984,8 @@ impl GameplayHost {
         self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
-    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
-    /// fell or got up, in their `on_ragdoll`.
+    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, those whose figure fell or
+    /// got up, in their `on_ragdoll`, and those whose figure stands, moves or stumbles now, in their `on_locomotion`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -4000,6 +4000,10 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<RagdollChanges3D>() {
             figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_ragdoll", state.name().to_owned())));
+        }
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(changes) = world.resources.get::<LocomotionChanges3D>() {
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_locomotion", state.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)

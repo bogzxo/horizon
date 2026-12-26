@@ -429,11 +429,11 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
 
 fn locomotion() -> ComponentType<Locomotion3D> {
     let locomotion = texts!(component::<Locomotion3D>("Physics", "Locomotion3D", "Physics"); Text:
-        idle = str::to_owned, walk = str::to_owned, run = str::to_owned, sprint = str::to_owned,
-        walk_back = str::to_owned, step_left = str::to_owned, step_right = str::to_owned,
-        crouch = str::to_owned, crouch_walk = str::to_owned, jump = str::to_owned, fall = str::to_owned
+        idle_clip = str::to_owned, walk_clip = str::to_owned, run_clip = str::to_owned, sprint_clip = str::to_owned,
+        walk_back_clip = str::to_owned, step_left_clip = str::to_owned, step_right_clip = str::to_owned,
+        crouch_clip = str::to_owned, crouch_walk_clip = str::to_owned, jump_clip = str::to_owned, fall_clip = str::to_owned
     );
-    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: trips, crouching;)
+    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: can_trip, crouching;)
 }
 
 fn joint() -> ComponentType<Joint3D> {

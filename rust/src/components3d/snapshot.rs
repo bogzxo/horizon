@@ -65,6 +65,11 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<LocomotionEnds3D>,
         decode_snapshot_state::<LocomotionEnds3D>,
     )?;
+    codecs.resource(
+        "horizon.locomotion-changes-3d/1",
+        encode_snapshot_state::<LocomotionChanges3D>,
+        decode_snapshot_state::<LocomotionChanges3D>,
+    )?;
     // Empty between two ticks, but for what the models say, which is always the same.
     codecs.host_resource::<Locomotions3D>();
     // Empty between two ticks.

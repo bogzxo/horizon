@@ -342,13 +342,13 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         {
             let mut walks = Locomotion3D::default();
             for (at, clip) in [
-                &mut walks.idle, &mut walks.walk, &mut walks.run, &mut walks.sprint, &mut walks.walk_back, &mut walks.step_left,
-                &mut walks.step_right, &mut walks.crouch, &mut walks.crouch_walk, &mut walks.jump, &mut walks.fall,
+                &mut walks.idle_clip, &mut walks.walk_clip, &mut walks.run_clip, &mut walks.sprint_clip, &mut walks.walk_back_clip, &mut walks.step_left_clip,
+                &mut walks.step_right_clip, &mut walks.crouch_clip, &mut walks.crouch_walk_clip, &mut walks.jump_clip, &mut walks.fall_clip,
             ].into_iter().enumerate() {
                 *clip = format!("clip {at}");
             }
             (walks.walk_speed, walks.run_speed, walks.acceleration) = (1.2, 5.0, 8.0);
-            (walks.turn_speed, walks.balance, walks.trips, walks.crouching) = (270.0, 0.7, true, true);
+            (walks.turn_speed, walks.balance, walks.can_trip, walks.crouching) = (270.0, 0.7, true, true);
             walks
         },
         Water3D {

@@ -211,7 +211,7 @@ fn a_wall_in_the_way_ends_the_order() {
 fn somebody_walks_to_the_side_and_looks_at_you() {
     let (mut world, hero, figure) = world();
     let you = Vec3::NEG_Z * 8.0;
-    let number = own(&mut world, hero).walk_to(Vec3::X * 3.0, Some(you), None);
+    let number = own(&mut world, hero).walk_to(Vec3::X * 3.0, Some(you.into()), None);
     let mut turned = 0.0f32;
     let (ended, _) = wait(&mut world, hero, number, 600, |world| {
         let way = flat(you - at(world, hero)).normalize();
@@ -348,7 +348,7 @@ fn somebody_falls_and_gets_up_when_told() {
 #[test]
 fn a_clip_that_is_ordered_plays_to_its_end() {
     let (mut world, hero, figure) = world();
-    let number = own(&mut world, hero).play("from the back");
+    let number = own(&mut world, hero).play("from the back", None);
     let mut played = 0;
     let (ended, ticks) = wait(&mut world, hero, number, 300, |world| {
         played += usize::from(world.get::<Animator3D>(figure).unwrap().clip == "from the back");
@@ -356,7 +356,7 @@ fn a_clip_that_is_ordered_plays_to_its_end() {
     assert_eq!(ended, Some(true));
     assert!((118..126).contains(&ticks) && played + 3 > ticks, "{ticks} ticks, {played} of them with the clip");
     assert_eq!(world.get::<Animator3D>(figure).unwrap().clip, "Idle");
-    let number = own(&mut world, hero).play("no such clip");
+    let number = own(&mut world, hero).play("no such clip", None);
     assert_eq!(wait(&mut world, hero, number, 3, |_| {}).0, Some(false));
     // The same for one that a script plays itself, and it goes on as long as it loops.
     world.get_mut::<Animator3D>(figure).unwrap().play("from the back", 0.1);
@@ -382,6 +382,9 @@ fn block(world: &mut World, at: Vec3, size: Vec3) -> EntityId {
     block
 }
 
+/// Whoever looks there doesn't see where they go, which is along -Z.
+const ASIDE: Vec3 = Vec3::new(60.0, 1.6, -10.0);
+
 /// Goes ahead at a speed for so many ticks. Gives whether it stumbled, and whether it fell.
 fn goes(world: &mut World, (hero, figure): (EntityId, EntityId), speed: f32, ticks: usize) -> (bool, bool) {
     own(world, hero).run_speed = speed;
@@ -401,7 +404,7 @@ fn goes(world: &mut World, (hero, figure): (EntityId, EntityId), speed: f32, tic
 fn somebody_who_walks_trips_over_what_lies_around_and_catches_themselves() {
     for (trips, kilograms, stumbles) in [(true, 12.0, true), (true, 0.5, false), (false, 12.0, false)] {
         let (mut world, hero, figure) = world();
-        own(&mut world, hero).trips = trips;
+        own(&mut world, hero).can_trip = trips;
         let crate_ = block(&mut world, Vec3::new(0.0, 0.13, -2.5), Vec3::new(1.2, 0.26, 0.3));
         world.add(crate_, RigidBody3D { mass: Some(kilograms), ..Default::default() });
         let (stumbled, fell) = goes(&mut world, (hero, figure), 1.4, 240);
@@ -410,21 +413,25 @@ fn somebody_who_walks_trips_over_what_lies_around_and_catches_themselves() {
 }
 
 #[test]
-fn a_kerb_catches_some_who_run_and_nobody_who_walks() {
+fn a_kerb_catches_some_who_run_without_looking_and_nobody_who_walks() {
     // A foot is over the edge or not, so it goes by where they come from.
-    let over = |speed: f32, high: f32, skill: f32| {
+    let over = |speed: f32, high: f32, skill: f32, looks: bool| {
         let ways = (0..12).map(|begins| {
             let (mut world, hero, figure) = world();
-            (own(&mut world, hero).trips, own(&mut world, hero).balance) = (true, skill);
+            (own(&mut world, hero).can_trip, own(&mut world, hero).balance) = (true, skill);
+            own(&mut world, hero).look_at((!looks).then_some(ASIDE.into()));
             block(&mut world, Vec3::new(0.0, high * 0.5, -10.0 - begins as f32 * 0.1), Vec3::new(8.0, high, 10.0));
             goes(&mut world, (hero, figure), speed, (420.0 / speed) as usize)
         });
         ways.fold((0, 0), |all, (stumbled, fell)| (all.0 + usize::from(stumbled || fell), all.1 + usize::from(fell)))
     };
-    assert_eq!(over(1.4, 0.12, 0.5), (0, 0), "a walk");
-    let (tripped, fell) = over(3.6, 0.12, 0.5);
+    assert_eq!(over(1.4, 0.12, 0.5, false), (0, 0), "a walk");
+    assert_eq!(over(3.6, 0.12, 0.5, true), (0, 0), "a run with open eyes");
+    let (tripped, fell) = over(3.6, 0.12, 0.5, false);
     assert!((1..10).contains(&tripped) && fell == 0, "of 12 who run {tripped} tripped and {fell} fell");
-    let (tripped, fell) = over(3.6, 0.12, 0.0);
+    let (tripped, fell) = over(6.5, 0.12, 0.5, true);
+    assert!(tripped > 0 && fell > 0, "of 12 who sprint {tripped} tripped and {fell} fell");
+    let (tripped, fell) = over(3.6, 0.12, 0.0, false);
     assert!(tripped > 0 && fell == tripped, "without any skill {tripped} tripped and {fell} fell");
 }
 
@@ -432,7 +439,8 @@ fn a_kerb_catches_some_who_run_and_nobody_who_walks() {
 fn stairs_trip_nobody() {
     for begins in 0..8 {
         let (mut world, hero, figure) = world();
-        own(&mut world, hero).trips = true;
+        own(&mut world, hero).can_trip = true;
+        own(&mut world, hero).look_at(Some(ASIDE.into()));
         for step in 0..8 {
             let (high, front) = (0.16 * (step + 1) as f32, -3.0 - begins as f32 * 0.13 - 0.3 * step as f32);
             block(&mut world, Vec3::new(0.0, high * 0.5, front - 5.0), Vec3::new(4.0, high, 10.0));
@@ -497,4 +505,84 @@ fn a_limb_gives_way_where_it_is_hit_and_the_figure_walks_on() {
     let (ended, _) = wait(&mut world, hero, number, 400, |_| {});
     assert_eq!(ended, Some(true));
     assert!(joint(&world, ":LeftHand").length() < 1.0e-3, "it is back");
+}
+
+#[test]
+fn somebody_goes_to_an_entity_wherever_that_moves() {
+    let (mut world, hero, figure) = world();
+    let lamp = world.spawn("Lamp");
+    world.set_spatial(lamp, Spatial::D3(Transform3D::at(Vec3::new(2.0, 0.0, -2.0))));
+    // It goes away more slowly than somebody walks, and then stays.
+    let moves = |world: &mut World| {
+        let at = &mut world.entity_mut(lamp).unwrap().transform3d_mut().unwrap().position;
+        at.x = (at.x + 1.2 * TICK).min(5.0);
+    };
+    let number = own(&mut world, hero).walk_to(lamp, None, None);
+    let (ended, ticks) = wait(&mut world, hero, number, 900, moves);
+    assert_eq!(ended, Some(true), "after {ticks} ticks at {}", at(&world, hero));
+    let far = flat(at(&world, lamp) - at(&world, hero)).length();
+    assert!(far < 0.2, "it stands {far} m beside it");
+    // The body stays turned to it, and forgets it once it is gone.
+    world.entity_mut(lamp).unwrap().transform3d_mut().unwrap().position = Vec3::new(5.0, 0.0, 6.0);
+    own(&mut world, hero).face(Some(lamp.into()));
+    go_on(&mut world, 120);
+    let way = flat(at(&world, lamp) - at(&world, hero)).normalize();
+    assert!(front(&world, figure).dot(way) > 0.99, "it looks {} instead of {way}", front(&world, figure));
+    let number = own(&mut world, hero).run_to(lamp, None, None);
+    go_on(&mut world, 20);
+    world.destroy(lamp);
+    let (ended, ticks) = wait(&mut world, hero, number, 10, |_| {});
+    assert_eq!((ended, ticks), (Some(false), 0));
+    assert_eq!(own(&mut world, hero).facing, None);
+    go_on(&mut world, 60);
+    assert_eq!(own(&mut world, hero).state(), LocomotionState3D::Standing);
+}
+
+#[test]
+fn nobody_walks_into_somebody_else() {
+    let (mut world, hero, _) = world();
+    let other = world.spawn("Other");
+    world.set_spatial(other, Spatial::D3(Transform3D::at(Vec3::new(0.0, 0.001, -5.0))));
+    world.add(other, CharacterBody3D::default());
+    world.add(other, Collider3D { shape: ColliderShape3D::Capsule, radius: 0.3, height: 1.8, offset: Vec3::Y * 0.9, ..Default::default() });
+    let number = own(&mut world, hero).walk_to(other, None, None);
+    assert_eq!(wait(&mut world, hero, number, 600, |_| {}).0, Some(true));
+    go_on(&mut world, 60);
+    let far = flat(at(&world, other) - at(&world, hero)).length();
+    assert!((0.75..1.05).contains(&far), "it stands {far} m before them");
+}
+
+#[test]
+fn it_says_what_it_does_each_time_that_changes() {
+    use LocomotionState3D::{Down, Moving, Standing, Stumbling};
+    let (mut world, hero, _) = world();
+    let mut told = vec![];
+    let mut hears = |world: &mut World| {
+        let changes = world.resources.get::<LocomotionChanges3D>().map_or(&[][..], |changes| &changes.0);
+        told.extend(changes.iter().filter(|(who, _)| *who == hero).map(|(_, state)| *state));
+    };
+    let number = own(&mut world, hero).walk_to(Vec3::X * 2.0, None, None);
+    wait(&mut world, hero, number, 600, &mut hears);
+    let stands = |world: &mut World, hears: &mut dyn FnMut(&mut World)| {
+        for _ in 0..90 {
+            world.fixed_update(TICK);
+            hears(world);
+        }
+    };
+    stands(&mut world, &mut hears);
+    let number = own(&mut world, hero).stumble(Vec3::X * 9.0, 1.0);
+    wait(&mut world, hero, number, 400, &mut hears);
+    stands(&mut world, &mut hears);
+    let number = own(&mut world, hero).fall();
+    wait(&mut world, hero, number, 600, &mut hears);
+    let number = own(&mut world, hero).get_up();
+    wait(&mut world, hero, number, 600, &mut hears);
+    stands(&mut world, &mut hears);
+    // It may walk the last bit of a stumble off.
+    told.dedup();
+    let after = told.iter().position(|state| *state == Stumbling).unwrap();
+    assert_eq!(told[..=after], [Moving, Standing, Stumbling]);
+    let down = told.iter().position(|state| *state == Down).unwrap();
+    assert!(told[after + 1..down].iter().all(|state| matches!(state, Moving | Standing)), "{told:?}");
+    assert_eq!((told[down - 1], *told.last().unwrap()), (Standing, Standing), "{told:?}");
 }

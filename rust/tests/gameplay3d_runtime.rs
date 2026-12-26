@@ -1866,7 +1866,7 @@ fn a_script_orders_somebody_to_walk_and_waits_for_it() {
         second.cancel();
         await 60fr;
         this.x = nodes.Guard.world_position.x;
-        this.log += $"{walks.busy} ";
+        this.log += $"{walks.state} ";
         this.log += $"{await walks.fall()}";
     }
     on fixed_tick(dt) { this.tick += 1; }
@@ -1884,7 +1884,7 @@ fn a_script_orders_somebody_to_walk_and_waits_for_it() {
         states.push(game.state());
     }
     // There is no model, so nothing of it can fall.
-    assert_eq!(game.text("log"), "there true turned true stopped false false false");
+    assert_eq!(game.text("log"), "there true turned true stopped false standing false");
     assert!(game.number("x") > 1.4 && game.number("x") < 3.5, "it stands at {}", game.number("x"));
     for back in [30, 90, 130] {
         game.host.rewind_to_tick(&mut game.world, back).unwrap();
@@ -1893,6 +1893,42 @@ fn a_script_orders_somebody_to_walk_and_waits_for_it() {
             assert!(game.state() == *state, "from tick {back} on, tick {} went another way", game.host.tick());
         }
     }
+}
+
+/// An order takes an entity as well as a place, follows it, and ends with it. `on_locomotion` says what the figure does.
+#[test]
+fn a_script_orders_somebody_to_walk_to_another_entity() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var told: text = "";
+    on ready {
+        let walks = nodes.Guard.locomotion;
+        let first = walks.walk_to(nodes.Lamp, facing: nodes.Lamp, within: 0.3);
+        await 5fr;
+        nodes.Lamp.position = vec3(-1, 0, 1);
+        this.log += $"there {await first} ";
+        await 30fr;
+        let second = walks.run_to(nodes.Lamp, within: 0.1);
+        nodes.Lamp.position = vec3(-9, 0, 1);
+        await 10fr;
+        destroy(nodes.Lamp);
+        this.log += $"gone {await second}";
+    }
+    func on_locomotion(state) {
+        this.told += $"{state} ";
+        if state == down { this.told += "never"; }
+    }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8, offset: (0, 0.9, 0) },
+            Locomotion3D locomotion {},
+         }, entity Lamp { position: (1, 0, 1) } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    (0..300).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "there true gone false");
+    assert_eq!(game.text("told"), "moving standing moving standing ");
 }
 
 #[test]

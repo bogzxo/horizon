@@ -549,10 +549,9 @@ pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragd
 
 /// Shows a script what a figure that walks by itself is about.
 pub(super) fn show_locomotion(heap: &mut Heap, view: Handle<Object>, walks: &Locomotion3D) -> Result<(), Trap> {
-    for (field, now) in [("busy", walks.is_busy()), ("stumbling", walks.is_stumbling())] {
-        if !matches!(heap.object(view)?.get(field), Some(Value::Bool(was)) if *was == now) {
-            heap.set_field(view, field, Value::Bool(now))?;
-        }
+    let state = walks.state().name();
+    if !matches!(heap.object(view)?.get("state"), Some(Value::Text(was)) if was.as_str() == state) {
+        heap.set_field(view, "state", Value::Text(state.into()))?;
     }
     Ok(())
 }

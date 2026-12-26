@@ -5,7 +5,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::components3d::LocomotionEnds3D;
+use crate::components3d::{Goal3D, LocomotionEnds3D};
 use crate::gameplay::{plane2d::seconds, view3d::read_vec3};
 
 /// An order whose task goes on.
@@ -20,11 +20,11 @@ pub(super) struct Ordered {
 struct Request {
     entity: Option<EntityId>,
     does: String,
-    place: Option<Vec3>,
+    place: Option<Goal3D>,
     clip: Option<String>,
-    /// The place it looks at, or that an impulse hits.
-    facing: Option<Vec3>,
-    /// `within`, `strength` or `time`.
+    /// What it looks at, or the place that an impulse hits.
+    facing: Option<Goal3D>,
+    /// `within`, `strength`, `time` or `fade`.
     amount: Option<f32>,
     task: TaskId,
 }
@@ -43,7 +43,13 @@ impl GameplayHost {
                 Some(Value::Text(text)) => Some(text.as_str().to_owned()),
                 _ => None,
             };
-            let place = |name: &str| fields.get(name).and_then(|value| read_vec3(heap, value));
+            let place = |name: &str| match fields.get(name)? {
+                Value::Object(view) => match heap.object(*view).ok()?.get("id") {
+                    Some(Value::Int(key)) => self.state.views.entity(*key as u64).map(Goal3D::Entity),
+                    _ => None,
+                },
+                value => read_vec3(heap, value).filter(|place| place.is_finite()).map(Goal3D::Place),
+            };
             let (Some(Value::Task(task)), Some(does)) = (fields.get("task"), text("does")) else { continue };
             let entity = match fields.get("entity") {
                 Some(Value::Int(key)) => self.state.views.entity(*key as u64),
@@ -51,7 +57,7 @@ impl GameplayHost {
             };
             let amount = fields.get("amount");
             // A plain number counts as seconds too, as everywhere.
-            let amount = if does == "turn_to" { amount.and_then(seconds) } else { amount.and_then(read_f32) };
+            let amount = if matches!(does.as_str(), "turn_to" | "play") { amount.and_then(seconds) } else { amount.and_then(read_f32) };
             let task = heap.task(*task)?.id;
             asked.push(Request { entity, does, place: place("what"), clip: text("what"), facing: place("facing"), amount, task });
         }
@@ -75,7 +81,7 @@ impl GameplayHost {
         }
         self.forget_orders()?;
         for request in asked {
-            // One that was cancelled in the tick in which it was given never begins.
+            // One that was stopped in the tick in which it was given never begins.
             if self.vm.task_is_done(request.task) {
                 continue;
             }
@@ -106,7 +112,7 @@ impl GameplayHost {
         self.forget_orders()
     }
 
-    /// Ends the tasks of orders that are over. Somebody whose task a script cancelled stops.
+    /// Ends the tasks of orders that are over. Somebody whose task a script stopped stops.
     pub(super) fn run_orders(&mut self, world: &mut World) {
         for ordered in std::mem::take(&mut self.state.orders) {
             let Ordered { entity, number, task } = ordered;
@@ -132,12 +138,15 @@ impl GameplayHost {
 /// Gives the number of the order, or `None` inside for something that is done at once. `None` for an order that lacks its place.
 fn give(walks: &mut Locomotion3D, request: &Request) -> Option<Option<u32>> {
     let Request { place, facing, amount, .. } = *request;
-    let place = place.filter(|place| place.is_finite());
+    let vector = |goal| match goal {
+        Some(Goal3D::Place(place)) => Some(place),
+        _ => None,
+    };
     Some(match request.does.as_str() {
         "walk_to" => Some(walks.walk_to(place?, facing, amount)),
         "run_to" => Some(walks.run_to(place?, facing, amount)),
         "turn_to" => Some(walks.turn_to(place?, amount)),
-        "play" => Some(walks.play(request.clip.as_deref()?)),
+        "play" => Some(walks.play(request.clip.as_deref()?, amount)),
         "stumble" => Some(walks.stumble(place?, amount.unwrap_or(0.5))),
         "trip" => Some(walks.trip(place)),
         "fall" => Some(walks.fall()),
@@ -155,7 +164,7 @@ fn give(walks: &mut Locomotion3D, request: &Request) -> Option<Option<u32>> {
             None
         }
         "apply_impulse" => {
-            walks.apply_impulse(place?, facing);
+            walks.apply_impulse(vector(place)?, vector(facing));
             None
         }
         _ => return None,

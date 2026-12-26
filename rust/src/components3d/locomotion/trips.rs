@@ -1,7 +1,7 @@
 //! A foot that meets something on its way.
 //!
-//! Somebody trips over what lies around, and over the edge of a kerb when they are faster than a walk. Stairs and slopes trip
-//! nobody, as the foot placement lifts the feet onto those. What they do then goes by "Strategies for recovery from a trip in
+//! Somebody trips over what lies around, and over the edge of a kerb when they are faster than a walk and don't see it. Stairs and
+//! slopes trip nobody, as the foot placement lifts the feet onto those. What they do then goes by "Strategies for recovery from a trip in
 //! early and late swing during human walking" by Eng, Winter and Patla (1994).
 
 use glam::{Affine3A, Vec2, Vec3};
@@ -20,6 +20,12 @@ const BALL: [f32; 2] = [0.17, 0.05];
 /// 2.6 m/s for a grown person.
 pub(super) const SLOWEST: f32 = 0.3;
 const RUNS: f32 = 0.75;
+/// Whoever looks where they go sees an edge and steps over it. Nobody does who is faster than this, in the same measure, or who
+/// went another way before, or looks elsewhere, both by more than the angle with this cosine.
+const SPRINTS: f32 = 2.1;
+const ASIDE: f32 = 0.7;
+/// Seconds after which a new way is no longer new.
+const USED_TO: f32 = 0.3;
 /// How much faster than the body a foot goes that is on its way.
 const SWINGS: f32 = 1.25;
 /// The normal of what a foot runs against points up by less than this.
@@ -62,13 +68,14 @@ pub(super) struct Meets {
 }
 
 impl Toes {
-    /// Looks along the way of both feet in this tick. `heavy` is what the body weighs, in kilograms.
+    /// Looks along the way of both feet in this tick. `heavy` is what the body weighs, in kilograms, and `sees` whether somebody
+    /// steps over what has been there all along.
     pub fn go_on(
         &mut self,
         world: &World,
         (id, body, stature, heavy): (EntityId, &Body, &Stature, f32),
         ankles: [Vec3; 2],
-        velocity: Vec2,
+        (velocity, sees): (Vec2, bool),
         dt: f32,
     ) -> Option<Meets> {
         // Whatever it stands on takes both feet along.
@@ -91,7 +98,7 @@ impl Toes {
             }
             let is_loose = world.get::<RigidBody3D>(hit.entity).is_some();
             let is_light = is_loose && physics.weight(hit.entity).is_some_and(|weight| weight < LIGHT * heavy);
-            if is_light || !is_loose && speed < RUNS * stature.fast() {
+            if is_light || !is_loose && (sees || speed < RUNS * stature.fast()) {
                 return None;
             }
             // How high it is so many lengths of a leg behind the edge. Nothing is seen from inside of a wall.
@@ -121,6 +128,16 @@ pub(super) fn feet_at(animator: &Animator3D, known: &Known, matrix: &Affine3A) -
 }
 
 impl Locomotion3D {
+    /// Whether it looks where it goes. `looks` is the way to what its head is turned to.
+    pub(super) fn sees_its_way(&mut self, stature: &Stature, looks: Option<Vec2>, dt: f32) -> bool {
+        let now = &mut self.now;
+        let way = now.velocity.normalize_or_zero();
+        let before = now.course.normalize_or(way);
+        now.course += (way - now.course) * (1.0 - (-dt / USED_TO).exp());
+        let eyes = looks.map_or(stature.front, |way| way.normalize_or(stature.front));
+        now.velocity.length() < SPRINTS * stature.fast() && before.dot(way) > ASIDE && eyes.dot(way) > ASIDE
+    }
+
     /// A foot of somebody on their way gets stuck on something that is so high. Gives whether they can't stay on their feet, which
     /// never happens to one who was told to trip.
     pub(super) fn trips_over(&mut self, stature: &Stature, high: f32, told: bool) -> bool {

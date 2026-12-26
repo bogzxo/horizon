@@ -26,6 +26,8 @@ const NEARER: f32 = 0.05;
 const HIGHER: f32 = 1.5;
 /// How softly somebody slows down before a place, against how quickly they get going.
 const BRAKES: f32 = 0.4;
+/// Metres that it may still go on once it is near enough.
+const HALTS: f32 = 0.1;
 /// How much of that is left in the air.
 const IN_THE_AIR: f32 = 0.2;
 /// Metres a second from which on somebody walks off a small push.
@@ -126,33 +128,43 @@ pub(super) fn drive(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt:
     let is_lost = own.now.lost.is_lost;
     let mut ended = None;
     let (mut wants, mut leads) = (flat(velocity), is_lost);
-    let (mut looks, mut share) = (own.facing, None);
+    // Whoever it was turned to may be gone.
+    let faces = own.facing.and_then(|goal| goal.place(world));
+    own.facing = own.facing.filter(|_| faces.is_some());
+    let (mut looks, mut share) = (faces, None);
     let mut turns_there = false;
     let quickens = own.acceleration.max(0.1) * dt;
     match own.now.order.as_mut().map(|order| &mut order.what) {
         Some(What::Go { .. }) if !has_body => ended = Some(false),
-        Some(What::Go { to, facing, within, speed, nearest, waits }) => {
+        Some(What::Go { to, facing, within, speed, nearest, waits, was }) if let Some(goal) = to.place(world) => {
             leads = true;
-            let way = flat(*to) - flat(body.at);
+            let from = flat(body.at);
+            let way = flat(goal) - from;
             let far = way.length();
-            looks = facing.or(looks);
+            // How far the goal has gone away by itself, which counts neither for it nor against it.
+            let goes = was.replace(flat(goal)).map_or(0.0, |was| far - was.distance(from));
+            *nearest += goes;
+            looks = facing.and_then(|facing| facing.place(world)).or(looks);
+            let within = within.unwrap_or_else(|| to.near(world));
             if far < *nearest - NEARER {
                 (*nearest, *waits) = (far, 0.0);
             } else if !is_lost {
                 *waits += dt;
             }
-            if far <= *within || *waits > PATIENCE {
-                ended = Some(far <= *within && (to.y - body.at.y).abs() < HIGHER);
+            if far <= within || *waits > PATIENCE {
+                ended = Some(far <= within && (goal.y - body.at.y).abs() < HIGHER);
                 own.now.slows = true;
             } else {
-                // Slow enough to come to a halt there.
-                let brakes = (2.0 * own.acceleration.max(0.1) * BRAKES * far).sqrt();
+                // Slow enough to come to a halt there, and as fast as that itself goes away.
+                let brakes = (2.0 * own.acceleration.max(0.1) * BRAKES * (far - within + HALTS)).sqrt() + (goes / dt.max(1.0e-4)).max(0.0);
                 let quickens = if on_floor { quickens } else { quickens * IN_THE_AIR };
                 wants = toward(flat(own.now.left), way / far * speed.min(brakes), quickens);
             }
         }
-        Some(What::Turn { to, seconds, gone }) => {
-            looks = Some(*to);
+        // Whoever it went to is gone.
+        Some(What::Go { .. }) => (ended, own.now.slows) = (Some(false), true),
+        Some(What::Turn { to, seconds, gone }) if let Some(goal) = to.place(world) => {
+            looks = Some(goal);
             turns_there = true;
             if let Some(seconds) = seconds {
                 // As much of what is left as goes with a soft beginning and a soft end.
@@ -162,6 +174,7 @@ pub(super) fn drive(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt:
                 share = Some(if after >= 1.0 { 1.0 } else { (after - before) / (1.0 - before) });
             }
         }
+        Some(What::Turn { .. }) => ended = Some(false),
         // Up, or it would lie there.
         Some(What::GetUp) => ended = Some(true),
         // It can't.
@@ -256,7 +269,10 @@ fn pushed(
     let stature = body.stature(own, known);
     let mut falls_over = false;
     let mut thrown = None;
-    for push in std::mem::take(&mut own.now.pushes) {
+    // Ahead if there is nothing to go by, or if it is right there.
+    let places: Vec<_> = own.now.pushes.iter().map(|push| push.toward().and_then(|goal| goal.place(world))).collect();
+    let way_to = |place: Option<Vec3>| place.map_or(Vec2::ZERO, |place| flat(place - body.at)).normalize_or(body.front);
+    for (push, place) in std::mem::take(&mut own.now.pushes).into_iter().zip(places) {
         let by = match (push, &stature) {
             (Push::Falls, _) => {
                 falls_over = true;
@@ -269,16 +285,16 @@ fn pushed(
                 thrown = Some((impulse, at));
                 flat(impulse) / mass
             }
-            (Push::Stumble { toward, strength }, Some(stature)) => {
-                let toward = flat(toward).normalize_or(body.front);
+            (Push::Stumble { strength, .. }, Some(stature)) => {
+                let toward = way_to(place);
                 toward * stature.catches(toward) * (0.35 + 0.6 * strength)
             }
             (Push::Trip(_), Some(stature)) if own.now.velocity.length() > SLOWEST * stature.fast() => {
                 own.trips_over(stature, 0.0, true);
                 continue;
             }
-            (Push::Trip(toward), Some(stature)) => {
-                let toward = flat(toward.unwrap_or_default()).normalize_or(body.front);
+            (Push::Trip(_), Some(stature)) => {
+                let toward = way_to(place);
                 toward * stature.catches(toward) * 0.8
             }
             (Push::Stumble { .. } | Push::Trip(_), None) => continue,
