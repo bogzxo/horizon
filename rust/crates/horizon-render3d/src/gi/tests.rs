@@ -1234,7 +1234,6 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_far_wall_of_a_room_is_never_black() {
-    super::work::KEEPS_FIRST_WORD.store(std::env::var_os("HORIZON_TEST_FIRST_WORD").is_some(), std::sync::atomic::Ordering::Relaxed);
     Rig::each(module_path!(), "the_far_wall_of_a_room_is_never_black", |rig| {
         let at = |at: [f32; 3], size: [f32; 3]| block(Vec3::from(at) - Vec3::from(size) * 0.5, Vec3::from(at) + Vec3::from(size) * 0.5, WHITE);
         let mut paper = noon();
