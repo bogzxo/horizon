@@ -50,7 +50,7 @@ mod wet;
 use horizon_mesh3d as _;
 
 pub use components::{
-    BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
+    BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D, TerrainCollider3D,
 };
 pub use ground::{GroundWanted, WalkSeen};
 pub use joints::{Joint3D, JointKind3D};

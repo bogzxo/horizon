@@ -21,7 +21,8 @@ use crate::pose::{Pose3D, set_world_pose};
 use crate::scaled::Shapes;
 use crate::shapes::{Built, Order};
 use crate::{
-    BlockCollider3D, CharacterBody3D, CharacterState3D, Collider3D, Contact3D, RigidBody3D, SpringArm3D, query,
+    BlockCollider3D, CharacterBody3D, CharacterState3D, Collider3D, Contact3D, RigidBody3D, SpringArm3D, TerrainCollider3D,
+    query,
 };
 
 /// Everything of rapier's that a step reads and writes.
@@ -84,6 +85,7 @@ pub enum Kind {
 pub enum Source {
     Collider(Collider3D),
     Block(BlockCollider3D),
+    Terrain(TerrainCollider3D),
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

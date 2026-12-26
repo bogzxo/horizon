@@ -12,7 +12,9 @@ pub use hidl_syntax::{
 
 use crate::{
     DataError, Value,
+    TokenKind,
     declared::{at, value as value_of},
+    lex_lenient,
 };
 use hidl_syntax::{Diagnostic, data};
 
@@ -59,10 +61,88 @@ pub fn read_fields(fields: &str) -> Result<Vec<(String, Value)>, DataError> {
     fields.map_err(|error: DataError| DataError { line: error.line.saturating_sub(1).max(1), ..error })
 }
 
+/// A preset for the environment of a scene, as `environments/storm.environment.hor` has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    /// `overcast` if it builds on `environments.overcast`.
+    pub base: Option<String>,
+    /// In the order of the file. A group is an object.
+    pub fields: Vec<(String, Value)>,
+}
+
+/// Reads `environment Storm: environments.overcast { fog: { density: 0.05 }, }`. Only whoever has the component knows
+/// whether it has the fields.
+///
+/// # Errors
+/// The first thing in it that is wrong, with its place.
+pub fn read_preset(text: &str) -> Result<Preset, DataError> {
+    use TokenKind::{Colon, Comment, Dot, Identifier, OpenCurly};
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let tokens: Vec<_> = lex_lenient(text).into_iter().filter(|token| token.kind != Comment).collect();
+    let has_base = tokens.get(2).is_some_and(|token| token.kind == Colon);
+    let mut next = 0;
+    let mut expect = |kind, word: Option<&str>, wanted: &str| {
+        let token = tokens.get(next).or(tokens.last()).filter(|token| token.kind != kind || word.is_some_and(|word| word != token.text));
+        next += 1;
+        let Some(wrong) = token else { return Ok(&tokens[next - 1]) };
+        let span = Span { start: wrong.index, end: wrong.index + wrong.length };
+        Err(at(text, span, format!("{wanted} belongs here, as in `environment Storm {{ fog: {{ density: 0.05 }}, }}`")))
+    };
+    let kind = expect(Identifier, Some("environment"), "`environment`")?;
+    let name = expect(Identifier, None, "The name of the preset")?;
+    let mut base = None;
+    if has_base {
+        expect(Colon, None, "`:`")?;
+        expect(Identifier, Some("environments"), "`environments.` with the preset that this one builds on")?;
+        expect(Dot, None, "`.` with the name of a preset")?;
+        base = Some(expect(Identifier, None, "The name of a preset")?.text.clone());
+    }
+    let block = expect(OpenCurly, None, "`{`")?;
+    // A file with data has only a word above its block. Blanks in place of the name leave everything else where it was.
+    let mut data = text.to_owned();
+    let header = kind.range().end..block.index;
+    let blanks: String = text[header.clone()].bytes().map(|byte| if byte == b'\n' { '\n' } else { ' ' }).collect();
+    data.replace_range(header, &blanks);
+    let read = data::read(&data).map_err(|wrong| first(&data, wrong))?;
+    let field = |entry: &Entry| Ok((entry.key.to_string(), value(&data, &entry.item)?));
+    let fields = read.entries.iter().map(field).collect::<Result<_, DataError>>()?;
+    Ok(Preset { name: name.text.clone(), base, fields })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Unit;
+
+    #[test]
+    fn a_preset_of_the_environment_has_a_name_a_base_and_fields() {
+        let text = "// Rain.\nenvironment Storm /* the big one */ : environments.overcast\n{\n    fog: { density: 0.05, color: (1, 0, 0) },\n    time_of_day: 18.5,\n}\n";
+        let read = read_preset(text).unwrap();
+        assert_eq!((read.name.as_str(), read.base.as_deref()), ("Storm", Some("overcast")));
+        let fog = vec![("density".to_owned(), Value::Number(0.05)), ("color".to_owned(), Value::Vector(vec![1.0, 0.0, 0.0]))];
+        assert_eq!(read.fields, [("fog".to_owned(), Value::Object(fog)), ("time_of_day".to_owned(), Value::Number(18.5))]);
+        let read = read_preset("\u{feff}environment Noon { }").unwrap();
+        assert_eq!((read.name.as_str(), read.base, read.fields.len()), ("Noon", None, 0));
+    }
+
+    #[test]
+    fn a_wrong_preset_says_where() {
+        let wrong = [
+            ("", (1, 1)),
+            ("scene 3d\n", (1, 1)),
+            ("environment { }", (1, 13)),
+            ("environment Storm fog: 1", (1, 19)),
+            ("environment Storm: overcast { }", (1, 20)),
+            ("environment Storm: environments { }", (1, 33)),
+            ("environment Storm: environments.", (1, 33)),
+            ("// Rain.\nenvironment Storm: environments.overcast {\n    fog: { density: },\n}", (3, 21)),
+        ];
+        for (text, place) in wrong {
+            let error = read_preset(text).expect_err(text);
+            assert_eq!((error.line, error.column), place, "{text}: {error}");
+        }
+    }
 
     #[test]
     fn an_editor_sends_a_line_for_each_field() {

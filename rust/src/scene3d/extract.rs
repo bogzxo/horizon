@@ -7,17 +7,17 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
-use glam::{Affine3, Vec3};
+use glam::{Affine3, IVec2, Vec3};
 
-use crate::assets3d::{AssetPath, Keep};
+use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, behind_the_pivot, block_tree,
-    collider_made_of, jumps, made_of_painted,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
+    VolumeNow, answer_the_storm, gloom, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -57,6 +57,7 @@ mod places;
 mod plants;
 mod rain;
 mod splashes;
+mod terrains;
 mod tracks;
 mod under;
 mod visits;
@@ -159,6 +160,8 @@ enum Shape {
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
     Pieces(Box<breaking::InPieces>),
+    /// A piece of a terrain, by its x and z.
+    Terrain(IVec2),
 }
 
 impl Shape {
@@ -167,7 +170,7 @@ impl Shape {
         match self {
             Self::Mesh(mesh) => Some(mesh),
             Self::Pieces(pieces) => pieces.model.as_ref(),
-            Self::Block(_) | Self::Cut(_) => None,
+            Self::Block(_) | Self::Cut(_) | Self::Terrain(_) => None,
         }
     }
 }
@@ -305,6 +308,8 @@ pub struct Extractor3D {
     light_ids: Vec<u64>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    /// Places with a preset of the environment of their own.
+    volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
     grass: Vec<(ComponentId, Vec3)>,
     /// What each of them stands on. A list stays the same one as long as it says the same.
@@ -360,6 +365,7 @@ pub struct Extractor3D {
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
     roofs: Roofs,
+    terrains: terrains::Terrains,
     /// Of what has broken.
     dust: breaking::Dust,
 }
@@ -420,12 +426,17 @@ impl Extractor3D {
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
-        self.meshes.is_loading() || self.textures.is_loading()
+        self.is_loading_models() || self.textures.is_loading()
     }
 
-    /// Whether a model is still on its way. Nothing collides with one before it is there.
+    /// Whether a model or the heights of a terrain are still on their way. Nothing collides with one before it is there.
     pub fn is_loading_models(&self) -> bool {
-        self.meshes.is_loading()
+        self.meshes.is_loading() || self.waits_for_heights()
+    }
+
+    /// Whether the heights of a terrain aren't read yet, which [`Meshes3D::provide_collisions`] does.
+    pub fn waits_for_heights(&self) -> bool {
+        self.meshes.has_library() && self.terrains.is_loading()
     }
 
     /// How many meshes and how many textures [`is_loading`](Self::is_loading) waits for.
@@ -641,6 +652,7 @@ impl Extractor3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.volumes.clear();
         self.grass.clear();
         self.flows.listed.clear();
         self.weather = None;
@@ -695,6 +707,9 @@ impl Extractor3D {
                     }
                 }
                 self.visit_users_of_what_is_new(known);
+                for id in self.terrains.with_new_heights(world) {
+                    self.visits.now(id);
+                }
                 if horizon_render3d::trial::BY_PLACE.on() {
                     let waiting = self.visits.waiting().to_vec();
                     self.visit_new_by_place(&walk, waiting.into_iter());
@@ -713,6 +728,9 @@ impl Extractor3D {
         }
         self.visits.listed = listed;
         environment.probe_count = self.probes.len() as u32;
+        if let Some((look, hours)) = look.and_then(|look| Some((look, look.time_of_day?))) {
+            shine(hours, look, &mut environment);
+        }
 
         let own = self.own_camera(world, interpolation);
         self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
@@ -722,6 +740,12 @@ impl Extractor3D {
         self.find_earths(world);
 
         let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
+        let files = world.resources.get::<LookFiles3D>();
+        // The renderer has one fog for all views, that of the first.
+        let inside = look.zip(camera).and_then(|(look, eye)| with_volumes(look, &self.volumes, eye, files));
+        if let Some((inside, _)) = &inside {
+            environment = with_fog_of(&environment_of(inside), environment);
+        }
         let wind = self.wind_of_frame(world, interpolation, cut);
         let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
@@ -748,7 +772,7 @@ impl Extractor3D {
             }
         }
         let loading = self.is_loading();
-        let files = world.resources.get::<LookFiles3D>();
+        let gloom = weather.as_ref().map_or(0.0, |weather| gloom(weather.clouds, weather.rain));
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -797,10 +821,15 @@ impl Extractor3D {
                     Some(view) => *view = now,
                     None => self.views.push(now),
                 }
-                let mut settings = settings_of(request, look);
-                if let Some(look) = look {
-                    settings.look = look.look(files);
+                let inside = look.and_then(|look| with_volumes(look, &self.volumes, camera.position, files));
+                let mut settings = settings_of(request, inside.as_ref().map(|(inside, _)| inside).or(look));
+                let response = inside.as_ref().map(|(inside, _)| inside).or(look).map_or(0.0, |look| look.grading.storm_response);
+                match (inside, look) {
+                    (Some((_, colors)), _) => settings.look = colors,
+                    (None, Some(look)) => settings.look = look.look(files),
+                    (None, None) => {}
                 }
+                answer_the_storm(&mut settings, response, gloom);
                 // The lens belongs to the camera of the scene. An editor looks through none.
                 if let Some(own) = from.and_then(|id| CameraFade3D::shown(world, id, interpolation)) {
                     settings.lens = own.camera.lens(files);
@@ -1076,7 +1105,7 @@ impl Extractor3D {
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
         // Whoever is in pieces isn't there whole.
         let broken = self.break_up(walk, id, entity, &mut place);
-        let (mut drawn, mut listed) = (broken, false);
+        let (mut drawn, mut listed, mut has_ground) = (broken, false, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
             if kind == TypeId::of::<Mesh3D>() {
@@ -1115,6 +1144,14 @@ impl Extractor3D {
                 };
                 self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
+            } else if kind == TypeId::of::<Terrain3D>() {
+                // Only the first counts, for physics and for its layers too.
+                if let Some(look) = walk.world.component::<Terrain3D>(info.id).filter(|_| info.enabled && !has_ground).and_then(Terrain3D::look)
+                    && let (shown, Some(matrix)) = place()
+                {
+                    drawn |= self.terrain(walk, entity, info.id, look, (matrix, shown));
+                }
+                has_ground |= info.enabled;
             } else {
                 listed |= is_listed(kind);
             }
@@ -1264,6 +1301,12 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
+            } else if kind == TypeId::of::<EnvironmentVolume3D>() && walk.world.hierarchy_enabled(id) {
+                let presets = walk.world.resources.get::<EnvironmentPresets3D>();
+                let volume = walk.world.component::<EnvironmentVolume3D>(info.id);
+                if let (Some(volume), Some(matrix), Some(presets)) = (volume, place().1, presets) {
+                    self.volumes.extend(VolumeNow::new(volume, entity, matrix, presets));
+                }
             } else if kind == TypeId::of::<PlantField3D>() && walk.world.hierarchy_enabled(id) {
                 // One for each entity, as it is kept by.
                 if let Some(matrix) = place().1
@@ -1328,12 +1371,12 @@ impl Extractor3D {
         let mut waits = false;
         if !is_as_it_was(world, entity, block, &cut.tree) {
             let tree = tree();
-            if self.meshes.recut(*mesh, &tree, Keep::Passing) {
+            if self.meshes.recut(*mesh, MeshSource::Cut(tree.clone()), Keep::Passing) {
                 **cut = Cut { tree, calm: CALM };
             } else {
                 waits = true;
             }
-        } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, &cut.tree, Keep::Final)) {
+        } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, MeshSource::Cut(cut.tree.clone()), Keep::Final)) {
             cut.calm -= 1;
         }
         if waits || cut.calm > 0 {
@@ -1379,6 +1422,15 @@ impl Extractor3D {
         }
         let shape = shape();
         let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
+        self.new_slot(id, shape, mesh, scale)
+    }
+
+    /// One more slot for a component, before its others.
+    fn new_slot(&mut self, id: ComponentId, shape: Shape, mesh: Option<MeshHandle>, scale: Vec3) -> usize {
+        let index = id.owner.index();
+        if self.heads.len() <= index {
+            self.heads.resize(index + 1, NONE);
+        }
         let slot = Slot {
             component: id,
             next: self.heads[index],
@@ -1457,7 +1509,7 @@ impl Extractor3D {
             Shape::Block(_) | Shape::Cut(_) => true,
             // The largest part of a crate is still the crate, and its squares stay where they were.
             Shape::Pieces(pieces) => pieces.is_block(),
-            Shape::Mesh(_) => false,
+            Shape::Mesh(_) | Shape::Terrain(_) => false,
         };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -1497,7 +1549,7 @@ impl Extractor3D {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
                         Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
-                        Shape::Mesh(_) | Shape::Pieces(_) => return None,
+                        Shape::Mesh(_) | Shape::Pieces(_) | Shape::Terrain(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
@@ -1686,6 +1738,9 @@ impl Extractor3D {
             for mesh in [slot.mesh, slot.coming].into_iter().flatten() {
                 self.meshes.release(mesh);
             }
+            if let Shape::Terrain(piece) = slot.shape {
+                self.terrains.forget(slot.component, piece);
+            }
             if let Some(run) = slot.materials {
                 self.materials.release(run);
             }
@@ -1796,6 +1851,8 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
         Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
+        // Made with the heights at hand, see `Extractor3D::terrain`.
+        Shape::Terrain(_) => (None, Vec3::ONE),
     }
 }
 
@@ -1916,35 +1973,61 @@ fn turn(matrix: &Affine3) -> u32 {
     (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
 }
 
+/// Puts the sun or the moon of a time of day into the sky, in place of the scene's own sun.
+fn shine(hours: f32, look: &Environment3D, environment: &mut GpuEnvironment) {
+    let lamp = day::lamp(hours, &look.sky);
+    environment.sun_direction = (-lamp.to).into();
+    environment.sun_cos_radius = (lamp.size * 0.5).to_radians().cos();
+    environment.sun_color = lamp.light;
+    environment.stars = day::stars(hours).into();
+    environment.flags &= !SUN_SHADOWS;
+    environment.flags |= if lamp.light == [0.0; 3] { 0 } else { SUN_SHADOWS };
+    environment.flags |= if lamp.is_moon { SUN_IS_MOON } else { 0 };
+}
+
 fn sky_flags(from: &Environment3D) -> u32 {
-    match from.sky {
+    match from.sky.mode {
         Sky3D::None => SKY_NONE,
         Sky3D::Atmosphere => SKY_ATMOSPHERE,
-        Sky3D::Color => SKY_COLOR | (packed(from.sky_color) & 0xff_ffff) << SKY_COLOR_SHIFT,
+        Sky3D::Color => SKY_COLOR | (packed(from.sky.color) & 0xff_ffff) << SKY_COLOR_SHIFT,
     }
 }
 
 fn environment_of(from: &Environment3D) -> GpuEnvironment {
     GpuEnvironment {
-        sky_intensity: from.sky_intensity,
+        sky_intensity: from.sky.intensity,
         // The renderer counts in the radiance that comes from each direction.
-        ambient: rgb(from.ambient, from.ambient_intensity / std::f32::consts::PI),
-        gi_intensity: from.gi_intensity,
-        fog_color: rgb(from.fog_color, 1.0),
-        fog_density: from.fog_density,
-        fog_height: from.fog_height,
-        fog_falloff: from.fog_falloff,
-        fog_anisotropy: from.fog_anisotropy,
-        exposure_bias: from.exposure_bias,
+        ambient: rgb(from.gi.ambient_color, from.gi.ambient_intensity / std::f32::consts::PI),
+        gi_intensity: from.gi.intensity,
+        fog_color: rgb(from.fog.color, 1.0),
+        fog_density: from.fog.density,
+        fog_height: from.fog.height,
+        fog_falloff: from.fog.falloff,
+        fog_anisotropy: from.fog.anisotropy,
+        exposure_bias: from.exposure.bias,
         // The settings of the view have the last word, see `settings_of`.
         gi_mode: GI_PROBES,
-        tone_map: match from.tonemap {
+        tone_map: match from.grading.tonemap {
             ToneMap3D::None => TONE_NONE,
             ToneMap3D::Aces => TONE_ACES,
             ToneMap3D::Agx => TONE_AGX,
             ToneMap3D::Reinhard => TONE_REINHARD,
         },
         ..Default::default()
+    }
+}
+
+/// What a volume can change of what the renderer has around a scene.
+fn with_fog_of(inside: &GpuEnvironment, scene: GpuEnvironment) -> GpuEnvironment {
+    GpuEnvironment {
+        fog_color: inside.fog_color,
+        fog_density: inside.fog_density,
+        fog_height: inside.fog_height,
+        fog_falloff: inside.fog_falloff,
+        fog_anisotropy: inside.fog_anisotropy,
+        exposure_bias: inside.exposure_bias,
+        tone_map: inside.tone_map,
+        ..scene
     }
 }
 
@@ -1981,20 +2064,20 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
     settings.gtao = switch(look.ambient_occlusion, settings.gtao);
     settings.reflections = switch(look.reflections, settings.reflections);
-    if let Some(wanted) = look.gi.mode() {
+    if let Some(wanted) = look.gi.mode.mode() {
         settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };
     }
-    settings.bloom &= look.bloom;
-    settings.bloom_intensity = look.bloom_intensity;
-    settings.bloom_threshold = look.bloom_threshold;
+    settings.bloom &= look.bloom.intensity > 0.0;
+    settings.bloom_intensity = look.bloom.intensity;
+    settings.bloom_threshold = look.bloom.threshold;
     settings.taa &= look.antialiasing;
-    settings.auto_exposure &= look.exposure == Exposure3D::Auto;
-    settings.exposure_ev100 = look.exposure_ev100;
-    settings.exposure_to_brighter = look.exposure_speed_up.max(0.0);
-    settings.exposure_to_darker = look.exposure_speed_down.max(0.0);
-    settings.exposure_ignored = look.exposure_histogram_clip.clamp(0.0, 0.45);
-    settings.white_temperature = look.white_temperature;
-    settings.white_tint = look.white_tint;
+    settings.auto_exposure &= look.exposure.mode == Exposure3D::Auto;
+    settings.exposure_ev100 = look.exposure.ev100;
+    settings.exposure_to_brighter = look.exposure.speed_up.max(0.0);
+    settings.exposure_to_darker = look.exposure.speed_down.max(0.0);
+    settings.exposure_ignored = look.exposure.histogram_clip.clamp(0.0, 0.45);
+    settings.white_temperature = look.grading.white_temperature;
+    settings.white_tint = look.grading.white_tint;
     // The renderer divides by these, and code can set what a document can't.
     if let Some(error) = look.lod_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
         settings.threshold_px = error;
@@ -2012,7 +2095,7 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
 #[cfg(test)]
 mod look_tests {
     use super::*;
-    use crate::components3d::Gi3D;
+    use crate::components3d::{EnvironmentGi3D, Gi3D};
     use crate::render3d::GiMode;
 
     #[test]
@@ -2036,7 +2119,7 @@ mod look_tests {
             shadows: Quality3D::Quality,
             textures: Quality3D::Balanced,
             foliage: Quality3D::Quality,
-            gi: Gi3D::Probes,
+            gi: EnvironmentGi3D { mode: Gi3D::Probes, ..Default::default() },
             ambient_occlusion: Switch3D::On,
             reflections: Switch3D::On,
             ..Default::default()

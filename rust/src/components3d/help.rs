@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 20] = [
+const SOURCES: [&str; 22] = [
     include_str!("../components3d.rs"),
+    include_str!("environment.rs"),
     include_str!("breaking.rs"),
     include_str!("plant_field.rs"),
     include_str!("plant_kind.rs"),
@@ -17,6 +18,7 @@ const SOURCES: [&str; 20] = [
     include_str!("particles.rs"),
     include_str!("ragdoll.rs"),
     include_str!("steps.rs"),
+    include_str!("volume.rs"),
     include_str!("nav_mesh.rs"),
     include_str!("nav_mesh_agent.rs"),
     include_str!("../../crates/horizon-physics3d/src/components.rs"),
@@ -36,8 +38,25 @@ static TEXTS: LazyLock<HashMap<&str, HashMap<&str, String>>> = LazyLock::new(|| 
     texts
 });
 
-/// What `field` of `component` is for, both as a document names them.
+/// What `field` of `component` is for, both as a document names them. One in a group has its whole name, `fog.density`.
 pub fn field_help(component: &str, field: &str) -> Option<&'static str> {
+    if let Some((group, name)) = field.split_once('.') {
+        // The groups of the environment are structs of their own, and two of them are in the weather.
+        return match (component, group) {
+            ("Environment3D", "wind") => match name {
+                "strength" => field_help("Weather", "wind"),
+                "direction" => field_help("Weather", "wind_direction"),
+                "gusts" => field_help("Weather", name),
+                _ => None,
+            },
+            ("Environment3D", "weather") => field_help("Weather", name),
+            _ => {
+                let whole = component.strip_suffix("3D")?;
+                let (first, rest) = group.split_at_checked(1)?;
+                field_help(&format!("{whole}{}{rest}3D", first.to_ascii_uppercase()), name)
+            }
+        };
+    }
     // The three that a document calls something else than the source does.
     let field = match (component, field) {
         ("AudioSource3D", "audio") => "clip",
@@ -95,5 +114,7 @@ mod tests {
         assert!(told > 120, "{told}");
         assert!(silent.is_empty(), "{silent:?}");
         assert_eq!(field_help("PrototypeBlock3D", "no_field"), None);
+        assert!(field_help("Environment3D", "wind.strength").is_some_and(|text| text.contains("wind")));
+        assert_eq!(field_help("Environment3D", "wind.density"), None);
     }
 }

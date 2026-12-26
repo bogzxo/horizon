@@ -7,7 +7,7 @@
 //! (see [`SceneSpec::capture`](super::SceneSpec::capture)), lists what exists and edits one
 //! property of a live component by name.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 use glam::{Vec2, Vec3};
 use horizon_core::Color;
@@ -87,8 +87,72 @@ impl<'a> SpawnContext<'a> {
     }
 }
 
+/// Which properties of a component are meant. One with a dot in its name is in a group, `fog.density` in `fog`, and documents
+/// and scripts have an object for each group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// All of them, each with its whole name.
+    Whole,
+    /// Those that are in no group.
+    #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
+    Own,
+    /// Those of one group, with their whole names.
+    #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
+    Group(&'static str),
+}
+
+impl Part {
+    fn has(self, group: Option<&'static str>) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Own => group.is_none(),
+            Self::Group(name) => group == Some(name),
+        }
+    }
+
+    /// Whether the property of this name is in it.
+    #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
+    pub(crate) fn names(self, property: &'static str) -> bool {
+        self.has(group_of(property).map(|(group, _)| group))
+    }
+
+    /// Whether what belongs to the component as such is in it, its switch above all.
+    fn has_switch(self) -> bool {
+        !matches!(self, Self::Group(_))
+    }
+}
+
+/// The group in the name of a property, and its name in there.
+pub(crate) fn group_of(name: &str) -> Option<(&str, &str)> {
+    name.split_once('.')
+}
+
+/// Properties by their whole names, as documents write them: an object for each group.
+fn in_groups(flat: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    if !flat.iter().any(|(name, _)| group_of(name).is_some()) {
+        return flat;
+    }
+    let mut out: Vec<(String, Value)> = Vec::with_capacity(flat.len());
+    for (name, value) in flat {
+        let Some((group, field)) = group_of(&name) else {
+            out.push((name, value));
+            continue;
+        };
+        let there = out.iter_mut().find_map(|(name, value)| match value {
+            Value::Object(fields) if name == group => Some(fields),
+            _ => None,
+        });
+        match there {
+            Some(fields) => fields.push((field.to_owned(), value)),
+            None => out.push((group.to_owned(), Value::Object(vec![(field.to_owned(), value)]))),
+        }
+    }
+    out
+}
+
 struct Property<T> {
     info: PropertyInfo,
+    group: Option<&'static str>,
     /// Set for a property that takes the names of layers.
     layers: Option<LayerUse>,
     get: Box<dyn Fn(&T) -> Value>,
@@ -204,6 +268,65 @@ impl<T: Component> ComponentType<T> {
         enabled
     }
 
+    fn of(&self, part: Part) -> impl Iterator<Item = &Property<T>> {
+        self.properties.iter().filter(move |property| part.has(property.group))
+    }
+
+    fn count(&self, part: Part) -> usize {
+        if part == Part::Whole { self.properties.len() } else { self.of(part).count() }
+    }
+
+    fn values(&self, component: &T, part: Part) -> impl Iterator<Item = (String, Value)> {
+        self.of(part).map(|property| (property.info.name.to_owned(), (property.get)(component)))
+    }
+
+    /// Whether [`values`](Self::values) would give `last` again.
+    fn same(&self, component: &T, part: Part, last: &Props) -> bool {
+        self.of(part).zip(last).all(|(property, (_, value))| (property.same)(component, value))
+    }
+
+    /// Brings `last`, which [`values`](Self::values) gave earlier, up to date.
+    fn renew(&self, component: &T, part: Part, last: &mut Props, changed: &mut dyn FnMut(&str, &Value)) {
+        for (property, (name, value)) in self.of(part).zip(last) {
+            if !(property.same)(component, value) {
+                match (&property.write, &mut *value) {
+                    (Some(write), Value::Vector(numbers)) => write(component, numbers),
+                    _ => *value = (property.get)(component),
+                }
+                changed(name, value);
+            }
+        }
+    }
+
+    /// The switch as [`Registered::read`] writes it behind the properties. `None` if it is another one than in `rest`,
+    /// and what else is in there otherwise.
+    fn without_switch<'a>(&self, world: &World, id: ComponentId, rest: &'a Props) -> Option<&'a Props> {
+        if self.knows("Enabled") {
+            return Some(rest);
+        }
+        let on = world.is_enabled(id) != Some(false);
+        match rest.split_last() {
+            Some(((name, Value::Bool(was)), before)) if name == "Enabled" => (*was == on).then_some(before),
+            _ => on.then_some(rest),
+        }
+    }
+
+    /// Brings that switch up to date. `false` if there is something else in `rest`.
+    fn renew_switch(&self, world: &World, id: ComponentId, rest: &mut Props, changed: &mut dyn FnMut(&str, &Value)) -> bool {
+        let on = world.is_enabled(id) != Some(false);
+        match rest {
+            [] => on || self.knows("Enabled"),
+            [(name, Value::Bool(was))] if name == "Enabled" => {
+                if *was != on {
+                    *was = on;
+                    changed("Enabled", &Value::Bool(on));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// `full_name` is what scenes write as `type` (`Namespace.Name`); the part after the last
     /// `.` is its short name.
     pub fn new(full_name: impl Into<String>, make: impl Fn() -> T + 'static) -> Self {
@@ -219,6 +342,19 @@ impl<T: Component> ComponentType<T> {
             extra: None,
             extra_same: None,
         }
+    }
+
+    /// The value of the property with this whole name, for code that has a component and no world around it.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn value_of(&self, component: &T, name: &str) -> Option<Value> {
+        self.properties.iter().find(|property| property.info.name == name).map(|property| (property.get)(component))
+    }
+
+    /// Sets that property. One that isn't there is an error, as a value of the wrong kind is.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn give(&self, component: &mut T, name: &str, value: &Value) -> Result<(), String> {
+        let property = self.properties.iter().find(|property| property.info.name == name);
+        property.ok_or_else(|| "there is no such field".to_owned())?.assign(component, value, None)
     }
 
     /// The property that stands for several others and so is set before them, wherever in the
@@ -251,6 +387,7 @@ impl<T: Component> ComponentType<T> {
     ) -> Self {
         self.properties.push(Property {
             info: PropertyInfo { name, kind },
+            group: group_of(name).map(|(group, _)| group),
             layers: None,
             get: Box::new(get),
             same: Box::new(same),
@@ -627,6 +764,10 @@ trait Registered {
     fn category(&self) -> &str;
     fn properties(&self) -> Vec<PropertyInfo>;
     fn knows(&self, property: &str) -> bool;
+    /// Whether it is a component that another one shows as a part of itself, and none for a document.
+    fn is_part(&self, _: &World, _: ComponentId) -> bool {
+        false
+    }
     fn takes_names(&self, _: &str) -> bool {
         false
     }
@@ -650,7 +791,7 @@ trait Registered {
         strict: bool,
         report: &mut SpawnReport,
     ) -> bool;
-    fn read(&self, world: &World, owner: EntityId, id: ComponentId)
+    fn read(&self, world: &World, owner: EntityId, id: ComponentId, part: Part)
     -> Option<Vec<(String, Value)>>;
     /// Whether [`read`](Self::read) would give `last` again, `None` when `id` is not of this type.
     fn unchanged(
@@ -658,6 +799,7 @@ trait Registered {
         world: &World,
         owner: EntityId,
         id: ComponentId,
+        part: Part,
         last: &Props,
     ) -> Option<bool>;
     /// Brings `last`, which [`read`](Self::read) gave earlier, up to date and tells `changed` of each property
@@ -665,13 +807,16 @@ trait Registered {
     fn reread(
         &self,
         world: &World,
+        owner: EntityId,
         id: ComponentId,
+        part: Part,
         last: &mut Props,
         changed: &mut dyn FnMut(&str, &Value),
     ) -> bool;
     fn set(
         &self,
         world: &mut World,
+        owner: EntityId,
         id: ComponentId,
         property: &str,
         value: &Value,
@@ -777,13 +922,13 @@ impl<T: Component> Registered for ComponentType<T> {
         world: &World,
         owner: EntityId,
         id: ComponentId,
+        part: Part,
     ) -> Option<Vec<(String, Value)>> {
         let component = world.component::<T>(id)?;
-        let mut out: Vec<(String, Value)> = self
-            .properties
-            .iter()
-            .map(|p| (p.info.name.to_owned(), (p.get)(component)))
-            .collect();
+        let mut out: Vec<(String, Value)> = self.values(component, part).collect();
+        if !part.has_switch() {
+            return Some(out);
+        }
         if let Some(extra) = &self.extra {
             extra(world, owner, component, &mut out);
         }
@@ -798,33 +943,20 @@ impl<T: Component> Registered for ComponentType<T> {
         world: &World,
         owner: EntityId,
         id: ComponentId,
+        part: Part,
         last: &Props,
     ) -> Option<bool> {
         let component = world.component::<T>(id)?;
-        let Some((plain, mut rest)) = last.split_at_checked(self.properties.len()) else {
+        let Some((plain, rest)) = last.split_at_checked(self.count(part)) else {
             return Some(false);
         };
-        if !self
-            .properties
-            .iter()
-            .zip(plain)
-            .all(|(p, (_, v))| (p.same)(component, v))
-        {
+        if !self.same(component, part, plain) {
             return Some(false);
         }
-        if !self.knows("Enabled") {
-            let on = world.is_enabled(id) != Some(false);
-            match rest.split_last() {
-                Some(((name, Value::Bool(was)), before)) if name == "Enabled" => {
-                    if *was != on {
-                        return Some(false);
-                    }
-                    rest = before;
-                }
-                _ if !on => return Some(false),
-                _ => {}
-            }
+        if !part.has_switch() {
+            return Some(rest.is_empty());
         }
+        let Some(rest) = self.without_switch(world, id, rest) else { return Some(false) };
         Some(match (&self.extra, &self.extra_same) {
             (None, _) => rest.is_empty(),
             (Some(_), Some(same)) => same(world, owner, component, rest),
@@ -839,7 +971,9 @@ impl<T: Component> Registered for ComponentType<T> {
     fn reread(
         &self,
         world: &World,
+        _: EntityId,
         id: ComponentId,
+        part: Part,
         last: &mut Props,
         changed: &mut dyn FnMut(&str, &Value),
     ) -> bool {
@@ -847,33 +981,18 @@ impl<T: Component> Registered for ComponentType<T> {
         if self.extra.is_some() {
             return false;
         }
-        let Some((plain, rest)) = last.split_at_mut_checked(self.properties.len()) else { return false };
-        let on = world.is_enabled(id) != Some(false);
-        match rest {
-            [] if on || self.knows("Enabled") => {}
-            [(name, Value::Bool(was))] if name == "Enabled" => {
-                if *was != on {
-                    *was = on;
-                    changed("Enabled", &Value::Bool(on));
-                }
-            }
-            _ => return false,
+        let Some((plain, rest)) = last.split_at_mut_checked(self.count(part)) else { return false };
+        if part.has_switch() && !self.renew_switch(world, id, rest, changed) {
+            return false;
         }
-        for (property, (name, value)) in self.properties.iter().zip(plain) {
-            if !(property.same)(component, value) {
-                match (&property.write, &mut *value) {
-                    (Some(write), Value::Vector(numbers)) => write(component, numbers),
-                    _ => *value = (property.get)(component),
-                }
-                changed(name, value);
-            }
-        }
+        self.renew(component, part, plain, changed);
         true
     }
 
     fn set(
         &self,
         world: &mut World,
+        _: EntityId,
         id: ComponentId,
         property: &str,
         value: &Value,
@@ -898,6 +1017,181 @@ impl<T: Component> Registered for ComponentType<T> {
         };
         let component = world.component_mut::<T>(id)?;
         Some(p.assign(component, value, layers))
+    }
+}
+
+/// A component and one beside it on the same entity, as one type: documents, tools and scripts see the fields of both, and
+/// nobody has to keep the two in step. The second one is there as soon as one of its fields is set.
+struct With<T: Component, U: Component> {
+    main: ComponentType<T>,
+    beside: ComponentType<U>,
+}
+
+impl<T: Component, U: Component> With<T, U> {
+    fn found(world: &World, owner: EntityId) -> Option<ComponentId> {
+        world.entity(owner)?.component_ids().find(|&id| world.component::<U>(id).is_some())
+    }
+
+    /// Runs `f` with the one beside it, or with what it would be.
+    fn there<R>(&self, world: &World, owner: EntityId, f: impl FnOnce(&U) -> R) -> R {
+        match Self::found(world, owner).and_then(|id| world.component::<U>(id)) {
+            Some(there) => f(there),
+            None => f(&(self.beside.make)()),
+        }
+    }
+
+    /// The fields that are those of the one beside it.
+    fn others(&self, authored: &Props) -> Vec<(String, Value)> {
+        authored.iter().filter(|(name, _)| self.beside.knows(name)).cloned().collect()
+    }
+
+    fn set_others(
+        &self,
+        world: &mut World,
+        owner: EntityId,
+        ctx: &mut SpawnContext<'_>,
+        authored: &Props,
+        entity: &str,
+        report: &mut SpawnReport,
+    ) {
+        let others = self.others(authored);
+        if !others.is_empty() && !self.beside.update(world, owner, ctx, &others, entity, true, report) {
+            self.beside.add(world, owner, ctx, &others, entity, true, report);
+        }
+        Self::switch(world, owner);
+    }
+
+    /// Both are on or off together.
+    fn switch(world: &mut World, owner: EntityId) {
+        let Some(entity) = world.entity(owner) else { return };
+        let main = entity.component_ids().find(|&id| world.component::<T>(id).is_some());
+        let on = main.is_none_or(|id| world.is_enabled(id) != Some(false));
+        if let Some(beside) = Self::found(world, owner)
+            && world.is_enabled(beside) != Some(on)
+        {
+            world.set_enabled(beside, on);
+        }
+    }
+}
+
+impl<T: Component, U: Component> Registered for With<T, U> {
+    fn full_name(&self) -> &str {
+        self.main.full_name()
+    }
+
+    fn category(&self) -> &str {
+        Registered::category(&self.main)
+    }
+
+    fn properties(&self) -> Vec<PropertyInfo> {
+        self.main.properties().into_iter().chain(self.beside.properties()).collect()
+    }
+
+    fn knows(&self, property: &str) -> bool {
+        self.main.knows(property) || self.beside.knows(property)
+    }
+
+    fn is_part(&self, world: &World, id: ComponentId) -> bool {
+        world.component::<U>(id).is_some()
+    }
+
+    fn takes_names(&self, property: &str) -> bool {
+        self.main.takes_names(property) || self.beside.takes_names(property)
+    }
+
+    fn add(
+        &self,
+        world: &mut World,
+        id: EntityId,
+        ctx: &mut SpawnContext<'_>,
+        authored: &Props,
+        entity: &str,
+        strict: bool,
+        report: &mut SpawnReport,
+    ) {
+        let own: Vec<_> = authored.iter().filter(|(name, _)| !self.beside.knows(name)).cloned().collect();
+        self.main.add(world, id, ctx, &own, entity, strict, report);
+        self.set_others(world, id, ctx, authored, entity, report);
+    }
+
+    fn update(
+        &self,
+        world: &mut World,
+        id: EntityId,
+        ctx: &mut SpawnContext<'_>,
+        authored: &Props,
+        entity: &str,
+        strict: bool,
+        report: &mut SpawnReport,
+    ) -> bool {
+        let own: Vec<_> = authored.iter().filter(|(name, _)| !self.beside.knows(name)).cloned().collect();
+        let is_there = self.main.update(world, id, ctx, &own, entity, strict, report);
+        if is_there {
+            self.set_others(world, id, ctx, authored, entity, report);
+        }
+        is_there
+    }
+
+    fn read(&self, world: &World, owner: EntityId, id: ComponentId, part: Part) -> Option<Vec<(String, Value)>> {
+        let mut out = self.main.read(world, owner, id, part)?;
+        // What stands behind the properties, the switch above all, stays there.
+        let at = self.main.count(part);
+        self.there(world, owner, |there| out.splice(at..at, self.beside.values(there, part)).for_each(drop));
+        Some(out)
+    }
+
+    fn unchanged(&self, world: &World, owner: EntityId, id: ComponentId, part: Part, last: &Props) -> Option<bool> {
+        let main = world.component::<T>(id)?;
+        let split = last.split_at_checked(self.main.count(part));
+        let split = split.and_then(|(own, rest)| Some((own, rest.split_at_checked(self.beside.count(part))?)));
+        let Some((own, (others, rest))) = split else { return Some(false) };
+        if !self.main.same(main, part, own) || !self.there(world, owner, |there| self.beside.same(there, part, others)) {
+            return Some(false);
+        }
+        if !part.has_switch() {
+            return Some(rest.is_empty());
+        }
+        Some(self.main.without_switch(world, id, rest).is_some_and(<[_]>::is_empty))
+    }
+
+    fn reread(
+        &self,
+        world: &World,
+        owner: EntityId,
+        id: ComponentId,
+        part: Part,
+        last: &mut Props,
+        changed: &mut dyn FnMut(&str, &Value),
+    ) -> bool {
+        let Some(main) = world.component::<T>(id) else { return false };
+        let Some((own, rest)) = last.split_at_mut_checked(self.main.count(part)) else { return false };
+        let Some((others, rest)) = rest.split_at_mut_checked(self.beside.count(part)) else { return false };
+        if part.has_switch() && !self.main.renew_switch(world, id, rest, changed) {
+            return false;
+        }
+        self.main.renew(main, part, own, changed);
+        self.there(world, owner, |there| self.beside.renew(there, part, others, changed));
+        true
+    }
+
+    fn set(
+        &self,
+        world: &mut World,
+        owner: EntityId,
+        id: ComponentId,
+        property: &str,
+        value: &Value,
+        layers: Option<&[String]>,
+    ) -> Option<Result<(), String>> {
+        if !self.beside.knows(property) {
+            let set = self.main.set(world, owner, id, property, value, layers)?;
+            Self::switch(world, owner);
+            return Some(set);
+        }
+        world.component::<T>(id)?;
+        let there = Self::found(world, owner).or_else(|| world.add(owner, (self.beside.make)()))?;
+        Self::switch(world, owner);
+        self.beside.set(world, owner, there, property, value, layers)
     }
 }
 
@@ -999,22 +1293,23 @@ impl Registered for RawComponent {
         true
     }
 
-    fn read(&self, _: &World, _: EntityId, _: ComponentId) -> Option<Vec<(String, Value)>> {
+    fn read(&self, _: &World, _: EntityId, _: ComponentId, _: Part) -> Option<Vec<(String, Value)>> {
         None
     }
 
     // Nobody reads its values, so none of them can be another one.
-    fn unchanged(&self, world: &World, _: EntityId, id: ComponentId, _: &Props) -> Option<bool> {
+    fn unchanged(&self, world: &World, _: EntityId, id: ComponentId, _: Part, _: &Props) -> Option<bool> {
         self.is(world, id).then_some(true)
     }
 
-    fn reread(&self, _: &World, _: ComponentId, _: &mut Props, _: &mut dyn FnMut(&str, &Value)) -> bool {
+    fn reread(&self, _: &World, _: EntityId, _: ComponentId, _: Part, _: &mut Props, _: &mut dyn FnMut(&str, &Value)) -> bool {
         false
     }
 
     fn set(
         &self,
         world: &mut World,
+        _: EntityId,
         id: ComponentId,
         property: &str,
         value: &Value,
@@ -1123,6 +1418,57 @@ impl Registry {
     /// Registers a component type. A type of the same full name is replaced.
     pub fn register<T: Component>(&mut self, component: ComponentType<T>) -> &mut Self {
         self.insert(Box::new(component))
+    }
+
+    /// Registers `main` with the fields of a component beside it. That one is no type of its own then.
+    #[cfg_attr(not(feature = "nanite"), allow(dead_code))]
+    pub(crate) fn register_with<T: Component, U: Component>(
+        &mut self,
+        main: ComponentType<T>,
+        beside: ComponentType<U>,
+    ) -> &mut Self {
+        debug_assert!(main.extra.is_none() && beside.extra.is_none(), "nobody would write it");
+        self.insert(Box::new(With { main, beside }))
+    }
+
+    /// What a document says of a component, with the whole names of what it has in groups.
+    fn flat<'a>(&self, component: usize, authored: &'a Props) -> Cow<'a, Props> {
+        let component = &self.components[component];
+        let mut groups = None;
+        let mut is_group = |name: &str| {
+            let groups = groups.get_or_insert_with(|| {
+                let names = component.properties().into_iter().filter_map(|property| group_of(property.name));
+                names.map(|(group, _)| group).collect::<Vec<&'static str>>()
+            });
+            groups.contains(&name)
+        };
+        if !authored.iter().any(|(name, value)| matches!(value, Value::Object(_)) && is_group(name)) {
+            return Cow::Borrowed(authored);
+        }
+        let mut out = Vec::with_capacity(authored.len());
+        for (name, value) in authored {
+            match value {
+                Value::Object(fields) if is_group(name) => {
+                    out.extend(fields.iter().map(|(field, value)| (format!("{name}.{field}"), value.clone())));
+                }
+                _ => out.push((name.clone(), value.clone())),
+            }
+        }
+        Cow::Owned(out)
+    }
+
+    /// The groups that a component type has its properties in, in their order.
+    #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
+    pub(crate) fn groups(&self, type_name: &str) -> Vec<&'static str> {
+        let mut groups = Vec::new();
+        for property in self.properties(type_name).unwrap_or_default() {
+            if let Some((group, _)) = group_of(property.name)
+                && !groups.contains(&group)
+            {
+                groups.push(group);
+            }
+        }
+        groups
     }
 
     fn insert(&mut self, component: Box<dyn Registered>) -> &mut Self {
@@ -1252,6 +1598,7 @@ impl Registry {
         ctx.layers.clone_from(&self.layers);
         match self.component_index(type_name) {
             Ok(i) => {
+                let authored = &*self.flat(i, authored);
                 if !self.components[i].update(world, id, ctx, authored, &entity, true, report) {
                     self.components[i].add(world, id, ctx, authored, &entity, true, report);
                 }
@@ -1279,7 +1626,7 @@ impl Registry {
         let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
         ctx.layers.clone_from(&self.layers);
         match self.component_index(type_name) {
-            Ok(i) => self.components[i].add(world, id, ctx, authored, &entity, true, report),
+            Ok(i) => self.components[i].add(world, id, ctx, &self.flat(i, authored), &entity, true, report),
             Err(ResolveError::Unknown) => report.unknown_components.push(type_name.to_owned()),
             Err(ResolveError::Ambiguous(names)) => report.failures.push((
                 entity,
@@ -1301,14 +1648,15 @@ impl Registry {
             match self
                 .components
                 .iter()
-                .find_map(|c| c.read(world, id, cid).map(|p| (c.full_name(), p)))
+                .find_map(|c| c.read(world, id, cid, Part::Whole).map(|p| (c.full_name(), p)))
             {
                 Some((name, properties)) => specs.push(ComponentSpec {
                     name: String::new(),
                     type_name: name.to_owned(),
-                    properties,
+                    properties: in_groups(properties),
                     quoted: Vec::new(),
                 }),
+                None if self.components.iter().any(|c| c.is_part(world, cid)) => {}
                 None => skipped += 1,
             }
         }
@@ -1320,7 +1668,7 @@ impl Registry {
         let Some(entity) = world.entity(id) else { return Remembered::default() };
         let read = |cid| {
             let mut all = self.components.iter().enumerate();
-            all.find_map(|(slot, component)| Some((slot, component.read(world, id, cid)?)))
+            all.find_map(|(slot, component)| Some((slot, component.read(world, id, cid, Part::Whole)?)))
         };
         Remembered(entity.component_ids().map(|cid| (cid, read(cid))).collect())
     }
@@ -1332,18 +1680,19 @@ impl Registry {
         entity.component_ids().eq(last.0.iter().map(|(cid, _)| *cid))
             && last.0.iter().all(|(cid, last)| {
                 let Some((slot, last)) = last else { return true };
-                self.components.get(*slot).is_some_and(|c| c.unchanged(world, id, *cid, last) == Some(true))
+                self.components.get(*slot).is_some_and(|c| c.unchanged(world, id, *cid, Part::Whole, last) == Some(true))
             })
     }
 
-    /// Every property of the first component of `type_name` on `id`, as a document writes it.
+    /// Every property of the first component of `type_name` on `id` with its value as a document writes it. One in a group
+    /// has its whole name.
     pub fn read_component(
         &self,
         world: &World,
         id: EntityId,
         type_name: &str,
     ) -> Option<Vec<(String, Value)>> {
-        self.read_component_at(world, id, self.component_index(type_name).ok()?, 0)
+        self.read_component_at(world, id, self.component_index(type_name).ok()?, 0, Part::Whole)
     }
 
     /// Where the type `type_name` means is kept, for a caller that reads it every tick and
@@ -1361,12 +1710,13 @@ impl Registry {
         id: EntityId,
         slot: usize,
         nth: usize,
+        part: Part,
     ) -> Option<Vec<(String, Value)>> {
         let component = self.components.get(slot)?;
         world
             .entity(id)?
             .component_ids()
-            .filter_map(|cid| component.read(world, id, cid))
+            .filter_map(|cid| component.read(world, id, cid, part))
             .nth(nth)
     }
 
@@ -1379,13 +1729,14 @@ impl Registry {
         id: EntityId,
         slot: usize,
         nth: usize,
+        part: Part,
         last: &Props,
     ) -> Option<bool> {
         let component = self.components.get(slot)?;
         world
             .entity(id)?
             .component_ids()
-            .filter_map(|cid| component.unchanged(world, id, cid, last))
+            .filter_map(|cid| component.unchanged(world, id, cid, part, last))
             .nth(nth)
     }
 
@@ -1398,16 +1749,17 @@ impl Registry {
         id: EntityId,
         slot: usize,
         nth: usize,
+        part: Part,
         last: &mut Props,
         changed: &mut dyn FnMut(&str, &Value),
     ) -> bool {
         let (Some(component), Some(entity)) = (self.components.get(slot), world.entity(id)) else { return false };
         let mut all = entity.component_ids();
         if nth == 0 {
-            return all.any(|cid| component.reread(world, cid, last, changed));
+            return all.any(|cid| component.reread(world, id, cid, part, last, changed));
         }
-        let which = all.filter(|cid| component.unchanged(world, id, *cid, &[]).is_some()).nth(nth);
-        which.is_some_and(|cid| component.reread(world, cid, last, changed))
+        let which = all.filter(|cid| component.unchanged(world, id, *cid, part, &[]).is_some()).nth(nth);
+        which.is_some_and(|cid| component.reread(world, id, cid, part, last, changed))
     }
 
     /// Sets one property of the first component of `type_name` on `id`.
@@ -1444,10 +1796,15 @@ impl Registry {
             .entity(id)
             .ok_or_else(|| "the entity is gone".to_owned())?
             .component_ids()
-            .filter(|cid| component.unchanged(world, id, *cid, &[]).is_some())
+            .filter(|cid| component.unchanged(world, id, *cid, Part::Whole, &[]).is_some())
             .nth(nth);
-        cid.and_then(|cid| component.set(world, cid, property, value, self.layers.as_deref()))
-            .unwrap_or_else(|| Err(format!("the entity has no {}", component.full_name())))
+        let mut set = |property: &str, value: &Value| {
+            cid.and_then(|cid| component.set(world, id, cid, property, value, self.layers.as_deref()))
+                .unwrap_or_else(|| Err(format!("the entity has no {}", component.full_name())))
+        };
+        let Value::Object(_) = value else { return set(property, value) };
+        let one = [(property.to_owned(), value.clone())];
+        self.flat(index, &one).iter().try_for_each(|(property, value)| set(property, value))
     }
 
     /// How many components of `type_name` are on `id`.
@@ -1464,7 +1821,7 @@ impl Registry {
     ) -> impl Iterator<Item = ComponentId> {
         let component = self.component_index(type_name).ok().map(|index| &self.components[index]);
         let all = world.entity(id).into_iter().flat_map(|entity| entity.component_ids());
-        all.filter(move |cid| component.is_some_and(|c| c.unchanged(world, id, *cid, &[]).is_some()))
+        all.filter(move |cid| component.is_some_and(|c| c.unchanged(world, id, *cid, Part::Whole, &[]).is_some()))
     }
 
     /// The current value of one property of the first component of `type_name` on `id`.
@@ -1479,7 +1836,7 @@ impl Registry {
         let component = &self.components[index];
         world.entity(id)?.component_ids().find_map(|cid| {
             component
-                .read(world, id, cid)?
+                .read(world, id, cid, Part::Whole)?
                 .into_iter()
                 .find(|(k, _)| property_name_eq(k, property))
                 .map(|(_, v)| v)
@@ -1524,7 +1881,7 @@ mod tests {
         let written = registry.read_component(&world, id, "Lamp").unwrap();
         assert_eq!(horizon_hidl::write_value(&written[0].1), "0.1deg");
         let slot = registry.component_index("Lamp").unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &written), Some(true));
     }
 
     #[test]
@@ -1552,7 +1909,7 @@ mod tests {
         let written = registry.read_component(&world, id, "Lamp").unwrap();
         assert!(written.iter().zip(&authored).all(|((_, a), (_, b))| a == b), "{written:?}");
         let slot = registry.component_index("Lamp").unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &written), Some(true));
 
         let mut set = |name: &str, value| registry.set_property(&mut world, id, "Lamp", name, &value);
         for numbers in [vec![1.0, 2.0], vec![1.0; 4]] {
@@ -1560,7 +1917,7 @@ mod tests {
         }
         assert!(set("model", Value::Number(1.0)).is_err());
         set("turn", Value::Vector(vec![0.0, 180.0, 0.0])).unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(false));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &written), Some(false));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn, Vec3::new(0.0, 180.0, 0.0));
     }
 
@@ -1575,13 +1932,13 @@ mod tests {
         let slot = registry.component_index("Lamp").unwrap();
         let mut known = registry.read_component(&world, id, "Lamp").unwrap();
         known.push(("Enabled".into(), Value::Bool(true)));
-        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &known), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &known), Some(true));
 
         registry.set_property(&mut world, id, "Lamp", "enabled", &Value::Bool(false)).unwrap();
         assert_eq!(world.is_enabled(lamp), Some(false));
-        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &known), Some(false));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &known), Some(false));
         let mut told = Vec::new();
-        assert!(registry.reread_component(&world, id, slot, 0, &mut known, &mut |name, value| {
+        assert!(registry.reread_component(&world, id, slot, 0, Part::Whole, &mut known, &mut |name, value| {
             told.push((name.to_owned(), value.clone()));
         }));
         assert_eq!(told, [("Enabled".to_owned(), Value::Bool(false))]);

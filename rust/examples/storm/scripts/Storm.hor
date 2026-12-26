@@ -8,8 +8,8 @@ enum Moment { calm, gusts, first_drops, full_rain, easing_off, sun }
 ///
 /// Each part has a length. The weather goes over into a part during the first `share` of it and then stays as it is. A
 /// length of 0 leaves the part out. The part it `begins` with is there at once, and the ones before it don't happen. What
-/// the rain has done until then comes from the scene: one whose `Weather` says `rain: 1` begins soaked and with full
-/// puddles.
+/// the rain has done until then comes from the scene: one whose `Environment3D` says `weather: { rain: 1 }` begins soaked and with
+/// full puddles.
 ///
 /// It is the same storm in every run that begins with its scene, gust by gust.
 behaviour Storm(

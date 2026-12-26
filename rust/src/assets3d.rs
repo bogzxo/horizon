@@ -24,6 +24,7 @@ use crate::render3d::nanite::mesh3d::RasterClass;
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
 use crate::rig3d::RigFile;
+use crate::terrain::Part;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod blocks;
@@ -36,6 +37,8 @@ mod cache;
 pub mod clips;
 #[cfg(not(target_arch = "wasm32"))]
 mod flatten;
+#[cfg(not(target_arch = "wasm32"))]
+mod ground;
 mod key;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
@@ -56,7 +59,7 @@ mod texture;
 mod texture_set;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use key::{shipped_look, shipped_mask};
+pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
@@ -146,7 +149,13 @@ pub enum MeshSource {
     /// The pieces that something breaks into, as one mesh with a bone for each. The slots are those of the whole, and
     /// [`INTERIOR`](crate::blockout3d::pieces::INTERIOR) after them.
     Pieces(Arc<PiecesOf>),
+    /// A piece of a terrain that somebody has sculpted, where it lies in the terrain. Its slot is called
+    /// [`TERRAIN_SLOT`].
+    Terrain(Part),
 }
+
+/// The name of the one slot that a piece of a terrain has.
+pub const TERRAIN_SLOT: &str = "Terrain";
 
 /// The SHA-256 of whatever went into a cooked file. The same number stands for the same content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

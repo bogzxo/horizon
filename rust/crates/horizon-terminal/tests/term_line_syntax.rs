@@ -10,7 +10,7 @@ use std::sync::Arc;
 use horizon_terminal::Terminal;
 use horizon_terminal::line_syntax::{
     BlockTracker, CommandLookup, IntegrationInputs, IntelliSenseHost, LineKind, MOST_MARKS,
-    Scripts, ShellKind, ShellLine, cmd_prompt, command_of, commands_file, integration_environment,
+    SCRIPTS, Scripts, ShellKind, ShellLine, cmd_prompt, command_of, commands_file, integration_environment,
     kind_letter, kinds_text, last_output, launch_command, missing_marks_reason, msys_path,
     output_of, shell_kind_of, wsl_path,
 };
@@ -178,7 +178,7 @@ fn a_lookup_offers_what_starts_with_what_is_typed() {
 #[test]
 fn cmd_says_its_marks_and_its_folder_through_its_prompt() {
     let profile = TerminalProfile::new("Command Prompt", "cmd.exe").with_id("cmd");
-    let inputs = IntegrationInputs::bare(true);
+    let inputs = IntegrationInputs::default();
     let environment = integration_environment(&profile, None, true, &inputs);
     let prompt = &environment["PROMPT"];
     assert!(prompt.starts_with("$e]133;A$e\\"), "{prompt}");
@@ -187,9 +187,9 @@ fn cmd_says_its_marks_and_its_folder_through_its_prompt() {
 
     let wsl = TerminalProfile::new("Ubuntu", "wsl.exe -d Ubuntu").with_id("wsl:Ubuntu");
     let passed = integration_environment(&wsl, Some(r"C:\Users\me\commands.txt"), true, &inputs);
-    assert_eq!("C:/Users/me/commands.txt", passed["DUSK_COMMANDS_FILE"]);
+    assert_eq!("C:/Users/me/commands.txt", passed["HORIZON_COMMANDS_FILE"]);
     assert!(
-        passed["WSLENV"].ends_with("DUSK_COMMANDS_FILE/p"),
+        passed["WSLENV"].ends_with("HORIZON_COMMANDS_FILE/p"),
         "{passed:?}"
     );
 }
@@ -302,89 +302,40 @@ fn the_cmd_prompt_keeps_the_machines_own_prompt_between_its_marks() {
 }
 
 #[test]
-fn cmd_puts_its_scripts_in_front_of_the_path_and_only_cmd() {
-    let cmd = TerminalProfile::new("Command Prompt", "cmd.exe").with_id("cmd");
-    let inputs = IntegrationInputs {
-        path: Some(r"C:\Windows"),
-        scripts: Some(r"C:\Dusk\shell"),
-        prompt: Some("$P$G"),
-        ..IntegrationInputs::bare(true)
+fn every_shell_with_a_script_writes_its_commands_and_wsl_passes_the_file_through() {
+    let written = |command: &str, id: &str, wslenv: Option<&str>| {
+        let profile = TerminalProfile::new(id, command).with_id(id);
+        let inputs = IntegrationInputs { wslenv, ..Default::default() };
+        integration_environment(&profile, Some(r"C:\c.txt"), true, &inputs)
     };
-    let environment = integration_environment(&cmd, Some("ignored"), true, &inputs);
-    assert_eq!(r"C:\Dusk\shell;C:\Windows", environment["PATH"]);
-    assert!(
-        !environment.contains_key("DUSK_COMMANDS_FILE"),
-        "cmd has no script to write the commands: {environment:?}"
-    );
-    assert!(!environment.contains_key("DUSK_HOST"));
+    for (command, id) in [("pwsh.exe", "pwsh"), ("/usr/bin/bash", "bash"), ("/bin/zsh", "zsh"), ("/usr/bin/fish", "fish")] {
+        let environment = written(command, id, None);
+        assert_eq!("C:/c.txt", environment["HORIZON_COMMANDS_FILE"], "{id}");
+        assert!(!environment.contains_key("WSLENV"), "{id} runs on this machine");
+    }
+    assert!(!written("cmd.exe", "cmd", None).contains_key("HORIZON_COMMANDS_FILE"), "cmd has no script to write them");
+    assert!(written("nu", "nu", None).is_empty());
 
-    let on_unix = IntegrationInputs {
-        windows: false,
-        ..inputs
-    };
-    assert_eq!(
-        "/dusk/shell:/usr/bin",
-        integration_environment(
-            &cmd,
-            None,
-            true,
-            &IntegrationInputs {
-                scripts: Some("/dusk/shell"),
-                path: Some("/usr/bin"),
-                ..on_unix
-            }
-        )["PATH"]
-    );
-}
-
-#[test]
-fn the_unix_shells_say_which_side_they_are_on_and_wsl_passes_it_through() {
-    let bash = TerminalProfile::new("Bash", "/usr/bin/bash").with_id("bash");
-    let on_windows = IntegrationInputs::bare(true);
-    let on_unix = IntegrationInputs::bare(false);
-    assert_eq!(
-        "windows",
-        integration_environment(&bash, None, true, &on_windows)["DUSK_HOST"]
-    );
-    assert_eq!(
-        "unix",
-        integration_environment(&bash, None, true, &on_unix)["DUSK_HOST"]
-    );
-
-    let wsl = TerminalProfile::new("Ubuntu", "wsl.exe -d Ubuntu").with_id("wsl:Ubuntu");
-    let inputs = IntegrationInputs {
-        wslenv: Some("PATH/l"),
-        ..on_windows
-    };
-    let environment = integration_environment(&wsl, Some("a/b.txt"), true, &inputs);
-    assert_eq!(
-        "PATH/l:DUSK_HOST:DUSK_COMMANDS_FILE/p",
-        environment["WSLENV"]
-    );
-
-    // PowerShell writes its commands too, but is not in WSL and passes nothing along
-    let pwsh = TerminalProfile::new("PowerShell", "pwsh.exe").with_id("pwsh");
-    let environment = integration_environment(&pwsh, Some(r"C:\c.txt"), true, &on_windows);
-    assert_eq!("C:/c.txt", environment["DUSK_COMMANDS_FILE"]);
-    assert!(!environment.contains_key("WSLENV"));
-    assert!(!environment.contains_key("DUSK_HOST"));
+    let wsl = |passed| written("wsl.exe -d Ubuntu", "wsl:Ubuntu", passed)["WSLENV"].clone();
+    assert_eq!("HORIZON_COMMANDS_FILE/p", wsl(None));
+    assert_eq!("PATH/l:HORIZON_COMMANDS_FILE/p", wsl(Some("PATH/l")));
 }
 
 #[test]
 fn zsh_reads_the_integrations_dotfiles_and_is_told_the_users() {
     let zsh = TerminalProfile::new("Zsh", "/bin/zsh").with_id("zsh");
     let inputs = IntegrationInputs {
-        scripts: Some("/dusk/shell"),
+        scripts: Some("/hex/shell"),
         zsh_scripts: true,
         zdotdir: Some("/home/me/.config/zsh"),
-        ..IntegrationInputs::bare(false)
+        ..IntegrationInputs::default()
     };
     let environment = integration_environment(&zsh, None, true, &inputs);
-    assert_eq!("/home/me/.config/zsh", environment["DUSK_USER_ZDOTDIR"]);
+    assert_eq!("/home/me/.config/zsh", environment["HORIZON_USER_ZDOTDIR"]);
     assert!(
         environment["ZDOTDIR"]
             .replace('\\', "/")
-            .ends_with("/dusk/shell/zsh")
+            .ends_with("/hex/shell/zsh")
     );
 
     let without = IntegrationInputs {
@@ -397,8 +348,8 @@ fn zsh_reads_the_integrations_dotfiles_and_is_told_the_users() {
 #[test]
 fn the_commands_file_is_named_by_the_profile_and_stays_short() {
     let short = TerminalProfile::new("Ubuntu", "wsl.exe").with_id("wsl:Ubuntu");
-    let file = commands_file(&short, "/home/me/.dusk").replace('\\', "/");
-    assert_eq!("/home/me/.dusk/cache/commands-wsl_Ubuntu.txt", file);
+    let file = commands_file(&short, "/home/me/.hex").replace('\\', "/");
+    assert_eq!("/home/me/.hex/cache/commands-wsl_Ubuntu.txt", file);
 
     let long_id = "x".repeat(200);
     let long = TerminalProfile::new("Long", "sh").with_id(long_id.clone());
@@ -648,36 +599,27 @@ fn a_shell_without_its_script_has_no_marks_and_says_why() {
         missing,
         missing_marks_reason(&zsh, true, &scripts_in("/s", false, &without_env))
     );
-    let without_dusk = |p: &str| !p.ends_with("dusk.zsh");
+    let without_marks = |p: &str| !p.ends_with("integration.zsh");
     assert_eq!(
         missing,
-        missing_marks_reason(&zsh, true, &scripts_in("/s", false, &without_dusk))
+        missing_marks_reason(&zsh, true, &scripts_in("/s", false, &without_marks))
     );
 }
 
+/// The text of the script is run and not the file, so the execution policy of the shell is the user's.
 #[test]
-fn powershell_dot_sources_its_script_and_bypasses_the_policy_for_itself_only() {
+fn powershell_reads_its_script_and_its_policy_stays_what_it_is() {
     let there = |_: &str| true;
     let pwsh = TerminalProfile::new("PowerShell", "pwsh.exe -NoLogo").with_id("pwsh");
-    let command = launch_command(&pwsh, &scripts_in("/dusk/shell", true, &there));
-    let script = script_path("/dusk/shell", "dusk.ps1");
+    let command = launch_command(&pwsh, &scripts_in("/hex/shell", true, &there));
+    let script = script_path("/hex/shell", "integration.ps1");
     assert_eq!(
-        format!("pwsh.exe -NoLogo -ExecutionPolicy Bypass -NoExit -Command \". '{script}'\""),
+        format!(
+            "pwsh.exe -NoLogo -NoExit -Command \"try {{ . ([ScriptBlock]::Create([IO.File]::ReadAllText('{script}'))) }} catch {{ }}\""
+        ),
         command
     );
-
-    // one the profile picks is left alone, however PowerShell lets it be cut short
-    for given in [
-        "pwsh -ep Restricted",
-        "pwsh -ExecutionPolicy AllSigned",
-        "pwsh /exec x",
-        "pwsh -ex x",
-    ] {
-        let profile = TerminalProfile::new("P", given).with_id("pwsh");
-        let command = launch_command(&profile, &scripts_in("/dusk/shell", true, &there));
-        assert!(!command.contains("Bypass"), "{command}");
-        assert!(command.starts_with(given), "{command}");
-    }
+    assert!(!command.to_lowercase().contains("policy"));
 
     // a quote in the folder is doubled, the script is in single quotes
     let quoted = launch_command(&pwsh, &scripts_in("/it's/shell", true, &there));
@@ -686,7 +628,7 @@ fn powershell_dot_sources_its_script_and_bypasses_the_policy_for_itself_only() {
     let gone = |_: &str| false;
     assert_eq!(
         "pwsh.exe -NoLogo",
-        launch_command(&pwsh, &scripts_in("/dusk/shell", true, &gone))
+        launch_command(&pwsh, &scripts_in("/hex/shell", true, &gone))
     );
 }
 
@@ -696,16 +638,16 @@ fn bash_takes_its_script_as_its_init_file_by_the_path_its_side_reads() {
     let git_bash =
         TerminalProfile::new("Git Bash", r"C:\Git\bin\bash.exe --login -i").with_id("git_bash");
     assert_eq!(
-        r"C:\Git\bin\bash.exe --init-file '/c/Dusk/shell/dusk.bash' -i",
-        launch_command(&git_bash, &scripts_in(r"C:\Dusk\shell", true, &there))
+        r#"C:\Git\bin\bash.exe --init-file "/c/Hex/shell/integration.bash" -i"#,
+        launch_command(&git_bash, &scripts_in(r"C:\Hex\shell", true, &there))
     );
 
     let unix = TerminalProfile::new("Bash", "/usr/bin/bash").with_id("bash");
-    let command = launch_command(&unix, &scripts_in("/dusk/shell", false, &there));
+    let command = launch_command(&unix, &scripts_in("/hex/shell", false, &there));
     assert_eq!(
         format!(
-            "/usr/bin/bash --init-file '{}' -i",
-            script_path("/dusk/shell", "dusk.bash")
+            "/usr/bin/bash --init-file \"{}\" -i",
+            script_path("/hex/shell", "integration.bash")
         ),
         command
     );
@@ -715,13 +657,13 @@ fn bash_takes_its_script_as_its_init_file_by_the_path_its_side_reads() {
     assert_eq!(ShellKind::Other, shell_kind_of(&with_option));
     assert_eq!(
         "/usr/bin/bash --login",
-        launch_command(&with_option, &scripts_in("/dusk/shell", false, &there))
+        launch_command(&with_option, &scripts_in("/hex/shell", false, &there))
     );
 
     let wsl = TerminalProfile::new("Ubuntu", "wsl.exe -d Ubuntu").with_id("wsl:Ubuntu");
     assert_eq!(
-        "wsl.exe -d Ubuntu -- bash --init-file '/mnt/c/Dusk/shell/dusk.bash' -i",
-        launch_command(&wsl, &scripts_in(r"C:\Dusk\shell", true, &there))
+        r#"wsl.exe -d Ubuntu -- bash --init-file "/mnt/c/Hex/shell/integration.bash" -i"#,
+        launch_command(&wsl, &scripts_in(r"C:\Hex\shell", true, &there))
     );
 }
 
@@ -733,7 +675,7 @@ fn fish_sources_its_script_and_the_shells_without_one_start_as_they_are() {
     assert_eq!(
         format!(
             "/usr/bin/fish --init-command \"source '{}'\"",
-            script_path("/it's", "dusk.fish").replace('\'', "\\'")
+            script_path("/it's", "integration.fish").replace('\'', "\\'")
         ),
         command
     );
@@ -751,15 +693,11 @@ fn fish_sources_its_script_and_the_shells_without_one_start_as_they_are() {
     );
 }
 
+/// Every file that a launch plan asks for is one of those that a host writes down.
 #[test]
-fn the_scripts_of_the_repository_are_what_the_launch_plan_asks_for() {
-    // the tracked assets, read through the caller's own file check
-    let folder = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../Horizon.Terminal/Assets/terminal/shell"
-    );
-    let exists = |path: &str| Path::new(path).is_file();
-    let scripts = scripts_in(folder, cfg!(windows), &exists);
+fn the_scripts_that_come_along_are_what_the_launch_plan_asks_for() {
+    let exists = |path: &str| SCRIPTS.iter().any(|(name, _)| path.replace('\\', "/") == format!("/s/{name}"));
+    let scripts = scripts_in("/s", cfg!(windows), &exists);
     for (command, id) in [
         ("pwsh.exe", "pwsh"),
         ("/usr/bin/bash", "bash"),
@@ -768,16 +706,12 @@ fn the_scripts_of_the_repository_are_what_the_launch_plan_asks_for() {
         ("cmd.exe", "cmd"),
     ] {
         let profile = TerminalProfile::new(id, command).with_id(id);
-        assert_eq!(
-            None,
-            missing_marks_reason(&profile, true, &scripts),
-            "{id}: the scripts are in the repository"
-        );
+        assert_eq!(None, missing_marks_reason(&profile, true, &scripts), "{id}");
     }
-    let pwsh = TerminalProfile::new("pwsh", "pwsh.exe").with_id("pwsh");
-    assert!(launch_command(&pwsh, &scripts).contains("dusk.ps1"));
-    let bash = TerminalProfile::new("bash", "/usr/bin/bash").with_id("bash");
-    assert!(launch_command(&bash, &scripts).contains("dusk.bash"));
+    // A Unix shell takes the end of a line of Windows for a part of the command.
+    for (name, text) in SCRIPTS.iter().filter(|(name, _)| !name.ends_with(".ps1")) {
+        assert!(!text.contains('\r'), "{name}");
+    }
 }
 
 fn event(kind: TerminalMarkKind, row: u64, column: usize) -> ScreenEvent {
@@ -963,6 +897,40 @@ fn rows_erased_whole_lose_their_marks_and_the_prompt_they_were() {
     let blocks = tracker.blocks(&Terminal::new(10, 6));
     assert_eq!(1, blocks.len());
     assert_eq!(None, blocks[0].exit);
+}
+
+#[test]
+fn a_prompt_and_an_output_that_begin_with_an_empty_row_keep_their_marks() {
+    // Git Bash writes an empty row before its path, and so does many a command before its first line
+    let mut screen = Terminal::new(30, 14);
+    let mut tracker = BlockTracker::new();
+    let feed = |screen: &mut Terminal, tracker: &mut BlockTracker, text: &str| {
+        screen.feed_str(text);
+        for e in screen.take_events() {
+            tracker.track(&e);
+        }
+        tracker.sync(screen, 0);
+    };
+    let prompt = "\u{1b}]133;A\u{7}\r\n~/work\r\n$ \u{1b}]133;B\u{7}";
+    feed(&mut screen, &mut tracker, prompt);
+    feed(&mut screen, &mut tracker, "ls\r\n\u{1b}]133;C\u{7}\r\nout\r\n");
+    feed(&mut screen, &mut tracker, "\u{1b}]133;D;0\u{7}");
+    feed(&mut screen, &mut tracker, prompt);
+    feed(&mut screen, &mut tracker, "false\r\n\u{1b}]133;C\u{7}\u{1b}]133;D;1\u{7}");
+    feed(&mut screen, &mut tracker, prompt);
+
+    let blocks = tracker.blocks(&screen);
+    assert_eq!(3, blocks.len(), "{blocks:?}");
+    assert_eq!("ls", command_of(&screen, &blocks[0]));
+    assert_eq!(Some(3), blocks[0].output_row, "the empty row is a part of what ls wrote");
+    assert_eq!((Some(0), Some(1)), (blocks[0].exit, blocks[1].exit));
+    assert_eq!("false", command_of(&screen, &blocks[1]));
+
+    // once every row of a prompt is empty it was erased, however many it had
+    for row in ["6", "7", "8"] {
+        feed(&mut screen, &mut tracker, &["\u{1b}7\u{1b}[", row, ";1H\u{1b}[2K\u{1b}8"].concat());
+    }
+    assert_eq!(2, tracker.blocks(&screen).len());
 }
 
 #[test]

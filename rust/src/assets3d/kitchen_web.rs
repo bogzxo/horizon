@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use super::key::{opened, shipped_look, shipped_mask};
+use super::key::{opened, shipped_look, shipped_mask, shipped_tile};
 use super::packed::{PackedIndex, PackedLight, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::{
@@ -26,6 +26,7 @@ use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
 use crate::render3d::nanite::{CookOptions, HMeshError, Landing};
 use crate::render3d::{KeptLight, LightStore};
+use crate::terrain::{Heights, read_tile};
 
 /// What comes with the first request for a mesh. The tables of most are in it.
 const FIRST: usize = 32 << 10;
@@ -176,6 +177,7 @@ impl Kitchen {
             MeshSource::Block(spec) => format!("a block of {:?} metres", spec.size.to_array()),
             MeshSource::Cut(_) => "a block with this cut".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
+            MeshSource::Terrain(_) => "a piece of this terrain".into(),
         };
         let Some(packed) = self.packed.mesh(source, options.plant).cloned() else {
             return Box::pin(async { Err(CookFailure::NotPacked { what }) });
@@ -207,6 +209,23 @@ impl Kitchen {
         Box::pin(async move {
             let part = fetch(&file, 0, MOST_OF_A_MASK, false).await?;
             GroundPaint::read(&part.bytes, glam::Vec2::ONE).map(Arc::new).map_err(|why| failure(&file, why))
+        })
+    }
+
+    /// The heights of a terrain, tile after tile. One that doesn't come is flat, or a player would fall through all of them.
+    pub fn heights(self: &Arc<Self>, folder: &AssetPath, _: &Live) -> Answer<Arc<Heights>> {
+        let files: Vec<_> =
+            self.packed.tiles(folder).map(|tile| (tile, self.root.join(shipped_tile(folder, tile)))).collect();
+        Box::pin(async move {
+            let mut heights = Heights::default();
+            for (tile, file) in files {
+                let part = fetch(&file, 0, MOST_OF_A_MASK, false).await?;
+                match read_tile(&part.bytes) {
+                    Ok(read) => heights.put_tile(tile, read),
+                    Err(why) => crate::core::log_warning!("{} is left flat: {why}.", file.display()),
+                }
+            }
+            Ok(Arc::new(heights))
         })
     }
 

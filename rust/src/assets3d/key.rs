@@ -1,9 +1,11 @@
 //! Names and checksums of cooked files, which a browser needs as well, though it has no disk to keep them on.
 
+use glam::IVec2;
 use twox_hash::XxHash3_64;
 
 use super::{AssetPath, CookId};
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
+use crate::terrain::{Area, Part, tile_name};
 
 /// Goes up when the same source gives another record, triangle mesh or texture than before. The cooker of the
 /// meshes has a number of its own, [`BUILDER_VERSION`].
@@ -16,6 +18,18 @@ pub const BC5: &str = "2.bc5";
 /// What the mask of a ground is called among the cooked files of a finished game, which reads it as it is.
 pub(crate) fn shipped_mask(path: &AssetPath) -> String {
     format!("mask-{}.png", Key::new("mask").part(path.as_str().as_bytes()).finish())
+}
+
+/// What a tile of heights is called there.
+pub(crate) fn shipped_tile(folder: &AssetPath, tile: IVec2) -> String {
+    format!("terrain-{}-{}", Key::new("terrain").part(folder.as_str().as_bytes()).finish(), tile_name(tile))
+}
+
+/// Stands for a piece of a terrain. The same ground has the same one.
+pub(crate) fn part_key(part: &Part) -> CookId {
+    let Area { min, max } = part.area();
+    let key = [min.x, min.y, max.x, max.y].into_iter().fold(Key::new("piece of a terrain"), |key, number| key.number(number as u32));
+    key.number(part.cell().to_bits()).part(bytemuck::cast_slice(part.numbers())).finish()
 }
 
 /// What a table of colours or a mask for the lens is called there, which are read as they are too.
@@ -44,7 +58,7 @@ impl Key {
     /// The cooked file cannot tell with which options it was made, so its name has to.
     pub fn cooker(self, options: &CookOptions) -> Self {
         // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice.
-        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles } = options;
+        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
         let key = self.number(BUILDER_VERSION)
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())
@@ -54,7 +68,8 @@ impl Key {
         let key = if *mixed_bricks { key.number(2) } else { key };
         let key = if *cut_leaves { key.number(3) } else { key };
         let key = if *last_bricks { key.number(4) } else { key };
-        if *last_triangles { key.number(5) } else { key }
+        let key = if *last_triangles { key.number(5) } else { key };
+        if *finest_only { key.number(6) } else { key }
     }
 
     pub fn finish(self) -> CookId {

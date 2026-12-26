@@ -19,6 +19,7 @@
 //! with [`Widget::clips_children`], scroll them with [`Widget::child_offset`] and put room round them with
 //! [`Widget::child_insets`]; [`Widget::set_content_size`] tells a scrolling widget how large its content is.
 
+use crate::compositor::{OFFSCREEN, is_offscreen};
 use crate::menus::ContextPopup;
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
@@ -219,6 +220,8 @@ pub struct Ui {
     free: Vec<usize>,
     roots: Vec<WidgetId>,
     focused: Option<WidgetId>,
+    /// The host of this UI has the keyboard in another part of the window.
+    keyboard_elsewhere: bool,
     navigation_selection: Option<WidgetId>,
     reveal_selection: bool,
     hovered: Option<WidgetId>,
@@ -358,6 +361,7 @@ impl Ui {
             free: Vec::new(),
             roots: Vec::new(),
             focused: None,
+            keyboard_elsewhere: false,
             navigation_selection: None,
             reveal_selection: false,
             hovered: None,
@@ -882,6 +886,21 @@ impl Ui {
         self.focused
     }
 
+    /// Says that the window has the keyboard outside this UI, which is one of several in it. The widget that
+    /// had it keeps it for later, but it is drawn and ticked without it, so only one caret is on show and
+    /// none blinks where nobody types.
+    pub fn set_keyboard_elsewhere(&mut self, elsewhere: bool) {
+        if self.keyboard_elsewhere != elsewhere {
+            self.keyboard_elsewhere = elsewhere;
+            self.invalidate();
+        }
+    }
+
+    /// Whether the window has the keyboard outside this UI, see [`Self::set_keyboard_elsewhere`].
+    pub fn keyboard_elsewhere(&self) -> bool {
+        self.keyboard_elsewhere
+    }
+
     pub fn hovered(&self) -> Option<WidgetId> {
         self.hovered
     }
@@ -1279,8 +1298,9 @@ impl Ui {
         let _appearance = self.appearance.enter();
         let before = (self.focused, self.hovered, self.capture);
         self.viewport = viewport;
+        let is_away = input.is_pointer_away();
         if !self.touch {
-            self.last_pointer = input.mouse;
+            self.last_pointer = if is_away { OFFSCREEN } else { input.mouse };
         }
         self.redraw_after = None;
         self.escape_unused = false;
@@ -1341,6 +1361,10 @@ impl Ui {
             if old_focus == self.focused && out.ime_area.is_none() {
                 out.ime_area = previous;
             }
+        }
+        if is_away || (!self.touch && is_offscreen(input.mouse)) {
+            let time = input.events().last().map_or(0.0, |event| event.time);
+            self.leave_hovered(time, input.modifiers, &mut out);
         }
         if self.keys == Keys::Menu {
             self.route_pads(input, dt, opened, &mut out);
@@ -2127,7 +2151,7 @@ impl Ui {
             bounds: node.bounds,
             viewport: self.viewport,
             scale: self.scale,
-            focused: self.focused == Some(id),
+            focused: self.focused == Some(id) && !self.keyboard_elsewhere,
             hovered: self.hovered == Some(id),
             pressed: self.capture == Some(id),
             enabled: self.enabled_chain(id),
@@ -3016,6 +3040,19 @@ impl Ui {
         self.topmost_modal().is_none_or(|m| self.is_inside(id, m))
     }
 
+    /// The pointer isn't in the window any more. What it was over hears that it went, since a tree inside of a widget and
+    /// whatever remembers a place by itself wouldn't know.
+    fn leave_hovered(&mut self, time: f64, modifiers: horizon_input::Modifiers, out: &mut FrameOutput) {
+        self.last_pointer = OFFSCREEN;
+        if self.capture.is_some() {
+            return;
+        }
+        let Some(id) = self.hovered.take() else { return };
+        let gone = Pointer::mouse(Phase::Move, OFFSCREEN, horizon_input::MouseButton::Unknown);
+        let event = Event { time, event: InputEvent::Pointer(gone), modifiers, mouse: OFFSCREEN };
+        self.dispatch_chain(id, &event, out, false);
+    }
+
     fn refresh_hover(&mut self) {
         self.hovered = if self.capture.is_some() {
             self.capture
@@ -3310,6 +3347,7 @@ impl Ui {
             let Some(mut ctx) = self.make_ctx(id) else {
                 continue;
             };
+            ctx.focused &= !self.keyboard_elsewhere;
             if let Some(node) = self.node_mut(id) {
                 node.widget.tick(&mut ctx, dt);
             }
@@ -3391,6 +3429,10 @@ impl Ui {
             return;
         }
         match &event.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Move && is_offscreen(p.position) && self.capture.is_none() => {
+                self.touch = p.kind != PointerKind::Mouse;
+                self.leave_hovered(event.time, event.modifiers, out);
+            }
             InputEvent::Pointer(p) => {
                 if self.pointer_shielded() {
                     if p.phase == Phase::Down {
@@ -6867,6 +6909,61 @@ mod tests {
             assert!(text.size.x <= 320.0 && area.size() == text.size + TIP_PAD * 2.0);
             assert!(bounds.contains(area.min()) && bounds.contains(area.max()), "{area:?} is inside the window");
         }
+    }
+
+    /// Keeps a tree of its own inside, as the workbench of an editor does.
+    struct Nested {
+        ui: Ui,
+        input: InputState,
+        within: Rc<Cell<bool>>,
+    }
+
+    impl Widget for Nested {
+        fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
+            available
+        }
+        fn paint(&self, _: &mut Paint<'_>) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+            self.input.push_at(event.time, event.event.clone());
+            self.input.mouse = event.mouse;
+            self.ui.update(&self.input, ctx.bounds, 0.0);
+            self.input.end_frame();
+            self.within.set(self.ui.hovered().is_some());
+        }
+    }
+
+    #[test]
+    fn nothing_stays_hovered_when_the_pointer_leaves_the_window() {
+        let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let within = Rc::new(Cell::new(false));
+        let mut inner = Ui::new();
+        fill_widget(&mut inner, HoverAndMenu { consume_right: false }, bounds);
+        let mut ui = Ui::new();
+        let id = fill_widget(&mut ui, Nested { ui: inner, input: InputState::default(), within: Rc::clone(&within) }, bounds);
+        let at = Vec2::new(30.0, 30.0);
+        let mut input = InputState::default();
+        input.push(InputEvent::moved(at));
+        ui.update(&input, bounds, 0.01);
+        assert_eq!((ui.hovered(), within.get()), (Some(id), true));
+
+        input.end_frame();
+        input.pointer_left();
+        ui.update(&input, bounds, 0.01);
+        assert_eq!((ui.hovered(), within.get()), (None, false));
+        assert_eq!(input.mouse, at, "a game still knows where the pointer was");
+        ui.update(&input, bounds, 0.01);
+        assert_eq!(ui.hovered(), None);
+
+        input.push(InputEvent::moved(at));
+        ui.update(&input, bounds, 0.01);
+        assert_eq!((ui.hovered(), within.get()), (Some(id), true));
+
+        // The last move and the way out can come in one frame.
+        input.end_frame();
+        input.push(InputEvent::moved(at + Vec2::ONE));
+        input.pointer_left();
+        ui.update(&input, bounds, 0.01);
+        assert_eq!((ui.hovered(), within.get()), (None, false));
     }
 
     #[test]

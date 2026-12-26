@@ -145,7 +145,7 @@ impl Extractor3D {
                 let breaks = walk.world.component::<Breakable3D>(slot.component).filter(|breaks| breaks.is_broken());
                 breaks.zip(walk.matrix(slot.component.owner)).map(|(breaks, matrix)| Mover::Breaks(breaks, matrix.into()))
             }
-            Shape::Block(_) | Shape::Cut(_) => None,
+            Shape::Block(_) | Shape::Cut(_) | Shape::Terrain(_) => None,
         };
         let Some((mover, rig)) = found.and_then(|mover| Some((mover, rig()?))) else {
             let Some(run) = slot.run.take() else { return Posed::default() };

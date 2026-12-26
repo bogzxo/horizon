@@ -207,23 +207,24 @@ fn look(light: &Light, fill: Fill, probes: bool) -> Environment3D {
     let strongest = fill.ambient.max_element();
     let ambient = fill.ambient / strongest.max(1e-6);
     Environment3D {
-        ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
-        ambient_intensity: strongest * std::f32::consts::PI,
-        gi: match probes {
-            true => Gi3D::Probes,
-            false if fill.sky > 0.0 => Gi3D::Sky,
-            false => Gi3D::Off,
+        gi: EnvironmentGi3D {
+            mode: match probes {
+                true => Gi3D::Probes,
+                false if fill.sky > 0.0 => Gi3D::Sky,
+                false => Gi3D::Off,
+            },
+            intensity: if probes { 1.0 } else { fill.sky },
+            ambient_color: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
+            ambient_intensity: strongest * std::f32::consts::PI,
         },
-        gi_intensity: if probes { 1.0 } else { fill.sky },
-        fog_density: light.fog[0],
-        fog_height: light.fog[1],
-        fog_falloff: light.fog[2],
-        fog_anisotropy: 0.6,
-        white_temperature: light.white,
-        tonemap: ToneMap3D::Agx,
-        exposure: if fill.ev.is_nan() { Exposure3D::Auto } else { Exposure3D::Manual },
-        // As in show_viewer.
-        exposure_ev100: if fill.ev.is_nan() { 15.0 } else { fill.ev + (1.2f32 * 0.18 / 0.125).log2() },
+        fog: EnvironmentFog3D { density: light.fog[0], height: light.fog[1], falloff: light.fog[2], anisotropy: 0.6, ..Default::default() },
+        grading: EnvironmentGrading3D { white_temperature: light.white, tonemap: ToneMap3D::Agx, ..Default::default() },
+        exposure: EnvironmentExposure3D {
+            mode: if fill.ev.is_nan() { Exposure3D::Auto } else { Exposure3D::Manual },
+            // As in show_viewer.
+            ev100: if fill.ev.is_nan() { 15.0 } else { fill.ev + (1.2f32 * 0.18 / 0.125).log2() },
+            ..Default::default()
+        },
         ..Default::default()
     }
 }

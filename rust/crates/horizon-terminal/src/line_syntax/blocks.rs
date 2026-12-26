@@ -491,10 +491,10 @@ impl BlockTracker {
         self.limit();
     }
 
-    /// Once a tick, after the feed: drops the marks of rows the scrollback let go of, forgets those of rows of the
-    /// grid that are blank above the last prompt (a row erased whole has nothing the marks could be about; the
-    /// terminal doesn't say it was erased, so this reads it off the screen), and settles late marks that have waited
-    /// long enough ([`BlockTracker::settle_if_quiet`]).
+    /// Once a tick, after the feed: drops the marks of rows the scrollback let go of, forgets those of the grid above
+    /// the last prompt that have nothing left they could be about (the terminal doesn't say what was erased, so this
+    /// reads it off the screen, see [`BlockTracker::is_erased`]), and settles late marks that have waited long enough
+    /// ([`BlockTracker::settle_if_quiet`]).
     pub fn sync(&mut self, terminal: &Terminal, now_ms: u64) {
         let trimmed = terminal.trimmed_rows();
         if self.rows.range(..trimmed).next().is_some() {
@@ -516,7 +516,7 @@ impl BlockTracker {
         let blank: Vec<u64> = if grid_first < limit {
             self.rows
                 .range(grid_first..limit)
-                .filter(|(row, mark)| !mark.is_empty() && row_blank(terminal, **row))
+                .filter(|(row, mark)| !mark.is_empty() && self.is_erased(terminal, **row, limit))
                 .map(|(row, _)| *row)
                 .collect()
         } else {
@@ -527,6 +527,35 @@ impl BlockTracker {
         }
 
         self.settle_if_quiet(terminal, now_ms);
+    }
+
+    /// Whether nothing is left of what the marks of a row are about. A prompt goes down to the row that is typed on
+    /// (with none known, to its command's output or the next prompt), an output down to the next prompt. An empty row
+    /// alone says nothing, since Git Bash begins its prompt with one and a command can begin what it writes with one.
+    fn is_erased(&self, terminal: &Terminal, row: u64, last: u64) -> bool {
+        if !row_blank(terminal, row) {
+            return false;
+        }
+        let mark = self.rows.get(&row).copied().unwrap_or_default();
+        if mark.input_at != 0 || !(mark.prompt || mark.output) {
+            return true;
+        }
+        let end = self
+            .rows
+            .range(row + 1..)
+            .find_map(|(next, said)| {
+                if said.prompt {
+                    Some(*next)
+                } else if mark.output {
+                    None
+                } else if said.input_at != 0 {
+                    Some(next + 1)
+                } else {
+                    said.output.then_some(*next)
+                }
+            })
+            .unwrap_or(last + 1);
+        (row + 1..end).all(|below| row_blank(terminal, below))
     }
 
     /// Moves every mark to where a reflow (or anything else that moved rows) put it. `f` is given a marked row

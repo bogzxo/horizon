@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{AssetPath, Camera3D, Environment3D};
+use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D};
 use crate::graphics::{Filter, Image};
-use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableShare};
+use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, Settings3D, TableShare, mix_kelvin};
 use crate::scene::{Entity, SeenChanges, World};
 
 /// What a file is read as.
@@ -64,7 +64,10 @@ pub struct LookFiles3D {
 
 /// The files that this entity names.
 pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
-    let tables = entity.components::<Environment3D>().map(|world| (LookKind::Table, &world.lut));
+    let tables = entity.components::<Environment3D>().flat_map(|world| {
+        let before = world.grading.lut_before.iter().map(|(path, _)| path);
+        before.chain([&world.grading.lut]).map(|path| (LookKind::Table, path))
+    });
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     tables.chain(masks).filter(|(_, path)| !path.is_empty())
 }
@@ -73,6 +76,12 @@ impl LookFiles3D {
     /// Looks through what has changed in the world for files that are new, and gives all of them.
     pub(crate) fn wanted(&mut self, world: &World) -> impl Iterator<Item = (&(LookKind, AssetPath), &mut Option<LookFile>)> {
         let files = &mut self.files;
+        // Volumes and scripts go over to those of the presets, and nobody wants to see one come in late.
+        let presets = world.resources.get::<EnvironmentPresets3D>();
+        for path in presets.into_iter().flat_map(EnvironmentPresets3D::tables) {
+            let key = (LookKind::Table, path.clone());
+            files.entry(key).or_insert(None);
+        }
         let mut look = |entity: &Entity| {
             for (kind, path) in look_files(entity) {
                 let key = (kind, path.clone());
@@ -114,18 +123,40 @@ impl LookFiles3D {
 impl Environment3D {
     /// What it does to the finished colours. A table counts as soon as `files` has it.
     pub fn look(&self, files: Option<&LookFiles3D>) -> Look3D {
-        let share = self.lut_intensity.clamp(0.0, 1.0);
-        let table = files.filter(|_| share > 0.0).and_then(|files| files.table(&self.lut));
+        let grading = &self.grading;
+        let table = |path: &AssetPath, share: f32| {
+            let share = share.clamp(0.0, 1.0);
+            let table = files.filter(|_| share > 0.0)?.table(path)?;
+            Some(TableShare { table, share })
+        };
+        let before = grading.lut_before.as_ref().and_then(|(path, share)| table(path, *share));
         Look3D {
-            lift: self.lift,
+            lift: grading.lift,
             // The renderer divides by it, and code can set what makes no sense.
-            gamma: self.gamma.max(glam::Vec3::splat(0.01)),
-            gain: self.gain.max(glam::Vec3::ZERO),
-            saturation: self.saturation.max(0.0),
-            contrast: self.contrast.max(0.0),
-            tables: [table.map(|table| TableShare { table, share }), None],
+            gamma: grading.gamma.max(glam::Vec3::splat(0.01)),
+            gain: grading.gain.max(glam::Vec3::ZERO),
+            saturation: grading.saturation.max(0.0),
+            contrast: grading.contrast.max(0.0),
+            tables: [table(&grading.lut, grading.lut_intensity), before],
         }
     }
+}
+
+/// Makes the colors of a view duller and cooler by the weather. `response` is what the scene says about it, and `gloom` how dark the
+/// weather is.
+pub(crate) fn answer_the_storm(settings: &mut Settings3D, response: f32, gloom: f32) {
+    let share = (response.clamp(0.0, 1.0) * gloom.clamp(0.0, 1.0)).max(0.0);
+    if share > 0.0 {
+        settings.look.saturation *= 1.0 - 0.4 * share;
+        settings.look.contrast *= 1.0 - 0.06 * share;
+        settings.white_temperature = mix_kelvin(settings.white_temperature, settings.white_temperature * 0.86, share);
+    }
+}
+
+/// How dark the weather is, from 0 to 1. A sky that is half open doesn't count, and a cloudburst counts more than the clouds alone.
+pub(crate) fn gloom(clouds: f32, rain: f32) -> f32 {
+    let covered = ((clouds - 0.5) * 2.0).clamp(0.0, 1.0);
+    (covered * covered * 0.45 + rain.clamp(0.0, 1.0) * 0.55).min(1.0)
 }
 
 impl Camera3D {
@@ -148,6 +179,7 @@ impl Camera3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components3d::EnvironmentGrading3D;
     use glam::Vec3;
 
     #[test]
@@ -157,11 +189,28 @@ mod tests {
     }
 
     #[test]
+    fn a_storm_takes_color_away_and_a_scene_can_refuse() {
+        let seen = |response, clouds, rain| {
+            let mut settings = Settings3D::default();
+            answer_the_storm(&mut settings, response, gloom(clouds, rain));
+            (settings.look.saturation, settings.white_temperature)
+        };
+        let clear = seen(1.0, 0.4, 0.0);
+        assert_eq!(clear, (1.0, Settings3D::default().white_temperature));
+        assert_eq!(seen(0.0, 1.0, 1.0), clear);
+        let (overcast, half, whole) = (seen(1.0, 1.0, 0.0), seen(0.5, 1.0, 1.0), seen(1.0, 1.0, 1.0));
+        assert!((whole.0 - 0.6).abs() < 1e-5 && (half.0 - 0.8).abs() < 1e-5, "{half:?} {whole:?}");
+        assert!(clear.1 > overcast.1 && overcast.1 > whole.1 && whole.1 > 5000.0, "{overcast:?} {whole:?}");
+        assert_eq!(seen(f32::NAN, 1.0, 1.0), clear);
+    }
+
+    #[test]
     fn the_files_of_a_world_are_found_and_used() {
         let mut world = World::new();
         let (sky, eye) = (world.spawn("Sky"), world.spawn("Eye"));
         let lut = AssetPath::new("warm.cube");
-        let environment = Environment3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let grading = EnvironmentGrading3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let environment = Environment3D { grading, ..Default::default() };
         let camera = Camera3D { lens_dirt_intensity: 0.4, lens_dirt_texture: AssetPath::new("dust.png"), ..Default::default() };
         world.add(sky, environment.clone());
         world.add(eye, camera.clone());
@@ -185,6 +234,10 @@ mod tests {
         assert_eq!(look, environment.look(Some(&files)), "the same table each time, so that it is baked once");
         let mask = camera.lens(Some(&files)).dirt_mask.unwrap();
         assert_eq!((mask.0.size(), mask.0.shades()), ([2, 1], &[10, 200][..]));
+        // On the way to a scene without one, half of it is left.
+        let grading = EnvironmentGrading3D { lut_before: Some((AssetPath::new("warm.cube"), 0.25)), ..Default::default() };
+        let look = Environment3D { grading, ..Default::default() }.look(Some(&files));
+        assert_eq!((look.tables[0].is_none(), look.tables[1].as_ref().unwrap().share), (true, 0.25));
         assert!(LookFile::read(b"LUT_3D_SIZE 2\n0 0 0\n", LookKind::Table).is_err_and(|why| why.contains('8')));
         assert!(LookFile::read(b"no picture", LookKind::Dirt).is_err());
     }

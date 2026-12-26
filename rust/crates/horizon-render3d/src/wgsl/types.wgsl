@@ -27,11 +27,12 @@ struct GpuShadowView {                // 96 bytes
     page_table_base: u32, pages_x: u32,
     kind: u32, light: u32,            // 0 sun clipmap level, 1 spot, 2 cube face
 }
-struct GpuEnvironment {               // 96 bytes, uniform
+struct GpuEnvironment {               // 112 bytes, uniform
     sun_direction: vec3<f32>, sun_cos_radius: f32,   // the way the light travels
     sun_color: vec3<f32>, sky_intensity: f32,        // linear, lux
     ambient: vec3<f32>, gi_intensity: f32,
     fog_color: vec3<f32>, fog_density: f32,
     fog_height: f32, fog_falloff: f32, fog_anisotropy: f32, exposure_bias: f32,
     gi_mode: u32, tone_map: u32, flags: u32, probe_count: u32,
+    stars: vec4<f32>,                 // how they are turned, zeros for none
 }

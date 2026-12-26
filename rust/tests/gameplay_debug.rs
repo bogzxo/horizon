@@ -1070,7 +1070,7 @@ fn a_stopped_script_shows_what_it_has_and_answers_questions() {
         let source = Game::new(in_space).source.replace(
             "component Marks {",
             r#"const LIMIT: int = 9;
-enum Mood { calm, angry(level: int) }
+union Mood { calm, angry(level: int) }
 struct Point { x: int = 1, y: float = 2.5 }
 class Bag { var items: list<int> = [1, 2]; var weight: float = 1.5; }
 component Marks {"#,
@@ -1139,7 +1139,8 @@ component Marks {"#,
             ("this.nothere", "Walker has no member 'nothere'."),
             ("this.count = 3", "a watch changes nothing, set the value of the variable instead"),
             ("1 +", "Expected an expression"),
-            ("LIMIT / 0", "Division by zero: 9 / 0"),
+            ("LIMIT / 0", "Nothing can be divided by 0."),
+            ("LIMIT / (me.marks.count - 2)", "Division by zero: 9 / 0"),
         ] {
             let answer = game.answer("evaluate", json!({"expression":question,"frameId":frame}));
             assert_eq!(answer["message"], why, "{question}");

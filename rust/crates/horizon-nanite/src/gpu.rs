@@ -160,6 +160,8 @@ pub struct GpuEnvironment {
     pub fog_color: [f32; 3], pub fog_density: f32,
     pub fog_height: f32, pub fog_falloff: f32, pub fog_anisotropy: f32, pub exposure_bias: f32,
     pub gi_mode: u32, pub tone_map: u32, pub flags: u32, pub probe_count: u32,
+    /// How the stars are turned, a quaternion. Of zeros there are none.
+    pub stars: [f32; 4],
 }
 
 /// The first 144 bytes of a `.hmesh`. Little-endian.
@@ -188,7 +190,7 @@ macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = as
 layout! {
     GpuView = 12832, GpuWind = 6160, GpuWeather = 64, GpuClouds = 48, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
-    GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
+    GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 112,
     HMeshHeader = 144, HMeshPage = 64,
 }
 
@@ -375,6 +377,8 @@ pub const SKY_COLOR: u32 = 2;
 pub const SKY_COLOR_SHIFT: u32 = 8;
 /// `GpuEnvironment::flags`, bit 2: the sun casts shadows.
 pub const SUN_SHADOWS: u32 = 4;
+/// The sun is the moon. Nothing but its disc is another then.
+pub const SUN_IS_MOON: u32 = 8;
 
 /// `GpuEnvironment::gi_mode`.
 pub const GI_OFF: u32 = 0;

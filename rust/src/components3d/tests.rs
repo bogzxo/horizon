@@ -88,6 +88,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             center: Vec2::new(-2.0, 3.0),
             sharpness: 0.4,
             vertex_colors: true,
+            heights: AssetPath::new("terrain/Island"),
+            cell: 0.25,
         },
         TerrainLayer3D {
             paint: GroundPart3D::Green,
@@ -116,37 +118,40 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             outer_angle: 22.0,
         },
         Environment3D {
-            sky: Sky3D::Color,
-            sky_color: color(0.5),
-            sky_intensity: 0.6,
-            ambient: color(0.6),
-            ambient_intensity: 2_500.0,
-            gi: Gi3D::Sky,
-            gi_intensity: 0.9,
-            fog_density: 0.02,
-            fog_height: 2.0,
-            fog_falloff: 0.25,
-            fog_anisotropy: -0.4,
-            fog_color: color(0.7),
-            exposure: Exposure3D::Manual,
-            exposure_ev100: 7.5,
-            exposure_bias: -0.5,
-            exposure_speed_up: 4.0,
-            exposure_speed_down: 0.5,
-            exposure_histogram_clip: 0.02,
-            white_temperature: 4_200.0,
-            white_tint: 0.15,
-            tonemap: ToneMap3D::Agx,
-            lift: Vec3::new(0.01, 0.0, -0.02),
-            gamma: Vec3::new(1.1, 1.0, 0.9),
-            gain: Vec3::new(1.2, 1.0, 0.8),
-            saturation: 0.75,
-            contrast: 1.25,
-            lut: AssetPath::new("warm.cube"),
-            lut_intensity: 0.5,
-            bloom: false,
-            bloom_intensity: 0.4,
-            bloom_threshold: 1.2,
+            time_of_day: Some(18.5),
+            day_length: 1_200.0,
+            sky: EnvironmentSky3D {
+                mode: Sky3D::Color,
+                color: color(0.5),
+                intensity: 0.6,
+                sun_color: color(0.8),
+                sun_intensity: 80_000.0,
+            },
+            gi: EnvironmentGi3D { mode: Gi3D::Sky, intensity: 0.9, ambient_color: color(0.6), ambient_intensity: 2_500.0 },
+            fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7) },
+            exposure: EnvironmentExposure3D {
+                mode: Exposure3D::Manual,
+                ev100: 7.5,
+                bias: -0.5,
+                speed_up: 4.0,
+                speed_down: 0.5,
+                histogram_clip: 0.02,
+            },
+            bloom: EnvironmentBloom3D { intensity: 0.4, threshold: 1.2 },
+            grading: EnvironmentGrading3D {
+                tonemap: ToneMap3D::Agx,
+                white_temperature: 4_200.0,
+                white_tint: 0.15,
+                lift: Vec3::new(0.01, 0.0, -0.02),
+                gamma: Vec3::new(1.1, 1.0, 0.9),
+                gain: Vec3::new(1.2, 1.0, 0.8),
+                saturation: 0.75,
+                contrast: 1.25,
+                lut: AssetPath::new("warm.cube"),
+                lut_intensity: 0.5,
+                storm_response: 0.25,
+                lut_before: None,
+            },
             lod_error: Some(1.5),
             quality: Quality3D::Balanced,
             shadows: Quality3D::Performance,
@@ -166,6 +171,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             priority: -3,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
+        EnvironmentVolume3D { preset: AssetPath::new("environments/cave.environment.hor"), blend: 3.5, priority: -2, intensity: 0.75 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -430,8 +436,8 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
-            Joint3D, CharacterBody3D, Collider3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
     out
@@ -485,12 +491,32 @@ fn grid(n: u32) -> CollisionMesh {
 
 #[test]
 fn every_3d_component_round_trips_through_a_document() {
+    use crate::nature::Weather;
     let mut world = World::new();
     let mut names = Vec::new();
     every_component(|name, add| {
         let id = world.spawn(name);
         place_at(&mut world, id, Vec3::X);
         add(&mut world, id);
+        if name == "Environment3D" {
+            // Its groups for wind and weather are kept beside it.
+            world.add(
+                id,
+                Weather {
+                    wind: 0.25,
+                    wind_direction: 40.0,
+                    gusts: 0.5,
+                    rain: 0.75,
+                    snow: 0.125,
+                    clouds: 0.5,
+                    temperature: 3.0,
+                    fog: 0.25,
+                    thunder: 0.5,
+                    dry_time: 90.0,
+                    volume: 0.75,
+                },
+            );
+        }
         names.push(name);
     });
     let registry = Registry::standard();
@@ -516,13 +542,64 @@ fn every_3d_component_round_trips_through_a_document() {
     }
 }
 
+/// A document has an object for each group, and wind and weather are two of them, whatever keeps them in the engine.
+#[test]
+fn an_environment_has_its_fields_in_groups() {
+    use crate::nature::Weather;
+    let registry = Registry::standard();
+    let sky = |world: &World| world.find("Sky").unwrap();
+    let (mut world, report) = load(
+        "scene 3d entity Sky { Environment3D around { fog: { density: 0.25, height: 3 }, wind: { direction: 90deg }, weather: { rain: 0.5 }, quality: balanced } }",
+    );
+    assert!(report.is_clean(), "{report:?}");
+    let id = sky(&world);
+    let environment = world.get::<Environment3D>(id).unwrap();
+    assert_eq!((environment.fog.density, environment.fog.height, environment.fog.falloff), (0.25, 3.0, 0.1));
+    let weather = world.get::<Weather>(id).unwrap();
+    assert_eq!((weather.wind_direction, weather.rain, weather.gusts), (90.0, 0.5, 1.0));
+    let text = save(&world);
+    let tight = text.replace(char::is_whitespace, "");
+    for written in ["fog:{density:0.25,", "wind:{strength:0,direction:90deg,", "exposure:{mode:auto,", "quality:balanced"] {
+        assert!(tight.contains(written), "{written}: {text}");
+    }
+    assert!(!tight.contains("Weather"), "{text}");
+    let (again, report) = load(&text);
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(state(&again), state(&world));
+
+    // By its whole name and as a group, and both halves are on or off together.
+    let value = |fields: &str| crate::assets2d::parse_fields(fields).unwrap().remove(0).1;
+    registry.set_property(&mut world, id, "Environment3D", "fog.density", &value("a: 0.5")).unwrap();
+    registry.set_property(&mut world, id, "Environment3D", "weather", &value("a: { snow: 0.75, clouds: 1 }")).unwrap();
+    registry.set_property(&mut world, id, "Environment3D", "Enabled", &value("a: false")).unwrap();
+    let weather = world.get::<Weather>(id).unwrap();
+    assert_eq!((weather.rain, weather.snow, weather.clouds), (0.5, 0.75, 1.0));
+    let is_on = |world: &World| world.entity(id).unwrap().enabled_components::<Weather>().next().is_some();
+    assert_eq!((world.get::<Environment3D>(id).unwrap().fog.density, is_on(&world)), (0.5, false));
+    registry.set_property(&mut world, id, "Environment3D", "Enabled", &value("a: true")).unwrap();
+    assert!(is_on(&world));
+    assert!(registry.set_property(&mut world, id, "Environment3D", "fog.thickness", &value("a: 1")).unwrap_err().contains("fog.thickness"));
+
+    // Without a word about it there is no weather, and it still has its values.
+    let (mut calm, _) = load("scene 3d entity Sky { Environment3D around {} }");
+    let id = sky(&calm);
+    assert!(calm.get::<Weather>(id).is_none());
+    let known = registry.read_component(&calm, id, "Environment3D").unwrap();
+    assert!(known.iter().any(|(name, value)| name == "weather.temperature" && value.as_f64() == Some(15.0)));
+    let before = registry.remember(&calm, id);
+    assert!(registry.is_as_remembered(&calm, id, &before));
+    registry.set_property(&mut calm, id, "Environment3D", "wind.strength", &value("a: 1")).unwrap();
+    assert_eq!(calm.get::<Weather>(id).unwrap().wind, 1.0);
+    assert!(!registry.is_as_remembered(&calm, id, &before));
+}
+
 #[test]
 fn ambient_light_keeps_its_intensity_and_has_one_without_being_told() {
     for (written, lux) in [("", 10_000.0), ("ambient_intensity: 350", 350.0), ("ambient_intensity: 0", 0.0)] {
-        let document = format!("scene 3d entity Sky {{ Environment3D world {{ ambient: 0xffffff, {written} }} }}");
+        let document = format!("scene 3d entity Sky {{ Environment3D world {{ gi: {{ ambient_color: 0xffffff, {written} }} }} }}");
         let (world, report) = load(&document);
         assert!(report.is_clean(), "{report:?}");
-        let light = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().ambient_intensity;
+        let light = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().gi.ambient_intensity;
         assert_eq!(light(&world), lux, "{written}");
         let (again, report) = load(&save(&world));
         assert!(report.is_clean(), "{report:?}");
@@ -537,11 +614,11 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
         ("white_temperature: 3200", (3200.0, 0.0)),
         ("white_temperature: 7500, white_tint: -0.25", (7500.0, -0.25)),
     ] {
-        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ {written} }} }}"));
+        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ grading: {{ {written} }} }} }}"));
         assert!(report.is_clean(), "{report:?}");
         let point = |world: &World| {
             let sky = world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap();
-            (sky.white_temperature, sky.white_tint)
+            (sky.grading.white_temperature, sky.grading.white_tint)
         };
         assert_eq!(point(&world), white, "{written}");
         let (again, report) = load(&save(&world));
@@ -552,10 +629,10 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
 
 #[test]
 fn the_exposure_of_a_camera_is_kept_and_is_for_full_sun_without_being_told() {
-    for (written, ev100) in [("", 15.0), ("exposure: manual, exposure_ev100: 6.5", 6.5), ("exposure_ev100: -2", -2.0)] {
-        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ {written} }} }}"));
+    for (written, ev100) in [("", 15.0), ("mode: manual, ev100: 6.5", 6.5), ("ev100: -2", -2.0)] {
+        let (world, report) = load(&format!("scene 3d entity Sky {{ Environment3D world {{ exposure: {{ {written} }} }} }}"));
         assert!(report.is_clean(), "{report:?}");
-        let exposure = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().exposure_ev100;
+        let exposure = |world: &World| world.get::<Environment3D>(world.find("Sky").unwrap()).unwrap().exposure.ev100;
         assert_eq!(exposure(&world), ev100, "{written}");
         let (again, report) = load(&save(&world));
         assert!(report.is_clean(), "{report:?}");
@@ -595,7 +672,7 @@ fn documents_use_the_names_of_the_plan() {
     let (world, report) = load(
         r#"scene 3d
 entity Environment {
-  Environment3D world { sky: atmosphere, gi: probes, ambient_occlusion: off, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
+  Environment3D world { ambient_occlusion: off, sky: { mode: atmosphere }, gi: { mode: probes }, exposure: { mode: auto }, bloom: { threshold: 1.0 }, grading: { tonemap: agx } },
 }
 entity Stairs {
   PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
@@ -611,7 +688,7 @@ entity Fountain {
     assert!(report.is_clean(), "{report:?}");
     let find = |name: &str| world.find(name).unwrap();
     let environment = world.get::<Environment3D>(find("Environment")).unwrap();
-    assert_eq!((environment.gi, environment.tonemap), (Gi3D::Probes, ToneMap3D::Agx));
+    assert_eq!((environment.gi.mode, environment.grading.tonemap), (Gi3D::Probes, ToneMap3D::Agx));
     assert_eq!((environment.ambient_occlusion, environment.reflections), (Switch3D::Off, Switch3D::Auto));
     let block = world.get::<PrototypeBlock3D>(find("Stairs")).unwrap();
     assert_eq!((block.shape, block.steps), (BlockKind3D::LinearStairs, 14));

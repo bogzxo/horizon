@@ -500,7 +500,9 @@ fn acquire(set: &mut TextureSet, file: &TextureFile) {
 }
 
 fn tell(named: &mut Named, why: &str) {
-    if !std::mem::replace(&mut named.failed, true) {
+    // What somebody paints has no file before it is saved for the first time.
+    let is_painted = named.painted.as_ref().is_some_and(|painted| painted.leaving.is_none());
+    if !std::mem::replace(&mut named.failed, true) && !is_painted {
         log_warning!("The texture {} is not drawn: {why}.", named.key.0.title());
     }
 }

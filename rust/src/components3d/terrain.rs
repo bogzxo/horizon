@@ -1,0 +1,535 @@
+//! The heights of a [`Terrain3D`]: they come from the files in a folder, an editor changes them while somebody sculpts, and
+//! bodies stand on them.
+
+use std::any::TypeId;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use blake3::Hasher;
+use glam::{IVec2, Vec3};
+
+use super::{AssetPath, Terrain3D};
+use crate::physics3d::{Physics3D, ShapeData, ShapeKey, TerrainCollider3D};
+use crate::scene::{ComponentId, EntityId, SeenChanges, World};
+use crate::terrain::{Area, Heights, PIECE};
+
+/// Changes that a terrain remembers. Who has missed more looks at all of it.
+const CHANGES: usize = 64;
+/// So many shapes of ground that nobody stands on any more stay for a while. Taking one out makes everybody look whether
+/// theirs is still there, so many go at once.
+const LEFT: usize = 512;
+
+/// The heights of every terrain of a world, by the folder that a [`Terrain3D`] names.
+#[derive(Default)]
+pub struct TerrainHeights3D {
+    all: BTreeMap<AssetPath, Known>,
+    /// Up to where the changes of the world are read, for the files and for the colliders.
+    looked: SeenChanges,
+    seen: SeenChanges,
+    /// Goes up with every change of any of them.
+    version: u64,
+    /// The version that the colliders are made for, and [`losses`](crate::physics3d::ShapeRegistry::losses) then.
+    done: (u64, u64),
+    bodies: BTreeMap<EntityId, Body>,
+    left: VecDeque<ShapeKey>,
+}
+
+#[derive(Default)]
+struct Known {
+    heights: Heights,
+    /// Whether the files were read, or an editor has given heights before that.
+    is_there: bool,
+    /// What the files said last.
+    file: Option<Arc<Heights>>,
+    /// An editor goes before the files.
+    by_hand: bool,
+    version: u64,
+    /// All changes after this version are in `changes`.
+    complete: u64,
+    /// The last changes with the version they made, the oldest first.
+    changes: VecDeque<(u64, Area)>,
+}
+
+/// The heights of a terrain, and what is new about them.
+pub(crate) struct TerrainNow<'a> {
+    pub heights: &'a Heights,
+    pub version: u64,
+    /// The corners that may be others since the version somebody has seen. `None` for all.
+    pub changed: Option<Area>,
+}
+
+impl Known {
+    fn note(&mut self, version: u64, changed: Option<Area>) {
+        self.version = version;
+        let Some(changed) = changed else {
+            self.changes.clear();
+            self.complete = version;
+            return;
+        };
+        if self.changes.len() == CHANGES
+            && let Some((version, _)) = self.changes.pop_front()
+        {
+            self.complete = version;
+        }
+        self.changes.push_back((version, changed));
+    }
+
+    fn since(&self, seen: Option<u64>) -> Option<Area> {
+        let seen = seen.filter(|seen| *seen >= self.complete)?;
+        let missed = self.changes.iter().filter(|(version, _)| *version > seen);
+        Some(missed.fold(Area::EMPTY, |all, (_, area)| all.join(area)))
+    }
+}
+
+impl TerrainHeights3D {
+    /// Shows these heights in place of the files in `path`, which needn't be there yet. `changed` is what is different since the
+    /// last call for this path, and with `None` it is looked for. The heights share their tiles, so this costs next to nothing.
+    pub fn sculpt(&mut self, path: &AssetPath, heights: &Heights, changed: Option<Area>) {
+        self.version += 1;
+        let known = self.all.entry(path.clone()).or_default();
+        let changed = known.is_there.then(|| changed.unwrap_or_else(|| known.heights.differs(heights)));
+        (known.heights, known.is_there, known.by_hand) = (heights.clone(), true, true);
+        known.note(self.version, changed);
+    }
+
+    /// Goes by the files again, as soon as they say something else than before. Call it when they are written. Until then the
+    /// heights stay as they are.
+    pub fn let_go(&mut self, path: &AssetPath) {
+        if let Some(known) = self.all.get_mut(path) {
+            known.by_hand = false;
+        }
+    }
+
+    /// Goes back to what the files said last, for changes that nobody wants to keep.
+    pub fn put_back(&mut self, path: &AssetPath) {
+        if let Some(file) = self.all.get(path).and_then(|known| known.file.clone()) {
+            self.let_go(path);
+            self.show(path, &file);
+        }
+    }
+
+    /// The heights of a folder. `None` until its files are read. The size of their cells is that of the terrain that asks, see
+    /// [`Terrain3D::heights_in`].
+    pub fn get(&self, path: &AssetPath) -> Option<&Heights> {
+        self.all.get(path).filter(|known| known.is_there).map(|known| &known.heights)
+    }
+
+    /// Whether the world has no terrain with heights.
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Another number whenever a terrain has changed.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn since(&self, path: &AssetPath, seen: Option<u64>) -> Option<TerrainNow<'_>> {
+        let known = self.all.get(path).filter(|known| known.is_there)?;
+        Some(TerrainNow { heights: &known.heights, version: known.version, changed: known.since(seen) })
+    }
+
+    /// Looks through what has changed in the world for terrains that are new, and gives the folders of all.
+    pub(crate) fn wanted(&mut self, world: &World) -> Vec<AssetPath> {
+        let mut look = |entity: &crate::scene::Entity| {
+            for terrain in entity.components::<Terrain3D>().filter(|terrain| !terrain.heights.is_empty()) {
+                if !self.all.contains_key(&terrain.heights) {
+                    self.all.insert(terrain.heights.clone(), Known::default());
+                }
+            }
+        };
+        match world.changes_since(&mut self.looked) {
+            Some(changes) => changes.filter_map(|slot| world.entity_in(slot)).for_each(|(_, entity)| look(entity)),
+            None => world.iter().for_each(|(_, entity)| look(entity)),
+        }
+        self.all.keys().cloned().collect()
+    }
+
+    /// Takes in what the files say. Returns whether that is new.
+    pub(crate) fn bring(&mut self, path: &AssetPath, file: &Arc<Heights>) -> bool {
+        let Some(known) = self.all.get_mut(path) else { return false };
+        if known.file.as_ref().is_some_and(|old| Arc::ptr_eq(old, file)) {
+            return false;
+        }
+        known.file = Some(file.clone());
+        if known.by_hand {
+            return false;
+        }
+        self.show(path, file)
+    }
+
+    /// Nobody has to look at what is the same, such as a file that was written from what is shown.
+    fn show(&mut self, path: &AssetPath, heights: &Heights) -> bool {
+        let Some(known) = self.all.get_mut(path) else { return false };
+        let changed = known.is_there.then(|| known.heights.differs(heights));
+        if changed.is_some_and(|changed| changed.is_empty()) {
+            return false;
+        }
+        self.version += 1;
+        (known.heights, known.is_there) = (heights.clone(), true);
+        known.note(self.version, changed);
+        true
+    }
+}
+
+/// What a terrain looks like from outside: its folder, the size of its cells and how many there are.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TerrainLook {
+    pub path: AssetPath,
+    pub cell: f32,
+    pub area: Area,
+}
+
+impl TerrainLook {
+    pub fn pieces(&self) -> impl Iterator<Item = IVec2> + use<> {
+        Area { max: self.area.max - 1, ..self.area }.squares(PIECE)
+    }
+
+    /// Those of its pieces that are others when some corners are. `None` stands for all corners.
+    pub fn changed(&self, corners: Option<Area>) -> Vec<IVec2> {
+        match corners {
+            None => self.pieces().collect(),
+            Some(corners) => {
+                let own = Area { max: self.area.max - 1, ..self.area }.squares_around(PIECE);
+                corners.pieces().filter(|piece| own.contains(*piece)).collect()
+            }
+        }
+    }
+}
+
+impl Terrain3D {
+    /// `None` for one that only lies on the mesh beside it.
+    pub(crate) fn look(&self) -> Option<TerrainLook> {
+        let cell = Heights::new(self.cell).cell();
+        let is_there = !self.heights.is_empty() && self.size.is_finite();
+        is_there.then(|| TerrainLook { path: self.heights.clone(), cell, area: Area::of_size(self.size.abs(), cell) })
+    }
+
+    /// The corners that its heights have, `None` for one that only lies on the mesh beside it. It is made of whole pieces of 64
+    /// cells, as many on either side of its middle, so it may be a little larger than [`size`](Self::size).
+    pub fn area(&self) -> Option<Area> {
+        self.look().map(|look| look.area)
+    }
+
+    /// Its heights, with cells as large as it says. `None` for one that only lies on the mesh beside it, or until its files are
+    /// read.
+    pub fn heights_in(&self, world: &World) -> Option<Heights> {
+        let heights = world.resources.get::<TerrainHeights3D>()?.get(&self.heights)?;
+        Some(heights.clone().with_cell(self.cell))
+    }
+}
+
+/// The colliders of a terrain.
+struct Body {
+    look: TerrainLook,
+    version: u64,
+    keys: BTreeMap<(i32, i32), ShapeKey>,
+}
+
+/// The first terrain of an entity that is switched on, if it has heights.
+fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
+    let kind = TypeId::of::<Terrain3D>();
+    let info = world.entity(id)?.component_infos().find(|info| info.enabled && info.type_id == kind)?;
+    world.component::<Terrain3D>(info.id)?.look()
+}
+
+/// Gives every terrain with heights a collider for each of its pieces, and changes those whose heights have. It costs what has
+/// changed.
+pub(super) fn update(world: &mut World) {
+    let Some(mut all) = world.resources.get_mut::<TerrainHeights3D>().map(std::mem::take) else { return };
+    let ids = all.to_look_at(world);
+    for id in ids {
+        all.follow(world, id);
+    }
+    all.done.0 = all.version;
+    all.forget(world);
+    if let Some(place) = world.resources.get_mut::<TerrainHeights3D>() {
+        *place = all;
+    }
+}
+
+impl TerrainHeights3D {
+    /// Entities whose colliders may be wrong, each once.
+    fn to_look_at(&mut self, world: &World) -> Vec<EntityId> {
+        let losses = world.resources.get::<Physics3D>().map_or(0, |physics| physics.shapes().losses());
+        let everybody = self.done != (self.version, losses);
+        self.done.1 = losses;
+        let bodies = &self.bodies;
+        let is_one = |id: EntityId| bodies.contains_key(&id) || terrain_of(world, id).is_some();
+        let mut ids: Vec<EntityId> = match world.changes_since(&mut self.seen) {
+            Some(changes) => {
+                changes.filter_map(|slot| world.entity_in(slot)).map(|(id, _)| id).filter(|id| is_one(*id)).collect()
+            }
+            None => world.iter().map(|(id, _)| id).filter(|id| is_one(*id)).collect(),
+        };
+        if everybody {
+            ids.extend(self.bodies.keys());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Brings the colliders of one entity up to date.
+    fn follow(&mut self, world: &mut World, id: EntityId) {
+        let look = terrain_of(world, id);
+        let now = look.and_then(|look| Some((self.since(&look.path, None)?.version, look)));
+        let old = self.bodies.remove(&id);
+        let Some((version, look)) = now else {
+            // Its files may still be on their way, or it has none any more.
+            self.left.extend(old.into_iter().flat_map(|body| body.keys.into_values()));
+            return set(world, id, &BTreeMap::new(), 1.0);
+        };
+        let mut body = match old {
+            Some(body) if body.look == look => body,
+            old => {
+                self.left.extend(old.into_iter().flat_map(|body| body.keys.into_values()));
+                Body { look, version: 0, keys: BTreeMap::new() }
+            }
+        };
+        let seen = (!body.keys.is_empty()).then_some(body.version);
+        let Some(TerrainNow { heights, changed, .. }) = self.since(&body.look.path, seen) else { return };
+        let heights = heights.clone().with_cell(body.look.cell);
+        let mut wanted = body.look.changed(changed);
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
+        // A registry that has lost some, or another one than before.
+        wanted.extend(body.keys.iter().filter(|(_, key)| physics.shapes().get(**key).is_none()).map(|(&(x, z), _)| IVec2::new(x, z)));
+        for piece in wanted {
+            let part = heights.part(Area::of_piece(piece));
+            let mut hash = Hasher::new();
+            hash.update(b"horizon terrain");
+            hash.update(&part.cell().to_le_bytes());
+            hash.update(bytemuck::cast_slice(part.numbers()));
+            let key = ShapeKey(hash.finalize().into());
+            if physics.shapes().get(key).is_none() {
+                physics.shapes_mut().insert(key, ShapeData::Heights(part));
+            }
+            self.left.extend(body.keys.insert((piece.x, piece.y), key).filter(|old| *old != key));
+        }
+        body.version = version;
+        set(world, id, &body.keys, body.look.cell);
+        self.bodies.insert(id, body);
+    }
+
+    /// Gives back what entities that are gone had, and shapes that nobody has any more, once there are many.
+    fn forget(&mut self, world: &mut World) {
+        let left = &mut self.left;
+        self.bodies.retain(|id, body| {
+            let stays = world.contains(*id);
+            if !stays {
+                left.extend(body.keys.values().copied());
+            }
+            stays
+        });
+        if left.len() <= 2 * LEFT {
+            return;
+        }
+        let used: HashSet<ShapeKey> = self.bodies.values().flat_map(|body| body.keys.values().copied()).collect();
+        let gone = left.len() - LEFT;
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
+        for key in left.drain(..gone).filter(|key| !used.contains(key)) {
+            physics.shapes_mut().remove(key);
+        }
+    }
+}
+
+/// Makes the colliders of an entity these ones.
+fn set(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32) {
+    let Some(entity) = world.entity(id) else { return };
+    let kind = TypeId::of::<TerrainCollider3D>();
+    let mut there: BTreeMap<(i32, i32), (ComponentId, TerrainCollider3D)> = BTreeMap::new();
+    let mut wrong = vec![];
+    for info in entity.component_infos().filter(|info| info.type_id == kind) {
+        let Some(collider) = world.component::<TerrainCollider3D>(info.id) else { continue };
+        if there.insert((collider.piece.x, collider.piece.y), (info.id, collider.clone())).is_some() {
+            wrong.push(info.id);
+        }
+    }
+    let collider = |(x, z): (i32, i32), geometry| {
+        let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
+        TerrainCollider3D { geometry, offset: Vec3::new(middle.x, 0.0, middle.y) * cell, piece: IVec2::new(x, z), layer: 1 }
+    };
+    for (piece, key) in keys {
+        let new = collider(*piece, *key);
+        match there.remove(piece) {
+            Some((_, old)) if old == new => {}
+            Some((id, _)) => {
+                if let Some(old) = world.component_mut::<TerrainCollider3D>(id) {
+                    *old = new;
+                }
+            }
+            None => _ = world.add(id, new),
+        }
+    }
+    wrong.extend(there.into_values().map(|(id, _)| id));
+    wrong.into_iter().for_each(|id| _ = world.remove(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{Affine3A, Vec2};
+
+    use super::*;
+    use crate::physics3d::{Collider3D, ColliderShape3D, Filter, RigidBody3D};
+    use crate::terrain::{Brush, Stroke};
+
+    fn folder() -> AssetPath {
+        AssetPath::new("terrain/Test")
+    }
+
+    fn terrain() -> Terrain3D {
+        Terrain3D { heights: folder(), size: Vec2::splat(128.0), ..Terrain3D::default() }
+    }
+
+    /// Hills in a corner of which nobody stands level.
+    fn hills(area: Area) -> Heights {
+        let mut heights = Heights::new(0.5);
+        let corners = (area.min.y..area.max.y).flat_map(|z| (area.min.x..area.max.x).map(move |x| (x as f32, z as f32)));
+        heights.write(area, &corners.map(|(x, z)| (x * 0.05).sin() * 3.0 + (z * 0.04).cos() * 2.0).collect::<Vec<_>>());
+        heights
+    }
+
+    fn colliders(world: &World, id: EntityId) -> usize {
+        world.entity(id).unwrap().components::<TerrainCollider3D>().count()
+    }
+
+    fn tick(world: &mut World) {
+        world.fixed_update(1.0 / 60.0);
+    }
+
+    fn down(world: &World, at: Vec2) -> Option<crate::physics3d::Hit3D> {
+        let physics = world.resources.get::<Physics3D>()?;
+        physics.raycast(Vec3::new(at.x, 50.0, at.y), Vec3::NEG_Y, 100.0, Filter::default())
+    }
+
+    #[test]
+    fn a_ray_of_physics_finds_the_height_that_is_drawn_and_a_stroke_changes_it() {
+        let mut world = World::new();
+        let id = world.spawn("Island");
+        let terrain = terrain();
+        let area = terrain.area().unwrap();
+        world.add(id, terrain.clone());
+        tick(&mut world);
+        assert_eq!(colliders(&world, id), 0, "nobody knows its heights yet");
+
+        let mut heights = hills(area);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, None);
+        tick(&mut world);
+        assert_eq!(colliders(&world, id), 16);
+        let places = [Vec2::new(0.0, 0.0), Vec2::new(12.3, -7.7), Vec2::new(-31.9, 40.1), Vec2::new(63.7, 63.7), Vec2::new(-32.0, 32.0)];
+        let compare = |world: &World, heights: &Heights| {
+            for place in places.into_iter().chain((0..200).map(|n| Vec2::from_angle(n as f32 * 2.4) * n as f32 * 0.31)) {
+                let hit = down(world, place).unwrap_or_else(|| panic!("a hole at {place}"));
+                assert!((hit.point.y - heights.height_at(place)).abs() < 1e-3, "{place}: {} {}", hit.point.y, heights.height_at(place));
+            }
+        };
+        compare(&world, &heights);
+
+        let mut stroke = Stroke::begin(&heights, Brush { strength: 1.0, ..Brush::default() }, area, Vec2::ZERO, 1);
+        for step in 0..20 {
+            let changed = stroke.go(&mut heights, Vec2::new(step as f32 * 0.5, 0.0), 0.05);
+            world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, Some(changed));
+            tick(&mut world);
+        }
+        compare(&world, &heights);
+        assert_eq!(colliders(&world, id), 16);
+
+        world.get_mut::<Terrain3D>(id).unwrap().size = Vec2::splat(64.0);
+        tick(&mut world);
+        assert_eq!(colliders(&world, id), 4, "a smaller one has fewer");
+        assert!(down(&world, Vec2::splat(50.0)).is_none());
+    }
+
+    #[test]
+    fn only_what_a_stroke_has_changed_gets_another_shape() {
+        let mut world = World::new();
+        let id = world.spawn("Island");
+        world.add(id, terrain());
+        let area = terrain().area().unwrap();
+        let mut heights = hills(area);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, None);
+        tick(&mut world);
+        let keys = |world: &World| -> BTreeMap<(i32, i32), ShapeKey> {
+            let all = world.entity(id).unwrap().components::<TerrainCollider3D>();
+            all.map(|collider| ((collider.piece.x, collider.piece.y), collider.geometry)).collect()
+        };
+        let before = keys(&world);
+        // In the middle of the piece 0, 0.
+        let changed = Area::new(IVec2::splat(30), IVec2::splat(34));
+        heights.write(changed, &[9.0; 16]);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, Some(changed));
+        tick(&mut world);
+        let after = keys(&world);
+        let other: Vec<_> = before.iter().filter(|(piece, key)| after[piece] != **key).map(|(piece, _)| *piece).collect();
+        assert_eq!(other, [(0, 0)]);
+    }
+
+    #[test]
+    fn a_ball_rolls_over_the_edges_of_pieces_and_stays_on_the_ground() {
+        let mut world = World::new();
+        let id = world.spawn("Island");
+        world.add(id, terrain());
+        let area = terrain().area().unwrap();
+        // Down along x and level along z.
+        let mut heights = Heights::new(0.5);
+        let corners = (area.min.y..area.max.y).flat_map(|_| area.min.x..area.max.x);
+        heights.write(area, &corners.map(|x| x as f32 * -0.1).collect::<Vec<_>>());
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, None);
+        let ball = world.spawn("Ball");
+        world.add(ball, RigidBody3D::default());
+        world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.4, ..Collider3D::default() });
+        world.set_spatial(ball, crate::scene::Spatial::D3(crate::scene::Transform3D::at(Vec3::new(-40.0, 40.0 * 0.2 + 0.5, 3.0))));
+        let mut last = f32::NEG_INFINITY;
+        let mut highest = 0.0f32;
+        // Without losing anything it takes eleven seconds.
+        for step in 0..900 {
+            tick(&mut world);
+            let at = world.world_matrix(ball).map(|matrix| Affine3A::from(matrix).translation).unwrap();
+            if step > 30 {
+                highest = highest.max(at.y + at.x * 0.2 - 0.4 * 1.02);
+                assert!(at.x >= last, "it went back at {at}");
+            }
+            last = at.x;
+            if at.x > 40.0 {
+                break;
+            }
+        }
+        assert!(last > 40.0, "it only came to {last}");
+        assert!(highest < 0.02, "it jumped {highest} m");
+    }
+
+    #[test]
+    fn a_file_that_says_what_is_shown_changes_nothing_and_another_one_only_where_it_differs() {
+        let mut world = World::new();
+        let id = world.spawn("Island");
+        world.add(id, terrain());
+        let area = terrain().area().unwrap();
+        let mut all = TerrainHeights3D::default();
+        assert_eq!(all.wanted(&world), [folder()]);
+        let first = hills(area);
+        assert!(all.bring(&folder(), &Arc::new(first.clone())));
+        let mut heights = first.clone();
+        heights.write(Area::new(IVec2::ZERO, IVec2::ONE), &[7.0]);
+        all.sculpt(&folder(), &heights, Some(Area::new(IVec2::ZERO, IVec2::ONE)));
+        let version = all.version();
+        assert!(!all.bring(&folder(), &Arc::new(first.clone())), "what somebody sculpts goes before the files");
+        all.let_go(&folder());
+        assert!(!all.bring(&folder(), &Arc::new(heights.clone())));
+        assert_eq!(all.version(), version, "it was written from what is shown");
+        assert!(all.bring(&folder(), &Arc::new(first)));
+        let changed = all.since(&folder(), Some(version)).unwrap().changed.unwrap();
+        assert!(changed.contains(IVec2::ZERO) && changed.size().max_element() <= 256, "{changed:?}");
+        // Somebody who has seen nothing gets all of it.
+        assert!(all.since(&folder(), None).unwrap().changed.is_none());
+    }
+
+    #[test]
+    fn a_terrain_without_heights_has_no_colliders() {
+        let mut world = World::new();
+        let id = world.spawn("Yard");
+        world.add(id, Terrain3D::default());
+        world.resources.get_or_default::<TerrainHeights3D>();
+        tick(&mut world);
+        assert_eq!(colliders(&world, id), 0);
+    }
+}

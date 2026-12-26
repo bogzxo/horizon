@@ -155,7 +155,7 @@ impl Twins {
             7 => drop(world.add(id, OmniLight3D { range: random.below(5) as f32, ..Default::default() })),
             8 => drop(world.add(id, DirectionalLight3D { illuminance: random.below(5) as f32, ..Default::default() })),
             9 => drop(world.add(id, ReflectionProbe3D::default())),
-            10 => drop(world.add(id, Environment3D { fog_density: random.below(5) as f32, ..Default::default() })),
+            10 => drop(world.add(id, Environment3D { fog: EnvironmentFog3D { density: random.below(5) as f32, ..Default::default() }, ..Default::default() })),
             _ => drop(world.add(id, Camera3D { active: random.once_in(2), ..Default::default() })),
         }
     }

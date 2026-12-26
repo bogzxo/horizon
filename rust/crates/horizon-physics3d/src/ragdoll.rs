@@ -889,6 +889,7 @@ impl State {
                 (_, true) => (0, 0),
                 (Source::Collider(c), _) => (c.layer, c.mask),
                 (Source::Block(b), _) => (b.layer, crate::ALL_LAYERS),
+                (Source::Terrain(t), _) => (t.layer, crate::ALL_LAYERS),
             };
             let groups =
                 InteractionGroups::new(Group::from_bits_retain(layer), Group::from_bits_retain(mask), Default::default());
@@ -1114,7 +1115,7 @@ impl State {
             let Some(record) = self.records.get(&id).filter(|record| record.kind == Kind::Character) else { continue };
             let mask = record.colliders.iter().find_map(|collider| match &collider.source {
                 Source::Collider(collider) => Some(collider.mask),
-                Source::Block(_) => None,
+                Source::Block(_) | Source::Terrain(_) => None,
             });
             let filter = Filter { mask: mask.unwrap_or(crate::ALL_LAYERS), exclude: Some(id), sensors: false };
             let hit = self.raycast(hips, Vec3::NEG_Y, DEEP.max(height), filter);

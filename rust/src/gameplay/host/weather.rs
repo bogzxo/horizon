@@ -6,6 +6,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
+use crate::components3d::Environment3D;
 use crate::nature::{self, Change, ChangeState, Weather, WeatherNow, weather_owner};
 use crate::gameplay::{convert::as_f64, plane2d::seconds};
 
@@ -17,7 +18,20 @@ const DRY_TIME: usize = 9;
 /// What can only be read.
 const TRACES: [&str; 3] = ["wetness", "puddles", "snow_depth"];
 
-const NO_WEATHER: &str = "This scene has no `Weather` that is switched on. Give one of its entities `Weather weather { },`.";
+const NO_WEATHER: &str = "This scene has no `Environment3D` that is switched on. Give one of its entities `Environment3D environment { },`.";
+
+/// Gives the scene's `Environment3D` its weather, if scripts ask for it and the scene says nothing of it.
+pub(super) fn ensure_weather(world: &mut World) {
+    if weather_owner(world).is_some() {
+        return;
+    }
+    let is_on = |entity: &crate::scene::Entity| entity.enabled_components::<Environment3D>().next().is_some();
+    let found = world.iter().find(|(_, entity)| is_on(entity)).map(|(id, _)| id);
+    // One that is there and switched off belongs to a component that is.
+    if let Some(id) = found.filter(|id| world.get::<Weather>(*id).is_none()) {
+        world.add(id, Weather::default());
+    }
+}
 
 /// Whether a scene has a weather that could change, for whoever asks for a change.
 pub(in crate::gameplay) fn has_weather(world: &World) -> Result<(), &'static str> {
@@ -87,7 +101,36 @@ fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], 
     (fields, [there.wetness, there.puddles, there.snow_depth])
 }
 
+/// The part of the day in the environment that counts, which is `known` as long as that is switched on. None without a time of day.
+fn phase_now(world: &World, known: Option<EntityId>) -> Option<DayPhase> {
+    let own = |id: EntityId| world.entity(id)?.enabled_components::<Environment3D>().next();
+    let there = known.and_then(own).or_else(|| world.iter().find_map(|(id, _)| own(id)));
+    there?.time_of_day.map(DayPhase::at)
+}
+
 impl GameplayHost {
+    /// Shows the scripts what part of the day it is, `environment.day_phase`.
+    pub(super) fn show_day(&mut self, world: &World) -> Result<(), Trap> {
+        let Some(view) = self.globals.environment.filter(|_| self.named.space.environment) else { return Ok(()) };
+        let now = phase_now(world, self.space.environment).map(DayPhase::name);
+        let heap = self.vm.heap_mut();
+        let is_there = match heap.object(view)?.get("day_phase") {
+            Some(Value::Text(text)) => now.is_some_and(|now| text.as_str() == now),
+            _ => now.is_none(),
+        };
+        if !is_there {
+            heap.set_field(view, "day_phase", now.map_or(Value::Null, |now| Value::Text(now.into())))?;
+        }
+        Ok(())
+    }
+
+    /// The part of the day that has just begun. The one that a scene begins in is no news.
+    pub(super) fn next_phase(&mut self, world: &World) -> Option<DayPhase> {
+        let now = phase_now(world, self.space.environment)?;
+        let before = self.space.day_phase.replace(now)?;
+        (before != now).then_some(now)
+    }
+
     /// Shows the scripts the weather as it is now.
     pub(super) fn show_weather(&mut self, world: &World) -> Result<(), Trap> {
         let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(()) };

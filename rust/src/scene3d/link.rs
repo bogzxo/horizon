@@ -22,8 +22,8 @@ use crate::render3d::trial::KEEP_SCENE;
 use crate::render3d::water::Water;
 use crate::render3d::wind::Wind;
 use crate::render3d::{
-    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
-    Stats3D, TEXTURE_ARRAYS, View3D,
+    Caps3D, DebugView, GpuLayers, LightShares, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D,
+    Settings3D, Stats3D, TEXTURE_ARRAYS, View3D, Weather3D,
 };
 
 use super::held::{Held, Listed};
@@ -395,6 +395,9 @@ struct Shine {
     grass: Vec<GrassField>,
     emitters: Vec<Emitter>,
     waters: Vec<Water>,
+    weather: Option<Weather3D>,
+    /// What the clouds leave of the light.
+    shares: Option<LightShares>,
 }
 
 impl Shine {
@@ -424,6 +427,14 @@ impl Shine {
         if waters {
             self.waters.clone_from(&world.waters);
         }
+        let weather = match (&self.weather, &world.weather) {
+            (Some(old), Some(new)) => !same_weather(old, new),
+            (old, new) => old.is_some() != new.is_some(),
+        };
+        if weather {
+            self.weather.clone_from(&world.weather);
+        }
+        let shares = self.shares.replace(world.shares) != Some(world.shares);
         let versions = std::mem::replace(&mut self.versions, world.material_versions);
         let is_new = |list: usize| versions[list] == 0 || versions[list] != world.material_versions[list];
         differ(&mut self.lights, &world.lights)
@@ -433,7 +444,18 @@ impl Shine {
             | grass
             | particles
             | waters
+            | weather
+            | shares
     }
+}
+
+/// The seconds go on also while nothing falls, and then they are not seen.
+fn same_weather(a: &Weather3D, b: &Weather3D) -> bool {
+    let look = |weather: &Weather3D| {
+        let on_the_ground = (weather.wetness, weather.puddles, weather.snow_depth);
+        (weather.rain, weather.snow, weather.clouds, on_the_ground, weather.cover.as_ref().map(Arc::as_ptr))
+    };
+    look(a) == look(b)
 }
 
 /// The samples of a field and what is under them are never written to, so another `Arc` is another field.
@@ -877,6 +899,23 @@ impl FakeRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewport_at_rest_sees_that_the_weather_changes() {
+        let mut shine = Shine::default();
+        let mut world = RenderWorld3D { weather: Some(Weather3D::default()), ..RenderWorld3D::default() };
+        shine.changes(&world);
+        assert!(!shine.changes(&world));
+        // Time goes on without anything that is seen.
+        world.weather.as_mut().unwrap().seconds = 3.0;
+        assert!(!shine.changes(&world));
+        world.weather.as_mut().unwrap().wetness = 0.4;
+        assert!(shine.changes(&world) && !shine.changes(&world));
+        world.shares.sky[0] = 0.3;
+        assert!(shine.changes(&world) && !shine.changes(&world));
+        world.weather = None;
+        assert!(shine.changes(&world) && !shine.changes(&world));
+    }
 
     #[test]
     fn a_picture_is_whole_once_nothing_was_lacking_for_some_frames() {

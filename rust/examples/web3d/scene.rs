@@ -273,7 +273,7 @@ pub mod native {
     const HALL: &str = r#"scene 3d
 
 entity World {
-    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14, fog_density: 0.01 },
+    Environment3D environment { sky: { mode: atmosphere }, gi: { mode: sky }, fog: { density: 0.01 }, exposure: { mode: manual, ev100: 14 } },
 }
 entity Sun {
     rotation: (-38, 32, 0),
@@ -303,7 +303,7 @@ entity Step { position: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, s
     const ROOM: &str = r#"scene 3d
 
 entity World {
-    Environment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 9 },
+    Environment3D environment { sky: { mode: atmosphere }, gi: { mode: probes }, exposure: { mode: manual, ev100: 9 } },
 }
 entity Sun {
     rotation: (-33.7, 152.3, 0),
@@ -333,7 +333,7 @@ entity House {
     const FIELD: &str = r#"scene 3d
 
 entity World {
-    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 13 },
+    Environment3D environment { sky: { mode: atmosphere }, gi: { mode: sky }, exposure: { mode: manual, ev100: 13 } },
 }
 entity Sun {
     rotation: (-24, 40, 0),
@@ -373,7 +373,7 @@ entity Ball {
     const HOUSE: &str = r#"scene 3d
 
 entity World {
-    Environment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 8 },
+    Environment3D environment { sky: { mode: atmosphere }, gi: { mode: probes }, exposure: { mode: manual, ev100: 8 } },
 }
 entity Sun {
     rotation: (-41.3, 163.7, 0),
@@ -410,7 +410,7 @@ entity Last { position: (0, 1.3, -4.4), LightProbeVolume3D probes { size: (5, 2.
     const YARD: &str = r#"scene 3d
 
 entity World {
-    Environment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14 },
+    Environment3D environment { sky: { mode: atmosphere }, gi: { mode: sky }, exposure: { mode: manual, ev100: 14 } },
 }
 entity Sun {
     rotation: (-38, 32, 0),

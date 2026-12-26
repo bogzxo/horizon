@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use glam::IVec2;
+
 use crate::assets3d::{
     AssetPath, CookId, CookService, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, TextureFile, TextureKind,
     TextureSource,
@@ -252,13 +254,15 @@ enum Key {
     Cut(ComponentId),
     /// By what is broken and how, see [`PiecesOf::id`].
     Pieces(CookId),
+    /// Each piece of a terrain changes in place too.
+    Terrain(ComponentId, IVec2),
 }
 
 impl Key {
     fn plant(&self) -> Option<PlantSway> {
         match self {
             Key::File(_, plant) => *plant,
-            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) => None,
+            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) | Key::Terrain(..) => None,
         }
     }
 }
@@ -329,6 +333,7 @@ impl Entry {
                     match &self.key {
                         Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
+                        Key::Terrain(..) => crate::core::log_warning!("A piece of a terrain is not drawn: {why}."),
                         // Physics gets them from the same place and says so.
                         Key::Pieces(_) => {}
                     }
@@ -384,12 +389,21 @@ impl MeshTable {
 
     /// The mesh of a block and what acts on it, in its real size.
     pub fn cut(&mut self, block: ComponentId, tree: &BlockTree) -> Option<MeshHandle> {
-        let source = || MeshSource::Cut(tree.clone());
-        if let Some(at) = self.by_key.get(&Key::Cut(block)).copied() {
+        self.own(Key::Cut(block), || MeshSource::Cut(tree.clone()))
+    }
+
+    /// The mesh of a piece of a terrain.
+    pub fn terrain(&mut self, terrain: ComponentId, piece: IVec2, source: impl FnMut() -> MeshSource) -> Option<MeshHandle> {
+        self.own(Key::Terrain(terrain, piece), source)
+    }
+
+    /// A mesh that nobody shares and that changes in place.
+    fn own(&mut self, key: Key, mut source: impl FnMut() -> MeshSource) -> Option<MeshHandle> {
+        if let Some(at) = self.by_key.get(&key).copied() {
             // What it was when somebody last wanted it.
             self.entries[at as usize].source = source();
         }
-        self.acquire(Key::Cut(block), source)
+        self.acquire(key, source)
     }
 
     /// What something breaks into.
@@ -397,11 +411,10 @@ impl MeshTable {
         self.acquire(Key::Pieces(pieces.id()), || MeshSource::Pieces(pieces.clone()))
     }
 
-    /// Gives a cut block another shape. The old one is drawn until the new one is ready. `false`, with nothing
+    /// Gives a cut block or a piece of a terrain another shape. The old one is drawn until the new one is ready. `false`, with nothing
     /// changed, while the last change isn't done: then ask again in the next frame.
-    pub fn recut(&mut self, handle: MeshHandle, tree: &BlockTree, keep: Keep) -> bool {
+    pub fn recut(&mut self, handle: MeshHandle, source: MeshSource, keep: Keep) -> bool {
         let entry = &mut self.entries[handle.0 as usize];
-        let source = MeshSource::Cut(tree.clone());
         if let (Some(ticket), Some(library)) = (entry.ticket, &self.library) {
             if !library.lock().replace(ticket, source.clone(), keep) {
                 return false;
@@ -510,6 +523,10 @@ impl MeshTable {
     /// See [`MeshLibrary3D::outline`].
     pub fn outline(&self, model: &AssetPath) -> Option<ModelOutline> {
         self.library.as_ref()?.lock().outline(model)
+    }
+
+    pub fn has_library(&self) -> bool {
+        self.library.is_some()
     }
 
     /// Whether an instance waits for its mesh.

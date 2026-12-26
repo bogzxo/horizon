@@ -10,7 +10,7 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, Environment3D, provide_collision,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, Environment3D, EnvironmentPresets3D, provide_collision,
         ClipEvent3D, provide_events, provide_rig,
     },
     content::{ContentStore, MemorySource},
@@ -217,6 +217,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("field" | "dynamic", _) => "me.position".into(),
         ("duration", _) => "100ms".into(),
         ("color", _) => "0xff4040".into(),
+        ("asset", _) if name == "preset" => "environments.cave".into(),
         ("asset", _) => "\"assets/tone.wav\"".into(),
         ("int", _) => "2".into(),
         ("text?", _) => "\"G\"".into(),
@@ -286,6 +287,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                         let _ = writeln!(out, "  {on}.{name} = {value};");
                     }
                 }
+                use_members(out, &format!("{on}.{name}"), member.members, member.ty);
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
         }
@@ -326,6 +328,9 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
 fn a_button() -> TickInput {
     TickInput { button: Some("E".into()), ..TickInput::default() }
 }
+
+/// The preset that a script goes over to which calls everything.
+const CAVE: &str = "environment Cave { fog: { density: 0.1 } }\n";
 
 /// A script that uses the whole table, and a scene with every component for it.
 fn whole_table() -> Files {
@@ -377,6 +382,7 @@ behaviour Probe {{
     );
     let mut files = Files::scene(&script, &scene);
     files.0.insert("prefabs/thing.prefab.hor".into(), b"prefab 3d\nentity Thing {}".to_vec());
+    files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
     files.0.insert("assets/tone.wav".into(), tone());
     files
 }
@@ -511,7 +517,8 @@ fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
         "behaviour Probe {{ var done: int = 0; func calm(of: Animator3D) {{ of.play(\"run\"); }}
         on fixed_tick(dt) {{ this.done = 0; this.calm(scene.HasAnimator3D.part); var held: dynamic = [];\n{body} }} }}"
     );
-    let files = Files::scene(&script, &scene);
+    let mut files = Files::scene(&script, &scene);
+    files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
     let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     games.push(boot_compiled(&files));
@@ -535,6 +542,7 @@ fn the_script_that_calls_everything_runs_to_its_end() {
             ("scenes/Main.scene.hor", &scene),
             ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
             ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
+            ("environments/cave.environment.hor", CAVE),
         ]);
         let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
@@ -695,7 +703,7 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
         (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
-        (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
+        (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'."),
         (flat, "me.at = vec2(3, 1);", &format!("P007 'me' {at}")),
         (flat, "me.pose.at = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
         (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
@@ -725,24 +733,34 @@ fn the_table_and_the_registry_have_the_same_components() {
     registered.sort();
     assert_eq!(listed, registered);
 
-    let fields = |c: &'static Component| c.members.iter().filter(|m| m.kind == MemberKind::Field && !m.default.is_empty());
+    // The registry has the whole name of a field in a group, `fog.density`.
+    let fields = |c: &'static Component| -> Vec<(String, &'static Member)> {
+        let is_written = |m: &&Member| m.kind == MemberKind::Field && !m.default.is_empty();
+        let whole = |m: &'static Member| match m.is_group() {
+            true => m.members.iter().filter(is_written).map(|own| (format!("{}.{}", m.name, own.name), own)).collect(),
+            false => vec![(m.name.to_owned(), m)],
+        };
+        c.members.iter().filter(is_written).flat_map(whole).collect()
+    };
     let mut count = 0;
     for component in D3.usable() {
         let name = component.name;
         let known = registry.properties(name).unwrap();
-        let names = |list: &mut dyn Iterator<Item = &'static str>| {
+        let names = |list: &mut dyn Iterator<Item = String>| {
             let mut names: Vec<_> = list.collect();
             names.sort();
             names
         };
         // The switch every component has is no property of the type, unless the type has one of its own.
         let switch = (!registry.component_knows(name, "enabled")).then_some("enabled");
-        let expected = names(&mut known.iter().map(|p| p.name).chain(switch));
-        assert_eq!(names(&mut fields(component).map(|m| m.name)), expected, "{name}");
+        let expected = names(&mut known.iter().map(|p| p.name).chain(switch).map(str::to_owned));
+        assert_eq!(names(&mut fields(component).into_iter().map(|(name, _)| name)), expected, "{name}");
         // Its defaults, written out, are what it has without them.
         let mut written = String::new();
-        for field in fields(component) {
-            let kind = match known.iter().find(|p| p.name == field.name) {
+        let mut blocks: BTreeMap<&str, String> = BTreeMap::new();
+        let all = fields(component);
+        for (whole, field) in &all {
+            let kind = match known.iter().find(|p| p.name == whole) {
                 Some(property) => property.kind,
                 None => PropertyKind::Bool,
             };
@@ -755,10 +773,12 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("layers" | "list<vec3>" | "list<float>", PropertyKind::Array) => true,
                 _ => false,
             };
-            assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);
-            let _ = write!(written, " {}: {},", field.name, field.default);
+            assert!(fits, "{name}.{whole} is {} here and {kind:?} there", field.ty);
+            let place = whole.split_once('.').map_or(&mut written, |(group, _)| blocks.entry(group).or_default());
+            let _ = write!(place, " {}: {},", field.name, field.default);
             count += 1;
         }
+        written.extend(blocks.iter().map(|(group, fields)| format!(" {group}: {{{fields} }},")));
         let (plain, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{}} }}"));
         assert!(report.is_clean(), "{report:?}");
         let (full, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{{written} }} }}"));
@@ -874,7 +894,7 @@ fn a_script_asks_a_ground_which_layer_lies_there() {
     assert!(masks.painted(&AssetPath::new("masks/yard.png")).is_some(), "the world has its masks back");
 }
 
-const SKY: &str = "entity Sky { Weather weather { rain: 0.5, clouds: 0.25, wind: 0.5, gusts: 0, temperature: 8 } }\n";
+const SKY: &str = "entity Sky { Environment3D environment { wind: { strength: 0.5, gusts: 0 }, weather: { rain: 0.5, clouds: 0.25, temperature: 8 } } }\n";
 
 #[test]
 fn a_script_reads_and_sets_the_weather() {
@@ -908,7 +928,11 @@ fn a_script_brings_mist_and_calls_lightning() {
         r#"behaviour Probe {
     var tick: int = 0;
     var log: text = "";
-    on ready { this.log += $"{weather.fog} {weather.thunder} {weather.puddles} {weather.snow_depth} "; pipeline3d.soft_flashes = true; }
+    on ready {
+        weather.fog = 0.25;
+        this.log += $"{weather.fog} {weather.thunder} {weather.puddles} {weather.snow_depth} ";
+        pipeline3d.soft_flashes = true;
+    }
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick == 2 { weather.fog = 0.5; weather.change(thunder: 1); this.log += $"{weather.fog} {weather.thunder} "; }
@@ -917,7 +941,7 @@ fn a_script_brings_mist_and_calls_lightning() {
         if this.tick == 90 { this.log += $"{weather.fog} {weather.thunder}"; }
     }
 }"#,
-        "entity Sky { Weather weather { rain: 0.5, fog: 0.25, thunder: 0.75, volume: 0 } }\nentity Probe { Probe probe {} }",
+        "entity Sky { Environment3D environment { weather: { rain: 0.5, thunder: 0.75, volume: 0 } } }\nentity Probe { Probe probe {} }",
     );
     game.host.record_history(200);
     let strikes = |game: &Game| game.world.resources.get::<WeatherNow>().unwrap().lightning().strikes().copied().collect::<Vec<_>>();
@@ -944,6 +968,93 @@ fn a_script_brings_mist_and_calls_lightning() {
         assert!(game.state() == *state, "tick {} went another way", game.host.tick());
     }
     assert_eq!((strikes(&game), game.host.take_output().as_str()), (all, ""));
+}
+
+#[test]
+fn a_scene_goes_over_to_a_preset_in_a_file() {
+    let script = r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready {
+        let there = await environment.blend_to(environments.storm, 1s);
+        this.log += $"storm {there} {this.tick} ";
+        this.log += $"wrong {await environment.blend_to(environments.wrong, 1s)} ";
+        await environment.blend_to(environments.calm);
+        this.log += $"calm {environment.fog.density} {weather.rain}";
+    }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 10 { environment.bloom.intensity = 0.5; }
+    }
+}"#;
+    let scene = "scene 3d\nentity Sky { Environment3D environment { time_of_day: 23, day_length: 240, fog: { density: 0.01 },
+        weather: { rain: 0.1 }, bloom: { intensity: 0.1 } } }\nentity Probe { Probe probe {} }";
+    let files = Files::new(&[
+        ("scripts/Probe.hor", script),
+        ("scenes/Main.scene.hor", scene),
+        ("environments/rain.environment.hor", "environment Rain { weather: { rain: 0.9 }, fog: { density: 0.2 }, bloom: { intensity: 0.9 } }"),
+        ("environments/storm.environment.hor", "environment Storm: environments.rain { time_of_day: 1, fog: { density: 0.05 } }"),
+        ("environments/wrong.environment.hor", "environment Wrong { fog: { density }, }"),
+        ("environments/calm.environment.hor", "environment Calm { weather: { rain: 0 }, fog: { density: 0 } }"),
+    ]);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    game.host.record_history(200);
+    let sky = game.entity("Sky");
+    let now = |game: &Game| {
+        let own = game.world.get::<Environment3D>(sky).unwrap();
+        (own.time_of_day.unwrap(), own.fog.density, own.bloom.intensity)
+    };
+    let mut states = Vec::new();
+    for tick in 1..=80 {
+        game.step();
+        states.push(game.state());
+        let (time, fog, bloom) = now(&game);
+        match tick {
+            // Half of the way, past midnight.
+            31 => assert!((time < 0.1 || time > 23.9) && (0.028..0.033).contains(&fog) && bloom == 0.5, "{time} {fog} {bloom}"),
+            // The day goes on from where the storm has brought it, a tenth of an hour in a second.
+            80 => assert!((1.0..1.06).contains(&time) && bloom == 0.5, "{time} {bloom}"),
+            _ => {}
+        }
+    }
+    let log = game.text("log");
+    assert!(log.starts_with("storm true 6") && log.ends_with("wrong false calm 0 0"), "{log}");
+    let said = game.host.take_output();
+    assert!(said.contains("environments/wrong.environment.hor:1:"), "{said}");
+    // The volumes of the scene find those that can be read.
+    let presets = game.world.resources.get::<EnvironmentPresets3D>().unwrap();
+    let there = ["rain", "storm", "calm", "wrong"].map(|name| presets.get(&AssetPath::new(&format!("environments/{name}.environment.hor"))).is_some());
+    assert_eq!(there, [true, true, true, false]);
+    // The same way once more after a step back into the middle of it.
+    game.host.rewind_to_tick(&mut game.world, 20).unwrap();
+    for state in &states[20..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+}
+
+#[test]
+fn a_script_is_told_of_each_part_of_the_day() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready { this.log += $"{environment.day_phase} "; }
+    func on_day_phase(phase) {
+        this.log += $"{phase} {environment.day_phase == phase} ";
+        if phase == day { environment.time_of_day = 17; }
+    }
+}"#,
+        "entity Sky { Environment3D environment { time_of_day: 4, day_length: 24 } }\nentity Probe { Probe probe {} }",
+    );
+    (0..600).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "night dawn true day true dusk true night true ");
+    // A scene whose light is a lamp of its own has no part of the day.
+    let mut game = Game::new(
+        "behaviour Probe { var none: bool = false; on ready { this.none = environment.day_phase == null; } }",
+        "entity Sky { Environment3D environment {} }\nentity Probe { Probe probe {} }",
+    );
+    game.step();
+    assert_eq!(game.field("Probe", "none"), Value::Bool(true));
 }
 
 /// Whoever calls a function that waits waits with it. So the three changes that go on at the same time belong to three behaviours.
@@ -1051,7 +1162,7 @@ fn who_only_reads_the_weather_leaves_it_as_the_scene_says() {
         ("scenes/Rain.scene.hor", &format!("scene 3d\n{SKY}entity Probe {{ Probe probe {{}} }}")),
         (
             "scenes/Sun.scene.hor",
-            "scene 3d\nentity Sky { Weather weather { gusts: 0.25, temperature: 30, dry_time: 60 } }\nentity Probe { Probe probe {} }",
+            "scene 3d\nentity Sky { Environment3D environment { wind: { gusts: 0.25 }, weather: { temperature: 30, dry_time: 60 } } }\nentity Probe { Probe probe {} }",
         ),
         ("scenes/Plain.scene.hor", "scene 3d\nentity Probe { Probe probe {} }"),
     ]);
@@ -1087,8 +1198,8 @@ behaviour Probe(second: bool = false) {
     on destroy { last = weather.change(snow: 1); }
 }"#,
         ),
-        ("scenes/One.scene.hor", "scene 3d\nentity Sky { Weather weather { } }\nentity Probe { Probe probe { } }"),
-        ("scenes/Two.scene.hor", "scene 3d\nentity Sky { Weather weather { } }\nentity Probe { Probe probe { second: true } }"),
+        ("scenes/One.scene.hor", "scene 3d\nentity Sky { Environment3D environment {} }\nentity Probe { Probe probe { } }"),
+        ("scenes/Two.scene.hor", "scene 3d\nentity Sky { Environment3D environment {} }\nentity Probe { Probe probe { second: true } }"),
     ]);
     let mut game = boot(&files, "scenes/One.scene.hor", on_the_vm);
     (0..3).for_each(|_| game.step());
@@ -1122,7 +1233,7 @@ behaviour Probe {
 }"#;
         let mut game = Game::new(
             &script.replace("CHANGE", change),
-            "entity Sky { Weather weather { } }
+            "entity Sky { Environment3D environment {} }
             entity Probe { Probe probe {} }
             entity Boss { Boss boss {} }
             entity Lake { Water3D water { size: (20, 5, 20), waves: 0 } }
@@ -1146,7 +1257,7 @@ fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
     };
     let [names_it, does_not] = [file("weather.wind = (this.tick % 10) * 0.05;"), file("")];
     for (before, after) in [(&names_it, &does_not), (&does_not, &names_it)] {
-        let mut game = Game::new(before, "entity Sky { Weather weather { rain: 0.5 } }\nentity Probe { Probe probe {} }");
+        let mut game = Game::new(before, "entity Sky { Environment3D environment { weather: { rain: 0.5 } } }\nentity Probe { Probe probe {} }");
         game.host.record_history(600);
         let run = |game: &mut Game| (0..90).map(|_| { game.step(); game.state() }).collect::<Vec<_>>();
         let first = run(&mut game);
@@ -1166,7 +1277,7 @@ fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
 fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     let script = include_str!("../examples/storm/scripts/Storm.hor").replace("namespace Storm;", "");
     let of_a_second = "calm: 1, gusts: 1, first_drops: 1, full_rain: 1, easing_off: 1, sun: 1, share: 0.5";
-    let scene = |weather: &str, storm: &str| format!("entity Sky {{ Weather weather {{ {weather} }}, Storm probe {{ {storm} }} }}");
+    let scene = |weather: &str, storm: &str| format!("entity Sky {{ Environment3D environment {{ {weather} }}, Storm probe {{ {storm} }} }}");
     let told = |game: &Game| {
         let now = game.world.resources.get::<WeatherNow>().unwrap();
         let there = now.outside();
@@ -1219,7 +1330,7 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     assert_eq!(game.host.take_output(), "");
 
     // One that begins in the rain has it from its first tick on, on ground that is wet already.
-    let mut game = Game::new(&script, &scene("rain: 1", &format!("begins: full_rain, easing_off: 0, {}", "full_rain: 1, sun: 1, share: 0.5")));
+    let mut game = Game::new(&script, &scene("weather: { rain: 1 }", &format!("begins: full_rain, easing_off: 0, {}", "full_rain: 1, sun: 1, share: 0.5")));
     (0..2).for_each(|_| game.step());
     let there = game.world.resources.get::<WeatherNow>().unwrap().outside();
     assert_eq!((there.rain, there.wetness, there.puddles), (1.0, 1.0, 1.0));
@@ -1233,13 +1344,10 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
 fn a_weather_that_is_switched_off_is_none() {
     let mut game = Game::new(
         "behaviour Probe { var dry: float = 0; on fixed_tick(dt) { this.dry = weather.dry_time; weather.dry_time = 40; } }",
-        "entity Off { Weather weather { dry_time: 5 } }
-        entity Sky { Weather weather { dry_time: 60 } }
+        "entity Off { Environment3D environment { enabled: false, weather: { dry_time: 5 } } }
+        entity Sky { Environment3D environment { weather: { dry_time: 60 } } }
         entity Probe { Probe probe {} }",
     );
-    let off = game.entity("Off");
-    let its = game.world.entity(off).unwrap().component_infos().next().unwrap().id;
-    assert!(game.world.set_enabled(its, false));
     game.step();
     assert_eq!(game.number("dry"), 60.0);
     let dry_time = |name: &str| game.world.get::<Weather>(game.entity(name)).unwrap().dry_time;
@@ -1259,16 +1367,16 @@ fn a_scene_without_weather_is_calm_and_says_what_is_missing() {
     game.step();
     assert_eq!(game.text("log"), "0 15 true true");
     let said = game.host.take_output();
-    assert!(said.contains("Weather weather { }"), "{said}");
+    assert!(said.contains("Environment3D environment { }"), "{said}");
     let mut game = Game::new(
         "behaviour Probe { on fixed_tick(dt) { weather.change(rain: 1, time: 2s); } }",
         "entity Probe { Probe probe {} }",
     );
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
-    assert!(fault.contains("Weather weather { }"), "{fault}");
+    assert!(fault.contains("Environment3D environment { }"), "{fault}");
     let mut game = Game::new("behaviour Probe { on fixed_tick(dt) { weather.lightning(); } }", "entity Probe { Probe probe {} }");
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
-    assert!(fault.contains("Weather weather { }"), "{fault}");
+    assert!(fault.contains("Environment3D environment { }"), "{fault}");
 }
 
 #[test]
@@ -2425,18 +2533,23 @@ behaviour Other { var log: text = ""; func on_ragdoll(state) { this.log += state
 }
 
 #[test]
-fn pipeline3d_changes_the_environment_and_the_renderer() {
+fn scripts_change_the_environment_and_the_renderer() {
     const SCRIPT: &str = "behaviour Probe { var ok: text = \"\"; on ready {
-        pipeline3d.gi = \"sky\";
-        pipeline3d.exposure_bias = -1.0;
+        environment.gi.mode = sky;
+        environment.exposure.bias = -1.0;
+        let fog = environment.fog;
+        fog.density = 0.25;
+        fog.height = 3.0;
+        fog.falloff = 0.5;
+        environment.bloom.intensity = 0;
+        environment.weather.rain = 0.5;
+        environment.antialiasing = false;
         pipeline3d.debug_view = \"clusters\";
-        pipeline3d.set_fog(0.25, 3.0, 0.5);
-        pipeline3d.set_bloom(false, 0.75, 2.0);
         this.ok = pipeline3d.set_preset(quality) ? \"set\" : \"refused\";
         if (pipeline3d.set_preset(ultra)) this.ok = \"no such preset\";
     } }";
     // The scene's own, or one that is made.
-    for own in ["entity World { Environment3D environment { fog_anisotropy: 0.6 } }", ""] {
+    for own in ["entity World { Environment3D surroundings { fog: { anisotropy: 0.6 } } }", ""] {
         let mut game = Game::new(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }} {own}"));
         assert_eq!(game.host.pipeline3d(), Default::default());
         game.step();
@@ -2447,13 +2560,13 @@ fn pipeline3d_changes_the_environment_and_the_renderer() {
         let found: Vec<_> =
             game.world.iter().filter_map(|(id, _)| game.world.get::<Environment3D>(id)).collect();
         let [environment] = found[..] else { panic!("{} environments", found.len()) };
-        assert_eq!(environment.gi, horizon::components3d::Gi3D::Sky);
-        assert_eq!((environment.exposure_bias, environment.fog_density), (-1.0, 0.25));
-        assert_eq!((environment.fog_height, environment.fog_falloff), (3.0, 0.5));
-        assert_eq!((environment.bloom, environment.bloom_intensity, environment.bloom_threshold), (false, 0.75, 2.0));
-        if !own.is_empty() {
-            assert_eq!(environment.fog_anisotropy, 0.6);
-        }
+        assert_eq!(environment.gi.mode, horizon::components3d::Gi3D::Sky);
+        let fog = &environment.fog;
+        assert_eq!((environment.exposure.bias, fog.density, fog.height, fog.falloff), (-1.0, 0.25, 3.0, 0.5));
+        assert_eq!((environment.bloom.intensity, environment.bloom.threshold, environment.antialiasing), (0.0, 1.0, false));
+        assert_eq!(fog.anisotropy, if own.is_empty() { 0.3 } else { 0.6 });
+        let rain: Vec<f32> = game.world.iter().filter_map(|(id, _)| game.world.get::<Weather>(id)).map(|weather| weather.rain).collect();
+        assert_eq!(rain, [0.5]);
     }
 }
 

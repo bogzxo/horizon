@@ -254,6 +254,8 @@ pub struct InputState {
     pub focused: bool,
     pub gamepads: Gamepads,
     has_position: bool,
+    /// The pointer went out of the window and hasn't come back.
+    is_outside: bool,
     touch: TouchTracker,
     scroll_gesture: ScrollGesture,
     gestures: GestureState,
@@ -276,6 +278,7 @@ impl Default for InputState {
             focused: true,
             gamepads: Gamepads::default(),
             has_position: false,
+            is_outside: false,
             touch: TouchTracker::default(),
             scroll_gesture: ScrollGesture::default(),
             gestures: GestureState::default(),
@@ -288,6 +291,21 @@ impl InputState {
     /// Keep button, capture and accumulated input intact until the next pointer event.
     pub fn reset_pointer_origin(&mut self) {
         self.has_position = false;
+    }
+
+    /// The pointer went out of the window. `mouse` stays where it was last, for a game that aims with it.
+    pub fn pointer_left(&mut self) {
+        self.is_outside = true;
+    }
+
+    pub fn pointer_entered(&mut self) {
+        self.is_outside = false;
+    }
+
+    /// Whether there is nothing in the window that the pointer is over. What holds the pointer goes on outside of it, so
+    /// that isn't so while a button is down.
+    pub fn is_pointer_away(&self) -> bool {
+        self.is_outside && !self.buttons.iter().any(|button| button.down)
     }
 
     pub fn events(&self) -> &[Event] {
@@ -438,6 +456,8 @@ impl InputState {
                 }
                 self.mouse = p.position;
                 self.has_position = true;
+                // With a button down it is still said where the pointer is outside. Without one it is back.
+                self.is_outside &= p.phase == Phase::Up || self.buttons.iter().any(|button| button.down);
                 if p.phase == Phase::Cancel {
                     for b in &mut self.buttons {
                         b.set(false, false)

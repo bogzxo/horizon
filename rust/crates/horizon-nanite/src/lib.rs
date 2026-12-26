@@ -78,6 +78,9 @@ pub struct CookOptions {
     /// The last cluster of a mesh goes on getting coarser, down to about a dozen triangles. For stones, debris and all else
     /// that is small and stands around in numbers.
     pub last_triangles: bool,
+    /// Leaves out all levels but the finest, which take by far the longest. For something that is another one in the next frame, such
+    /// as ground under a brush.
+    pub finest_only: bool,
 }
 
 /// What a plant bends like.
@@ -128,7 +131,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false, last_triangles: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false, last_triangles: false, finest_only: false }
     }
 }
 

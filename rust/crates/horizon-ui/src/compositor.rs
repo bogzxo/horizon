@@ -32,7 +32,12 @@ pub(crate) use tooltip::even_lines;
 pub use horizon_layout::Fit as UiFit;
 
 /// Where a pointer is parked while a module must not see it.
-const OFFSCREEN: Vec2 = Vec2::splat(-1.0e9);
+pub(crate) const OFFSCREEN: Vec2 = Vec2::splat(-1.0e9);
+
+/// Whether that is where a pointer is put that is over nothing, also when a widget that scales handed it on.
+pub(crate) fn is_offscreen(at: Vec2) -> bool {
+    at.x < OFFSCREEN.x * 0.1
+}
 
 /// Handle of a module registered with a [`UiCompositor`]. Stable while the module is
 /// registered, whatever its position in the paint order.
@@ -1193,7 +1198,7 @@ impl UiCompositor {
         });
         self.last_mouse = input.mouse;
         self.pointer_at = mouse;
-        let mouse = if moved.is_none() && self.gestures.pointer_hidden() {
+        let mouse = if input.is_pointer_away() || (moved.is_none() && self.gestures.pointer_hidden()) {
             OFFSCREEN
         } else {
             mouse

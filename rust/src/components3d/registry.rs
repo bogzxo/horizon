@@ -8,7 +8,7 @@ use crate::assets2d::props::{describe, number_value, read_float, read_text, read
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D};
+use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D, Weather};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -17,8 +17,27 @@ macro_rules! fields {
     };
 }
 
+/// As `fields`, for those in a group: `fog.density`.
+macro_rules! group {
+    ($type:expr, $group:ident; $($kind:ident: $($field:ident),+;)*) => {
+        $type $($(.$kind(
+            concat!(stringify!($group), ".", stringify!($field)),
+            |c| c.$group.$field,
+            |c, v| c.$group.$field = v,
+        ))+)*
+    };
+}
+
 /// Adds a field with an enum for its value. The names stand in the order of the cases.
 macro_rules! choice {
+    ($type:expr, $group:ident.$field:ident: $enum:ident { $($name:literal = $case:ident),+ $(,)? }) => {
+        $type.choice(
+            concat!(stringify!($group), ".", stringify!($field)),
+            &[$($name),+],
+            |c| c.$group.$field as usize,
+            |c, i| c.$group.$field = [$($enum::$case),+][i],
+        )
+    };
     ($type:expr, $field:ident: $enum:ident { $($name:literal = $case:ident),+ $(,)? }) => {
         $type.choice(
             stringify!($field),
@@ -153,7 +172,7 @@ pub fn register(registry: &mut Registry) {
             float: intensity, range, source_radius; angle: inner_angle, outer_angle;
             bool: cast_shadows;
         ))
-        .register(environment())
+        .register_with(environment(), weather())
         .register(probe())
         .register(water())
         .register(path())
@@ -162,6 +181,13 @@ pub fn register(registry: &mut Registry) {
             vec3: size;
             float: spacing, blend;
             int: priority;
+        ))
+        .register(texts!(
+            fields!(component::<EnvironmentVolume3D>("Rendering", "EnvironmentVolume3D", "Rendering");
+                float: blend, intensity;
+                int: priority;
+            );
+            Asset: preset = AssetPath::new
         ))
         .register(plant_field())
         .register(plant_kind())
@@ -296,7 +322,7 @@ fn material() -> ComponentType<Material3D> {
 
 fn ground() -> ComponentType<Terrain3D> {
     let ground = texts!(component::<Terrain3D>("Rendering", "Terrain3D", "Rendering"); Text: slot = str::to_owned);
-    fields!(texts!(ground; Asset: mask = AssetPath::new); vec2: size, center; float: sharpness; bool: vertex_colors;)
+    fields!(texts!(ground; Asset: mask = AssetPath::new, heights = AssetPath::new); vec2: size, center; float: sharpness, cell; bool: vertex_colors;)
 }
 
 fn ground_layer() -> ComponentType<TerrainLayer3D> {
@@ -359,13 +385,46 @@ fn particles() -> ComponentType<ParticleEmitter3D> {
     texts!(layers(emitter, "layer", |c| c.layer, |c, v| c.layer = v); Asset: asset = AssetPath::new)
 }
 
-fn environment() -> ComponentType<Environment3D> {
-    let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering");
-    let world = choice!(world, sky: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
-    let world = choice!(world, gi: Gi3D {
-        "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes,
+pub(super) fn environment() -> ComponentType<Environment3D> {
+    let world = component::<Environment3D>("Rendering", "Environment3D", "Rendering").property(
+        "time_of_day",
+        PropertyKind::MaybeFloat,
+        |c| c.time_of_day.map_or(Value::Null, number_value),
+        |c, v| match v {
+            Value::Number(hours) => c.time_of_day == Some(*hours as f32),
+            _ => *v == Value::Null && c.time_of_day.is_none(),
+        },
+        // Whoever adds an hour to it goes past midnight.
+        |c, v| {
+            let hours = if *v == Value::Null { None } else { Some(read_float(v)?) };
+            c.time_of_day = hours.map(|hours| if hours == 24.0 { hours } else { hours.rem_euclid(24.0) });
+            Ok(())
+        },
+    );
+    let world = fields!(world; float: day_length;);
+    let world = choice!(world, sky.mode: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
+    let world = group!(world, sky; color: color; float: intensity; color: sun_color; float: sun_intensity;);
+    let world = choice!(world, gi.mode: Gi3D { "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes });
+    let world = group!(world, gi; float: intensity; color: ambient_color; float: ambient_intensity;);
+    let world = group!(world, fog; float: density, height, falloff, anisotropy; color: color;);
+    let world = choice!(world, exposure.mode: Exposure3D { "auto" = Auto, "manual" = Manual });
+    let world = group!(world, exposure; float: ev100, bias, speed_up, speed_down, histogram_clip;);
+    let world = group!(world, bloom; float: intensity, threshold;);
+    let world = choice!(world, grading.tonemap: ToneMap3D {
+        "none" = None, "aces" = Aces, "agx" = Agx, "reinhard" = Reinhard,
     });
-    let world = choice!(world, exposure: Exposure3D { "auto" = Auto, "manual" = Manual });
+    let world = group!(world, grading;
+        float: white_temperature, white_tint;
+        vec3: lift, gamma, gain;
+        float: saturation, contrast, lut_intensity, storm_response;
+    )
+    .property(
+        "grading.lut",
+        PropertyKind::Asset,
+        |c| Value::String(c.grading.lut.as_str().to_owned()),
+        |c, v| matches!(v, Value::String(text) if text == c.grading.lut.as_str()),
+        |c, v| read_text(v).map(|text| c.grading.lut = AssetPath::new(text)),
+    );
     let world = choice!(world, quality: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
@@ -380,19 +439,26 @@ fn environment() -> ComponentType<Environment3D> {
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
-    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx, "reinhard" = Reinhard });
-    let world = texts!(world; Asset: lut = AssetPath::new);
-    fields!(world;
-        color: sky_color, ambient, fog_color;
-        float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, exposure_speed_up, exposure_speed_down, exposure_histogram_clip, white_temperature,
-            white_tint, saturation, contrast, lut_intensity, bloom_intensity, bloom_threshold, foliage_amount;
-        vec3: lift, gamma, gain;
-        bool: bloom, antialiasing;
-    )
-    .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)
-    .maybe_uint("triangle_budget", 0, |c| c.triangle_budget, |c, v| c.triangle_budget = v)
-    .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
+    fields!(world; float: foliage_amount; bool: antialiasing;)
+        .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)
+        .maybe_uint("triangle_budget", 0, |c| c.triangle_budget, |c, v| c.triangle_budget = v)
+        .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
+}
+
+/// The groups `wind` and `weather` of an [`Environment3D`]. Its `fog` is that of the scene, so the mist of the weather, which
+/// scripts can have come and go, has no field in a document.
+fn weather() -> ComponentType<Weather> {
+    ComponentType::new("Horizon.World.Weather", Weather::default)
+        .float("wind.strength", |c| c.wind, |c, v| c.wind = v)
+        .angle("wind.direction", |c| c.wind_direction, |c, v| c.wind_direction = v)
+        .float("wind.gusts", |c| c.gusts, |c, v| c.gusts = v)
+        .float("weather.clouds", |c| c.clouds, |c, v| c.clouds = v)
+        .float("weather.rain", |c| c.rain, |c, v| c.rain = v)
+        .float("weather.snow", |c| c.snow, |c, v| c.snow = v)
+        .float("weather.thunder", |c| c.thunder, |c, v| c.thunder = v)
+        .float("weather.temperature", |c| c.temperature, |c, v| c.temperature = v)
+        .float("weather.dry_time", |c| c.dry_time, |c, v| c.dry_time = v)
+        .float("weather.volume", |c| c.volume, |c, v| c.volume = v)
 }
 
 fn probe() -> ComponentType<ReflectionProbe3D> {

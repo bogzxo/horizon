@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::clips;
 use super::flatten::flatten;
-use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask};
+use super::ground;
+use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask, shipped_tile};
 use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::pieces::{self, PIECES_VERSION, Whole};
@@ -40,6 +41,7 @@ use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
+use crate::terrain::{Heights, read_tile, tile_of_name};
 
 /// Shares of the progress. Clusters take by far the longest.
 const IMPORTED: f32 = 0.05;
@@ -400,6 +402,7 @@ impl Kitchen {
                 Whole::Model(path) => self.model(path, Some(&pieces.cutting), options, live, jobs, &mender),
                 Whole::Block(tree) => self.broken_block(tree, &pieces.cutting, options, live, jobs, &mender),
             },
+            MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
         }
     }
 
@@ -513,6 +516,38 @@ impl Kitchen {
         let (name, bytes) = self.as_it_is(path, shipped_mask(path), live)?;
         let paint = GroundPaint::read(&bytes, glam::Vec2::ONE);
         paint.map(Arc::new).map_err(|why| cache::file_failure(Path::new(&name), why))
+    }
+
+    /// The heights of a terrain, from the files in its folder. One that isn't there is flat ground, and so is a tile that can't
+    /// be read, which the log tells.
+    pub fn heights(&self, folder: &AssetPath, live: &Live) -> Answer<Arc<Heights>> {
+        live.uses(folder.as_str());
+        let mut heights = Heights::default();
+        let mut take = |tile, name: &str, bytes: io::Result<Vec<u8>>| {
+            let read = bytes.map_err(|why| why.to_string()).and_then(|bytes| read_tile(&bytes).map_err(|why| why.to_string()));
+            match read {
+                Ok(read) => heights.put_tile(tile, read),
+                Err(why) => {
+                    let line = format!("{}/{name} is left flat: {why}", folder.as_str());
+                    if locked(&self.told).insert(line.clone()) {
+                        crate::core::log_warning!("{line}.");
+                    }
+                }
+            }
+        };
+        for tile in self.packed.tiles(folder) {
+            let name = shipped_tile(folder, tile);
+            take(tile, &name, shipped::read(&self.root.join(CACHE_DIRECTORY).join(&name)));
+        }
+        let files = std::fs::read_dir(self.root.join(folder.as_str())).into_iter().flatten().flatten();
+        for file in files {
+            live.check()?;
+            let name = file.file_name();
+            if let Some((tile, name)) = name.to_str().and_then(|name| Some((tile_of_name(name)?, name))) {
+                take(tile, name, std::fs::read(file.path()));
+            }
+        }
+        Ok(Arc::new(heights))
     }
 
     /// A table of colours, or a mask with the dirt on a lens.

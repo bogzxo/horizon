@@ -318,6 +318,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.give_up_weather()?;
+            self.give_up_blends()?;
             self.give_up_orders()?;
             self.give_up_navigation()?;
             self.give_up_animation_events()?;
@@ -347,7 +348,7 @@ impl GameplayHost {
         self.sounds.start_again();
         #[cfg(feature = "nanite")]
         {
-            self.space.environment = None;
+            (self.space.environment, self.space.day_phase) = (None, None);
             self.space.contacts.clear();
             self.space.touches.clear();
             self.space.breaks.clear();

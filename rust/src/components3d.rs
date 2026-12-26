@@ -18,7 +18,7 @@ use crate::nature::{Happenings, SurfaceType};
 pub use crate::nature::{Path3D, River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
-    SpringArm3D,
+    SpringArm3D, TerrainCollider3D,
 };
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
@@ -32,6 +32,9 @@ mod animator;
 mod attachment;
 mod breaking;
 mod camera;
+pub(crate) mod day;
+mod preset;
+mod environment;
 mod ground;
 mod help;
 mod limbs;
@@ -46,6 +49,8 @@ mod registry;
 mod shapes;
 mod snapshot;
 mod steps;
+mod terrain;
+mod volume;
 #[cfg(test)]
 mod tests;
 mod nav_mesh;
@@ -55,6 +60,11 @@ pub use anatomy::Anatomy;
 pub use animator::{
     AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
 };
+pub use environment::{
+    Environment3D, EnvironmentBloom3D, EnvironmentExposure3D, EnvironmentFog3D, EnvironmentGi3D, EnvironmentGrading3D, EnvironmentSky3D,
+};
+pub use day::{DayPhase, sun_height};
+pub use preset::{EnvironmentPreset3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
@@ -66,7 +76,7 @@ pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
 pub use look::LookFiles3D;
-pub(crate) use look::{LookFile, LookKind, look_files};
+pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
@@ -81,6 +91,12 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
+pub use terrain::TerrainHeights3D;
+pub(crate) use terrain::TerrainLook;
+pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
+pub(crate) use volume::{VolumeNow, with_volumes};
+#[cfg(feature = "scripting")]
+pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
@@ -673,169 +689,6 @@ pub enum ToneMap3D {
     Reinhard,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Environment3D {
-    /// A sky with air and sun, one colour, or nothing.
-    pub sky: Sky3D,
-    /// The colour of a sky that has only one.
-    pub sky_color: Color,
-    /// Makes the sky brighter or darker, and with it the light it gives.
-    pub sky_intensity: f32,
-    /// Light from everywhere, for a scene without bounced light.
-    pub ambient: Color,
-    /// In lux, what a surface gets of white `ambient`. The sun has 90,000.
-    pub ambient_intensity: f32,
-    /// Light that comes back from surfaces: none, only from the sky, or from light probes. `Auto` leaves it to the quality.
-    pub gi: Gi3D,
-    /// Makes that light stronger or weaker. 1 is what it is in nature.
-    pub gi_intensity: f32,
-    /// How thick the fog is. 0 for none.
-    pub fog_density: f32,
-    /// Metres. Up to this height the fog has its full density.
-    pub fog_height: f32,
-    /// How quickly the fog thins out above that height. 0 for the same everywhere.
-    pub fog_falloff: f32,
-    /// Where the fog sends light: from -1, back towards the lamp, to 1, straight on.
-    pub fog_anisotropy: f32,
-    /// Colour of the fog itself. Lights shine in it with their own.
-    pub fog_color: Color,
-    /// Gets used to the brightness by itself, or stays as `exposure_ev100` says.
-    pub exposure: Exposure3D,
-    /// Brightness a manual exposure is set to, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day,
-    /// 5 to 8 for a lit room.
-    pub exposure_ev100: f32,
-    /// Makes the image brighter above 0 and darker below, in stops.
-    pub exposure_bias: f32,
-    /// How fast the exposure follows when it gets brighter: with 3, most of the way in a second.
-    pub exposure_speed_up: f32,
-    /// How fast it follows when it gets darker. Eyes take longer for that.
-    pub exposure_speed_down: f32,
-    /// The share of the darkest and of the brightest pixels that doesn't count for the exposure, from 0 to below 0.5. So neither
-    /// a lamp nor a black corner decides alone.
-    pub exposure_histogram_clip: f32,
-    /// The colour of light that looks white, in kelvin.
-    pub white_temperature: f32,
-    /// How much greener the light that looks white is, from -1 to 1. Above 0 makes the image more magenta.
-    pub white_tint: f32,
-    /// How bright light is brought into what a screen can show.
-    pub tonemap: ToneMap3D,
-    /// What black becomes in red, green and blue. White stays as it is.
-    pub lift: Vec3,
-    /// Makes what lies between black and white brighter above 1, in red, green and blue.
-    pub gamma: Vec3,
-    /// Times the light in red, green and blue, before it is brought into what a screen can show.
-    pub gain: Vec3,
-    /// 0 is grey, and 1 leaves colours as they are.
-    pub saturation: f32,
-    /// How much further apart dark and bright get. 1 leaves them.
-    pub contrast: f32,
-    /// A .cube file with a table for the finished colours, from any program for grading.
-    pub lut: AssetPath,
-    /// How much of that table counts, from 0 to 1.
-    pub lut_intensity: f32,
-    /// Bright spots shine over their edges.
-    pub bloom: bool,
-    /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
-    pub bloom_intensity: f32,
-    /// In whites, after the exposure.
-    pub bloom_threshold: f32,
-    /// How far, in pixels, the drawn meshes may be from the finest ones. Without a number it is that of
-    /// the quality.
-    #[serde(default)]
-    pub lod_error: Option<f32>,
-    /// The triangles to draw at most. Without a number they are those of the quality.
-    #[serde(default)]
-    pub triangle_budget: Option<u32>,
-    /// Metres from which on meshes get coarser with the distance. Without a number they are those of the quality.
-    #[serde(default)]
-    pub lod_distance: Option<f32>,
-    /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
-    /// a script's `pipeline3d.set_preset` before all of them.
-    #[serde(default)]
-    pub quality: Quality3D,
-    /// Shadows as this quality has them. `Auto` for the quality of the scene.
-    #[serde(default)]
-    pub shadows: Quality3D,
-    /// How sharp textures are, in the same way.
-    #[serde(default)]
-    pub textures: Quality3D,
-    /// How many plants there are, in the same way: blades of grass and what is painted among them. Those of a lower quality are a
-    /// part of those of a higher one, and `cinematic` hides the floor where a field is as dense as it can be.
-    #[serde(default)]
-    pub foliage: Quality3D,
-    /// More or fewer plants than the quality has. 1 leaves it as it is, 0.5 is half of them, and 0 leaves only the kinds that never
-    /// thin out.
-    #[serde(default = "one")]
-    pub foliage_amount: f32,
-    /// Darkens corners and gaps where little light gets.
-    #[serde(default)]
-    pub ambient_occlusion: Switch3D,
-    #[serde(default = "on")]
-    /// Smooths edges with the help of earlier frames.
-    pub antialiasing: bool,
-    /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
-    #[serde(default)]
-    pub reflections: Switch3D,
-}
-
-fn on() -> bool {
-    true
-}
-
-fn one() -> f32 {
-    1.0
-}
-
-impl Default for Environment3D {
-    fn default() -> Self {
-        Self {
-            sky: Sky3D::Atmosphere,
-            sky_color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 },
-            sky_intensity: 1.0,
-            ambient: Color::BLACK,
-            // Open shade on a sunny day.
-            ambient_intensity: 10_000.0,
-            gi: Gi3D::Auto,
-            gi_intensity: 1.0,
-            fog_density: 0.0,
-            fog_height: 0.0,
-            fog_falloff: 0.1,
-            fog_anisotropy: 0.3,
-            fog_color: Color::WHITE,
-            exposure: Exposure3D::Auto,
-            exposure_ev100: 15.0,
-            exposure_bias: 0.0,
-            exposure_speed_up: 3.0,
-            exposure_speed_down: 1.0,
-            exposure_histogram_clip: 0.05,
-            white_temperature: 6500.0,
-            white_tint: 0.0,
-            tonemap: ToneMap3D::Aces,
-            lift: Vec3::ZERO,
-            gamma: Vec3::ONE,
-            gain: Vec3::ONE,
-            saturation: 1.0,
-            contrast: 1.0,
-            lut: AssetPath::default(),
-            lut_intensity: 1.0,
-            bloom: true,
-            bloom_intensity: 0.3,
-            bloom_threshold: 1.0,
-            lod_error: None,
-            triangle_budget: None,
-            lod_distance: None,
-            quality: Quality3D::Auto,
-            shadows: Quality3D::Auto,
-            textures: Quality3D::Auto,
-            foliage: Quality3D::Auto,
-            foliage_amount: 1.0,
-            ambient_occlusion: Switch3D::Auto,
-            antialiasing: true,
-            reflections: Switch3D::Auto,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProbeRefresh3D {
     /// When it is placed or moved.
@@ -1074,8 +927,8 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
-    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
+    Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
+    LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for PlantField3D {
@@ -1095,6 +948,21 @@ impl Component for Mesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
         shapes::attach(ctx);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+impl Component for Terrain3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+        shapes::attach(ctx);
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        if !self.heights.is_empty() {
+            Physics3D::request(ctx);
+        }
     }
     fn stays_as_it_is(&self) -> bool {
         true

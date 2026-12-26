@@ -198,6 +198,8 @@ impl TerminalWidget {
     ) -> std::io::Result<()> {
         config.cols = self.source.columns().clamp(2, u16::MAX as usize) as u16;
         config.rows = self.source.rows().clamp(1, u16::MAX as usize) as u16;
+        let cursor = self.source.cursor();
+        config.cursor = (cursor.y, cursor.x);
         // A file dropped on the pane is quoted for the shell it started
         let command = config.command.clone();
         let folder = config

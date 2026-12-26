@@ -51,13 +51,13 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Breakable3D, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
+use crate::components3d::{AnimationEnds3D, AnimationEvents3D, Animator3D, Breakable3D, DayPhase, Locomotion3D, LocomotionChanges3D, Ragdoll3D, RagdollChanges3D, NavigationChanges3D, NavMeshAgent3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{Break3D, CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
     assets2d::{
-        ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, project_layers,
-        standard_snapshot_codecs,
+        ComponentNames, Part, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, group_of,
+        project_layers, standard_snapshot_codecs,
     },
     components2d::{AnimationEnds2D, Animator2D, SheetClips2D},
 };
@@ -105,6 +105,8 @@ mod names;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
+#[cfg(feature = "nanite")]
+mod blends;
 #[cfg(feature = "nanite")]
 mod breaking;
 #[cfg(feature = "nanite")]
@@ -276,6 +278,10 @@ struct CompType {
     name: String,
     /// Where the registry keeps the type.
     slot: usize,
+    /// Which of its properties these are.
+    part: Part,
+    /// One for each group of its properties, by the name of the group. Scripts have an object for each.
+    groups: Vec<(&'static str, Rc<CompType>)>,
     is_body: bool,
     is_sprite: bool,
     is_pipeline: bool,
@@ -297,7 +303,8 @@ struct PropertyNames {
 
 impl PropertyNames {
     fn new(name: &str, kind: Option<PropertyKind>) -> Self {
-        Self { name: name.to_owned(), kind, shown: crate::assets2d::snake(name) }
+        let shown = group_of(name).map_or(name, |(_, field)| field);
+        Self { name: name.to_owned(), kind, shown: crate::assets2d::snake(shown) }
     }
 }
 
@@ -340,6 +347,25 @@ struct CompView {
     character: Option<CharacterState3D>,
     /// Of an animator, the time its view showed last.
     time: Option<f32>,
+}
+
+impl CompView {
+    fn new(field: String, ty: Rc<CompType>, nth: usize, handle: Handle<Object>, shadow: Vec<(String, Doc)>) -> Self {
+        Self {
+            field,
+            ty,
+            nth,
+            handle,
+            shadow,
+            fields: Rc::default(),
+            seen: Seen::default(),
+            lists: true,
+            own_values: false,
+            #[cfg(feature = "nanite")]
+            character: None,
+            time: None,
+        }
+    }
 }
 
 /// Where the fixed fields of a view sit in its heap objects, as last seen. A guess: [`peek`] and
@@ -583,6 +609,9 @@ pub(crate) struct State {
     was_skipped: bool,
     #[cfg(feature = "nanite")]
     weather: weather::Weathering,
+    /// The presets that the environment goes over to, the one that was asked for last at the end.
+    #[cfg(feature = "nanite")]
+    blends: Vec<blends::Blend>,
     /// The orders for figures whose tasks go on.
     #[cfg(feature = "nanite")]
     orders: Vec<locomotion::Ordered>,
@@ -680,9 +709,12 @@ struct Globals {
     pipeline: Handle<Object>,
     /// `cutscene`, whose `playing` the host writes.
     cutscene: Handle<Object>,
-    /// `pipeline3d`, the view of the scene's `Environment3D`, in a 3D project.
+    /// `pipeline3d`, how the scene is rendered, in a 3D project.
     #[cfg(feature = "nanite")]
     pipeline3d: Option<Handle<Object>>,
+    /// `environment`, the view of the scene's `Environment3D`, in a 3D project.
+    #[cfg(feature = "nanite")]
+    environment: Option<Handle<Object>>,
     /// `weather`, the weather of the scene as it is now, in a 3D project.
     #[cfg(feature = "nanite")]
     weather: Option<Handle<Object>>,
@@ -719,6 +751,9 @@ pub struct GameplayHost {
     sources: Vec<ScriptSource>,
     catalog: Catalog,
     registry: Registry,
+    /// The presets of the project for its environment.
+    #[cfg(feature = "nanite")]
+    environments: Vec<(String, String)>,
     assets: Option<SceneAssets>,
     codecs: Option<SnapshotCodecs>,
     globals: Globals,
@@ -800,8 +835,10 @@ pub struct GameplayHost {
 #[derive(Default)]
 struct Space {
     hands: Hands,
-    /// The entity whose environment is `pipeline3d`, as last seen.
+    /// The entity whose environment is the root `environment`, as last seen.
     environment: Option<EntityId>,
+    /// The part of the day that behaviours were told of last, or that there was when the scene began.
+    day_phase: Option<DayPhase>,
     /// What the scripts asked of the engine and it has not taken yet.
     capture_mouse: Option<bool>,
     cut: bool,
@@ -835,7 +872,9 @@ impl Named {
 #[cfg(feature = "nanite")]
 #[derive(Clone, Copy, Default)]
 struct Named3D {
-    pipeline: bool,
+    environment: bool,
+    /// `on_day_phase` of a behaviour.
+    day_phase: bool,
     weather: bool,
     /// `total_mass` of a body.
     total_mass: bool,
@@ -847,7 +886,13 @@ impl Named3D {
     fn of(sources: &[ScriptSource]) -> Self {
         let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         let named = |name| sources.iter().any(|source| source.text.contains(name));
-        Self { pipeline: used("pipeline3d"), weather: used("weather"), total_mass: named("total_mass"), surface: named("surface") }
+        Self {
+            environment: used("environment"),
+            day_phase: named("on_day_phase"),
+            weather: used("weather"),
+            total_mass: named("total_mass"),
+            surface: named("surface"),
+        }
     }
 }
 
@@ -909,7 +954,7 @@ fn read_props(
     ty: &CompType,
     nth: usize,
 ) -> Option<Vec<(String, Doc)>> {
-    let mut props = registry.read_component_at(world, id, ty.slot, nth)?;
+    let mut props = registry.read_component_at(world, id, ty.slot, nth, ty.part)?;
     // A scene only names the switch of a component that is off. A script can always ask, and set it.
     let on = !ty.has_switch || props.pop_if(|(name, _)| name == "Enabled").is_none();
     if ty.is_sprite {
@@ -997,10 +1042,11 @@ fn add_named(known: &mut Vec<(String, String)>, found: Vec<(String, String)>) {
     }
 }
 
-/// `prefabs.guest` is the file of the prefab. A name with capitals has a second one without.
-fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, String)]) -> Result<(), Trap> {
-    let small = prefabs.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
-    for (name, path) in prefabs.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
+/// `prefabs.guest` is the file of the prefab, and `environments.storm` that of a preset. A name with capitals has a second
+/// one without.
+fn name_files(heap: &mut Heap, table: Handle<Object>, files: &[(String, String)]) -> Result<(), Trap> {
+    let small = files.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
+    for (name, path) in files.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
         if heap.object(table)?.get(&name).is_none() {
             heap.set_field(table, &name, Value::Text(path.as_str().into()))?;
         }
@@ -1441,6 +1487,8 @@ impl GameplayHost {
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
         let rules = Rules::of(&project)?;
+        #[cfg(feature = "nanite")]
+        let environments = project.environments.clone();
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
@@ -1494,6 +1542,14 @@ impl GameplayHost {
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
         #[cfg(feature = "nanite")]
+        if is_3d {
+            let heap = vm.heap_mut();
+            let table = heap.alloc_object()?;
+            name_files(heap, table, &environments)?;
+            close(heap, table, "environments")?;
+            heap.set_field(globals.anchor, "environments", Value::Object(table))?;
+        }
+        #[cfg(feature = "nanite")]
         {
             space.hands.borrow_mut().explosions = globals.explosions;
         }
@@ -1507,6 +1563,8 @@ impl GameplayHost {
             sources,
             catalog,
             registry,
+            #[cfg(feature = "nanite")]
+            environments,
             assets,
             codecs: Some(codecs),
             globals,
@@ -1584,6 +1642,8 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         let pipeline3d = is_3d.then(|| object(vm, "pipeline3d")).transpose()?;
         #[cfg(feature = "nanite")]
+        let environment = is_3d.then(|| object(vm, "environment")).transpose()?;
+        #[cfg(feature = "nanite")]
         let weather = is_3d.then(|| object(vm, "weather")).transpose()?;
         #[cfg(feature = "nanite")]
         let explosions = is_3d.then(|| object(vm, "explosions_wanted")).transpose()?;
@@ -1599,7 +1659,7 @@ impl GameplayHost {
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
         heap.set_field(anchor, "cutscene", Value::Object(cutscene))?;
         #[cfg(feature = "nanite")]
-        for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
+        for (name, object) in [("pipeline3d", pipeline3d), ("environment", environment), ("weather", weather)] {
             if let Some(object) = object {
                 heap.set_field(anchor, name, Value::Object(object))?;
             }
@@ -1613,7 +1673,7 @@ impl GameplayHost {
         #[cfg(not(feature = "effects"))]
         let _ = presets;
         let table = heap.alloc_object()?;
-        name_prefabs(heap, table, prefabs)?;
+        name_files(heap, table, prefabs)?;
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
@@ -1630,7 +1690,7 @@ impl GameplayHost {
         close(heap, pipeline, "pipeline")?;
         close(heap, cutscene, "cutscene")?;
         #[cfg(feature = "nanite")]
-        for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
+        for (name, object) in [("pipeline3d", pipeline3d), ("environment", environment), ("weather", weather)] {
             if let Some(object) = object {
                 close(heap, object, name)?;
             }
@@ -1655,6 +1715,8 @@ impl GameplayHost {
             cutscene,
             #[cfg(feature = "nanite")]
             pipeline3d,
+            #[cfg(feature = "nanite")]
+            environment,
             #[cfg(feature = "nanite")]
             weather,
             #[cfg(feature = "nanite")]
@@ -1877,6 +1939,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.run_weather(world);
+            self.run_blends(world, dt);
             self.run_orders(world);
             self.run_animation_events(world);
             self.run_navigation(world);
@@ -1943,6 +2006,8 @@ impl GameplayHost {
         {
             let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
+            let done = self.carry_out_blends(world);
+            self.trap(done, "environment", None)?;
             let done = self.carry_out_orders(world);
             self.trap(done, "locomotion", None)?;
             let done = self.carry_out_navigation(world);
@@ -1958,7 +2023,7 @@ impl GameplayHost {
     fn hold_requests(&mut self) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather().and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            let held = self.hold_weather().and_then(|()| self.hold_blends()).and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
             let held = held.and_then(|()| self.hold_animation_events());
             self.trap(held, "requests", None)?;
         }
@@ -2342,7 +2407,7 @@ impl GameplayHost {
             self.add_component_view(world, id, "pipeline", crate::assets2d::RENDER_PIPELINE)?;
         }
         #[cfg(feature = "nanite")]
-        if self.named.space.pipeline
+        if self.named.space.environment
             && pipeline3d::is_environment(world, id)
             && let Some(view) = self.state.views.get(&id)
             && !view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Environment))
@@ -2385,7 +2450,7 @@ impl GameplayHost {
         };
         #[cfg(feature = "nanite")]
         let (environment, maker) = match ty.kind3d.filter(|_| self.is_3d) {
-            Some(Kind3D::Environment) => (self.globals.pipeline3d, None),
+            Some(Kind3D::Environment) => (self.globals.environment, None),
             Some(kind) => (None, kind.maker()),
             None => (None, None),
         };
@@ -2394,10 +2459,10 @@ impl GameplayHost {
         let maker = if ty.is_body { Some("make_body_view") } else { ty.kind2d.map(Kind2D::maker).or(maker) };
         let body_handle = if ty.is_pipeline && !taken(&self.state.views, self.globals.pipeline) {
             Some(self.globals.pipeline)
-        } else if let Some(pipeline) = environment
-            && !taken(&self.state.views, pipeline)
+        } else if let Some(environment) = environment
+            && !taken(&self.state.views, environment)
         {
-            Some(pipeline)
+            Some(environment)
         } else if let Some(maker) = maker {
             let make = self.vm.program().lookup(PRELUDE_PATH, maker);
             if let Some(fn_id) = make {
@@ -2427,24 +2492,27 @@ impl GameplayHost {
             heap.set_field(handle, "_entity", Value::Int(entity_key(id) as i64))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
+        let mut groups = Vec::with_capacity(ty.groups.len());
+        for (name, group) in &ty.groups {
+            let Some(props) = read_props(&self.registry, world, id, group, nth) else { continue };
+            // The roots of the prelude have theirs already, and a script may keep one.
+            let own = match heap.object(handle)?.get(name) {
+                Some(Value::Object(own)) => *own,
+                _ => heap.alloc_object()?,
+            };
+            for (name, value) in &props {
+                group.names(name, |names| mirror(heap, own, names, value))?;
+            }
+            heap.set_field(handle, name, Value::Object(own))?;
+            close(heap, own, name)?;
+            groups.push(CompView::new(format!("{field}.{name}"), group.clone(), nth, own, props));
+        }
         // The view of the pipeline is a part and a name of its own.
         close(heap, handle, self.registry.written_name(type_name))?;
         let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
-            view.comps.push(CompView {
-                field: field.to_owned(),
-                ty,
-                nth,
-                handle,
-                shadow: props,
-                fields: Rc::default(),
-                seen: Seen::default(),
-                lists: true,
-                own_values: false,
-                #[cfg(feature = "nanite")]
-                character: None,
-                time: None,
-            });
+            view.comps.push(CompView::new(field.to_owned(), ty, nth, handle, props));
+            view.comps.extend(groups);
         }
         if body {
             self.note_bodies();
@@ -2468,9 +2536,34 @@ impl GameplayHost {
         if let Some(ty) = self.comp_types.get(type_name) {
             return Some(ty.clone());
         }
+        let slot = self.registry.component_slot(type_name)?;
+        let properties = self.registry.properties(type_name).unwrap_or_default();
+        let names = |part: Part| {
+            let of = properties.iter().filter(move |property| part.names(property.name));
+            of.map(|property| PropertyNames::new(property.name, Some(property.kind))).collect()
+        };
+        let group = |name: &'static str| {
+            let ty = CompType {
+                name: type_name.to_owned(),
+                slot,
+                part: Part::Group(name),
+                groups: Vec::new(),
+                is_body: false,
+                is_sprite: false,
+                is_pipeline: false,
+                has_switch: false,
+                #[cfg(feature = "nanite")]
+                kind3d: None,
+                kind2d: None,
+                properties: names(Part::Group(name)),
+            };
+            (name, Rc::new(ty))
+        };
         let ty = Rc::new(CompType {
             name: type_name.to_owned(),
-            slot: self.registry.component_slot(type_name)?,
+            slot,
+            part: Part::Own,
+            groups: self.registry.groups(type_name).into_iter().map(group).collect(),
             is_body: type_name == BODY,
             is_sprite: type_name == crate::assets2d::SPRITE_RENDERER,
             is_pipeline: type_name == crate::assets2d::RENDER_PIPELINE,
@@ -2478,13 +2571,7 @@ impl GameplayHost {
             #[cfg(feature = "nanite")]
             kind3d: Kind3D::of(type_name),
             kind2d: Kind2D::of(type_name).filter(|_| !self.is_3d),
-            properties: self
-                .registry
-                .properties(type_name)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| PropertyNames::new(p.name, Some(p.kind)))
-                .collect(),
+            properties: names(Part::Own),
         });
         self.comp_types.insert(type_name.to_owned(), ty.clone());
         Some(ty)
@@ -2603,7 +2690,7 @@ impl GameplayHost {
         let shown = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
         let result = shown.and_then(|()| self.show_nodes(world));
         #[cfg(feature = "nanite")]
-        let result = result.and_then(|()| self.show_weather(world));
+        let result = result.and_then(|()| self.show_weather(world)).and_then(|()| self.show_day(world));
         self.changes.ids = changed;
         #[cfg(debug_assertions)]
         if result.is_ok() {
@@ -2773,9 +2860,9 @@ impl GameplayHost {
                 {
                     plane2d::show_animation(heap, comp.handle, &mut comp.time, animator)?;
                 }
-                let slot = comp.ty.slot;
+                let (slot, part) = (comp.ty.slot, comp.ty.part);
                 if same && comp.own_values {
-                    debug_assert_ne!(self.registry.component_unchanged(world, id, slot, comp.nth, &comp.shadow), Some(false));
+                    debug_assert_ne!(self.registry.component_unchanged(world, id, slot, comp.nth, part, &comp.shadow), Some(false));
                     continue;
                 }
                 let (ty, object) = (&comp.ty, comp.handle);
@@ -2787,7 +2874,7 @@ impl GameplayHost {
                         shown = done;
                     }
                 };
-                comp.own_values = self.registry.reread_component(world, id, slot, comp.nth, &mut comp.shadow, &mut show);
+                comp.own_values = self.registry.reread_component(world, id, slot, comp.nth, part, &mut comp.shadow, &mut show);
                 if comp.own_values {
                     shown?;
                     if known == Some(true) {
@@ -2801,7 +2888,7 @@ impl GameplayHost {
                 }
                 // It says more than what is in the component.
                 restless = true;
-                if self.registry.component_unchanged(world, id, slot, comp.nth, &comp.shadow) != Some(false) {
+                if self.registry.component_unchanged(world, id, slot, comp.nth, part, &comp.shadow) != Some(false) {
                     continue;
                 }
                 let Some(props) = read_props(&self.registry, world, id, &comp.ty, comp.nth) else {
@@ -3182,7 +3269,7 @@ impl GameplayHost {
             let mut written = comp_writes.iter().filter(|write| write.0 == index).map(|write| write.1).peekable();
             // Setting a component changes no other one.
             if untouched && comp.own_values && written.peek().is_none() {
-                debug_assert_ne!(self.registry.component_unchanged(world, id, comp.ty.slot, comp.nth, &comp.shadow), Some(false));
+                debug_assert_ne!(self.registry.component_unchanged(world, id, comp.ty.slot, comp.nth, comp.ty.part, &comp.shadow), Some(false));
                 continue;
             }
             if comp.show_again(heap, &self.registry, world, id, written) {
@@ -3285,10 +3372,17 @@ impl GameplayHost {
     fn ensure_pipeline(&mut self, world: &mut World) {
         self.ensure_pipeline2d(world);
         #[cfg(feature = "nanite")]
-        if self.named.space.pipeline
+        if self.named.space.environment
             && !self.space.environment.is_some_and(|id| pipeline3d::is_environment(world, id))
         {
             self.space.environment = Some(pipeline3d::environment(world));
+        }
+        #[cfg(feature = "nanite")]
+        {
+            if self.named.space.weather {
+                weather::ensure_weather(world);
+            }
+            self.provide_presets(world);
         }
     }
 
@@ -3702,6 +3796,7 @@ impl GameplayHost {
                     ("scene", scene),
                     ("world", Some(Value::Object(self.globals.world_view))),
                     ("prefabs", get("prefabs")),
+                    ("environments", get("environments")),
                     ("layers", get("layers")),
                     ("tags", get("tags")),
                     ("actions", get("actions")),
@@ -4090,7 +4185,7 @@ impl GameplayHost {
     /// Tells the behaviours whose animation came past an event or reached its end in the last step, in their `on_animation_event`
     /// and `on_finished`, and those whose figure
     /// fell or got up, in their `on_ragdoll`, stands, moves or stumbles now, in their `on_locomotion`, or began to move, stopped
-    /// or got stuck, in their `on_navigation`.
+    /// or got stuck, in their `on_navigation`. All of them are told of another part of the day, in their `on_day_phase`.
     fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
         let mut figures = std::mem::take(&mut self.figures);
         figures.clear();
@@ -4118,6 +4213,13 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(changes) = world.resources.get::<NavigationChanges3D>() {
             figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_navigation", state.name().to_owned())));
+        }
+        #[cfg(feature = "nanite")]
+        if self.named.space.day_phase && let Some(phase) = self.next_phase(world) {
+            let mut told: Vec<_> = self.state.instances.iter().filter(|it| self.hears(it, "on_day_phase").is_some()).map(|it| it.entity).collect();
+            told.sort_unstable();
+            told.dedup();
+            figures.extend(told.into_iter().map(|id| (id, "on_day_phase", phase.name().to_owned())));
         }
         self.figures = figures;
         self.tell_figures(world, 0, 0)
@@ -4999,7 +5101,7 @@ impl GameplayHost {
         }
         let mut step = Step::new("old values");
         // Going back to before a fault may have brought back other scripts than those it was compiled for.
-        let Made { prepared, sources, noted, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+        let Made { prepared, sources, noted, scenes, prefabs, environments, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
             Some(made) => made,
             None => self.order(edits).make()?,
         };
@@ -5049,8 +5151,15 @@ impl GameplayHost {
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
-        if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
-            name_prefabs(heap, table, &prefabs)?;
+        for (word, files) in [("prefabs", &prefabs), ("environments", &environments)] {
+            if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get(word).cloned() {
+                name_files(heap, table, files)?;
+            }
+        }
+        #[cfg(feature = "nanite")]
+        {
+            self.environments = environments;
+            self.provide_presets(world);
         }
         self.refresh_hooks();
         step.next("objects");
@@ -5386,7 +5495,7 @@ impl CompView {
         let mut show = |name: &str, value: &Doc| {
             let _ = ty.names(name, |names| mirror(heap, object, names, value));
         };
-        if !registry.reread_component(world, id, ty.slot, self.nth, &mut self.shadow, &mut show) {
+        if !registry.reread_component(world, id, ty.slot, self.nth, ty.part, &mut self.shadow, &mut show) {
             return false;
         }
         for property in written {

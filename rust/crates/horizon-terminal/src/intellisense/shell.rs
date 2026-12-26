@@ -402,7 +402,9 @@ impl CommandLookup {
 
     /// What the shell said it has, one command a line, as the shell's integration writes it.
     pub fn set_written(&self, text: &str) {
+        // PowerShell of Windows begins the file with a byte order mark.
         let names: HashSet<String> = text
+            .trim_start_matches('\u{feff}')
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())

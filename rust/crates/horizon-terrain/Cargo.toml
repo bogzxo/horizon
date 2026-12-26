@@ -1,0 +1,16 @@
+[package]
+name = "horizon-terrain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+# Heights as other programs for terrain read and write them, 32 bits without loss.
+exr = { version = "1.74", default-features = false }
+# Noise for the brush, the same on every system.
+fastnoise-lite = "1.1"
+
+[lints]
+workspace = true

@@ -11,6 +11,7 @@
 //! and then it stops no other.
 use super::*;
 use crate::assets2d::Assets2D;
+use crate::gameplay::project::Documents;
 use hidl_compiler::phases::timed;
 use hidl_runtime::vm::reload::{Prepared, Replacing};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
@@ -35,12 +36,14 @@ pub(super) struct Made {
     /// The scenes there are now, by name and file. Some may be newer than the game.
     pub scenes: Vec<(String, String)>,
     pub prefabs: Vec<(String, String)>,
+    /// The presets for the environment.
+    pub environments: Vec<(String, String)>,
 }
 
 impl Order {
     pub fn make(mut self) -> Result<Made, GameplayError> {
         let documents = self.assets.as_ref().map(|assets| crate::gameplay::project::documents_in(assets.store()));
-        let (scenes, prefabs) = documents.unwrap_or_default();
+        let Documents { scenes, prefabs, environments } = documents.unwrap_or_default();
         add_named(&mut self.rules.scenes, scenes);
         let sources = std::mem::take(&mut self.sources);
         let (prepared, sources, without_older) = match self.prepare(&sources) {
@@ -53,7 +56,7 @@ impl Order {
             }
         };
         let noted = timed("note", || Noted::of(&sources, prepared.program(), self.rules.is_3d));
-        Ok(Made { prepared, sources, noted, without_older, scenes: self.rules.scenes, prefabs })
+        Ok(Made { prepared, sources, noted, without_older, scenes: self.rules.scenes, prefabs, environments })
     }
 
     fn prepare(&self, sources: &[ScriptSource]) -> Result<Prepared, GameplayError> {

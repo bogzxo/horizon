@@ -39,6 +39,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "world-environment-3d": Environment3D,
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
+        "environment-volume-3d": EnvironmentVolume3D,
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
         "particle-emitter-3d": ParticleEmitter3D,
@@ -49,6 +50,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "character-body-3d": CharacterBody3D,
         "collider-3d": Collider3D,
         "block-collider-3d": BlockCollider3D,
+        "terrain-collider-3d": TerrainCollider3D,
         "audio-source-3d": AudioSource3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
@@ -92,7 +94,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
+    codecs.host_resource::<super::EnvironmentPresets3D>();
     // Worked out from the scene. What is broken is in the components and in physics.
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.

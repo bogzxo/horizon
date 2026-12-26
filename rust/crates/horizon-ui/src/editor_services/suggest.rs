@@ -335,14 +335,17 @@ impl EditorServices {
                 let mut x = list.x + NAME_AT;
                 // The name keeps its room first, then what it takes, and the type gets the rest.
                 let label = fitting(font, &item.label, TEXT, end - x);
-                let top = Vec2::new(x, y + middle(font, TEXT));
-                c.text(font, &label, top, TEXT, ink);
-                for (from, to) in fuzzy_runs(&label, &self.suggest.typed) {
-                    let at = top + Vec2::new(font.offset_of(&label, from, TEXT), 0.0);
-                    let bold = font.bold();
-                    c.text(&bold, &label[from..to], at, TEXT, theme.accent_text());
+                let top = y + middle(font, TEXT);
+                let bold = font.bold();
+                for (piece, found) in pieces(&label, &fuzzy_runs(&label, &self.suggest.typed)) {
+                    let (font, ink) = if found {
+                        (&bold, theme.accent_text())
+                    } else {
+                        (font, ink)
+                    };
+                    c.text(font, piece, Vec2::new(x, top), TEXT, ink);
+                    x += font.measure(piece, TEXT).x;
                 }
-                x += font.measure(&label, TEXT).x;
                 let origin = item.detail.as_deref().unwrap_or("");
                 let wanted = small.measure(origin, SMALL).x;
                 if !item.parameters.is_empty() {
@@ -577,9 +580,43 @@ impl EditorServices {
     }
 }
 
+/// A name cut where the letters that were found begin and end, and for each piece whether it was found. Every letter
+/// is in one piece alone, or it would be drawn twice.
+fn pieces<'a>(name: &'a str, found: &[(usize, usize)]) -> Vec<(&'a str, bool)> {
+    let mut all = Vec::with_capacity(2 * found.len() + 1);
+    let mut at = 0;
+    for &(from, to) in found {
+        all.push((&name[at..from], false));
+        all.push((&name[from..to], true));
+        at = to;
+    }
+    all.push((&name[at..], false));
+    all.retain(|(piece, _)| !piece.is_empty());
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_letter_of_a_name_is_drawn_once() {
+        let cut = |name: &'static str, typed| pieces(name, &fuzzy_runs(name, typed));
+        assert_eq!(cut("guard", "guard"), [("guard", true)]);
+        assert_eq!(cut("guard", ""), [("guard", false)]);
+        assert_eq!(
+            cut("jump_buffer_frames", "jbf"),
+            [
+                ("j", true),
+                ("ump_", false),
+                ("b", true),
+                ("uffer_", false),
+                ("f", true),
+                ("rames", false),
+            ]
+        );
+        assert_eq!(cut("größe", "öße"), [("gr", false), ("öße", true)]);
+    }
 
     #[test]
     fn a_card_is_there_for_a_text_or_a_picture_only() {

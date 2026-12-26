@@ -987,6 +987,40 @@ impl CodeEditor {
         self.annotations.request_redraw();
     }
 
+    /// Fold everything that isn't around the caret or in the range that it is in.
+    pub fn fold_all_but_here(&mut self) {
+        let here = self.range_around_caret();
+        self.close_ranges(|_, start, end| here.is_none_or(|(from, to)| end < from || start > to));
+    }
+
+    /// Open everything that isn't around the caret or in the range that it is in.
+    pub fn unfold_all_but_here(&mut self) {
+        let here = self.range_around_caret();
+        let away = |&(start, end): &(usize, usize)| here.is_none_or(|(from, to)| end < from || start > to);
+        let starts: Vec<usize> = self.folded.iter().filter(|fold| away(fold)).map(|&(start, _)| start).collect();
+        self.unfold_lines(&starts);
+    }
+
+    /// Puts the caret on the line where the range around it begins, and from there on the one that this lies in. `false`
+    /// where there is none.
+    pub fn go_to_parent_fold(&mut self) -> bool {
+        self.ensure_syntax_folds();
+        let caret = self.doc.caret().line;
+        let parent = {
+            let cache = self.cache.borrow();
+            let around = cache.syntax_folds.iter().filter(|fold| fold.start < caret && caret <= fold.end);
+            around.map(|fold| fold.start).max()
+        };
+        let Some(line) = parent else {
+            return false;
+        };
+        let text = self.doc.line_at(line);
+        let column = text.len() - text.trim_start().len();
+        self.doc.move_to(TextPosition::new(line, column), false);
+        self.reveal_caret();
+        true
+    }
+
     /// Opens what is folded under each of these lines.
     pub fn unfold_lines(&mut self, starts: &[usize]) {
         for &start in starts {

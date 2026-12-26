@@ -344,6 +344,8 @@ pub struct DockHost {
     quiet_neighbours: bool,
     /// The document in the middle has the keyboard, so no pane is the one being worked in.
     center_working: std::cell::Cell<bool>,
+    /// The window has the keyboard outside the dock and its document.
+    keyboard_elsewhere: std::cell::Cell<bool>,
     inner: RefCell<Inner>,
     views: RefCell<HashMap<String, DockPaneView>>,
 }
@@ -369,6 +371,7 @@ impl DockHost {
             chrome_style: DockChromeStyle::Auto,
             quiet_neighbours: false,
             center_working: std::cell::Cell::new(false),
+            keyboard_elsewhere: std::cell::Cell::new(false),
             inner: RefCell::new(Inner::default()),
             views: RefCell::new(HashMap::new()),
         }
@@ -820,6 +823,21 @@ impl DockHost {
     /// softened.
     pub fn set_center_working(&self, working: bool) {
         self.center_working.set(working);
+    }
+
+    /// Says that something outside the dock has the keyboard, such as a palette over it. No pane shows a
+    /// caret meanwhile.
+    pub fn set_keyboard_elsewhere(&self, elsewhere: bool) {
+        self.keyboard_elsewhere.set(elsewhere);
+    }
+
+    /// Tells the UI of each pane whether it's the one with the keyboard.
+    fn tell_who_has_the_keyboard(&self, inner: &mut Inner) {
+        let nobody = self.center_working.get() || self.keyboard_elsewhere.get();
+        let Inner { pane_uis, focused_pane, .. } = inner;
+        for (id, ui) in pane_uis {
+            ui.set_keyboard_elsewhere(nobody || focused_pane.as_ref().is_some_and(|focused| focused != id));
+        }
     }
 
     pub fn quiet_neighbours(&self) -> bool {
@@ -1540,6 +1558,7 @@ impl Widget for DockHost {
         let locale = crate::localization::current();
         let mut inner = self.inner.borrow_mut();
         self.ensure_layout(&mut inner, ctx.bounds);
+        self.tell_who_has_the_keyboard(&mut inner);
         let metrics = self.chrome_metrics(ctx.theme);
         let style = metrics.style;
         let show_chrome = self.chrome && style != DockChromeStyle::None;
@@ -2636,6 +2655,7 @@ impl Widget for DockHost {
         let mut inner = self.inner.borrow_mut();
         self.ensure_layout(&mut inner, ctx.bounds);
         let inner = &mut *inner;
+        self.tell_who_has_the_keyboard(inner);
         let speed = crate::Appearance::motion_speed();
         let card_inset = self.card_inset_px();
         if !inner.reveals.is_empty() {
@@ -3082,7 +3102,10 @@ impl DockHost {
             inner.captured_pane = None;
         }
         inner.pane_inputs.remove(pane_id);
-        let ui = inner.pane_uis.remove(pane_id);
+        let mut ui = inner.pane_uis.remove(pane_id);
+        if let Some(ui) = &mut ui {
+            ui.set_keyboard_elsewhere(false);
+        }
         // Whoever is left over from panes that went away
         let Inner {
             workspace,

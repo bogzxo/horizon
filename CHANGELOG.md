@@ -2,6 +2,23 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 16
+
+### What a game has to change
+
+- **The fields of `Environment3D` stand in groups,** `fog: { density: 0.02 }` in place of `fog_density: 0.02`, and the component `Weather` has become its groups `wind` and `weather`. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has a table with all of them.
+- For programs in Rust: `Environment3D` has a struct for each group, such as `EnvironmentFog3D`. `Weather` of the engine stays beside it, and a scene file writes both as one component.
+- **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
+
+- **Clouds and rain make the colors duller and cooler.** `grading.storm_response` says how much, 0.5 at first. With 0 a scene looks as before.
+
+### New
+
+- **Time of day:** with `time_of_day` a scene has the sun, the moon and the stars of that hour, and with `day_length` the day passes by itself.
+- **Presets of the environment** are files such as `environments/storm.environment.hor`. `environment.blend_to(environments.storm, 20s)` goes over to one, also in the middle of another blend.
+- **`EnvironmentVolume3D`** gives one place the fog, the exposure, the bloom and the color grading of a preset. Each view gets what is around its own camera. With several views at once, the density of the fog is that of the first.
+- **Sculpted terrain:** a `Terrain3D` with `heights` is a surface of its own, drawn in pieces and collided with, and needs no mesh beside it. The heights are files with one square of 128 m each, and a file that changes while the game runs changes the terrain.
+
 ## Release 15, 26 December 2026
 
 ### What a game has to change

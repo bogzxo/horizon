@@ -1,7 +1,7 @@
 //! `pipeline3d`: how scripts change the way a 3D scene is rendered.
 //!
-//! Most of it is the scene's [`Environment3D`], whose view this is. The debug view and the preset are the
-//! renderer's own, and [`GameplayHost::pipeline3d`] tells it.
+//! The debug view and the preset are the renderer's own, and [`GameplayHost::pipeline3d`] tells it. What the scene
+//! has around it is `environment`, the view of its [`Environment3D`].
 
 use hidl_runtime::Value;
 use horizon_scene::{EntityId, World};

@@ -35,7 +35,7 @@ pub struct Weather {
     /// Mist over the land, from 0 for none to 1, where nothing is seen beyond 40 metres. It comes on top of the fog of the scene.
     pub fog: f32,
     /// How much lightning comes by itself, from 0 for none to 1, where it strikes about every 5 seconds somewhere around the camera.
-    /// [`strike`] calls one down.
+    /// A script can call one down.
     pub thunder: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
     pub dry_time: f32,

@@ -2777,6 +2777,12 @@ impl GameEngine {
             layer.weather_sound.update(&layer.world, ears, mixer, self.runtime);
             self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
+        // They are read before the first tick too, or a game that is held until all is there would wait for ever.
+        if layer.scene3d.waits_for_heights()
+            && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
+        {
+            meshes.provide_collisions(&mut layer.world);
+        }
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
         let meshes = self.resources.get::<crate::scene3d::Meshes3D>();

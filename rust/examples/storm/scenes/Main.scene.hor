@@ -6,10 +6,9 @@ entity Sun {
 }
 
 entity Sky {
-    Environment3D environment {},
-    // The storm sets all of it but these two and the volume.
-    Weather weather {
-        dry_time: 60,
+    Environment3D environment {
+        // The storm sets all of it but these two and the volume.
+        weather: { dry_time: 60 },
     },
     Storm storm {},
 }

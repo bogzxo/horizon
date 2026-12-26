@@ -209,29 +209,45 @@ func make_nav_mesh_agent_view3d(): NavMeshAgentView3D => NavMeshAgentView3D();
 func make_nav_mesh_view3d(): NavMeshView3D => NavMeshView3D();
 func make_particles_view3d(): ParticlesView3D => ParticlesView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
-// The scene's Environment3D, and how a frame is rendered.
+// The scene's Environment3D. The host fills it and its groups, and makes an environment for a scene that has none.
+class EnvironmentView3D { public:
+    var enabled: dynamic = true;
+    var time_of_day: dynamic = null;
+    var day_length: dynamic = null;
+    var day_phase: dynamic = null;
+    var sky: dynamic = null;
+    var gi: dynamic = null;
+    var fog: dynamic = null;
+    var wind: dynamic = null;
+    var weather: dynamic = null;
+    var exposure: dynamic = null;
+    var bloom: dynamic = null;
+    var grading: dynamic = null;
+    var quality: dynamic = null;
+    var shadows: dynamic = null;
+    var textures: dynamic = null;
+    var foliage: dynamic = null;
+    var foliage_amount: dynamic = null;
+    var ambient_occlusion: dynamic = null;
+    var reflections: dynamic = null;
+    var antialiasing: dynamic = null;
+    var lod_error: dynamic = null;
+    var triangle_budget: dynamic = null;
+    var lod_distance: dynamic = null;
+    // The last one first.
+    var _blends: dynamic = null;
+    func blend_to(preset: dynamic, time: dynamic = null): dynamic {
+        let task = all();
+        this._blends = new { preset: preset, time: time, task: task, before: this._blends };
+        return task;
+    }
+}
+var environment = EnvironmentView3D();
+// How a frame is rendered.
 class Pipeline3DView { public:
-    var gi: dynamic = "probes";
-    var exposure_bias: dynamic = 0.0;
     var soft_flashes: dynamic = false;
-    var fog_density: dynamic = 0.0;
-    var fog_height: dynamic = 0.0;
-    var fog_falloff: dynamic = 0.1;
-    var bloom: dynamic = true;
-    var bloom_intensity: dynamic = 0.3;
-    var bloom_threshold: dynamic = 1.0;
     var debug_view: dynamic = "lit";
     var _preset: dynamic = null;
-    func set_fog(density: dynamic, height: dynamic, falloff: dynamic) {
-        this.fog_density = density;
-        this.fog_height = height;
-        this.fog_falloff = falloff;
-    }
-    func set_bloom(enabled: bool, intensity: dynamic, threshold: dynamic) {
-        this.bloom = enabled;
-        this.bloom_intensity = intensity;
-        this.bloom_threshold = threshold;
-    }
     func set_preset(name: text): bool {
         if (name != "performance" && name != "balanced" && name != "quality" && name != "cinematic") return false;
         this._preset = name;

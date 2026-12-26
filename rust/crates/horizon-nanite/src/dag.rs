@@ -22,7 +22,7 @@ use crate::simplify::{
     Banned, CHANNELS, Coarse, EdgeLists, Edges, Locks, Rules, Sample, Scratch, Source, channels, drop_shells, simplify,
 };
 use crate::stack::{lend, ready};
-use crate::{CookError, Jobs, ROOT_ERROR, group};
+use crate::{CookError, CookOptions, Jobs, ROOT_ERROR, group};
 
 /// A group is stuck when it keeps more than this share of its triangles.
 const STUCK: f64 = 0.85;
@@ -171,12 +171,11 @@ enum Reduced {
     Open(Vec<Made>, Coarse),
 }
 
-/// The surface comes back with the vertices that coarser levels needed besides those of the source. With `last` the last
-/// cluster gets coarser too.
+/// The surface comes back with the vertices that coarser levels needed besides those of the source.
 pub(crate) fn build(
     surface: Surface,
     faces: Vec<Face>,
-    last: bool,
+    options: &CookOptions,
     jobs: &dyn Jobs,
 ) -> Result<(Arc<Surface>, Dag), CookError> {
     let surface = Arc::new(surface);
@@ -254,9 +253,10 @@ pub(crate) fn build(
     let mut edges = vec![];
     let mut round = 0;
     // A picture of a leaf doesn't get simpler, only fewer of them do, and one alone would vanish.
-    let last = last && input.surface.leaves.is_none();
+    let last = options.last_triangles && input.surface.leaves.is_none();
     loop {
         let more = match pool[..] {
+            _ if options.finest_only => false,
             [] => false,
             // No other cluster is left that it could come apart from.
             [one] => last && dag.roots.is_empty() && dag.nodes[one as usize].faces.len() > LAST,

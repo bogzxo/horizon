@@ -24,7 +24,7 @@ mod integration;
 
 pub use blocks::{BlockTracker, MOST_MARKS, QUIET_MS, RowMark, command_of, last_output, output_of};
 pub use integration::{
-    IntegrationInputs, Scripts, ShellKind, cmd_prompt, commands_file, integration_environment,
+    IntegrationInputs, SCRIPTS, Scripts, ShellKind, cmd_prompt, commands_file, integration_environment,
     launch_command, missing_marks_reason, msys_path, shell_kind_of, wsl_path,
 };
 
