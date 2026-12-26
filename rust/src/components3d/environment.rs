@@ -103,6 +103,8 @@ pub struct EnvironmentGrading3D {
     pub lut: AssetPath,
     /// How much of that table counts, from 0 to 1.
     pub lut_intensity: f32,
+    /// How much clouds and rain make the colors duller and cooler, from 0 for not at all to 1. It comes on top of all others here.
+    pub storm_response: f32,
     /// The table that a scene goes away from while it goes over to another environment, and how much of it still counts. It
     /// is nothing that a document could say.
     #[serde(default)]
@@ -195,6 +197,7 @@ impl Default for EnvironmentGrading3D {
             contrast: 1.0,
             lut: AssetPath::default(),
             lut_intensity: 1.0,
+            storm_response: 0.5,
             lut_before: None,
         }
     }

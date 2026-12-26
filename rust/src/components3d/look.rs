@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D};
 use crate::graphics::{Filter, Image};
-use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableShare};
+use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, Settings3D, TableShare, mix_kelvin};
 use crate::scene::{Entity, SeenChanges, World};
 
 /// What a file is read as.
@@ -142,6 +142,23 @@ impl Environment3D {
     }
 }
 
+/// Makes the colors of a view duller and cooler by the weather. `response` is what the scene says about it, and `gloom` how dark the
+/// weather is.
+pub(crate) fn answer_the_storm(settings: &mut Settings3D, response: f32, gloom: f32) {
+    let share = (response.clamp(0.0, 1.0) * gloom.clamp(0.0, 1.0)).max(0.0);
+    if share > 0.0 {
+        settings.look.saturation *= 1.0 - 0.4 * share;
+        settings.look.contrast *= 1.0 - 0.06 * share;
+        settings.white_temperature = mix_kelvin(settings.white_temperature, settings.white_temperature * 0.86, share);
+    }
+}
+
+/// How dark the weather is, from 0 to 1. A sky that is half open doesn't count, and a cloudburst counts more than the clouds alone.
+pub(crate) fn gloom(clouds: f32, rain: f32) -> f32 {
+    let covered = ((clouds - 0.5) * 2.0).clamp(0.0, 1.0);
+    (covered * covered * 0.45 + rain.clamp(0.0, 1.0) * 0.55).min(1.0)
+}
+
 impl Camera3D {
     /// What stands between the world and the picture. Until `files` has its mask the usual one is there.
     pub fn lens(&self, files: Option<&LookFiles3D>) -> Lens3D {
@@ -169,6 +186,22 @@ mod tests {
     fn an_environment_and_a_camera_that_say_nothing_leave_the_picture_as_it_is() {
         assert!(Environment3D::default().look(None).is_neutral());
         assert_eq!(Camera3D::default().lens(None), Lens3D::default());
+    }
+
+    #[test]
+    fn a_storm_takes_color_away_and_a_scene_can_refuse() {
+        let seen = |response, clouds, rain| {
+            let mut settings = Settings3D::default();
+            answer_the_storm(&mut settings, response, gloom(clouds, rain));
+            (settings.look.saturation, settings.white_temperature)
+        };
+        let clear = seen(1.0, 0.4, 0.0);
+        assert_eq!(clear, (1.0, Settings3D::default().white_temperature));
+        assert_eq!(seen(0.0, 1.0, 1.0), clear);
+        let (overcast, half, whole) = (seen(1.0, 1.0, 0.0), seen(0.5, 1.0, 1.0), seen(1.0, 1.0, 1.0));
+        assert!((whole.0 - 0.6).abs() < 1e-5 && (half.0 - 0.8).abs() < 1e-5, "{half:?} {whole:?}");
+        assert!(clear.1 > overcast.1 && overcast.1 > whole.1 && whole.1 > 5000.0, "{overcast:?} {whole:?}");
+        assert_eq!(seen(f32::NAN, 1.0, 1.0), clear);
     }
 
     #[test]

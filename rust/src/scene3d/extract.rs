@@ -17,7 +17,7 @@ use crate::components3d::{
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
-    VolumeNow, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
+    VolumeNow, answer_the_storm, gloom, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -754,6 +754,7 @@ impl Extractor3D {
             }
         }
         let loading = self.is_loading();
+        let gloom = weather.as_ref().map_or(0.0, |weather| gloom(weather.clouds, weather.rain));
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -804,11 +805,13 @@ impl Extractor3D {
                 }
                 let inside = look.and_then(|look| with_volumes(look, &self.volumes, camera.position, files));
                 let mut settings = settings_of(request, inside.as_ref().map(|(inside, _)| inside).or(look));
+                let response = inside.as_ref().map(|(inside, _)| inside).or(look).map_or(0.0, |look| look.grading.storm_response);
                 match (inside, look) {
                     (Some((_, colors)), _) => settings.look = colors,
                     (None, Some(look)) => settings.look = look.look(files),
                     (None, None) => {}
                 }
+                answer_the_storm(&mut settings, response, gloom);
                 // The lens belongs to the camera of the scene. An editor looks through none.
                 if let Some(own) = from.and_then(|id| CameraFade3D::shown(world, id, interpolation)) {
                     settings.lens = own.camera.lens(files);

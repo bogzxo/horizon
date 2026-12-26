@@ -10,6 +10,8 @@ What a game or a program has to change when it takes a new version of the engine
 - For programs in Rust: `Environment3D` has a struct for each group, such as `EnvironmentFog3D`. `Weather` of the engine stays beside it, and a scene file writes both as one component.
 - **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
 
+- **Clouds and rain make the colors duller and cooler.** `grading.storm_response` says how much, 0.5 at first. With 0 a scene looks as before.
+
 ### New
 
 - **Time of day:** with `time_of_day` a scene has the sun, the moon and the stars of that hour, and with `day_length` the day passes by itself.

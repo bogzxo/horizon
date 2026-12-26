@@ -75,7 +75,7 @@ pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
 pub use look::LookFiles3D;
-pub(crate) use look::{LookFile, LookKind, look_files};
+pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};

@@ -416,7 +416,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = group!(world, grading;
         float: white_temperature, white_tint;
         vec3: lift, gamma, gain;
-        float: saturation, contrast, lut_intensity;
+        float: saturation, contrast, lut_intensity, storm_response;
     )
     .property(
         "grading.lut",
