@@ -736,16 +736,26 @@ fn is_behind_on(before: &str, following: &str) -> bool {
         && following.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
+/// The kind of a word that belongs to the language only in some places and is a name everywhere else, such as one of a variable.
+/// `before` and `following` are the rest of its line. Behind a dot and where something is declared it is always a name.
+fn word_of_language(word: &str, before: &str, following: &str) -> Option<SyntaxKind> {
+    let following = following.trim_start();
+    if following.starts_with(':') {
+        return None;
+    }
+    if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
+        return Some(SyntaxKind::Keyword);
+    }
+    let is_control = word == "once" && begins_once(following) || word == "change" && is_behind_on(before, following);
+    is_control.then_some(SyntaxKind::Control)
+}
+
 fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKind, Prev) {
     let following = line[after..].trim_start();
     let key = following.starts_with(':');
     if prev == Prev::None && !key {
-        // A name everywhere else, such as one of a variable.
-        if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
-            return (SyntaxKind::Keyword, Prev::None);
-        }
-        if word == "once" && begins_once(following) || word == "change" && is_behind_on(&line[..after - word.len()], following) {
-            return (SyntaxKind::Control, Prev::None);
+        if let Some(kind) = word_of_language(word, &line[..after - word.len()], following) {
+            return (kind, Prev::None);
         }
         if word == "when" && following.starts_with(['=', '.', ';', ',', ')']) {
             return (SyntaxKind::Name, Prev::None);
@@ -1062,6 +1072,9 @@ fn tokenize<'a>(src: &'a str) -> Vec<Tok<'a>> {
                 }
                 index += part.len_utf8();
             }
+            let line_end = src[index..].find('\n').map_or(end, |far| index + far);
+            let is_name = |last: &Tok<'_>| matches!(last.ty, Ty::Dot | Ty::QuestionDot | Ty::Let | Ty::Const | Ty::Function);
+            let is_name = tokens.last().is_some_and(is_name);
             let ty = match &src[at..index] {
                 "let" | "var" => Ty::Let,
                 "const" => Ty::Const,
@@ -1069,6 +1082,8 @@ fn tokenize<'a>(src: &'a str) -> Vec<Tok<'a>> {
                 "for" => Ty::For,
                 "in" => Ty::In,
                 word if keyword(word).is_some() => Ty::Other,
+                // The scanner has given it its kind already.
+                word if !is_name && word_of_language(word, &src[line_start_at..at], &src[index..line_end]).is_some() => Ty::Other,
                 _ => Ty::Identifier,
             };
             push(&mut tokens, ty, index);
