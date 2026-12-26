@@ -21,7 +21,7 @@ mod thin;
 
 pub use body::{Body, Finger, Role, Side};
 pub use carry::{Carry, Way, carry_over};
-pub use place::hang_together;
+pub use place::{hang_together, known_by_place};
 
 /// More than any figure has.
 pub const MOST_JOINTS: usize = 4096;

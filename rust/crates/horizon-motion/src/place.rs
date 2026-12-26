@@ -352,18 +352,42 @@ fn loose(joints: &[Joint]) -> Vec<(usize, usize)> {
     found
 }
 
+fn joints_of(model: &ImportedModel) -> Vec<Joint> {
+    let joint = |node: &horizon_mesh3d::import::ImportedNode| Joint {
+        name: node.name.clone(),
+        parent: node.parent.map(|parent| parent as u32),
+        rest: Placement::of(&node.transform),
+    };
+    model.nodes.iter().map(joint).collect()
+}
+
+/// Which bones of a body were known only by where they lie, as a sentence for whoever made the model. `None` if the names said
+/// all of it, or if it isn't a body.
+pub fn known_by_place(model: &ImportedModel) -> Option<String> {
+    if model.skins.is_empty() {
+        return None;
+    }
+    let rig = Rig { joints: joints_of(model), ..Rig::default() };
+    let (body, by_place) = Body::guessed(&rig);
+    if by_place.is_empty() || !body.missing().is_empty() {
+        return None;
+    }
+    let (fingers, others): (Vec<&Role>, Vec<&Role>) = by_place.iter().partition(|role| matches!(role, Role::Finger(..)));
+    let name = |role: &Role| Some(format!("{} is {}", role.says(), rig.joints[body.get(*role)?].name));
+    let mut said: Vec<String> = others.into_iter().filter_map(name).collect();
+    if !fingers.is_empty() {
+        said.push(format!("and {} joints of fingers", fingers.len()));
+    }
+    Some(format!("The names of these bones don't say what they are, so they were found by where they lie: {}.", said.join(", ")))
+}
+
 /// Hangs loose limbs of a model where they belong, so that they go along with the body. Nothing changes at rest, and its own
 /// clips look as before. Gives back a sentence for whoever made it.
 pub fn hang_together(model: &mut ImportedModel) -> Option<String> {
     if model.skins.is_empty() && model.clips.is_empty() {
         return None;
     }
-    let joint = |node: &horizon_mesh3d::import::ImportedNode| Joint {
-        name: node.name.clone(),
-        parent: node.parent.map(|parent| parent as u32),
-        rest: Placement::of(&node.transform),
-    };
-    let joints: Vec<Joint> = model.nodes.iter().map(joint).collect();
+    let joints = joints_of(model);
     let moved = loose(&joints);
     if moved.is_empty() {
         return None;

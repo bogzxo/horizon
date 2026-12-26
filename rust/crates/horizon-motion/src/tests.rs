@@ -5,7 +5,7 @@ use horizon_mesh3d::import::{ImportedModel, ImportedNode, ImportedSkin, NoFiles}
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, turn_of};
 
 use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
-use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, hang_together, read};
+use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, hang_together, known_by_place, read};
 
 /// Numbers that look like chance and are the same in every run.
 struct Dice(u64);
@@ -795,6 +795,34 @@ fn bones_without_names_are_known_by_where_they_lie() {
         assert!(found.get(Role::Head).is_some() && found.get(Role::Hand(Side::Right)).is_some());
         assert_eq!(found.front(&person(build, mixamo)), Some(Vec3::Z));
     }
+}
+
+#[test]
+fn an_import_says_which_bones_it_found_by_where_they_lie() {
+    let model = |rig: Rig| {
+        let node = |joint: &Joint| ImportedNode {
+            name: joint.name.clone(),
+            parent: joint.parent.map(|parent| parent as usize),
+            transform: joint.rest.matrix(),
+            mesh: None,
+            skin: None,
+        };
+        let skin = ImportedSkin { joints: vec![(0, Affine3A::IDENTITY)] };
+        ImportedModel { nodes: rig.joints.iter().map(node).collect(), skins: vec![skin], ..Default::default() }
+    };
+    assert_eq!(known_by_place(&model(person(USUAL, mixamo))), None, "the names say it all");
+    let named = person(USUAL, mixamo);
+    let body = Body::of(&named);
+    let said = known_by_place(&model(nameless(named))).unwrap();
+    for role in [Role::Hips, Role::UpperLeg(Side::Left), Role::Foot(Side::Right), Role::Hand(Side::Left)] {
+        let part = format!("{} is bone_{}", role.says(), body.get(role).unwrap());
+        assert!(said.contains(&part), "{part} isn't in: {said}");
+    }
+    // Somebody without legs isn't one, and a house has no skin.
+    let mut half = person(USUAL, mixamo);
+    half.joints.retain(|joint| joint.parent.is_none());
+    assert_eq!(known_by_place(&model(nameless(half))), None);
+    assert_eq!(known_by_place(&ImportedModel { skins: vec![], ..model(nameless(person(USUAL, mixamo))) }), None);
 }
 
 /// A person as Blender's Rigify exports it: arms, legs, neck and head hang beside the back, and each half of a limb has two

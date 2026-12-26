@@ -667,6 +667,7 @@ impl Kitchen {
             drop(bytes);
             let hung = horizon_motion::hang_together(&mut model);
             model.warnings.extend(hung);
+            model.warnings.extend(horizon_motion::known_by_place(&model));
             if let Some(list) = &list {
                 clips::add_clips(&mut model, list, &reader);
             }
