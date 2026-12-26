@@ -1367,6 +1367,19 @@ impl LanguageClient {
         )
     }
 
+    /// Asks what the new names of files and folders change elsewhere, before the server hears of them as gone and made. Each
+    /// has its old path, its new one and whether it is a folder. `None` when the server wants to know of none of them.
+    pub fn rename_files(&mut self, files: &[(String, String, bool)]) -> Option<RequestId> {
+        let capabilities = self.session.capabilities();
+        let files: Vec<Value> = files
+            .iter()
+            .filter(|(from, _, is_folder)| capabilities.asks_about_renamed(from, *is_folder))
+            .map(|(from, to, _)| json!({ "oldUri": file_uri(from), "newUri": file_uri(to) }))
+            .collect();
+        (!files.is_empty())
+            .then(|| self.ask(RequestKind::Rename, "workspace/willRenameFiles", json!({ "files": files }), None))
+    }
+
     /// The edits that format a whole file the server's way.
     pub fn format(&mut self, path: &str, tab_size: u32, insert_spaces: bool) -> Option<RequestId> {
         self.ask_if(

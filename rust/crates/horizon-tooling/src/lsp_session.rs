@@ -109,6 +109,19 @@ impl ServerCapabilities {
             .unwrap_or(false)
     }
 
+    /// Whether the server wants to be asked what another name of a file or folder changes elsewhere
+    /// (`workspace/willRenameFiles`). `path` is the one before.
+    pub fn asks_about_renamed(&self, path: &str, is_folder: bool) -> bool {
+        let path = path.replace('\\', "/").to_lowercase();
+        let filters = self.0.pointer("/workspace/fileOperations/willRename/filters");
+        filters.and_then(Value::as_array).into_iter().flatten().any(|filter| {
+            let of = |name: &str| filter["pattern"][name].as_str();
+            filter["scheme"].as_str().is_none_or(|scheme| scheme == "file")
+                && of("matches").is_none_or(|kind| (kind == "folder") == is_folder)
+                && of("glob").is_some_and(|glob| glob_matches(&glob.to_lowercase(), &path, None))
+        })
+    }
+
     /// Whether the server offers actions of a kind. A server that names no kinds offers any.
     pub fn offers_action_kind(&self, kind: &str) -> bool {
         if !self.offers("codeActionProvider") {
@@ -285,6 +298,7 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
         "workspaceEdit": { "documentChanges": true },
         // A server asks for the files it wants watched and is told of those alone
         "didChangeWatchedFiles": { "dynamicRegistration": true },
+        "fileOperations": { "dynamicRegistration": false, "willRename": true },
         "semanticTokens": { "refreshSupport": true },
         "codeLens": { "refreshSupport": true },
         "inlayHint": { "refreshSupport": true }
@@ -1116,6 +1130,24 @@ pub fn glob_matches(pattern: &str, path: &str, base: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_is_asked_about_the_names_it_wants_to_know() {
+        let of = |filters: Value| {
+            ServerCapabilities::new(json!({ "workspace": { "fileOperations": { "willRename": { "filters": filters } } } }))
+        };
+        let rust = of(json!([
+            { "scheme": "file", "pattern": { "glob": "**/*.rs", "matches": "file" } },
+            { "scheme": "file", "pattern": { "glob": "**", "matches": "folder" } },
+        ]));
+        assert!(rust.asks_about_renamed("C:\\work\\src\\Main.RS", false));
+        assert!(!rust.asks_about_renamed("C:\\work\\notes.md", false));
+        assert!(rust.asks_about_renamed("C:\\work\\src", true));
+        let both = of(json!([{ "pattern": { "glob": "**/*.{ts,tsx}" } }]));
+        assert!(both.asks_about_renamed("/work/a.tsx", false) && both.asks_about_renamed("/work/odd.ts", true));
+        assert!(!of(json!([{ "scheme": "untitled", "pattern": { "glob": "**" } }])).asks_about_renamed("/work/a.ts", false));
+        assert!(!ServerCapabilities::new(json!({})).asks_about_renamed("/work/a.ts", false));
+    }
 
     /// rust-analyzer writes the drive in lower case, others escape its colon. What they said was wrong has to go along when
     /// they are asked for fixes.

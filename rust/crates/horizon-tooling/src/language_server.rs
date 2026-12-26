@@ -725,6 +725,11 @@ impl LanguageServer {
         self.ask(|client, _| client.rename(path, line, character, new_name))
     }
 
+    /// What the new names of files and folders change in other files, see [`LanguageClient::rename_files`].
+    pub fn rename_files(&self, files: &[(String, String, bool)]) -> Option<PendingRequest> {
+        self.ask(|client, _| client.rename_files(files))
+    }
+
     pub fn format(&self, path: &str, tab_size: u32, insert_spaces: bool) -> Option<PendingRequest> {
         self.ask(|client, _| client.format(path, tab_size, insert_spaces))
     }
