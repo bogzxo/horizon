@@ -2737,3 +2737,70 @@ fn dependent_indent_status_action_funnel_dedup_and_reveal_before_layout() {
     assert!(card.x >= driver.bounds.x - 0.5 && card.right() <= driver.bounds.right() + 0.5);
     assert!(card.y >= driver.bounds.y - 0.5 && card.bottom() <= driver.bounds.bottom() + 0.5);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A page built again under somebody's hands
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The page built again with a section in front of the old ones, as when the settings of an extension come in.
+fn with_a_section_in_front() -> SettingsPage {
+    let mut page = SettingsPage::new();
+    let first = setting("shown", "Added · First", SettingKind::Flag, "Stands over all others");
+    let defaults = vec![("shown".to_owned(), Value::Bool(true))];
+    page.add_source(Box::new(MemorySource::new("added", vec![first], defaults)));
+    let rows = keyed_page().settings().to_vec();
+    let values = rows.iter().map(|row| (row.key.clone(), Value::String("mono".to_owned()))).collect();
+    page.add_source(Box::new(MemorySource::new("editor", rows, values)));
+    page
+}
+
+#[test]
+fn a_page_built_again_keeps_the_search_and_the_keyboard_in_it() {
+    let mut driver = Driver::new(keyed_page());
+    driver.page.focus_search();
+    driver.type_text("fo");
+    assert!(driver.page.accepts_text());
+    let mut anew = with_a_section_in_front();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.search_text(), "fo");
+    assert!(driver.page.search_has_keyboard());
+    driver.type_text("nt");
+    assert_eq!(driver.page.search_text(), "font");
+    assert_eq!(driver.page.keys_shown(), keys(&["font"]));
+}
+
+#[test]
+fn a_page_built_again_keeps_a_value_that_is_being_typed() {
+    let mut driver = Driver::new(keyed_page());
+    go_to(&mut driver, "font");
+    driver.press(Key::Enter);
+    driver.type_text("Fira");
+    assert!(driver.page.is_busy() && driver.page.accepts_text());
+    let mut anew = with_a_section_in_front();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.focused_key(), Some("font"));
+    assert_eq!(driver.page.editing_key(), Some("font"));
+    driver.type_text(" Code");
+    driver.press(Key::Enter);
+    assert_eq!(driver.page.value_of("font"), Some(&Value::String("Fira Code".to_owned())));
+}
+
+#[test]
+fn a_page_built_again_stands_where_it_was() {
+    let mut driver = Driver::sized(long_page(), Rect::new(0.0, 0.0, 1040.0, 300.0));
+    let last = driver.page.sections().last().cloned().expect("a section");
+    assert!(driver.page.go_to(&last));
+    driver.tick(0.016);
+    let before = driver.page.scroll_offset();
+    assert!(before > 0.0);
+    let mut anew = long_page();
+    anew.take_over(std::mem::take(&mut driver.page));
+    driver.page = anew;
+    driver.tick(0.016);
+    assert_eq!(driver.page.scroll_offset(), before);
+    assert!(!driver.page.is_busy());
+}

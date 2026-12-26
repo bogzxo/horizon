@@ -23,7 +23,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_hidl::Value;
 use horizon_input::Event;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -483,6 +483,8 @@ pub struct SettingsPage {
     pub(super) stale: bool,
     pub(super) last_bounds: Rect,
     pub(super) last_font: Option<Font>,
+    /// Where the caret of the line being typed into was painted, for the system's input method.
+    pub(super) caret_at: Cell<Option<Rect>>,
     /// Text a key or a click copied, handed to the clipboard by the next event's context.
     pub(super) copied: Option<String>,
     /// The first stroke of a chord being entered and the seconds it has waited for a second.
@@ -572,6 +574,7 @@ impl SettingsPage {
             stale: true,
             last_bounds: Rect::ZERO,
             last_font: None,
+            caret_at: Cell::new(None),
             copied: None,
             chord_first: None,
         }
@@ -1444,6 +1447,82 @@ impl SettingsPage {
         self.restoring.is_some()
     }
 
+    /// Whether somebody is in the middle of something on the page that a page built anew would take from under them:
+    /// a value being typed, a choice or a menu that is open, a shortcut or a drag that is waited for.
+    pub fn is_busy(&self) -> bool {
+        self.editor.is_some()
+            || self.dropdown.is_some()
+            || self.capture.is_some()
+            || self.chord_first.is_some()
+            || self.panel_active.is_some()
+            || self.popup.as_ref().is_some_and(|popup| popup.widget.is_open())
+    }
+
+    /// Goes on where another page was, for a program that builds its page again because the settings on it changed:
+    /// what is typed in the search and in a value, the row with the keyboard, the folding and how far the rows are
+    /// scrolled. Rows are known by their keys, so they may stand elsewhere in the new page.
+    pub fn take_over(&mut self, before: Self) {
+        self.folded = before.folded.clone();
+        self.advanced_open = before.advanced_open.clone();
+        self.collapsed_parts = before.collapsed_parts.clone();
+        self.search_opened = before.search_opened.clone();
+        self.expanded_for = before.expanded_for.clone();
+        self.search = before.search.clone();
+        self.ranked_for = before.ranked_for.clone();
+        self.scrolled_before = before.scrolled_before;
+        self.nav_scroll = before.nav_scroll;
+        self.had_keyboard = before.had_keyboard;
+        self.help_shown = before.help_shown;
+        self.current_group = before.current_group.clone();
+        self.folding_changed();
+        let row = |at: usize| self.index_of(&before.settings.get(at)?.key);
+        let focus = match &before.focus {
+            Focus::Row(at) => row(*at).map(Focus::Row),
+            Focus::Panel(_) => before
+                .focused_panel()
+                .and_then(|group| self.panels.iter().position(|slot| slot.group == group))
+                .map(Focus::Panel),
+            other => Some(other.clone()),
+        };
+        let editor = before.editor.as_ref().and_then(|editor| row(editor.setting));
+        let flash = before.flash.and_then(|(at, left)| Some((row(at)?, left)));
+        let awaiting = match &before.awaiting {
+            Some(Entry::Row(at)) => row(*at).map(Entry::Row),
+            Some(Entry::Heading(group)) => Some(Entry::Heading(group.clone())),
+            _ => None,
+        };
+        self.focus = focus.unwrap_or_default();
+        self.flash = flash;
+        self.stale = true;
+        self.rebuild();
+        // The rows go back to the same pixel while the ones above are the same, else to the same section
+        let group = before.current_group.as_deref();
+        if before.layout.borrow().is_none() {
+            self.restoring = before.restoring.clone();
+            self.awaiting = awaiting;
+        } else if group.map(|group| self.keys_above(group)) == group.map(|group| before.keys_above(group)) {
+            self.restoring = Some((None, before.scroll));
+        } else {
+            self.awaiting = group.map(|group| Entry::Heading(group.to_owned()));
+        }
+        if let (Some(setting), Some(editor)) = (editor, before.editor)
+            && self.focus == Focus::Row(setting)
+        {
+            self.editor = Some(Editor { setting, ..editor });
+        }
+    }
+
+    /// The rows over a section's heading by their keys, `None` for a section that isn't showing.
+    fn keys_above(&self, group: &str) -> Option<Vec<&str>> {
+        let heading = |entry: &Entry| matches!(entry, Entry::Heading(shown) if shown == group);
+        let at = self.entries.iter().position(heading)?;
+        let rows = self.entries[..at].iter().filter_map(|entry| match entry {
+            Entry::Row(row) => Some(self.settings[*row].key.as_str()),
+            _ => None,
+        });
+        Some(rows.collect())
+    }
+
     /// The section shown at the top of the rows now.
     pub fn current_group(&self) -> Option<&str> {
         self.current_group.as_deref()
@@ -2143,7 +2222,8 @@ impl SettingsPage {
         self.editor = None;
     }
 
-    pub(super) fn cancel_editor(&mut self) {
+    /// What is being typed into a value let go without telling the setting.
+    pub fn cancel_editor(&mut self) {
         self.editor = None;
     }
 
@@ -2756,6 +2836,25 @@ impl Widget for SettingsPage {
             || self.editor.is_some()
             || matches!(self.focus, Focus::Panel(at)
                 if self.panels.get(at).is_some_and(|slot| slot.content.wants_tab()))
+    }
+
+    /// The search, a value being typed, and a row that the next letter starts typing into.
+    fn accepts_text(&self) -> bool {
+        if self.dropdown.is_some() || self.capture.is_some() || self.chord_first.is_some() {
+            return false;
+        }
+        self.editor.is_some()
+            || match &self.focus {
+                Focus::Search => true,
+                Focus::Row(at) => self.settings.get(*at).is_some_and(|setting| {
+                    matches!(
+                        setting.kind,
+                        SettingKind::Number | SettingKind::Whole | SettingKind::Text | SettingKind::Secret
+                    ) && self.disabled_reason(&setting.key).is_none()
+                }),
+                Focus::Panel(at) => self.panels.get(*at).is_some_and(|slot| slot.content.accepts_text()),
+                Focus::None | Focus::Nav(_) | Focus::Part(..) => false,
+            }
     }
 
     /// What the pointer resting on a part of the page explains, `None` for nothing.
