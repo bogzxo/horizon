@@ -97,6 +97,7 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuEnvironment {
         sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, fog_color, fog_density,
         fog_height, fog_falloff, fog_anisotropy, exposure_bias, gi_mode, tone_map, flags, probe_count,
+        stars,
     });
 
     // These live in the modules of slots 1D, 1E and 2G. This is how the plan prints them.

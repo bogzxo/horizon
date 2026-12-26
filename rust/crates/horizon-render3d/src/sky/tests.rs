@@ -274,6 +274,52 @@ fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
     });
 }
 
+/// The night has a moon and stars. The stars turn with the time, and when the moon takes over from the sun the sky doesn't jump.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_night_has_a_moon_and_stars() {
+    Rig::each(module_path!(), "the_night_has_a_moon_and_stars", |rig| {
+        // The moon is at 10 degrees in the west, where the camera looks a little to the side of it.
+        let camera = looking(Vec3::new(0.0, 2.0, 0.0), Vec3::new(-10.0, 5.5, -3.0));
+        let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, bloom: false, ..Default::default() };
+        let view = View3D { extent: [640, 360], camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(&rig, view);
+        let night = |stars: Quat| GpuEnvironment {
+            sun_color: [0.18, 0.21, 0.25],
+            sun_cos_radius: 0.55f32.to_radians().cos(),
+            flags: SKY_ATMOSPHERE | SUN_IS_MOON,
+            stars: stars.into(),
+            ..daylight(10.0)
+        };
+        let mut look = |environment: GpuEnvironment| {
+            stage.world.environment = environment;
+            stage.settle(&rig);
+            stage.shoot(&rig).hdr.iter().map(|light| luminance(*light)).collect::<Vec<_>>()
+        };
+        let middle = |pixels: &[f32]| {
+            let mut sorted = pixels[..640 * 150].to_vec();
+            sorted.sort_by(f32::total_cmp);
+            sorted[sorted.len() / 2]
+        };
+        let plain = look(GpuEnvironment { stars: [0.0; 4], ..night(Quat::IDENTITY) });
+        let first = look(night(Quat::IDENTITY));
+        let later = look(night(Quat::from_rotation_y(0.3)));
+        let sky = middle(&plain);
+        let of = |with: &[f32]| -> Vec<usize> { (0..with.len()).filter(|at| with[*at] > plain[*at] + 0.03).collect() };
+        let (stars, turned) = (of(&first), of(&later));
+        let stay = stars.iter().filter(|at| turned.contains(at)).count();
+        println!("{} night sky {sky:.4} cd/m2, {} and {} pixels with a star, {stay} in both", rig.name, stars.len(), turned.len());
+        assert!((200..6_000).contains(&stars.len()) && stay * 5 < stars.len(), "{} stars, {stay} stay", stars.len());
+        // The moon is the brightest thing and no white hole.
+        let moon = plain.iter().copied().fold(0.0, f32::max);
+        assert!((3.0..12.0).contains(&moon), "{moon}");
+        // The last of the sun's twilight, 10 degrees below the horizon and on the other side.
+        let dusk = middle(&look(GpuEnvironment { flags: SKY_ATMOSPHERE, ..daylight(-10.0) }));
+        println!("{} twilight {dusk:.4} cd/m2 before the moon takes over", rig.name);
+        assert!((sky / dusk).ln().abs() < 1.6, "the sky jumps from {dusk} to {sky}");
+    });
+}
+
 /// Clouds throw their shadows on the land, which go with them. Taken over all of it the sun is as bright as the shares say.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

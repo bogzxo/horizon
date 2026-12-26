@@ -17,6 +17,69 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, z, 1.0);
 }
 
+const SUN_IS_MOON = 8u;
+/// Candela a square metre. The real moon has 3,000, which an eye that is used to the night sees as a white spot.
+const MOON_BRIGHTNESS = 9.0;
+/// The dark plains of the moon: place on the disc, how wide and how dark.
+const MARIA = array<vec4<f32>, 7>(
+    vec4<f32>(-0.28, 0.45, 0.30, 0.42), vec4<f32>(0.22, 0.38, 0.19, 0.45), vec4<f32>(0.38, 0.12, 0.23, 0.48), vec4<f32>(0.70, 0.28, 0.12, 0.45),
+    vec4<f32>(-0.62, 0.08, 0.34, 0.36), vec4<f32>(-0.24, -0.34, 0.24, 0.32), vec4<f32>(-0.55, -0.42, 0.13, 0.36),
+);
+
+/// The moon's disc, always full. It has no darker edge.
+fn moon_disc(direction: vec3<f32>, to_moon: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let radius = sqrt(2.0 * (1.0 - environment.sun_cos_radius));
+    let off = direction - to_moon;
+    let covered = clamp((radius - length(off)) / max(pixel, 1.0e-6) + 0.5, 0.0, 1.0);
+    if covered <= 0.0 { return vec3<f32>(0.0); }
+    let right = normalize(cross(to_moon, vec3<f32>(0.0, 1.0, 1.0e-3)));
+    let at = vec2<f32>(dot(off, right), dot(off, cross(right, to_moon))) / radius;
+    var bright = 1.0;
+    for (var i = 0u; i < 7u; i++) {
+        let plain = MARIA[i];
+        let away = (at - plain.xy) / plain.z;
+        bright *= 1.0 - plain.w * exp(-dot(away, away) * 1.4);
+    }
+    return vec3<f32>(1.0, 0.97, 0.9) * MOON_BRIGHTNESS * bright * covered;
+}
+
+/// Cells along a side of a cube around the world. Each has one star, so only one has to be looked at.
+const STAR_CELLS = 58.0;
+/// Candela a square metre of the faintest star, and of the brightest.
+const STAR_FAINT = 0.035;
+const STAR_BRIGHT = 14.0;
+/// How wide a star is at least, as a part of the distance. On a screen with more pixels it stays as large as it is.
+const STAR_SIZE = 0.0008;
+
+fn star_dice(cell: vec3<u32>) -> vec4<f32> {
+    var v = cell * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> vec3<u32>(16u);
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return vec4<f32>(vec3<f32>(v & vec3<u32>(0xffffu)), f32(v.x >> 16u)) / 65535.0;
+}
+
+/// The stars, which turn with the time of day.
+fn stars(direction: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let turn = vec4<f32>(-environment.stars.xyz, environment.stars.w);
+    if dot(turn, turn) < 0.5 || direction.y <= 0.0 { return vec3<f32>(0.0); }
+    let d = direction + 2.0 * cross(turn.xyz, cross(turn.xyz, direction) + turn.w * direction);
+    let size = abs(d);
+    let side = select(select(2u, 1u, size.y >= size.z), 0u, size.x >= max(size.y, size.z));
+    let flat_place = select(select(d.xy, d.xz, side == 1u), d.yz, side == 0u) / size[side];
+    let place = (flat_place * 0.5 + 0.5) * STAR_CELLS;
+    let cell = floor(place);
+    let dice = star_dice(vec3<u32>(vec2<u32>(cell), side * 2u + select(0u, 1u, d[side] < 0.0)));
+    let there = ((cell + 0.12 + 0.76 * dice.xy) / STAR_CELLS) * 2.0 - 1.0;
+    // On the same side, so the distance of the two is that along it, seen from the middle.
+    let apart = length(there - flat_place) * size[side] * mix(1.0, size[side], 0.5);
+    let wide = max(pixel, STAR_SIZE);
+    // Three times as many for each step that is two and a half times fainter, as in nature.
+    let light = min(STAR_FAINT * pow(max(dice.z, 1.0e-4), -0.8), STAR_BRIGHT) * exp(-(apart * apart) / (wide * wide));
+    let color = mix(vec3<f32>(1.0, 0.78, 0.56), vec3<f32>(0.72, 0.85, 1.0), smoothstep(0.0, 0.7, dice.w));
+    return color * light * exp(-0.12 / max(direction.y, 0.02));
+}
+
 /// The sun's disc, darker towards its edge.
 fn sun_disc(direction: vec3<f32>, to_sun: vec3<f32>, pixel: f32) -> vec3<f32> {
     let around = 1.0 - environment.sun_cos_radius;
@@ -102,7 +165,11 @@ fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let found = textureSampleLevel(sky_view_map, linear, sky_view_place(sky_light.altitude, direction, to_sun), 0.0);
     var light = found.rgb + found.a * sky_light.ground;
     var disc = vec3<f32>(0.0);
-    if sky_light.mode == SKY_ATMOSPHERE && found.a == 0.0 { disc = sun_disc(direction, to_sun, pixel) * select(1.0, view.clouds.gain, view.clouds.cover > 0.0); }
+    if sky_light.mode == SKY_ATMOSPHERE && found.a == 0.0 {
+        if (environment.flags & SUN_IS_MOON) != 0u { disc = moon_disc(direction, to_sun, pixel); } else { disc = sun_disc(direction, to_sun, pixel); }
+        disc *= select(1.0, view.clouds.gain, view.clouds.cover > 0.0);
+        light += stars(direction, pixel) * select(1.0, 0.0, any(disc > vec3<f32>(0.0)));
+    }
     light = under_clouds(light, disc, direction, to_sun) + bolt_light(at.xy, direction);
     return vec4<f32>(min(light, vec3<f32>(SKY_BRIGHTEST)), 1.0);
 }
