@@ -185,8 +185,9 @@ impl Kitchen {
             let file = kitchen.root.join(format!("{}.hmesh", packed.mesh));
             let mesh = open(&file).await?;
             kitchen.hits.fetch_add(1, Ordering::Relaxed);
+            let rig_file = packed.rig_file();
             let textures = packed.textures.into_iter().map(|texture| kitchen.texture_file(texture)).collect();
-            Ok(CookedMesh::new(packed.mesh, file, mesh, packed.materials, textures, vec![]))
+            Ok(CookedMesh { rig_file, ..CookedMesh::new(packed.mesh, file, mesh, packed.materials, textures, vec![]) })
         })
     }
 

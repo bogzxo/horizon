@@ -876,9 +876,9 @@ fn a_tick_with_many_tweens_does_not_allocate() {
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 1,000 tweens", counts.count);
 }
 
-/// The pictures, the map and the scripts are there once, however many ticks the history has. This counts memory and copies and
-/// no time. A copy of the pictures alone would be 75 MB a tick, and one of the map 200 KB. What is left is 1.6 MB for these 302
-/// entities and 3,000 functions, and more than that should be possible to share.
+/// The pictures, the map and the scripts are there once, however many ticks the history has. This counts memory and copies, and
+/// time only where it is about many seconds. A copy of the pictures alone would be 75 MB a tick, and one of the map 200 KB.
+/// What is left is 1.6 MB for these 302 entities and 3,000 functions, and more than that should be possible to share.
 #[test]
 fn the_history_has_no_copies_of_what_stays_the_same() {
     let still = (0..300).map(|n| {
@@ -917,8 +917,11 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
     }
     assert_eq!(game.host.programs_in_history(), 1);
 
-    // Nothing has to go to the graphics card again either.
+    // Nothing has to go to the graphics card again either. The ticks up to the next whole state are compared with it, and with
+    // all the pictures written out that alone took 40 seconds here.
+    let clock = std::time::Instant::now();
     game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert!(clock.elapsed().as_secs() < 15, "going back took {:?}", clock.elapsed());
     assert_eq!(texture(&game, "S7"), before);
     assert_eq!(game.world.transform(game.entity("Probe")).unwrap().position.x, 5.0);
     let map = game.world.get::<TileMapComponent>(game.entity("Cave")).unwrap().map().unwrap();

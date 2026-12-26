@@ -114,6 +114,8 @@ mod platform;
 pub mod popouts;
 pub mod presentation;
 mod refused;
+#[cfg(feature = "nanite")]
+pub mod rig3d;
 pub mod scene2d;
 #[cfg(feature = "nanite")]
 pub mod scene3d;

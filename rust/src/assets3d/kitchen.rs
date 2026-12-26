@@ -23,7 +23,7 @@ use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
-use crate::components3d::GroundPaint;
+use crate::components3d::{Anatomy, GroundPaint};
 use crate::desktop::PlatformPaths;
 use crate::render3d::LightStore;
 use crate::render3d::nanite::brick::{Holes, brick_version};
@@ -32,6 +32,7 @@ use crate::render3d::nanite::mesh3d::import::{
     PackedMaterial,
 };
 use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
+use crate::rig3d::{self, RigFile};
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
 use crate::render3d::nanite::page::StreamedMesh;
@@ -154,6 +155,9 @@ struct Record {
     materials: Vec<Option<ImportedMaterial>>,
     textures: Vec<RecordedTexture>,
     warnings: Vec<String>,
+    /// The text of the file beside the model with what somebody changed about its rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rig: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -414,8 +418,9 @@ impl Kitchen {
         let (mesh, file) = open(file.clone()).or_else(|| open(self.mend(&file, || {})?))?;
         count(&self.counts.hits);
         let mender = self.mender(|_, _| {});
+        let rig_file = packed.rig_file();
         let textures = packed.textures.into_iter().map(|texture| self.packed_texture(texture, &mender)).collect();
-        Some(self.serve(packed.mesh, file, mesh, packed.materials, textures, vec![], &mender))
+        Some(CookedMesh { rig_file, ..self.serve(packed.mesh, file, mesh, packed.materials, textures, vec![], &mender) })
     }
 
     fn packed_texture(&self, texture: PackedTexture, mender: &Mender) -> TextureFile {
@@ -628,15 +633,20 @@ impl Kitchen {
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
         // The clips that it takes from other files. A part doesn't move.
         let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
+        // What somebody changed about its rig.
+        let rig = part.is_none().then(|| rig3d::file_of(&name)).filter(|file| reader.content(file).is_some());
         let record_file_of = |content: CookId| {
             let key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(name.as_bytes()).part(&content.0);
             let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
+            let key = if rig.is_some() { key.part(b"rig").number(rig3d::RIGGED) } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
-        // A list that was written after the model was cooked.
-        let recorded = recorded.filter(|(record, _)| list.as_ref().is_none_or(|list| record.files.iter().any(|(file, _)| file == list)));
+        // A list or a rig that was written after the model was cooked.
+        let recorded = recorded.filter(|(record, _)| {
+            [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
+        });
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -644,6 +654,7 @@ impl Kitchen {
         live.check()?;
         let refuse = |message| import_failure(ImportError::Damaged { name: name.clone(), message });
         let (record_file, files, mut model, mesh, slots, textures);
+        let mut rig_file = RigFile::default();
         if let Some(part) = part {
             let (opened, cooked) = self.open_part(&file, &name, part, live, jobs)?;
             count(&self.counts.imported);
@@ -677,11 +688,17 @@ impl Kitchen {
             count(&self.counts.imported);
             model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
-            let hung = horizon_motion::hang_together(&mut model);
+            if let Some(file) = &rig {
+                match rig3d::read_beside(file, &reader) {
+                    Ok(read) => rig_file = read,
+                    Err(message) => model.warnings.push(format!("{file}: {message}. The model goes by what the engine finds.")),
+                }
+            }
+            let hung = horizon_motion::hang_together(&mut model, &rig_file.bones);
             model.warnings.extend(hung);
-            model.warnings.extend(horizon_motion::known_by_place(&model));
+            model.warnings.extend(horizon_motion::known_by_place(&model, &rig_file.bones));
             if let Some(list) = &list {
-                clips::add_clips(&mut model, list, &reader);
+                clips::add_clips(&mut model, &rig_file, list, &reader);
             }
             live.check()?;
             live.report(IMPORTED);
@@ -709,7 +726,12 @@ impl Kitchen {
         let source = name.rsplit('/').next().unwrap_or_default();
         let seen_through = SeenThrough::of(&materials, &textures);
         let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
-        let record = Record { files, mesh: id, materials, textures, warnings };
+        // How large its bones are is only known now, and one without a size has no collider.
+        if let (Some(file), Some(rig)) = (&rig, cooked.rig()) {
+            warnings.extend(rig_file.check(rig, &Anatomy::with(rig, &rig_file)).into_iter().map(|said| format!("{file}: {said}")));
+        }
+        let rig = (!rig_file.is_empty()).then(|| rig_file.write().ok()).flatten();
+        let record = Record { files, mesh: id, materials, textures, warnings, rig };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, cooked, mender))
@@ -1013,6 +1035,7 @@ impl Kitchen {
             mesh: Arc::new(cooked),
             textures: [].into(),
             warnings: [].into(),
+            rig_file: None,
         })
     }
 
@@ -1031,7 +1054,9 @@ impl Kitchen {
 
     fn serve_record(&self, record: Record, mesh: StreamedMesh, mender: &Mender) -> CookedMesh {
         let textures = record.textures.into_iter().map(|texture| self.texture_file(texture, mender)).collect();
-        self.serve(record.mesh, self.mesh_file(record.mesh), mesh, record.materials, textures, record.warnings, mender)
+        let rig_file = record.rig.and_then(|text| RigFile::read(&text).ok()).map(Arc::new);
+        let served = self.serve(record.mesh, self.mesh_file(record.mesh), mesh, record.materials, textures, record.warnings, mender);
+        CookedMesh { rig_file, ..served }
     }
 
     #[expect(clippy::too_many_arguments, reason = "they are the fields of what it returns")]

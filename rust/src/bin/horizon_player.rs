@@ -789,9 +789,10 @@ fn handle_time_travel(
 }
 
 /// Lets saved scripts that have been compiled take the place of those that run, and says how that went. A game that is
-/// paused has no ticks that would do it.
+/// paused has no ticks that would do it. With `once` saves that were compiled together get one answer, for a person who reads
+/// them. An editor waits for each.
 #[cfg(feature = "scripting")]
-fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessage> {
+fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost, once: bool) -> Vec<BridgeMessage> {
     if host.is_reloading() {
         if let Some(world) = engine.scenes.world_mut() {
             host.finish_reloads(world);
@@ -811,7 +812,7 @@ fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessa
             diagnostics: None,
         })
     };
-    host.take_reloaded().into_iter().map(told).collect()
+    host.take_reloaded().into_iter().filter(|done| done.is_last || !once).map(told).collect()
 }
 
 /// Holds the game at the first moment of a scene until its models are there. Nothing collides with a model before that,
@@ -1235,10 +1236,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 }
                 host.take_debug_messages()
             });
-            let saved = host_rc.clone();
+            let (saved, once) = (host_rc.clone(), options.watch);
             let local = local.with_news(move |engine| {
                 let mut host = saved.borrow_mut();
-                let mut news = reloaded(engine, &mut host);
+                let mut news = reloaded(engine, &mut host, once);
                 if host.take_states_news() {
                     let mut state = states_json(&host);
                     // Not the answer to anything.

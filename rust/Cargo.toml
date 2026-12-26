@@ -83,6 +83,17 @@ opt-level = 2
 [profile.dev.package.hidl-runtime]
 opt-level = 1
 
+[profile.dev.package.hidl-native]
+opt-level = 1
+
+# The physics in 3D, which the tests of the history replay a hundred thousand ticks of. Measured on
+# `a_figure_that_falls_is_as_it_was_in_every_tick`, 72 s in place of more than 110.
+[profile.dev.package.rapier3d]
+opt-level = 2
+
+[profile.dev.package.parry3d]
+opt-level = 2
+
 [profile.dev.package.cranelift-codegen]
 opt-level = 2
 
