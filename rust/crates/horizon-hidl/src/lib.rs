@@ -100,6 +100,7 @@ mod data;
 mod declared;
 mod docs;
 mod document;
+pub mod documents;
 mod host;
 mod interop;
 mod interp;

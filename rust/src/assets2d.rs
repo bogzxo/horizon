@@ -89,4 +89,6 @@ pub use scope::SceneAssets;
 pub use serialize::Captured;
 pub use sheets::{SpriteSheet2D, SpriteView};
 pub use spawn_point::SpawnPoint2D;
+#[cfg(feature = "gameplay")]
+pub(crate) use store::hor_files;
 pub use store::{Assets2D, MAX_ASSET_BYTES, MAX_STRIP_SIZE, ReleaseReport};

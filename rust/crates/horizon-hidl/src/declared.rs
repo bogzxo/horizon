@@ -26,7 +26,7 @@ pub fn read_declarations(name: &str, text: &str) -> Result<Vec<(String, Value)>,
         return Err(at(text, first.span, first.message.clone()));
     }
     let Some(data) = data else { return Ok(Vec::new()) };
-    let entries = object(text, &data.entries)?;
+    let entries = object(text, &data.entries, false)?;
     // A file without the object around them has its parts beside each other.
     match data.kind_span.text(text) == Some(name) {
         true => Ok(vec![(name.to_owned(), Value::Object(entries))]),
@@ -34,26 +34,25 @@ pub fn read_declarations(name: &str, text: &str) -> Result<Vec<(String, Value)>,
     }
 }
 
-fn at(text: &str, span: Span, message: String) -> DataError {
+/// `message` with the place of `span`.
+pub(crate) fn at(text: &str, span: Span, message: String) -> DataError {
     let (line, column) = position(text, span.start);
     let length = span.text(text).and_then(|part| part.lines().next()).map_or(1, |part| part.chars().count().max(1));
     DataError { message, line, column, length }
 }
 
-fn object(text: &str, entries: &[Entry]) -> Result<Vec<(String, Value)>, DataError> {
-    entries.iter().map(|entry| Ok((entry.key.to_string(), value(text, &entry.item)?))).collect()
+fn object(text: &str, entries: &[Entry], has_names: bool) -> Result<Vec<(String, Value)>, DataError> {
+    entries.iter().map(|entry| Ok((entry.key.to_string(), value(text, &entry.item, has_names)?))).collect()
 }
 
-fn list(text: &str, items: &[Item]) -> Result<Vec<Value>, DataError> {
-    items.iter().map(|item| value(text, item)).collect()
-}
-
-fn value(text: &str, item: &Item) -> Result<Value, DataError> {
+/// `has_names` says that a name such as `ranged` can stand for a value and is a text then.
+pub(crate) fn value(text: &str, item: &Item, has_names: bool) -> Result<Value, DataError> {
     let wrong = |message: String| Err(at(text, item.span, message));
     Ok(match &item.value {
         Written::Null => Value::Null,
         Written::Bool(is) => Value::Bool(*is),
         Written::Text(written) => Value::String(written.clone()),
+        Written::Number(number) if !number.value().is_finite() => return wrong("This number is too large".to_owned()),
         Written::Number(number) if number.unit.is_empty() => Value::Number(number.value()),
         Written::Number(number) => match Unit::of(number.unit) {
             Some(unit) => Value::Measure(number.value(), unit),
@@ -61,7 +60,7 @@ fn value(text: &str, item: &Item) -> Result<Value, DataError> {
         },
         Written::Vector(items) => {
             let number = |item: &Item| match item.value {
-                Written::Number(number) if number.unit.is_empty() => Some(number.value() as f32),
+                Written::Number(number) if number.unit.is_empty() => Some(number.value() as f32).filter(|number| number.is_finite()),
                 _ => None,
             };
             match items.iter().map(number).collect::<Option<Vec<f32>>>() {
@@ -69,8 +68,9 @@ fn value(text: &str, item: &Item) -> Result<Value, DataError> {
                 _ => return wrong("A vector is made of two to four numbers".to_owned()),
             }
         }
-        Written::List(items) => Value::Array(list(text, items)?),
-        Written::Block(entries) => Value::Object(object(text, entries)?),
+        Written::List(items) => Value::Array(items.iter().map(|item| value(text, item, has_names)).collect::<Result<_, _>>()?),
+        Written::Block(entries) => Value::Object(object(text, entries, has_names)?),
+        Written::Name(name) if has_names => Value::String((*name).to_owned()),
         Written::Name(name) => return wrong(format!("A text stands in quotes, \"{name}\"")),
     })
 }
