@@ -2327,6 +2327,8 @@ impl TerminalWidget {
                         if reporting_mouse {
                             let cell = self.cell_at(bounds, pos);
                             self.report(2, cell, mods, true, false);
+                        } else if self.right_click_opens_menu(pos) {
+                            // The host shows it, with an entry to copy.
                         } else if self.selection.has {
                             // As Windows Terminal does: a right click copies a selection
                             ctx.copy_text(self.selected_text());
@@ -3993,6 +3995,29 @@ mod tests {
         );
         assert_eq!(c.take_clipboard().as_deref(), Some("abc"));
         assert!(!w.has_selection());
+    }
+
+    #[test]
+    fn a_right_click_asks_the_host_for_its_menu_unless_it_copies_and_pastes() {
+        let mut w = TerminalWidget::test_grid(20, 3);
+        let menus = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = menus.clone();
+        w.set_on_menu(move |at| kept.borrow_mut().push(at));
+        w.feed_str("abc");
+        w.select((0, 0), (2, 0));
+        let b = bounds_for(&w, 20, 3);
+        let at = point(&w, b, 1, 0);
+        let press = |w: &mut TerminalWidget| {
+            let mut c = ctx(b, true);
+            w.event(&mut c, &timed(1.0, pointer(Phase::Down, at, MouseButton::Right), at));
+            c.take_clipboard()
+        };
+        assert_eq!(press(&mut w), None);
+        assert!(w.has_selection(), "the menu copies it");
+        assert_eq!(*menus.borrow(), [at]);
+        w.set_right_click_pastes(true);
+        assert_eq!(press(&mut w).as_deref(), Some("abc"));
+        assert_eq!(menus.borrow().len(), 1);
     }
 
     #[test]

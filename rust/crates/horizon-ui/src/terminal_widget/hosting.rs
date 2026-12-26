@@ -18,6 +18,7 @@ pub(super) struct Hosting {
     pub(super) exists: Option<Box<dyn Fn(&str) -> bool>>,
     on_lines: Option<Box<dyn FnMut(&str)>>,
     on_right_click: Option<Box<dyn FnMut()>>,
+    on_menu: Option<Box<dyn FnMut(Vec2)>>,
     pub(super) asks_before_lines: bool,
     pub(super) right_click_pastes: bool,
     reader: Option<(ProblemReader, Box<dyn FnMut(Problem)>)>,
@@ -74,6 +75,17 @@ impl TerminalWidget {
     }
     pub fn set_right_click_pastes(&mut self, pastes: bool) {
         self.hosting.right_click_pastes = pastes;
+    }
+    /// Called with the place of a right click, for the host to show a menu there. With
+    /// [`set_right_click_pastes`](Self::set_right_click_pastes) a right click copies and pastes instead.
+    pub fn set_on_menu(&mut self, callback: impl FnMut(Vec2) + 'static) {
+        self.hosting.on_menu = Some(Box::new(callback));
+    }
+    pub(super) fn right_click_opens_menu(&mut self, at: Vec2) -> bool {
+        if self.hosting.right_click_pastes {
+            return false;
+        }
+        self.hosting.on_menu.as_mut().map(|callback| callback(at)).is_some()
     }
     pub(super) fn right_click_without_selection(&mut self) {
         if self.hosting.right_click_pastes
