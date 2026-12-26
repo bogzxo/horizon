@@ -433,7 +433,7 @@ fn locomotion() -> ComponentType<Locomotion3D> {
         walk_back = str::to_owned, step_left = str::to_owned, step_right = str::to_owned,
         crouch = str::to_owned, crouch_walk = str::to_owned, jump = str::to_owned, fall = str::to_owned
     );
-    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: crouching;)
+    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: trips, crouching;)
 }
 
 fn joint() -> ComponentType<Joint3D> {

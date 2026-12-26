@@ -43,13 +43,14 @@ pub(super) struct Held {
 /// Belongs to an [`Animator3D`](super::super::Animator3D). All of it is in the space of the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(in crate::components3d) struct Bearing {
-    pub(super) joints: Joints,
+    /// `None` for one without two legs, of which only the limbs that are hit give way.
+    pub(super) joints: Option<Joints>,
     /// Now, and one tick before.
     pub(super) now: Stance,
     pub(super) before: Stance,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Stance {
     /// Radians by which the legs are turned to the left, and the trunk back over them.
     pub legs: f32,
@@ -61,6 +62,14 @@ pub(super) struct Stance {
     /// Both feet, and how much they are held there.
     pub feet: Option<[Held; 2]>,
     pub held: f32,
+    /// Joints that give way because something hit them, and how they are turned, as an axis with the angle for its length.
+    pub gives: Vec<(u32, Vec3)>,
+}
+
+impl Stance {
+    fn turned(&self, joint: u32) -> Option<Vec3> {
+        self.gives.iter().find(|gives| gives.0 == joint).map(|gives| gives.1)
+    }
 }
 
 impl Bearing {
@@ -71,8 +80,18 @@ impl Bearing {
     /// Puts it into a pose. `places` and `moved` are room to be used again.
     pub fn apply(&self, rig: &Rig, alpha: f32, (pose, places): (&mut Pose, &mut Vec<glam::Affine3A>), moved: &mut Vec<bool>) {
         let Self { joints, now, before } = self;
+        if pose.len() != rig.joints.len() {
+            return;
+        }
+        // One that only now or only a tick before is turned comes from its place, or goes there.
+        let gone = before.gives.iter().filter(|gives| now.turned(gives.0).is_none());
+        for (joint, _) in now.gives.iter().chain(gone) {
+            let [was, is] = [before, now].map(|stance| stance.turned(*joint).unwrap_or_default());
+            turn_joint(rig, pose, *joint as usize, Quat::from_scaled_axis(was.lerp(is, alpha)));
+        }
+        let Some(joints) = joints else { return };
         let ends = joints.legs.map(|leg| leg.end() as usize);
-        if pose.len() != rig.joints.len() || ends.into_iter().chain([joints.hips as usize]).any(|joint| joint >= pose.len()) {
+        if ends.into_iter().chain([joints.hips as usize]).any(|joint| joint >= pose.len()) {
             return;
         }
         let between = |of: fn(&Stance) -> f32| of(before) + (of(now) - of(before)) * alpha;

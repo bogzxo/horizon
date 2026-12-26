@@ -4,6 +4,7 @@
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
 use super::balance::Stature;
+use super::trips::SLOWEST;
 use super::{Known, Locomotion3D, Push, What, along, angle, flat, is_limp, known_of, model_of, toward};
 use crate::components3d::{Ragdoll3D, RagdollState3D};
 use crate::physics3d::{CharacterBody3D, CharacterState3D, Physics3D};
@@ -82,6 +83,11 @@ impl Body {
         let skill = if ordered { balance.max(0.5) } else { balance };
         (leg > 0.01).then_some(Stature { leg, gravity: self.gravity, skill, front: self.front })
     }
+}
+
+/// What somebody weighs, in kilograms.
+pub(super) fn mass_of(world: &World, model: Option<EntityId>) -> f32 {
+    model.and_then(|model| world.get::<Ragdoll3D>(model)).map_or(MASS, |ragdoll| ragdoll.mass.max(0.1))
 }
 
 /// Lets the model go limp. `false` for one that can't.
@@ -221,8 +227,8 @@ fn turn(world: &mut World, id: EntityId, by: f32) {
 fn lies(world: &mut World, model: EntityId, state: RagdollState3D, own: &mut Locomotion3D) -> Option<bool> {
     let ragdoll = world.get_mut::<Ragdoll3D>(model)?;
     for push in own.now.pushes.drain(..) {
-        if let Push::Impulse(impulse) = push {
-            ragdoll.apply_impulse(impulse, None);
+        if let Push::Impulse(impulse, at) = push {
+            ragdoll.apply_impulse(impulse, at);
         }
     }
     match own.now.order.as_ref()?.what {
@@ -246,21 +252,36 @@ fn pushed(
     if own.now.pushes.is_empty() {
         return false;
     }
-    let mass = model.and_then(|model| world.get::<Ragdoll3D>(model)).map_or(MASS, |ragdoll| ragdoll.mass.max(0.1));
+    let mass = mass_of(world, model);
     let stature = body.stature(own, known);
     let mut falls_over = false;
+    let mut thrown = None;
     for push in std::mem::take(&mut own.now.pushes) {
         let by = match (push, &stature) {
             (Push::Falls, _) => {
                 falls_over = true;
                 continue;
             }
-            (Push::Impulse(impulse), _) => flat(impulse) / mass,
+            (Push::Impulse(impulse, at), _) => {
+                if let Some((model, known)) = model.zip(known) {
+                    own.is_hit(world, (model, body, known), impulse / mass, at);
+                }
+                thrown = Some((impulse, at));
+                flat(impulse) / mass
+            }
             (Push::Stumble { toward, strength }, Some(stature)) => {
                 let toward = flat(toward).normalize_or(body.front);
                 toward * stature.catches(toward) * (0.35 + 0.6 * strength)
             }
-            (Push::Stumble { .. }, None) => continue,
+            (Push::Trip(_), Some(stature)) if own.now.velocity.length() > SLOWEST * stature.fast() => {
+                own.trips_over(stature, 0.0, true);
+                continue;
+            }
+            (Push::Trip(toward), Some(stature)) => {
+                let toward = flat(toward.unwrap_or_default()).normalize_or(body.front);
+                toward * stature.catches(toward) * 0.8
+            }
+            (Push::Stumble { .. } | Push::Trip(_), None) => continue,
         };
         if !on_floor {
             *velocity += along(by);
@@ -283,6 +304,12 @@ fn pushed(
     if falls_over && falls(world, model) {
         let carried = if own.now.lost.is_lost { own.now.lost.velocity } else { flat(*velocity) + own.now.swept };
         *velocity = along(carried).with_y(velocity.y);
+        // One without legs that anybody knows is taken as it is, so the last push has moved nothing yet.
+        if let Some((impulse, at)) = thrown.filter(|_| stature.is_none())
+            && let Some(ragdoll) = model.and_then(|model| world.get_mut::<Ragdoll3D>(model))
+        {
+            ragdoll.apply_impulse(impulse, at);
+        }
         return true;
     }
     false

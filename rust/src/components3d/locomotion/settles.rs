@@ -6,11 +6,12 @@ use horizon_motion::Role;
 
 use super::balance::{Next, Stature, swings};
 use super::bearing::{Bearing, Held, Joints, Stance, ankles};
-use super::drives::{Body, falls};
+use super::drives::{Body, falls, mass_of};
+use super::trips::{SLOWEST, Toes, feet_at};
 use super::{Foot, Known, Locomotion3D, Swing, What, flat, is_limp, known_of, model_of};
 use crate::components3d::animator::Stride;
 use crate::components3d::limbs::smooth;
-use crate::components3d::{Animator3D, Poses};
+use crate::components3d::{Animator3D, Poses, Ragdoll3D};
 use crate::physics3d::CharacterBody3D;
 use crate::render3d::nanite::mesh3d::rig::turn_of;
 use crate::scene::{EntityId, World};
@@ -41,6 +42,10 @@ const LETS_GO: f32 = 0.15;
 /// the trunk follows, by the second.
 const LEANS: [f32; 2] = [0.55, 0.45];
 const FOLLOWS: f32 = 11.0;
+/// Seconds after which somebody who runs on has straightened up by two thirds.
+const STRAIGHTENS: f32 = 0.35;
+/// How much of the speed of a runner a foot takes away from the leg that gets stuck, and of the whole body in a fall.
+const STUCK: [f32; 2] = [0.04, 0.12];
 /// Radians by which they hold out their arms at most, how far they have to be off for all of it, and how quickly.
 const ARMS: f32 = 0.75;
 const ALL_OF_IT: f32 = 0.6;
@@ -86,7 +91,11 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
 
     let stature = body.stature(own, Some(&known));
     let joints = known.joints.as_ref();
+    let mut stance = Stance::default();
     if let (Some(joints), Some(stature)) = (joints, stature) {
+        if own.meets_something(world, (id, model), (&body, &stature, &known), !plays && on_floor, dt) {
+            return None;
+        }
         let is_lost = own.now.lost.is_lost;
         let turns = stands && on_floor && (own.now.turns.abs() > 0.05 || own.now.feet.is_some());
         let mut clips = None;
@@ -115,11 +124,14 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
             _ => {}
         }
         own.leans(&stature, dt);
-        let stance = own.stance(&body, clips);
-        world.get_mut::<Animator3D>(model)?.bears(joints, stance);
+        stance = own.stance(&body, clips);
     }
+    own.now.hits.go_on(dt);
+    stance.gives.extend(own.now.hits.turned());
+    world.get_mut::<Animator3D>(model)?.bears(joints, stance);
     // Nothing threw it off its feet, as nobody knows its legs.
-    if own.is_ordered(&What::Stumble) && !own.now.lost.is_lost && own.now.pushes.is_empty() {
+    if own.is_ordered(&What::Stumble) && !own.is_stumbling() && own.now.pushes.is_empty() {
+        own.now.slows = true;
         ended = ended.or(Some(joints.is_some()));
     }
     ended
@@ -131,6 +143,7 @@ impl super::Now {
         (self.lost, self.swept, self.turns, self.legs) = Default::default();
         (self.lean, self.arms, self.feet, self.held) = Default::default();
         (self.aloft, self.slows) = (0.0, false);
+        (self.hits, self.toes, self.wary, self.bent) = Default::default();
     }
 }
 
@@ -317,10 +330,50 @@ impl Locomotion3D {
         next
     }
 
+    /// Looks whether a foot runs against something. Gives whether they fall over that.
+    fn meets_something(
+        &mut self,
+        world: &mut World,
+        (id, model): (EntityId, EntityId),
+        (body, stature, known): (&Body, &Stature, &Known),
+        walks: bool,
+        dt: f32,
+    ) -> bool {
+        let now = &mut self.now;
+        now.wary = (now.wary - dt).max(0.0);
+        let velocity = now.velocity;
+        let looks = self.trips && walks && !now.lost.is_lost && now.wary <= 0.0 && velocity.length() > SLOWEST * stature.fast();
+        let feet = world.get::<Animator3D>(model).filter(|_| looks).and_then(|animator| feet_at(animator, known, &body.matrix));
+        let Some(feet) = feet else {
+            now.toes = Toes::default();
+            return false;
+        };
+        let mass = mass_of(world, Some(model));
+        let Some(meets) = now.toes.go_on(world, (id, body, stature, mass), feet, velocity, dt) else { return false };
+        let stops = super::along(-velocity);
+        self.is_hit(world, (model, body, known), stops * STUCK[0], Some(meets.ankle));
+        if !self.trips_over(stature, meets.high, false) || !falls(world, Some(model)) {
+            return false;
+        }
+        // The foot stays behind, and the body goes over it.
+        if let Some(ragdoll) = world.get_mut::<Ragdoll3D>(model) {
+            ragdoll.apply_impulse(stops * STUCK[1] * mass, Some(meets.ankle));
+        }
+        true
+    }
+
     /// The trunk goes along with the body that falls, and the arms go out.
     fn leans(&mut self, stature: &Stature, dt: f32) {
         let now = &mut self.now;
-        let off = if now.lost.is_lost { now.lost.off } else { now.swept / stature.fast().max(1.0e-3) };
+        now.bent *= (-dt / STRAIGHTENS).exp();
+        if now.bent.length() < 0.03 || now.lost.is_lost {
+            now.bent = Vec2::ZERO;
+        }
+        let off = match now.lost.is_lost {
+            true => now.lost.off,
+            false if now.bent != Vec2::ZERO => now.bent,
+            false => now.swept / stature.fast().max(1.0e-3),
+        };
         let far = off.length();
         let goal = Vec3::Y.cross(super::along(off.normalize_or_zero())) * (far * LEANS[0]).min(LEANS[1]);
         let [lean, speed] = &mut now.lean;
@@ -355,20 +408,21 @@ impl Locomotion3D {
             arms: now.arms,
             feet,
             held: if feet.is_some() { smooth(now.held) } else { 0.0 },
+            gives: vec![],
         }
     }
 }
 
 impl Animator3D {
     /// Takes the stance of this tick.
-    fn bears(&mut self, joints: &Joints, stance: Stance) {
+    fn bears(&mut self, joints: Option<&Joints>, stance: Stance) {
         match self.bearing_mut() {
-            Some(bearing) if bearing.joints == *joints => {
+            Some(bearing) if bearing.joints.as_ref() == joints => {
                 bearing.before = std::mem::replace(&mut bearing.now, stance);
             }
             bearing => {
                 if stance != Stance::default() {
-                    *bearing = Some(Bearing { joints: joints.clone(), now: stance, before: stance });
+                    *bearing = Some(Bearing { joints: joints.cloned(), before: Stance::default(), now: stance });
                 }
             }
         }

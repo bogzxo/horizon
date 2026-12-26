@@ -5,7 +5,7 @@ use glam::{Affine3A, Quat, Vec2, Vec3};
 use super::*;
 use crate::assets3d::AssetPath;
 use crate::components3d::{Poses, provide_rig, somebody_for_tests};
-use crate::physics3d::{CharacterBody3D, Collider3D, ColliderShape3D};
+use crate::physics3d::{CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D};
 use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Keys, Track};
 use crate::scene::{Spatial, Transform3D};
 
@@ -278,7 +278,7 @@ fn a_turn_takes_the_time_it_is_given() {
 fn pushed(impulse: Vec3, skill: f32) -> (usize, bool, f32) {
     let (mut world, hero, figure) = world();
     own(&mut world, hero).balance = skill;
-    own(&mut world, hero).apply_impulse(impulse);
+    own(&mut world, hero).apply_impulse(impulse, None);
     let (mut swung, mut steps) = ([false; 2], 0);
     for _ in 0..240 {
         world.fixed_update(TICK);
@@ -370,7 +370,131 @@ fn somebody_without_legs_or_model_does_what_it_can() {
     world.destroy(figure);
     let number = own(&mut world, hero).walk_to(Vec3::X * 2.0, None, None);
     assert_eq!(wait(&mut world, hero, number, 300, |_| {}).0, Some(true));
-    own(&mut world, hero).apply_impulse(Vec3::X * 500.0);
+    own(&mut world, hero).apply_impulse(Vec3::X * 500.0, None);
     let number = own(&mut world, hero).fall();
     assert_eq!(wait(&mut world, hero, number, 3, |_| {}).0, Some(false), "nothing of it can fall");
+}
+
+fn block(world: &mut World, at: Vec3, size: Vec3) -> EntityId {
+    let block = world.spawn("block");
+    world.set_spatial(block, Spatial::D3(Transform3D::at(at)));
+    world.add(block, Collider3D { size, ..Default::default() });
+    block
+}
+
+/// Goes ahead at a speed for so many ticks. Gives whether it stumbled, and whether it fell.
+fn goes(world: &mut World, (hero, figure): (EntityId, EntityId), speed: f32, ticks: usize) -> (bool, bool) {
+    own(world, hero).run_speed = speed;
+    own(world, hero).run_to(Vec3::NEG_Z * 40.0, None, None);
+    let mut stumbled = false;
+    for _ in 0..ticks {
+        world.fixed_update(TICK);
+        stumbled |= own(world, hero).is_stumbling();
+        if world.get::<Ragdoll3D>(figure).unwrap().active {
+            return (stumbled, true);
+        }
+    }
+    (stumbled, false)
+}
+
+#[test]
+fn somebody_who_walks_trips_over_what_lies_around_and_catches_themselves() {
+    for (trips, kilograms, stumbles) in [(true, 12.0, true), (true, 0.5, false), (false, 12.0, false)] {
+        let (mut world, hero, figure) = world();
+        own(&mut world, hero).trips = trips;
+        let crate_ = block(&mut world, Vec3::new(0.0, 0.13, -2.5), Vec3::new(1.2, 0.26, 0.3));
+        world.add(crate_, RigidBody3D { mass: Some(kilograms), ..Default::default() });
+        let (stumbled, fell) = goes(&mut world, (hero, figure), 1.4, 240);
+        assert_eq!((stumbled, fell), (stumbles, false), "over {kilograms} kg, with `trips` {trips}");
+    }
+}
+
+#[test]
+fn a_kerb_catches_some_who_run_and_nobody_who_walks() {
+    // A foot is over the edge or not, so it goes by where they come from.
+    let over = |speed: f32, high: f32, skill: f32| {
+        let ways = (0..12).map(|begins| {
+            let (mut world, hero, figure) = world();
+            (own(&mut world, hero).trips, own(&mut world, hero).balance) = (true, skill);
+            block(&mut world, Vec3::new(0.0, high * 0.5, -10.0 - begins as f32 * 0.1), Vec3::new(8.0, high, 10.0));
+            goes(&mut world, (hero, figure), speed, (420.0 / speed) as usize)
+        });
+        ways.fold((0, 0), |all, (stumbled, fell)| (all.0 + usize::from(stumbled || fell), all.1 + usize::from(fell)))
+    };
+    assert_eq!(over(1.4, 0.12, 0.5), (0, 0), "a walk");
+    let (tripped, fell) = over(3.6, 0.12, 0.5);
+    assert!((1..10).contains(&tripped) && fell == 0, "of 12 who run {tripped} tripped and {fell} fell");
+    let (tripped, fell) = over(3.6, 0.12, 0.0);
+    assert!(tripped > 0 && fell == tripped, "without any skill {tripped} tripped and {fell} fell");
+}
+
+#[test]
+fn stairs_trip_nobody() {
+    for begins in 0..8 {
+        let (mut world, hero, figure) = world();
+        own(&mut world, hero).trips = true;
+        for step in 0..8 {
+            let (high, front) = (0.16 * (step + 1) as f32, -3.0 - begins as f32 * 0.13 - 0.3 * step as f32);
+            block(&mut world, Vec3::new(0.0, high * 0.5, front - 5.0), Vec3::new(4.0, high, 10.0));
+        }
+        let (stumbled, fell) = goes(&mut world, (hero, figure), 3.6, 150);
+        assert!(!stumbled && !fell, "from {begins}");
+        assert!(at(&world, hero).y > 1.0, "it has come to {}", at(&world, hero));
+    }
+}
+
+#[test]
+fn an_ordered_trip_goes_on_as_fast_as_somebody_was() {
+    for (speed, runs) in [(0.0, false), (1.4, false), (3.6, true)] {
+        let (mut world, hero, figure) = world();
+        if speed > 0.0 {
+            goes(&mut world, (hero, figure), speed, 60);
+        }
+        let began = at(&world, hero);
+        let number = own(&mut world, hero).trip(None);
+        let mut bent = false;
+        let (ended, ticks) = wait(&mut world, hero, number, 400, |world| bent |= own(world, hero).now.bent != Vec2::ZERO);
+        assert_eq!((ended, bent), (Some(true), runs), "at {speed} m/s after {ticks} ticks");
+        assert!((15..300).contains(&ticks), "at {speed} m/s it took {ticks} ticks");
+        let went = flat(at(&world, hero) - began);
+        assert!(went.y < -0.05 && went.x.abs() < 0.3, "at {speed} m/s it went {went}");
+        assert!(!world.get::<Ragdoll3D>(figure).unwrap().active);
+    }
+}
+
+#[test]
+fn a_limb_gives_way_where_it_is_hit_and_the_figure_walks_on() {
+    let (mut world, hero, figure) = world();
+    let rig = rig();
+    // Where a joint is, seen from the figure, with all that is done to the clips and without it.
+    let joint = |world: &World, name: &str| {
+        let joint = rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+        let mut animator = world.get::<Animator3D>(figure).unwrap().clone();
+        let mut made = Poses::default();
+        animator.pose(&rig, 1.0, &mut made);
+        let with = rig.joints_of(&made.pose)[joint].translation;
+        *animator.bearing_mut() = None;
+        animator.pose(&rig, 1.0, &mut made);
+        Vec3::from(with - rig.joints_of(&made.pose)[joint].translation)
+    };
+    let number = own(&mut world, hero).walk_to(Vec3::NEG_Z * 4.0, None, None);
+    go_on(&mut world, 40);
+    assert!(joint(&world, ":LeftHand").length() < 1.0e-3);
+    // A blow from ahead on the left shoulder.
+    let shoulder = at(&world, hero) + Vec3::new(-0.2, 1.42, -0.1);
+    own(&mut world, hero).apply_impulse(Vec3::Z * 25.0, Some(shoulder));
+    let (mut most, mut other) = (Vec3::ZERO, 0.0f32);
+    for _ in 0..12 {
+        go_on(&mut world, 1);
+        let now = joint(&world, ":LeftHand");
+        if now.length() > most.length() {
+            most = now;
+        }
+        other = other.max(joint(&world, ":RightFoot").length());
+    }
+    assert!(most.z.abs() > 0.02 && most.length() < 0.6, "the hand gave way by {most}");
+    assert!(other < 0.02, "the other foot by {other}");
+    let (ended, _) = wait(&mut world, hero, number, 400, |_| {});
+    assert_eq!(ended, Some(true));
+    assert!(joint(&world, ":LeftHand").length() < 1.0e-3, "it is back");
 }

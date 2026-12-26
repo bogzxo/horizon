@@ -18,14 +18,18 @@ mod balance;
 mod bearing;
 mod drives;
 mod gaits;
+mod hits;
 mod settles;
 #[cfg(test)]
 mod tests;
+mod trips;
 
 use balance::Balance;
 pub(super) use bearing::Bearing;
 use bearing::Joints;
 use gaits::{For, Gait, Gaits};
+use hits::Hits;
+use trips::Toes;
 
 /// A model without legs that anybody knows walks and runs at these speeds, in units of the model a second.
 const GUESSED: [f32; 3] = [1.5, 4.5, 7.5];
@@ -72,6 +76,9 @@ pub struct Locomotion3D {
     pub turn_speed: f32,
     /// How sure-footed it is when something pushes it, from 0 for somebody who falls as soon as a step is needed, to 1.
     pub balance: f32,
+    /// Whether it trips over loose things in its way, and when it is faster than a walk also over the edge of a kerb. Never on
+    /// stairs and slopes.
+    pub trips: bool,
     /// Whether it stands and walks crouched.
     pub crouching: bool,
     /// The places in the world that the body and the head alone are turned to.
@@ -100,6 +107,7 @@ impl Default for Locomotion3D {
             acceleration: 10.0,
             turn_speed: 540.0,
             balance: 0.5,
+            trips: false,
             crouching: false,
             facing: None,
             looks: None,
@@ -143,14 +151,23 @@ struct Now {
     /// Both feet, for somebody whose clips don't move them, and how much they are held.
     feet: Option<[Foot; 2]>,
     held: f32,
+    /// Limbs that give way because something hit them.
+    hits: Hits,
+    /// Its feet on their way, for what they run against, and seconds until it can trip again.
+    toes: Toes,
+    wary: f32,
+    /// How far it is bent over while it runs on after that, as [`Balance::off`].
+    bent: Vec2,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Push {
-    /// Newton seconds.
-    Impulse(Vec3),
+    /// Newton seconds, and where in the world. Without a place it is the chest.
+    Impulse(Vec3, Option<Vec3>),
     /// Ordered, and just so strong that it can catch itself.
     Stumble { toward: Vec3, strength: f32 },
+    /// Ordered as well. The way is for somebody who stands.
+    Trip(Option<Vec3>),
     Falls,
 }
 
@@ -216,7 +233,9 @@ struct Known {
     jump: String,
     fall: String,
     joints: Option<Joints>,
-    /// The length of a leg, in the units of the model. 0 without one.
+    /// What both feet hang on, see [`Rig::carriers_of`].
+    carriers: Vec<bool>,
+    /// The length of a leg, in the units of the model. Without one it is half as long as the model is high.
     leg: f32,
 }
 
@@ -230,7 +249,8 @@ impl Known {
             let far = |a: usize, b: usize| rest[a].translation.distance(rest[b].translation);
             Some(far(top, middle) + far(middle, foot))
         });
-        let leg = leg.unwrap_or(0.0);
+        let high = rest.iter().map(|place| place.translation.y).fold(0.0, f32::max);
+        let leg = leg.filter(|leg| *leg > 0.0).unwrap_or(high * 0.5);
         let steps = |idle: &str, names: &[&str]| match feet {
             [Some(left), Some(right)] => Gaits::of(rig, anatomy, [left, right], leg, idle, names),
             _ => Gaits { idle: idle.into(), ..Default::default() },
@@ -259,6 +279,7 @@ impl Known {
             jump: find(For::Jump, &own.jump),
             fall: find(For::Fall, &own.fall),
             joints: Joints::of(rig, anatomy),
+            carriers: rig.carriers_of(feet.into_iter().flatten()),
             leg,
         }
     }
@@ -410,10 +431,18 @@ impl Locomotion3D {
         self.order(What::Stumble)
     }
 
-    /// An impulse in newton seconds. It sways, takes a few steps, or falls if its model has a [`Ragdoll3D`].
-    pub fn apply_impulse(&mut self, impulse: Vec3) {
+    /// Catches a foot on nothing. Somebody who walks catches themselves with a few steps, one who runs goes on bent over, and one
+    /// who stands does it toward a direction, or ahead.
+    pub fn trip(&mut self, toward: Option<Vec3>) -> u32 {
+        self.push(Push::Trip(toward.filter(|toward| toward.is_finite())));
+        self.order(What::Stumble)
+    }
+
+    /// An impulse in newton seconds, at a place in the world or at the chest. The limbs there give way, and it sways, takes a few
+    /// steps, or falls if its model has a [`Ragdoll3D`].
+    pub fn apply_impulse(&mut self, impulse: Vec3, at: Option<Vec3>) {
         if impulse.is_finite() {
-            self.push(Push::Impulse(impulse));
+            self.push(Push::Impulse(impulse, at.filter(|at| at.is_finite())));
         }
     }
 
@@ -469,9 +498,9 @@ impl Locomotion3D {
         self.now.order.is_some()
     }
 
-    /// Whether it is about to fall over, and takes steps against that.
+    /// Whether it is about to fall over and takes steps against that, or runs on bent over after it has tripped.
     pub fn is_stumbling(&self) -> bool {
-        self.now.lost.is_lost
+        self.now.lost.is_lost || self.now.bent != Vec2::ZERO
     }
 }
 

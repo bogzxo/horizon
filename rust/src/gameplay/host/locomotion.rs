@@ -22,6 +22,7 @@ struct Request {
     does: String,
     place: Option<Vec3>,
     clip: Option<String>,
+    /// The place it looks at, or that an impulse hits.
     facing: Option<Vec3>,
     /// `within`, `strength` or `time`.
     amount: Option<f32>,
@@ -138,6 +139,7 @@ fn give(walks: &mut Locomotion3D, request: &Request) -> Option<Option<u32>> {
         "turn_to" => Some(walks.turn_to(place?, amount)),
         "play" => Some(walks.play(request.clip.as_deref()?)),
         "stumble" => Some(walks.stumble(place?, amount.unwrap_or(0.5))),
+        "trip" => Some(walks.trip(place)),
         "fall" => Some(walks.fall()),
         "get_up" => Some(walks.get_up()),
         "stop" => {
@@ -153,7 +155,7 @@ fn give(walks: &mut Locomotion3D, request: &Request) -> Option<Option<u32>> {
             None
         }
         "apply_impulse" => {
-            walks.apply_impulse(place?);
+            walks.apply_impulse(place?, facing);
             None
         }
         _ => return None,

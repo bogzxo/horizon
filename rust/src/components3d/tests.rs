@@ -348,7 +348,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
                 *clip = format!("clip {at}");
             }
             (walks.walk_speed, walks.run_speed, walks.acceleration) = (1.2, 5.0, 8.0);
-            (walks.turn_speed, walks.balance, walks.crouching) = (270.0, 0.7, true);
+            (walks.turn_speed, walks.balance, walks.trips, walks.crouching) = (270.0, 0.7, true, true);
             walks
         },
         Water3D {

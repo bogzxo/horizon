@@ -55,6 +55,7 @@ class LocomotionView3D { public:
     func turn_to(place: dynamic, time: dynamic = null): dynamic => order_locomotion(this._entity, "turn_to", place, null, time);
     func play(clip: text): dynamic => order_locomotion(this._entity, "play", clip, null, null);
     func stumble(toward: dynamic, strength: dynamic = null): dynamic => order_locomotion(this._entity, "stumble", toward, null, strength);
+    func trip(toward: dynamic = null): dynamic => order_locomotion(this._entity, "trip", toward, null, null);
     func fall(): dynamic => order_locomotion(this._entity, "fall", null, null, null);
     func get_up(): dynamic => order_locomotion(this._entity, "get_up", null, null, null);
     func stop() {
@@ -66,8 +67,8 @@ class LocomotionView3D { public:
     func look_at(place: dynamic = null) {
         order_locomotion(this._entity, "look_at", place, null, null);
     }
-    func apply_impulse(impulse: dynamic) {
-        order_locomotion(this._entity, "apply_impulse", impulse, null, null);
+    func apply_impulse(impulse: dynamic, at: dynamic = null) {
+        order_locomotion(this._entity, "apply_impulse", impulse, at, null);
     }
 }
 class AudioView3D { public:
