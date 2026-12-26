@@ -757,6 +757,17 @@ fn the_table_and_the_registry_have_the_same_components() {
     assert!(listed.len() >= 15 && count >= 126, "{} components, {count} fields", listed.len());
 }
 
+/// `hidl check` takes a function with one of these names for one that the engine calls, so there has to be a test in which the
+/// engine does. The functions that a script calls are all tried by `the_script_that_calls_everything_runs_to_its_end`.
+#[test]
+fn every_event_of_the_tables_is_in_a_test() {
+    let tests = [include_str!("gameplay2d_runtime.rs"), include_str!("gameplay3d_runtime.rs"), include_str!("game_layouts.rs")];
+    for event in D2.calls.iter().chain(D3.calls).filter(|event| schema::not_yet(event.name).is_none()) {
+        let hears = format!("func {}(", event.name);
+        assert!(tests.iter().any(|test| test.contains(&hears)), "no script of a test has {}", event.name);
+    }
+}
+
 // ---- what scripts ask for -------------------------------------------------------------------
 
 const FLOOR: &str = "entity Floor { position: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }\n";
