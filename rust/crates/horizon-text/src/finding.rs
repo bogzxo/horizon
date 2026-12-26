@@ -66,27 +66,76 @@ pub fn pattern_over_lines(query: &str) -> Option<String> {
     over.then_some(pattern)
 }
 
-/// What a replacement after a regular expression says, with `\n` for a new line, `\t` for a tab and `\\` for a backslash.
-pub fn unescaped(with: &str) -> Cow<'_, str> {
-    if !with.contains('\\') {
-        return Cow::Borrowed(with);
-    }
-    let mut out = String::with_capacity(with.len());
-    let mut chars = with.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let meant = match (ch, chars.peek()) {
-            ('\\', Some('n')) => '\n',
-            ('\\', Some('t')) => '\t',
-            ('\\', Some('\\')) => '\\',
-            _ => {
-                out.push(ch);
-                continue;
-            }
+/// What `with` puts in the place of a match of `regex`, which stands between the two texts of `around`.
+///
+/// `\n` is a new line, `\t` a tab and `\\` a backslash. `$1`, `${1}` and `${name}` are groups, `$0` and `$&` the match, `$+` the last group,
+/// `` $` `` and `$'` what comes before and behind the match, `$_` the whole text and `$$` a dollar sign. In front of any of them `\u` and `\l` write
+/// one letter large or small, `\U` and `\L` all that are left. What means nothing of this stays as it is written.
+pub fn filled_in(with: &str, regex: &Regex, captures: &Captures<'_>, around: [&str; 2]) -> String {
+    let mut out = String::with_capacity(with.len() + 16);
+    let mut rest = with;
+    while let Some(ch) = rest.chars().next() {
+        let pairs = rest.as_bytes().chunks_exact(2);
+        let cases = 2 * pairs.take_while(|pair| matches!(pair, [b'\\', b'u' | b'l' | b'U' | b'L'])).count();
+        if let Some((text, behind)) = rest[cases..].strip_prefix('$').and_then(|name| group(name, regex, captures, around)) {
+            write_in_case(&text, &rest[..cases], &mut out);
+            rest = behind;
+            continue;
+        }
+        let (meant, length) = match rest.as_bytes() {
+            [b'\\', b'n', ..] => ('\n', 2),
+            [b'\\', b't', ..] => ('\t', 2),
+            [b'\\', b'\\', ..] => ('\\', 2),
+            _ => (ch, ch.len_utf8()),
         };
-        chars.next();
         out.push(meant);
+        rest = &rest[length..];
     }
-    Cow::Owned(out)
+    out
+}
+
+/// What the name behind a dollar sign stands for, and what follows the name.
+fn group<'a>(name: &'a str, regex: &Regex, captures: &Captures<'a>, [before, behind]: [&'a str; 2]) -> Option<(Cow<'a, str>, &'a str)> {
+    let numbered = |number: usize| captures.get(number).map_or("", |found| found.as_str());
+    let text = match name.as_bytes().first()? {
+        b'$' => "$",
+        b'&' => numbered(0),
+        b'`' => before,
+        b'\'' => behind,
+        b'+' => numbered(captures.len().saturating_sub(1)),
+        b'_' => return Some((Cow::Owned([before, numbered(0), behind].concat()), &name[1..])),
+        b'{' => {
+            let (name, rest) = name[1..].split_once('}')?;
+            let text = match name.parse::<usize>() {
+                Ok(number) => (number < captures.len()).then(|| numbered(number)),
+                // A named group that didn't take part gives nothing.
+                Err(_) => regex.capture_names().flatten().any(|known| known == name).then(|| captures.name(name).map_or("", |found| found.as_str())),
+            };
+            return Some((Cow::Borrowed(text?), rest));
+        }
+        _ => {
+            let digits = name.bytes().take_while(u8::is_ascii_digit).count();
+            let number = name[..digits].parse::<usize>().ok().filter(|number| *number < captures.len())?;
+            return Some((Cow::Borrowed(numbered(number)), &name[digits..]));
+        }
+    };
+    Some((Cow::Borrowed(text), &name[1..]))
+}
+
+/// `cases` are some of `\u`, `\l`, `\U` and `\L`.
+fn write_in_case(text: &str, cases: &str, out: &mut String) {
+    let mut cases = cases.chars().filter(|ch| *ch != '\\').peekable();
+    for ch in text.chars() {
+        let case = cases.peek().copied();
+        if matches!(case, Some('u' | 'l')) {
+            cases.next();
+        }
+        match case {
+            Some('u' | 'U') => out.extend(ch.to_uppercase()),
+            Some('l' | 'L') => out.extend(ch.to_lowercase()),
+            _ => out.push(ch),
+        }
+    }
 }
 
 fn is_word(ch: char) -> bool {
@@ -140,21 +189,16 @@ impl Finder {
         })
     }
 
-    /// `with` as it is put in.
-    fn replacement<'a>(&self, with: &'a str) -> Cow<'a, str> {
-        if self.options.regex { unescaped(with) } else { Cow::Borrowed(with) }
-    }
-
-    /// What takes the place of a match, with the groups filled in.
-    fn fill(&self, captures: &Captures<'_>, with: &str) -> String {
-        let text = if self.options.regex {
-            let mut out = String::new();
-            captures.expand(with, &mut out);
-            out
+    /// What takes the place of a match in `text`.
+    fn fill(&self, text: &str, captures: &Captures<'_>, with: &str) -> String {
+        let found = &captures[0];
+        let put_in = if self.options.regex {
+            let at = captures.get_match().range();
+            filled_in(with, &self.regex, captures, [&text[..at.start], &text[at.end..]])
         } else {
             with.to_owned()
         };
-        if self.options.keep_case { keep_case(&captures[0], &text) } else { text }
+        if self.options.keep_case { keep_case(found, &put_in) } else { put_in }
     }
 }
 
@@ -239,12 +283,11 @@ impl TextDocument {
         let Some(finder) = self.finder(query, options) else {
             return Vec::new();
         };
-        let with = finder.replacement(with);
         let (low, high) = scope.unwrap_or((TextPosition::default(), self.end_position()));
         let mut edits = Vec::new();
         for piece in self.pieces(&finder, low.line..high.line + 1) {
             let found = finder.captures(&piece).filter(|((start, end), _)| *start >= low && *end <= high);
-            edits.extend(found.map(|((start, end), captures)| TextEdit { start, end, text: finder.fill(&captures, &with) }));
+            edits.extend(found.map(|((start, end), captures)| TextEdit { start, end, text: finder.fill(&piece.text, &captures, with) }));
         }
         edits
     }
@@ -261,11 +304,10 @@ impl TextDocument {
         };
         let selected = (self.selection_start(), self.selection_end());
         let text = self.has_selection().then(|| {
-            let with = finder.replacement(with);
             let mut pieces = self.pieces(&finder, selected.0.line..selected.0.line + 1);
             pieces.find_map(|piece| {
                 let found = finder.captures(&piece).find(|(found, _)| *found == selected);
-                found.map(|(_, captures)| finder.fill(&captures, &with))
+                found.map(|(_, captures)| finder.fill(&piece.text, &captures, with))
             })
         });
         let text = text.flatten();
@@ -344,6 +386,28 @@ mod tests {
         // What isn't a regular expression is put in as it is.
         assert_eq!(document.replace_all("two", r"\n", FindOptions::default()), 1);
         assert_eq!(document.text(), "\\n:\n\tone\\n");
+    }
+
+    #[test]
+    fn groups_go_into_a_replacement_in_large_or_small_letters() {
+        for (with, becomes) in [
+            ("$1$2$3", "(max width)"),
+            // A letter behind the number of a group isn't part of its name.
+            ("$1of_$2", "(maxof_ width)"),
+            ("${first}Of$0", "(maxOfmax width)"),
+            (r"\u$1\U$2", "(Max WIDTH)"),
+            (r"\u\u$1", "(MAx)"),
+            (r"\U${first}_\L$1", "(MAX_max)"),
+            (r"\l\U$1", "(mAX)"),
+            (r"$`$'$$1", "(()$1)"),
+            // Neither a group nor a sign, so it stays.
+            (r"\u{e9} \d $9 ${none} $", r"(\u{e9} \d $9 ${none} $)"),
+            (r"\\u$1", r"(\umax)"),
+        ] {
+            let mut document = TextDocument::from_text("(max width)");
+            assert_eq!(document.replace_all(r"(?<first>\w+)( \w+)(x)?", with, regex()), 1);
+            assert_eq!(document.text(), becomes, "{with}");
+        }
     }
 
     #[test]

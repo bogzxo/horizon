@@ -13,7 +13,7 @@ mod lines;
 mod tags;
 mod typing;
 pub use continuing::Continues;
-pub use finding::{Finder, literal_pattern, pattern_over_lines, unescaped};
+pub use finding::{Finder, filled_in, literal_pattern, pattern_over_lines};
 pub use lines::LetterCase;
 pub use tags::LinkedTag;
 pub use typing::{PairRules, keep_case};
