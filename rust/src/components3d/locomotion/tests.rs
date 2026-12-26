@@ -322,6 +322,31 @@ fn a_push_is_swayed_off_or_caught_with_steps_or_ends_on_the_ground() {
 }
 
 #[test]
+fn hips_stay_up_while_somebody_catches_themselves_and_a_very_hard_push_is_a_fall_at_once() {
+    let rig = rig();
+    let hips = rig.joints.iter().position(|joint| joint.name.ends_with("Hips")).unwrap();
+    for way in (0..8).map(|at| Vec2::from_angle(at as f32 * std::f32::consts::FRAC_PI_4)) {
+        for strength in [0.4, 0.7, 1.0] {
+            let (mut world, hero, figure) = world();
+            let number = own(&mut world, hero).stumble(super::along(way) * 10.0, strength);
+            let mut lowest = f32::MAX;
+            let (ended, _) = wait(&mut world, hero, number, 400, |world| {
+                let mut made = Poses::default();
+                world.get::<Animator3D>(figure).unwrap().pose(&rig, 1.0, &mut made);
+                let place = Affine3A::from(world.world_matrix(figure).unwrap()) * rig.joints_of(&made.pose)[hips];
+                lowest = lowest.min(place.translation.y);
+            });
+            assert!(ended == Some(true) && lowest > 0.45, "toward {way} with {strength} it ended {ended:?}, hips at {lowest}");
+        }
+        let (mut world, hero, figure) = world();
+        let heavy = mass_of(&world, Some(figure)) * 4.0;
+        own(&mut world, hero).apply_impulse(super::along(way) * heavy, None);
+        go_on(&mut world, 24);
+        assert!(world.get::<Ragdoll3D>(figure).unwrap().active, "4 m/s toward {way}");
+    }
+}
+
+#[test]
 fn an_ordered_stumble_never_ends_on_the_ground() {
     for (toward, strength) in [(Vec3::NEG_Z, 1.0), (Vec3::Z, 1.0), (Vec3::X, 1.0), (Vec3::new(1.0, 0.0, 1.0), 0.5), (Vec3::NEG_X, 0.0)] {
         let (mut world, hero, figure) = world();

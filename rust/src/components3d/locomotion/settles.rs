@@ -20,6 +20,8 @@ use crate::scene::{EntityId, World};
 const JUMPED: f32 = 1.5;
 /// Seconds over which the speed is averaged, so that a stair or a kerb doesn't change the clip.
 const AVERAGES: f32 = 0.06;
+/// Seconds in which a foot tips over an edge of its sole, and back.
+const TIPS_IN: f32 = 0.04;
 /// Seconds in the air after which it falls. A step down from a kerb is no fall yet.
 const ALOFT: f32 = 0.07;
 /// Metres a second upwards from which on it jumps.
@@ -134,7 +136,7 @@ pub(super) fn settle(world: &mut World, id: EntityId, own: &mut Locomotion3D, dt
             _ => {}
         }
         own.leans(&stature, dt);
-        stance = own.stance(&body, clips);
+        stance = own.stance(&body, &stature, clips);
     }
     own.now.hits.go_on(dt);
     stance.gives.extend(own.now.hits.turned());
@@ -326,7 +328,8 @@ impl Locomotion3D {
             })
         };
         let (here, there) = (wanted(0.0), wanted(ahead));
-        let feet = now.feet.get_or_insert_with(|| here.map(|(at, turn)| Foot { at, turn, high: 0.0, swing: None }));
+        let foot = |(at, turn)| Foot { at, turn, high: 0.0, tips: Vec2::ZERO, swing: None };
+        let feet = now.feet.get_or_insert_with(|| here.map(foot));
         let platform = body.state.map_or(Vec2::ZERO, |state| flat(state.platform_velocity)) * dt;
         for (foot, there) in feet.iter_mut().zip(there) {
             foot.at += platform;
@@ -348,6 +351,9 @@ impl Locomotion3D {
         if is_lost {
             let swinging = feet.iter().position(|foot| foot.swing.is_some());
             let at = (here[0].0 + here[1].0) * 0.5;
+            if swinging.is_none() {
+                [feet[0].at, feet[1].at] = stature.drags(at, [feet[0].at, feet[1].at]);
+            }
             let mut does = now.lost.go_on(stature, at, [feet[0].at, feet[1].at], swinging, dt);
             if let Next::Steps { foot, to, seconds } = does {
                 if let Some(to) = ground(at, to) {
@@ -375,6 +381,13 @@ impl Locomotion3D {
                     holds = !halts;
                 }
             }
+        }
+        let at = (here[0].0 + here[1].0) * 0.5;
+        for foot in feet.iter_mut() {
+            let way = at - foot.at;
+            let stands = is_lost && foot.swing.is_none();
+            let tips = if stands { way.normalize_or_zero() * stature.tips(way.length() / stature.leg) } else { Vec2::ZERO };
+            foot.tips += (tips - foot.tips) * (1.0 - (-dt / TIPS_IN).exp());
         }
         now.held = if holds { (now.held + dt / HOLDS).min(1.0) } else { (now.held - dt / LETS_GO).max(0.0) };
         if now.held <= 0.0 {
@@ -445,15 +458,20 @@ impl Locomotion3D {
     }
 
     /// All of that as the model sees it.
-    fn stance(&self, body: &Body, clips: Option<[Held; 2]>) -> Stance {
+    fn stance(&self, body: &Body, stature: &Stature, clips: Option<[Held; 2]>) -> Stance {
         let now = &self.now;
         let turn = turn_of(&body.matrix).inverse();
         let to_model = body.matrix.inverse();
         let feet = now.feet.as_ref().zip(clips).map(|(feet, clips)| {
             [0, 1].map(|number| {
                 let foot = &feet[number];
-                let at = to_model.transform_point3(super::along(foot.at).with_y(body.matrix.translation.y));
-                Held { at: at.with_y(clips[number].at.y + foot.high / body.size), turn: turn * foot.turn }
+                let (way, angle) = (foot.tips.normalize_or_zero(), foot.tips.length());
+                let edge = stature.edge(way) * stature.leg;
+                let at = foot.at + way * edge * (1.0 - angle.cos());
+                let high = foot.high + edge * angle.sin();
+                let at = to_model.transform_point3(super::along(at).with_y(body.matrix.translation.y));
+                let tipped = Quat::from_scaled_axis(Vec3::Y.cross(super::along(foot.tips))) * foot.turn;
+                Held { at: at.with_y(clips[number].at.y + high / body.size), turn: turn * tipped }
             })
         });
         Stance {

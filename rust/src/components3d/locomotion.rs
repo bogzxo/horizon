@@ -312,6 +312,8 @@ struct Foot {
     at: Vec2,
     turn: Quat,
     high: f32,
+    /// Which way it tips over an edge of its sole, because the body has gone on without it, as long as the angle is.
+    tips: Vec2,
     swing: Option<Swing>,
 }
 
