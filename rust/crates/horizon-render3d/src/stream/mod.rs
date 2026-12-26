@@ -59,6 +59,10 @@ const LEAVING: usize = 64;
 /// Pages of a mesh that breaks which are always there, 512 KiB, the coarser ones. At its coarsest level most of the chunks are gone.
 const AT_HAND: u32 = 4;
 
+/// Pages of a mesh that is whole before it takes the place of another one, 4 MiB, and how many frames it waits for them at most.
+const WHOLE: u32 = 32;
+const PATIENCE: u32 = 60;
+
 /// Pages that go to the GPU in one frame, 4 MiB, and 16 MiB while something covers the picture.
 const UPLOADS: usize = 32;
 const UPLOADS_COVERED: usize = 128;
@@ -85,6 +89,10 @@ struct Mesh {
     pages: Range<u32>,
     coarsest: Coarsest,
     levels: u32,
+    /// Pages that come before it takes the place of another mesh, and the frame since when it waits. Ground that was sculpted
+    /// would else fall back to its coarsest level in the middle of the picture, and so would its shadows.
+    whole: Range<u32>,
+    since: u32,
 }
 
 /// What has to be in the heap before a mesh is drawn, and stays there as long as the mesh.
@@ -511,7 +519,10 @@ impl Stream {
             );
         }
         let levels = bvh_levels(asset.bvh());
-        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, pages, coarsest, levels });
+        let replaces = self.entries.get(&handle).is_some_and(|entry| entry.shown.is_some());
+        let whole = if replaces && pages.len() <= WHOLE as usize { pages.clone() } else { 0..0 };
+        let since = self.frame;
+        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, pages, coarsest, levels, whole, since });
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);
@@ -590,6 +601,8 @@ impl Stream {
                 report.requests[..asked].iter().filter(|[page, _]| *page < REQUEST_AHEAD && !residency.is_resident(*page)).count() as u32;
         });
         requests.append(&mut self.wanted);
+        let next = self.pending.iter().filter_map(|id| self.meshes[*id as usize].as_ref()).flat_map(|mesh| mesh.whole.clone());
+        requests.extend(next.map(|page| [page, f32::MAX.to_bits()]));
         // What is missing now, and after it what a moving camera will miss soon. The most urgent of each first, see `urgency` in
         // cull.wgsl. All of these numbers are positive, so their bits are in the same order.
         requests.sort_unstable_by_key(|[page, error]| (*page >= REQUEST_AHEAD, std::cmp::Reverse(*error), *page));
@@ -667,7 +680,9 @@ impl Stream {
                 continue;
             }
             let has_all = mesh.coarsest.pages().iter().all(|page| residency.is_resident(*page));
-            if !has_all || mesh.coarsest.waiting() > 0 {
+            let is_whole = |mut pages: Range<u32>| pages.all(|page| residency.is_resident(page) || residency.is_broken(page));
+            let waits = ctx.frame.wrapping_sub(mesh.since) < PATIENCE && !is_whole(mesh.whole.clone());
+            if !has_all || waits || mesh.coarsest.waiting() > 0 {
                 at += 1;
                 continue;
             }

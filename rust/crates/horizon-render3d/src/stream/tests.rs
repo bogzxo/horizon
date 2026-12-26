@@ -270,8 +270,10 @@ mod on_the_gpu {
         fn present(&self, first_page: u32, mesh: &NaniteMesh) -> Vec<bool> {
             let starts: Vec<u32> = self.read(&self.scene.page_table, first_page, mesh.pages.len());
             for (page, start) in (0..).zip(&starts).filter(|(_, start)| **start != NONE) {
-                let words: Vec<u32> = self.read(&self.scene.geometry_heap, *start, PAGE_WORDS as usize);
-                assert!(words == mesh.page_words(page), "page {page} at word {start}");
+                // Behind what a page uses its slot keeps what an earlier page left there.
+                let used = mesh.pages[page as usize].bytes.div_ceil(4) as usize;
+                let words: Vec<u32> = self.read(&self.scene.geometry_heap, *start, used);
+                assert!(words == mesh.page_words(page)[..used], "page {page} at word {start}");
             }
             starts.iter().map(|start| *start != NONE).collect()
         }
@@ -353,14 +355,32 @@ mod on_the_gpu {
         expected[..2].iter_mut().for_each(|root| root.page = 4);
         assert_eq!(headers, expected, "growing keeps what was there");
 
+        // A sound one comes with all of its pages, though nobody has asked for them, or it would look coarse for some frames.
         bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
-        for _ in 0..5 {
+        let taken = (1..PATIENCE).find(|_| {
             bench.frame(&[]);
-        }
-        assert_ne!(bench.record(0).cluster_base, old.cluster_base);
+            bench.record(0).cluster_base != old.cluster_base
+        });
+        assert!(taken.is_some(), "it waits for pages that don't come");
+        assert_eq!(bench.present(5, &mesh), [true; 4], "in frame {taken:?}");
         assert_eq!(bench.read::<u32>(&bench.scene.page_table, 0, 5), [NONE; 5], "the old one is gone");
         bench.coarsest(5, &mesh);
-        assert_eq!(bench.stream.stats().pages_resident, 1);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_page_that_cannot_be_read_holds_nothing_up_for_ever() {
+        let mut bench = Bench::new(|_| {});
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        bench.frame(&[]);
+        let old = bench.record(0);
+        bench.world.meshes.push((MeshHandle(0), Troubled::new(mesh.clone(), &[], &[2])));
+        for frame in 0..PATIENCE + 2 {
+            bench.frame(&[]);
+            assert!(frame > PATIENCE / 2 || bench.record(0) == old, "it came without a page in frame {frame}");
+        }
+        assert_ne!(bench.record(0).cluster_base, old.cluster_base);
     }
 
     /// What two scenes have in common stays on the card with its fine pages, and the rest goes after a while.
