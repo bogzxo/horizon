@@ -64,7 +64,7 @@ stack hud {
     progress_bar hp { size: 80x12, progress: scene.Hero.stats.hp / 10.0 },
     if (scene.Hero.stats.hp < 3) label low { text: "Careful!" } else label fine { text: "Well" },
     for (word, i in ["a", "b"]) label { text: $"{i}{word}" },
-    label left { text: $"{world.query(coin).length} left", when scene.Hero.stats.hp < 3 { color: 0xff0000 } },
+    label left { text: $"{world.query(coin).length} left", if scene.Hero.stats.hp < 3 { color: 0xff0000 } else { bold } },
 }
 "#;
 
@@ -91,6 +91,12 @@ fn a_layout_shows_the_values_of_the_game() {
     let tree = document(HUD).evaluate(&game).unwrap();
     assert_eq!(tree.problems, [""; 0]);
     assert_eq!(texts(&tree), ["LEVEL 1", "COINS 12", "Well", "0a", "1b", "3 left"]);
+    // One side of an `if` counts, also where it has only values.
+    let left = |tree: &LayoutTree| {
+        let part = tree.root.children.last().unwrap();
+        ["color", "bold"].map(|name| part.property(name).is_some())
+    };
+    assert_eq!(left(&tree), [false, true]);
     let mut ui = Ui::new();
     let mut view = LayoutView::build(&mut ui, tree, None).unwrap();
     screen(&mut ui);
@@ -107,7 +113,9 @@ fn a_layout_shows_the_values_of_the_game() {
 
     // Another part is there now, so the widgets are new ones.
     game.stats.borrow_mut().insert("hp", Reading::Int(2));
-    view.update(&mut ui, document(HUD).evaluate(&game).unwrap()).unwrap();
+    let tree = document(HUD).evaluate(&game).unwrap();
+    assert_eq!(left(&tree), [true, false]);
+    view.update(&mut ui, tree).unwrap();
     screen(&mut ui);
     assert!(!ui.is_alive(coins) && view.get("fine").is_none());
     assert_eq!(says(&ui, view.get("low").unwrap()), "Careful!");
