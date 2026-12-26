@@ -995,8 +995,11 @@ fn env_prefix(token: &str) -> Option<(String, String, usize)> {
     let dollar_byte = token.rfind('$')?;
     let offset = token[..dollar_byte].chars().count();
     let tail = &token[dollar_byte..];
-    if tail.len() >= 5 && tail[..5].eq_ignore_ascii_case("$env:") {
-        return Some((tail[..5].to_string(), tail[5..].to_string(), offset));
+    // Its first five bytes can end in the middle of a character, as in `$café`.
+    if let Some((start, name)) = tail.split_at_checked(5)
+        && start.eq_ignore_ascii_case("$env:")
+    {
+        return Some((start.to_string(), name.to_string(), offset));
     }
     if let Some(rest) = tail.strip_prefix("${") {
         if tail.contains('}') {
