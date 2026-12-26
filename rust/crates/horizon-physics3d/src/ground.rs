@@ -320,6 +320,7 @@ fn triangles(shape: &dyn Shape, at: &Pose, wanted: &Aabb, spacing: f32, each: &m
             }
             return;
         }
+        TypedShape::HeightField(field) => field.to_trimesh(),
         TypedShape::Cuboid(cuboid) => cuboid.to_trimesh(),
         TypedShape::Ball(ball) => ball.to_trimesh(SIDES, SIDES / 2),
         TypedShape::Capsule(capsule) => capsule.to_trimesh(SIDES, SIDES / 2),

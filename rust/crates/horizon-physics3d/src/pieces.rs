@@ -1175,6 +1175,7 @@ impl State {
             let solid = record.colliders.iter().find_map(|collider| match &collider.source {
                 Source::Collider(c) if !c.sensor && collider.handle.is_some() => Some([c.layer, c.mask]),
                 Source::Block(b) if collider.handle.is_some() => Some([b.layer, ALL_LAYERS]),
+                Source::Terrain(t) if collider.handle.is_some() => Some([t.layer, ALL_LAYERS]),
                 _ => None,
             });
             let shapes = known.pieces(place.scale);

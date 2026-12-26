@@ -3,8 +3,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Quat, Vec3};
+use horizon_terrain::Part;
 use rapier3d::math::Pose;
-use rapier3d::parry::shape::{ConvexPolyhedron, SharedShape, TriMesh, TriMeshFlags};
+use rapier3d::parry::shape::{
+    ConvexPolyhedron, HeightField, HeightFieldCellStatus, HeightFieldFlags, SharedShape, TriMesh, TriMeshFlags,
+};
+use rapier3d::parry::utils::Array2;
 
 use crate::convert::{pose, vector};
 
@@ -49,6 +53,8 @@ pub enum ShapeData {
     Pieces(Vec<ShapePiece>),
     /// What something breaks into.
     Fragments(Fragments3D),
+    /// A piece of a terrain. The shape lies around its own middle, see [`TerrainCollider3D::offset`](crate::TerrainCollider3D).
+    Heights(Part),
 }
 
 /// A piece of something that breaks, in the space of the whole.
@@ -379,12 +385,34 @@ impl Built {
                     _ => Some(SharedShape::compound(parts)),
                 }
             }
+            (ShapeData::Heights(part), _) => heights(part, self.scale),
             (ShapeData::Fragments(_), _) => {
                 shape.pieces(self.scale).get(usize::from(self.piece?)).cloned().flatten()
             }
             (ShapeData::Pieces(pieces), true) => hull(pieces.iter().flat_map(corners).map(|p| p * self.scale)),
         }
     }
+}
+
+/// The ground of a terrain, with the diagonals that are drawn. `None` for one that is turned inside out or as flat as a line.
+fn heights(part: &Part, scale: Vec3) -> Option<SharedShape> {
+    let size = part.area().size();
+    if scale.min_element() <= 0.0 || size.min_element() < 2 {
+        return None;
+    }
+    let (rows, columns) = (size.y as usize, size.x as usize);
+    // It wants them column after column.
+    let all = (0..columns).flat_map(|column| (0..rows).map(move |row| part.at(row, column))).collect();
+    let metres = (size - 1).as_vec2() * part.cell();
+    let scale = vector(Vec3::new(metres.x, 1.0, metres.y) * scale);
+    // Without the fix a body that slides over the ground trips on the edges inside it.
+    let mut field = HeightField::with_flags(Array2::new(rows, columns, all), scale, HeightFieldFlags::FIX_INTERNAL_EDGES);
+    for (row, column) in (0..rows - 1).flat_map(|row| (0..columns - 1).map(move |column| (row, column))) {
+        if part.is_rising(row, column) {
+            field.set_cell_status(row, column, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+        }
+    }
+    Some(SharedShape::new(field))
 }
 
 fn corners_of(shape: &SharedShape) -> usize {

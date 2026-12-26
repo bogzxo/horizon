@@ -9,6 +9,7 @@ license.workspace = true
 horizon-scene.workspace = true
 horizon-nature.workspace = true
 horizon-mesh3d.workspace = true
+horizon-terrain.workspace = true
 glam.workspace = true
 serde.workspace = true
 bincode = "1.3"

@@ -95,7 +95,7 @@ mod native {
             None => (words, sway),
         };
         jobs.reached(0.05);
-        let (surface, dag) = dag::build(surface, faces, options.last_triangles, jobs)?;
+        let (surface, dag) = dag::build(surface, faces, options, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }

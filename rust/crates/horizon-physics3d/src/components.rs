@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{IVec2, Vec3};
 use horizon_nature::SurfaceType;
 use horizon_scene::{Component, Context, EntityId, Resources};
 use serde::{Deserialize, Serialize};
@@ -166,6 +166,18 @@ pub struct BlockCollider3D {
     pub layer: u32,
 }
 
+/// The ground of one piece of a `Terrain3D` that has heights. The engine adds, changes and removes it with the terrain, and it is
+/// never written into a document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainCollider3D {
+    pub geometry: ShapeKey,
+    /// The middle of the piece, in metres from the entity.
+    pub offset: Vec3,
+    /// Which piece it is, along x and z.
+    pub piece: IVec2,
+    pub layer: u32,
+}
+
 /// Holds a camera behind its pivot and pulls it in when something is in between.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpringArm3D {
@@ -205,4 +217,4 @@ macro_rules! physical {
         })*
     };
 }
-physical!(Joint3D, RigidBody3D, CharacterBody3D, SpringArm3D, Collider3D { Collider }, BlockCollider3D { Block });
+physical!(Joint3D, RigidBody3D, CharacterBody3D, SpringArm3D, Collider3D { Collider }, BlockCollider3D { Block }, TerrainCollider3D { Terrain });

@@ -23,7 +23,7 @@ use crate::solver::{ColliderRecord, Kind, Place, Record, Source, State};
 use crate::weather::kind_of;
 use crate::{
     ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, Kinds3D, RigidBody3D,
-    SpringArm3D,
+    SpringArm3D, TerrainCollider3D,
 };
 
 /// What an entity asks of physics.
@@ -45,6 +45,7 @@ const USUAL_FRICTION: f32 = 0.5;
 enum Asked<'a> {
     Collider(&'a Collider3D),
     Block(&'a BlockCollider3D),
+    Terrain(&'a TerrainCollider3D),
 }
 
 impl Asked<'_> {
@@ -52,6 +53,7 @@ impl Asked<'_> {
         match (self, known) {
             (Self::Collider(a), Source::Collider(b)) => a == b,
             (Self::Block(a), Source::Block(b)) => a == b,
+            (Self::Terrain(a), Source::Terrain(b)) => a == b,
             _ => false,
         }
     }
@@ -64,6 +66,7 @@ impl Asked<'_> {
         match self {
             Self::Collider(c) => Source::Collider(c.clone()),
             Self::Block(b) => Source::Block(b.clone()),
+            Self::Terrain(t) => Source::Terrain(t.clone()),
         }
     }
 }
@@ -79,6 +82,7 @@ fn asks<'a>(world: &'a World, id: EntityId, entity: &'a Entity) -> Option<(Place
     let physical = |t: TypeId| {
         t == TypeId::of::<Collider3D>()
             || t == TypeId::of::<BlockCollider3D>()
+            || t == TypeId::of::<TerrainCollider3D>()
             || t == TypeId::of::<RigidBody3D>()
             || t == TypeId::of::<CharacterBody3D>()
             || t == TypeId::of::<SpringArm3D>()
@@ -412,6 +416,8 @@ impl State {
                 world.component(info.id).map(Asked::Collider)
             } else if info.type_id == TypeId::of::<BlockCollider3D>() {
                 world.component(info.id).map(Asked::Block)
+            } else if info.type_id == TypeId::of::<TerrainCollider3D>() {
+                world.component(info.id).map(Asked::Terrain)
             } else {
                 None
             };
@@ -587,6 +593,7 @@ impl State {
         let (layer, mask, sensor) = match source {
             Source::Collider(c) => (c.layer, c.mask, c.sensor),
             Source::Block(b) => (b.layer, ALL_LAYERS, false),
+            Source::Terrain(t) => (t.layer, ALL_LAYERS, false),
         };
         let groups =
             InteractionGroups::new(Group::from_bits_retain(layer), Group::from_bits_retain(mask), Default::default());
@@ -758,6 +765,7 @@ fn local(source: &Source, scale: Vec3) -> Pose {
     match source {
         Source::Collider(c) => pose(c.offset * scale, Quat::IDENTITY),
         Source::Block(_) => Pose::IDENTITY,
+        Source::Terrain(t) => pose(t.offset * scale, Quat::IDENTITY),
     }
 }
 
@@ -816,6 +824,7 @@ impl State {
         };
         let c = match source {
             Source::Block(block) => return registered(block.geometry, false),
+            Source::Terrain(terrain) => return registered(terrain.geometry, false),
             Source::Collider(c) => c,
         };
         let around = c.radius * size.x.max(size.z);
