@@ -2,6 +2,10 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 14.1, 26 December 2026
+
+- A paste into a terminal no longer carries control characters. A game has nothing to change.
+
 ## Release 14, 26 December 2026
 
 ### What a game has to change
