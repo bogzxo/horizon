@@ -160,6 +160,38 @@ fn pinned_action_re_resolves_module_strings_without_replacing_the_key() {
     assert!(widths[1] > widths[0]);
 }
 
+/// The letters of a tooltip were scaled twice, so at 200 % each was made at twice its size and squeezed into its place.
+#[test]
+fn the_letters_of_a_tooltip_are_as_sharp_as_the_others_on_a_dense_screen() {
+    // One pixel of a letter for one of the screen: no quad of a letter is a part of a pixel wide or high then.
+    for scale in [1.0, 1.5, 2.0] {
+        let mut host = UiCompositor::new();
+        host.scale = scale;
+        let mut module = UiModule::new();
+        let id = module.ui.add(WindowPanel::new("Document"));
+        let m = host.add_module(module);
+        host.update(&InputState::default(), SCREEN, 0.016);
+        host.pin_tooltip(m, id, "models/burpee.glb", Vec2::splat(100.));
+        (0..60).for_each(|_| _ = host.update(&InputState::default(), SCREEN, 0.016));
+        let quads = |host: &mut UiCompositor| {
+            let mut canvas = Canvas::new();
+            host.draw(&mut canvas);
+            canvas.quad_geometry().map(|(_, quad)| quad).collect::<Vec<_>>()
+        };
+        let with = quads(&mut host);
+        let area = host.tooltip_area().expect("the tooltip is up");
+        let inside = |quad: &&Rect| quad.x > area.x + 2.0 && quad.right() < area.right() - 2.0;
+        let of_a_letter = |quad: &&Rect| inside(quad) && quad.y > area.y + 4.0 && quad.bottom() < area.bottom() - 4.0;
+        let letters: Vec<_> = with.iter().filter(of_a_letter).collect();
+        assert!(letters.len() >= 16, "{} letters at {scale}", letters.len());
+        for letter in letters {
+            for side in [letter.width, letter.height] {
+                assert!((side - side.round()).abs() < 0.01, "a letter of {side} pixels at {scale}");
+            }
+        }
+    }
+}
+
 #[test]
 fn scripted_release_then_removal_restores_the_nested_focus_stack() {
     use horizon_ui::controls::Button;
