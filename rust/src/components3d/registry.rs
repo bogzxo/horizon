@@ -130,6 +130,7 @@ pub fn register(registry: &mut Registry) {
         .register(attachment())
         .register(feet())
         .register(ragdoll())
+        .register(locomotion())
         .register(block())
         .register(material())
         .register(ground())
@@ -424,6 +425,15 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
     let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
+}
+
+fn locomotion() -> ComponentType<Locomotion3D> {
+    let locomotion = texts!(component::<Locomotion3D>("Physics", "Locomotion3D", "Physics"); Text:
+        idle = str::to_owned, walk = str::to_owned, run = str::to_owned, sprint = str::to_owned,
+        walk_back = str::to_owned, step_left = str::to_owned, step_right = str::to_owned,
+        crouch = str::to_owned, crouch_walk = str::to_owned, jump = str::to_owned, fall = str::to_owned
+    );
+    fields!(locomotion; float: walk_speed, run_speed, acceleration; angle: turn_speed; float: balance; bool: crouching;)
 }
 
 fn joint() -> ComponentType<Joint3D> {

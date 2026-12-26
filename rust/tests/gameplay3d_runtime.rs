@@ -1843,6 +1843,58 @@ fn doll() -> Rig {
     rig
 }
 
+/// It goes on in the middle of an order after going back in time too, and an order that is cancelled or taken over ends.
+#[test]
+fn a_script_orders_somebody_to_walk_and_waits_for_it() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var x: float = 0;
+    on ready {
+        let walks = nodes.Guard.locomotion;
+        let there = await walks.walk_to(vec3(1.5, 0, 0));
+        this.log += $"there {there} ";
+        let turned = await walks.turn_to(vec3(1.5, 0, 5), time: 500ms);
+        this.log += $"turned {turned} ";
+        let first = walks.run_to(vec3(9, 0, 0));
+        await 10fr;
+        walks.stop();
+        this.log += $"stopped {await first} ";
+        let second = walks.walk_to(vec3(-9, 0, 0));
+        await 10fr;
+        second.cancel();
+        await 60fr;
+        this.x = nodes.Guard.world_position.x;
+        this.log += $"{walks.busy} ";
+        this.log += $"{await walks.fall()}";
+    }
+    on fixed_tick(dt) { this.tick += 1; }
+}"#,
+        "entity Probe { Probe probe {}, entity Guard {
+            CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8, offset: (0, 0.9, 0) },
+            Locomotion3D locomotion {},
+         } }
+         entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    game.host.record_history(400);
+    let mut states = Vec::new();
+    for _ in 0..300 {
+        game.step();
+        states.push(game.state());
+    }
+    // There is no model, so nothing of it can fall.
+    assert_eq!(game.text("log"), "there true turned true stopped false false false");
+    assert!(game.number("x") > 1.4 && game.number("x") < 3.5, "it stands at {}", game.number("x"));
+    for back in [30, 90, 130] {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        for state in &states[back as usize..] {
+            game.step();
+            assert!(game.state() == *state, "from tick {back} on, tick {} went another way", game.host.tick());
+        }
+    }
+}
+
 #[test]
 fn a_script_lets_a_figure_fall_and_get_up() {
     let mut game = Game::new(

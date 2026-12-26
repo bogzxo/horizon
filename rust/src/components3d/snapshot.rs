@@ -27,6 +27,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
+        "locomotion-3d": Locomotion3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
@@ -59,6 +60,13 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<RagdollChanges3D>,
         decode_snapshot_state::<RagdollChanges3D>,
     )?;
+    codecs.resource(
+        "horizon.locomotion-ends-3d/1",
+        encode_snapshot_state::<LocomotionEnds3D>,
+        decode_snapshot_state::<LocomotionEnds3D>,
+    )?;
+    // Empty between two ticks, but for what the models say, which is always the same.
+    codecs.host_resource::<Locomotions3D>();
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();

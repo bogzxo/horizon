@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D, RagdollChanges3D};
+use crate::components3d::{AnimationEnds3D, Animator3D, Locomotion3D, Ragdoll3D, RagdollChanges3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
@@ -95,6 +95,8 @@ mod names;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
+#[cfg(feature = "nanite")]
+mod locomotion;
 #[cfg(feature = "nanite")]
 mod weather;
 #[cfg(feature = "nanite")]
@@ -560,6 +562,9 @@ pub(crate) struct State {
     tweens: Vec<Tween>,
     #[cfg(feature = "nanite")]
     weather: weather::Weathering,
+    /// The orders for figures whose tasks go on.
+    #[cfg(feature = "nanite")]
+    orders: Vec<locomotion::Ordered>,
     order: Vec<EntityId>,
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
@@ -1818,7 +1823,10 @@ impl GameplayHost {
         // A script that was made at the end of the last tick may have asked for something.
         self.end_weather(world)?;
         #[cfg(feature = "nanite")]
-        self.run_weather(world);
+        {
+            self.run_weather(world);
+            self.run_orders(world);
+        }
         self.refresh_views(world)?;
         let moved = self.run_tweens(world, dt);
         self.trap(moved, "tween", None)?;
@@ -1868,12 +1876,14 @@ impl GameplayHost {
         }
     }
 
-    /// Carries out what the scripts asked of the weather.
+    /// Carries out what the scripts asked of the weather, and of figures that walk by themselves.
     fn end_weather(&mut self, _world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
             let done = self.carry_out_weather(_world);
             self.trap(done, "weather", None)?;
+            let done = self.carry_out_orders(_world);
+            self.trap(done, "locomotion", None)?;
         }
         Ok(())
     }
@@ -2328,7 +2338,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         #[cfg(feature = "nanite")]
-        let asks = matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera | Kind3D::Path));
+        let asks = matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::Locomotion));
         #[cfg(not(feature = "nanite"))]
         let asks = false;
         if asks || ty.kind2d == Some(Kind2D::Camera) {
@@ -2647,6 +2657,14 @@ impl GameplayHost {
                     && let Some(ragdoll) = world.get::<Ragdoll3D>(id)
                 {
                     physics3d::show_ragdoll(heap, comp.handle, ragdoll)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Locomotion)
+                    && let Some(walks) = world.get::<Locomotion3D>(id)
+                {
+                    restless = true;
+                    physics3d::show_locomotion(heap, comp.handle, walks)?;
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d && comp.ty.kind3d == Some(Kind3D::Path) {
@@ -4037,6 +4055,8 @@ impl GameplayHost {
         {
             let held = self.hold_weather();
             self.trap(held, "weather", None)?;
+            let held = self.hold_orders();
+            self.trap(held, "locomotion", None)?;
         }
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
@@ -4362,6 +4382,8 @@ impl GameplayHost {
         {
             let held = self.hold_weather();
             self.trap(held, "weather", None)?;
+            let held = self.hold_orders();
+            self.trap(held, "locomotion", None)?;
         }
         let mut cancelled = Vec::new();
         self.state.suspended.retain(|(handle, owner)| {

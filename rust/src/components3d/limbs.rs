@@ -132,6 +132,10 @@ pub(super) struct Bends {
 }
 
 impl Bends {
+    pub fn end(&self) -> u32 {
+        self.end
+    }
+
     /// `None` for a bone that has no two above it.
     pub fn of(rig: &Rig, anatomy: &Anatomy, end: usize) -> Option<Self> {
         let [top, middle] = anatomy.above(rig, end)?.map(|joint| joint as u32);
@@ -365,6 +369,43 @@ pub(super) fn lift(rig: &Rig, (pose, places): (&mut Pose, &mut Vec<Affine3A>), m
     let about = limb.about.reject_from_normalized(along).normalize_or(along.cross(Vec3::NEG_Y));
     body.reach(&Bends { about, ..*limb }, goal);
     body.turn(end, turn * body.turn_at(end).inverse());
+}
+
+/// Holds both feet at places in the space of the model, each as much as it says and turned like that. The hips go down as far as
+/// the legs need for it.
+pub(super) fn plant(
+    rig: &Rig,
+    (pose, places): (&mut Pose, &mut Vec<Affine3A>),
+    moved: &mut Vec<bool>,
+    hips: usize,
+    feet: [(Bends, Vec3, Quat, f32); 2],
+) {
+    let mut body = Body { rig, pose, places, moved };
+    let goals = feet.map(|(leg, at, _, share)| body.place_at(leg.end as usize).lerp(at, share));
+    let room = feet.iter().zip(goals).filter_map(|((leg, ..), goal)| {
+        room_for(body.places, leg, goal - body.place_at(leg.end as usize))
+    });
+    let low = room.fold(0.0, f32::min);
+    body.shift(hips, Vec3::Y * low);
+    for ((leg, _, turn, share), goal) in feet.into_iter().zip(goals) {
+        let foot = leg.end as usize;
+        let was = body.turn_at(foot);
+        body.reach(&leg, goal);
+        // The shin has taken the foot along.
+        body.turn(foot, was.slerp(turn, share) * body.turn_at(foot).inverse());
+    }
+}
+
+/// Turns a joint where it is, about the axes of the model, in a pose without the places of its joints.
+pub(super) fn turn_joint(rig: &Rig, pose: &mut Pose, joint: usize, by: Quat) {
+    if joint >= pose.len() || !by.is_finite() || by == Quat::IDENTITY {
+        return;
+    }
+    let above = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
+    let path = std::iter::successors(above(joint), |joint| above(*joint));
+    let above = turn_of(&path.fold(Affine3A::IDENTITY, |all, joint| pose[joint].matrix() * all));
+    let own = &mut pose[joint].rotation;
+    *own = (above.inverse() * by * above * *own).normalize();
 }
 
 /// Works out the limbs of an entity after physics.

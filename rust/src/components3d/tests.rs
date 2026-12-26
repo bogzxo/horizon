@@ -339,6 +339,18 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (ragdoll.buckle_strength, ragdoll.layer, ragdoll.mask) = (0.45, 0b100, 0b1011);
             ragdoll
         },
+        {
+            let mut walks = Locomotion3D::default();
+            for (at, clip) in [
+                &mut walks.idle, &mut walks.walk, &mut walks.run, &mut walks.sprint, &mut walks.walk_back, &mut walks.step_left,
+                &mut walks.step_right, &mut walks.crouch, &mut walks.crouch_walk, &mut walks.jump, &mut walks.fall,
+            ].into_iter().enumerate() {
+                *clip = format!("clip {at}");
+            }
+            (walks.walk_speed, walks.run_speed, walks.acceleration) = (1.2, 5.0, 8.0);
+            (walks.turn_speed, walks.balance, walks.crouching) = (270.0, 0.7, true);
+            walks
+        },
         Water3D {
             size: Vec3::new(30.0, 4.0, 20.0),
             shape: WaterShape3D::Disc,
@@ -379,7 +391,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Water3D, Path3D, River3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D);
     }
     out
 }
