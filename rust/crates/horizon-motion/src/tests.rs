@@ -847,7 +847,9 @@ fn rigify() -> ImportedModel {
         }
     });
     let places = at_rest(&rig.joints);
-    let mut nodes = vec![ImportedNode { name: "rig".into(), parent: None, transform: Affine3A::IDENTITY, mesh: None, skin: None }];
+    // Its mesh has a name for hips, and lies on the ground.
+    let node = |name: &str, parent| ImportedNode { name: name.into(), parent, transform: Affine3A::IDENTITY, mesh: None, skin: None };
+    let mut nodes = vec![node("rig", None), node("body.001", Some(0))];
     // Their places in the new list.
     let mut new = vec![];
     for (at, joint) in rig.joints.iter().enumerate() {
@@ -922,6 +924,7 @@ fn limbs_that_hang_beside_the_body_are_hung_on_it() {
         let (rests, moved) = (rests[*joint as usize].translation, moved[*joint as usize].translation);
         assert!((moved - rests).abs_diff_eq(Vec3::Y.into(), 1.0e-4), "{} stays behind", role.says());
     }
+    assert_eq!(after.joints[body.get(Role::Hips).unwrap()].name, "DEF-spine");
     assert_eq!(after.joints[body.get(Role::Head).unwrap()].name, "DEF-spine.005");
     assert_eq!(hang_together(&mut model), None, "there is nothing left to do");
 
