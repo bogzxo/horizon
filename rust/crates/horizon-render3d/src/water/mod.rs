@@ -431,7 +431,7 @@ struct Kit {
     rivers: Rivers,
     /// How high the ripples of rivers are, and how steep.
     ripples: [f32; 2],
-    /// By stage. The draws have none.
+    /// By stage. The draws have none, and neither has the light, see [`Lights`].
     compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
     sampler: wgpu::Sampler,
     repeating: wgpu::Sampler,
@@ -499,7 +499,7 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let compute = |stage: usize| (stage != DRAW_STAGE && stage != RIVER_STAGE).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
+        let compute = |stage: usize| (![DRAW_STAGE, RIVER_STAGE, LIGHT_STAGE].contains(&stage)).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
         let (compute, ((draw, river), brdf)) = join(|| array_at_once(compute), || join(|| join(draw, river), || brdf_table(gpu)));
         let tiles_head = storage_buffer(gpu, "head of the tiles with water", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
@@ -756,11 +756,56 @@ impl Tables {
     }
 }
 
+/// The pass with the light in the ways that a scene may need it. A scene mostly has one of them all the time, so only that is made.
+#[derive(Default)]
+struct Lights([[Late<wgpu::ComputePipeline>; 2]; 2]);
+
+/// What a scene has that this pass has to know of. Whoever has none of it pays nothing for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Needs {
+    /// Any water of the world is a river.
+    rivers: bool,
+    /// There are plants that sway and throw shadows.
+    plants: bool,
+}
+
+impl Needs {
+    fn of(world: &RenderWorld3D, plants: bool) -> Self {
+        Self { rivers: world.waters.iter().any(|water| water.river.is_some()), plants }
+    }
+
+    fn pipeline(self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
+        let mut constants = vec![("RIVERS", f64::from(u8::from(self.rivers)))];
+        constants.extend(WITH_PLANTS.iter().filter(|_| self.plants));
+        compute_pipeline(gpu, LIGHT_STAGE, layouts, &constants)
+    }
+}
+
+impl Lights {
+    fn of(&mut self, needs: Needs) -> &mut Late<wgpu::ComputePipeline> {
+        &mut self.0[usize::from(needs.rivers)][usize::from(needs.plants)]
+    }
+
+    fn is_making(&self) -> bool {
+        self.0.iter().flatten().any(Late::is_making)
+    }
+
+    /// The one for these needs, or until it is there one that can do without the shadows of plants. A river never comes with one that
+    /// doesn't know any, as it would lie there like a lake.
+    fn ready(&mut self, gpu: &Gpu, needs: Needs, layouts: &[wgpu::BindGroupLayout]) -> Option<&wgpu::ComputePipeline> {
+        let layouts = layouts.to_vec();
+        self.of(needs).get(gpu, move |gpu: &Gpu| needs.pipeline(gpu, &layouts));
+        let with_rivers = [Needs { rivers: true, ..needs }, Needs { rivers: true, plants: false }];
+        let others = [Needs { plants: false, ..needs }].into_iter().chain(with_rivers);
+        let found = std::iter::once(needs).chain(others).find(|other| self.0[usize::from(other.rivers)][usize::from(other.plants)].made().is_some())?;
+        self.0[usize::from(found.rivers)][usize::from(found.plants)].made()
+    }
+}
+
 #[derive(Default)]
 pub struct Lakes {
     kit: Late<Kit>,
-    /// The pass with the light, with the shadows of plants that sway.
-    swaying: Late<wgpu::ComputePipeline>,
+    lights: Lights,
     views: Vec<Option<ViewState>>,
     tables: Tables,
     /// How often a view got new textures.
@@ -779,10 +824,14 @@ impl Lakes {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let water = always || !world.waters.is_empty();
         let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
-        let Self { kit, swaying, .. } = self;
-        let layouts = || PASSES[LIGHT_STAGE].bind_group_layouts(&gpu.device);
-        let plants = || swaying.prepare(water && sways, || compute_pipeline(gpu, LIGHT_STAGE, &layouts(), WITH_PLANTS));
-        join(plants, || kit.prepare(water, || Kit::new(gpu)));
+        let Self { kit, lights, .. } = self;
+        let rivers = always || Needs::of(world, sways).rivers;
+        let new = |plants: bool| Needs { rivers, plants }.pipeline(gpu, &PASSES[LIGHT_STAGE].bind_group_layouts(&gpu.device));
+        // The others come when a scene needs them, and know from here on that a window goes on meanwhile.
+        lights.0.iter_mut().flatten().for_each(|light| light.prepare(false, || unreachable!()));
+        let [plain, swaying] = &mut lights.0[usize::from(rivers)];
+        let light = || join(|| plain.prepare(water && (always || !sways), || new(false)), || swaying.prepare(water && sways, || new(true)));
+        join(light, || kit.prepare(water, || Kit::new(gpu)));
     }
 
     /// Makes the pipelines again from new shaders.
@@ -796,7 +845,7 @@ impl Lakes {
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making() || self.swaying.is_making()
+        self.kit.is_making() || self.lights.is_making()
     }
 
     /// The depth of the surface of a view after [`Self::surface`], and a number that is another one when the texture is.
@@ -975,15 +1024,11 @@ impl Lakes {
     pub fn light(&mut self, ctx: &mut FrameContext<'_>) {
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         let Some(state) = self.views.get(ctx.view_index).and_then(Option::as_ref) else { return };
-        let mut light = kit.compute[LIGHT_STAGE].as_ref();
-        if ctx.scene.finds_plants {
-            let layouts = kit.layouts[LIGHT_STAGE].clone();
-            // Until it is there plants throw no shadow on water.
-            let new = move |gpu: &Gpu| compute_pipeline(gpu, LIGHT_STAGE, &layouts, WITH_PLANTS);
-            light = self.swaying.get(ctx.gpu, new).map(|made| &*made).or(light);
-        }
+        let needs = Needs::of(ctx.world, ctx.scene.finds_plants);
+        // In the first frames of a scene there is none yet, and its water isn't seen.
+        let Some(light) = self.lights.ready(ctx.gpu, needs, &kit.layouts[LIGHT_STAGE]) else { return };
         let pass = ctx.encoder.compute("water");
-        light.into_iter().for_each(|light| pass.set_pipeline(light));
+        pass.set_pipeline(light);
         pass.set_bind_group(0, &state.light[(ctx.frame & 1) as usize], &[]);
         for (number, group) in (1..).zip(&state.light_rest) {
             pass.set_bind_group(number, group, &[]);
