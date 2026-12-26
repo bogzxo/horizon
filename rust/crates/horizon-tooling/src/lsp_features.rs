@@ -95,6 +95,8 @@ pub fn markdown(contents: Option<&Value>) -> String {
 
 /// How much of what an item does goes beside a list.
 pub const MOST_DOCS: usize = 600;
+/// A declaration stands in the card of a suggestion, which breaks it into rows.
+const MOST_DETAIL: usize = 400;
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -834,7 +836,7 @@ pub fn parse_completion(
         Some(said) => detail_without(said.split('\n').next().unwrap_or("").trim(), label),
         None => kind.to_owned(),
     };
-    let detail = shorten(detail, 60);
+    let detail = shorten(detail, MOST_DETAIL);
     let beside = |name| {
         text(
             item.get("labelDetails")
@@ -845,7 +847,7 @@ pub fn parse_completion(
     };
     let origin = match beside("description") {
         // The server says what goes beside the name, and here that there is nothing.
-        "" if item.get("labelDetails").is_none() && detail != kind => detail.clone(),
+        "" if item.get("labelDetails").is_none() && detail != kind => shorten(detail.clone(), 60),
         said => shorten(said.split('\n').next().unwrap_or("").to_owned(), 60),
     };
     let commit = item.get("commitCharacters").and_then(Value::as_array);
@@ -1583,4 +1585,20 @@ pub fn parse_diagnostics(diagnostics: &Value) -> Vec<CodeDiagnostic> {
         });
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_declaration_reaches_the_card_whole_and_the_list_in_short() {
+        let declared = "(field: field, to: dynamic, time: duration, ease?: choice): Task<bool>";
+        let read = |item: Value| parse_completion(&item, 0, 5, 0).expect("a suggestion");
+        let one = read(json!({ "label": "tween", "detail": format!("tween{declared}") }));
+        assert_eq!(one.detail, declared);
+        assert!(one.origin.chars().count() == 60 && one.origin.ends_with('\u{2026}'), "{}", one.origin);
+        let endless = read(json!({ "label": "all", "detail": "word ".repeat(400) }));
+        assert_eq!(endless.detail.chars().count(), MOST_DETAIL);
+    }
 }
