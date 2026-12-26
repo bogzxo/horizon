@@ -24,7 +24,7 @@ impl Yard {
     fn new() -> Self {
         let mut yard = Self::default();
         let ground = yard.put("ground", Vec3::new(0.0, -0.5, 0.0), Vec3::ONE);
-        yard.world.add(ground, Collider3D { size: Vec3::new(200.0, 1.0, 200.0), ..Default::default() });
+        yard.world.add(ground, Collider3D { size: Vec3::new(WIDE, 1.0, WIDE), ..Default::default() });
         yard
     }
 
@@ -88,17 +88,33 @@ impl Yard {
         bodies.iter().filter(|(_, body)| body.is_dynamic()).map(of).sum()
     }
 
-    /// How deep the deepest corner of a piece is in the ground.
-    fn deepest(&self) -> f32 {
+    /// Where everything loose is that has a corner more than `by` metres in the ground, and how fast it goes. What a blast has
+    /// thrown over the edge of the ground, a hundred metres away, may fall.
+    fn sunk(&self, by: f32) -> Vec<[Vec3; 2]> {
         let sim = &self.physics.state().sim;
-        let loose = sim.colliders.iter().filter(|(_, collider)| collider.parent().is_some());
-        loose.map(|(_, collider)| -collider.compute_aabb().mins.y).fold(0.0, f32::max)
+        let bodies = sim.colliders.iter().filter_map(|(_, one)| Some((one.compute_aabb(), sim.bodies.get(one.parent()?)?)));
+        let over = |space: &rapier3d::geometry::Aabb| space.mins.x.abs().max(space.mins.z.abs()) < WIDE * 0.5 - 2.0;
+        let deep = bodies.filter(|(space, _)| -space.mins.y > by && over(space));
+        deep.map(|(space, body)| [convert::vec3(space.mins), convert::vec3(body.linvel())]).collect()
     }
 
-    fn awake(&self) -> usize {
-        self.physics.state().sim.bodies.iter().filter(|(_, body)| body.is_dynamic() && !body.is_sleeping()).count()
+    /// The highest corner of what is loose of a thing.
+    fn top(&self, id: EntityId) -> f32 {
+        let state = self.physics.state();
+        let colliders = state.breakables[&id].colliders().filter_map(|(handle, _)| state.sim.colliders.get(handle));
+        colliders.map(|collider| collider.compute_aabb().maxs.y).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// How fast each loose part of a thing goes that isn't at rest.
+    fn awake(&self, id: EntityId) -> Vec<f32> {
+        let state = self.physics.state();
+        let bodies = state.breakables[&id].loose().filter_map(|(_, body)| state.sim.bodies.get(body));
+        bodies.filter(|body| !body.is_sleeping()).map(|body| body.linvel().length()).collect()
     }
 }
+
+/// Metres from one edge of the ground to the other.
+const WIDE: f32 = 200.0;
 
 /// What a box breaks into.
 pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeData {
@@ -148,11 +164,12 @@ fn a_ball_breaks_a_wall_and_flies_on() {
     for _ in 0..600 {
         yard.step();
         assert!(yard.energy() < energy + high, "{} of {energy}", yard.energy());
-        assert!(yard.deepest() < 0.05, "a piece is {} m in the ground", yard.deepest());
+        assert_eq!(yard.sunk(0.05), [[Vec3::ZERO; 2]; 0]);
     }
     let standing = stand(&yard);
     assert!(standing > whole / 5 && standing < whole, "{standing} of {whole} pieces stand");
-    assert_eq!(yard.awake(), 0, "after ten seconds everything lies still");
+    // The ball doesn't, nothing stops a ball that rolls.
+    assert_eq!(yard.awake(wall), [0.0; 0], "after ten seconds every piece lies still");
 }
 
 #[test]
@@ -184,7 +201,9 @@ fn it_breaks_without_a_place_and_a_number() {
         assert!(one.impulse.is_finite() && one.impulse > 0.0, "{one:?}");
         assert_eq!(yard.physics.broken_share(wall), 1.0, "all of it falls apart");
         yard.steps(120);
-        assert!(yard.places(wall).iter().all(|place| place.size == 0.0 || place.position.y < scale), "none stands or hangs");
+        // It was two metres high at a scale of one. A piece from the bottom has nowhere to fall, so not all of them get lower.
+        let top = yard.top(wall) / scale;
+        assert!(top < 1.2, "a heap is left and no wall, {top} at a scale of {scale}");
     }
 }
 
@@ -224,7 +243,7 @@ fn a_crate_that_falls_breaks_and_its_largest_part_is_the_crate() {
     let pose = world_pose(&yard.world, id).unwrap();
     assert!(pose.position.distance(convert::vec3(body.translation())) < 1e-5);
     assert!(yard.places(id).iter().any(|place| place.position.distance(pose.position) < 1e-5));
-    assert!(yard.deepest() < 0.05);
+    assert_eq!(yard.sunk(0.05), [[Vec3::ZERO; 2]; 0]);
 }
 
 #[test]
@@ -287,7 +306,7 @@ fn what_has_lost_its_support_gives_way_a_moment_later() {
     let whole = Vec3::new(0.0, 2.1, 0.0);
     let stands = yard.places(id).iter().filter(|place| place.position == whole).count();
     assert!(stands > 4, "{stands} chunks are left on the posts");
-    assert!(yard.deepest() < 0.05);
+    assert_eq!(yard.sunk(0.05), [[Vec3::ZERO; 2]; 0]);
     assert_eq!(slab(0.2).0.encoded()[24..], yard.encoded()[24..], "two runs differ");
 }
 
@@ -353,13 +372,14 @@ fn twice_in_one_tick_and_again_later() {
         assert!(bodies.iter().all(|(_, body)| body.linvel().length() < 60.0 && body.translation().is_finite()));
     }
     yard.steps(300);
-    assert!(yard.deepest() < 0.05);
+    assert_eq!(yard.sunk(0.05), [[Vec3::ZERO; 2]; 0]);
 }
 
 #[test]
 fn mirrored_stretched_and_thin_things_break_too() {
     let cases = [
-        (Vec3::new(1.0, 1.0, 0.004), Vec3::ONE, Pattern::Shards),
+        // A pane, thinner than a block may be itself.
+        (Vec3::ONE, Vec3::new(1.0, 1.0, 0.004), Pattern::Shards),
         (Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Pattern::Lumps),
         (Vec3::ONE, Vec3::new(-2.0, 0.5, 3.0), Pattern::Splinters),
         (Vec3::splat(0.2), Vec3::ONE, Pattern::Lumps),
@@ -377,7 +397,7 @@ fn mirrored_stretched_and_thin_things_break_too() {
         let shapes = yard.physics.state().breakables[&id].colliders().count();
         assert_eq!(there, shapes, "{size} {scale}: each piece that is there has a collider");
         yard.steps(300);
-        assert!(yard.deepest() < 0.06, "{size} {scale}: {}", yard.deepest());
+        assert_eq!(yard.sunk(0.06), [[Vec3::ZERO; 2]; 0], "{size} {scale}");
     }
 }
 
