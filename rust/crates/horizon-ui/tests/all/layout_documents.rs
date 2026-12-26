@@ -241,3 +241,25 @@ fn a_layout_says_for_which_screen_it_is_made() {
     let half = Rect::new(0.0, 0.0, 800.0, 450.0);
     assert_eq!(Design { size, fit: UiFit::Contain }.on(half), (0.5, Rect::new(0.0, 0.0, 1600.0, 900.0)));
 }
+
+/// A game shows code in a label with Markdown, in an editor and in a `code`. An arrow, three dots in one character, a no-break space, a
+/// Chinese character and an emoji are drawn like any other sign, wherever they stand in it.
+#[test]
+fn code_with_characters_of_several_bytes_is_drawn() {
+    let area = Rect::new(0.0, 0.0, 640.0, 900.0);
+    for odd in ["\u{2192}", "\u{2026}", "\u{a0}", "\u{4ef7}", "\u{1f600}"] {
+        let code = format!("let a{odd}= b {odd} c; call({odd}1.5{odd});\\n{odd}// d{odd}\\nlet e = \\\"f{odd}\\\" {odd}");
+        let fences: String = ["rust", "js", "json", "hidl", "py", ""].map(|name| format!("```{name}\\n{code}\\n```\\n")).concat();
+        let source = format!(
+            "layout\nstack page {{\n    label words {{ markdown: true, text: \"{fences}\" }},\n    \
+             code_editor writes {{ text: \"{code}\", size: (600, 90) }},\n    code shows {{ text: \"{code}\", size: (600, 90) }},\n}}"
+        );
+        let mut ui = Ui::new();
+        let layout = UiLayout::load(&mut ui, &source, "code.layout.hor").unwrap_or_else(|error| panic!("{error}\n{source}"));
+        assert!(says(&ui, layout.get("words").unwrap()).contains(odd));
+        ui.update(&InputState::default(), area, 0.016);
+        let mut canvas = horizon_graphics::Canvas::new();
+        ui.draw(&mut canvas, 1.0);
+        assert!(canvas.len() > 100, "{odd:?} is drawn");
+    }
+}

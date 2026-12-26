@@ -4444,21 +4444,14 @@ impl Widget for Slider {
                     self.set_from_x(ctx.bounds, p.position.x, ctx);
                     ctx.consume();
                 }
-                Phase::Up | Phase::Cancel if self.dragging.is_some() => {
-                    if p.phase == Phase::Up {
-                        self.set_from_x(ctx.bounds, p.position.x, ctx);
-                    }
+                Phase::Up if self.dragging.is_some() => {
+                    self.set_from_x(ctx.bounds, p.position.x, ctx);
                     self.dragging = None;
                     ctx.release();
                     ctx.consume();
                 }
-                _ => {}
-            },
-            // Left and right slide it (C# `OnAdjust`); up and down are not its, they take the selection on to the
-            // next control, which a slider that kept them would trap. With no range there is nothing to slide.
-            InputEvent::Key { key, down, .. } if *down => match *key {
-                // Whoever thinks better of it while the button is held gets the value back that was there.
-                Key::Escape if self.dragging.is_some() => {
+                // Escape while the button is held comes as this. Whoever thinks better of it gets the value back that was there.
+                Phase::Cancel if self.dragging.is_some() => {
                     let start = self.dragging.take().unwrap_or(self.value);
                     if start != self.value {
                         self.value = start;
@@ -4467,6 +4460,11 @@ impl Widget for Slider {
                     ctx.release();
                     ctx.consume();
                 }
+                _ => {}
+            },
+            // Left and right slide it (C# `OnAdjust`); up and down are not its, they take the selection on to the
+            // next control, which a slider that kept them would trap. With no range there is nothing to slide.
+            InputEvent::Key { key, down, .. } if *down => match *key {
                 Key::Left if self.max > self.min => {
                     self.nudge(-1.0, false, ctx);
                     ctx.consume();
@@ -4816,7 +4814,14 @@ impl Widget for NumericBox {
                     ctx.consume();
                     return;
                 }
-                Phase::Up | Phase::Cancel => self.drag = None,
+                Phase::Up => self.drag = None,
+                // Escape while the button is held comes as this, and the number is the one from before the drag again.
+                Phase::Cancel => {
+                    if let Some((_, start, true)) = self.drag.take() {
+                        self.report(ctx, start);
+                        self.sync_text();
+                    }
+                }
                 _ => {}
             },
             InputEvent::Focus(false) => {
@@ -4833,9 +4838,6 @@ impl Widget for NumericBox {
                     return;
                 }
                 Key::Escape if !self.field.has_composition() => {
-                    if let Some((_, start, true)) = self.drag.take() {
-                        self.report(ctx, start);
-                    }
                     self.editing = false;
                     self.sync_text();
                     ctx.consume();
