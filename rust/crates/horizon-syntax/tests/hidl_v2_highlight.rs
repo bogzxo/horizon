@@ -50,6 +50,28 @@ fn packaged_hidl_highlights_schema_and_script_tokens() {
     }
 }
 
+/// `async` and `thread` belong to the language in front of a function, and are names everywhere else.
+#[test]
+fn a_function_that_begins_as_a_task_has_the_colour_of_a_keyword_in_front() {
+    let registry = LanguageRegistry::new();
+    let mut highlight = registry.textmate_for_file("a.hor", None).unwrap();
+    let source = ["async func cross() {", "    let walk = async (far: int) => far;", "    this.async = thread;", "}", "thread func count(): int { 3 }"];
+    let spans = highlight.read_lines(&source);
+    for (line, word, kind) in [
+        (0, "async", SyntaxKind::Keyword),
+        (0, "func", SyntaxKind::Keyword),
+        (0, "cross", SyntaxKind::Declaration),
+        (1, "async", SyntaxKind::Keyword),
+        (2, "async", SyntaxKind::Property),
+        (2, "thread", SyntaxKind::Name),
+        (4, "thread", SyntaxKind::Keyword),
+        (4, "func", SyntaxKind::Keyword),
+        (4, "count", SyntaxKind::Declaration),
+    ] {
+        assert_eq!(kind_at(&spans[line], source[line], word), kind, "line {line} {word}");
+    }
+}
+
 #[test]
 fn packaged_hidl_incremental_matches_fresh_after_edit_inside_interpolation() {
     let registry = LanguageRegistry::new();

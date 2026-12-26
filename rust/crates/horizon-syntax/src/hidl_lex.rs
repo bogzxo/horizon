@@ -641,7 +641,7 @@ fn scan_string(line: &str, start: usize, spans: &mut Vec<SyntaxSpan>) -> usize {
 
 fn keyword(word: &str) -> Option<(SyntaxKind, Prev)> {
     let kind = match word {
-        "let" | "var" | "const" | "func" | "thread" => {
+        "let" | "var" | "const" | "func" => {
             return Some((SyntaxKind::Keyword, Prev::DeclarationKeyword));
         }
         "class" | "struct" | "component" | "behaviour" | "interface" | "enum" | "union"
@@ -725,6 +725,10 @@ fn classify_word(word: &str, line: &str, after: usize, prev: Prev) -> (SyntaxKin
     let following = line[after..].trim_start();
     let key = following.starts_with(':');
     if prev == Prev::None && !key {
+        // A name everywhere else, such as one of a variable.
+        if matches!(word, "async" | "thread") && (following.starts_with("func ") || following.starts_with('(')) {
+            return (SyntaxKind::Keyword, Prev::None);
+        }
         if let Some(token) = keyword(word) {
             return token;
         }
