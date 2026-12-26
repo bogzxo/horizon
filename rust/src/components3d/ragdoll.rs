@@ -18,6 +18,7 @@ mod plan;
 mod rise;
 
 use plan::Plan;
+pub use plan::{RagdollShape, ragdoll_shapes};
 use rise::{Rising, Up};
 
 /// Pushes that wait for the next tick. A script that goes on pushing somebody who stands gets no more.
@@ -432,7 +433,7 @@ fn laid(rig: &Rig, lying: &Lying, parts: &[PartPlace3D], matrix: &Affine3A) -> P
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use super::plan::{Limb, helps};
@@ -447,7 +448,7 @@ mod tests {
     /// A figure of 1.75 m with its arms to the sides, in centimetres below a root, as models from Mixamo are. It has
     /// fingers, a ponytail and a bone that helps the forearm, which are no parts of their own, and neither are its neck and
     /// the bone right above its hips.
-    fn rig() -> Arc<Rig> {
+    pub(crate) fn rig() -> Arc<Rig> {
         let root = Placement { scale: Vec3::splat(0.01), ..Placement::IDENTITY };
         let mut rig = Rig { joints: vec![Joint { name: "Armature".into(), parent: None, rest: root }], ..Default::default() };
         let mut points = vec![Vec3::ZERO];
@@ -623,6 +624,39 @@ mod tests {
         for (name, least, most) in wanted {
             assert!((least..most).contains(&share(name)), "{name} has {} of it", share(name));
         }
+    }
+
+    #[test]
+    fn a_collider_of_another_size_weighs_the_same_and_bends_as_somebody_wants() {
+        use crate::rig3d::{ColliderEdit, LimitEdit, RigFile};
+        let rig = rig();
+        let before = Plan::of(&rig, &Anatomy::of(&rig));
+        let mut file = RigFile::default();
+        file.colliders.insert("head".into(), ColliderEdit { radius: Some(0.2), height: None });
+        file.colliders.insert("left_lower_leg".into(), ColliderEdit { radius: Some(0.09), height: Some(0.52) });
+        file.colliders.insert("hips".into(), ColliderEdit { radius: None, height: Some(0.5) });
+        file.limits.insert("left_lower_leg".into(), LimitEdit { min: Some(-3.0), max: Some(100.0), swing: None });
+        file.limits.insert("head".into(), LimitEdit { swing: Some(20.0), ..LimitEdit::default() });
+        let after = Plan::of(&rig, &Anatomy::with(&rig, &file));
+        assert_eq!(after.parts.len(), before.parts.len());
+        let find = |plan: &Plan, name: &str| {
+            plan.parts.iter().find(|part| rig.joints[part.joint as usize].name.ends_with(name)).unwrap().clone()
+        };
+        for (was, is) in before.parts.iter().zip(&after.parts) {
+            assert!((was.weight - is.weight).abs() < 1.0e-6, "{was:?} and {is:?}");
+        }
+        let shin = find(&after, "LeftLeg");
+        let height = shin.ends[0].distance(shin.ends[1]) + shin.radius * 2.0;
+        assert!((shin.radius - 0.09).abs() < 1.0e-6 && (height - 0.52).abs() < 1.0e-5, "{shin:?}");
+        assert_eq!(shin.ends[0], find(&before, "LeftLeg").ends[0], "it goes away from the knee");
+        let Bend3D::Hinge { from, to, .. } = shin.bend else { panic!("{:?}", shin.bend) };
+        assert!((from.to_degrees() + 3.0).abs() < 1.0e-3 && (to.to_degrees() - 100.0).abs() < 1.0e-3, "{from} to {to}");
+        let Bend3D::Ball { swing, .. } = find(&after, "Head").bend else { panic!("a head hangs on a ball joint") };
+        assert!((swing.to_degrees() - 20.0).abs() < 1.0e-3, "{swing}");
+        // The hips lie across, so they grow to both sides.
+        let [was, is] = [&before, &after].map(|plan| find(plan, "Hips").ends);
+        assert!(((was[0] + was[1]) - (is[0] + is[1])).length() < 1.0e-5, "{was:?} and {is:?}");
+        assert_eq!(find(&after, "RightLeg").ends, find(&before, "RightLeg").ends, "nobody touched the other side");
     }
 
     #[test]

@@ -158,20 +158,15 @@ impl Saved {
 
 /// Says how it went, beside what the game prints.
 fn tell(mut answers: MemoryLink) {
-    let mut last = None;
     loop {
         if !answers.wait_readable(Duration::from_millis(100)) {
-            last = None;
             continue;
         }
         match answers.try_read_message() {
             Ok(Some(message)) => {
-                let Some(line) = line(message) else { continue };
-                // Scripts that were saved one after the other and compiled together have an answer each.
-                if last.as_ref() != Some(&line) {
+                if let Some(line) = line(message) {
                     eprintln!("{line}");
                 }
-                last = Some(line);
             }
             Ok(None) if !answers.is_closed() => {}
             _ => return,

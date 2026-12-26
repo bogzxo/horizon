@@ -2171,7 +2171,12 @@ impl TextDocument {
         }
         killed
     }
+    /// Swaps the letters on both sides of every caret.
     pub fn transpose(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Other, Self::transpose);
+            return;
+        }
         let line_idx = self.caret.line;
         let line = &self.lines[line_idx];
         let col = self.caret.column;

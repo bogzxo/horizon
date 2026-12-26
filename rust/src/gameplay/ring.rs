@@ -19,7 +19,7 @@ use hidl_runtime::{
     vm::{Checkpoint, LineCount},
 };
 use horizon_hidl::Value;
-use horizon_scene::{EntityId, KeptWorld, Passes, World};
+use horizon_scene::{EntityId, KeptWorld, Passes, World, shelf::Shelf};
 use web_time::Instant;
 
 use crate::{components2d::Hit2DEvent, nature::Happenings, scene2d::EditedByHand};
@@ -718,14 +718,27 @@ impl GameplayHost {
     /// Whether the game is now what it was in `tick`, which it is in any case afterwards.
     fn compare(&mut self, world: &mut World, was: &Whole, tick: u64) -> Result<(), GameplayError> {
         self.land(world)?;
-        let played = self.state_digest(world)?;
-        self.restore_whole(world, was)?;
-        if played == self.state_digest(world)? {
+        let played = self.capture(world)?;
+        // With one shelf open for both, a picture, a font or a map that both of them have is a number and isn't written out.
+        let mut is_same = Shelf::fill(|| self.becomes_the_same(world, was)).0?;
+        if !is_same {
+            // Something that was made anew has another number, such as a map that a script painted, and can still be the same.
+            self.restore_whole(world, &played)?;
+            is_same = self.becomes_the_same(world, was)?;
+        }
+        if is_same {
             self.ring_mut().set_checked(tick - 1);
         } else {
             self.ring_mut().note_difference(tick);
         }
         Ok(())
+    }
+
+    /// Goes back to `was` and gives whether the game was that already.
+    fn becomes_the_same(&mut self, world: &mut World, was: &Whole) -> Result<bool, GameplayError> {
+        let here = self.state_digest(world)?;
+        self.restore_whole(world, was)?;
+        Ok(here == self.state_digest(world)?)
     }
 
     /// Plays on from `tick`, where the game is, to the next whole state, unless that was done before, and comes back.

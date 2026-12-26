@@ -21,17 +21,18 @@
 //! They are carried over to the skeleton of the model while it is cooked, so a game only sees one model with more clips. The
 //! file stays as it was downloaded, and a clip is made anew when the model or the file changes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use horizon_hidl::Value;
-use horizon_motion::{Body, Carry, Motion, Role, Way, carry_over};
+use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over};
 
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
-use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::rig3d::{self, RigFile};
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
-/// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it.
-pub(super) const CARRIED: u32 = 3;
+/// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it. In 4 the file
+/// of a clip can have a rig beside it.
+pub(super) const CARRIED: u32 = 4;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
@@ -49,20 +50,10 @@ pub struct TakenClip {
     pub how: Carry,
 }
 
-/// Bones that somebody matched by hand, for every file whose skeleton has these joints.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Matched {
-    /// See [`skeleton_id`].
-    pub skeleton: String,
-    /// The names of the joints. One that is empty has nothing for this part of the body.
-    pub bones: BTreeMap<Role, String>,
-}
-
 /// The list beside a model.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipList {
     pub clips: Vec<TakenClip>,
-    pub matched: Vec<Matched>,
 }
 
 /// Where the list of a model lies, or would.
@@ -72,17 +63,6 @@ pub fn list_of(model: &str) -> String {
     if folder.is_empty() { format!("{stem}.clips.hor") } else { format!("{folder}/{stem}.clips.hor") }
 }
 
-/// The same for two skeletons with the same joints in the same order, whatever their size.
-pub fn skeleton_id(rig: &Rig) -> String {
-    let mut hash = blake3::Hasher::new();
-    for joint in &rig.joints {
-        hash.update(joint.name.as_bytes());
-        hash.update(&[0xff]);
-        hash.update(&joint.parent.map_or(u32::MAX, |parent| parent).to_le_bytes());
-    }
-    hash.finalize().to_hex()[..16].to_string()
-}
-
 impl ClipList {
     pub fn read(text: &str) -> Result<Self, String> {
         if text.len() > MOST_BYTES {
@@ -90,7 +70,7 @@ impl ClipList {
         }
         let value = horizon_hidl::read_data(NAME, text).map_err(|e| format!("line {}: {e}", e.line))?;
         let all = fields(&value, "the list")?;
-        only(all, &["clips", "skeletons"], "the list")?;
+        only(all, &["clips"], "the list")?;
         let mut list = Self::default();
         for (number, entry) in items(all, "clips")?.iter().enumerate() {
             let what = format!("clip {}", number + 1);
@@ -125,19 +105,6 @@ impl ClipList {
         if list.clips.len() > MOST_CLIPS {
             return Err(format!("it has more than {MOST_CLIPS} clips"));
         }
-        for (number, entry) in items(all, "skeletons")?.iter().enumerate() {
-            let what = format!("skeleton {}", number + 1);
-            let entry = fields(entry, &what)?;
-            only(entry, &["joints", "bones"], &what)?;
-            let skeleton = text_of(entry, "joints", &what)?.ok_or_else(|| format!("{what} doesn't say which one it is"))?;
-            let mut bones = BTreeMap::new();
-            for (role, joint) in find(entry, "bones").map_or(Ok(&[][..]), |bones| fields(bones, &what))? {
-                let role = Role::of_id(role).ok_or_else(|| format!("{what}: nobody has a bone {role}"))?;
-                let Value::String(joint) = joint else { return Err(format!("{what}: the name of a joint is a text")) };
-                bones.insert(role, joint.clone());
-            }
-            list.matched.push(Matched { skeleton, bones });
-        }
         Ok(list)
     }
 
@@ -157,35 +124,8 @@ impl ClipList {
             fields.extend(clip.how.part.map(|part| ("part".into(), Value::Array(part.map(digits).to_vec()))));
             Value::Object(fields)
         };
-        let mut all = vec![("clips".to_string(), Value::Array(self.clips.iter().map(clip).collect()))];
-        if !self.matched.is_empty() {
-            let one = |matched: &Matched| {
-                let bones = matched.bones.iter().map(|(role, joint)| (role.id(), text(joint))).collect();
-                Value::Object(vec![("joints".into(), text(&matched.skeleton)), ("bones".into(), Value::Object(bones))])
-            };
-            all.push(("skeletons".into(), Value::Array(self.matched.iter().map(one).collect())));
-        }
+        let all = vec![("clips".to_string(), Value::Array(self.clips.iter().map(clip).collect()))];
         horizon_hidl::write_data(NAME, &Value::Object(all)).map_err(|e| e.to_string())
-    }
-
-    /// What the joints of a skeleton are: by their names, and by hand where somebody said so. A joint that somebody named is
-    /// nothing else any more, whatever its name says. Without a thigh of that name `RightLeg` is taken for one.
-    pub fn body_of(&self, rig: &Rig) -> Body {
-        let mut body = Body::of(rig);
-        let id = skeleton_id(rig);
-        let said: Vec<(Role, Option<u32>)> = self
-            .matched
-            .iter()
-            .filter(|matched| matched.skeleton == id)
-            .flat_map(|matched| &matched.bones)
-            .map(|(role, name)| {
-                let joint = rig.joints.iter().position(|joint| joint.name == *name).filter(|_| !name.is_empty());
-                (*role, joint.map(|joint| joint as u32))
-            })
-            .collect();
-        body.joints.retain(|role, joint| !said.iter().any(|(other, at)| other == role || *at == Some(*joint)));
-        body.joints.extend(said.into_iter().filter_map(|(role, joint)| Some((role, joint?))));
-        body
     }
 }
 
@@ -238,8 +178,20 @@ impl ImportFiles for Beside<'_> {
     }
 }
 
-/// Gives a model the clips of its list. What is wrong with one of them is a warning, and the model comes without it.
-pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn ImportFiles) {
+/// The humanoid bones of a file with clips. It can have a rig beside it like a model. Without one, what somebody mapped for the
+/// model counts if the file has bones of the same names and its own names don't say enough.
+pub fn bones_of(motion: &Motion, own: &RigFile, model: &RigFile) -> Body {
+    let body = Mapping::of(&motion.rig, &own.bones).body;
+    if body.missing().is_empty() || !own.bones.is_empty() || model.bones.is_empty() {
+        return body;
+    }
+    let other = Mapping::of(&motion.rig, &model.bones).body;
+    if other.missing().len() < body.missing().len() { other } else { body }
+}
+
+/// Gives a model the clips of its list. `rig` is what somebody changed about the model by hand. What is wrong with a clip is a
+/// warning, and the model comes without it.
+pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, files: &dyn ImportFiles) {
     let bytes = match files.read(list) {
         Ok(bytes) => bytes,
         Err(error) => return model.warnings.push(format!("{list} can't be read: {error}")),
@@ -249,26 +201,28 @@ pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn Impor
         Ok(read) => read,
         Err(message) => return model.warnings.push(format!("{list}: {message}. The model comes without its clips.")),
     };
-    let to = Motion::of_model(ImportedModel {
-        nodes: model.nodes.clone(),
-        skins: model.skins.clone(),
-        ..ImportedModel::default()
-    });
-    let own = read.body_of(&to.rig);
+    let bare = ImportedModel { nodes: model.nodes.clone(), skins: model.skins.clone(), ..ImportedModel::default() };
+    let to = Motion::of_model(bare, &rig.bones);
+    let own = Mapping::of(&to.rig, &rig.bones).body;
     // The same is wrong with many of them at once if the figure itself isn't known.
     let mut missing: Vec<(String, Vec<&str>)> = vec![];
     // Many clips can be in one file.
-    let mut open: HashMap<&str, Result<Motion, String>> = HashMap::new();
+    let mut open: HashMap<&str, Result<(Motion, Body), String>> = HashMap::new();
     for clip in &read.clips {
         let motion = open.entry(&clip.file).or_insert_with(|| {
             let bytes = files.read(&clip.file).map_err(|error| format!("{} can't be read: {error}", clip.file))?;
             let folder = clip.file.rsplit_once('/').map_or("", |(folder, _)| folder);
-            horizon_motion::read(&clip.file, &bytes, &Beside { files, folder }).map_err(|error| error.to_string())
+            let beside = rig3d::file_of(&clip.file);
+            let theirs = rig3d::read_beside(&beside, files).map_err(|message| format!("{beside}: {message}"))?;
+            let motion = horizon_motion::read(&clip.file, &bytes, &Beside { files, folder }, &theirs.bones);
+            let motion = motion.map_err(|error| error.to_string())?;
+            let body = bones_of(&motion, &theirs, rig);
+            Ok((motion, body))
         });
-        let made = motion.as_ref().map_err(Clone::clone).and_then(|motion| {
+        let made = motion.as_ref().map_err(Clone::clone).and_then(|(motion, body)| {
             let from = motion.rig.clips.iter().find(|from| clip.from.is_empty() || from.name == clip.from);
             let from = from.ok_or_else(|| format!("{} has no clip {}", clip.file, clip.from))?;
-            carry_over(motion, &read.body_of(&motion.rig), from, &to, &own, &clip.how).map_err(|error| error.to_string())
+            carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())
         });
         match made {
             Ok(mut made) => {
@@ -291,14 +245,10 @@ pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn Impor
 
 #[cfg(test)]
 mod tests {
-    use horizon_motion::Side;
-
     use super::*;
-    use crate::render3d::nanite::mesh3d::rig::{Joint, Placement};
 
     #[test]
     fn a_list_is_written_and_read() {
-        let bones = [(Role::Hips, "Bone.001".to_string()), (Role::Head, String::new())];
         let list = ClipList {
             clips: vec![
                 TakenClip {
@@ -314,7 +264,6 @@ mod tests {
                     how: Carry { way: Way::Root, feet: false, part: Some([1.25, 0.7]), ..Carry::default() },
                 },
             ],
-            matched: vec![Matched { skeleton: "0123456789abcdef".into(), bones: bones.into_iter().collect() }],
         };
         let text = list.write().unwrap();
         assert_eq!(ClipList::read(&text), Ok(list), "{text}");
@@ -324,31 +273,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bone_that_somebody_named_is_nothing_else_any_more() {
-        // Hips, and two legs below them. The right thigh has a name that says nothing.
-        let names = ["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "Thing", "RightLeg", "RightFoot"];
-        let above = [None, Some(0), Some(1), Some(2), Some(0), Some(4), Some(5)];
-        let joint = |(name, parent): (&str, Option<u32>)| Joint { name: name.into(), parent, rest: Placement::IDENTITY };
-        let rig = Rig { joints: names.into_iter().zip(above).map(joint).collect(), ..Rig::default() };
-        let [thigh, shin] = [Role::UpperLeg(Side::Right), Role::LowerLeg(Side::Right)];
-        let body = |bones: &[(Role, &str)]| {
-            let bones = bones.iter().map(|(role, name)| (*role, name.to_string())).collect();
-            ClipList { matched: vec![Matched { skeleton: skeleton_id(&rig), bones }], ..ClipList::default() }.body_of(&rig)
-        };
-        assert_eq!([body(&[]).get(thigh), body(&[]).get(shin)], [Some(5), None], "the only leg there is");
-        let said = body(&[(shin, "RightLeg")]);
-        assert_eq!([said.get(thigh), said.get(shin)], [None, Some(5)]);
-        let said = body(&[(shin, "RightLeg"), (thigh, "Thing")]);
-        assert_eq!([said.get(thigh), said.get(shin), said.get(Role::Foot(Side::Right))], [Some(4), Some(5), Some(6)]);
-        assert_eq!(body(&[(thigh, "")]).get(thigh), None);
-    }
-
-    #[test]
     fn a_wrong_list_says_what_is_wrong() {
         let says = |text: &str| ClipList::read(&format!("let clips = {text};")).unwrap_err();
         for (text, wanted) in [
             ("[]", "the list is not in braces"),
-            ("{ clip: [] }", "the list has a field clip that nobody knows. There are clips, skeletons"),
+            ("{ clip: [] }", "the list has a field clip that nobody knows. There are clips"),
             ("{ clips: [{ file: \"a.glb\" }] }", "clip 1 has no name"),
             ("{ clips: [{ name: \"a\", file: 3 }] }", "clip 1: file is a text in quotes"),
             ("{ clips: [{ name: \"a\", file: \"a\", way: \"up\" }] }", "clip 1 has the way up. It can be in_place or root"),
@@ -357,7 +286,6 @@ mod tests {
                 "clip 1: part is where it begins and where it ends, in seconds",
             ),
             ("{ clips: [{ name: \"a\", file: \"a\" }, { name: \"a\", file: \"b\" }] }", "two clips are called a"),
-            ("{ skeletons: [{ joints: \"x\", bones: { tail: \"a\" } }] }", "skeleton 1: nobody has a bone tail"),
         ] {
             assert_eq!(says(text), wanted);
         }

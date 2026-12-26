@@ -147,6 +147,10 @@ impl CodeEditor {
         let font = self.editor_font(&ctx.font);
         let caret = self.doc.caret();
         let before = self.scroll.get();
+        if !jumped {
+            // Rows that came in above the caret don't move it. Only one that is out of view afterwards is brought back.
+            self.put_place_back(bounds, &font);
+        }
         self.show_place(bounds, &font, margin);
         self.reveal_below = 0.;
         let max = self.max_scroll(bounds, &font);

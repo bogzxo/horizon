@@ -637,7 +637,7 @@ fn layers_are_written_by_name() {
     for (wrong, field) in [
         ("layer: actor", "layer"),
         ("Collider3D hull { mask: [world, actor] }", "Horizon.Physics.Collider3D.mask"),
-        ("SpriteRendererComponent sprite { sorting_layer: actor }", "sorting_layer"),
+        ("Sprite2D sprite { sorting_layer: actor }", "sorting_layer"),
         ("Hurtbox2D box { mask: actor }", "mask"),
     ] {
         let (_, report) = load(&format!("scene 3d entity Crate {{ {wrong} }}"));

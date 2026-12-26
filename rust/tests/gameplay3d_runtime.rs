@@ -3273,8 +3273,24 @@ fn the_controller_calculates_with_types() {
 }
 
 /// Whoever goes back may play on from the very tick in which a figure falls or gets up, and that is kept as a whole then.
+///
+/// Each tick to play on from means 300 ways back and seven seconds, so the ticks are shared out over three tests side by side.
 #[test]
 fn a_figure_that_falls_is_as_it_was_in_every_tick() {
+    a_figure_that_falls_is_as_it_was(0);
+}
+
+#[test]
+fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_second_share_of_them() {
+    a_figure_that_falls_is_as_it_was(1);
+}
+
+#[test]
+fn a_figure_that_falls_is_as_it_was_in_every_tick_from_a_third_share_of_them() {
+    a_figure_that_falls_is_as_it_was(2);
+}
+
+fn a_figure_that_falls_is_as_it_was(share: usize) {
     const TICKS: u64 = 300;
     let script = "behaviour Probe {
     var tick: int = 0;
@@ -3304,8 +3320,10 @@ fn a_figure_that_falls_is_as_it_was_in_every_tick() {
         was.push(game.state());
     }
     assert!(changes.len() >= 3, "it falls, lies and gets up: {changes:?}");
-    let around = changes.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]);
-    for from in std::iter::once(TICKS).chain(around) {
+    let mut starts: Vec<u64> = changes.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    for from in std::iter::once(TICKS).chain(starts).skip(share).step_by(3) {
         game.host.rewind_to_tick(&mut game.world, from).unwrap();
         (from..TICKS).for_each(|_| game.step());
         for number in 1..=TICKS {

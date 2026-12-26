@@ -100,7 +100,7 @@ fn flat(way: Vec3) -> Vec3 {
 
 /// The left and the right hand.
 pub(super) fn hands_of(rig: &Rig, anatomy: &Anatomy) -> [Palm; 2] {
-    let joints = &anatomy.body.joints;
+    let joints = &anatomy.mapping.body.joints;
     [Side::Left, Side::Right].map(|side| {
         let Some(wrist) = joints.get(&Role::Hand(side)) else { return Palm::default() };
         let fingers = joints.iter().filter(|(role, _)| matches!(role, Role::Finger(whose, ..) if *whose == side));
