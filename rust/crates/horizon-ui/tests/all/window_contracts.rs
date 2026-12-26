@@ -103,6 +103,38 @@ fn horizontal_reorder_vertical_tear_off_and_persistence() {
     assert!(!panel.restore_page_order(&[1, 1, 2], 0));
     assert_eq!(panel.page_order(), [2, 0, 1]);
 }
+/// The middle of the dragged tab used to count. A tab that was wider than its neighbour, or as wide, then stayed a
+/// place further on when it was brought back to where it was taken.
+#[test]
+fn a_tab_brought_back_to_where_it_was_taken_is_in_its_old_place() {
+    let font = Font::mono();
+    for names in [
+        ["a_name_that_is_long.cs", "b.cs", "c.cs"],
+        ["b.cs", "a_name_that_is_long.cs", "c.cs"],
+        ["one.cs", "two.cs", "six.cs"],
+    ] {
+        let mut tabs = TabStrip::new(names.map(|s| TabItem::new(s.to_string(), s)).to_vec());
+        let order = |tabs: &TabStrip| tabs.tabs().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        for (taken, past) in [(0, 1), (0, 2), (2, 1), (2, 0)] {
+            let from = tabs.tab_bounds(&font, BAR, taken).center();
+            let own = tabs.tab_bounds(&font, BAR, taken).width;
+            let over = tabs.tab_bounds(&font, BAR, past);
+            // As far as its leading edge needs to be a little past the middle of the other tab.
+            let there = if past > taken {
+                over.center().x + 3.0 - own * 0.5
+            } else {
+                over.center().x - 3.0 + own * 0.5
+            };
+            pointer(&mut tabs, Phase::Down, from);
+            pointer(&mut tabs, Phase::Move, vec2(there, from.y));
+            assert_eq!(order(&tabs)[past], names[taken], "{names:?}, {taken} past {past}");
+            pointer(&mut tabs, Phase::Move, from);
+            pointer(&mut tabs, Phase::Up, from);
+            assert_eq!(order(&tabs), names, "{taken} past {past} and back");
+            tabs.take_tab_events();
+        }
+    }
+}
 #[test]
 fn focus_moves_between_modules_in_both_directions() {
     let mut c = UiCompositor::new();
