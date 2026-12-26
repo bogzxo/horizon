@@ -1,4 +1,4 @@
-use super::{CodeEditor, Highlighter, Language};
+use super::{CodeEditor, FoldsBy, Highlighter, Language};
 use horizon_syntax::registry::PLAIN_TEXT;
 use horizon_text::TextDocument;
 
@@ -150,6 +150,7 @@ impl CodeEditor {
             .as_deref()
             .and_then(|name| self.registry.textmate_for_scope(name));
         self.plain_text = textmate.is_none() && language.is_none();
+        self.folds_by = FoldsBy::of(language, scope.as_deref());
         self.replace_grammar(textmate);
         // The closed language enum still supplies editing helpers and the lexer fallback.
         self.language = language.unwrap_or(Language::Rust);

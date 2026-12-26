@@ -870,7 +870,8 @@ impl CodeEditor {
         let lines = self.doc.line_count();
         let kind_of = |kind: &Option<String>| match kind.as_deref() {
             Some("comment") => FoldKind::Comment,
-            Some("region" | "imports") => FoldKind::Region,
+            Some("region") => FoldKind::Region,
+            Some("imports") => FoldKind::Imports,
             _ => FoldKind::Braces,
         };
         let theirs = native
@@ -919,13 +920,7 @@ impl CodeEditor {
             return false;
         }
         self.ensure_syntax_folds();
-        self.is_collapsed_start(line)
-            || self
-                .cache
-                .borrow()
-                .syntax_folds
-                .iter()
-                .any(|fold| fold.start == line && fold.end > fold.start)
+        self.is_collapsed_start(line) || self.cache.borrow().fold_from(line).is_some()
     }
 
     /// Whether a line is folded, its range closed up after it.
@@ -949,6 +944,26 @@ impl CodeEditor {
     pub fn fold_level(&mut self, level: usize) {
         let caret = self.doc.caret().line;
         self.close_ranges(|at, start, end| at == level && !(start..=end).contains(&caret));
+    }
+
+    /// Fold every range of a kind, such as the comments of more than one line or what is between `#region` and
+    /// `#endregion`.
+    pub fn fold_kind(&mut self, kind: FoldKind) {
+        let ranges = self.ranges_of_kind(kind);
+        self.fold_lines(&ranges);
+    }
+
+    /// Open every range of a kind.
+    pub fn unfold_kind(&mut self, kind: FoldKind) {
+        let starts: Vec<usize> = self.ranges_of_kind(kind).into_iter().map(|(start, _)| start).collect();
+        self.unfold_lines(&starts);
+    }
+
+    fn ranges_of_kind(&self, kind: FoldKind) -> Vec<(usize, usize)> {
+        self.ensure_syntax_folds();
+        let cache = self.cache.borrow();
+        let folds = cache.syntax_folds.iter().filter(|fold| fold.kind == kind && fold.end > fold.start);
+        folds.map(|fold| (fold.start, fold.end)).collect()
     }
 
     /// Fold the innermost range around the caret and all that is in it.
@@ -986,11 +1001,10 @@ impl CodeEditor {
         self.ensure_syntax_folds();
         let caret = self.doc.caret().line;
         let cache = self.cache.borrow();
-        let folds = || cache.syntax_folds.iter().filter(|fold| fold.end > fold.start);
-        let around = folds().filter(|fold| fold.start <= caret && caret <= fold.end);
+        let around = (cache.syntax_folds.iter())
+            .filter(|fold| fold.end > fold.start && fold.start <= caret && caret <= fold.end);
         let start = around.min_by_key(|fold| fold.end - fold.start)?.start;
-        // Of several that begin in one line the first is the one that folds.
-        folds().find(|fold| fold.start == start).map(|fold| (start, fold.end))
+        cache.fold_from(start).map(|fold| (start, fold.end))
     }
 
     /// Folds the ranges `which` picks by how deep they lie, 1 for the outermost, and by their first and last line.

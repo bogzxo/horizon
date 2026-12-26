@@ -2,7 +2,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_syntax::{
-    BracketScope, FoldKind, FoldRange, Language, SemanticIndex, SemanticOverlay, SemanticSpan,
+    BracketScope, SemanticIndex, SemanticOverlay, SemanticSpan,
     SyntaxKind, SyntaxModifiers, SyntaxSpan,
 };
 use horizon_text::{TextDocument, TextPosition};
@@ -554,140 +554,6 @@ pub(crate) fn compute_bracket_scope<'a>(
         }
     }
     None
-}
-
-/// What a line does to the folds: the closing braces that no opening one of the line answers,
-/// then the opening ones left open at its end. Braces in strings and comments don't count.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FoldLine {
-    closes: u32,
-    opens: u32,
-    comment: bool,
-}
-
-impl FoldLine {
-    pub(crate) fn read(line: &str, spans: &[SyntaxSpan]) -> Self {
-        let mut read = Self {
-            comment: spans.first().is_some_and(|s| {
-                let trimmed = line.trim();
-                s.kind == SyntaxKind::Comment
-                    && !trimmed.is_empty()
-                    && s.start <= line.len() - trimmed.len()
-                    && s.end() >= line.len()
-            }),
-            ..Self::default()
-        };
-        // Most lines have none, and counting them all is quicker than looking at one after the other.
-        let braces = |&byte: &u8| matches!(byte, b'{' | b'}');
-        if line
-            .bytes()
-            .map(|byte| usize::from(braces(&byte)))
-            .sum::<usize>()
-            == 0
-        {
-            return read;
-        }
-        for (column, &byte) in line.as_bytes().iter().enumerate() {
-            if !matches!(byte, b'{' | b'}') || is_non_code_span_at(spans, column) {
-                continue;
-            }
-            if byte == b'{' {
-                read.opens += 1;
-            } else if read.opens > 0 {
-                read.opens -= 1;
-            } else {
-                read.closes += 1;
-            }
-        }
-        read
-    }
-}
-
-/// The folds of a text whose lines were read with [`FoldLine::read`], without any limit on its length.
-pub(crate) fn fold_ranges_of(
-    doc: &TextDocument,
-    lines: &[FoldLine],
-    language: Language,
-) -> Vec<FoldRange> {
-    let mut ranges = Vec::new();
-    let n = lines.len();
-    let mut brace_stack: Vec<usize> = Vec::new();
-    let mut comment_start: Option<usize> = None;
-
-    for (l, line) in lines.iter().enumerate() {
-        // Consecutive comment blocks fold when >= 2 lines.
-        match (comment_start, line.comment) {
-            (None, true) => comment_start = Some(l),
-            (Some(cs), false) => {
-                if l.saturating_sub(1) > cs {
-                    ranges.push(FoldRange {
-                        start: cs,
-                        end: l - 1,
-                        kind: FoldKind::Comment,
-                    });
-                }
-                comment_start = None;
-            }
-            _ => {}
-        }
-        for _ in 0..line.closes {
-            if let Some(start) = brace_stack.pop() {
-                ranges.push(FoldRange {
-                    start,
-                    end: l,
-                    kind: FoldKind::Braces,
-                });
-            }
-        }
-        brace_stack.extend(std::iter::repeat_n(l, line.opens as usize));
-    }
-    if let Some(cs) = comment_start {
-        if n > cs + 1 {
-            ranges.push(FoldRange {
-                start: cs,
-                end: n - 1,
-                kind: FoldKind::Comment,
-            });
-        }
-    }
-
-    // Indent-based fallback for indentation languages when braces did not emit folds.
-    if matches!(
-        language,
-        Language::Python | Language::Toml | Language::Markdown
-    ) && ranges.is_empty()
-    {
-        for l in 0..n {
-            let t = doc.line_at(l);
-            if t.trim().is_empty() {
-                continue;
-            }
-            let base = t.chars().take_while(|c| *c == ' ' || *c == '\t').count();
-            let mut end = l;
-            for j in (l + 1)..n {
-                let lj = doc.line_at(j);
-                if lj.trim().is_empty() {
-                    continue;
-                }
-                let ind = lj.chars().take_while(|c| *c == ' ' || *c == '\t').count();
-                if ind <= base {
-                    break;
-                }
-                end = j;
-            }
-            if end > l {
-                ranges.push(FoldRange {
-                    start: l,
-                    end,
-                    kind: FoldKind::Braces,
-                });
-            }
-        }
-    }
-
-    ranges.sort_by_key(|f| (f.start, f.end));
-    ranges.dedup_by_key(|f| (f.start, f.end));
-    ranges
 }
 
 pub(crate) fn paint_bracket_match(

@@ -3003,9 +3003,11 @@ pub enum FoldKind {
     Braces,
     Brackets,
     Parens,
+    /// By how far in the lines begin, or by headings.
     Indent,
     Comment,
     Region,
+    Imports,
 }
 
 /// Compute simple fold ranges from source text.

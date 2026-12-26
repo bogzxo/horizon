@@ -17,6 +17,7 @@ pub use horizon_syntax::HidlSwatch;
 use pulse::MatchPulse;
 mod caret;
 mod clipboard;
+mod folding;
 mod hosting;
 mod inlays;
 mod links;
@@ -35,6 +36,7 @@ pub use modal::{ModalDialect, ModalMode};
 mod find_bar;
 mod languages;
 mod overlays;
+use folding::{FoldLine, FoldsBy};
 use languages::Selection;
 pub(crate) use overlays::map_semantic_kind;
 
@@ -121,9 +123,9 @@ struct EditorCache {
 
     folds_version: u64,
     folds_native_rev: u64,
-    folds_language: Option<Language>,
+    folds_language: Option<(Language, FoldsBy)>,
     syntax_folds: Vec<FoldRange>,
-    fold_lines: Vec<overlays::FoldLine>,
+    fold_lines: Vec<FoldLine>,
     /// How many of `fold_lines` were read. Frames read those of a long file piece by piece.
     folds_read: usize,
     fold_max_end: Vec<usize>,
@@ -151,6 +153,14 @@ struct EditorCache {
     minimap_bars: Vec<MinimapBar>,
     minimap_key: Option<MinimapCacheKey>,
     painted_view: Option<(Rect, Font)>,
+}
+
+impl EditorCache {
+    /// The range that folds under a line. Of several that begin in it the first one does.
+    fn fold_from(&self, line: usize) -> Option<FoldRange> {
+        let at = self.syntax_folds.partition_point(|fold| fold.start < line);
+        self.syntax_folds.get(at).copied().filter(|fold| fold.start == line)
+    }
 }
 
 /// A caret that a jump brought into view.
@@ -213,6 +223,7 @@ pub struct CodeEditor {
     selection: Selection,
     registry_version: u64,
     plain_text: bool,
+    folds_by: FoldsBy,
     highlighter: Highlighter,
     /// Empty until something asks for it, so an editor that is told its language after it is made reads its text
     /// once and not also as Rust.
@@ -515,6 +526,7 @@ impl CodeEditor {
             registry_version: registry.version(),
             selection: Selection::Builtin(language),
             plain_text: false,
+            folds_by: FoldsBy::of(Some(language), None),
             registry,
             highlighter,
             syntax: OnceCell::new(),
@@ -897,6 +909,7 @@ impl CodeEditor {
     pub fn set_textmate_highlighter(&mut self, tm: Option<TextMateHighlighter>) {
         self.selection = Selection::Manual;
         self.plain_text = false;
+        self.folds_by = FoldsBy::of(Some(self.language), None);
         self.replace_grammar(tm);
         self.invalidate_highlight_dependents();
         self.rehighlight_full();
@@ -1272,14 +1285,7 @@ impl CodeEditor {
             return;
         }
         self.ensure_syntax_folds();
-        let syn_end = {
-            let cache = self.cache.borrow();
-            cache
-                .syntax_folds
-                .iter()
-                .find(|f| f.start == line && f.end > f.start)
-                .map(|f| f.end)
-        };
+        let syn_end = self.cache.borrow().fold_from(line).map(|fold| fold.end);
         let end = syn_end.or_else(|| self.indent_fold_range_from(line).map(|(_, e)| e));
         if let Some(e) = end {
             if e > line {
@@ -1807,7 +1813,7 @@ impl CodeEditor {
             let cache = self.cache.borrow();
             if cache.folds_version == ver
                 && cache.folds_read >= self.doc.line_count()
-                && cache.folds_language == Some(self.language)
+                && cache.folds_language == Some((self.language, self.folds_by))
                 && cache.folds_native_rev == self.hosting.native_rev
             {
                 return;
@@ -1818,7 +1824,7 @@ impl CodeEditor {
         ranges = if self.folding { self.merge_native_folds(ranges) } else { Vec::new() };
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
-        cache.folds_language = Some(self.language);
+        cache.folds_language = Some((self.language, self.folds_by));
         fn index(folds: &[FoldRange], ends: &mut [usize]) -> usize {
             if folds.is_empty() {
                 return 0;
@@ -1840,7 +1846,7 @@ impl CodeEditor {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
-        let kept = cache.folds_language == Some(self.language);
+        let kept = cache.folds_language == Some((self.language, self.folds_by));
         let touched = if kept && cache.folds_version == self.doc.version() && known == count {
             Some(0..0)
         } else if kept
@@ -1853,7 +1859,7 @@ impl CodeEditor {
             let lines = edit.start_line..edit.new_end_line + 1;
             cache.fold_lines.splice(
                 edit.start_line..=edit.old_end_line,
-                std::iter::repeat_n(overlays::FoldLine::default(), lines.len()),
+                std::iter::repeat_n(FoldLine::default(), lines.len()),
             );
             if edit.start_line < cache.folds_read {
                 cache.folds_read = (cache.folds_read + lines.end)
@@ -1868,7 +1874,7 @@ impl CodeEditor {
             Some(touched) => (touched, fresh.0),
             None => {
                 cache.fold_lines.clear();
-                cache.fold_lines.resize(count, overlays::FoldLine::default());
+                cache.fold_lines.resize(count, FoldLine::default());
                 cache.folds_read = 0;
                 (0..0, Default::default())
             }
@@ -1878,10 +1884,9 @@ impl CodeEditor {
         let syntax = self.syntax();
         let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
         for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
-            cache.fold_lines[line] =
-                overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
+            cache.fold_lines[line] = FoldLine::read(self.doc.line_at(line), syntax.line(line), self.folds_by);
         }
-        overlays::fold_ranges_of(&self.doc, &cache.fold_lines, self.language)
+        folding::ranges(&cache.fold_lines, self.folds_by)
     }
 
     fn reconcile_folds(&mut self) {
@@ -3584,13 +3589,7 @@ impl Widget for CodeEditor {
                     }
                     // Whoever folds without letting the user fold shows it in a way of its own.
                     let is_collapsed = self.folding && self.is_collapsed_start(line);
-                    let has_fold = is_collapsed
-                        || self
-                            .cache
-                            .borrow()
-                            .syntax_folds
-                            .iter()
-                            .any(|f| f.start == line && f.end > f.start);
+                    let has_fold = is_collapsed || self.cache.borrow().fold_from(line).is_some();
                     if has_fold {
                         let alpha = if is_collapsed {
                             1.0
@@ -6234,9 +6233,9 @@ mod tests {
             }
             ed.ensure_syntax_folds();
             let lines: Vec<_> = (0..ed.doc.line_count())
-                .map(|line| overlays::FoldLine::read(ed.doc.line_at(line), ed.line_spans(line)))
+                .map(|line| FoldLine::read(ed.doc.line_at(line), ed.line_spans(line), ed.folds_by))
                 .collect();
-            let whole = overlays::fold_ranges_of(&ed.doc, &lines, ed.language);
+            let whole = folding::ranges(&lines, ed.folds_by);
             let cache = ed.cache.borrow();
             // Lines read ahead without an edit count from the next edit on.
             if ed.syntax().fresh.borrow().is_empty() {
