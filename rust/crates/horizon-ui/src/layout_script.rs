@@ -817,7 +817,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 Drawn::Clear
             }
             "draw_rect" => {
-                shape(3, "its min, its max and a colour")?;
+                shape(3, "its min, its max and a color")?;
                 Drawn::Rect(
                     live::down(to_vec2(&rest[0], "min")?),
                     live::down(to_vec2(&rest[1], "max")?),
@@ -825,7 +825,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 )
             }
             "draw_frame" => {
-                shape(4, "its min, its max, a thickness and a colour")?;
+                shape(4, "its min, its max, a thickness and a color")?;
                 Drawn::Frame(
                     live::down(to_vec2(&rest[0], "min")?),
                     live::down(to_vec2(&rest[1], "max")?),
@@ -836,7 +836,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             "draw_line" => {
                 shape(
                     4,
-                    "where it starts, where it ends, a thickness and a colour",
+                    "where it starts, where it ends, a thickness and a color",
                 )?;
                 Drawn::Line(
                     live::down(to_vec2(&rest[0], "from")?),
@@ -846,7 +846,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 )
             }
             "draw_text" => {
-                shape(4, "the text, where it goes, its size and a colour")?;
+                shape(4, "the text, where it goes, its size and a color")?;
                 Drawn::Text(
                     to_text(&rest[0], "text")?,
                     live::down(to_vec2(&rest[1], "at")?),
