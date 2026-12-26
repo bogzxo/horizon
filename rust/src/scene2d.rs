@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use glam::{Affine2, Vec2};
-use horizon_camera::{ActiveCamera2D, Camera2D};
+use horizon_camera::{ActiveCamera2D, Camera2D, CameraFade2D, Letterbox};
 use horizon_core::{Color, Rect};
 use horizon_scene::{ComponentId, HeldFrame, World};
 #[cfg(feature = "effects")]
@@ -291,7 +291,7 @@ impl<A: Scene2DApp> Scene2D<A> {
     /// world's resources) as the scene's camera. Without one, `self.camera` stays what the
     /// program makes it. Returns whether a component drives the camera.
     fn follow_active_camera(&mut self, world: &World) -> bool {
-        match world.resources.get::<ActiveCamera2D>().copied() {
+        match ActiveCamera2D::shown(world) {
             Some(active) => {
                 self.camera = active.camera;
                 true
@@ -307,12 +307,14 @@ impl<A: Scene2DApp> Scene2D<A> {
         if !self.follow_active_camera(world) {
             return;
         }
-        let Some(active) = world.resources.get::<ActiveCamera2D>() else {
+        let Some(active) = ActiveCamera2D::shown(world) else {
             return;
         };
         let seen = (active.source, active.snaps);
+        // During a fade the view goes on from the camera before.
+        let fades = world.resources.contains::<CameraFade2D>();
         let previous = match self.followed {
-            Some(old) if old.seen == seen => old.current,
+            Some(old) if fades || old.seen == seen => old.current,
             _ => active.camera,
         };
         self.followed = Some(Followed {
@@ -327,7 +329,7 @@ impl<A: Scene2DApp> Scene2D<A> {
         if let Some(camera) = world.resources.get::<EditorCamera2D>() {
             return camera.apply_to(self.camera);
         }
-        match (&self.followed, world.resources.get::<ActiveCamera2D>()) {
+        match (&self.followed, ActiveCamera2D::shown(world)) {
             (Some(f), Some(active)) if f.seen == (active.source, active.snaps) => {
                 f.current.interpolated(&f.previous, alpha)
             }
@@ -520,6 +522,16 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
             if self.extract_render_world && !sctx.world_drawn {
                 let extracted = RenderWorld::extract_from(sctx.world, extract_view, frame);
                 extracted.draw_into(frame);
+            }
+        }
+        // Over the world, and below what the game writes on the screen.
+        if let Some(bars) = sctx.world.resources.get::<Letterbox>() {
+            let view = sctx.viewport;
+            let height = bars.height(view.size(), frame.interpolation);
+            if height > 0.0 {
+                for y in [view.y, view.y + view.height - height] {
+                    frame.fill_rect(Rect::new(view.x, y, view.width, height), Color::BLACK);
+                }
             }
         }
         self.app.render_ui(&mut sctx, frame);

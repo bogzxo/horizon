@@ -31,6 +31,7 @@ mod anatomy;
 mod animator;
 mod attachment;
 mod breaking;
+mod camera;
 mod ground;
 mod help;
 mod limbs;
@@ -54,6 +55,8 @@ pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, preview_rig, prov
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
+pub(crate) use camera::{active_camera, jumps};
+pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
@@ -1068,7 +1071,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Terrain3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D, ReflectionProbe3D,
-    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for PlantField3D {

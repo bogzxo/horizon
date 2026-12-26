@@ -68,6 +68,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<NavigationChanges3D>,
         decode_snapshot_state::<NavigationChanges3D>,
     )?;
+    codecs.resource("horizon.camera-fade-3d/1", encode_snapshot_state::<CameraFade3D>, decode_snapshot_state::<CameraFade3D>)?;
+    codecs.resource("horizon.camera-aims-3d/1", encode_snapshot_state::<CameraAims3D>, decode_snapshot_state::<CameraAims3D>)?;
     // Empty between two ticks.
     codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
