@@ -189,7 +189,8 @@ fn rain_shaft_gust(place: vec2<f32>) -> f32 {
         let part = mix(1.0 - f, f, vec2<f32>(corner));
         sum += f32((view.wind.gusts[number >> 2u][number & 3u]) & 2047u) / 2047.0 * part.x * part.y;
     }
-    return sum;
+    // Without wind the map is empty, and rain has shafts in calm air as well. They change over while the wind gets up to 2 m/s.
+    return mix(0.5, sum, min(view.wind.about.z * 0.5, 1.0));
 }
 /// Rain shafts, for rain so far away that no drop is seen. They move with the gusts and lean with the wind. Returns their opacity.
 fn rain_shafts(way: vec3<f32>, far: f32) -> f32 {

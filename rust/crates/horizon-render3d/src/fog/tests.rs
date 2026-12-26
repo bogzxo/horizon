@@ -163,7 +163,7 @@ fn haze_behind_the_volume_has_its_own_light() {
 fn rain_shafts_have_no_light_from_lamps_in_front_of_them() {
     Rig::each(module_path!(), "rain_shafts_have_no_light_from_lamps_in_front_of_them", |rig| {
         let wall = (Vec3::new(-300.0, -300.0, -160.0), Vec3::new(300.0, 300.0, -150.0));
-        let look = |ambient: f32, lamps: Vec<GpuLight>, rain: f32| {
+        let look = |ambient: f32, lamps: Vec<GpuLight>, [rain, wind]: [f32; 2]| {
             let environment = GpuEnvironment {
                 ambient: [ambient; 3],
                 fog_color: [1.0; 3],
@@ -174,16 +174,18 @@ fn rain_shafts_have_no_light_from_lamps_in_front_of_them() {
             let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0)), &[wall], environment);
             stage.world.lights = lamps;
             stage.world.weather = Some(Weather3D { rain, ..Default::default() });
+            stage.world.wind = crate::wind::Wind { strength: wind, time: 5.0, ..Default::default() };
             run(&rig, &mut stage, 60);
             let shot = stage.shoot(&rig);
             shot.hdr.iter().map(|light| light.x).sum::<f32>() / shot.hdr.len() as f32
         };
-        let night = [0.0, 1.0].map(|rain| look(0.0, vec![lamp(Vec3::new(2.0, 1.0, -15.0), Vec3::splat(4_000.0), 14.0)], rain));
-        let day = [0.0, 1.0].map(|rain| look(100.0, vec![], rain));
-        println!("{:6} night {night:.4?}, day {day:.3?}, without and with rain", rig.name);
+        let weathers = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.7]];
+        let night = weathers.map(|weather| look(0.0, vec![lamp(Vec3::new(2.0, 1.0, -15.0), Vec3::splat(4_000.0), 14.0)], weather));
+        let day = weathers.map(|weather| look(100.0, vec![], weather));
+        println!("{:6} night {night:.4?}, day {day:.3?}, dry, in calm rain and in a storm", rig.name);
         assert!(night[0] > 0.01 && day[0] > 1.0, "there is no light to compare");
-        assert!((night[1] / night[0] - 1.0).abs() < 0.05, "a lamp in front lights the shafts, {night:?}");
-        assert!(day[1] > day[0] * 1.1, "the shafts can't be seen by day, {day:?}");
+        assert!(night[1..].iter().all(|rain| (rain / night[0] - 1.0).abs() < 0.05), "a lamp in front lights the shafts, {night:?}");
+        assert!(day[1..].iter().all(|rain| *rain > day[0] * 1.1), "the shafts can't be seen by day, {day:?}");
     });
 }
 
