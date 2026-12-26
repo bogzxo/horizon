@@ -472,7 +472,9 @@ fn same_water(a: &Water, b: &Water) -> bool {
     let look = |water: &Water| {
         let waves = water.waves.as_ref().map(|waves| (waves.version, water.share));
         let place = (water.position, water.turn, water.size, water.is_disc);
-        (place, water.color, water.clear, water.foam, waves, water.wind_gone)
+        // The same river is the same `Arc`.
+        let river = water.river.as_ref().map(std::sync::Arc::as_ptr);
+        (place, water.color, water.clear, water.foam, waves, water.wind_gone, river)
     };
     look(a) == look(b)
 }

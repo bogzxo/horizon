@@ -235,6 +235,25 @@ impl Course {
     }
 }
 
+/// A cut through a river as it flows now, for whoever draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stretch {
+    /// The middle of its surface, in the world.
+    pub middle: Vec3,
+    /// Metres from there to a bank.
+    pub half: f32,
+    /// Where it flows, 1 long along x and z of the world.
+    pub along: Vec2,
+    /// Metres a second in the middle.
+    pub speed: f32,
+    /// Metres that it goes up on each. Less than 0, as water goes down.
+    pub slope: f32,
+    /// Metres from the beginning.
+    pub gone: f32,
+    /// 1 where it is a river, and 0 where it has become the lake that it ends in or comes from.
+    pub own: f32,
+}
+
 /// The river of a tick.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct River {
@@ -290,6 +309,25 @@ impl River {
         // As much water goes through each cut. In the middle it is fastest, and at the bank it stands.
         let speed = self.speed / spot.share * (1.0 - spot.across * spot.across) * self.before_mouths(spot.gone, RESTS);
         (level, spot.along * speed)
+    }
+
+    /// All of its cuts from the beginning to the end, as [`flows`](Self::flows) has them.
+    pub fn stretches(&self) -> impl Iterator<Item = Stretch> {
+        let cuts = self.course.cuts();
+        cuts.iter().zip(self.course.middles()).enumerate().map(|(number, (cut, spot))| {
+            let (level, flow) = self.flows(&spot);
+            let [before, after] = [&cuts[number.saturating_sub(1)], &cuts[(number + 1).min(cuts.len() - 1)]];
+            let way = Vec2::new(after.at.x - before.at.x, after.at.z - before.at.z).length();
+            Stretch {
+                middle: cut.at.with_y(level),
+                half: cut.half,
+                along: cut.along,
+                speed: Vec2::new(flow.x, flow.z).dot(cut.along),
+                slope: (after.at.y - before.at.y) / way.max(1.0e-2),
+                gone: cut.gone,
+                own: self.before_mouths(cut.gone, RESTS),
+            }
+        })
     }
 
     /// Whether its surface goes on.
@@ -377,6 +415,21 @@ mod tests {
             let found = course.at(cut.at).unwrap();
             let same = [(found.level, middle.level), (found.share, middle.share), (found.gone, middle.gone), (found.across, 0.0)];
             assert!(same.iter().all(|(a, b)| (a - b).abs() < 1.0e-2), "{found:?} {middle:?}");
+        }
+    }
+
+    /// The river that is drawn is the one that carries things.
+    #[test]
+    fn what_is_drawn_flows_as_what_carries() {
+        let world = land(brook());
+        let river = river(&world);
+        let stretches: Vec<_> = river.stretches().collect();
+        assert_eq!(stretches.len(), river.course.cuts().len());
+        for one in &stretches[1..stretches.len() - 1] {
+            let (level, flow) = river.flows(&river.course.at(one.middle).unwrap());
+            let speed = Vec2::new(flow.x, flow.z).length();
+            assert!((level - one.middle.y).abs() < 1.0e-2 && (speed - one.speed).abs() < 2.0e-2, "{one:?}: {level}, {speed}");
+            assert!((-0.2..=0.0).contains(&one.slope) && one.own == 1.0, "{one:?}");
         }
     }
 

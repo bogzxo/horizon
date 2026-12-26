@@ -647,3 +647,116 @@ fn smoke_before_the_water_lies_over_it() {
         assert!(above > 140 && below * 20 < above, "{}", rig.name);
     });
 }
+
+/// A cut every metre along x from `from` on, 4 m wide, which goes down by `slope` at each.
+fn stream(from: f32, cuts: usize, speed: f32, slope: impl Fn(f32) -> f32) -> Water {
+    let mut level = 0.0;
+    let cut = |number: usize| {
+        let x = from + number as f32;
+        let slope = slope(x);
+        level += if number > 0 { slope } else { 0.0 };
+        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0 }
+    };
+    let river: Vec<Stretch> = (0..cuts).map(cut).collect();
+    let lowest = river[cuts - 1].middle.y;
+    let size = Vec3::new(cuts as f32 - 1.0, 1.0 - lowest, 4.0);
+    Water { position: Vec3::new(from + size.x * 0.5, 0.0, 0.0), size, river: Some(river.into()), ..Default::default() }
+}
+
+/// A river lies between its banks, as high as its cuts say, also where it goes down.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_river_lies_where_its_cuts_are() {
+    Rig::each(module_path!(), "a_river_lies_where_its_cuts_are", |rig| {
+        let eye = Vec3::new(0.0, 9.0, 7.0);
+        let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, -1.0, 0.0)), 0.2, 3.0);
+        stage.world.waters.push(stream(-5.0, 11, 1.0, |_| -0.05));
+        stage.settle(&rig);
+        let depth = surface(&rig, &stage);
+        let (mut on, mut wanted, mut most) = (0, 0, 0.0_f32);
+        for (pixel, depth) in depth.iter().enumerate() {
+            // Where the pixel meets the plane that the river lies in.
+            let way = place(&stage, pixel, 0.01) - eye;
+            let there = eye - way * ((eye.y + 0.05 * (eye.x + 5.0)) / (way.y + 0.05 * way.x));
+            wanted += i32::from(way.y < 0.0 && there.x.abs() < 5.0 && there.z.abs() < 2.0);
+            let below = place(&stage, pixel, depth.max(1.0e-9));
+            if *depth > 0.0 {
+                assert!(below.x.abs() < 5.02 && below.z.abs() < 2.02, "{}: water at {below}", rig.name);
+                most = most.max((below.y + 0.05 * (below.x + 5.0)).abs());
+                on += 1;
+            }
+        }
+        println!("{}: {on} pixels of {wanted}, {most:.4} m off at most", rig.name);
+        assert!((on - wanted).abs() < wanted / 50 && most < 0.01, "{}: {on} pixels of {wanted}, {most} m off", rig.name);
+    });
+}
+
+/// Its surface goes along while the time does, and only then. Where it goes down steeply it is white, and it isn't where it is calm.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_river_flows_and_is_white_where_it_is_steep() {
+    Rig::each(module_path!(), "a_river_flows_and_is_white_where_it_is_steep", |rig| {
+        let mut stage = stage(&rig, looking(Vec3::new(0.0, 11.0, 6.0), Vec3::new(0.0, -0.5, 0.0)), 0.1, 3.0);
+        stage.world.waters.push(stream(-6.0, 13, 1.2, |x| if x > 0.5 && x < 3.5 { -0.5 } else { 0.0 }));
+        stage.settle(&rig);
+        // The noise of the mirrored sky is another one in each frame, so only frames with the same number can be compared.
+        let mut at = |seconds: f64| {
+            stage.world.seconds = seconds;
+            stage.frame = 63;
+            stage.shoot(&rig).hdr
+        };
+        let [first, again, later] = [at(5.0), at(5.0), at(5.4)];
+        let depth = surface(&rig, &stage);
+        let light = |shot: &[Vec3], from: f32, to: f32| {
+            let there = |pixel: &usize| depth[*pixel] > 0.0 && (from..to).contains(&place(&stage, *pixel, depth[*pixel]).x) && place(&stage, *pixel, depth[*pixel]).z.abs() < 1.2;
+            let all: Vec<_> = (0..depth.len()).filter(there).map(|pixel| shot[pixel].y).collect();
+            all.iter().sum::<f32>() / all.len() as f32
+        };
+        let moved = first.iter().zip(&later).filter(|(a, b)| (**a - **b).abs().max_element() > 0.01).count();
+        let (calm, steep) = (light(&first, -5.0, -1.0), light(&first, 1.5, 3.0));
+        println!("{}: {moved} pixels changed, {calm:.3} where it is calm and {steep:.3} where it is steep", rig.name);
+        assert!(first == again, "{}: the same moment looks different", rig.name);
+        // Calm water under a sky that is grey all over looks the same everywhere, so it is the foam that is seen to move.
+        assert!(moved > 500, "{}: it stands still", rig.name);
+        assert!(steep > 1.5 * calm, "{}: no foam where it goes down", rig.name);
+    });
+}
+
+/// Where a river has become the lake that it flows into, nobody sees where it ends.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_river_ends_in_a_lake_without_an_edge() {
+    Rig::each(module_path!(), "a_river_ends_in_a_lake_without_an_edge", |rig| {
+        let calm = || Water { position: Vec3::new(8.0, 0.0, 0.0), color: Vec3::new(0.02, 0.05, 0.2), ..lake(Vec3::new(20.0, 2.0, 30.0), None) };
+        let shots = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(4.0, 7.0, 7.0), Vec3::new(3.0, 0.0, 0.0)), 0.3, 2.0);
+            stage.world.waters.push(calm());
+            if with {
+                let mut river = stream(-9.0, 14, 1.0, |_| 0.0);
+                let cuts = river.river.as_deref().unwrap().iter();
+                // Its last three metres.
+                let cuts = cuts.map(|cut| Stretch { own: ((4.0 - cut.middle.x) / 3.0).clamp(0.0, 1.0), middle: cut.middle + Vec3::Y * 0.001, ..*cut });
+                river.river = Some(cuts.collect());
+                stage.world.waters.push(river);
+            }
+            stage.settle(&rig);
+            stage.frame = 63;
+            (stage.shoot(&rig).hdr, surface(&rig, &stage))
+        });
+        let [(plain, depth), (both, _)] = &shots;
+        let stage = stage(&rig, looking(Vec3::new(4.0, 7.0, 7.0), Vec3::new(3.0, 0.0, 0.0)), 0.3, 2.0);
+        let (mut end, mut start) = (0.0_f32, 0.0_f32);
+        for pixel in (0..plain.len()).filter(|pixel| depth[*pixel] > 0.0) {
+            let at = place(&stage, pixel, depth[pixel]);
+            let other = (both[pixel] - plain[pixel]).abs().max_element();
+            if at.z.abs() < 1.8 && (3.85..4.0).contains(&at.x) {
+                end = end.max(other);
+            } else if at.z.abs() < 1.5 && (-1.5..0.0).contains(&at.x) {
+                start = start.max(other);
+            }
+        }
+        println!("{}: {end:.4} off at its end, {start:.4} where it flows", rig.name);
+        assert!(end < 0.03, "{}: an edge at the end of the river", rig.name);
+        assert!(start > 0.03, "{}: the river isn't there", rig.name);
+    });
+}

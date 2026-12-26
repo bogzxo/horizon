@@ -1,11 +1,15 @@
-//! Lakes, pools and the sea.
+//! Lakes, pools, the sea and rivers.
 //!
 //! The surface is drawn as nothing but depth, by rings of squares around the camera that follow the table of its waves. One pass
 //! over the tiles of 8 x 8 pixels where it shows does the rest, after everything opaque is lit and has its fog: the place on the
 //! wave, the slope there, what is seen through the surface and what it mirrors, light and foam. A world without water makes nothing
 //! of this, no pipeline and no texture.
+//!
+//! A river isn't level, so it has a mesh of its own along its cuts. It leaves a mark in each pixel that says which piece of it is
+//! seen, and the same pass lights it then.
 
 mod rings;
+mod river;
 mod swell;
 mod table;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -14,11 +18,12 @@ mod tests;
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
-use horizon_nature::{POINTS, WaveTable};
+use horizon_nature::{POINTS, Stretch, WaveTable};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureUsages, TextureViewDimension};
 
 pub use self::rings::Splash;
 use self::rings::{CELLS, GpuStep, Rings, Steps};
+use self::river::{ACROSS, Rivers};
 pub use self::swell::swell;
 use self::table::LEVELS;
 use crate::api::{RenderWorld3D, View3D};
@@ -47,6 +52,16 @@ const SQUARES: f32 = 64.0;
 const SIDE: f32 = 0.25;
 const NO_WAVES: u32 = u32::MAX;
 const IS_DISC: u32 = 1;
+const IS_RIVER: u32 = 2;
+/// The layers after those of the waters have the ripples of all rivers.
+const RIPPLES: u32 = 2 * MOST_WATERS as u32;
+/// Metres after which they repeat, and the top of the largest.
+const RIPPLES_METRES: f32 = 2.0;
+const RIPPLES_HIGHEST: f32 = 0.05;
+/// Which piece of which river a pixel shows.
+const MARK_FORMAT: TextureFormat = TextureFormat::R16Uint;
+/// Waves over a river, for whatever asks how high it may be.
+const RIVER_HIGHEST: f32 = 0.1;
 
 /// One body of water. Its surface at rest lies level.
 #[derive(Clone, Debug)]
@@ -71,6 +86,9 @@ pub struct Water {
     pub share: f32,
     /// How far the wind has gone since the beginning, along x and z in metres. The ripples go with it.
     pub wind_gone: glam::DVec2,
+    /// The cuts of a river from its beginning to its end. `position` and `size` are the box around it then, not turned, and it has no
+    /// waves. The renderer knows it again as long as it is the same `Arc`.
+    pub river: Option<std::sync::Arc<[Stretch]>>,
 }
 
 impl Default for Water {
@@ -86,6 +104,7 @@ impl Default for Water {
             waves: None,
             share: 1.0,
             wind_gone: glam::DVec2::ZERO,
+            river: None,
         }
     }
 }
@@ -109,6 +128,10 @@ struct GpuWater {
     flags: u32,
     highest: f32,
     slope: f32,
+    first: u32,
+    cuts: u32,
+    passed: f32,
+    pad: u32,
 }
 
 #[repr(C)]
@@ -120,6 +143,8 @@ struct GpuWaters {
     has_rings: u32,
     rings_middle: [f32; 2],
     rings_eye: [f32; 2],
+    has_rivers: u32,
+    pad: [u32; 3],
     all: [GpuWater; MOST_WATERS],
 }
 
@@ -146,6 +171,9 @@ const DROPS: &str = include_str!("drops.wgsl");
 const WATER: &str = include_str!("water.wgsl");
 const BACK: &str = include_str!("back.wgsl");
 const RINGS: &str = include_str!("rings.wgsl");
+const RIVER: &str = include_str!("river.wgsl");
+const STREAM: &str = include_str!("stream.wgsl");
+const FLOW: &str = include_str!("flow.wgsl");
 const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 const fn written(binding: u32, format: TextureFormat, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
@@ -160,6 +188,7 @@ const AROUND_STAGE: usize = 2;
 const LIGHT_STAGE: usize = 3;
 const BACK_STAGE: usize = 4;
 const RINGS_STAGE: usize = 5;
+const RIVER_STAGE: usize = 6;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -199,8 +228,8 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_water",
         also: &[],
         kind: PassKind::IndirectCompute,
-        max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, COVER, DROPS, WATER],
+        max_storage: 6,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, RIVER, COVER, DROPS, FLOW, WATER],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -222,6 +251,8 @@ pub const PASSES: &[PassDesc] = &[
                 filtering(29, C),
                 texture_smooth(32, C, FLAT),
                 texture_load(33, C),
+                storage(34, C),
+                texture_uint(35, C),
                 crate::probe::bindings()[0],
                 crate::probe::bindings()[1],
             ],
@@ -252,6 +283,20 @@ pub const PASSES: &[PassDesc] = &[
         max_storage: 0,
         shader: &[WAVES, RINGS],
         groups: &[&[uniform::<GpuStep>(0, C), texture_load(1, C), written(2, HDR_FORMAT, FLAT), uniform::<GpuWaters>(27, C)]],
+    },
+    PassDesc {
+        entry: "vs_river",
+        also: &["fs_river"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: &[COMMON, WAVES, RIVER, STREAM],
+        groups: &[&[
+            uniform::<GpuView>(0, V),
+            uniform::<GpuWaters>(27, V),
+            texture_smooth(28, V, ARRAY),
+            filtering(29, V),
+            storage(34, V),
+        ]],
     },
 ];
 
@@ -285,9 +330,14 @@ fn rings(water: &Water, number: u32, eye: Vec3, out: &mut Vec<GpuRing>) {
 /// Whether any of its box may be in view, waves and all.
 fn may_show(water: &Water, eye: Vec3, planes: &[Vec4; 5]) -> bool {
     let highest = water.waves.as_ref().map_or(0.0, |waves| waves.highest);
-    let half = Vec3::new(water.size.x * 0.5, highest, water.size.z * 0.5);
+    let mut half = Vec3::new(water.size.x * 0.5, highest, water.size.z * 0.5);
     let turn = Quat::from_rotation_y(water.turn);
-    let middle = water.position - eye;
+    let mut middle = water.position - eye;
+    if water.river.is_some() {
+        // It goes down from the top of its box.
+        half.y = water.size.y * 0.5 + RIVER_HIGHEST;
+        middle.y -= water.size.y * 0.5;
+    }
     planes.iter().all(|plane| {
         let along = turn.inverse() * plane.truncate();
         plane.truncate().dot(middle) + along.abs().dot(half) + plane.w >= 0.0
@@ -296,10 +346,41 @@ fn may_show(water: &Water, eye: Vec3, planes: &[Vec4; 5]) -> bool {
 
 /// Whether the eye, or a corner of the picture right before it, may be below the surface.
 fn may_be_in(water: &Water, eye: Vec3, near: f32) -> bool {
+    if let Some(river) = &water.river {
+        let over = river::over(river, eye);
+        return over.is_some_and(|over| over > -RIVER_HIGHEST - 4.0 * near && over < water.depth_of_river() + 4.0 * near);
+    }
     let local = into_water(water.turn, eye - water.position).abs() - Vec3::splat(4.0 * near);
     let highest = water.waves.as_ref().map_or(0.0, |waves| waves.highest);
     let y = (eye - water.position).y;
     local.x < water.size.x * 0.5 && local.z < water.size.z * 0.5 && y < highest + 4.0 * near && y > -water.size.y - 4.0 * near
+}
+
+impl Water {
+    /// Metres down to the ground of a river. Its box goes from its highest place to the ground of its lowest.
+    fn depth_of_river(&self) -> f32 {
+        let lowest = self.river.iter().flat_map(|river| river.iter()).map(|cut| cut.middle.y).fold(f32::MAX, f32::min);
+        (self.size.y - (self.position.y - lowest)).max(0.01)
+    }
+}
+
+/// `ripples` are how high and how steep those of rivers are, `first` is where the cuts of this one begin, and `time` the seconds of the
+/// world and those since the last frame.
+fn gpu_river(water: &Water, river: &[Stretch], eye: Vec3, ripples: [f32; 2], first: u32, time: [f64; 2]) -> GpuWater {
+    let [turns, first_of, second_of] = river::turns(time[0]);
+    GpuWater {
+        metres: RIPPLES_METRES,
+        depth: water.depth_of_river(),
+        lengths: [1.27, 0.47],
+        drifts: [turns, first_of, second_of, 0.0],
+        flags: IS_RIVER,
+        highest: ripples[0],
+        slope: ripples[1],
+        first,
+        cuts: river.len() as u32,
+        passed: time[1] as f32,
+        ..gpu_water(water, eye, RIPPLES)
+    }
 }
 
 fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
@@ -335,6 +416,10 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
         flags: u32::from(water.is_disc) * IS_DISC,
         highest: water.waves.as_ref().map_or(0.0, |waves| waves.highest),
         slope: water.waves.as_ref().map_or(0.0, |waves| waves.slope),
+        first: 0,
+        cuts: 0,
+        passed: 0.0,
+        pad: 0,
     }
 }
 
@@ -342,7 +427,11 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
 struct Kit {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     draw: wgpu::RenderPipeline,
-    /// By stage. The draw has none.
+    river: wgpu::RenderPipeline,
+    rivers: Rivers,
+    /// How high the ripples of rivers are, and how steep.
+    ripples: [f32; 2],
+    /// By stage. The draws have none.
     compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
     sampler: wgpu::Sampler,
     repeating: wgpu::Sampler,
@@ -390,8 +479,28 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let compute = |stage: usize| (stage != DRAW_STAGE).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
-        let (compute, (draw, brdf)) = join(|| array_at_once(compute), || join(draw, || brdf_table(gpu)));
+        let river = || {
+            let pass = &PASSES[RIVER_STAGE];
+            let module = our_module(&gpu.device, pass.module());
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[RIVER_STAGE])),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(crate::raster::hardware::depth_state()),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(pass.also[0]),
+                    compilation_options: Default::default(),
+                    targets: &[Some(MARK_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            })
+        };
+        let compute = |stage: usize| (stage != DRAW_STAGE && stage != RIVER_STAGE).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
+        let (compute, ((draw, river), brdf)) = join(|| array_at_once(compute), || join(|| join(draw, river), || brdf_table(gpu)));
         let tiles_head = storage_buffer(gpu, "head of the tiles with water", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
         let repeating = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -403,12 +512,16 @@ impl Kit {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let layers = 2 * MOST_WATERS as u32;
+        let layers = RIPPLES + 2;
         let tables = make_texture(gpu, "tables of waves", [POINTS as u32; 2], [layers, LEVELS as u32], TABLE_FORMAT, TextureUsages::COPY_DST);
+        let still = swell(RIPPLES_METRES, RIPPLES_HIGHEST, 0.0, 0.0);
+        table::write(&still, gpu, &tables, RIPPLES, 1.0);
+        let ripples = [still.highest, still.slope];
+        let rivers = Rivers::new(gpu);
         let rings = [TextureUsages::COPY_DST, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC]
             .map(|usage| make_texture(gpu, "rings on the water", [CELLS; 2], [1; 2], HDR_FORMAT, usage));
         let steps = [(); 2].map(|_| Input::of::<GpuStep>(gpu));
-        Self { rings, steps, draw, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
+        Self { rings, steps, draw, river, rivers, ripples, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
     }
 
     /// The steps of the rings in this frame.
@@ -427,7 +540,7 @@ impl Kit {
         }
     }
 
-    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 3], number: u64) -> ViewState {
+    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], number: u64) -> ViewState {
         use BindingResource::{Sampler, TextureView};
         let (gpu, scene, targets) = (ctx.gpu, &*ctx.scene, &*ctx.targets);
         let group = |stage: usize, number: usize, entries: &[(u32, BindingResource<'_>)]| {
@@ -451,6 +564,9 @@ impl Kit {
             true => part(mirrored, 0, 0),
             false => part(&make_texture(gpu, "picture with water", size, [1; 2], HDR_FORMAT, TextureUsages::STORAGE_BINDING), 0, 0),
         };
+        // A world without rivers has no marks.
+        let marks_size = if self.rivers.version > 0 { size } else { [1; 2] };
+        let marks = part(&make_texture(gpu, "pieces of rivers", marks_size, [1; 2], MARK_FORMAT, TextureUsages::RENDER_ATTACHMENT | read), 0, 0);
         let probes = targets.probes.is_some();
         let [around_size, layers] = if probes { [size.map(|v| v.div_ceil(4)), [2, 1]] } else { [[1; 2], [2, 1]] };
         let usage = TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT;
@@ -484,6 +600,8 @@ impl Kit {
                 (29, Sampler(&self.repeating)),
                 (32, TextureView(&last_rings)),
                 (33, TextureView(scene.cover.view().unwrap_or(&nothing_above))),
+                (34, self.rivers.buffer.as_entire_binding()),
+                (35, TextureView(&marks)),
                 boxes.clone(),
                 box_images.clone(),
             ])
@@ -514,6 +632,13 @@ impl Kit {
                 (27, waters.binding()),
                 (28, TextureView(&tables)),
                 (29, Sampler(&self.repeating)),
+            ]),
+            river: group(RIVER_STAGE, 0, &[
+                uniform(),
+                (27, waters.binding()),
+                (28, TextureView(&tables)),
+                (29, Sampler(&self.repeating)),
+                (34, self.rivers.buffer.as_entire_binding()),
             ]),
             find: group(FIND_STAGE, 0, &[
                 (0, TextureView(&depth)),
@@ -551,6 +676,7 @@ impl Kit {
                 ])
             }),
             depth,
+            marks,
             tiles,
             waters,
             rings,
@@ -566,19 +692,21 @@ struct Around {
 }
 
 struct ViewState {
-    /// Of the scene, the view and the sky.
-    made_for: [u64; 3],
+    /// Of the scene, the view, the sky and the rivers.
+    made_for: [u64; 4],
     /// `Lakes::made` when these were made.
     number: u64,
     /// Whether any was in view, so that the depth is that of this frame.
     is_drawn: bool,
     rings_now: u32,
     depth: wgpu::TextureView,
+    marks: wgpu::TextureView,
     tiles: wgpu::Buffer,
     waters: Input,
     rings: Input,
     inputs: Input,
     draw: wgpu::BindGroup,
+    river: wgpu::BindGroup,
     find: wgpu::BindGroup,
     around: Option<Around>,
     /// By `frame & 1`, as the fog is in another volume each frame.
@@ -638,6 +766,8 @@ pub struct Lakes {
     /// How often a view got new textures.
     made: u64,
     rings: Rings,
+    /// The seconds of the last two frames.
+    seconds: [f64; 2],
 }
 
 impl Lakes {
@@ -690,6 +820,7 @@ impl Lakes {
         self.views.resize_with(view_slots(ctx), || None);
         if ctx.view_index == 0 {
             self.tables.begin();
+            self.seconds = [self.seconds[1], ctx.world.seconds];
         }
         self.rings.hear(ctx.world.epoch, ctx.world.seconds, &ctx.world.splashes);
         if ctx.world.waters.is_empty() {
@@ -698,7 +829,9 @@ impl Lakes {
             return false;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return false };
-        let made_for = [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation()];
+        kit.rivers.take(ctx.gpu, &ctx.world.waters);
+        let kit = &*kit;
+        let made_for = [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation(), kit.rivers.version];
         let state = &mut self.views[ctx.view_index];
         if state.as_ref().is_some_and(|state| state.made_for != made_for) {
             // The old textures go first, so that two sets of them never exist at once.
@@ -717,6 +850,9 @@ impl Lakes {
             return false;
         }
         let away = |water: &Water| {
+            if let Some(river) = &water.river {
+                return river::away(river, camera.position).powi(2);
+            }
             let local = into_water(water.turn, camera.position - water.position);
             let half = Vec3::new(water.size.x, 0.0, water.size.z) * 0.5;
             (local.abs() - half).max(Vec3::ZERO).length_squared()
@@ -731,16 +867,31 @@ impl Lakes {
         let mut all = GpuWaters {
             count: shown.len() as u32,
             below: below.map_or(0, |number| number as u32 + 1),
-            over: below.map_or(0.0, |number| shown[number].position.y - camera.position.y),
+            over: below.map_or(0.0, |number| match &shown[number].river {
+                Some(river) => river::over(river, camera.position).unwrap_or(0.0),
+                None => shown[number].position.y - camera.position.y,
+            }),
             has_rings: u32::from(seen.is_there),
             rings_middle: seen.middle,
             rings_eye: seen.eye,
+            has_rivers: u32::from(shown.iter().any(|water| water.river.is_some())),
             ..Zeroable::zeroed()
         };
         let mut list = vec![];
         // Those that another water already has first, so that nobody overwrites them.
         self.tables.keep(|held| shown.iter().any(|water| held_by(water) == Some(held)));
+        // A frame that comes after a long rest begins anew.
+        let passed = Some(self.seconds[1] - self.seconds[0]).filter(|passed| (0.0..0.1).contains(passed)).unwrap_or(0.0);
+        let mut streams = vec![];
         for (number, water) in shown.iter().enumerate() {
+            if let Some(river) = &water.river {
+                let first = kit.rivers.first(river);
+                all.all[number] = gpu_river(water, river, camera.position, kit.ripples, first.unwrap_or(0), [ctx.world.seconds, passed]);
+                if first.is_some() {
+                    streams.push((number as u32, (river.len() as u32 - 1) * ACROSS * 6));
+                }
+                continue;
+            }
             let table = Self::table_of(&mut self.tables, kit, ctx.gpu, water);
             all.all[number] = gpu_water(water, camera.position, table);
             rings(water, number as u32, into_water(water.turn, camera.position - water.position), &mut list);
@@ -768,6 +919,28 @@ impl Lakes {
         pass.set_bind_group(0, &state.draw, &[]);
         pass.draw(0..(SQUARES * SQUARES) as u32 * 6, 0..state.rings_now);
         drop(pass);
+        if kit.rivers.version > 0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth of rivers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &state.marks,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &state.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&kit.river);
+            pass.set_bind_group(0, &state.river, &[]);
+            for (number, corners) in streams {
+                pass.draw(0..corners, number..number + 1);
+            }
+        }
         if let Some(around) = &state.around {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("around the water"),

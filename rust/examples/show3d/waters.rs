@@ -55,6 +55,7 @@ impl Lake {
             share: if ticks.fract() > 0.0 { ticks.fract() } else { 1.0 },
             // A light wind the way the waves go.
             wind_gone: DVec2::new(f64::from(turn.cos()), -f64::from(turn.sin())) * f64::from(seconds) * 4.0,
+            river: None,
         }
     }
 

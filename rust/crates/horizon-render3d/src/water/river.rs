@@ -1,0 +1,208 @@
+//! Rivers as the card has them: the cuts of all of them in one buffer, which every view reads.
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Vec2, Vec3};
+use horizon_nature::Stretch;
+
+use super::Water;
+use crate::resources::{Gpu, storage_buffer};
+
+/// Squares from bank to bank. `ACROSS` in stream.wgsl.
+pub const ACROSS: u32 = 8;
+/// Of all rivers together. A river has 4,096 at most.
+const MOST: usize = 1 << 16;
+/// Seconds after which a layer of ripples begins anew, see stream.wgsl.
+const PERIOD: f64 = 1.6;
+/// Metres over which a river begins and ends where it isn't a lake.
+const FADES: f32 = 0.8;
+
+/// `Cut` in river.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuCut {
+    /// From the middle of the box around the river.
+    middle: [f32; 3],
+    half: f32,
+    along: [f32; 2],
+    speed: f32,
+    slope: f32,
+    gone: f32,
+    own: f32,
+    white: f32,
+    shown: f32,
+}
+
+/// How much of the water is white where it goes down so steeply, or so fast by itself. A meadow has brooks that go down 2 cm on a
+/// metre, and rapids begin at about 8.
+fn breaks(cut: &Stretch) -> f32 {
+    let between = |value: f32, from: f32, to: f32| {
+        let part = ((value - from) / (to - from)).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    };
+    between(-cut.slope, 0.07, 0.4).max(0.8 * between(cut.speed.abs(), 1.6, 4.5))
+}
+
+/// What the shaders know of each cut. Foam goes with the water, so there is some behind each steep piece.
+pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut> {
+    let length = river.last().map_or(0.0, |cut| cut.gone);
+    // It comes to an end slowly, but not where it is a lake by then.
+    let end = move |cut: Option<&Stretch>, away: f32| match cut {
+        Some(cut) if cut.own > 0.5 => (away / FADES.min(length * 0.25).max(1.0e-3)).min(1.0),
+        _ => 1.0,
+    };
+    let (first, last) = (river.first(), river.last());
+    let (mut white, mut gone) = (0.0_f32, 0.0);
+    river.iter().map(move |cut| {
+        let carried = white * (-(cut.gone - gone) / (0.6 + 1.1 * cut.speed.abs())).exp();
+        (white, gone) = (breaks(cut).max(carried), cut.gone);
+        GpuCut {
+            middle: (cut.middle - position).into(),
+            half: cut.half.max(1.0e-3),
+            along: cut.along.into(),
+            speed: cut.speed,
+            slope: cut.slope.clamp(-4.0, 4.0),
+            gone: cut.gone,
+            own: cut.own,
+            white,
+            shown: end(first, cut.gone).min(end(last, length - cut.gone)),
+        }
+    })
+}
+
+/// How far the two layers of ripples are: the share of its time that the first one has gone, and which one it is for both. They take
+/// turns, so that one is at its best when the other begins anew.
+pub fn turns(seconds: f64) -> [f32; 3] {
+    let time = seconds / PERIOD;
+    let number = |time: f64| time.floor().rem_euclid(1024.0) as f32;
+    [time.rem_euclid(1.0) as f32, number(time), number(time + 0.5)]
+}
+
+/// How far the surface of a river is over the eye, and the metres to it from above. `None` for an eye that isn't over or under it.
+pub fn over(river: &[Stretch], eye: Vec3) -> Option<f32> {
+    let flat = |at: Vec3| Vec2::new(at.x, at.z);
+    let level = |pair: &[Stretch]| {
+        let [a, b] = pair else { return None };
+        let from = (flat(eye) - flat(a.middle)).dot(a.along);
+        let to = (flat(b.middle) - flat(eye)).dot(b.along);
+        if from < 0.0 || to < 0.0 {
+            return None;
+        }
+        let part = from / (from + to).max(1.0e-6);
+        let away = flat(eye).distance(flat(a.middle).lerp(flat(b.middle), part));
+        (away <= a.half + (b.half - a.half) * part).then(|| a.middle.y + (b.middle.y - a.middle.y) * part - eye.y)
+    };
+    // Of two pieces over each other, as in a bend, the nearer one.
+    river.windows(2).filter_map(level).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+}
+
+/// Metres from the eye to the nearest cut.
+pub fn away(river: &[Stretch], eye: Vec3) -> f32 {
+    river.iter().map(|cut| (cut.middle.distance(eye) - cut.half).max(0.0)).fold(f32::MAX, f32::min)
+}
+
+/// The buffer with the cuts of all rivers of a world.
+pub struct Rivers {
+    pub buffer: wgpu::Buffer,
+    /// Those in it, and the number of the first cut of each.
+    held: Vec<(Arc<[Stretch]>, u32)>,
+    /// Another number whenever `buffer` is another one. 0 as long as there was no river, and views need no map of them.
+    pub version: u64,
+}
+
+impl Rivers {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self { buffer: storage_buffer(gpu, "no rivers", size_of::<GpuCut>() as u64), held: vec![], version: 0 }
+    }
+
+    /// Brings the buffer up to date. It has the rivers of the whole world, as all views of a frame read it.
+    pub fn take(&mut self, gpu: &Gpu, waters: &[Water]) {
+        let rivers = || waters.iter().filter_map(|water| Some((water.river.as_ref()?, water.position))).filter(|(river, _)| river.len() > 1);
+        if rivers().count() == self.held.len() && rivers().zip(&self.held).all(|((new, _), (old, _))| Arc::ptr_eq(new, old)) {
+            return;
+        }
+        self.held.clear();
+        let mut cuts: Vec<GpuCut> = vec![];
+        for (river, position) in rivers() {
+            if cuts.len() + river.len() > MOST {
+                break;
+            }
+            self.held.push((river.clone(), cuts.len() as u32));
+            cuts.extend(cuts_of(river, position));
+        }
+        if cuts.is_empty() {
+            return;
+        }
+        let bytes = bytemuck::cast_slice(&cuts);
+        if self.version == 0 || (bytes.len() as u64) > self.buffer.size() {
+            let room = (bytes.len() as u64).next_power_of_two().max(4096);
+            self.buffer = storage_buffer(gpu, "cuts of rivers", room / size_of::<GpuCut>() as u64 * size_of::<GpuCut>() as u64 + size_of::<GpuCut>() as u64);
+            self.version += 1;
+        }
+        gpu.queue.write_buffer(&self.buffer, 0, bytes);
+    }
+
+    /// The number of the first cut of a river. `None` for one that has no room.
+    pub fn first(&self, river: &Arc<[Stretch]>) -> Option<u32> {
+        self.held.iter().find(|(held, _)| Arc::ptr_eq(held, river)).map(|(_, first)| *first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cut every metre along x, which goes down by `slope` of its number.
+    fn river(cuts: usize, own: [f32; 2], slope: impl Fn(usize) -> f32) -> Vec<Stretch> {
+        let mut level = 0.0;
+        let cut = |number: usize| {
+            level += slope(number);
+            let own = if number == 0 { own[0] } else if number + 1 == cuts { own[1] } else { 1.0 };
+            let middle = Vec3::new(number as f32, level, 0.0);
+            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own }
+        };
+        (0..cuts).map(cut).collect()
+    }
+
+    #[test]
+    fn foam_begins_where_it_is_steep_and_goes_out_after_it() {
+        let river = river(30, [1.0; 2], |number| if (10..12).contains(&number) { -0.6 } else { -0.01 });
+        let white: Vec<_> = cuts_of(&river, Vec3::ZERO).map(|cut| cut.white).collect();
+        assert!(white[..10].iter().all(|white| *white < 0.01), "{white:?}");
+        assert!(white[10] == 1.0 && white[11] == 1.0 && white[13] > 0.2 && white[13] < 0.6 && white[25] < 0.01, "{white:?}");
+        assert!(white[11..].windows(2).all(|pair| pair[1] <= pair[0]), "{white:?}");
+    }
+
+    #[test]
+    fn it_ends_slowly_where_no_lake_is() {
+        for own in [[1.0, 0.0], [0.0, 1.0]] {
+            let cuts: Vec<_> = cuts_of(&river(10, own, |_| 0.0), Vec3::new(3.0, 0.0, 0.0)).collect();
+            assert_eq!([cuts[0].shown, cuts[9].shown], own.map(|own| 1.0 - own));
+            assert!(cuts[1..9].iter().all(|cut| cut.shown == 1.0) && cuts[0].middle == [-3.0, 0.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn one_layer_of_ripples_is_there_when_the_other_begins_anew() {
+        let mut before = turns(0.0);
+        for frame in 1..2000 {
+            let now = turns(f64::from(frame) / 60.0 + 1.0e5);
+            let share = |at: f32| 1.0 - (2.0 * at.fract() - 1.0).abs();
+            // A layer gets another number only while nobody sees it.
+            assert!(frame == 1 || now[1] == before[1] || share(now[0]) < 0.03, "{now:?} after {before:?}");
+            assert!(frame == 1 || now[2] == before[2] || share(now[0] + 0.5) < 0.03, "{now:?} after {before:?}");
+            before = now;
+        }
+    }
+
+    #[test]
+    fn an_eye_knows_how_far_it_is_under_a_river() {
+        let river = river(20, [1.0; 2], |_| -0.1);
+        // The first cut is 0.1 m down already.
+        assert!((over(&river, Vec3::new(9.5, -1.55, 1.0)).unwrap() - 0.5).abs() < 1.0e-4);
+        assert_eq!(over(&river, Vec3::new(9.5, -1.55, 2.1)), None, "beside it");
+        assert_eq!(over(&river, Vec3::new(-0.1, 0.0, 0.0)), None, "before it");
+        assert!((away(&river, Vec3::new(5.0, -0.6, 12.0)) - 10.0).abs() < 1.0e-3);
+    }
+}
