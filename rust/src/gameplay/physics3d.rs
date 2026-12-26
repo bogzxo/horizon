@@ -22,7 +22,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, Walker3D, Ways3D, behind_the_pivot, made_of_painted},
+    components3d::{Animator3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
     assets2d::SceneSpec,
     hidl::Value as Doc,
     nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
@@ -243,9 +243,9 @@ pub(super) const QUERIES: [&str; 16] = [
     "__weather_there",
     "__wind_at",
     "__open_sky",
-    // For `path` and `nearest` of a `WalkArea3D`.
-    "__walk_path",
-    "__walk_nearest",
+    // For `path` and `nearest` of a `NavMesh3D`.
+    "__nav_mesh_path",
+    "__nav_mesh_nearest",
     // And these for a path.
     "__path_position",
     "__path_distance",
@@ -295,7 +295,7 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
     })?;
     add(path, &[("area", "dynamic"), FROM, ("to", "vec3")], |heap, args| {
         let (from, to) = (vector(heap, args, 1)?, vector(heap, args, 2)?);
-        let found = |world: &World| walk_area(world, args.first())?.path(from, to);
+        let found = |world: &World| nav_mesh(world, args.first())?.path(from, to);
         ask_world(|world| {
             let Some(places) = found(world) else { return Ok(Value::Null) };
             heap.list_from(places.into_iter().map(vec3).collect()).map(Value::List).map_err(memory)
@@ -303,7 +303,7 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
     })?;
     add(nearest, &[("area", "dynamic"), PLACE, ("within", "f32")], |heap, args| {
         let (place, within) = (vector(heap, args, 1)?, length(args, 2)?);
-        let found = |world: &World| walk_area(world, args.first())?.nearest(place, within);
+        let found = |world: &World| nav_mesh(world, args.first())?.nearest(place, within);
         ask_world(|world| Ok(found(world).map_or(Value::Null, vec3)))
     })?;
     add(position, &[("path", "dynamic"), ("distance", "f32")], |_, args| {
@@ -399,10 +399,10 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
     })
 }
 
-/// The ground of a `WalkArea3D`, by the number of its entity.
-fn walk_area<'a>(world: &'a World, key: Option<&Value>) -> Option<&'a horizon_walk::Ground> {
+/// The ground of a `NavMesh3D`, by the number of its entity.
+fn nav_mesh<'a>(world: &'a World, key: Option<&Value>) -> Option<&'a horizon_walk::Ground> {
     let Some(Value::Int(key)) = key else { return None };
-    world.resources.get::<Ways3D>()?.grounds().find(|(id, _)| entity_key(*id) == *key as u64).map(|(_, ground)| ground)
+    world.resources.get::<NavMeshes3D>()?.grounds().find(|(id, _)| entity_key(*id) == *key as u64).map(|(_, ground)| ground)
 }
 
 /// The camera of an entity where it really stands, at the end of its arm if it has one.
@@ -456,8 +456,8 @@ pub(super) enum Kind3D {
     Ground,
     Camera,
     Particles,
-    Walker,
-    WalkArea,
+    NavMeshAgent,
+    NavMesh,
     Path,
 }
 
@@ -467,8 +467,8 @@ impl Kind3D {
             "Horizon.Physics.CharacterBody3D" => Self::Character,
             "Horizon.Physics.RigidBody3D" => Self::Rigid,
             "Horizon.Physics.Ragdoll3D" => Self::Ragdoll,
-            "Horizon.Physics.Walker3D" => Self::Walker,
-            "Horizon.Physics.WalkArea3D" => Self::WalkArea,
+            "Horizon.Physics.NavMeshAgent3D" => Self::NavMeshAgent,
+            "Horizon.Physics.NavMesh3D" => Self::NavMesh,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
             "Horizon.Rendering.Animator3D" => Self::Animator,
             "Horizon.Rendering.Environment3D" => Self::Environment,
@@ -482,7 +482,7 @@ impl Kind3D {
 
     /// Whether its view has to know whose it is, because its functions ask for it by number.
     pub fn asks(self) -> bool {
-        matches!(self, Self::Ground | Self::Camera | Self::Path | Self::Walker | Self::WalkArea)
+        matches!(self, Self::Ground | Self::Camera | Self::Path | Self::NavMeshAgent | Self::NavMesh)
     }
 
     /// The function of the prelude that makes its view.
@@ -496,8 +496,8 @@ impl Kind3D {
             Self::Ground => "make_ground_view3d",
             Self::Camera => "make_camera_view3d",
             Self::Particles => "make_particles_view3d",
-            Self::Walker => "make_walker_view3d",
-            Self::WalkArea => "make_walk_area_view3d",
+            Self::NavMeshAgent => "make_nav_mesh_agent_view3d",
+            Self::NavMesh => "make_nav_mesh_view3d",
             Self::Path => "make_path_view3d",
             Self::Environment => return None,
         })
@@ -576,13 +576,13 @@ pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragd
     Ok(())
 }
 
-/// Shows a script what a figure that walks by itself does.
-pub(super) fn show_walker(heap: &mut Heap, view: Handle<Object>, walker: &Walker3D) -> Result<(), Trap> {
-    let state = walker.state().name();
+/// Shows a script what an agent does.
+pub(super) fn show_nav_mesh_agent(heap: &mut Heap, view: Handle<Object>, agent: &NavMeshAgent3D) -> Result<(), Trap> {
+    let state = agent.state().name();
     if !matches!(heap.object(view)?.get("state"), Some(Value::Text(was)) if was.as_str() == state) {
         heap.set_field(view, "state", Value::Text(state.into()))?;
     }
-    let goal = walker.goal();
+    let goal = agent.goal();
     if heap.object(view)?.get("goal").and_then(|was| read_vec3(heap, was)) != goal {
         heap.set_field(view, "goal", goal.map_or(Value::Null, vec3))?;
     }
@@ -686,8 +686,8 @@ pub(super) fn carry_out(
         Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
         Kind3D::Particles => ("_burst", Value::Null),
         Kind3D::Audio => return sounds.take_from(heap, view, entity),
-        // What is asked of the last two of these comes over a list of its own, see `host/walks.rs`.
-        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::Walker | Kind3D::WalkArea => return Ok(()),
+        // What is asked of the last two of these comes over a list of its own, see `host/navigation.rs`.
+        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path | Kind3D::NavMeshAgent | Kind3D::NavMesh => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) => return Ok(()),

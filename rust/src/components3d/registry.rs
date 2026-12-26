@@ -131,8 +131,8 @@ pub fn register(registry: &mut Registry) {
         .register(feet())
         .register(ragdoll())
         .register(breakable())
-        .register(walk_area())
-        .register(walker())
+        .register(nav_mesh())
+        .register(nav_mesh_agent())
         .register(block())
         .register(material())
         .register(ground())
@@ -442,8 +442,8 @@ fn breakable() -> ComponentType<Breakable3D> {
     fields!(breakable; uint: chunks, seed; float: strength;)
 }
 
-fn walk_area() -> ComponentType<WalkArea3D> {
-    let area = fields!(component::<WalkArea3D>("Physics", "WalkArea3D", "Physics");
+fn nav_mesh() -> ComponentType<NavMesh3D> {
+    let area = fields!(component::<NavMesh3D>("Physics", "NavMesh3D", "Physics");
         vec3: size;
         float: radius, height, step_height, wade_depth;
         angle: slope_limit;
@@ -451,11 +451,11 @@ fn walk_area() -> ComponentType<WalkArea3D> {
     layers(area, "layer", |c| c.layer, |c, v| c.layer = v)
 }
 
-fn walker() -> ComponentType<Walker3D> {
-    fields!(component::<Walker3D>("Physics", "Walker3D", "Physics");
+fn nav_mesh_agent() -> ComponentType<NavMeshAgent3D> {
+    fields!(component::<NavMeshAgent3D>("Physics", "NavMeshAgent3D", "Physics");
         float: speed, acceleration;
         angle: turn_speed;
-        bool: avoids_walkers;
+        bool: avoidance;
     )
 }
 

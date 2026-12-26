@@ -365,7 +365,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
             ragdoll
         },
-        WalkArea3D {
+        NavMesh3D {
             size: Vec3::new(30.0, 8.0, 20.0),
             radius: 0.6,
             height: 2.1,
@@ -375,9 +375,9 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             layer: 0b101,
         },
         {
-            let mut walker = Walker3D::default();
+            let mut walker = NavMeshAgent3D::default();
             (walker.speed, walker.acceleration, walker.turn_speed) = (2.5, 6.0, 360.0);
-            walker.avoids_walkers = false;
+            walker.avoidance = false;
             walker
         },
         Water3D {
@@ -420,7 +420,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Water3D, Path3D, River3D, WalkArea3D, Walker3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
     }
     out
 }

@@ -1,4 +1,4 @@
-//! Lets a figure walk to a place or along a line, by the ways of the [`WalkArea3D`](super::WalkArea3D) that it is in.
+//! Moves a figure to a place or along a line, by the paths of the [`NavMesh3D`](super::NavMesh3D) that it is in.
 
 use glam::{Quat, Vec2, Vec3};
 use horizon_walk::{Finder, Spot, Throng, Walker, Way};
@@ -8,7 +8,7 @@ use crate::nature::turns;
 use crate::physics3d::{CharacterBody3D, Physics3D, place, pose};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
-use super::walk_area::{Area, NoGround, Ways3D};
+use super::nav_mesh::{Area, NoGround, NavMeshes3D};
 use super::{Ragdoll3D, RagdollState3D};
 
 mod line;
@@ -38,23 +38,23 @@ const STANDS: f32 = 0.05;
 /// Metres that somebody without a body looks up and down for the ground, besides their highest step.
 const REACH: f32 = 0.3;
 
-/// What a figure with a [`Walker3D`] does.
+/// What a [`NavMeshAgent3D`] does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WalkState3D {
+pub enum NavigationState3D {
     /// It has no goal, or it is there.
     #[default]
     Standing,
-    Walking,
+    Moving,
     /// It can't get to its goal.
     Stuck,
 }
 
-impl WalkState3D {
+impl NavigationState3D {
     /// As scripts write it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Standing => "standing",
-            Self::Walking => "walking",
+            Self::Moving => "moving",
             Self::Stuck => "stuck",
         }
     }
@@ -63,39 +63,38 @@ impl WalkState3D {
 /// The figures that do something else since the last tick, with what they do now. It is part of a snapshot, since scripts are
 /// told of it only in the tick after that.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WalkChanges3D(pub Vec<(EntityId, WalkState3D)>);
+pub struct NavigationChanges3D(pub Vec<(EntityId, NavigationState3D)>);
 
-/// Lets a figure walk by itself. It finds the way in the `WalkArea3D` around it, goes around others who walk, and falls when
-/// nothing is below it.
+/// Lets a figure move by itself to where a script sends it, by a path of the [`NavMesh3D`](super::NavMesh3D) it is in.
 ///
-/// It belongs on the entity with the [`CharacterBody3D`], whose velocity it sets while it walks. An entity without a body is
-/// moved over the ground, which costs less and runs into nothing.
+/// It belongs beside the [`CharacterBody3D`], sets its velocity while it moves and lets it fall. An entity without a body is moved
+/// over the ground, which costs less and runs into nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Walker3D {
+pub struct NavMeshAgent3D {
     /// Metres a second.
     pub speed: f32,
     /// How quickly it gets faster and slower, in metres a second for each second.
     pub acceleration: f32,
-    /// How far it turns in a second towards where it walks. With 0 it doesn't turn by itself.
+    /// How far it turns in a second towards where it goes. With 0 it doesn't turn by itself.
     pub turn_speed: f32,
-    /// Whether it goes around others who walk or stand in its way.
-    pub avoids_walkers: bool,
+    /// Whether it goes around other agents that move or stand in its way.
+    pub avoidance: bool,
     walk: Walk,
 }
 
-impl Default for Walker3D {
+impl Default for NavMeshAgent3D {
     fn default() -> Self {
-        Self { speed: 3.5, acceleration: 12.0, turn_speed: 540.0, avoids_walkers: true, walk: Walk::default() }
+        Self { speed: 3.5, acceleration: 12.0, turn_speed: 540.0, avoidance: true, walk: Walk::default() }
     }
 }
 
-impl Component for Walker3D {
+impl Component for NavMeshAgent3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
     }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
-        ctx.resources.get_or_default::<Walkers3D>().asked.push(ctx.entity);
-        ctx.commands.every_fixed::<Walkers3D>(TURN, Walkers3D::tick);
+        ctx.resources.get_or_default::<NavMeshAgents3D>().asked.push(ctx.entity);
+        ctx.commands.every_fixed::<NavMeshAgents3D>(TURN, NavMeshAgents3D::tick);
     }
     fn active_changed(&mut self, _: EntityId, _: &mut Resources, active: bool) {
         if !active {
@@ -107,35 +106,35 @@ impl Component for Walker3D {
     }
 }
 
-impl Walker3D {
-    /// Walks to a place until it is at most `within` metres away. What comes of it says [`answer`](Self::answer) with the number
+impl NavMeshAgent3D {
+    /// Goes to a place until it is at most `within` metres away. What comes of it says [`answer`](Self::answer) with the number
     /// that this gives. Asking again and again with a goal that moves is fine.
-    pub fn go_to(&mut self, place: Vec3, within: f32) -> u32 {
+    pub fn move_to(&mut self, place: Vec3, within: f32) -> u32 {
         let within = if within.is_finite() { within.max(0.0) } else { 0.0 };
         // On the way to a place nearby it goes on.
         let goes_on = self.walk.is_going_to_a_place();
         self.walk.begin(Goal::Place { place, within }, goes_on)
     }
 
-    /// Walks along a line, from the place of it that is nearest. A `closed` one goes on from its last point to the first. With
+    /// Goes along a line, from the place of it that is nearest. A `closed` one goes on from its last point to the first. With
     /// `repeat` it never ends: a closed one goes round and round, and at the ends of another one the figure turns back.
     pub fn follow(&mut self, points: Vec<Vec3>, closed: bool, repeat: bool) -> u32 {
         let line = Line::new(points, closed, repeat);
         let is_empty = line.is_empty();
         let order = self.walk.begin(Goal::Along(line), false);
         if is_empty {
-            self.walk.finish(WalkState3D::Stuck, false);
+            self.walk.finish(NavigationState3D::Stuck, false);
         }
         order
     }
 
-    /// Stops walking. Whoever waits for the goal gets `false`.
+    /// Stops where it is. Whoever waits for the goal gets `false`.
     pub fn stop(&mut self) {
         self.walk.order = self.walk.order.wrapping_add(1);
-        self.walk.finish(WalkState3D::Standing, false);
+        self.walk.finish(NavigationState3D::Standing, false);
     }
 
-    pub fn state(&self) -> WalkState3D {
+    pub fn state(&self) -> NavigationState3D {
         self.walk.state
     }
 
@@ -147,7 +146,7 @@ impl Walker3D {
         }
     }
 
-    /// Whether it has got to the goal of [`go_to`](Self::go_to) or [`follow`](Self::follow) with this number. `None` while it is
+    /// Whether it has got to the goal of [`move_to`](Self::go_to) or [`follow`](Self::follow) with this number. `None` while it is
     /// on its way, `false` also when it got another goal since.
     pub fn answer(&self, order: u32) -> Option<bool> {
         if order == self.walk.order { self.walk.ended } else { Some(false) }
@@ -163,9 +162,9 @@ enum Goal {
 /// How far somebody is on their way.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Walk {
-    state: WalkState3D,
+    state: NavigationState3D,
     /// What was said last of the state.
-    told: WalkState3D,
+    told: NavigationState3D,
     /// Counts the goals.
     order: u32,
     ended: Option<bool>,
@@ -245,7 +244,7 @@ impl Walk {
 
     fn begin(&mut self, goal: Goal, goes_on: bool) -> u32 {
         self.order = self.order.wrapping_add(1);
-        (self.goal, self.ended, self.state) = (Some(goal), None, WalkState3D::Walking);
+        (self.goal, self.ended, self.state) = (Some(goal), None, NavigationState3D::Moving);
         if !goes_on {
             self.way.clear();
             (self.rests, self.waited, self.since, self.slow) = (0, 0, 0.0, 0);
@@ -253,7 +252,7 @@ impl Walk {
         self.order
     }
 
-    fn finish(&mut self, state: WalkState3D, there: bool) {
+    fn finish(&mut self, state: NavigationState3D, there: bool) {
         if self.goal.take().is_some() {
             (self.ended, self.brakes) = (Some(there), true);
         }
@@ -266,11 +265,11 @@ impl Walk {
     fn fail(&mut self) {
         match &self.goal {
             Some(Goal::Along(line)) if line.repeats() => {
-                self.state = WalkState3D::Stuck;
+                self.state = NavigationState3D::Stuck;
                 self.way.clear();
                 (self.rests, self.since, self.slow, self.brakes) = (TRIES_AGAIN, 0.0, 0, true);
             }
-            _ => self.finish(WalkState3D::Stuck, false),
+            _ => self.finish(NavigationState3D::Stuck, false),
         }
     }
 
@@ -285,18 +284,18 @@ impl Walk {
                 let leg = if is_there { Leg::There } else { self.walk_to(me, area, finder, place, within, false) };
                 match leg {
                     Leg::On(next) => return next,
-                    Leg::There => self.finish(WalkState3D::Standing, true),
+                    Leg::There => self.finish(NavigationState3D::Standing, true),
                     Leg::Never => self.fail(),
                 }
                 Next::Stand
             }
             Some(Goal::Along(line)) => {
-                if self.state == WalkState3D::Stuck && self.rests > 0 {
+                if self.state == NavigationState3D::Stuck && self.rests > 0 {
                     return Next::Stand;
                 }
                 let ahead = (me.speed * 0.35).clamp(0.5, 3.0);
                 let Some(target) = line.go_on(me.feet, ahead) else {
-                    self.finish(WalkState3D::Standing, true);
+                    self.finish(NavigationState3D::Standing, true);
                     return Next::Stand;
                 };
                 // Straight along the line as long as the ground lets them.
@@ -360,7 +359,7 @@ impl Walk {
     /// Notices when somebody who wants to go somewhere doesn't get on.
     fn count(&mut self, me: &One, seconds: f32) {
         self.rests = self.rests.saturating_sub(1);
-        let tries = self.goal.is_some() && !(self.state == WalkState3D::Stuck && self.rests > 0);
+        let tries = self.goal.is_some() && !(self.state == NavigationState3D::Stuck && self.rests > 0);
         if !tries || me.early || !me.on_floor || me.speed < STANDS {
             return;
         }
@@ -373,7 +372,7 @@ impl Walk {
         }
         self.since = 0.0;
         if flat(me.feet - self.mark).length() > me.speed * CRAWLS {
-            (self.slow, self.state) = (0, WalkState3D::Walking);
+            (self.slow, self.state) = (0, NavigationState3D::Moving);
             return;
         }
         // Another way may be a better one.
@@ -411,7 +410,7 @@ fn real(number: f32) -> f32 {
 impl One {
     fn of(world: &mut World, id: EntityId) -> Option<Self> {
         let place = pose::world_pose(world, id)?.position;
-        let walker = world.get::<Walker3D>(id)?;
+        let walker = world.get::<NavMeshAgent3D>(id)?;
         let body = world.get::<CharacterBody3D>(id);
         let physics = world.resources.get::<Physics3D>().filter(|_| body.is_some());
         let stature = physics.and_then(|physics| physics.stature(id));
@@ -428,7 +427,7 @@ impl One {
             turn_speed: real(walker.turn_speed),
             has_body: body.is_some(),
             on_floor,
-            gives_way: walker.avoids_walkers,
+            gives_way: walker.avoidance,
             limp: !(rests && on_floor) && is_limp(world, id),
             walk: None,
             ground: None,
@@ -436,7 +435,7 @@ impl One {
             wish: Vec2::ZERO,
         };
         if !rests && !one.limp {
-            one.walk = world.get_mut::<Walker3D>(id).map(|walker| std::mem::take(&mut walker.walk));
+            one.walk = world.get_mut::<NavMeshAgent3D>(id).map(|walker| std::mem::take(&mut walker.walk));
         }
         Some(one)
     }
@@ -464,7 +463,7 @@ impl One {
     }
 
     /// Writes into the world what somebody does in this tick, and gives what they do now if it is something else.
-    fn carry_out(mut self, world: &mut World, go: Vec2, gravity: Vec3, dt: f32) -> Option<WalkState3D> {
+    fn carry_out(mut self, world: &mut World, go: Vec2, gravity: Vec3, dt: f32) -> Option<NavigationState3D> {
         if self.limp {
             return None;
         }
@@ -497,7 +496,7 @@ impl One {
         let changed = walk.told != walk.state;
         walk.told = walk.state;
         let state = walk.state;
-        world.get_mut::<Walker3D>(self.id)?.walk = std::mem::take(walk);
+        world.get_mut::<NavMeshAgent3D>(self.id)?.walk = std::mem::take(walk);
         changed.then_some(state)
     }
 
@@ -541,7 +540,7 @@ fn turn(from: Vec2, to: Vec2, most: f32) -> Quat {
 
 /// Those who walk in a [`World`]. Among its resources, and empty between two ticks.
 #[derive(Default)]
-pub struct Walkers3D {
+pub struct NavMeshAgents3D {
     asked: Vec<EntityId>,
     all: Vec<One>,
     throng: Throng,
@@ -549,10 +548,10 @@ pub struct Walkers3D {
     go: Vec<Vec2>,
 }
 
-impl Walkers3D {
+impl NavMeshAgents3D {
     fn tick(world: &mut World, dt: f32) {
         // Whoever was to be told of them was told in this tick.
-        if let Some(changes) = world.resources.get_mut::<WalkChanges3D>() {
+        if let Some(changes) = world.resources.get_mut::<NavigationChanges3D>() {
             changes.0.clear();
         }
         world.with_resource::<Self, _>(|world, walkers| walkers.go_on(world, dt));
@@ -577,7 +576,7 @@ impl Walkers3D {
         for (one, go) in self.all.drain(..).zip(&self.go) {
             let id = one.id;
             if let Some(state) = one.carry_out(world, *go, gravity, dt) {
-                world.resources.get_or_default::<WalkChanges3D>().0.push((id, state));
+                world.resources.get_or_default::<NavigationChanges3D>().0.push((id, state));
             }
         }
     }
@@ -586,8 +585,8 @@ impl Walkers3D {
     /// game.
     fn find_ways(&mut self, world: &World) -> Vec<(EntityId, String)> {
         let mut said = Vec::new();
-        let none = Ways3D::default();
-        let ways = world.resources.get::<Ways3D>().unwrap_or(&none);
+        let none = NavMeshes3D::default();
+        let ways = world.resources.get::<NavMeshes3D>().unwrap_or(&none);
         let mut finders: Vec<(EntityId, Finder<'_>)> = Vec::new();
         let mut looks: Vec<(u8, usize, Next)> = Vec::new();
         for (number, one) in self.all.iter_mut().enumerate() {
@@ -621,7 +620,7 @@ impl Walkers3D {
                             walk.lost += 1;
                             said.push((one.id, no_ground(world, one, why)));
                         }
-                        walk.finish(WalkState3D::Stuck, false);
+                        walk.finish(NavigationState3D::Stuck, false);
                     }
                 }
             }
@@ -701,10 +700,10 @@ fn finder<'a, 'b>(finders: &'b mut Vec<(EntityId, Finder<'a>)>, area: &'a Area) 
 fn no_ground(world: &World, one: &One, why: NoGround) -> String {
     let name = world.entity(one.id).map_or("", |entity| entity.name.as_str());
     match why {
-        NoGround::Outside => format!("'{name}' stands in no `WalkArea3D`, so it finds no way."),
+        NoGround::Outside => format!("'{name}' stands in no `NavMesh3D`, so it finds no way."),
         NoGround::TooLarge => {
             let (radius, height) = (one.radius, one.height);
-            format!("No `WalkArea3D` here is wide enough for this figure (radius {radius}, height {height}). '{name}' finds no way.")
+            format!("No `NavMesh3D` here is wide enough for this figure (radius {radius}, height {height}). '{name}' finds no way.")
         }
     }
 }

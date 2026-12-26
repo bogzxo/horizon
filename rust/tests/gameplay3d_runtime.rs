@@ -1833,12 +1833,12 @@ fn a_burst_that_is_far_too_large_has_a_limit() {
 const WALLED: &str = "
 entity Floor { position: (0, -0.5, 0), PrototypeBlock3D block { size: (24, 1, 24) } }
 entity Wall { position: (0, 1.5, 2), PrototypeBlock3D block { size: (1, 3, 20) } }
-entity Ground { position: (0, 2, 0), WalkArea3D area { size: (24, 8, 24) } }
+entity Ground { position: (0, 2, 0), NavMesh3D nav_mesh { size: (24, 8, 24) } }
 entity Wolf {
     position: (-4, 0, 4),
     CharacterBody3D body {},
     Collider3D hull { shape: capsule, radius: 0.35, height: 1.8, offset: (0, 0.9, 0) },
-    Walker3D walker {},
+    NavMeshAgent3D agent {},
     Probe probe {},
 }";
 
@@ -1847,24 +1847,24 @@ fn a_script_sends_a_figure_somewhere_and_waits_for_it() {
     let mut game = Game::new(
         r#"behaviour Probe {
     var log: text = "";
-    var walks: text = "";
+    var states: text = "";
     on ready {
-        let there = await me.walker.go_to(vec3(4.0, 0.0, 4.0), within: 0.5);
-        this.log += $"{there} {me.walker.state == "standing"} {me.walker.goal == null} ";
+        let there = await me.agent.move_to(vec3(4.0, 0.0, 4.0), within: 0.5);
+        this.log += $"{there} {me.agent.state == "standing"} {me.agent.goal == null} ";
         // The second one takes over, and who waited for the first one goes on.
         this.first();
-        let second = await me.walker.go_to(vec3(4.0, 0.0, 8.0));
+        let second = await me.agent.move_to(vec3(4.0, 0.0, 8.0));
         this.log += $"{second} ";
-        let up = await me.walker.go_to(vec3(4.0, 0.0, 90.0));
-        this.log += $"{up} {me.walker.state == "stuck"} ";
-        let last = me.walker.go_to(vec3(-4.0, 0.0, 4.0));
+        let up = await me.agent.move_to(vec3(4.0, 0.0, 90.0));
+        this.log += $"{up} {me.agent.state == "stuck"} ";
+        let last = me.agent.move_to(vec3(-4.0, 0.0, 4.0));
         await 500ms;
         last.cancel();
         await 500ms;
-        this.log += $"{me.walker.state == "standing"} {me.walker.goal == null}";
+        this.log += $"{me.agent.state == "standing"} {me.agent.goal == null}";
     }
-    func first() { this.log += $"first {await me.walker.go_to(vec3(9.0, 0.0, 9.0))} "; }
-    func on_walk(state: text) { this.walks += $"{state} "; }
+    func first() { this.log += $"first {await me.agent.move_to(vec3(9.0, 0.0, 9.0))} "; }
+    func on_navigation(state: text) { this.states += $"{state} "; }
 }"#,
         WALLED,
     );
@@ -1872,24 +1872,49 @@ fn a_script_sends_a_figure_somewhere_and_waits_for_it() {
         game.step();
     }
     assert_eq!(game.text("log"), "true true true first false true false true true true");
-    assert_eq!(game.text("walks"), "walking standing walking standing stuck walking standing ");
+    assert_eq!(game.text("states"), "moving standing moving standing stuck moving standing ");
 }
 
 #[test]
-fn a_script_asks_an_area_for_a_path_and_a_place() {
+fn a_script_sends_a_figure_along_a_path() {
+    let round = "entity Round { position: (-8, 0, 0), Path3D path { points: [(0, 0, 4), (0, 0, -4), (4, 0, -4)] } }";
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready {
+        let there = await me.agent.follow(scene.Round.path);
+        let last = me.position;
+        this.log += $"{there} {abs(last.x + 4.0) < 0.5 && abs(last.z + 4.0) < 0.5} ";
+        let round = me.agent.follow(scene.Round.path, repeat: true);
+        await 8s;
+        this.log += $"{me.agent.state == "moving"} ";
+        me.agent.stop();
+        this.log += $"{await round}";
+    }
+}"#,
+        &format!("{WALLED}\n{round}"),
+    );
+    for _ in 0..1200 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "true true true false");
+}
+
+#[test]
+fn a_script_asks_a_nav_mesh_for_a_path_and_a_place() {
     let mut game = Game::new(
         r#"behaviour Probe {
     var log: text = "";
     on ready {
         // The ground is there after the first tick.
         await 100ms;
-        let area = scene.Ground.area;
-        let path = await area.path(me.position, to: vec3(4.0, 0.0, 4.0));
+        let ground = scene.Ground.nav_mesh;
+        let path = await ground.path(me.position, to: vec3(4.0, 0.0, 4.0));
         let last = path[^1];
         this.log += $"{path.length > 1} {path.any(place => place.z < -7.0)} {abs(last.x - 4.0) < 0.3 && abs(last.z - 4.0) < 0.3} ";
-        this.log += $"{await area.path(me.position, to: vec3(90.0, 0.0, 0.0)) == null} ";
-        let near = area.nearest(vec3(-0.4, 0.0, 4.0), within: 2.0);
-        this.log += $"{near.x < -0.7} {area.nearest(vec3(90.0, 0.0, 0.0), within: 2.0) == null}";
+        this.log += $"{await ground.path(me.position, to: vec3(90.0, 0.0, 0.0)) == null} ";
+        let near = ground.nearest(vec3(-0.4, 0.0, 4.0), within: 2.0);
+        this.log += $"{near.x < -0.7} {ground.nearest(vec3(90.0, 0.0, 0.0), within: 2.0) == null}";
     }
 }"#,
         WALLED,
@@ -1905,7 +1930,7 @@ fn a_walk_goes_on_the_same_way_after_going_back() {
     let mut game = Game::new(
         r#"behaviour Probe {
     var there: text = "";
-    on ready { this.there = $"{await me.walker.go_to(vec3(4.0, 0.0, 4.0))}"; }
+    on ready { this.there = $"{await me.agent.move_to(vec3(4.0, 0.0, 4.0))}"; }
 }"#,
         WALLED,
     );

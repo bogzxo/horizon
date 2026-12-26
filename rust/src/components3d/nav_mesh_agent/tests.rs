@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::assets2d::standard_snapshot_codecs;
-use crate::components3d::{Water3D, WalkArea3D};
+use crate::components3d::{Water3D, NavMesh3D};
 use crate::physics3d::{Collider3D, ColliderShape3D};
 use crate::scene::{Spatial, Transform3D};
 
@@ -18,7 +18,7 @@ impl Scene {
         let mut scene = Self(World::new());
         scene.block("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(24.0, 1.0, 24.0));
         let area = scene.entity("Area", Vec3::Y * 2.0);
-        scene.0.add(area, WalkArea3D { size: Vec3::new(24.0, 8.0, 24.0), ..Default::default() });
+        scene.0.add(area, NavMesh3D { size: Vec3::new(24.0, 8.0, 24.0), ..Default::default() });
         scene
     }
 
@@ -40,12 +40,12 @@ impl Scene {
         let offset = Vec3::Y * HEIGHT * 0.5;
         self.0.add(id, Collider3D { shape: ColliderShape3D::Capsule, radius: RADIUS, height: HEIGHT, offset, ..Default::default() });
         self.0.add(id, CharacterBody3D::default());
-        self.0.add(id, Walker3D::default());
+        self.0.add(id, NavMeshAgent3D::default());
         id
     }
 
-    fn walker(&mut self, id: EntityId) -> &mut Walker3D {
-        self.0.get_mut::<Walker3D>(id).expect("a walker")
+    fn walker(&mut self, id: EntityId) -> &mut NavMeshAgent3D {
+        self.0.get_mut::<NavMeshAgent3D>(id).expect("a walker")
     }
 
     fn at(&self, id: EntityId) -> Vec3 {
@@ -69,8 +69,8 @@ impl Scene {
         panic!("it is still {:?} at {} after {most} ticks", self.walker(id).walk, self.at(id));
     }
 
-    fn changes(&self) -> Vec<(EntityId, WalkState3D)> {
-        self.0.resources.get::<WalkChanges3D>().map(|changes| changes.0.clone()).unwrap_or_default()
+    fn changes(&self) -> Vec<(EntityId, NavigationState3D)> {
+        self.0.resources.get::<NavigationChanges3D>().map(|changes| changes.0.clone()).unwrap_or_default()
     }
 
     fn problems(&self) -> Vec<String> {
@@ -85,10 +85,10 @@ fn a_figure_walks_around_a_wall_and_says_so() {
     scene.block("Wall", Vec3::new(0.0, 1.5, 2.0), Vec3::new(1.0, 3.0, 20.0));
     let hero = scene.figure("Hero", Vec3::new(-4.0, 0.0, 4.0));
     let goal = Vec3::new(4.0, 0.0, 4.0);
-    let order = scene.walker(hero).go_to(goal, 0.0);
+    let order = scene.walker(hero).move_to(goal, 0.0);
     assert_eq!(scene.walker(hero).goal(), Some(goal));
     scene.run(1);
-    assert_eq!(scene.changes(), [(hero, WalkState3D::Walking)]);
+    assert_eq!(scene.changes(), [(hero, NavigationState3D::Moving)]);
     scene.run(1);
     assert_eq!(scene.changes(), []);
     let (there, ticks, places) = scene.wait(hero, order, 1200);
@@ -96,7 +96,7 @@ fn a_figure_walks_around_a_wall_and_says_so() {
     // About 26 metres at 3.5 metres a second.
     assert!((380..600).contains(&ticks), "{ticks}");
     assert!(places.iter().any(|place| place.z < -8.0), "around the end of the wall");
-    assert_eq!(scene.changes(), [(hero, WalkState3D::Standing)]);
+    assert_eq!(scene.changes(), [(hero, NavigationState3D::Standing)]);
     assert_eq!(scene.walker(hero).goal(), None);
     scene.run(30);
     let at = scene.at(hero);
@@ -115,20 +115,20 @@ fn a_way_opens_when_a_wall_breaks() {
     let wall = scene.block("Wall", Vec3::new(0.0, 1.5, 0.0), Vec3::new(1.0, 3.0, 24.0));
     let hero = scene.figure("Hero", Vec3::new(-4.0, 0.0, 0.0));
     let goal = Vec3::new(4.0, 0.0, 0.0);
-    let order = scene.walker(hero).go_to(goal, 0.0);
+    let order = scene.walker(hero).move_to(goal, 0.0);
     let (there, ..) = scene.wait(hero, order, 900);
     assert!(!there);
-    assert_eq!(scene.walker(hero).state(), WalkState3D::Stuck);
+    assert_eq!(scene.walker(hero).state(), NavigationState3D::Stuck);
     assert!(scene.at(hero).x > -2.0, "it went as near as it could");
 
     // It breaks while the figure is on its way.
-    let order = scene.walker(hero).go_to(goal, 0.0);
+    let order = scene.walker(hero).move_to(goal, 0.0);
     scene.0.destroy(wall);
     let (there, ..) = scene.wait(hero, order, 600);
     assert!(there);
 
     // A new one is in the way before it was seen.
-    let order = scene.walker(hero).go_to(-goal, 0.0);
+    let order = scene.walker(hero).move_to(-goal, 0.0);
     scene.run(5);
     scene.block("Wall", Vec3::new(0.0, 1.5, 3.0), Vec3::new(1.0, 3.0, 18.0));
     let (there, _, places) = scene.wait(hero, order, 900);
@@ -174,7 +174,7 @@ fn figures_make_way_for_each_other() {
         .iter()
         .map(|(id, x)| {
             let z = scene.at(*id).z;
-            scene.walker(*id).go_to(Vec3::new(*x, 0.0, z), 0.3)
+            scene.walker(*id).move_to(Vec3::new(*x, 0.0, z), 0.3)
         })
         .collect();
     let mut nearest = f32::MAX;
@@ -197,9 +197,9 @@ fn who_is_too_large_or_outside_is_told_once() {
     let mut scene = Scene::new();
     let giant = scene.figure("Giant", Vec3::ZERO);
     scene.0.get_mut::<Collider3D>(giant).unwrap().radius = 0.8;
-    let order = scene.walker(giant).go_to(Vec3::X * 4.0, 0.0);
+    let order = scene.walker(giant).move_to(Vec3::X * 4.0, 0.0);
     assert!(!scene.wait(giant, order, 60).0);
-    let order = scene.walker(giant).go_to(Vec3::X * 4.0, 0.0);
+    let order = scene.walker(giant).move_to(Vec3::X * 4.0, 0.0);
     assert!(!scene.wait(giant, order, 60).0);
     let problems = scene.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -213,13 +213,13 @@ fn a_figure_goes_around_water_that_rises() {
     let lake = scene.entity("Lake", Vec3::new(0.0, 0.3, 3.0));
     scene.0.add(lake, Water3D { size: Vec3::new(4.0, 1.0, 14.0), ..Default::default() });
     let hero = scene.figure("Hero", Vec3::new(-5.0, 0.0, 3.0));
-    let order = scene.walker(hero).go_to(Vec3::new(5.0, 0.0, 3.0), 0.0);
+    let order = scene.walker(hero).move_to(Vec3::new(5.0, 0.0, 3.0), 0.0);
     let (there, _, places) = scene.wait(hero, order, 900);
     assert!(there && places.iter().all(|place| place.z > 2.0), "it wades through 30 cm");
 
     scene.0.set_spatial(lake, Spatial::D3(Transform3D::at(Vec3::new(0.0, 0.9, 3.0))));
     scene.run(5);
-    let order = scene.walker(hero).go_to(Vec3::new(-5.0, 0.0, 3.0), 0.0);
+    let order = scene.walker(hero).move_to(Vec3::new(-5.0, 0.0, 3.0), 0.0);
     let (there, _, places) = scene.wait(hero, order, 900);
     assert!(there && places.iter().any(|place| place.z < -4.0), "90 cm are too deep");
 }
@@ -232,7 +232,7 @@ fn a_body_that_lies_on_the_way_is_gone_around() {
     let hero = scene.figure("Hero", Vec3::new(-5.0, 0.0, 0.0));
     scene.run(300);
     let before = scene.at(stone);
-    let order = scene.walker(hero).go_to(Vec3::new(5.0, 0.0, 0.0), 0.0);
+    let order = scene.walker(hero).move_to(Vec3::new(5.0, 0.0, 0.0), 0.0);
     let (there, _, places) = scene.wait(hero, order, 900);
     assert!(there && places.iter().any(|place| place.z.abs() > 2.0));
     assert!(scene.at(stone).distance(before) < 0.01, "nobody pushed it");
@@ -243,11 +243,11 @@ fn a_figure_falls_and_one_without_a_body_walks_too() {
     let mut scene = Scene::new();
     let hero = scene.figure("Hero", Vec3::new(3.0, 3.0, 0.0));
     let ghost = scene.entity("Ghost", Vec3::new(-6.0, 0.0, 0.0));
-    scene.0.add(ghost, Walker3D::default());
+    scene.0.add(ghost, NavMeshAgent3D::default());
     scene.block("Step", Vec3::new(0.0, 0.1, 0.0), Vec3::new(4.0, 0.2, 4.0));
     scene.run(60);
     assert!(scene.at(hero).y.abs() < 0.05, "{}", scene.at(hero));
-    let order = scene.walker(ghost).go_to(Vec3::new(0.0, 0.2, 0.0), 0.0);
+    let order = scene.walker(ghost).move_to(Vec3::new(0.0, 0.2, 0.0), 0.0);
     assert!(scene.wait(ghost, order, 600).0);
     assert!((scene.at(ghost).y - 0.2).abs() < 0.01, "it went up the step, {}", scene.at(ghost));
 }
@@ -260,7 +260,7 @@ fn going_back_to_a_snapshot_goes_on_the_same_way() {
     let walkers: Vec<_> = (0..4).map(|n| scene.figure("Walker", Vec3::new(-6.0, 0.0, n as f32 * 1.5))).collect();
     for id in &walkers {
         let z = scene.at(*id).z;
-        scene.walker(*id).go_to(Vec3::new(6.0, 0.0, z), 0.5);
+        scene.walker(*id).move_to(Vec3::new(6.0, 0.0, z), 0.5);
     }
     scene.run(70);
     let codecs = standard_snapshot_codecs(None).unwrap();

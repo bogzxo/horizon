@@ -1,4 +1,4 @@
-//! Where somebody can walk. Every [`WalkArea3D`] keeps the ground of its box, made of what stands still in physics, and makes
+//! Where agents find their paths. Every [`NavMesh3D`] keeps the ground of its box, made of what stands still in physics, and makes
 //! those parts of it again in which something has changed.
 
 use std::collections::BTreeSet;
@@ -26,43 +26,43 @@ const DEEPER: f32 = 0.5;
 /// Sides of a round pond.
 const SIDES: usize = 16;
 
-/// A box of the world in which somebody of one size finds their way. Whoever is larger needs an area of their own.
+/// The ground on which each [`NavMeshAgent3D`](super::NavMeshAgent3D) in a box finds its path. Somebody larger needs a nav mesh of their own.
 ///
 /// The entity is in the middle of the box, which lies along the axes of the world however the entity is turned. The ground is
 /// what stands still and has a collider, and so is a body that has come to rest. When a wall breaks, a door opens or a water
 /// rises, the way follows. A box that moves makes all of its ground again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WalkArea3D {
-    /// Metres from one side to the other. Its height has to hold everything somebody walks on.
+pub struct NavMesh3D {
+    /// Metres from one side to the other. It has to be high enough for every floor in it.
     pub size: Vec3,
-    /// Metres from the middle of whoever walks to their side.
+    /// Metres from the middle of an agent to its side. They keep that far from walls.
     pub radius: f32,
-    /// Metres that they need above the ground.
+    /// Metres an agent needs above the ground.
     pub height: f32,
     /// Metres of the highest step they take.
     pub step_height: f32,
-    /// How steep the ground may be.
+    /// The steepest ground they walk on.
     pub slope_limit: f32,
     /// Metres of water in which they still walk. They go around what is deeper.
     pub wade_depth: f32,
-    /// The layers of the colliders that they walk on and that are in their way.
+    /// The layers of the colliders that are ground or obstacles.
     pub layer: u32,
 }
 
-impl Default for WalkArea3D {
+impl Default for NavMesh3D {
     fn default() -> Self {
         let Figure { radius, height, step_height, slope_limit } = Figure::default();
         Self { size: Vec3::new(60.0, 12.0, 60.0), radius, height, step_height, slope_limit, wade_depth: 0.6, layer: ALL_LAYERS }
     }
 }
 
-impl Component for WalkArea3D {
+impl Component for NavMesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
     }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
-        ctx.resources.get_or_default::<Ways3D>().asked.push(ctx.entity);
-        ctx.commands.every_fixed::<Ways3D>(TURN, Ways3D::tick);
+        ctx.resources.get_or_default::<NavMeshes3D>().asked.push(ctx.entity);
+        ctx.commands.every_fixed::<NavMeshes3D>(TURN, NavMeshes3D::tick);
     }
     fn stays_as_it_is(&self) -> bool {
         true
@@ -81,7 +81,7 @@ struct Look {
 
 impl Look {
     fn of(world: &World, id: EntityId) -> Option<Self> {
-        let area = world.get::<WalkArea3D>(id)?;
+        let area = world.get::<NavMesh3D>(id)?;
         let middle = Vec3::from(world.world_matrix(id)?.translation);
         let half = area.size * 0.5;
         let figure =
@@ -90,7 +90,7 @@ impl Look {
     }
 }
 
-/// The ground of one [`WalkArea3D`].
+/// The ground of one [`NavMesh3D`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Area {
     pub entity: EntityId,
@@ -302,7 +302,7 @@ fn circle() -> impl Iterator<Item = Vec2> {
 
 /// The grounds of all areas of a [`World`]. Among its resources.
 #[derive(Default, Serialize, Deserialize)]
-pub struct Ways3D {
+pub struct NavMeshes3D {
     /// By their entity.
     areas: Vec<Area>,
     /// Which area comes first in the next tick, so that one with much to do doesn't keep the others waiting.
@@ -322,7 +322,7 @@ pub(super) enum NoGround {
     TooLarge,
 }
 
-impl Ways3D {
+impl NavMeshes3D {
     fn tick(world: &mut World, _: f32) {
         world.resources.get_or_default::<Self>();
         let said = world.with_resource::<Self, _>(|world, ways| ways.go_on(world)).unwrap_or_default();
@@ -339,7 +339,7 @@ impl Ways3D {
         // One that is switched off keeps its ground for the time when it is on again.
         self.areas.retain_mut(|area| {
             area.on = asked.binary_search(&area.entity).is_ok();
-            area.on || world.get::<WalkArea3D>(area.entity).is_some()
+            area.on || world.get::<NavMesh3D>(area.entity).is_some()
         });
         let Some(physics) = world.resources.get::<Physics3D>() else {
             // Without physics nothing is there to walk on.
@@ -395,7 +395,7 @@ impl Ways3D {
         said
     }
 
-    /// The ground of the [`WalkArea3D`] of an entity, as it was after the last tick.
+    /// The ground of the [`NavMesh3D`] of an entity, as it was after the last tick.
     pub fn ground(&self, area: EntityId) -> Option<&Ground> {
         self.area(area)?.ground()
     }
@@ -438,7 +438,7 @@ impl Ways3D {
 fn problem(world: &World, id: EntityId, error: &WalkError) -> String {
     let name = world.entity(id).map_or("", |entity| entity.name.as_str());
     match error {
-        WalkError::TooMuch => format!("Part of the ground in the WalkArea3D of '{name}' has too much in it and has no ways: {error}. Give what lies there simpler colliders, or another `layer`."),
-        _ => format!("Nobody can walk in the WalkArea3D of '{name}': {error}."),
+        WalkError::TooMuch => format!("Part of the ground in the NavMesh3D of '{name}' has too much in it and has no ways: {error}. Give what lies there simpler colliders, or another `layer`."),
+        _ => format!("Nobody can walk in the NavMesh3D of '{name}': {error}."),
     }
 }
