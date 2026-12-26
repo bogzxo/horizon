@@ -278,8 +278,9 @@ fn metered(image: &[Vec3], [width, height]: [usize; 2]) -> [f32; 2] {
         let weight = ((before + count as f32).min(0.95 * total) - before.max(0.05 * total)).max(0.0);
         sum += weight * stops;
         weights += weight;
+        // The place within the bin where the brightest that counts lies.
         if weight > 0.0 {
-            brightest = stops;
+            brightest = stops + (((0.95 * total - before) / count as f32).min(1.0) - 0.5) * A_BIN;
         }
         before += count as f32;
     }
