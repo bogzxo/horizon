@@ -95,7 +95,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "hover_amount",
-        "how much of the hover, 0 for what suits it, a fraction of its size for grow, shrink and pulse, units for lift and nudge, times the skin's hover colour for glow",
+        "how much of the hover, 0 for what suits it, a fraction of its size for grow, shrink and pulse, units for lift and nudge, times the skin's hover color for glow",
     ),
     (
         "hover_time",
@@ -129,7 +129,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "color",
-        "the colour it is drawn in, the skin's own if it is left at nothing",
+        "the color it is drawn in, the skin's own if it is left at nothing",
     ),
     (
         "surface_role",
@@ -139,7 +139,7 @@ const HELP: &[(&str, &str)] = &[
         "ink_role",
         "the semantic foreground ink token (default, muted, accent, success, warning, danger, info, on_accent) resolved from the live skin",
     ),
-    ("text", "text, text(\"what\", at, scale, colour)"),
+    ("text", "text, text(\"what\", at, scale, color)"),
     (
         "text_scale",
         "how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin",
@@ -158,7 +158,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "dim",
-        "whether its text is in the dim colour of the theme when it has no colour of its own, a heading of a side bar or a caption",
+        "whether its text is in the dim color of the theme when it has no color of its own, a heading of a side bar or a caption",
     ),
     (
         "max_tab_width",
@@ -166,7 +166,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "icon_color",
-        "the colour of its icon, the skin's accent if it is left at nothing",
+        "the color of its icon, the skin's accent if it is left at nothing",
     ),
     (
         "window_buttons",
@@ -214,7 +214,7 @@ const HELP: &[(&str, &str)] = &[
     ("window.title", "what its title bar says"),
     (
         "text_color",
-        "the colour of the words on it, the skin's own if it is left at nothing",
+        "the color of the words on it, the skin's own if it is left at nothing",
     ),
     (
         "icon",
@@ -230,7 +230,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "tone",
-        "the semantic colour role (neutral, accent, success, warning, danger, info), resolved through the skin's palette",
+        "the semantic color role (neutral, accent, success, warning, danger, info), resolved through the skin's palette",
     ),
     (
         "tinted",
@@ -246,7 +246,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "outline",
-        "a thin line round it in this colour, the edge of a card, nothing for none",
+        "a thin line round it in this color, the edge of a card, nothing for none",
     ),
     (
         "inset",
@@ -308,7 +308,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "divider.color",
-        "the colour of the line, the skin's if it is left at nothing",
+        "the color of the line, the skin's if it is left at nothing",
     ),
     ("title", "what the bar over it says"),
     (
@@ -333,7 +333,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "title_color",
-        "the colour of the title and the arrow, nothing for the skin's",
+        "the color of the title and the arrow, nothing for the skin's",
     ),
     (
         "on_toggled",
@@ -366,7 +366,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "accent",
-        "the colour of the open tab's name and the line under it, nothing for the skin's accent",
+        "the color of the open tab's name and the line under it, nothing for the skin's accent",
     ),
     ("label", "the words on it"),
     (
@@ -418,10 +418,10 @@ const HELP: &[(&str, &str)] = &[
         "called with a key while it has the keyboard, by name (left, right, delete, space, a letter)",
     ),
     ("clear", "rubs out everything drawn, clear()"),
-    ("rect", "a filled box, rect(min, max, colour)"),
+    ("rect", "a filled box, rect(min, max, color)"),
     (
         "frame",
-        "the edge of a box, frame(min, max, thickness, colour)",
+        "the edge of a box, frame(min, max, thickness, color)",
     ),
     ("line", "where a dashed line is drawn across, 0 for none"),
     (
@@ -556,25 +556,25 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "show_alpha",
-        "whether it has a strip for how see-through the colour is",
+        "whether it has a strip for how see-through the color is",
     ),
     (
         "intensity",
-        "the HDR brightness multiplier applied to the colour, from 1 for standard range up to 4",
+        "the HDR brightness multiplier applied to the color, from 1 for standard range up to 4",
     ),
     (
         "show_intensity",
-        "whether it shows the HDR intensity strip and gamut readout even for a standard range colour",
+        "whether it shows the HDR intensity strip and gamut readout even for a standard range color",
     ),
     ("progress", "how full it is, from 0 to 1"),
     (
         "ghost",
         "how full the fill behind the fill is, 0 to 1, what a hit took off showing for a moment before it catches up. The program tweens it, the bar doesn't by itself",
     ),
-    ("ghost_color", "the colour of the ghost behind the fill"),
+    ("ghost_color", "the color of the ghost behind the fill"),
     (
         "fill_color",
-        "the colour of the fill, nothing for the skin's art or accent",
+        "the color of the fill, nothing for the skin's art or accent",
     ),
     (
         "reverse",
@@ -600,7 +600,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "unit_color",
-        "the colour of the unit, the number's fainter if it is left at nothing",
+        "the color of the unit, the number's fainter if it is left at nothing",
     ),
     (
         "unit_scale",
@@ -616,7 +616,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "code_language",
-        "what a block of code in the markdown is coloured as when its fence names no language, hidl or cs the way a fence would say it, nothing for code in one colour",
+        "what a block of code in the markdown is colored as when its fence names no language, hidl or cs the way a fence would say it, nothing for code in one color",
     ),
     (
         "wrap",
@@ -632,11 +632,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "tint",
-        "a colour the image is multiplied by, white for as it is",
+        "a color the image is multiplied by, white for as it is",
     ),
     (
         "track_color",
-        "the colour of the part of the bar with nothing in it",
+        "the color of the part of the bar with nothing in it",
     ),
     (
         "whole",
@@ -658,7 +658,7 @@ const HELP: &[(&str, &str)] = &[
     ("top", "the value the top of the graph stands for"),
     (
         "budget",
-        "what a bar may come to before it changes colour, 0 for bars that never do",
+        "what a bar may come to before it changes color, 0 for bars that never do",
     ),
     (
         "boxed",
@@ -674,7 +674,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "highlight",
-        "whether the code is coloured as HIDL, off for any other kind of text",
+        "whether the code is colored as HIDL, off for any other kind of text",
     ),
     (
         "check_syntax",
@@ -682,7 +682,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "code_editor.color",
-        "what it is filled with behind the code, nothing for the skin's field colour",
+        "what it is filled with behind the code, nothing for the skin's field color",
     ),
     ("line_numbers", "numbers the lines down the left"),
     (
@@ -883,7 +883,7 @@ const RUST_HELP: &[(&str, &str)] = &[
     ),
     (
         "proxy_icon_color",
-        "the colour of that icon, the theme's own if it is left at nothing",
+        "the color of that icon, the theme's own if it is left at nothing",
     ),
 ];
 

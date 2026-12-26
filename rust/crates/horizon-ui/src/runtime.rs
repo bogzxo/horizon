@@ -1275,7 +1275,7 @@ impl Ui {
                 crate::theme::Elevation::E2,
                 theme,
             );
-            canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, 1.0, theme.text);
+            canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, canvas.text_density(), theme.text);
         });
     }
 
@@ -6964,6 +6964,33 @@ mod tests {
         input.pointer_left();
         ui.update(&input, bounds, 0.01);
         assert_eq!((ui.hovered(), within.get()), (None, false));
+    }
+
+    /// They were made for a screen at 100 % and stretched, so at 200 % they were coarse beside sharp text.
+    #[test]
+    fn the_letters_of_a_tooltip_are_as_sharp_as_other_text_on_a_dense_screen() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let text = "models/burpee.glb";
+        for scale in [1.0, 1.5, 2.0] {
+            let mut ui = Ui::new();
+            let id = fill_widget(&mut ui, HoverAndMenu { consume_right: false }, bounds);
+            ui.tip = StandaloneTip {
+                id: Some(id),
+                text: text.into(),
+                anchor: Vec2::new(30.0, 30.0),
+                shown: 1.0,
+                ..StandaloneTip::default()
+            };
+            let quads = |canvas: &Canvas| canvas.quad_geometry().map(|(_, quad)| quad).collect::<Vec<_>>();
+            let mut canvas = Canvas::new();
+            ui.draw(&mut canvas, scale);
+            let mut plain = Canvas::new();
+            plain.set_pixel_scale(scale);
+            plain.text(&ui.font, text, ui.standalone_tip_box().1.min() + TIP_PAD, TIP_PX, Color::WHITE);
+            let (drawn, letters) = (quads(&canvas), quads(&plain));
+            assert!(letters.len() >= text.len());
+            assert!(drawn.windows(letters.len()).any(|part| part == letters), "at {scale}\n{letters:?}\n{drawn:?}");
+        }
     }
 
     #[test]

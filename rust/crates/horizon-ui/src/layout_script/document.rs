@@ -1032,7 +1032,7 @@ impl<'a> Eval<'a> {
                         Value::Vector(lanes) => Reading::Vector(lanes),
                         _ => Reading::Null,
                     }),
-                    (true, len) if len != 6 => return wrong(at, "A colour has six digits, or eight to see through it"),
+                    (true, len) if len != 6 => return wrong(at, "A color has six digits, or eight to see through it"),
                     _ => i64::from_str_radix(&hex, 16).ok().map(Reading::Int),
                 }
             }
