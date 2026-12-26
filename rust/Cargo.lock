@@ -2275,6 +2275,7 @@ name = "horizon-syntax"
 version = "0.1.0"
 dependencies = [
  "csscolorparser",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
