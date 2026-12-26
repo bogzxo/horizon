@@ -351,6 +351,8 @@ struct Known {
     carriers: Vec<bool>,
     /// The length of a leg, in the units of the model. Without one it is half as long as the model is high.
     leg: f32,
+    /// How high the ankles are over the ground when both feet stand.
+    ankle: f32,
 }
 
 impl Known {
@@ -365,6 +367,7 @@ impl Known {
         });
         let high = rest.iter().map(|place| place.translation.y).fold(0.0, f32::max);
         let leg = leg.filter(|leg| *leg > 0.0).unwrap_or(high * 0.5);
+        let ankle = feet.into_iter().flatten().map(|foot| rest[foot].translation.y).fold(f32::MAX, f32::min);
         let steps = |idle: &str, names: &[&str]| match feet {
             [Some(left), Some(right)] => Gaits::of(rig, anatomy, [left, right], leg, idle, names),
             _ => Gaits { idle: idle.into(), ..Default::default() },
@@ -395,6 +398,7 @@ impl Known {
             joints: Joints::of(rig, anatomy),
             carriers: rig.carriers_of(feet.into_iter().flatten()),
             leg,
+            ankle: ankle.clamp(0.0, leg * 0.25),
         }
     }
 

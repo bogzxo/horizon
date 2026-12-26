@@ -417,7 +417,8 @@ impl Locomotion3D {
             return false;
         };
         let mass = mass_of(world, Some(model));
-        let Some(meets) = now.toes.go_on(world, (id, body, stature, mass), feet, (velocity, sees), dt) else { return false };
+        let of_it = (id, body, stature, [mass, known.ankle * body.size]);
+        let Some(meets) = now.toes.go_on(world, of_it, feet, (velocity, sees), dt) else { return false };
         let stops = super::along(-velocity);
         self.is_hit(world, (model, body, known), stops * STUCK[0], Some(meets.ankle));
         if !self.trips_over(stature, meets.high, false) || !falls(world, Some(model)) {
