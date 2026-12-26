@@ -1594,6 +1594,42 @@ mod tests {
         assert!(found.iter().any(|i| i.text == "src/"));
     }
 
+    /// Characters of two, three and four bytes stand anywhere in what is typed, also right behind a dollar sign, a quote or a drive.
+    #[test]
+    fn a_character_of_several_bytes_ends_no_completion() {
+        let lines = [
+            "$café",
+            "echo $env:PATH ${HOME} %TEMP%\\a",
+            "cd ~/My\\ Docs/'a b'/\"c d\"",
+            "git commit -m \"a\" --amend=b | ls ./src && cat C:\\x > /c/out 2>&1 # end",
+            "$HOME/src $env:HOME\\src `a` $(b) @{c}",
+        ];
+        let host: Arc<dyn IntelliSenseHost + Send + Sync> = Arc::new(Fake);
+        for kind in ["bash", "pwsh", "cmd", "fish"] {
+            let lookup = Arc::new(CommandLookup::with_known(kind, ["git".to_string(), "ls".to_string()], true));
+            let line = ShellLine::new(kind, lookup, Arc::clone(&host));
+            let completion = ShellCompletion::new(line, Arc::clone(&host), None, false);
+            for text in lines {
+                let letters: Vec<char> = text.chars().collect();
+                for at in 0..=letters.len() {
+                    for odd in ['\u{e9}', '\u{a0}', '\u{2026}', '\u{65e5}', '\u{1f600}'] {
+                        let mut typed: String = letters[..at].iter().collect();
+                        typed.push(odd);
+                        for rest in [String::new(), letters[at..].iter().collect()] {
+                            let all = format!("{typed}{rest}");
+                            let (_, start) = completion.complete(&all, Some("/work"));
+                            assert!(start <= all.chars().count(), "{kind} {all:?}");
+                            assert_eq!(completion.line().colour(&all, Some("/work")).len(), all.chars().count(), "{kind} {all:?}");
+                            for word in all.split(' ') {
+                                let _ = completion.line().resolve(word, Some("/work"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn colours_known_and_missing_commands() {
         let lookup = Arc::new(CommandLookup::with_known("bash", ["git".to_string()], true));
