@@ -1419,7 +1419,7 @@ impl GameplayHost {
     ) -> Result<Self, GameplayError> {
         let NativeImage { program, catalog, globals, code } = image;
         let functions = program.bytecode().len();
-        let mut vm = Vm::from_shared_arc(program, Limits::default())?;
+        let mut vm = Vm::from_shared(program, Limits::default())?;
         let native = code.install(&mut vm);
         let tier = ScriptTier::Native { native, functions };
         Self::boot(project, assets, vm, catalog, &globals, tier)
