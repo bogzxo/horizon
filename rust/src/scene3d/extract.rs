@@ -1974,9 +1974,9 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     settings.taa &= look.antialiasing;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
-    settings.exposure_to_brighter = look.exposure_to_bright.max(0.0);
-    settings.exposure_to_darker = look.exposure_to_dark.max(0.0);
-    settings.exposure_ignored = (look.exposure_ignores / 100.0).clamp(0.0, 0.45);
+    settings.exposure_to_brighter = look.exposure_speed_up.max(0.0);
+    settings.exposure_to_darker = look.exposure_speed_down.max(0.0);
+    settings.exposure_ignored = look.exposure_histogram_clip.clamp(0.0, 0.45);
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
     // The renderer divides by these, and code can set what a document can't.

@@ -966,9 +966,10 @@ fn lights_and_surroundings_come_along() {
 fn a_view_has_the_look_of_the_scene_and_the_lens_of_its_own_camera() {
     let mut stage = Stage::new();
     let sky = place(&mut stage.world, Vec3::ZERO);
-    let environment = WorldEnvironment3D { saturation: 0.5, tonemap: ToneMap3D::Reinhard, exposure_ignores: 10.0, ..Default::default() };
-    stage.world.add(sky, environment);
-    *stage.world.get_mut::<Camera3D>(stage.camera).unwrap() = Camera3D { aperture: 2.0, focal_length: 50.0, ..Default::default() };
+    let tonemap = ToneMap3D::Reinhard;
+    stage.world.add(sky, WorldEnvironment3D { saturation: 0.5, tonemap, exposure_histogram_clip: 0.1, ..Default::default() });
+    *stage.world.get_mut::<Camera3D>(stage.camera).unwrap() =
+        Camera3D { aperture: Some(2.0), focal_length: Some(50.0), vignette: 0.15, ..Default::default() };
     let editor = Camera { position: Vec3::Y, rotation: Quat::IDENTITY, projection: crate::render3d::Projection3D::Perspective { fov: 60.0 }, near: 0.1 };
     let views = [ViewRequest3D::default(), ViewRequest3D { camera: Some(editor), ..Default::default() }];
     let frame = stage.extractor.extract(&stage.world, 1.0, &views);

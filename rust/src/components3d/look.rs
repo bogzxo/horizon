@@ -65,7 +65,7 @@ pub struct LookFiles3D {
 /// The files that this entity names.
 pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
     let tables = entity.components::<WorldEnvironment3D>().map(|world| (LookKind::Table, &world.lut));
-    let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_mask));
+    let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     tables.chain(masks).filter(|(_, path)| !path.is_empty())
 }
 
@@ -114,7 +114,7 @@ impl LookFiles3D {
 impl WorldEnvironment3D {
     /// What it does to the finished colours. A table counts as soon as `files` has it.
     pub fn look(&self, files: Option<&LookFiles3D>) -> Look3D {
-        let share = self.lut_amount.clamp(0.0, 1.0);
+        let share = self.lut_intensity.clamp(0.0, 1.0);
         let table = files.filter(|_| share > 0.0).and_then(|files| files.table(&self.lut));
         Look3D {
             lift: self.lift,
@@ -135,11 +135,11 @@ impl Camera3D {
         Lens3D {
             vignette: share(self.vignette),
             aberration: share(self.chromatic_aberration),
-            dirt: share(self.lens_dirt),
-            dirt_mask: files.filter(|_| self.lens_dirt > 0.0).and_then(|files| files.dirt(&self.lens_dirt_mask)),
-            aperture: self.aperture.max(0.0),
+            dirt: share(self.lens_dirt_intensity),
+            dirt_mask: files.filter(|_| self.lens_dirt_intensity > 0.0).and_then(|files| files.dirt(&self.lens_dirt_texture)),
+            aperture: self.aperture.unwrap_or(0.0).max(0.0),
             focus_distance: self.focus_distance.max(0.01),
-            blades: self.aperture_blades,
+            blades: self.bokeh_blades,
             motion_blur: share(self.motion_blur),
         }
     }
@@ -153,19 +153,16 @@ mod tests {
     #[test]
     fn an_environment_and_a_camera_that_say_nothing_leave_the_picture_as_it_is() {
         assert!(WorldEnvironment3D::default().look(None).is_neutral());
-        let lens = Camera3D::default().lens(None);
-        assert_eq!((lens.aperture, lens.motion_blur, lens.dirt), (0.0, 0.0, 0.0), "nothing that takes a pass of its own");
-        assert_eq!((lens.vignette, lens.aberration), (0.15, 0.1));
-        let plain = Camera3D { vignette: 0.0, chromatic_aberration: 0.0, ..Default::default() };
-        assert_eq!(plain.lens(None), Lens3D::default());
+        assert_eq!(Camera3D::default().lens(None), Lens3D::default());
     }
 
     #[test]
     fn the_files_of_a_world_are_found_and_used() {
         let mut world = World::new();
         let (sky, eye) = (world.spawn("Sky"), world.spawn("Eye"));
-        let environment = WorldEnvironment3D { lut: AssetPath::new("warm.cube"), lut_amount: 0.5, saturation: 0.8, ..Default::default() };
-        let camera = Camera3D { lens_dirt: 0.4, lens_dirt_mask: AssetPath::new("dust.png"), ..Default::default() };
+        let lut = AssetPath::new("warm.cube");
+        let environment = WorldEnvironment3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let camera = Camera3D { lens_dirt_intensity: 0.4, lens_dirt_texture: AssetPath::new("dust.png"), ..Default::default() };
         world.add(sky, environment.clone());
         world.add(eye, camera.clone());
         let mut files = LookFiles3D::default();
@@ -194,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_focal_length_goes_before_the_angle_of_view() {
-        let camera = Camera3D { focal_length: 50.0, ..Default::default() };
+        let camera = Camera3D { focal_length: Some(50.0), ..Default::default() };
         let crate::render3d::Projection3D::Perspective { fov } = camera.projection() else { panic!("a perspective") };
         assert!((fov - 26.99).abs() < 0.01, "{fov}");
         assert_eq!(Camera3D::default().projection(), crate::render3d::Projection3D::Perspective { fov: 70.0 });
