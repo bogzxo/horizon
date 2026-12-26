@@ -106,8 +106,6 @@ mod kinds;
 use names::Names;
 use kinds::Kinds;
 #[cfg(feature = "nanite")]
-use super::project::EnvironmentFile;
-#[cfg(feature = "nanite")]
 mod blends;
 #[cfg(feature = "nanite")]
 mod breaking;
@@ -755,7 +753,7 @@ pub struct GameplayHost {
     registry: Registry,
     /// The presets of the project for its environment.
     #[cfg(feature = "nanite")]
-    environments: Vec<EnvironmentFile>,
+    environments: Vec<(String, String)>,
     assets: Option<SceneAssets>,
     codecs: Option<SnapshotCodecs>,
     globals: Globals,
@@ -1044,10 +1042,11 @@ fn add_named(known: &mut Vec<(String, String)>, found: Vec<(String, String)>) {
     }
 }
 
-/// `prefabs.guest` is the file of the prefab. A name with capitals has a second one without.
-fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, String)]) -> Result<(), Trap> {
-    let small = prefabs.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
-    for (name, path) in prefabs.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
+/// `prefabs.guest` is the file of the prefab, and `environments.storm` that of a preset. A name with capitals has a second
+/// one without.
+fn name_files(heap: &mut Heap, table: Handle<Object>, files: &[(String, String)]) -> Result<(), Trap> {
+    let small = files.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
+    for (name, path) in files.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
         if heap.object(table)?.get(&name).is_none() {
             heap.set_field(table, &name, Value::Text(path.as_str().into()))?;
         }
@@ -1546,8 +1545,7 @@ impl GameplayHost {
         if is_3d {
             let heap = vm.heap_mut();
             let table = heap.alloc_object()?;
-            let files: Vec<_> = environments.iter().map(|file| (file.name.clone(), file.path.clone())).collect();
-            name_prefabs(heap, table, &files)?;
+            name_files(heap, table, &environments)?;
             close(heap, table, "environments")?;
             heap.set_field(globals.anchor, "environments", Value::Object(table))?;
         }
@@ -1675,7 +1673,7 @@ impl GameplayHost {
         #[cfg(not(feature = "effects"))]
         let _ = presets;
         let table = heap.alloc_object()?;
-        name_prefabs(heap, table, prefabs)?;
+        name_files(heap, table, prefabs)?;
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
@@ -5099,7 +5097,7 @@ impl GameplayHost {
         }
         let mut step = Step::new("old values");
         // Going back to before a fault may have brought back other scripts than those it was compiled for.
-        let Made { prepared, sources, noted, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+        let Made { prepared, sources, noted, scenes, prefabs, environments, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
             Some(made) => made,
             None => self.order(edits).make()?,
         };
@@ -5149,8 +5147,14 @@ impl GameplayHost {
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
-        if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
-            name_prefabs(heap, table, &prefabs)?;
+        for (word, files) in [("prefabs", &prefabs), ("environments", &environments)] {
+            if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get(word).cloned() {
+                name_files(heap, table, files)?;
+            }
+        }
+        #[cfg(feature = "nanite")]
+        {
+            self.environments = environments;
         }
         self.refresh_hooks();
         step.next("objects");

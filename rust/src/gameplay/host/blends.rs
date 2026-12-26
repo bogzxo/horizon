@@ -184,6 +184,21 @@ impl GameplayHost {
         Ok(())
     }
 
+    /// The preset in a file of the project, as the file is now.
+    fn preset(&self, path: &str) -> Result<EnvironmentPreset3D, String> {
+        let files = &self.environments;
+        if !files.iter().any(|file| file.1 == path) {
+            return Err(format!("there is no preset `{path}`. The presets of the project are behind `environments.`"));
+        }
+        let assets = self.assets.as_ref().ok_or("the game has no files")?;
+        let named = |name: &str| files.iter().find(|file| file.0 == name).map(|file| file.1.clone());
+        let preset = EnvironmentPreset3D::load(path, |path| assets.text(path).map_err(|why| why.to_string()), named)?;
+        match preset.fields.iter().find(|(name, _)| !self.registry.component_knows(TYPE, name)) {
+            Some((name, _)) => Err(format!("{path}: the environment has no field `{name}`")),
+            None => Ok(preset),
+        }
+    }
+
     fn begin_blend(&mut self, world: &mut World, request: Request) {
         // One that was cancelled in the tick in which it was asked for never begins.
         if self.vm.task_is_done(request.task) {
@@ -191,14 +206,17 @@ impl GameplayHost {
         }
         self.vm.hold_task(request.task);
         let id = self.space.environment.filter(|id| world.get::<Environment3D>(*id).is_some());
-        let known = self.environments.iter().find(|file| file.path == request.preset);
-        let (Some(id), Some(preset)) = (id, known.map(|file| &file.preset)) else {
-            self.vm.end_task(request.task, PortableValue::Bool(false));
-            self.say(format!("`environment.blend_to` found no preset `{}`. The presets of the project are behind `environments.`.", request.preset));
-            return;
+        let read = id.ok_or_else(|| "the scene has no Environment3D".to_owned()).and_then(|id| Ok((id, self.preset(&request.preset)?)));
+        let (id, preset) = match read {
+            Ok(read) => read,
+            Err(why) => {
+                self.vm.end_task(request.task, PortableValue::Bool(false));
+                self.say(format!("`environment.blend_to` changes nothing, {why}"));
+                return;
+            }
         };
         let now = EnvironmentPreset3D::new(&self.registry.read_component(world, id, TYPE).unwrap_or_default());
-        let lut = world.get::<Environment3D>(id).and_then(|own| GoingLut::new(own, preset));
+        let lut = world.get::<Environment3D>(id).and_then(|own| GoingLut::new(own, &preset));
         let (mut change, mut has_weather, mut fields) = (Change::default(), false, Vec::new());
         for (name, to) in &preset.fields {
             if let Some(field) = weather_field(&mut change, name) {

@@ -1,8 +1,11 @@
 //! Presets of the environment: some fields of an [`Environment3D`](super::Environment3D) with their values, which a scene can go
 //! over to. Fields have the names of the registry, `fog.density`, so one rule per kind of value is enough for all of them.
 
-use crate::hidl::Value;
+use crate::hidl::{Value, documents::read_preset};
 use crate::render3d::mix_kelvin;
+
+/// So many presets can build on each other. More of them go round in a circle.
+const MOST_BASES: usize = 16;
 
 /// What a preset sets. All else stays as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,6 +26,28 @@ impl EnvironmentPreset3D {
             }
         }
         preset
+    }
+
+    /// Reads the preset in the file at `path` with all it builds on. `file` gives the text of a file, and `named` the path of
+    /// a preset by its name, `overcast` for `environments.overcast`.
+    pub fn load(
+        path: &str,
+        mut file: impl FnMut(&str) -> Result<String, String>,
+        named: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let (mut all, mut path) = (Self::default(), path.to_owned());
+        for _ in 0..MOST_BASES {
+            let read = read_preset(&file(&path)?).map_err(|wrong| format!("{path}:{}:{}: {wrong}", wrong.line, wrong.column))?;
+            let own = Self::new(&read.fields);
+            let of_a_scene = |name: &&(String, Value)| !name.0.contains('.') && !matches!(&*name.0, "time_of_day" | "day_length");
+            if let Some((field, _)) = own.fields.iter().find(of_a_scene) {
+                return Err(format!("{path}: `{field}` is no field of a preset. It belongs to the `Environment3D` of a scene"));
+            }
+            all = all.on(&own);
+            let Some(base) = read.base else { return Ok(all) };
+            path = named(&base).ok_or_else(|| format!("{path}: there is no preset `environments.{base}`, which this one builds on"))?;
+        }
+        Err(format!("{path}: the presets that it builds on go round in a circle"))
     }
 
     /// The value of a field, if the preset has one.
@@ -106,6 +131,34 @@ mod tests {
         assert_eq!(own.get("fog.height"), Some(&Value::Number(4.0)));
         assert_eq!(own.get("time_of_day"), Some(&Value::Number(7.0)));
         assert_eq!((own.fields.len(), own.get("fog.color")), (3, None));
+    }
+
+    #[test]
+    fn a_preset_is_read_with_what_it_builds_on() {
+        let files = [
+            ("a/storm.environment.hor", "environment Storm: environments.rain { weather: { rain: 0.9 }, wind: { direction: 90deg } }"),
+            ("a/rain.environment.hor", "environment Rain { weather: { rain: 0.4, clouds: 1 }, time_of_day: 15 }"),
+            ("a/round.environment.hor", "environment Round: environments.round { }"),
+            ("a/lost.environment.hor", "environment Lost: environments.sun { }"),
+            ("a/wrong.environment.hor", "environment Wrong {\n    fog: { density },\n}"),
+            ("a/scene.environment.hor", "environment Wrong { quality: high }"),
+        ];
+        let load = |name: &str| {
+            let file = |path: &str| files.iter().find(|file| file.0 == path).map(|file| file.1.to_owned()).ok_or_else(|| format!("no {path}"));
+            let named = |name: &str| Some(format!("a/{name}.environment.hor")).filter(|path| files.iter().any(|file| file.0 == path));
+            EnvironmentPreset3D::load(&format!("a/{name}.environment.hor"), file, named)
+        };
+        let storm = load("storm").unwrap();
+        assert_eq!(storm.get("weather.rain"), Some(&Value::Number(0.9)));
+        assert_eq!(storm.get("weather.clouds"), Some(&Value::Number(1.0)));
+        assert_eq!(storm.get("wind.direction"), Some(&Value::Measure(90.0, Unit::Degrees)));
+        assert_eq!((storm.get("time_of_day"), storm.fields.len()), (Some(&Value::Number(15.0)), 4));
+        let says = |name: &str| load(name).unwrap_err();
+        assert!(says("round").contains("circle"), "{}", says("round"));
+        assert!(says("lost").contains("`environments.sun`"), "{}", says("lost"));
+        assert!(says("wrong").starts_with("a/wrong.environment.hor:2:"), "{}", says("wrong"));
+        assert!(says("scene").contains("`quality`"), "{}", says("scene"));
+        assert_eq!(says("none"), "no a/none.environment.hor");
     }
 
     #[test]

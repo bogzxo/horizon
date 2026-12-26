@@ -36,7 +36,6 @@ pub use physics3d::set_scene_gravity;
 #[cfg(feature = "nanite")]
 pub use pipeline3d::{Pipeline3D, Preset3D};
 #[cfg(feature = "nanite")]
-pub use project::EnvironmentFile;
 pub use project::{DirFiles, META, Pack, PackSource, ProjectFiles, ScriptProject};
 pub use replay::{
     Counterfactual, FieldOverride, PoseWriter, ReplayChange, TRAIL_LIMIT, TrailPose,
