@@ -375,9 +375,11 @@ fn cs_taa(
     let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 
     // The frame's samples lie off the middle of the pixels by the jitter. In a long mean that evens out, and in a short one
-    // the samples around are put together to one at the middle.
+    // the samples around are put together to one at the middle. A bolt is drawn without the jitter, so its samples are in the
+    // middle already, and the weights below zero would make the pixels beside it black.
     var now = near[middle].xyz;
-    let steady = clamp(0.25 * count - 1.0, 0.0, 1.0);
+    let unmoved = inputs.bolt != 0u && nearest <= 0.0;
+    let steady = select(clamp(0.25 * count - 1.0, 0.0, 1.0), 1.0, unmoved);
     if steady < 1.0 {
         let t = view.jitter.xy * view.viewport.xy * vec2<f32>(0.5, -0.5);
         let missing = clamp(1.0 - count, 0.0, 1.0);
