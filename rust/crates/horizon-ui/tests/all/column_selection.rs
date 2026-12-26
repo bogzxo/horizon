@@ -84,7 +84,7 @@ fn in_the_mode_for_it_every_drag_selects_columns() {
     rig.drag(rig.at(2, 8), to, NONE);
     assert_eq!(rig.selected(), "=");
     rig.drag(rig.at(3, 14), rig.at(0, 8), NONE);
-    assert_eq!(rig.selected(), "= 3 an\n= 2\n= 1");
+    assert_eq!(rig.selected(), "= 1\n= 2\n= 3 an", "in the order of the text, also when dragged up");
 }
 
 #[test]

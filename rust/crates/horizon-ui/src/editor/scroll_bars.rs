@@ -175,7 +175,8 @@ impl CodeEditor {
             return Vec::new();
         }
         let rows = self.rows_of_lines(bounds, font);
-        // A row of the text is as far down the track as the thumb is when the row is at the top of the view.
+        // The rows that are in view have their marks inside of the thumb wherever it is, also where it is longer than
+        // their share of the track.
         let scale = self.effective_line_height(font) * bar.track.height / (bounds.height + bar.max);
         let mut placed: Vec<(Rect, Color)> = Vec::new();
         for (lane, line, count, color) in marks {
@@ -377,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_where_the_thumb_goes_for_its_line() {
+    fn a_mark_is_inside_of_the_thumb_while_its_line_is_in_view() {
         let mut editor = editor();
         editor.set_line_changes(vec![
             LineChange { line: 100, count: 1, kind: LineChangeKind::Added },
@@ -389,14 +390,20 @@ mod tests {
             let bar = editor.upright_bar(BOUNDS, editor.max_scroll(BOUNDS, &font)).unwrap();
             (bar, editor.placed_marks(&bar, (BOUNDS, &font), &theme))
         };
+        // Whether the mark is in the thumb with its row at the top of the view, and with it at the bottom.
+        let is_in = |bar: &Bar, mark: Rect, row: f32| {
+            let thumb = |scroll: f32| bar.thumb(Vec2::new(0.0, scroll.max(0.0)));
+            let holds = |thumb: Rect| mark.y >= thumb.y - 1.0 && mark.bottom() <= thumb.bottom() + 1.0;
+            holds(thumb(row * h)) && holds(thumb((row + 1.0) * h - BOUNDS.height))
+        };
         for wrapped in [false, true] {
             editor.set_word_wrap(wrapped);
             let (bar, placed) = marks(&editor);
             let [(added, green), (modified, amber)] = placed[..] else { panic!("{placed:?}") };
             assert_eq!((green, amber), (theme.success, theme.warning()));
             let rows = editor.first_row_of_line(BOUNDS, &font, 100);
-            let thumb = bar.thumb(Vec2::new(0.0, rows as f32 * h));
-            assert!((added.y - thumb.y).abs() < 2.0, "{added:?} {thumb:?}");
+            assert!(is_in(&bar, added, rows as f32), "{added:?} {rows}");
+            assert!(!is_in(&bar, added, rows as f32 * 2.0), "{added:?} {rows}");
             assert!(modified.height > added.height * 5.0, "{modified:?}");
         }
         editor.set_word_wrap(false);
@@ -405,8 +412,7 @@ mod tests {
         editor.fold_lines(&[(20, 180)]);
         let after = marks(&editor).1;
         assert!(after[1].0.y < before.y, "{after:?}");
-        let (bar, header) = (marks(&editor).0, 20.0 * h);
-        assert!((after[0].0.y - bar.thumb(Vec2::new(0.0, header)).y).abs() < 2.0, "{after:?}");
+        assert!(is_in(&marks(&editor).0, after[0].0, 20.0), "{after:?}");
     }
 
     #[test]
