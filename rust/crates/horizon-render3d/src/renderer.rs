@@ -295,6 +295,13 @@ impl Render3D {
         }
     }
 
+    /// The GPU refused what the last [`encode`](Self::encode) recorded. Whoever submits it says so, as nobody else can know.
+    pub fn frame_was_refused(&mut self) {
+        if let Some((_, passes)) = &mut self.scene {
+            passes.begin_again();
+        }
+    }
+
     /// Whether some light probes have no light at all yet, and what they light is still dark.
     pub fn is_dark(&self) -> bool {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.is_starting())

@@ -1107,7 +1107,7 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         if ahead {
             let _submitting = stage(FrameStage::Submit);
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
         }
         // Waiting for the display to give a frame back is the program waiting, not working.
         let acquiring = stage(FrameStage::Present);
@@ -1230,7 +1230,7 @@ impl Presenter {
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
         #[cfg(feature = "nanite")]
         if !ahead {
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
         }
         #[cfg(feature = "nanite")]
         if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
@@ -1295,6 +1295,7 @@ impl Presenter {
         renderer: &mut Option<Box<crate::scene3d::SceneRenderer3D>>,
         making: &mut Option<crate::scene3d::Making3D>,
         frame: &Frame,
+        errors: &ReportedErrors,
     ) {
         let Some(world) = &frame.world3d else {
             if let Some(scene) = renderer {
@@ -1306,6 +1307,7 @@ impl Presenter {
             *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making).map(Box::new);
         }
         let Some(scene) = renderer else { return };
+        let before = errors.count();
         let mut encoder = gpu.encoder("Horizon 3D");
         {
             let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "record");
@@ -1313,6 +1315,10 @@ impl Presenter {
         }
         let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "submit");
         gpu.submit(encoder);
+        // wgpu checks a submission before it gives back.
+        if errors.count() != before {
+            scene.render_mut().frame_was_refused();
+        }
     }
     /// Gives the surface the copy usage a capture needs, when it can have it.
     fn allow_capture(&mut self) -> bool {

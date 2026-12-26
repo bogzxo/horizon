@@ -1853,6 +1853,38 @@ fn a_little_light_is_kept_when_a_program_ends() {
     });
 }
 
+/// Probes are drawn with submissions of their own, also beside a frame that the GPU refuses and whose shadows are then missing. What they
+/// find there is never kept. When frames come through again they get their light as if nothing had been.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_beside_a_refused_frame_is_not_kept() {
+    Rig::each(module_path!(), "light_beside_a_refused_frame_is_not_kept", |rig| {
+        let (paper, camera) = window_room();
+        let kept = std::sync::Arc::new(Files::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let mut stage = paper.stage(&rig, camera);
+        keep_in(&mut stage, &files);
+        stage.world.views[0].settings.light_probe_faces = 0;
+        stage.settle(&rig);
+        stage.world.views[0].settings.light_probe_faces = 96;
+        run(&rig, &mut stage, 30);
+        assert!(stage.passes.gi.has_unsaved(), "no probe was drawn");
+        kept.0.lock().unwrap().clear();
+        stage.passes.begin_again();
+        super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
+        assert!(kept.0.lock().unwrap().is_empty(), "the light of a refused frame was kept");
+
+        stage.world.views[0].settings.light_probe_faces = 384;
+        let frames = (0..5_000).take_while(|_| {
+            run(&rig, &mut stage, 1);
+            stage.passes.gi.probes_left() > 0
+        });
+        println!("{:6} {} frames until the light is there", rig.name, frames.count());
+        run(&rig, &mut stage, 10);
+        assert!(stage.passes.gi.probes_left() == 0 && !kept.0.lock().unwrap().is_empty(), "the light doesn't begin again");
+    });
+}
+
 /// A lamp goes to another place and back. In the frame in which it comes back some probes are drawn, and in the next one there is
 /// the file for it. Nothing is left to be written then, and what changes later is drawn.
 #[test]
