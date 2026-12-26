@@ -1794,6 +1794,8 @@ fn the_card_finds_the_same_roofs() {
             while let Some(cell) = cover.next_cell() {
                 let height = if sloped { slope.dot(cell.place() - middle) } else { random.between(-1.0, 4.0) };
                 cover.tell(cell, (random.below(9) > 0 || sloped).then_some(height));
+                let water = random.between(-1.0, 4.0);
+                cover.tell_water(cell, (random.below(4) == 0 && !sloped).then_some(water));
             }
             let places: Vec<Vec4> = (0..PLACES)
                 .map(|at| {

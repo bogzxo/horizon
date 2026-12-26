@@ -406,8 +406,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let pixel_side = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
     let wide = pixel_side / sqrt(max(abs(to_eye.y), 0.02));
     var slope = slope_at(w, q, wide);
-    // The map of what covers a place has the surface at rest, and the trough of a wave below it isn't under a roof.
-    let drops = drops_at(view.camera_pos + vec3<f32>(p.x, max(p.y, w.place.y), p.z), wide);
+    let drops = drops_at(view.camera_pos + p, wide);
     slope.by += into_water(w, vec3<f32>(drops.x, 0.0, drops.y)).xz;
     slope.spread += drops.z;
     let is_below = to_eye.y < 0.0;

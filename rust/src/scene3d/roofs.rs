@@ -55,8 +55,8 @@ impl Roofs {
             let Some(cell) = self.cover.next_cell() else { break };
             let place = cell.place();
             let hit = physics.ground_below(Vec3::new(place.x, eye.y + ABOVE, place.y), LONG, ALL_LAYERS);
-            let surface = basins.iter().filter_map(|basin| basin.over(Vec3::new(place.x, basin.middle.y, place.y)));
-            is_new |= self.cover.tell(cell, surface.chain(hit.map(|hit| hit.point.y)).reduce(f32::max));
+            let surface = basins.iter().filter_map(|basin| basin.over(Vec3::new(place.x, basin.middle.y, place.y))).reduce(f32::max);
+            is_new |= self.cover.tell(cell, hit.map(|hit| hit.point.y)) | self.cover.tell_water(cell, surface);
         }
         if is_new {
             self.shared = Some(Arc::new(self.cover.shared()));
