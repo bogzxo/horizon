@@ -112,6 +112,7 @@ impl CodeEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Widget;
     use horizon_core::Rect;
     use horizon_graphics::Font;
     use horizon_syntax::Language;
@@ -136,7 +137,7 @@ mod tests {
         assert_eq!(editor.replace_unusual(None), 2);
         assert_eq!(editor.document().text(), "let ward = 1;\nlet b = 2;\n// Привет\n");
         assert_eq!(editor.replace_unusual(None), 0);
-        assert!(editor.document_mut().undo());
+        editor.document_mut().undo();
         assert_eq!(editor.document().text(), TEXT);
 
         // Only what is selected.
