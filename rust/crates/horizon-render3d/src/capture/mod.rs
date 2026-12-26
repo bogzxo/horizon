@@ -7,6 +7,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
+use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView, VIEW_OF_PROBE};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
@@ -403,6 +404,7 @@ impl Capture {
     /// Hands the faces to the card. What was written to the queue until now is there before the first of them.
     pub fn submit(&mut self, gpu: &Gpu) {
         let Some(encoder) = self.encoder.take() else { return };
+        let _slow = SlowRender::scope("faces of light probes", "submit");
         if let Some(belt) = &mut self.targets.belt {
             belt.finish_and_recall_on_submit(&encoder);
         }
