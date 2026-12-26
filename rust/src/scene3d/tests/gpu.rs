@@ -244,7 +244,7 @@ impl Show {
         let sky = world.query::<Environment3D>().next().unwrap().0;
         world.get_mut::<DirectionalLight3D>(sun).unwrap().cast_shadows = false;
         *world.get_mut::<Environment3D>(sky).unwrap() =
-            Environment3D { gi: Gi3D::Off, ambient: Color::WHITE, ..Default::default() };
+            Environment3D { gi: EnvironmentGi3D { mode: Gi3D::Off, ambient_color: Color::WHITE, ..Default::default() }, ..Default::default() };
         let first = settle(engine, presenter);
         let mut holes = vec![];
         for (name, settings) in ways {
@@ -289,7 +289,7 @@ impl Show {
         world.add(lamp, OmniLight3D { color, intensity: 300.0, range: 40.0, cast_shadows: true, ..Default::default() });
         let sky = world.query::<Environment3D>().next().unwrap().0;
         *world.get_mut::<Environment3D>(sky).unwrap() =
-            Environment3D { exposure: Exposure3D::Manual, exposure_ev100: 1.5, ..Default::default() };
+            Environment3D { exposure: EnvironmentExposure3D { mode: Exposure3D::Manual, ev100: 1.5, ..Default::default() }, ..Default::default() };
         let picture = settle(engine, presenter);
         self.keep(&picture, "lamp");
         let [near, shade] = [[544, 375], [734, 375]].map(|[x, y]: [usize; 2]| {
@@ -343,10 +343,8 @@ impl Show {
         let sky = world.query::<Environment3D>().next().unwrap().0;
         let before = world.get::<Environment3D>(sky).unwrap().clone();
         *world.get_mut::<Environment3D>(sky).unwrap() = Environment3D {
-            exposure: Exposure3D::Manual,
-            exposure_ev100: 14.0,
-            fog_density: 0.01,
-            fog_height: 2.0,
+            exposure: EnvironmentExposure3D { mode: Exposure3D::Manual, ev100: 14.0, ..Default::default() },
+            fog: EnvironmentFog3D { density: 0.01, height: 2.0, ..Default::default() },
             ..Default::default()
         };
         let block = |world: &mut World, shape, at: Vec3, size: Vec3, material: &str| {

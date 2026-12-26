@@ -376,7 +376,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
 mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
-    use crate::components3d::{GroundPart3D, LookFiles3D, Environment3D};
+    use crate::components3d::{Environment3D, EnvironmentGrading3D, GroundPart3D, LookFiles3D};
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
@@ -402,7 +402,7 @@ entity Hall {
     TerrainLayer3D earth { height_map: "models/wood.png" },
     TerrainLayer3D grass { paint: green, base_color_map: "models/wood.png" }
   },
-  entity Sky { Environment3D sky { lut: "looks/warm.cube" } },
+  entity Sky { Environment3D sky { grading: { lut: "looks/warm.cube" } } },
   entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
   entity Dark { position: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
@@ -508,7 +508,7 @@ entity Hall {
         world.add(yard, Terrain3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
         world.add(yard, TerrainLayer3D { paint: GroundPart3D::Green, ..Default::default() });
         let warm = AssetPath::new("looks/warm.cube");
-        world.add(yard, Environment3D { lut: warm.clone(), ..Default::default() });
+        world.add(yard, Environment3D { grading: EnvironmentGrading3D { lut: warm.clone(), ..Default::default() }, ..Default::default() });
         let started = std::time::Instant::now();
         let under = loop {
             service.provide_collisions(&mut world);

@@ -934,7 +934,8 @@ fn lights_and_surroundings_come_along() {
     stage.world.add(spot, SpotLight3D { color: Color::rgb8(255, 0, 0), ..Default::default() });
     let around = place(&mut stage.world, Vec3::ZERO);
     let white = Color::WHITE;
-    let sky = Environment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
+    let mut sky = Environment3D::default();
+    (sky.sky.mode, sky.sky.color, sky.gi.ambient_color, sky.bloom.intensity) = (Sky3D::Color, white, white, 0.0);
     stage.world.add(around, sky);
     stage.world.add(around, ReflectionProbe3D::default());
     stage.world.add(around, LightProbeVolume3D { size: Vec3::new(6.0, 3.0, 4.0), ..Default::default() });
@@ -966,8 +967,9 @@ fn lights_and_surroundings_come_along() {
 fn a_view_has_the_look_of_the_scene_and_the_lens_of_its_own_camera() {
     let mut stage = Stage::new();
     let sky = place(&mut stage.world, Vec3::ZERO);
-    let tonemap = ToneMap3D::Reinhard;
-    stage.world.add(sky, Environment3D { saturation: 0.5, tonemap, exposure_histogram_clip: 0.1, ..Default::default() });
+    let mut look = Environment3D::default();
+    (look.grading.saturation, look.grading.tonemap, look.exposure.histogram_clip) = (0.5, ToneMap3D::Reinhard, 0.1);
+    stage.world.add(sky, look);
     *stage.world.get_mut::<Camera3D>(stage.camera).unwrap() =
         Camera3D { aperture: Some(2.0), focal_length: Some(50.0), vignette: 0.15, ..Default::default() };
     let editor = Camera { position: Vec3::Y, rotation: Quat::IDENTITY, projection: crate::render3d::Projection3D::Perspective { fov: 60.0 }, near: 0.1 };

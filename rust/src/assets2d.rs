@@ -81,6 +81,8 @@ pub use names::ComponentNames;
 pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
 pub(crate) use registry::Remembered;
+#[cfg(feature = "scripting")]
+pub(crate) use registry::{Part, group_of};
 pub use registry::{
     ComponentInfo, ComponentType, Factory, Props, RawFields, RawUpdate, Registry, ResolveError,
     SpawnContext,

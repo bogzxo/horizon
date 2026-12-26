@@ -1,5 +1,5 @@
 //! Comment-preserving source documents and prefab expansion for declarative scenes.
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use horizon_hidl::{
     TokenKind, Value,
@@ -416,6 +416,23 @@ fn put(fields: &mut Fields, key: String, value: Value) {
     }
 }
 
+/// As [`put`], where an object is a group of fields: what the new one doesn't name stays as it was.
+fn put_in_group(fields: &mut Fields, key: String, value: Value) {
+    let old = fields.iter_mut().find_map(|(name, old)| match old {
+        Value::Object(old) if *name == key => Some(old),
+        _ => None,
+    });
+    match (old, value) {
+        (Some(old), Value::Object(new)) => new.into_iter().for_each(|(name, value)| put(old, name, value)),
+        (_, value) => put(fields, key, value),
+    }
+}
+
+/// Whether an object in a component is a group of its fields. In a script's own it is a value.
+fn has_groups(in_3d: bool, kind: &str) -> bool {
+    cfg!(not(feature = "scripting")) || EngineFields::of_component(in_3d, kind).is_ok_and(|of| of.is_some())
+}
+
 /// The engine before this one had entities of a type, which took properties of their own.
 fn not_of_an_entity(field: &str) -> Result<(), String> {
     if !matches!(field, "type" | "properties") {
@@ -597,6 +614,7 @@ where
                                 "{place}: component '{name}' already has type '{inherited}'"
                             ));
                         }
+                        let put = if has_groups(self.in_3d, kind) { put_in_group } else { put };
                         for (key, value) in fields {
                             put(properties, key.clone(), value.clone());
                         }
@@ -744,12 +762,23 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
         };
         let ty: Vec<_> = ty.split('.').map(name_literal).collect();
         let _ = writeln!(out, "{inner}{} {name} {{", ty.join("."));
+        // The fields of a script keep their names as they are, and an object in it is a value.
+        let own = registry.is_registered(&component.type_name);
+        let one = |out: &mut String, indent: &str, group: Option<&str>, key: &str, value: &Value| {
+            let whole = group.map_or(Cow::Borrowed(key), |group| Cow::Owned(format!("{group}.{key}")));
+            let write = if registry.takes_names(&component.type_name, &whole) { write_name } else { write_field };
+            let key = if own { Cow::Owned(snake(key)) } else { Cow::Borrowed(key) };
+            write(out, indent, &key, value);
+        };
         for (key, value) in &component.properties {
-            let write = if registry.takes_names(&component.type_name, key) { write_name } else { write_field };
-            // The fields of a script keep their names as they are.
-            let own = registry.is_registered(&component.type_name);
-            let key = if own { &snake(key) } else { key };
-            write(out, &format!("{inner}    "), key, value);
+            match value {
+                Value::Object(fields) if own && !fields.is_empty() => {
+                    let _ = writeln!(out, "{inner}    {key}: {{");
+                    fields.iter().for_each(|(field, value)| one(out, &format!("{inner}        "), Some(key), field, value));
+                    let _ = writeln!(out, "{inner}    }},");
+                }
+                _ => one(out, &format!("{inner}    "), None, key, value),
+            }
         }
         let _ = writeln!(out, "{inner}}},");
     }
@@ -825,6 +854,26 @@ mod tests {
         assert!(saved.starts_with("// street\nscene 2d\n"));
         assert!(saved.contains("Visual.skin.tint: 0xffffff"));
         assert_eq!(DocumentV2::parse(&saved).unwrap().serialize_v2(), saved);
+    }
+
+    /// What an instance doesn't name in a group stays as the prefab has it, in each of the ways to say it.
+    #[cfg(feature = "nanite")]
+    #[test]
+    fn an_instance_changes_one_value_of_a_group() {
+        let of = |instance: &str| {
+            let text = format!("scene 3d entity Sky: sky {{ {instance} }}");
+            let spec = DocumentV2::parse(&text).unwrap().scene("level.scene.hor", |_, name| {
+                let source = "prefab 3d entity Sky { Environment3D around { fog: { density: 0.25, height: 3 }, quality: balanced } }";
+                Ok((name.into(), DocumentV2::parse(source)?))
+            });
+            let mut fields = spec.unwrap().entities.remove(0).components.remove(0).properties;
+            let Value::Object(fog) = fields.remove(0).1 else { panic!("a group") };
+            fog.into_iter().map(|(name, value)| (name, value.as_f64().unwrap())).collect::<Vec<_>>()
+        };
+        let expected = |density, height| vec![("density".to_owned(), density), ("height".to_owned(), height)];
+        assert_eq!(of(""), expected(0.25, 3.0));
+        assert_eq!(of("Environment3D around { fog: { density: 0.5 } }"), expected(0.5, 3.0));
+        assert_eq!(of("around.fog.density: 1"), expected(1.0, 3.0));
     }
 
     /// What the language refuses is tested where its reader is. Here it is only that a game says it with the place.

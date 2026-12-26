@@ -1,5 +1,4 @@
 use horizon_core::{Color, Rect};
-use horizon_nature::Weather;
 use horizon_scene::Component;
 
 use crate::components2d::{CanvasLayer, CombatShape2D, HitShape2D, Hitbox2D, Hurtbox2D};
@@ -75,21 +74,6 @@ pub(super) fn register(registry: &mut Registry) {
             |c| &c.bounds,
             |c| &mut c.bounds,
         ))
-        .register(
-            ComponentType::new("Horizon.World.Weather", Weather::default)
-                .category("World")
-                .float("wind", |c| c.wind, |c, v| c.wind = v)
-                .angle("wind_direction", |c| c.wind_direction, |c, v| c.wind_direction = v)
-                .float("gusts", |c| c.gusts, |c, v| c.gusts = v)
-                .float("rain", |c| c.rain, |c, v| c.rain = v)
-                .float("snow", |c| c.snow, |c, v| c.snow = v)
-                .float("clouds", |c| c.clouds, |c, v| c.clouds = v)
-                .float("temperature", |c| c.temperature, |c, v| c.temperature = v)
-                .float("fog", |c| c.fog, |c, v| c.fog = v)
-                .float("thunder", |c| c.thunder, |c, v| c.thunder = v)
-                .float("dry_time", |c| c.dry_time, |c, v| c.dry_time = v)
-                .float("volume", |c| c.volume, |c, v| c.volume = v),
-        )
         .register(
             ComponentType::new("Horizon.UI.CanvasLayer", CanvasLayer::default)
                 .category("UI")

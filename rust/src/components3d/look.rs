@@ -64,7 +64,7 @@ pub struct LookFiles3D {
 
 /// The files that this entity names.
 pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
-    let tables = entity.components::<Environment3D>().map(|world| (LookKind::Table, &world.lut));
+    let tables = entity.components::<Environment3D>().map(|world| (LookKind::Table, &world.grading.lut));
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     tables.chain(masks).filter(|(_, path)| !path.is_empty())
 }
@@ -114,15 +114,16 @@ impl LookFiles3D {
 impl Environment3D {
     /// What it does to the finished colours. A table counts as soon as `files` has it.
     pub fn look(&self, files: Option<&LookFiles3D>) -> Look3D {
-        let share = self.lut_intensity.clamp(0.0, 1.0);
-        let table = files.filter(|_| share > 0.0).and_then(|files| files.table(&self.lut));
+        let grading = &self.grading;
+        let share = grading.lut_intensity.clamp(0.0, 1.0);
+        let table = files.filter(|_| share > 0.0).and_then(|files| files.table(&grading.lut));
         Look3D {
-            lift: self.lift,
+            lift: grading.lift,
             // The renderer divides by it, and code can set what makes no sense.
-            gamma: self.gamma.max(glam::Vec3::splat(0.01)),
-            gain: self.gain.max(glam::Vec3::ZERO),
-            saturation: self.saturation.max(0.0),
-            contrast: self.contrast.max(0.0),
+            gamma: grading.gamma.max(glam::Vec3::splat(0.01)),
+            gain: grading.gain.max(glam::Vec3::ZERO),
+            saturation: grading.saturation.max(0.0),
+            contrast: grading.contrast.max(0.0),
             tables: [table.map(|table| TableShare { table, share }), None],
         }
     }
@@ -148,6 +149,7 @@ impl Camera3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components3d::EnvironmentGrading3D;
     use glam::Vec3;
 
     #[test]
@@ -161,7 +163,8 @@ mod tests {
         let mut world = World::new();
         let (sky, eye) = (world.spawn("Sky"), world.spawn("Eye"));
         let lut = AssetPath::new("warm.cube");
-        let environment = Environment3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let grading = EnvironmentGrading3D { lut, lut_intensity: 0.5, saturation: 0.8, ..Default::default() };
+        let environment = Environment3D { grading, ..Default::default() };
         let camera = Camera3D { lens_dirt_intensity: 0.4, lens_dirt_texture: AssetPath::new("dust.png"), ..Default::default() };
         world.add(sky, environment.clone());
         world.add(eye, camera.clone());

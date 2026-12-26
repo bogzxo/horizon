@@ -1,0 +1,209 @@
+//! [`Environment3D`] and its groups: what a scene has around it, from the sky to the color grading.
+//!
+//! The groups and the names of their fields are those of documents and scripts, `environment.fog.density`. Wind and
+//! weather are two more of them there. They stand in the [`Weather`](crate::nature::Weather) beside it, because physics,
+//! water and plants read that without knowing of any renderer.
+
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use super::{AssetPath, Exposure3D, Gi3D, Quality3D, Sky3D, Switch3D, ToneMap3D};
+use crate::core::Color;
+
+/// The sky, and with it the light that it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentSky3D {
+    /// A sky with air and sun, one color, or nothing.
+    pub mode: Sky3D,
+    /// The color of a sky that has only one.
+    pub color: Color,
+    /// Makes the sky brighter or darker, and with it the light it gives.
+    pub intensity: f32,
+}
+
+/// Indirect light.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentGi3D {
+    /// Light that comes back from surfaces: none, only from the sky, or from light probes. `Auto` leaves it to the quality.
+    pub mode: Gi3D,
+    /// Makes that light stronger or weaker. 1 is what it is in nature.
+    pub intensity: f32,
+    /// Light from everywhere, for a scene without bounced light.
+    pub ambient_color: Color,
+    /// In lux, what a surface gets of a white `ambient_color`. The sun has 90,000.
+    pub ambient_intensity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentFog3D {
+    /// How thick the fog is. 0 for none.
+    pub density: f32,
+    /// Metres. Up to this height the fog has its full density.
+    pub height: f32,
+    /// How quickly the fog thins out above that height. 0 for the same everywhere.
+    pub falloff: f32,
+    /// Where the fog sends light: from -1, back towards the lamp, to 1, straight on.
+    pub anisotropy: f32,
+    /// Color of the fog itself. Lights shine in it with their own.
+    pub color: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentExposure3D {
+    /// Gets used to the brightness by itself, or stays as `ev100` says.
+    pub mode: Exposure3D,
+    /// Brightness a manual exposure is set to, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day,
+    /// 5 to 8 for a lit room.
+    pub ev100: f32,
+    /// Makes the image brighter above 0 and darker below, in stops.
+    pub bias: f32,
+    /// How fast the exposure follows when it gets brighter: with 3, most of the way in a second.
+    pub speed_up: f32,
+    /// How fast it follows when it gets darker. Eyes take longer for that.
+    pub speed_down: f32,
+    /// The share of the darkest and of the brightest pixels that doesn't count for the exposure, from 0 to below 0.5. So neither
+    /// a lamp nor a black corner decides alone.
+    pub histogram_clip: f32,
+}
+
+/// Bright spots shine over their edges.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentBloom3D {
+    /// How much of the light over `threshold` lies around what glows. Most of that is close by. 0 for no bloom.
+    pub intensity: f32,
+    /// In whites, after the exposure.
+    pub threshold: f32,
+}
+
+/// What is done to the finished colors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentGrading3D {
+    /// How bright light is brought into what a screen can show.
+    pub tonemap: ToneMap3D,
+    /// The color of light that looks white, in kelvin.
+    pub white_temperature: f32,
+    /// How much greener the light that looks white is, from -1 to 1. Above 0 makes the image more magenta.
+    pub white_tint: f32,
+    /// What black becomes in red, green and blue. White stays as it is.
+    pub lift: Vec3,
+    /// Makes what lies between black and white brighter above 1, in red, green and blue.
+    pub gamma: Vec3,
+    /// Times the light in red, green and blue, before it is brought into what a screen can show.
+    pub gain: Vec3,
+    /// 0 is grey, and 1 leaves colors as they are.
+    pub saturation: f32,
+    /// How much further apart dark and bright get. 1 leaves them.
+    pub contrast: f32,
+    /// A .cube file with a table for the finished colors, from any program for grading.
+    pub lut: AssetPath,
+    /// How much of that table counts, from 0 to 1.
+    pub lut_intensity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Environment3D {
+    pub sky: EnvironmentSky3D,
+    pub gi: EnvironmentGi3D,
+    pub fog: EnvironmentFog3D,
+    pub exposure: EnvironmentExposure3D,
+    pub bloom: EnvironmentBloom3D,
+    pub grading: EnvironmentGrading3D,
+    /// How far, in pixels, the drawn meshes may be from the finest ones. Without a number it is that of
+    /// the quality.
+    pub lod_error: Option<f32>,
+    /// The triangles to draw at most. Without a number they are those of the quality.
+    pub triangle_budget: Option<u32>,
+    /// Metres from which on meshes get coarser with the distance. Without a number they are those of the quality.
+    pub lod_distance: Option<f32>,
+    /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
+    /// a script's `pipeline3d.set_preset` before all of them.
+    pub quality: Quality3D,
+    /// Shadows as this quality has them. `Auto` for the quality of the scene.
+    pub shadows: Quality3D,
+    /// How sharp textures are, in the same way.
+    pub textures: Quality3D,
+    /// How many plants there are, in the same way: blades of grass and what is painted among them. Those of a lower quality are a
+    /// part of those of a higher one, and `cinematic` hides the floor where a field is as dense as it can be.
+    pub foliage: Quality3D,
+    /// More or fewer plants than the quality has. 1 leaves it as it is, 0.5 is half of them, and 0 leaves only the kinds that never
+    /// thin out.
+    pub foliage_amount: f32,
+    /// Darkens corners and gaps where little light gets.
+    pub ambient_occlusion: Switch3D,
+    /// Smooths edges with the help of earlier frames.
+    pub antialiasing: bool,
+    /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
+    pub reflections: Switch3D,
+}
+
+impl Default for EnvironmentSky3D {
+    fn default() -> Self {
+        Self { mode: Sky3D::Atmosphere, color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 }, intensity: 1.0 }
+    }
+}
+
+impl Default for EnvironmentGi3D {
+    fn default() -> Self {
+        // Open shade on a sunny day.
+        Self { mode: Gi3D::Auto, intensity: 1.0, ambient_color: Color::BLACK, ambient_intensity: 10_000.0 }
+    }
+}
+
+impl Default for EnvironmentFog3D {
+    fn default() -> Self {
+        Self { density: 0.0, height: 0.0, falloff: 0.1, anisotropy: 0.3, color: Color::WHITE }
+    }
+}
+
+impl Default for EnvironmentExposure3D {
+    fn default() -> Self {
+        Self { mode: Exposure3D::Auto, ev100: 15.0, bias: 0.0, speed_up: 3.0, speed_down: 1.0, histogram_clip: 0.05 }
+    }
+}
+
+impl Default for EnvironmentBloom3D {
+    fn default() -> Self {
+        Self { intensity: 0.3, threshold: 1.0 }
+    }
+}
+
+impl Default for EnvironmentGrading3D {
+    fn default() -> Self {
+        Self {
+            tonemap: ToneMap3D::Aces,
+            white_temperature: 6500.0,
+            white_tint: 0.0,
+            lift: Vec3::ZERO,
+            gamma: Vec3::ONE,
+            gain: Vec3::ONE,
+            saturation: 1.0,
+            contrast: 1.0,
+            lut: AssetPath::default(),
+            lut_intensity: 1.0,
+        }
+    }
+}
+
+impl Default for Environment3D {
+    fn default() -> Self {
+        Self {
+            sky: Default::default(),
+            gi: Default::default(),
+            fog: Default::default(),
+            exposure: Default::default(),
+            bloom: Default::default(),
+            grading: Default::default(),
+            lod_error: None,
+            triangle_budget: None,
+            lod_distance: None,
+            quality: Quality3D::Auto,
+            shadows: Quality3D::Auto,
+            textures: Quality3D::Auto,
+            foliage: Quality3D::Auto,
+            foliage_amount: 1.0,
+            ambient_occlusion: Switch3D::Auto,
+            antialiasing: true,
+            reflections: Switch3D::Auto,
+        }
+    }
+}

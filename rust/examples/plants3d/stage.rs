@@ -312,15 +312,19 @@ impl Stage {
         }
         if let Some(environment) = self.entities.get_mut::<Environment3D>(self.surroundings) {
             *environment = Environment3D {
-                ambient,
-                // The scene has what comes from each direction, and the component what arrives on a surface.
-                ambient_intensity: strongest * std::f32::consts::PI,
-                gi: if self.probes { Gi3D::Probes } else { Gi3D::Sky },
-                gi_intensity: fill.sky,
-                white_temperature: scene.light.white,
-                tonemap: ToneMap3D::Agx,
-                exposure: Exposure3D::Manual,
-                exposure_ev100: fill.ev,
+                gi: EnvironmentGi3D {
+                    mode: if self.probes { Gi3D::Probes } else { Gi3D::Sky },
+                    intensity: fill.sky,
+                    ambient_color: ambient,
+                    // The scene has what comes from each direction, and the component what arrives on a surface.
+                    ambient_intensity: strongest * std::f32::consts::PI,
+                },
+                grading: EnvironmentGrading3D {
+                    white_temperature: scene.light.white,
+                    tonemap: ToneMap3D::Agx,
+                    ..Default::default()
+                },
+                exposure: EnvironmentExposure3D { mode: Exposure3D::Manual, ev100: fill.ev, ..Default::default() },
                 foliage_amount: self.amount,
                 ..Default::default()
             };

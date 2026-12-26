@@ -6,6 +6,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
+use crate::components3d::Environment3D;
 use crate::nature::{self, Change, ChangeState, Weather, WeatherNow, weather_owner};
 use crate::gameplay::{convert::as_f64, plane2d::seconds};
 
@@ -17,7 +18,20 @@ const DRY_TIME: usize = 9;
 /// What can only be read.
 const TRACES: [&str; 3] = ["wetness", "puddles", "snow_depth"];
 
-const NO_WEATHER: &str = "This scene has no `Weather` that is switched on. Give one of its entities `Weather weather { },`.";
+const NO_WEATHER: &str = "This scene has no `Environment3D` that is switched on. Give one of its entities `Environment3D environment { },`.";
+
+/// Gives the scene's `Environment3D` its weather, if scripts ask for it and the scene says nothing of it.
+pub(super) fn ensure_weather(world: &mut World) {
+    if weather_owner(world).is_some() {
+        return;
+    }
+    let is_on = |entity: &crate::scene::Entity| entity.enabled_components::<Environment3D>().next().is_some();
+    let found = world.iter().find(|(_, entity)| is_on(entity)).map(|(id, _)| id);
+    // One that is there and switched off belongs to a component that is.
+    if let Some(id) = found.filter(|id| world.get::<Weather>(*id).is_none()) {
+        world.add(id, Weather::default());
+    }
+}
 
 /// Whether a scene has a weather that could change, for whoever asks for a change.
 pub(in crate::gameplay) fn has_weather(world: &World) -> Result<(), &'static str> {

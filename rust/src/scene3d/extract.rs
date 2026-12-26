@@ -1911,28 +1911,28 @@ fn turn(matrix: &Affine3) -> u32 {
 }
 
 fn sky_flags(from: &Environment3D) -> u32 {
-    match from.sky {
+    match from.sky.mode {
         Sky3D::None => SKY_NONE,
         Sky3D::Atmosphere => SKY_ATMOSPHERE,
-        Sky3D::Color => SKY_COLOR | (packed(from.sky_color) & 0xff_ffff) << SKY_COLOR_SHIFT,
+        Sky3D::Color => SKY_COLOR | (packed(from.sky.color) & 0xff_ffff) << SKY_COLOR_SHIFT,
     }
 }
 
 fn environment_of(from: &Environment3D) -> GpuEnvironment {
     GpuEnvironment {
-        sky_intensity: from.sky_intensity,
+        sky_intensity: from.sky.intensity,
         // The renderer counts in the radiance that comes from each direction.
-        ambient: rgb(from.ambient, from.ambient_intensity / std::f32::consts::PI),
-        gi_intensity: from.gi_intensity,
-        fog_color: rgb(from.fog_color, 1.0),
-        fog_density: from.fog_density,
-        fog_height: from.fog_height,
-        fog_falloff: from.fog_falloff,
-        fog_anisotropy: from.fog_anisotropy,
-        exposure_bias: from.exposure_bias,
+        ambient: rgb(from.gi.ambient_color, from.gi.ambient_intensity / std::f32::consts::PI),
+        gi_intensity: from.gi.intensity,
+        fog_color: rgb(from.fog.color, 1.0),
+        fog_density: from.fog.density,
+        fog_height: from.fog.height,
+        fog_falloff: from.fog.falloff,
+        fog_anisotropy: from.fog.anisotropy,
+        exposure_bias: from.exposure.bias,
         // The settings of the view have the last word, see `settings_of`.
         gi_mode: GI_PROBES,
-        tone_map: match from.tonemap {
+        tone_map: match from.grading.tonemap {
             ToneMap3D::None => TONE_NONE,
             ToneMap3D::Aces => TONE_ACES,
             ToneMap3D::Agx => TONE_AGX,
@@ -1975,20 +1975,20 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
     settings.gtao = switch(look.ambient_occlusion, settings.gtao);
     settings.reflections = switch(look.reflections, settings.reflections);
-    if let Some(wanted) = look.gi.mode() {
+    if let Some(wanted) = look.gi.mode.mode() {
         settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };
     }
-    settings.bloom &= look.bloom;
-    settings.bloom_intensity = look.bloom_intensity;
-    settings.bloom_threshold = look.bloom_threshold;
+    settings.bloom &= look.bloom.intensity > 0.0;
+    settings.bloom_intensity = look.bloom.intensity;
+    settings.bloom_threshold = look.bloom.threshold;
     settings.taa &= look.antialiasing;
-    settings.auto_exposure &= look.exposure == Exposure3D::Auto;
-    settings.exposure_ev100 = look.exposure_ev100;
-    settings.exposure_to_brighter = look.exposure_speed_up.max(0.0);
-    settings.exposure_to_darker = look.exposure_speed_down.max(0.0);
-    settings.exposure_ignored = look.exposure_histogram_clip.clamp(0.0, 0.45);
-    settings.white_temperature = look.white_temperature;
-    settings.white_tint = look.white_tint;
+    settings.auto_exposure &= look.exposure.mode == Exposure3D::Auto;
+    settings.exposure_ev100 = look.exposure.ev100;
+    settings.exposure_to_brighter = look.exposure.speed_up.max(0.0);
+    settings.exposure_to_darker = look.exposure.speed_down.max(0.0);
+    settings.exposure_ignored = look.exposure.histogram_clip.clamp(0.0, 0.45);
+    settings.white_temperature = look.grading.white_temperature;
+    settings.white_tint = look.grading.white_tint;
     // The renderer divides by these, and code can set what a document can't.
     if let Some(error) = look.lod_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
         settings.threshold_px = error;
@@ -2006,7 +2006,7 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
 #[cfg(test)]
 mod look_tests {
     use super::*;
-    use crate::components3d::Gi3D;
+    use crate::components3d::{EnvironmentGi3D, Gi3D};
     use crate::render3d::GiMode;
 
     #[test]
@@ -2030,7 +2030,7 @@ mod look_tests {
             shadows: Quality3D::Quality,
             textures: Quality3D::Balanced,
             foliage: Quality3D::Quality,
-            gi: Gi3D::Probes,
+            gi: EnvironmentGi3D { mode: Gi3D::Probes, ..Default::default() },
             ambient_occlusion: Switch3D::On,
             reflections: Switch3D::On,
             ..Default::default()
