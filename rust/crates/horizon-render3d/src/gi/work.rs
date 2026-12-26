@@ -2057,6 +2057,13 @@ impl Work {
     /// above it. Only a camera outside of all volumes goes by the nearest ones in any case.
     fn look_around_cameras(&mut self, passes: &Passes, world: &RenderWorld3D) {
         let Some(field) = &passes.gi.field else { return };
+        // The walls give their colour to all light of a room, also to that which no probe has seen yet. Each probe has as much say as any
+        // other, however much light it has. With one on the roof that is thought to see the camera a room with a warm lamp was grey.
+        let color = |probe: &Probe| {
+            let color = probe.color * self.seen.factors.color(&probe.light);
+            let sum = color.element_sum();
+            if sum.is_finite() && sum > 0.0 { color / sum } else { Vec3::ZERO }
+        };
         let around = |(view, eye): (usize, Vec3)| {
             let near = |only_seen: bool| {
                 let lit = (0u32..).zip(&self.probes).filter(|(_, probe)| probe.lit && probe.counts);
@@ -2067,18 +2074,23 @@ impl Work {
                     let is = !only_seen || sees().unwrap_or_else(|| Tiles::reach(&self.far[index as usize], from, eye));
                     // With what they still miss. In its first round a probe has only a small part of the light that the walls send back, and
                     // a room would be thought to be as dark as that.
-                    is.then(|| (from.distance_squared(eye), self.seen.factors.sum(&probe.light) + probe.misses))
+                    is.then(|| (from.distance_squared(eye), (self.seen.factors.sum(&probe.light) + probe.misses, color(probe))))
                 });
                 nearest_of(seen.collect())
             };
-            most_of(near(true)).or_else(|| if field.grids.iter().any(|grid| grid.holds(eye)) { None } else { most_of(near(false)) })
+            let mut seen = near(true);
+            if seen.is_empty() && !field.grids.iter().any(|grid| grid.holds(eye)) {
+                seen = near(false);
+            }
+            let (light, colors): (Vec<f32>, Vec<Vec3>) = seen.into_iter().unzip();
+            most_of(light).map(|most| (most, colors.into_iter().sum::<Vec3>()))
         };
-        self.most = world.views.iter().map(|view| view.camera.position).enumerate().filter_map(around).max_by(f32::total_cmp).or(self.most);
-        // The walls give their colour to all light of a room, also to that which no probe has seen yet.
-        let color = |probe: &Probe| probe.color * self.seen.factors.color(&probe.light);
-        let seen = self.probes.iter().filter(|probe| probe.lit && probe.counts && probe.inside).map(color).sum::<Vec3>();
-        if seen.is_finite() && seen.element_sum() > 0.0 {
-            self.tint = seen / seen.element_sum();
+        let found = world.views.iter().map(|view| view.camera.position).enumerate().filter_map(around).max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((most, colors)) = found {
+            self.most = Some(most);
+            if colors.element_sum() > 0.0 {
+                self.tint = colors / colors.element_sum();
+            }
         }
     }
 
@@ -2479,8 +2491,8 @@ fn tells_to(drawn: usize, covered: bool) -> u32 {
     (TELLS..=TELLS_FAR).rev().find(|far| (far * 2 + 1).pow(3) <= each).unwrap_or(TELLS)
 }
 
-/// The light of the nearest [`AROUND`] of some probes, given with the squares of their distances.
-fn nearest_of(mut probes: Vec<(f32, f32)>) -> Vec<f32> {
+/// What the nearest [`AROUND`] of some probes have, given with the squares of their distances.
+fn nearest_of<T>(mut probes: Vec<(f32, T)>) -> Vec<T> {
     if probes.len() > AROUND {
         probes.select_nth_unstable_by(AROUND, |a, b| a.0.total_cmp(&b.0));
         probes.truncate(AROUND);

@@ -2969,55 +2969,100 @@ fn the_corners_of_a_closed_room_do_not_shine() {
     });
 }
 
-/// A dark room in bright daylight, in which something begins to move as soon as the cover comes off. The probes that may see it are in
-/// doubt from then on, some of those on the roof among them, and none of the daylight may get into the room with their light. The probes in
-/// the room would see it at its walls and keep it for good.
+/// What a frame of [`starts_with_a_bar`] shows: its number, the probes without light, the mean light, and the most of a pixel.
+struct Shown {
+    frame: u32,
+    dark: u32,
+    mean: Vec3,
+    most: f32,
+}
+
+/// A closed room in bright daylight, in which a bar begins to move to and fro as soon as the cover comes off. Gives every eighth frame
+/// after that, and the stage with the number of the bar.
+fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stage, Vec<Shown>) {
+    let mut paper = noon();
+    paper.lamps.extend(lamp);
+    paper.blocks = walls(Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9), 0.6);
+    paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
+    paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(Vec3::new(-5.0, -0.5, -5.0), Vec3::new(5.0, 3.5, 5.0)) }];
+    paper.blocks.push(block(Vec3::new(-2.2, 1.0, -3.2), Vec3::new(-1.8, 2.0, -2.8), WHITE));
+    let mut stage = paper.stage(rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
+    let bar = stage.world.instances.len() - 1;
+    // As many as a game draws.
+    stage.world.views[0].settings.light_probe_faces = 6;
+    stage.world.views[0].covered = true;
+    let mut hidden = 0;
+    while hidden < 900 && !stage.passes.gi.has_first_light() {
+        run(rig, &mut stage, 1);
+        hidden += 1;
+    }
+    stage.world.views[0].covered = false;
+    let mut seen = vec![];
+    for frame in 0..=480 {
+        stage.world.instances[bar].world[0][3] = (frame as f32 / 60.0).sin() * 3.0 - 0.5;
+        stage.world.moved = vec![bar as u32..bar as u32 + 1];
+        stage.world.epoch += 1;
+        run(rig, &mut stage, 1);
+        if frame % 8 == 0 {
+            let now = texels(rig, &stage.targets.indirect[stage.targets.indirect_now]);
+            let most = now.iter().map(|lux| lux.dot(LUMA)).fold(0.0, f32::max);
+            let mean = now.iter().sum::<Vec3>() / now.len() as f32;
+            seen.push(Shown { frame, dark: stage.passes.gi.probes_dark(), mean, most });
+        }
+        if [0, 40, 160, 480].contains(&frame) {
+            lux(rig, &stage, &format!("{name}_{frame}"));
+        }
+    }
+    stage.world.moved.clear();
+    println!("{:6} covered for {hidden} frames", rig.name);
+    (stage, seen)
+}
+
+/// The probes that may see a thing that moves are in doubt, some of those on the roof among them, and none of the daylight may get into the
+/// room with their light. The probes in the room would see it at its walls and keep it for good.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_closed_room_in_which_something_moves_stays_dark() {
     Rig::each(module_path!(), "a_closed_room_in_which_something_moves_stays_dark", |rig| {
-        let mut paper = noon();
-        paper.blocks = walls(Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9), 0.6);
-        paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
-        paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(Vec3::new(-5.0, -0.5, -5.0), Vec3::new(5.0, 3.5, 5.0)) }];
-        paper.blocks.push(block(Vec3::new(-2.2, 1.0, -3.2), Vec3::new(-1.8, 2.0, -2.8), WHITE));
-        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
-        let bar = stage.world.instances.len() - 1;
-        // As many as a game draws.
-        stage.world.views[0].settings.light_probe_faces = 6;
-        stage.world.views[0].covered = true;
-        let mut hidden = 0;
-        while hidden < 900 && !stage.passes.gi.has_first_light() {
-            run(&rig, &mut stage, 1);
-            hidden += 1;
-        }
-        stage.world.views[0].covered = false;
+        let (_, seen) = starts_with_a_bar(&rig, None, "dark_room");
+        let paper = noon();
         let outside = NOON * paper.sun.unwrap().0.y + 5_000.0 * PI;
-        // The mean light in the room, the most of a pixel, and the pixels with more than a hundredth of the daylight.
-        let mut seen: Vec<(u32, u32, f32, f32, usize)> = vec![];
-        for frame in 0..=480 {
-            // To and fro between the walls.
-            stage.world.instances[bar].world[0][3] = (frame as f32 / 60.0).sin() * 3.0 - 0.5;
-            stage.world.moved = vec![bar as u32..bar as u32 + 1];
-            stage.world.epoch += 1;
-            run(&rig, &mut stage, 1);
-            if frame % 8 == 0 {
-                let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
-                let now: Vec<f32> = now.iter().map(|lux| lux.dot(LUMA) / outside).collect();
-                let bright = now.iter().filter(|share| **share > 0.01).count();
-                let mean = now.iter().sum::<f32>() / now.len() as f32;
-                seen.push((frame, stage.passes.gi.probes_dark(), mean, now.iter().copied().fold(0.0, f32::max), bright));
-            }
-            if [40, 160, 480].contains(&frame) {
-                lux(&rig, &stage, &format!("dark_room_{frame}"));
-            }
+        for Shown { frame, dark, mean, most } in seen.iter().filter(|shown| shown.frame % 40 == 0) {
+            let [mean, most] = [mean.dot(LUMA), *most].map(|lux| lux / outside);
+            println!("{:6} frame {frame}: {dark} probes dark, {mean:.6} of the daylight in the mean and {most:.4} at most", rig.name);
         }
-        for (frame, dark, mean, most, bright) in seen.iter().filter(|(frame, ..)| frame % 40 == 0) {
-            println!("{:6} frame {frame}: {dark} probes dark, {mean:.6} of the daylight in the mean and {most:.4} at most, {bright} bright pixels", rig.name);
-        }
-        let mean = seen.iter().map(|seen| seen.2).fold(0.0, f32::max);
-        println!("{:6} covered for {hidden} frames, {mean:.6} of the daylight at most in the mean", rig.name);
+        let mean = seen.iter().map(|shown| shown.mean.dot(LUMA) / outside).fold(0.0, f32::max);
+        println!("{:6} {mean:.6} of the daylight at most in the mean", rig.name);
         assert!(mean < 1.0e-4, "{mean}");
+    });
+}
+
+/// The same room with a warm lamp. It begins neither darker nor brighter than it will be, and in the colour of the lamp. One probe on the roof
+/// that is thought to see the camera has a thousand times the light of those in the room, and with its colour the walls were grey.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_closed_room_with_a_lamp_starts_in_its_color() {
+    Rig::each(module_path!(), "a_closed_room_with_a_lamp_starts_in_its_color", |rig| {
+        let lamp = (Vec3::new(1.5, 2.4, -1.0), Vec3::new(900.0, 420.0, 130.0));
+        let (mut stage, seen) = starts_with_a_bar(&rig, Some(lamp), "lamp_room");
+        stage.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut stage);
+        let end = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
+        lux(&rig, &stage, "lamp_room_end");
+        let end = end.iter().sum::<Vec3>() / end.len() as f32;
+        let shares = |lux: Vec3| lux / lux.element_sum();
+        let (mut light, mut apart) = ([f32::INFINITY, 0.0f32], 0.0f32);
+        for Shown { frame, dark, mean, .. } in &seen {
+            let is = mean.dot(LUMA) / end.dot(LUMA);
+            let color = (shares(*mean) - shares(end)).abs().max_element();
+            if frame % 40 == 0 {
+                println!("{:6} frame {frame}: {dark} probes dark, {is:.2} of the light, the colour {color:.3} apart", rig.name);
+            }
+            (light, apart) = ([light[0].min(is), light[1].max(is)], apart.max(color));
+        }
+        println!("{:6} {light:.2?} of {:.0} lux, the colour {apart:.3} apart at most", rig.name, end.dot(LUMA));
+        assert!(light[0] > 0.6 && light[1] < 1.6, "{light:?}");
+        assert!(apart < 0.05, "{apart}");
     });
 }
 
