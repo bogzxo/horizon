@@ -1053,12 +1053,12 @@ fn limbs_that_hang_beside_the_body_are_hung_on_it() {
     assert_eq!(after.joints[body.get(Role::Head).unwrap()].name, "DEF-spine.005");
     assert_eq!(hang_together(&mut model, &ByHand::new()), None, "there is nothing left to do");
 
-    // A clip for a person goes along the halves as well.
+    // A clip for a person goes along the halves as well. The feet aren't held, as that keeps a straight leg a little bent.
     let from = motion(person(USUAL, mixamo));
     let theirs = Body::of(&from.rig);
     let clip = clip(&from.rig, &theirs, 1.0, |_| Vec3::ZERO, swings);
     let to = motion(after);
-    let carried = carry_over(&from, &theirs, &clip, &to, &body, &Carry::default()).unwrap();
+    let carried = carry_over(&from, &theirs, &clip, &to, &body, &Carry { feet: false, ..Default::default() }).unwrap();
     for time in [0.0, 0.3, 0.8] {
         let (wanted, is) = (places(&from.rig, &clip, time), places(&to.rig, &carried, time));
         for role in Role::NEEDED.into_iter().chain(SIDES.map(Role::Hand)).chain([Role::Head]) {
