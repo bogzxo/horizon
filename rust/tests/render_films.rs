@@ -19,7 +19,7 @@ entity Eye { position: (0, 1.6, 3.4), Camera3D camera {} }
 entity Floor { position: (0, -0.2, 0), PrototypeBlock3D block { size: (30, 0.4, 30) } }
 entity Roof { position: (0, 3.2, 0), PrototypeBlock3D block { size: (9, 0.4, 9) } }
 entity West { position: (-4.2, 1.5, 0), PrototypeBlock3D block { size: (0.6, 3, 9) } }
-entity East { position: (4.2, 1.5, 0), PrototypeBlock3D block { size: (0.6, 3, 9), shape: doorway_wall, opening: (0, 0, 0.5, 2.4) } }
+entity East { position: (4.2, 1.5, 0), rotation: (0, 90, 0), PrototypeBlock3D block { size: (9, 3, 0.6), shape: doorway_wall, opening: (0, 0, 2, 2.4) } }
 entity Back { position: (0, 1.5, 4.2), PrototypeBlock3D block { size: (9, 3, 0.6) } }
 entity Front { position: (0, 1.5, -4.2), PrototypeBlock3D block { size: (9, 3, 0.6) } }
 entity Door { position: (-4.2, 1.5, 2), PrototypeBlock3D block { size: (0.7, 2, 1) } }
@@ -82,7 +82,7 @@ fn film(root: &Path, name: &str, backend: &str) -> Vec<Frame> {
         .unwrap();
     let said = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{backend}: {said}");
-    assert!(!said.contains("still missing"), "{backend}: {said}");
+    assert!(!said.contains("still missing") && !said.contains("The film goes on although"), "{backend}: {said}");
     let written = fs::read_dir(&folder).unwrap().filter(|file| file.as_ref().unwrap().path().extension().is_some_and(|end| end == "png"));
     assert_eq!(written.count(), FRAMES, "{backend}: {said}");
     (0..FRAMES).map(|number| Frame::read(&folder.join(format!("frame_{number:05}.png")))).collect()
