@@ -1852,7 +1852,8 @@ fn a_model_goes_by_the_rig_file_beside_it() {
     };
     let (read, plain) = cooked();
     assert_eq!((read, plain.rig_file.clone(), plain.warnings.len()), (1, None, 0), "{:?}", plain.warnings);
-    assert_eq!(plain.mesh.rig().unwrap().joints.len(), somebody_for_tests().joints.len());
+    // The node of the mesh is one too.
+    assert_eq!(plain.mesh.rig().unwrap().joints.len(), somebody_for_tests().joints.len() + 1);
 
     let text = "let rig = { ragdoll: { colliders: { head: { radius: 0.21 }, Tail: { radius: 1 } } } };";
     project.write("art/giant.rig.hor", text);
