@@ -322,8 +322,9 @@ pub struct SceneRenderer3D {
     card: Option<CardLog>,
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
-    /// The last frame in which a covered picture lacked nothing but the first light of some probes, and for how many seconds it has.
-    dark: Option<(Stopwatch, f32)>,
+    /// Since when a covered picture has lacked nothing but the first light of some probes, the last frame in which it did, and for how many
+    /// seconds of that no frame stood still.
+    dark: Option<(Stopwatch, Stopwatch, f32)>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -548,13 +549,14 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
-/// Seconds that a cover stays for nothing but light, and while not even the probes around the camera have any. On a busy computer that
-/// may not be enough for them, and an estimate is better to look at than a loading screen.
+/// Seconds that a cover stays for nothing but light once the probes around the camera have some. The others go by an estimate then.
 const LONGEST_DARK: f32 = 5.0;
-const LONGEST_FIRST: f32 = 8.0;
 /// What a frame counts at most of the time that a scene is held for. When the graphics card is busy with something else one can take many
 /// seconds, and the scene would be shown without its light.
 pub(crate) const STANDS_STILL: f32 = 1.0;
+/// Seconds after which a cover comes off in any case once nothing but light is missing, also when no probe around the camera has any.
+/// On a very busy computer the light of the sky is better to look at than a loading screen.
+const LONGEST_COVERED: f32 = 15.0;
 /// Seconds that a program which ends waits at most until its light is written.
 const LONGEST_JOBS: f32 = 5.0;
 
@@ -742,14 +744,14 @@ impl SceneRenderer3D {
     fn waits_for_light(&mut self, frame: &WorldFrame3D, lacks: bool) -> bool {
         if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
             self.dark = None;
-        } else if let Some((last, waited)) = &mut self.dark {
+        } else if let Some((_, last, waited)) = &mut self.dark {
             // The first faces with light may hold up a frame for seconds on a busy computer, and no light comes in meanwhile.
             *waited += last.lap().min(STANDS_STILL);
         } else if !lacks {
-            self.dark = Some((Stopwatch::start(), 0.0));
+            self.dark = Some((Stopwatch::start(), Stopwatch::start(), 0.0));
         }
-        let longest = if self.render.has_first_light() { LONGEST_DARK } else { LONGEST_FIRST };
-        self.dark.as_ref().is_some_and(|(_, waited)| *waited < longest)
+        let is_enough = |waited: f32| self.render.has_first_light() && waited >= LONGEST_DARK;
+        self.dark.as_ref().is_some_and(|(since, _, waited)| !is_enough(*waited) && since.elapsed() < LONGEST_COVERED)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
