@@ -279,8 +279,8 @@ fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_night_has_a_moon_and_stars() {
     Rig::each(module_path!(), "the_night_has_a_moon_and_stars", |rig| {
-        // The moon is at 10 degrees in the west, where the camera looks a little to the side of it.
-        let camera = looking(Vec3::new(0.0, 2.0, 0.0), Vec3::new(-10.0, 5.5, -3.0));
+        // The moon is at 10 degrees in the east, where the camera looks a little to the side of it.
+        let camera = looking(Vec3::new(0.0, 2.0, 0.0), Vec3::new(10.0, 5.5, -3.0));
         let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, bloom: false, ..Default::default() };
         let view = View3D { extent: [640, 360], camera, previous: camera, cut: false, settings, ..Default::default() };
         let mut stage = Stage::new(&rig, view);
