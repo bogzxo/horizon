@@ -3,7 +3,7 @@
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::Path;
 
-use horizon_text::TextDocument;
+use horizon_text::{TextDocument, TextPosition};
 
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
@@ -45,14 +45,15 @@ pub(super) struct Place {
     line: String,
     word: String,
     line_index: usize,
+    /// Which of the carets it is, from the top.
+    index: usize,
     line_comment: String,
     block_comment: (String, String),
 }
 
 impl Place {
-    /// At the caret of `doc`. `selected` is what the snippet can put something around.
-    pub(super) fn of(doc: &TextDocument, selected: String) -> Self {
-        let caret = doc.caret();
+    /// At a caret of `doc`, the one with this `index`. `selected` is what the snippet can put something around.
+    pub(super) fn of(doc: &TextDocument, caret: TextPosition, selected: String, index: usize) -> Self {
         let line = doc.line_at(caret.line);
         let (from, to) = doc.word_at(caret);
         let (open, close) = doc.block_comment();
@@ -61,6 +62,7 @@ impl Place {
             line: line.to_owned(),
             word: line[from..to].to_owned(),
             line_index: caret.line,
+            index,
             line_comment: doc.line_comment().to_owned(),
             block_comment: (open.to_owned(), close.to_owned()),
         }
@@ -96,8 +98,8 @@ pub(super) fn value_of(name: &str, context: &SnippetContext, place: &Place) -> O
         "WORKSPACE_NAME" => named(folder.and_then(Path::file_name)),
         "WORKSPACE_FOLDER" => written(folder),
         "CLIPBOARD" => context.clipboard.clone().unwrap_or_default(),
-        "CURSOR_INDEX" => "0".to_owned(),
-        "CURSOR_NUMBER" => "1".to_owned(),
+        "CURSOR_INDEX" => place.index.to_string(),
+        "CURSOR_NUMBER" => (place.index + 1).to_string(),
         "LINE_COMMENT" => place.line_comment.clone(),
         "BLOCK_COMMENT_START" => place.block_comment.0.clone(),
         "BLOCK_COMMENT_END" => place.block_comment.1.clone(),
@@ -147,8 +149,6 @@ fn uuid(high: u64, low: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use horizon_text::TextPosition;
-
     use super::*;
 
     fn value(name: &str) -> Option<String> {
@@ -171,7 +171,7 @@ mod tests {
                 ahead: -150,
             }),
         };
-        value_of(name, &context, &Place::of(&doc, String::new()))
+        value_of(name, &context, &Place::of(&doc, doc.caret(), String::new(), 0))
     }
 
     #[test]
@@ -209,7 +209,7 @@ mod tests {
     /// It wrote the year 1970.
     #[test]
     fn without_a_clock_a_date_writes_nothing() {
-        let place = Place::of(&TextDocument::new(), String::new());
+        let place = Place::of(&TextDocument::new(), TextPosition::default(), String::new(), 0);
         let written = |name| value_of(name, &SnippetContext::default(), &place);
         assert_eq!((written("CURRENT_YEAR").as_deref(), written("CURRENT_MOOD")), (Some(""), None));
     }

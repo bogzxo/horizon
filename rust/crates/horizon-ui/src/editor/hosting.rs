@@ -543,9 +543,9 @@ impl CodeEditor {
             return;
         }
         let start = narrowing.start;
+        // Further carets write the same, so the list goes by the one that was set last.
         let typed = ((fresh || !self.services.completions().is_empty())
             && !self.doc.has_selection()
-            && self.doc.extra_carets().is_empty()
             && caret.line == start.line
             && caret.column >= start.column)
             .then(|| self.doc.line_at(caret.line).get(start.column..caret.column))

@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+mod carets;
 mod lines;
 mod typing;
 pub use lines::LetterCase;
