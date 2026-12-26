@@ -262,7 +262,12 @@ fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
         let seen = look(Some(at(300.0)));
         let brighter: Vec<usize> = (0..seen.len()).filter(|pixel| seen[*pixel] > before[*pixel] + 5_000.0).collect();
         assert!((60..1_500).contains(&brighter.len()), "{} pixels are brighter", brighter.len());
-        assert!(brighter.iter().all(|pixel| (200..280).contains(&(pixel % 320))), "it is where it strikes");
+        // From its foot to where it leaves the top of the picture, with a pixel and a half to both sides for its width.
+        let clip = crate::view::view_projection(&camera, 320.0 / 180.0, glam::Vec2::ZERO);
+        let [foot, top] = [0.0, 900.0].map(|y| (clip.project_point3(Vec3::new(300.0, y, -1_000.0)).x * 0.5 + 0.5) * 320.0);
+        let (left, right) = (foot.min(top) - 1.5, foot.max(top) + 1.5);
+        let beside = brighter.iter().filter(|pixel| !(left..right).contains(&((*pixel % 320) as f32 + 0.5))).count();
+        assert_eq!(beside, 0, "pixels are brighter outside of {left:.1} to {right:.1}, where it strikes");
         let behind = look(Some(at(-300.0)));
         assert!(behind.iter().zip(&before).all(|(now, before)| (now - before).abs() <= 0.01 * before + 1.0), "the wall hides it");
         assert!(look(None) == before, "something of it is left");
