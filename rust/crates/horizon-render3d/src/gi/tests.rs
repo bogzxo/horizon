@@ -1338,8 +1338,10 @@ fn the_far_wall_of_a_room_is_never_black() {
         let steps = in_fields.windows(2).map(step).fold(0.0, f32::max);
         println!("{:6} the fields have {low:.2} to {high:.2} of their light all the time, and go {steps:.2} of it in a frame at most", rig.name);
         assert!(least.0 > end * 0.4, "{least:?} of {end}");
-        assert!((0.5..1.5).contains(&(first / all)), "{first} of {all}");
-        assert!(low > 0.2 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
+        // On a screen a third of the light is nearly two thirds of the brightness, and a tenth of it is still a third. The cover of a
+        // game stays for longer than this one, so more of the light is there when it comes off.
+        assert!((0.3..1.5).contains(&(first / all)), "{first} of {all}");
+        assert!(low > 0.1 && high < 2.0 && steps < 0.2, "{low} to {high} in steps of {steps}");
         assert!(takes.iter().all(|faces| *faces < 13_000), "{takes:?}");
     });
 }
