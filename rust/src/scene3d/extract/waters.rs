@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::nature::{Basin, River, River3D, Stretch, Water3D, WaterShape3D, Waters, Weather, WeatherNow};
+use crate::nature::{Basin, Fall, River, River3D, Stretch, Water3D, WaterShape3D, Waters, Weather, WeatherNow, falls};
 use crate::render3d::water::Water;
 use crate::scene::{EntityId, World};
 
@@ -19,8 +19,23 @@ pub struct Seen {
     pub move_on: bool,
     /// Of a world without ticks.
     settled: Waters,
-    /// The cuts of each river of the last frame. The renderer keeps those that it has seen before.
-    rivers: Vec<(EntityId, River, Arc<[Stretch]>)>,
+    /// The rivers of the last frame. The renderer keeps those whose cuts it has seen before.
+    rivers: Vec<Drawn>,
+}
+
+struct Drawn {
+    entity: EntityId,
+    river: River,
+    cuts: Arc<[Stretch]>,
+    falls: Vec<Fall>,
+    foam: f32,
+}
+
+impl Drawn {
+    fn new(entity: EntityId, river: &River) -> Self {
+        let cuts: Arc<[Stretch]> = river.stretches().collect();
+        Self { entity, river: river.clone(), falls: falls(&cuts), cuts, foam: 0.0 }
+    }
 }
 
 impl Seen {
@@ -47,11 +62,18 @@ impl Seen {
                 self.out.extend(seen(world, waters, basin, share));
                 continue;
             };
-            let known = rivers.iter().position(|(id, old, _)| *id == basin.entity && old == river).map(|at| rivers.swap_remove(at));
-            let known = known.unwrap_or_else(|| (basin.entity, river.clone(), river.stretches().collect()));
-            self.out.extend(flowing(world, basin, &known.2));
+            let known = rivers.iter().position(|old| old.entity == basin.entity && old.river == *river).map(|at| rivers.swap_remove(at));
+            let mut known = known.unwrap_or_else(|| Drawn::new(basin.entity, river));
+            let water = flowing(world, basin, &known.cuts);
+            known.foam = water.as_ref().map_or(0.0, |water| water.foam);
+            self.out.extend(water);
             self.rivers.push(known);
         }
+    }
+
+    /// The falls of all rivers: the river, the number there, how much foam that river has, and the fall.
+    pub fn falls(&self) -> impl Iterator<Item = (EntityId, usize, f32, &Fall)> {
+        self.rivers.iter().flat_map(|one| one.falls.iter().enumerate().map(|(number, fall)| (one.entity, number, one.foam, fall)))
     }
 }
 

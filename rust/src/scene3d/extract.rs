@@ -51,6 +51,7 @@ use visits::{Passed, Visits, is_listed, put};
 mod bones;
 mod breaking;
 mod crops;
+mod falls;
 mod flash;
 mod particles;
 mod places;
@@ -363,6 +364,7 @@ pub struct Extractor3D {
     soft_flashes: bool,
     waters: waters::Seen,
     splashes: splashes::Splashes,
+    falls: falls::Falls,
     tracks: tracks::Tracks,
     roofs: Roofs,
     terrains: terrains::Terrains,
@@ -755,6 +757,7 @@ impl Extractor3D {
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        self.falls.look(self.waters.falls(), camera, self.time, cut, &mut self.flows.out);
         self.dust.fly(world, self.time, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
