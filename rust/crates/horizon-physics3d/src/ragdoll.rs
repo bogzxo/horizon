@@ -107,6 +107,7 @@ const NEAR_GROUND: f32 = 0.1;
 const LATEST: f32 = 1.0;
 /// How well legs grip, against the rest of the figure. Thighs that lean stand by friction alone, up to the angle whose tangent
 /// it is. With 0.6 on legs as well somebody who fell over their knees stayed on them, with the hips 46 cm above the ground.
+/// Once nobody has to slide from their knees any more they grip like the rest.
 const GRIP: f32 = 0.25;
 /// Whoever lies over their knees slides down from them: between which heights of the hip above the knee the legs begin to
 /// stretch and do it as hard as they gave way, in lengths of a leg, and until how many seconds after the fall. A few models
@@ -325,6 +326,8 @@ pub struct Ragdoll {
     /// Whether somebody slides down from their knees. It is worked out before each step.
     #[serde(skip)]
     slides: bool,
+    /// The parts of the legs, as long as they grip less than the rest, see [`GRIP`].
+    slippery: u32,
     rest: Rest,
     /// Where the parts were before this step. Nobody needs it between two steps.
     #[serde(skip)]
@@ -491,6 +494,13 @@ impl Ragdoll {
             *reach = Some(Reach { part, wanted, strength, load: self.load(bodies, part) });
         }
         reaches
+    }
+
+    /// Whether a thigh still stands on its knee.
+    fn is_on_knees(&self, bodies: &RigidBodySet) -> bool {
+        let height = |part: u8| Some(bodies.get(self.parts.get(usize::from(part))?.body)?.translation().y);
+        let steep = |leg: &Leg| Some(height(leg.parts[0])? - height(leg.parts[1])? > STEEP[0] * leg.long);
+        self.legs.iter().flatten().any(|leg| steep(leg).unwrap_or(false))
     }
 
     /// How hard a leg stretches below somebody who lies over their knees: the trunk is down, the thigh stands on the knee, and
@@ -850,7 +860,8 @@ impl State {
         let shoulder = arms.iter().flatten().next().and_then(|arm: &Arm| place(arm.upper));
         let hip = legs.iter().flatten().next().and_then(|leg| place(leg.parts[0]));
         let was_up = shoulder.zip(hip).is_some_and(|(shoulder, hip)| shoulder.y - hip.y > 0.5 * shoulder.distance(hip));
-        let ragdoll = Ragdoll { parts, pair, arms, legs, was_up, carrier: setup.carrier, height, ..setup.muscles() };
+        let (carrier, slippery) = (setup.carrier, on_legs);
+        let ragdoll = Ragdoll { parts, pair, arms, legs, was_up, slippery, carrier, height, ..setup.muscles() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -963,7 +974,7 @@ impl State {
             let legs = self.ragdolls.get_mut(&id).into_iter().flat_map(|ragdoll| ragdoll.legs.iter_mut().zip(stand));
             legs.for_each(|(leg, stands)| *leg = leg.map(|leg| Leg { stands, ..leg }));
         }
-        let (joints, bodies) = (&mut self.sim.joints, &self.sim.bodies);
+        let (joints, bodies, colliders) = (&mut self.sim.joints, &self.sim.bodies, &mut self.sim.colliders);
         for ragdoll in self.ragdolls.values_mut() {
             ragdoll.were.clear();
             ragdoll.were.extend(ragdoll.parts.iter().filter_map(|part| bodies.get(part.body)).map(place));
@@ -985,6 +996,16 @@ impl State {
             let tone = if ragdoll.tone_fade > 0.0 { ragdoll.tone * (1.0 - before / ragdoll.tone_fade).max(0.0) } else { 0.0 };
             let (reaches, kneels) = (ragdoll.reach(bodies), ragdoll.kneel(bodies));
             ragdoll.slides = ragdoll.legs.iter().flatten().any(|leg| ragdoll.slides(bodies, leg).is_some());
+            // Changing one that sleeps would wake it, and it doesn't slide anywhere.
+            let moves = ragdoll.parts.first().and_then(|part| bodies.get(part.body)).is_some_and(|body| !body.is_sleeping());
+            if ragdoll.slippery != 0 && ragdoll.age > FLAT && moves && !ragdoll.is_on_knees(bodies) {
+                for (_, part) in ragdoll.parts.iter().enumerate().filter(|(at, _)| ragdoll.slippery >> at & 1 == 1) {
+                    if let Some(collider) = colliders.get_mut(part.collider) {
+                        collider.set_friction(collider.friction() / GRIP);
+                    }
+                }
+                ragdoll.slippery = 0;
+            }
             let mut gave = 0u128;
             if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
                 && let Some(joint) = joints.get_mut(pair.joint, true)
