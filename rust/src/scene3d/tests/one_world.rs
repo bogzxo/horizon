@@ -35,7 +35,12 @@ fn storm() -> Stage {
 }
 
 fn run(world: &mut World, ticks: u32) {
-    for tick in 0..ticks {
+    run_ticks(world, 0..ticks);
+}
+
+/// In the hundredth tick the wind turns and the rain eases off.
+fn run_ticks(world: &mut World, ticks: std::ops::Range<u32>) {
+    for tick in ticks {
         if tick == 100 {
             change(world, &Change { wind_direction: Some(80.0), rain: Some(0.1), ..Default::default() }, 2.0).unwrap();
         }
@@ -58,6 +63,20 @@ fn a_storm_over_a_pond_goes_the_same_way_every_time() {
     stage.world.restore(&start, &codecs).unwrap();
     run(&mut stage.world, 300);
     assert!(stage.world.snapshot(&codecs).unwrap() == end, "after going back it went another way");
+
+    // The same through what the history of a game keeps, also from a state that shares with the one before it what hasn't changed.
+    let mut room = vec![];
+    stage.world.restore(&start, &codecs).unwrap();
+    let first = stage.world.keep(&codecs, &mut room, None).unwrap();
+    run_ticks(&mut stage.world, 0..130);
+    let second = stage.world.keep(&codecs, &mut room, Some(&first)).unwrap();
+    run_ticks(&mut stage.world, 130..300);
+    assert!(stage.world.snapshot(&codecs).unwrap() == end, "keeping it changed something");
+    for (kept, tick) in [(&first, 0), (&second, 130), (&first, 0)] {
+        stage.world.go_back(kept, &codecs).unwrap();
+        run_ticks(&mut stage.world, tick..300);
+        assert!(stage.world.snapshot(&codecs).unwrap() == end, "from tick {tick} of the history it went another way");
+    }
 
     // From the beginning, with two views of it from places that move. What they see must not reach the game. It is the same
     // world, because each one has a number of its own that its snapshots name.
