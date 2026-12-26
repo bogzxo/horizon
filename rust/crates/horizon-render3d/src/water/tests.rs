@@ -397,7 +397,7 @@ fn a_post_stands_in_the_water() {
     });
 }
 
-/// Foam lies where the water is shallow. A post in deep water has none on it, though one sees the part just below the surface, and
+/// Foam lies where the water is shallow, and calm water only washes over what lies less than 2 cm below it. A post in deep water has none on it, though one sees the part just below the surface, and
 /// there is none behind the top of a wall either, where the way through the water ends before the wall on the screen.
 #[test]
 #[ignore = "needs a GPU"]
@@ -409,7 +409,7 @@ fn foam_lies_over_shallow_ground_and_not_on_a_post() {
             let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
             let dark = GpuMaterial { base_color: [0.1, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
             stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(1.0, 3.0, 1.0), dark);
-            stage.place(cube, Vec3::new(2.5, -0.55, 0.0), Quat::IDENTITY, Vec3::new(1.5, 1.0, 1.5), dark);
+            stage.place(cube, Vec3::new(2.5, -0.505, 0.0), Quat::IDENTITY, Vec3::new(1.5, 1.0, 1.5), dark);
             stage.place(cube, Vec3::new(-2.6, -1.2, 0.0), Quat::IDENTITY, Vec3::new(3.0, 3.0, 0.4), dark);
             stage.world.waters.push(Water { foam, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
             stage.settle(&rig);
@@ -422,13 +422,13 @@ fn foam_lies_over_shallow_ground_and_not_on_a_post() {
             let whiter = (foamy.hdr[pixel] - plain.hdr[pixel]).min_element();
             if p.x.abs() < 0.4 && (p.z - 0.5).abs() < 0.01 && (-0.3..-0.1).contains(&p.y) {
                 (on_post, counts[0]) = (on_post.max(whiter), counts[0] + 1);
-            } else if (p.x - 2.5).abs() < 0.5 && p.z.abs() < 0.5 && (p.y + 0.05).abs() < 0.01 {
+            } else if (p.x - 2.5).abs() < 0.5 && p.z.abs() < 0.5 && (p.y + 0.005).abs() < 0.002 {
                 (over_ground, counts[1]) = (over_ground.min(whiter), counts[1] + 1);
             } else if p.x < 1.0 && p.z < -5.0 {
                 (behind, counts[2]) = (behind.max(whiter), counts[2] + 1);
             }
         }
-        println!("{}: foam adds {on_post:.3} at most on the post, {over_ground:.3} at least over 5 cm and {behind:.3} at most behind them, {counts:?} pixels", rig.name);
+        println!("{}: foam adds {on_post:.3} at most on the post, {over_ground:.3} at least over 5 mm and {behind:.3} at most behind them, {counts:?} pixels", rig.name);
         assert!(counts.iter().all(|count| *count > 30), "{}: too little to see, {counts:?}", rig.name);
         assert!(over_ground > 0.2, "{}: no foam over shallow ground", rig.name);
         assert!(on_post < 0.02, "{}: the post is white", rig.name);
