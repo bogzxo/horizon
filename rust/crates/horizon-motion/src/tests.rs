@@ -847,7 +847,9 @@ fn rigify() -> ImportedModel {
         }
     });
     let places = at_rest(&rig.joints);
-    let mut nodes = vec![ImportedNode { name: "rig".into(), parent: None, transform: Affine3A::IDENTITY, mesh: None, skin: None }];
+    // Its mesh has a name for hips, and lies on the ground.
+    let node = |name: &str, parent| ImportedNode { name: name.into(), parent, transform: Affine3A::IDENTITY, mesh: None, skin: None };
+    let mut nodes = vec![node("rig", None), node("body.001", Some(0))];
     // Their places in the new list.
     let mut new = vec![];
     for (at, joint) in rig.joints.iter().enumerate() {
@@ -922,15 +924,16 @@ fn limbs_that_hang_beside_the_body_are_hung_on_it() {
         let (rests, moved) = (rests[*joint as usize].translation, moved[*joint as usize].translation);
         assert!((moved - rests).abs_diff_eq(Vec3::Y.into(), 1.0e-4), "{} stays behind", role.says());
     }
+    assert_eq!(after.joints[body.get(Role::Hips).unwrap()].name, "DEF-spine");
     assert_eq!(after.joints[body.get(Role::Head).unwrap()].name, "DEF-spine.005");
     assert_eq!(hang_together(&mut model), None, "there is nothing left to do");
 
-    // A clip for a person goes along the halves as well.
+    // A clip for a person goes along the halves as well. The feet aren't held, as that keeps a straight leg a little bent.
     let from = motion(person(USUAL, mixamo));
     let theirs = Body::of(&from.rig);
     let clip = clip(&from.rig, &theirs, 1.0, |_| Vec3::ZERO, swings);
     let to = motion(after);
-    let carried = carry_over(&from, &theirs, &clip, &to, &body, &Carry::default()).unwrap();
+    let carried = carry_over(&from, &theirs, &clip, &to, &body, &Carry { feet: false, ..Default::default() }).unwrap();
     for time in [0.0, 0.3, 0.8] {
         let (wanted, is) = (places(&from.rig, &clip, time), places(&to.rig, &carried, time));
         for role in Role::NEEDED.into_iter().chain(SIDES.map(Role::Hand)).chain([Role::Head]) {
@@ -979,6 +982,62 @@ fn who_goes_on_four_legs_gets_no_clip_for_two() {
     // Another horse is fine.
     let own_clip = self::clip(&horse.rig, &own, 1.0, |_| Vec3::ZERO, |_, _| Quat::IDENTITY);
     assert!(carry_over(&horse, &own, &own_clip, &horse, &own, &Carry::default()).is_ok());
+}
+
+/// The bones of a real horse. Only its back has names, its front legs are longer than its hind legs, and its ears mirror each
+/// other as well.
+#[test]
+fn a_horse_has_front_legs_and_no_ears_for_arms() {
+    let back = [[1.411, -0.722], [1.362, -0.326], [1.358, 0.034], [1.356, 0.48], [1.435, 0.64], [1.657, 0.737], [1.77, 0.924]];
+    let names = ["hips", "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "head"];
+    let mut all: Vec<(String, Option<usize>, Vec3)> = vec![];
+    for (at, ([y, z], name)) in back.into_iter().zip(names).enumerate() {
+        all.push((name.into(), at.checked_sub(1), Vec3::new(0.0, y, z)));
+    }
+    let hind = [[0.085, 1.4, -0.262], [0.185, 1.233, -0.595], [0.185, 0.901, -0.548], [0.19, 0.626, -0.746], [0.189, 0.178, -0.75], [0.189, 0.062, -0.665], [0.189, 0.059, -0.6]];
+    let front = [[0.097, 1.401, 0.146], [0.173, 1.064, 0.614], [0.15, 0.561, 0.529], [0.113, 0.171, 0.522], [0.114, 0.038, 0.56], [0.114, 0.029, 0.635]];
+    let ear = [[0.098, 1.959, 1.008], [0.104, 1.978, 1.017], [0.115, 2.025, 1.029]];
+    for (above, limb) in [(0, &hind[..]), (3, &front[..]), (6, &ear[..])] {
+        for side in [1.0, -1.0] {
+            for (number, at) in limb.iter().enumerate() {
+                let parent = if number == 0 { above } else { all.len() - 1 };
+                all.push((format!("bone_{}", all.len()), Some(parent), Vec3::from(*at) * Vec3::new(side, 1.0, 1.0)));
+            }
+        }
+    }
+    let joint = |(name, above, at): &(String, Option<usize>, Vec3)| Joint {
+        name: name.clone(),
+        parent: above.map(|above| above as u32),
+        rest: crate::placed(*at - above.map_or(Vec3::ZERO, |above| all[above].2)),
+    };
+    let rig = Rig { joints: all.iter().map(joint).collect(), ..Default::default() };
+    let body = Body::of(&rig);
+    let at = |role: Role| body.get(role).map(|joint| all[joint].2);
+    assert_eq!(body.missing(), vec![]);
+    assert_eq!([at(Role::UpperLeg(Side::Left)), at(Role::UpperArm(Side::Left))], [Some(hind[0].into()), Some(front[0].into())]);
+    assert!(body.has_four_legs(&rig) && body.front(&rig) == Some(Vec3::Z));
+}
+
+#[test]
+fn a_mesh_that_is_called_leg_is_no_shin() {
+    let mut rig = person(USUAL, |role| {
+        let of = |side: Side, what: &str| format!("{what}.{}", if side == Side::Left { "L" } else { "R" });
+        match role {
+            Role::UpperLeg(side) => of(side, "UpperLeg"),
+            Role::LowerLeg(side) => of(side, "LowerLeg"),
+            role => mixamo(role),
+        }
+    });
+    for side in ["L", "R"] {
+        let at = |name: String| rig.joints.iter().position(|joint| joint.name == name).unwrap();
+        let (thigh, shin) = (at(format!("UpperLeg.{side}")), at(format!("LowerLeg.{side}")));
+        rig.joints.iter_mut().for_each(|joint| joint.parent = joint.parent.map(|parent| parent + u32::from(parent as usize >= shin)));
+        rig.joints.insert(shin, Joint { name: format!("Leg.{side}"), parent: Some(thigh as u32), rest: Placement::IDENTITY });
+    }
+    let body = Body::of(&rig);
+    assert_eq!(body.missing(), vec![]);
+    let names = SIDES.map(|side| rig.joints[body.get(Role::LowerLeg(side)).unwrap()].name.as_str());
+    assert_eq!(names, ["LowerLeg.L", "LowerLeg.R"]);
 }
 
 /// What is known of real models: `HORIZON_MODELS` is a folder with any number of them, in folders of their own if somebody

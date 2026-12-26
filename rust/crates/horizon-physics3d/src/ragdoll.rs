@@ -88,7 +88,7 @@ const ROUND: f32 = 0.3;
 /// Somebody who falls holds out their arms after so many seconds.
 const REACTS: f32 = 0.1;
 /// How fast the trunk goes down when they begin to, and when they try as hard as they can, in metres a second.
-const DROPS: [f32; 2] = [0.4, 1.4];
+const DROPS: [f32; 2] = [0.3, 0.9];
 /// How far out to the side they hold them, against how far they reach to where the shoulders fall.
 const ASIDE: f32 = 0.6;
 /// Radians by which their elbows stay bent.
@@ -186,7 +186,7 @@ struct Link {
     /// Turns it to `held`, as seen from the parent.
     muscle: ImpulseJointHandle,
     held: Quat,
-    /// How hard that was in the last step. Less than 0 before the first one.
+    /// How hard that was in the last step, with its load. Less than 0 before the first one.
     pull: f32,
     limits: Limits,
     /// The middle of all that it can do as seen from the parent, and the same as seen from itself, with its axis along X.
@@ -200,6 +200,16 @@ struct Arm {
     fore: Option<u8>,
     /// Which way the two point, as seen from themselves.
     along: [Vec3; 2],
+}
+
+/// What an arm shall do in this step.
+#[derive(Clone, Copy, Debug)]
+struct Reach {
+    part: usize,
+    /// How it shall be turned as seen from its parent.
+    wanted: Quat,
+    /// See [`Ragdoll::load`].
+    load: f32,
 }
 
 /// What keeps two parts together that don't hang on one another.
@@ -372,7 +382,7 @@ impl Ragdoll {
     /// How the arms shall be turned as seen from their parents while it falls, by the number of the part, and how hard they
     /// try. They reach for where their shoulders are going, which is the ground on the side to which it falls. Once the
     /// trunk is down they are limp like everything else.
-    fn reach(&self, bodies: &RigidBodySet) -> ([Option<(usize, Quat)>; 4], f32) {
+    fn reach(&self, bodies: &RigidBodySet) -> ([Option<Reach>; 4], f32) {
         let mut reaches = [None; 4];
         let body = |part: u8| bodies.get(self.parts.get(usize::from(part))?.body);
         let shoulders = self.arms.map(|arm| body(arm?.upper).map(|body| vec3(body.translation())));
@@ -393,18 +403,45 @@ impl Ragdoll {
             let aside = shoulders[1 - number].map_or(Vec3::ZERO, |other| (shoulder - other).normalize_or_zero());
             let falls = vec3(above.velocity_at_point(vector(shoulder))).normalize_or(Vec3::NEG_Y);
             let points = (turn * arm.along[0]).normalize_or(Vec3::NEG_Y);
-            let to = points.lerp((falls + aside * ASIDE).normalize_or(points), share).normalize_or(points);
+            let to = (falls + aside * ASIDE).normalize_or(points);
             let wanted = above_turn.inverse() * Quat::from_rotation_arc(points, to) * turn;
-            reaches[number * 2] = Some((usize::from(arm.upper), wanted.normalize()));
+            let reach = |part: u8, wanted: Quat| {
+                let part = usize::from(part);
+                Some(Reach { part, wanted: wanted.normalize(), load: self.load(bodies, part) })
+            };
+            reaches[number * 2] = reach(arm.upper, wanted);
             let Some((fore, body)) = arm.fore.and_then(|fore| Some((fore, body(fore)?))) else { continue };
             // Opening an elbow turns the forearm about its hinge, so the hinge has nothing against it.
             let own = place(body).1;
             let forearm = (own * arm.along[1]).normalize_or(points);
             let bent = forearm.angle_between(points);
-            let opens = Quat::IDENTITY.slerp(Quat::from_rotation_arc(forearm, points), (1.0 - ELBOW / bent.max(ELBOW)) * share);
-            reaches[number * 2 + 1] = Some((usize::from(fore), (turn.inverse() * opens * own).normalize()));
+            let opens = Quat::IDENTITY.slerp(Quat::from_rotation_arc(forearm, points), 1.0 - ELBOW / bent.max(ELBOW));
+            reaches[number * 2 + 1] = reach(fore, turn.inverse() * opens * own);
         }
         (reaches, self.brace * share)
+    }
+
+    /// How many times as hard it is to turn a part about where it hangs, with everything that hangs on it, as rapier takes it
+    /// to be.
+    ///
+    /// A motor of rapier only knows the two parts that it sits between, and how hard each is to turn about its own middle. An
+    /// arm that is held out is many times as hard to turn as that. Without this the hands of somebody who falls were only 4 cm
+    /// closer to the ground than limp ones when the chest was down.
+    fn load(&self, bodies: &RigidBodySet, at: usize) -> f32 {
+        let body = |part: usize| bodies.get(self.parts.get(part)?.body);
+        let above = self.parts[at].parent.and_then(|parent| body(usize::from(parent)));
+        let (Some(own), Some(above)) = (body(at), above) else { return 1.0 };
+        let hard = |body: &RigidBody| vec3(body.mass_properties().local_mprops.principal_inertia()).max_element();
+        let from = vec3(own.translation());
+        let (mut hangs, mut whole) = (0u128, 0.0);
+        // A part always comes after the one it hangs on.
+        for (number, part) in self.parts.iter().enumerate().skip(at) {
+            let on_it = number == at || part.parent.is_some_and(|parent| hangs >> parent & 1 == 1);
+            let Some(body) = body(number).filter(|_| on_it) else { continue };
+            hangs |= 1 << number;
+            whole += hard(body) + body.mass() * vec3(body.center_of_mass()).distance_squared(from);
+        }
+        (whole / hard(own) + whole / hard(above)).clamp(1.0, 100.0)
     }
 
     /// Whether it is held where it lies, because it only rocks.
@@ -541,11 +578,11 @@ fn between([parent, part]: [Quat; 2], [middle, frame]: [Quat; 2]) -> [Quat; 2] {
     [(parent.inverse() * half * above).normalize(), (part.inverse() * half.inverse() * own).normalize()]
 }
 
-/// `strength` is from 0 to 1.
-fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32) {
+/// `strength` is from 0 to 1, and `load` is what [`Ragdoll::load`] says of the part if it has to get there in time.
+fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32, load: f32) {
     let pull = strength * PULL;
     for axis in TURNS {
-        joint.set_motor_position(axis, 0.0, pull * pull, pull * 2.0 + damping);
+        joint.set_motor_position(axis, 0.0, pull * pull * load, pull * 2.0 * load + damping);
     }
     // rapier takes a motor without any strength for one that nothing can move.
     if pull * 2.0 + damping < 1.0e-3 {
@@ -797,19 +834,21 @@ impl State {
                     }
                 }
                 let wanted = ragdoll.wanted.get(at).filter(|_| ragdoll.strength > 0.0).copied().unwrap_or(link.held);
-                // Whoever plays a clip while they fall knows better what the arms shall do.
-                let reach = reaches.iter().flatten().find(|(part, _)| *part == at).filter(|_| brace > ragdoll.strength);
-                let (wanted, strength) = match reach {
-                    Some((_, wanted)) => (*wanted, brace.max(tone)),
-                    None => (wanted, ragdoll.strength.max(tone)),
+                // Whoever plays a clip while they fall knows better what the arms shall do. And they hold on to the pose they
+                // had until they reach harder than that.
+                let reach = reaches.iter().flatten().find(|reach| reach.part == at);
+                let reach = reach.filter(|reach| brace > ragdoll.strength && brace * reach.load.sqrt() > tone);
+                let (wanted, strength, load) = match reach {
+                    Some(reach) => (reach.wanted, brace, reach.load),
+                    None => (wanted, ragdoll.strength.max(tone), 1.0),
                 };
                 let turned = wanted.angle_between(link.held) > 1.0e-3;
-                if (strength != link.pull || turned)
+                if (strength * load != link.pull || turned)
                     && let Some(joint) = joints.get_mut(link.muscle, true)
                 {
-                    (link.held, link.pull) = (wanted, strength);
+                    (link.held, link.pull) = (wanted, strength * load);
                     joint.data.local_frame1.rotation = pose(Vec3::ZERO, wanted).rotation;
-                    set_muscle(&mut joint.data, strength, ragdoll.damping);
+                    set_muscle(&mut joint.data, strength, ragdoll.damping, load);
                 }
             }
         }
