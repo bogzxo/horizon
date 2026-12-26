@@ -246,7 +246,8 @@ impl LayoutDocument {
             let node = &document.ast.nodes[id];
             let name = node.name.and_then(|name| name.text(source)).unwrap_or_default();
             let entries = match node.children.last() {
-                Some(&body) if matches!(name, "preview" | "design") => document.written(body),
+                Some(&body) if name == "preview" => document.written(body, None),
+                Some(&body) if name == "design" => document.written(body, Some(layouts::design())),
                 _ => wrong(node.span, format!("A layout has no '@{name}', only '@preview' and '@design'")),
             };
             let entries = entries.map_err(|stop| document.say(&stop))?;
@@ -297,14 +298,15 @@ impl LayoutDocument {
         format!("{}: {message}", place(self.ast.source(), at.start))
     }
 
-    /// The entries between the braces of an annotation, which nothing of the game is in.
-    fn written(&self, body: NodeId) -> Out<Vec<(String, Reading)>> {
+    /// The entries between the braces of an annotation, which nothing of the game is in. With `part` a plain name is a word
+    /// that its property takes, as in `fit: stretch`.
+    fn written(&self, body: NodeId, part: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let nothing = |_: &str| Err(String::new());
         let scope = Preview { document: self, files: &nothing };
         let mut problems = vec![];
         let mut eval =
             Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
-        eval.entries(body)
+        eval.entries(body, part)
     }
 }
 
@@ -658,7 +660,7 @@ impl<'a> Eval<'a> {
         })
     }
 
-    fn entries(&mut self, body: NodeId) -> Out<Vec<(String, Reading)>> {
+    fn entries(&mut self, body: NodeId, part: Option<&'static Part>) -> Out<Vec<(String, Reading)>> {
         let doc = self.doc;
         let mut entries = vec![];
         for &id in &doc.ast.nodes[body].children {
@@ -666,7 +668,8 @@ impl<'a> Eval<'a> {
             match (node.kind, node.children.last()) {
                 (N::Property, Some(&value)) => {
                     let name = self.entry_name(id);
-                    let value = self.eval(value, None)?;
+                    let property = part.and_then(|part| part.named(&name).ok());
+                    let value = self.eval(value, property)?;
                     entries.push((name, value));
                 }
                 (N::Flag, _) => entries.push((self.name(id).to_owned(), Reading::Bool(true))),
@@ -792,7 +795,7 @@ impl<'a> Eval<'a> {
                 Ok(Reading::Vector(lanes))
             }
             N::List => Ok(Reading::List(children.iter().map(|&child| self.eval(child, property)).collect::<Out<_>>()?)),
-            N::Object => Ok(Reading::Object(self.entries(*children.last().unwrap_or(&id))?)),
+            N::Object => Ok(Reading::Object(self.entries(*children.last().unwrap_or(&id), None)?)),
             N::Call => self.call(id),
             _ => wrong(at, format!("A layout can't work out '{}'", self.text(id))),
         }

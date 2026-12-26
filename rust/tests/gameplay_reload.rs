@@ -144,11 +144,22 @@ fn a_routine_that_waits_goes_on() {
     assert_eq!(game.walker("late"), 5.0);
 }
 
+/// The routine goes by the numbers of the classes, and a new class leaves those as they are.
+#[test]
+fn a_routine_goes_on_beside_a_new_class() {
+    let mut game = after(&[("component Health {", "class Extra { var x: int = 1; }\ncomponent Health {")]);
+    assert_eq!(game.walker("late"), 5.0);
+    assert_eq!(game.host.take_output(), "");
+}
+
 #[test]
 fn a_routine_that_can_not_go_on_leaves_the_game_running() {
-    // The new class takes the number of the first one, which the routine still goes by.
-    let mut game = after(&[("component Health {", "class Extra { var x: int = 1; }\ncomponent Health {")]);
-    assert_eq!(game.walker("late"), 0.0);
+    // The struct is gone, and nobody knows whether the routine would still make one.
+    let mut game = Game::new(&[("Game.hor", &format!("struct Extra {{ x: int }}\n{GAME}"))]);
+    game.steps(3);
+    game.save(&[("Game.hor", GAME)]).unwrap();
+    game.steps(3);
+    assert_eq!((game.walker("count"), game.walker("late")), (6.0, 0.0));
     let said = game.host.take_output();
     assert!(said.contains("has ended") && said.contains("V009"), "{said}");
 }

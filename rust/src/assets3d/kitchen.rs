@@ -26,7 +26,7 @@ use crate::blockout3d::shape;
 use crate::components3d::GroundPaint;
 use crate::desktop::PlatformPaths;
 use crate::render3d::LightStore;
-use crate::render3d::nanite::brick::{BRICK_VERSION, Holes};
+use crate::render3d::nanite::brick::{Holes, brick_version};
 use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
@@ -617,7 +617,7 @@ impl Kitchen {
         // The clips that it takes from other files. A part doesn't move.
         let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let record_file_of = |content: CookId| {
-            let key = Key::new(RECORD).cooker(options).number(BRICK_VERSION).part(name.as_bytes()).part(&content.0);
+            let key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(name.as_bytes()).part(&content.0);
             let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
@@ -1156,7 +1156,7 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through
     };
     let key = if has_bricks(mesh, options, seen_through) {
         let SeenThrough { holes, empty, glass: _ } = seen_through;
-        let key = holes.iter().fold(key.number(BRICK_VERSION), |key, HolesOf { slot, texture, cutout, uv_scale }| {
+        let key = holes.iter().fold(key.number(brick_version(options)), |key, HolesOf { slot, texture, cutout, uv_scale }| {
             let numbers = [*cutout, uv_scale.x, uv_scale.y].map(f32::to_bits);
             numbers.into_iter().fold(key.number((*slot).into()).part(&texture.id.0), Key::number)
         });

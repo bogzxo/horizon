@@ -215,7 +215,7 @@ fn the_surface_is_where_the_table_has_it() {
         stage.settle(&rig);
         stage.shoot(&rig);
         let depth = surface(&rig, &stage);
-        let (mut most, mut count, mut heights) = (0.0f32, 0, [f32::MAX, f32::MIN]);
+        let (mut near, mut most, mut count, mut heights) = (0.0f32, 0.0f32, 0, [f32::MAX, f32::MIN]);
         for (pixel, depth) in depth.iter().enumerate().filter(|(_, depth)| **depth > 0.0) {
             let p = place(&stage, pixel, *depth);
             if p.distance(eye) > 12.0 {
@@ -223,14 +223,19 @@ fn the_surface_is_where_the_table_has_it() {
             }
             let local = into_water(turn, p);
             let (_, height) = table.at_rest(Vec2::new(local.x, local.z), share);
-            most = most.max((local.y - height).abs());
+            let off = (local.y - height).abs();
+            most = most.max(off);
+            if p.distance(eye) < 7.0 {
+                near = near.max(off);
+            }
             heights = [heights[0].min(height), heights[1].max(height)];
             count += 1;
         }
-        println!("{}: {count} pixels from {heights:?}, off by {most:.4} m at most", rig.name);
+        println!("{}: {count} pixels from {heights:?}, off by {near:.4} m at most within 7 m and {most:.4} m within 12 m", rig.name);
         assert!(count > 5_000 && heights[1] - heights[0] > 0.2, "{}: too little to see", rig.name);
-        // A square is 0.25 m wide at rest, and a triangle leaves out what the table bends within it.
-        assert!(most < 0.02, "{}: off by {most} m", rig.name);
+        // A triangle leaves out what the table bends within it. Near the eye a square is 0.25 m wide at rest, and by calculation the
+        // mesh of these waves is off by 1.0 cm there. From 8 m on it is 0.5 m wide, and off by 3.3 cm.
+        assert!(near > 0.0 && near < 0.012 && most < 0.035, "{}: off by {near} m close by and {most} m further away", rig.name);
     });
 }
 
@@ -302,8 +307,13 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
                 reach.push(far);
             }
         }
-        assert!(reach[0] > 0.2 && reach[0] < 1.6 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
-        assert!((1.0..3.5).contains(&reach[3]), "{}: {reach:?}", rig.name);
+        // What falls in presses the surface down as far as three times its size. From there a ring goes on by 1.4 m in a second, and a
+        // cell of 0.125 m or two may lean beside it.
+        let end = |seconds: f32| 3.0 * 0.4 + 1.4 * seconds + 2.0 * 0.125;
+        assert!(reach[0] > 0.2 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
+        assert!((1..).zip(&reach).all(|(quarter, far)| *far < end(quarter as f32 * 0.25)), "{}: {reach:?} is too far", rig.name);
+        let fast = (reach[3] - reach[0]) / 0.75;
+        assert!((1.1..1.5).contains(&fast), "{}: {fast} m a second", rig.name);
         for frame in 61..=600 {
             go_on(1.02 + f64::from(frame) / 60.0, vec![]);
         }
@@ -371,7 +381,8 @@ fn a_post_stands_in_the_water() {
             let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
             stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(1.0, 3.0, 1.0), red);
             if with {
-                stage.world.waters.push(Water { foam: 0.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+                // Water that one sees 5 m into would take nearly all of the red on the 4 m down and back.
+                stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
             }
             stage.settle(&rig);
             stage.shoot(&rig)
@@ -424,6 +435,7 @@ fn smoke_before_the_water_lies_over_it() {
         let changed = |hdr: &[Vec3]| hdr.iter().zip(&none).filter(|(a, b)| (**a - **b).abs().max_element() > 0.05).count();
         let [above, below] = [0.8, -2.0].map(|height| changed(&shoot(Some(height))));
         println!("{}: smoke above changes {above} pixels, below {below}", rig.name);
-        assert!(above > 500 && below * 20 < above, "{}", rig.name);
+        // After a second it is about half a metre wide and 0.7 m high, and a pixel is 5 cm wide there.
+        assert!(above > 140 && below * 20 < above, "{}", rig.name);
     });
 }

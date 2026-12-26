@@ -3,6 +3,7 @@ name = "horizon-ui"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 hidl-syntax = { path = "../../../../hidl/rust/crates/hidl-syntax" }

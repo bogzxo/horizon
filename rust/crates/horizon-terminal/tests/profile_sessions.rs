@@ -354,7 +354,7 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
     assert_eq!("Mine", menu[0].label);
     assert_eq!("terminal-cmd", menu[0].icon);
     assert_eq!("mine", menu[0].id);
-    assert_eq!("symbol-namespace", menu.last().unwrap().icon);
+    assert_eq!("terminal", menu.last().unwrap().icon, "the one a profile has that names none");
 }
 
 // ----- Looking at the real machine, which only ever runs what a program asks ----------------------------------------------

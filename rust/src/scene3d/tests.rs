@@ -1169,23 +1169,29 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     // With a picture it goes on once nothing is lacking in it, or some seconds after the last thing was loaded.
     let mut start = StartWithRenderer3D::default();
     let (some, none) = ((3, 5), (0, 0));
-    assert!(start.waits(false, some, 0, false, 10.0) && start.waits(true, some, 0, false, 25.0));
-    assert!(start.waits(true, none, 7, false, 4.0) && start.waits(true, none, 7, false, 9.0));
-    assert!(!start.clone().waits(true, none, 7, true, 0.1) && !start.clone().waits(true, none, 7, false, 4.0));
+    assert!(start.waits(false, some, 0, false, false, 10.0) && start.waits(true, some, 0, false, false, 25.0));
+    assert!(start.waits(true, none, 7, false, false, 4.0) && start.waits(true, none, 7, false, false, 9.0));
+    assert!(!start.clone().waits(true, none, 7, true, false, 0.1) && !start.clone().waits(true, none, 7, false, false, 4.0));
     // More pages of geometry are a reason to wait on, but not those that only take the place of others.
-    assert!(!start.clone().waits(true, none, 6, false, 4.0) && start.waits(true, none, 8, false, 4.0));
-    assert!(start.waits(true, none, 7, false, 9.0) && !start.waits(true, none, 8, false, 4.0));
+    assert!(!start.clone().waits(true, none, 6, false, false, 4.0) && start.waits(true, none, 8, false, false, 4.0));
+    assert!(start.waits(true, none, 7, false, false, 9.0) && !start.waits(true, none, 8, false, false, 4.0));
 
     // However slow a computer is, it is waited for as long as something still arrives.
     let mut slow = StartWithRenderer3D::default();
-    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0)));
-    assert!(slow.waits(true, (1, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0));
-    assert!(!slow.waits(true, (1, 5), 0, false, 2.0));
+    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), 0, false, false, StartWithRenderer3D::LONGEST - 1.0)));
+    assert!(slow.waits(true, (1, 5), 0, false, false, StartWithRenderer3D::LONGEST - 1.0));
+    assert!(!slow.waits(true, (1, 5), 0, false, false, 2.0));
+    // While a worker is busy, no news is no reason to start without a large tree. One that hangs doesn't hold the game for ever,
+    // and neither does a computer that can't draw.
+    let mut cooks = StartWithRenderer3D::default();
+    assert!((0..14).all(|_| cooks.waits(true, (1, 0), 0, false, true, StartWithRenderer3D::LONGEST)));
+    assert!(!cooks.clone().waits(true, (1, 0), 0, false, false, 1.0) && !cooks.clone().waits(false, (1, 0), 0, false, true, 1.0));
+    assert!(!cooks.waits(true, (1, 0), 0, false, true, 3.0 * StartWithRenderer3D::LONGEST));
 
     // Who waits for longer reads what for.
     let mut told = StartWithRenderer3D::default();
     let mut after = |drawn, left| {
-        told.waits(drawn, left, 0, false, 1.0);
+        told.waits(drawn, left, 0, false, false, 1.0);
         told.says().unwrap_or_default()
     };
     assert_eq!(after(false, none), "");
@@ -1194,6 +1200,16 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert_eq!(after(true, (4, 9)), "Loading models, 8 of 12");
     assert_eq!(after(true, (0, 2)), "Loading textures, 7 of 9");
     assert_eq!(after(true, none), "Almost there");
+    // Nothing is said about cooking before a model takes longer than reading a cooked one does. From then on it stays.
+    let mut told = StartWithRenderer3D::default();
+    let mut after = |left, works| {
+        told.waits(true, left, 0, false, works, 2.5);
+        told.says().unwrap_or_default()
+    };
+    assert_eq!([after((3, 0), true), after((3, 0), true)], ["Loading models, 0 of 3"; 2]);
+    assert_eq!(after((3, 0), true), "Preparing models, 0 of 3. The first start takes the longest.");
+    assert_eq!(after((1, 0), true), "Preparing models, 2 of 3. The first start takes the longest.");
+    assert_eq!(after((0, 4), true), "Loading textures, 0 of 4");
 
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());

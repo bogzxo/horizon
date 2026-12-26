@@ -247,7 +247,7 @@ impl Post {
             curve: curve(environment.tone_map) as u32,
             ev100: settings.exposure_ev100,
             memory: settings.taa_memory.into(),
-            pad: 0,
+            bolt: ctx.world.bolt.as_ref().is_some_and(|bolt| bolt.light > 0.0).into(),
             white: white::balance(settings.white_temperature, settings.white_tint)
                 .to_cols_array_2d()
                 .map(|[r, g, b]| [r, g, b, 0.0]),

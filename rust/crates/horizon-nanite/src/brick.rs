@@ -33,11 +33,14 @@ use crate::cluster::morton;
 use crate::dag::{collect, enclose};
 use crate::format::parents_of;
 use crate::gpu::{
-    CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS,
-    bvh_leaf,
+    CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_SWAYS, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS,
+    ROOM_SHIFT, SWAY_SHIFT, bvh_leaf,
 };
 pub use crate::payload::BRICK_TRIANGLES;
-use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
+use crate::payload::{
+    ClusterReader, GRID_MAX, PayloadTriangle, PayloadVertex, SwayWord, brick_cluster_words, read_sway_word, sway_word, vertex_layout,
+    write_cluster,
+};
 use crate::{CookError, CookOptions, Jobs, NaniteMesh, ROOT_ERROR};
 
 /// Bricks of a cluster. Each takes 4 of its 64 vertices.
@@ -162,8 +165,14 @@ struct Level {
     bricks: Vec<Brick>,
 }
 
-/// Raise it when other bricks are made of the same mesh, so that caches make theirs anew.
-pub const BRICK_VERSION: u32 = 11;
+/// Raise both when other bricks are made of the same mesh, so that caches make theirs anew, or only that of plants when nothing else
+/// changes. A plant is what is cooked with a [`crate::PlantSway`].
+const BRICK_VERSION: u32 = 11;
+const PLANT_BRICK_VERSION: u32 = 12;
+/// What caches put into the names of meshes that are cooked with these options.
+pub fn brick_version(options: &CookOptions) -> u32 {
+    if options.plant.is_some() { PLANT_BRICK_VERSION } else { BRICK_VERSION }
+}
 /// Slots from this one on don't fit beside others in a brick, so it has a single one then.
 const MIXED_SLOTS: u8 = 16;
 
@@ -1139,14 +1148,109 @@ fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers) -> 
     Ok(bricks)
 }
 
+/// How the wind moves the bricks of a plant: as it moves the triangles they stand for, but each brick as a whole, so its cells stay on
+/// their grid. Leaves don't flutter in it, because at that distance the way they go is less than a pixel.
+struct Winds {
+    /// All places of the finest triangles, in the space of the mesh, with their words.
+    places: Vec<(Vec3, u32)>,
+    /// What the stem weighs in each slice of the height. It depends on the height alone, and so no brick of a trunk comes off the next.
+    stems: [f32; Self::SLICES],
+    low: f32,
+    height: f32,
+}
+
+impl Winds {
+    const SLICES: usize = 64;
+    /// Rounds in which a brick without a place of its own asks the ones beside it. Bark has long triangles.
+    const ROUNDS: usize = 12;
+
+    fn of(cooked: &NaniteMesh) -> Option<Self> {
+        (cooked.header.flags & CLUSTER_SWAYS != 0).then_some(())?;
+        let (low, high) = (cooked.header.bounds_min[1], cooked.header.bounds_max[1]);
+        let mut own = Self { places: vec![], stems: [0.0; Self::SLICES], low, height: (high - low).max(f32::MIN_POSITIVE) };
+        for (id, header) in cooked.clusters.iter().enumerate().filter(|(_, c)| c.self_error <= 0.0) {
+            let Some(cluster) = ClusterReader::new(cooked.cluster_words(id as u32), header) else { continue };
+            own.places.extend((0..cluster.vertex_count()).filter_map(|v| Some((cluster.position(v), cluster.sway(v)?))));
+        }
+        let mut sums = [(0.0f32, 0.0f32); Self::SLICES];
+        for (at, word) in &own.places {
+            let sum = &mut sums[(own.slice(at.y) as usize).min(Self::SLICES - 1)];
+            *sum = (sum.0 + read_sway_word(*word).stem as f32, sum.1 + 1.0);
+        }
+        // A slice without a place has the stem of what is between the ones below and above.
+        let known: Vec<(usize, f32)> =
+            sums.iter().enumerate().filter(|(_, sum)| sum.1 > 0.0).map(|(slice, sum)| (slice, sum.0 / sum.1)).collect();
+        for (slice, stem) in own.stems.iter_mut().enumerate() {
+            let after = known.partition_point(|(at, _)| *at < slice);
+            *stem = match (after.checked_sub(1).and_then(|at| known.get(at)), known.get(after)) {
+                (Some(below), Some(above)) => {
+                    below.1 + (above.1 - below.1) * (slice - below.0) as f32 / (above.0 - below.0) as f32
+                }
+                (one, other) => one.or(other).map_or(0.0, |(_, stem)| *stem),
+            };
+        }
+        Some(own)
+    }
+
+    fn slice(&self, y: f32) -> f32 {
+        ((y - self.low) / self.height).clamp(0.0, 1.0) * Self::SLICES as f32
+    }
+
+    fn stem(&self, y: f32) -> u32 {
+        let at = (self.slice(y) - 0.5).clamp(0.0, Self::SLICES as f32 - 1.0);
+        let (below, above) = (self.stems[at as usize], self.stems[(at as usize + 1).min(Self::SLICES - 1)]);
+        (below + (above - below) * at.fract()).round() as u32
+    }
+
+    /// The word of each brick of a level, whose lattice starts at `lo`.
+    fn words(&self, level: &Level, lo: Vec3) -> Vec<u32> {
+        let bricks = &level.bricks;
+        let numbers: FxHashMap<IVec3, usize> = bricks.iter().enumerate().map(|(number, brick)| (brick.at, number)).collect();
+        let middles: Vec<Vec3> = bricks.iter().map(|brick| brick.sum.place / brick.sum.area).collect();
+        // That of the place nearest to the middle of its surface.
+        let mut found: Vec<Option<(f32, u32)>> = vec![None; bricks.len()];
+        for (at, word) in &self.places {
+            let Some(number) = numbers.get(&((at - lo) / (level.cell * 4.0)).floor().as_ivec3()) else { continue };
+            let away = at.distance_squared(middles[*number]);
+            if found[*number].is_none_or(|(before, _)| away < before) {
+                found[*number] = Some((away, *word));
+            }
+        }
+        for _ in 0..Self::ROUNDS {
+            let empty: Vec<usize> = (0..bricks.len()).filter(|number| found[*number].is_none()).collect();
+            if empty.is_empty() {
+                break;
+            }
+            let beside = |number: usize| {
+                let places = (0..27).map(|i| bricks[number].at + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1);
+                let known = places.filter_map(|at| numbers.get(&at)).filter_map(|other| Some((*other, found[*other]?.1)));
+                let away = |other: usize| middles[other].distance_squared(middles[number]);
+                known.map(|(other, word)| (away(other), word)).min_by(|a, b| a.0.total_cmp(&b.0))
+            };
+            let more: Vec<_> = empty.iter().map(|number| beside(*number)).collect();
+            for (number, more) in empty.into_iter().zip(more) {
+                found[number] = more;
+            }
+        }
+        let word = |(middle, found): (&Vec3, Option<(f32, u32)>)| {
+            let SwayWord { branch, branch_phase, .. } = found.map_or(SwayWord::default(), |(_, word)| read_sway_word(word));
+            sway_word(SwayWord { stem: self.stem(middle.y), branch, branch_phase, ..SwayWord::default() })
+        };
+        middles.iter().zip(found).map(word).collect()
+    }
+}
+
 /// A cluster of bricks that has no page yet.
 struct Made {
     header: GpuClusterHeader,
     words: Vec<u32>,
 }
 
-fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made {
+/// `winds` has a wind word for each brick, or nothing for what doesn't sway.
+fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], winds: &[u32], colors: bool) -> Made {
     let header = &cooked.header;
+    let sway = if winds.is_empty() { 0 } else { header.flags & (CLUSTER_SWAYS | 31 << SWAY_SHIFT | 31 << ROOM_SHIFT) };
+    let layout = vertex_layout(colors, sway != 0) | sway;
     let (lo, hi) = (Vec3::from(header.bounds_min), Vec3::from(header.bounds_max));
     let (grid_origin, step) = (Vec3::from(header.grid_origin), header.grid_step);
     let snap = |at: Vec3| ((at - grid_origin) / step).round().clamp(Vec3::ZERO, Vec3::splat(GRID_MAX as f32));
@@ -1170,7 +1274,8 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         }
     }
     let mut words = vec![];
-    write_cluster(header.grid_origin, step, &vertices, &triangles, vertex_layout(colors, false), &[], &mut words);
+    let last: Vec<u32> = winds.iter().flat_map(|word| [*word; LOOKS]).collect();
+    write_cluster(header.grid_origin, step, &vertices, &triangles, layout, &last, &mut words);
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
@@ -1180,7 +1285,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         let density = u32::from(half::f16::from_f32(brick.density).to_bits());
         words.extend([brick.cells as u32, (brick.cells >> 32) as u32, place, density | slots]);
     }
-    debug_assert_eq!(words.len(), brick_cluster_words(bricks.len(), vertex_layout(colors, false) & 255));
+    debug_assert_eq!(words.len(), brick_cluster_words(bricks.len(), layout & 255));
 
     // The cells of the border reach out of the mesh by less than a pixel, which no test has to know.
     let boxes = bricks.iter().map(|brick| {
@@ -1196,7 +1301,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
             // Seen from every side.
             cone: [0, 0, 0, 127],
             counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],
-            layout_bits: vertex_layout(colors, false) | CLUSTER_BRICKS,
+            layout_bits: layout | CLUSTER_BRICKS,
             child_page: NONE,
             ..Zeroable::zeroed()
         },
@@ -1250,6 +1355,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
     });
     let sphere = enclose(&below.chain([bounds]).collect::<Vec<_>>());
 
+    let winds = Winds::of(&cooked);
     // The bricks, coarsest first, on the first pages.
     let mut clusters: Vec<GpuClusterHeader> = vec![];
     let mut page_data: Vec<u32> = vec![];
@@ -1260,8 +1366,11 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
         let start = clusters.len();
         let parent_error = if number == 0 { ROOT_ERROR } else { levels[number - 1].cell };
         let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { CLUSTER_NEAR_FADES };
-        for bricks in level.bricks.chunks(BRICKS * SET) {
-            let made: Vec<Made> = bricks.chunks(BRICKS).map(|b| make(&cooked, level.cell, b, colors)).collect();
+        let words = winds.as_ref().map_or(vec![], |winds| winds.words(level, cooked.header.bounds_min.into()));
+        for (set, bricks) in level.bricks.chunks(BRICKS * SET).enumerate() {
+            let own = |at: usize| words.chunks(BRICKS).nth(set * SET + at).unwrap_or_default();
+            let made: Vec<Made> =
+                bricks.chunks(BRICKS).enumerate().map(|(at, b)| make(&cooked, level.cell, b, own(at), colors)).collect();
             let size: usize = made.iter().map(|m| m.words.len()).sum();
             if used[used.len() - 1] + size > PAGE_WORDS as usize {
                 page_data.resize(used.len() * PAGE_WORDS as usize, 0);
@@ -1512,6 +1621,48 @@ mod tests {
             assert!(!mesh.cut(camera, near, scale, &|page| page == 0).is_empty());
         }
         assert!(finest < 0.1, "{finest}");
+    }
+
+    /// Bricks lean as the triangles they stand for: each as a whole, more the higher it is, and those of a trunk all alike.
+    #[test]
+    fn bricks_of_a_tree_lean_in_the_wind() {
+        let source = Arc::new(bush(12_000));
+        let [still, tree] = [None, Some(crate::PlantKind::Tree.into())].map(|plant| {
+            let options = CookOptions { plant, last_bricks: true, ..CookOptions::default() };
+            let plain = cook(&source, &options, &SerialJobs).unwrap();
+            far(&source, plain, Arc::new(|_, _| true), &options, &SerialJobs).unwrap()
+        });
+        let bricks = |mesh: &NaniteMesh| -> Vec<(u32, GpuClusterHeader)> {
+            (0u32..).zip(mesh.clusters.iter().copied()).filter(|(_, c)| c.layout_bits & CLUSTER_BRICKS != 0).collect()
+        };
+        assert!(bricks(&still).iter().all(|(_, c)| c.layout_bits & CLUSTER_SWAYS == 0));
+        assert_eq!(bricks(&still).len(), bricks(&tree).len());
+        let (low, high) = (tree.header.bounds_min[1], tree.header.bounds_max[1]);
+        let stem_of = |id: u32, c: &GpuClusterHeader| {
+            let cluster = ClusterReader::new(tree.cluster_words(id), c).unwrap();
+            (0..cluster.vertex_count()).map(|v| read_sway_word(cluster.sway(v).unwrap()).stem).max().unwrap()
+        };
+        let top = (0u32..).zip(&tree.clusters).filter(|(_, c)| c.self_error <= 0.0).map(|(id, c)| stem_of(id, c)).max().unwrap() as f32;
+        assert!(top > 50.0, "{top}");
+        let mut branches = 0;
+        for (id, header) in bricks(&tree) {
+            // The culling makes room for the wind by these.
+            assert_eq!(header.layout_bits & tree.header.flags, tree.header.flags);
+            let cluster = ClusterReader::new(tree.cluster_words(id), &header).unwrap();
+            for vertices in (0..cluster.vertex_count()).collect::<Vec<_>>().chunks(LOOKS) {
+                let word = cluster.sway(vertices[0]).unwrap();
+                assert!(vertices.iter().all(|v| cluster.sway(*v) == Some(word)), "a brick moves as a whole");
+                let SwayWord { stem, branch, leaf, .. } = read_sway_word(word);
+                let up = (cluster.position(vertices[0]).y - low) / (high - low);
+                // The middle of a brick is up to four cells from its corners.
+                let room = 4.0 * header.self_error / (high - low);
+                let [least, most] = [up - room, up + room].map(|up| up.clamp(0.0, 1.0).powi(2) * top);
+                assert!((least - 3.0..most + 3.0).contains(&(stem as f32)), "{stem} at {up}, cells of {} m", header.self_error);
+                assert_eq!(leaf, 0);
+                branches += u32::from(branch > 0);
+            }
+        }
+        assert!(branches > 0, "branches swing too");
     }
 
     /// Close by nothing changes, and from far away a few bricks are left.

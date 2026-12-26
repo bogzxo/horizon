@@ -24,6 +24,8 @@ mod commands;
 pub mod cover;
 pub mod cull;
 pub mod debug;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod every_shader;
 pub mod fog;
 pub mod frame;
 mod forecast;
@@ -34,6 +36,8 @@ pub mod grass;
 pub mod particles;
 mod inputs;
 mod late;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod left_out;
 mod nearest;
 pub mod light;
 pub mod material;
