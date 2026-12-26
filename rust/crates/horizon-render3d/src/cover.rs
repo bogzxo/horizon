@@ -13,6 +13,7 @@
 //! would be one for what lies beside it. Water is level and needs no such margin, so a bed is dry a hand's breadth below the surface.
 
 use std::collections::VecDeque;
+use std::sync::LazyLock;
 
 use glam::{IVec2, Vec2, Vec3};
 
@@ -31,6 +32,23 @@ const BELOW: f32 = 0.3;
 const SOFT: f32 = 0.3;
 /// Metres below the surface of a water over which it gets dry.
 const WATER: f32 = 0.1;
+
+/// So many cells that begin to wait at once are put in order. With fewer all are asked about within half a second.
+const LARGE: usize = 3_000;
+
+/// All cells by level, as steps from the lowest one of it, in the order in which they are asked about when nothing is known.
+static NEAREST: LazyLock<Vec<(usize, IVec2)>> = LazyLock::new(|| {
+    let side = SIDE as i32;
+    let turn = |(level, from): &(usize, IVec2)| {
+        let away = (*from * 2 + 1 - side).abs().max_element();
+        // The coarser level is there for what the finer one doesn't reach, so its middle comes last.
+        if *level == 1 && away < side / 6 { 4 * side } else { away + *level as i32 * side / 4 }
+    };
+    let of = |level: usize| (0..side * side).map(move |at| (level, IVec2::new(at % side, at / side)));
+    let mut cells: Vec<(usize, IVec2)> = (0..LEVELS).flat_map(of).collect();
+    cells.sort_by_key(turn);
+    cells
+});
 
 /// What lies highest in a cell, in metres of the world, and [`UNKNOWN`] for what isn't there. A texel of the map.
 #[repr(C)]
@@ -158,27 +176,24 @@ impl Cover {
     /// After a jump of the camera, and at the start.
     fn ask_all(&mut self) {
         self.heights.fill(Above::default());
-        self.asks.clear();
-        self.waits.fill(false);
+        self.waits.fill(true);
+        self.nearest_first();
+    }
+
+    /// Puts all cells that wait in the order of [`NEAREST`].
+    fn nearest_first(&mut self) {
         let Some(first) = self.first else { return };
-        let mut cells: Vec<(i32, Cell)> = vec![];
-        for (level, first) in first.into_iter().enumerate() {
-            for at in 0..(SIDE * SIDE) as i32 {
-                let from = IVec2::new(at % SIDE as i32, at / SIDE as i32);
-                let away = (from * 2 + 1 - SIDE as i32).abs().max_element();
-                // The coarser level is there for what the finer one doesn't reach, so its middle comes last.
-                let turn = if level == 1 && away < SIDE as i32 / 6 { 4 * SIDE as i32 } else { away + level as i32 * SIDE as i32 / 4 };
-                cells.push((turn, Cell { level, number: first + from }));
-            }
-        }
-        cells.sort_by_key(|(turn, _)| *turn);
-        cells.into_iter().for_each(|(_, cell)| self.ask(cell));
+        self.asks.clear();
+        let places = NEAREST.iter().map(|(level, from)| Cell { level: *level, number: first[*level] + *from }.at());
+        self.asks.extend(places.filter(|at| self.waits[*at]).map(|at| at as u32));
     }
 
     /// Something changed between these corners, along X and Z. Its cells keep what they have until they are asked about again, so
-    /// that nothing under a roof gets wet for a moment.
+    /// that nothing under a roof gets wet for a moment. After a large change, such as the ground of a scene that has just been
+    /// loaded, the nearest come first again.
     pub fn changed(&mut self, low: Vec2, high: Vec2) {
         let Some(first) = self.first else { return };
+        let before = self.asks.len();
         for (level, first) in first.into_iter().enumerate() {
             let last = first + (SIDE as i32 - 1);
             let from = (low / CELLS[level]).floor().as_ivec2().max(first);
@@ -186,6 +201,9 @@ impl Cover {
             for y in from.y..=to.y {
                 (from.x..=to.x).for_each(|x| self.ask(Cell { level, number: IVec2::new(x, y) }));
             }
+        }
+        if self.asks.len() - before > LARGE {
+            self.nearest_first();
         }
     }
 
@@ -372,6 +390,13 @@ mod tests {
         let asked: Vec<Cell> = std::iter::from_fn(|| cover.next_cell()).collect();
         assert_eq!(asked.iter().filter(|cell| cell.level == 0).count(), 9);
         assert_eq!(asked.iter().filter(|cell| cell.level == 1).count(), 2);
+
+        // The ground of a scene comes a few frames after its camera, when some cells have been asked about already.
+        cover.changed(Vec2::MIN, Vec2::MAX);
+        assert_eq!(cover.waiting(), LEVELS * SIDE * SIDE);
+        let near: Vec<Cell> = std::iter::from_fn(|| cover.next_cell()).take(1_000).collect();
+        assert!(near.iter().all(|cell| cell.place().abs().max_element() < 9.0), "far cells come before near ones");
+        assert_eq!(cover.open(Vec3::new(7.0, 0.0, 0.5)), 0.0, "it keeps what it knows");
 
         let there = Vec2::new(-5_000.25, 900.0);
         cover.follow(there);
