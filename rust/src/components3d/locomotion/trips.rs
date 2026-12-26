@@ -13,9 +13,9 @@ use crate::components3d::{Animator3D, Poses};
 use crate::physics3d::{Filter, Physics3D, RigidBody3D};
 use crate::scene::{EntityId, World};
 
-/// Where the ball of the foot is in front of the ankle and below it, in lengths of a leg. To the side and behind there is less of
-/// a foot.
-const BALL: [f32; 2] = [0.17, 0.05];
+/// Where the toes are in front of the ankle and above the sole, in lengths of a leg. To the side and behind there is less of a
+/// foot.
+const TOES: [f32; 2] = [0.17, 0.02];
 /// How fast somebody goes who trips over anything, and who no longer walks. In lengths of a leg while the body topples, which is
 /// 2.6 m/s for a grown person.
 pub(super) const SLOWEST: f32 = 0.3;
@@ -26,12 +26,14 @@ const SPRINTS: f32 = 2.1;
 const ASIDE: f32 = 0.7;
 /// Seconds after which a new way is no longer new.
 const USED_TO: f32 = 0.3;
-/// How much faster than the body a foot goes that is on its way.
-const SWINGS: f32 = 1.25;
+/// How fast a foot goes that is on its way, as a part of the speed of the body. One that carries stands still, or slides a little.
+/// Whoever runs lifts their feet so high that they get caught only while they come down, and then a foot goes no faster than the
+/// body.
+const SWINGS: f32 = 0.5;
 /// The normal of what a foot runs against points up by less than this.
 const STEEP: f32 = 0.5;
-/// How high above the ground something is that a foot can get caught on, and how much higher than the ball of the foot it has to
-/// be. In lengths of a leg.
+/// How high above the ground something is that a foot can get caught on, and how much higher than the toes it has to be. In
+/// lengths of a leg.
 const HIGH: [f32; 2] = [0.06, 0.5];
 const CLEARS: f32 = 0.04;
 /// How far behind an edge and before it one looks whether there are more of them, as on stairs, and how high those are. In the
@@ -68,12 +70,12 @@ pub(super) struct Meets {
 }
 
 impl Toes {
-    /// Looks along the way of both feet in this tick. `heavy` is what the body weighs, in kilograms, and `sees` whether somebody
-    /// steps over what has been there all along.
+    /// Looks along the way of both feet in this tick. `heavy` is what the body weighs, in kilograms, `low` how many metres the sole
+    /// is below the ankle, and `sees` whether somebody steps over what has been there all along.
     pub fn go_on(
         &mut self,
         world: &World,
-        (id, body, stature, heavy): (EntityId, &Body, &Stature, f32),
+        (id, body, stature, [heavy, low]): (EntityId, &Body, &Stature, [f32; 2]),
         ankles: [Vec3; 2],
         (velocity, sees): (Vec2, bool),
         dt: f32,
@@ -83,7 +85,7 @@ impl Toes {
         let before = self.0.replace(ankles)?.map(|ankle| ankle + platform);
         let (way, speed, leg) = (velocity.normalize_or_zero(), velocity.length(), stature.leg);
         let physics = world.resources.get::<Physics3D>()?;
-        let ball = along(way) * BALL[0] * (0.7 + 0.3 * way.dot(body.front)) * leg - Vec3::Y * BALL[1] * leg;
+        let toes = along(way) * TOES[0] * (0.7 + 0.3 * way.dot(body.front)) * leg - Vec3::Y * (low - TOES[1] * leg).max(0.0);
         let ground = body.at.y;
         let filter = Filter { exclude: Some(id), ..Default::default() };
         (0..2).find_map(|foot| {
@@ -92,7 +94,7 @@ impl Toes {
             if dt <= 0.0 || went.dot(way) < speed * SWINGS * dt || went.length() > 0.5 * leg {
                 return None;
             }
-            let hit = physics.raycast(before[foot] + ball, along(went), went.length() + 0.03 * leg, filter)?;
+            let hit = physics.raycast(before[foot] + toes, along(went), went.length() + 0.03 * leg, filter)?;
             if hit.distance <= 0.0 || hit.normal.y > STEEP {
                 return None;
             }

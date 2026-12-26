@@ -16,9 +16,9 @@ const BONE: f32 = 0.4101;
 const KNEE: f32 = 0.0244;
 
 /// A clip in which feet that stand go backwards below the hips as fast as somebody goes ahead. The left foot goes up first, and
-/// each is in the air for the share `air` of a round. That is more than half of it in a run, or its steps would be longer than
-/// the legs are and end above the ground.
-fn steps(rig: &Rig, name: &str, ahead: f32, (seconds, air): (f32, f32)) -> Clip {
+/// each is in the air for the share `air` of a round, and goes up by `high` metres. That is more than half of it in a run, or its
+/// steps would be longer than the legs are and end above the ground.
+fn steps(rig: &Rig, name: &str, ahead: f32, (seconds, air, high): (f32, f32, f32)) -> Clip {
     const KEYS: usize = 40;
     let joint = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap() as u32;
     let times: Vec<f32> = (0..=KEYS).map(|key| seconds * key as f32 / KEYS as f32).collect();
@@ -34,7 +34,7 @@ fn steps(rig: &Rig, name: &str, ahead: f32, (seconds, air): (f32, f32)) -> Clip 
             let round = (key as f32 / KEYS as f32 + begins + air * 0.5 - 0.25).fract();
             let (front, up) = if round < air {
                 let share = round / air;
-                (far * -(share * std::f32::consts::PI).cos(), 0.12 * (share * std::f32::consts::PI).sin())
+                (far * -(share * std::f32::consts::PI).cos(), high * (share * std::f32::consts::PI).sin())
             } else {
                 (far * (1.0 - (round - air) / (1.0 - air) * 2.0), 0.0)
             };
@@ -56,7 +56,8 @@ fn steps(rig: &Rig, name: &str, ahead: f32, (seconds, air): (f32, f32)) -> Clip 
 
 fn rig() -> Arc<Rig> {
     let mut rig = (*somebody_for_tests()).clone();
-    let clips = [("Idle", 0.0, (1.0, 0.5)), ("Walk", 1.4, (1.0, 0.5)), ("Run", 3.6, (0.6, 0.6))];
+    // Whoever runs lifts their feet as high as the standard player does.
+    let clips = [("Idle", 0.0, (1.0, 0.5, 0.0)), ("Walk", 1.4, (1.0, 0.5, 0.12)), ("Run", 3.6, (0.6, 0.6, 0.38))];
     let clips = clips.map(|(name, ahead, long)| steps(&rig, name, ahead, long));
     rig.clips.extend(clips);
     assert!(rig.is_sound());
@@ -322,6 +323,31 @@ fn a_push_is_swayed_off_or_caught_with_steps_or_ends_on_the_ground() {
 }
 
 #[test]
+fn hips_stay_up_while_somebody_catches_themselves_and_a_very_hard_push_is_a_fall_at_once() {
+    let rig = rig();
+    let hips = rig.joints.iter().position(|joint| joint.name.ends_with("Hips")).unwrap();
+    for way in (0..8).map(|at| Vec2::from_angle(at as f32 * std::f32::consts::FRAC_PI_4)) {
+        for strength in [0.4, 0.7, 1.0] {
+            let (mut world, hero, figure) = world();
+            let number = own(&mut world, hero).stumble(super::along(way) * 10.0, strength);
+            let mut lowest = f32::MAX;
+            let (ended, _) = wait(&mut world, hero, number, 400, |world| {
+                let mut made = Poses::default();
+                world.get::<Animator3D>(figure).unwrap().pose(&rig, 1.0, &mut made);
+                let place = Affine3A::from(world.world_matrix(figure).unwrap()) * rig.joints_of(&made.pose)[hips];
+                lowest = lowest.min(place.translation.y);
+            });
+            assert!(ended == Some(true) && lowest > 0.45, "toward {way} with {strength} it ended {ended:?}, hips at {lowest}");
+        }
+        let (mut world, hero, figure) = world();
+        let heavy = drives::mass_of(&world, Some(figure)) * 4.0;
+        own(&mut world, hero).apply_impulse(super::along(way) * heavy, None);
+        go_on(&mut world, 24);
+        assert!(world.get::<Ragdoll3D>(figure).unwrap().active, "4 m/s toward {way}");
+    }
+}
+
+#[test]
 fn an_ordered_stumble_never_ends_on_the_ground() {
     for (toward, strength) in [(Vec3::NEG_Z, 1.0), (Vec3::Z, 1.0), (Vec3::X, 1.0), (Vec3::new(1.0, 0.0, 1.0), 0.5), (Vec3::NEG_X, 0.0)] {
         let (mut world, hero, figure) = world();
@@ -417,26 +443,54 @@ fn somebody_who_walks_trips_over_what_lies_around_and_catches_themselves() {
 }
 
 #[test]
+fn whoever_catches_themselves_goes_on_to_where_they_were_going() {
+    let ways = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+    for (way, strength, on_the_way) in ways.iter().flat_map(|way| [(*way, 0.4, false), (*way, 0.7, false), (*way, 0.4, true)]) {
+        let (mut world, hero, figure) = world();
+        let goes = |world: &mut World| own(world, hero).walk_to(Vec3::NEG_Z * 6.0, None, None);
+        let sent = on_the_way.then(|| goes(&mut world));
+        go_on(&mut world, if on_the_way { 70 } else { 0 });
+        let toward = at(&world, hero) + way * 10.0;
+        own(&mut world, hero).push(Push::Stumble { toward: toward.into(), strength });
+        go_on(&mut world, 20);
+        assert!(own(&mut world, hero).is_stumbling(), "toward {way}");
+        // Or they are sent off while they take their steps.
+        let number = sent.unwrap_or_else(|| goes(&mut world));
+        let (ended, ticks) = wait(&mut world, hero, number, 900, |_| {});
+        let place = at(&world, hero);
+        assert_eq!(ended, Some(true), "toward {way} with {strength}, on the way {on_the_way}, {ticks} ticks, at {place}");
+        assert!(!world.get::<Ragdoll3D>(figure).unwrap().active);
+    }
+}
+
+#[test]
 fn a_kerb_catches_some_who_run_without_looking_and_nobody_who_walks() {
-    // A foot is over the edge or not, so it goes by where they come from.
-    let over = |speed: f32, high: f32, skill: f32, looks: bool| {
-        let ways = (0..12).map(|begins| {
+    // A foot is over the edge or not, so it goes by where they come from: 32 places along one step of a run.
+    let over = |speed: f32, high: f32, skill: f32, looks: bool, kilograms: Option<f32>| {
+        let ways = (0..32).map(|begins| {
             let (mut world, hero, figure) = world();
             (own(&mut world, hero).can_trip, own(&mut world, hero).balance) = (true, skill);
             own(&mut world, hero).look_at((!looks).then_some(ASIDE.into()));
-            block(&mut world, Vec3::new(0.0, high * 0.5, -10.0 - begins as f32 * 0.1), Vec3::new(8.0, high, 10.0));
+            let (front, long) = (-5.0 - begins as f32 * speed * 0.3 / 32.0, if kilograms.is_some() { 0.3 } else { 10.0 });
+            let edge = block(&mut world, Vec3::new(0.0, high * 0.5, front - long * 0.5), Vec3::new(1.2, high, long));
+            if kilograms.is_some() {
+                world.add(edge, RigidBody3D { mass: kilograms, ..Default::default() });
+            }
             goes(&mut world, (hero, figure), speed, (420.0 / speed) as usize)
         });
         ways.fold((0, 0), |all, (stumbled, fell)| (all.0 + usize::from(stumbled || fell), all.1 + usize::from(fell)))
     };
-    assert_eq!(over(1.4, 0.12, 0.5, false), (0, 0), "a walk");
-    assert_eq!(over(3.6, 0.12, 0.5, true), (0, 0), "a run with open eyes");
-    let (tripped, fell) = over(3.6, 0.12, 0.5, false);
-    assert!((1..10).contains(&tripped) && fell == 0, "of 12 who run {tripped} tripped and {fell} fell");
-    let (tripped, fell) = over(6.5, 0.12, 0.5, true);
-    assert!(tripped > 0 && fell > 0, "of 12 who sprint {tripped} tripped and {fell} fell");
-    let (tripped, fell) = over(3.6, 0.12, 0.0, false);
+    assert_eq!(over(1.4, 0.14, 0.5, false, None), (0, 0), "a walk");
+    assert_eq!(over(3.6, 0.14, 0.5, true, None), (0, 0), "a run with open eyes");
+    let (tripped, fell) = over(3.6, 0.14, 0.5, false, None);
+    assert!((1..16).contains(&tripped) && fell == 0, "of 32 who run {tripped} tripped and {fell} fell");
+    let (tripped, fell) = over(6.5, 0.14, 0.5, true, None);
+    assert!(tripped > 0 && fell > 0, "of 32 who sprint {tripped} tripped and {fell} fell");
+    let (tripped, fell) = over(3.6, 0.14, 0.0, false, None);
     assert!(tripped > 0 && fell == tripped, "without any skill {tripped} tripped and {fell} fell");
+    // What lies around catches a foot that is still higher, whether they look or not.
+    let (tripped, fell) = over(3.6, 0.26, 0.5, true, Some(12.0));
+    assert!((4..24).contains(&tripped) && fell == 0, "of 32 who run against a crate {tripped} tripped and {fell} fell");
 }
 
 #[test]

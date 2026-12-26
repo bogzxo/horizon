@@ -94,16 +94,22 @@ fn a_wall_that_breaks_opens_the_way_and_only_its_tiles_are_made_again() {
 }
 
 #[test]
-fn steps_are_walked_up_and_a_ledge_isnt() {
-    let stairs: Vec<_> = (0..10).map(|n| {
-        let high = 0.2 * (n + 1) as f32;
-        block(Vec3::new(10.0, 0.0, 10.0 + n as f32 * 0.3), Vec3::new(14.0, high, 16.0))
-    }).collect();
-    let up = Vec3::new(12.0, 2.0, 15.0);
-    let path = ground(&floor(&stairs)).path(FRONT, up).unwrap();
-    assert!(path.last().unwrap().distance(up) < 0.3, "{path:?}");
-    let ledge = block(Vec3::new(10.0, 0.0, 10.0), Vec3::new(14.0, 2.0, 16.0));
-    assert_eq!(ground(&floor(&[ledge])).path(FRONT, up), None);
+fn steps_are_walked_up_and_down_and_a_ledge_isnt() {
+    // As in a public building, as in most homes, and a steep one.
+    for (high, deep) in [(0.17, 0.29), (0.2, 0.3), (0.2, 0.24)] {
+        let step = |n: usize| block(Vec3::new(10.0, 0.0, 10.0 + n as f32 * deep), Vec3::new(14.0, high * (n + 1) as f32, 16.0));
+        let ground = ground(&floor(&(0..10).map(step).collect::<Vec<_>>()));
+        let up = Vec3::new(12.0, high * 10.0, 15.0);
+        for (from, to) in [(FRONT, up), (up, FRONT)] {
+            let path = ground.path(from, to).unwrap_or_else(|| panic!("no way over steps of {high} by {deep} to {to}"));
+            assert!(path.last().unwrap().distance(to) < 0.3, "{path:?}");
+        }
+    }
+    for high in [0.6, 2.0] {
+        let ground = ground(&floor(&[block(Vec3::new(10.0, 0.0, 10.0), Vec3::new(14.0, high, 16.0))]));
+        let up = Vec3::new(12.0, high, 13.0);
+        assert_eq!((ground.path(FRONT, up), ground.path(up, FRONT)), (None, None), "{high} m high");
+    }
 }
 
 #[test]

@@ -25,9 +25,17 @@ const FAST: f32 = 0.37;
 const BESIDE: f32 = 0.09;
 const APART: f32 = 0.16;
 /// See [`Stature::catches`], ahead, backwards and to the side. Tried out with the steps below, in the same measure as [`FAST`].
-const CATCHES: [f32; 3] = [0.89, 0.78, 0.39];
-/// Lengths of a leg from the nearest foot at which nobody holds themselves any more.
-const LOST: f32 = 1.05;
+const CATCHES: [f32; 3] = [0.84, 0.69, 0.39];
+/// A foot that the body leaves behind tips over its ball, which is so far in front of the ankle, or over another edge of the sole.
+/// In lengths of a leg.
+const BALL: f32 = 0.17;
+const EDGE: f32 = 0.08;
+/// How far from the hips it is when it begins to tip and when it is as far over as it goes, and how many radians that are.
+const TIPS: [f32; 2] = [0.4, 0.9];
+const OVER: f32 = 1.1;
+/// How high the hips have to be over the nearest foot that bears, against a straight leg. Nobody holds themselves any lower. The
+/// other foot is dragged along before it pulls them down further than the second.
+const LOWEST: [f32; 2] = [0.6, 0.7];
 /// How slow the body is, and how near to the middle between the feet, when it is over. In the same measures.
 const RESTS: [f32; 2] = [0.012, 0.03];
 
@@ -60,6 +68,33 @@ impl Stature {
         let (ahead, aside) = (toward.dot(self.front), toward.dot(self.left()));
         let along = ahead / if ahead > 0.0 { CATCHES[0] } else { CATCHES[1] };
         self.fast() / along.hypot(aside / CATCHES[2])
+    }
+    /// The edge over which a foot tips when the body is on that side of it, in lengths of a leg from the ankle.
+    pub fn edge(&self, way: Vec2) -> f32 {
+        (BALL * way.dot(self.front)).max(EDGE)
+    }
+    /// By how many radians a foot tips that is so many lengths of a leg away from the hips.
+    pub fn tips(&self, far: f32) -> f32 {
+        OVER * ((far - TIPS[0]) / (TIPS[1] - TIPS[0])).clamp(0.0, 1.0)
+    }
+    /// How high the hips are over a foot from which the body is on a side, so many lengths of a leg away, with a straight leg.
+    fn hips(&self, way: Vec2, far: f32) -> f32 {
+        let (edge, angle) = (self.edge(way), self.tips(far));
+        let near = far - edge * (1.0 - angle.cos());
+        (1.0 - near * near).max(0.0).sqrt() + edge * angle.sin()
+    }
+    /// Drags the foot along that is further away from the body than the other one, if it would pull the hips down too far.
+    pub fn drags(&self, at: Vec2, mut feet: [Vec2; 2]) -> [Vec2; 2] {
+        let foot = usize::from(feet[1].distance_squared(at) > feet[0].distance_squared(at));
+        let (far, way) = (feet[foot].distance(at) / self.leg, (at - feet[foot]).normalize_or_zero());
+        if self.hips(way, far) < LOWEST[1] {
+            let halves = (0..12).fold((TIPS[0], far), |(near, far), _| {
+                let middle = (near + far) * 0.5;
+                if self.hips(way, middle) < LOWEST[1] { (near, middle) } else { (middle, far) }
+            });
+            feet[foot] = at - way * halves.0 * self.leg;
+        }
+        feet
     }
     /// Seconds until the first step begins.
     fn reacts(&self) -> f32 {
@@ -123,7 +158,11 @@ impl Balance {
         let (pressed, _) = ground.nearest(caught + (caught - middle) * RIGHTS);
         self.velocity += (at - pressed) * topples * topples * dt;
         self.waits -= dt;
-        if feet.iter().all(|foot| foot.distance(at) > LOST * stature.leg) {
+        let bears = (0..2).filter(|foot| swings != Some(*foot)).map(|foot| {
+            let way = at - feet[foot];
+            stature.hips(way.normalize_or_zero(), way.length() / stature.leg)
+        });
+        if bears.fold(0.0, f32::max) < LOWEST[0] {
             return Next::Falls;
         }
         let (_, out) = ground.nearest(caught);
@@ -247,6 +286,9 @@ mod tests {
                     swing = None;
                 }
             }
+            if swing.is_none() {
+                feet = stature.drags(at, feet);
+            }
             match balance.go_on(&stature, at, feet, swing.map(|swing| swing.0), DT) {
                 Next::Sways => {}
                 Next::Steps { foot, to, seconds } => {
@@ -276,6 +318,25 @@ mod tests {
             let first = all.iter().position(|(_, stands, _)| !stands).unwrap();
             assert!(first >= 6 && all[first..].iter().all(|(_, stands, _)| !stands), "to {way}: {all:?}");
         }
+    }
+
+    #[test]
+    fn a_foot_that_is_left_behind_tips_and_a_far_one_is_dragged() {
+        let person = Stature { leg: 1.0, ..person(0.5) };
+        // Over the ball the hips stay higher than over a flat foot, which is so far away that the leg would hardly reach it.
+        let flat = |far: f32| (1.0 - far * far).max(0.0).sqrt();
+        assert!((person.hips(person.front, 0.3) - flat(0.3)).abs() < 1.0e-6);
+        assert!(person.hips(person.front, 0.9) > flat(0.9) + 0.2 && person.hips(-person.front, 0.9) > flat(0.9));
+        let feet = [Vec2::new(-0.1, 0.0), Vec2::new(0.1, 1.4)];
+        let dragged = person.drags(Vec2::ZERO, feet);
+        assert_eq!(dragged[0], feet[0]);
+        assert!((0.8..1.0).contains(&dragged[1].length()) && dragged[1].perp_dot(feet[1]).abs() < 1.0e-5, "{dragged:?}");
+        let near = [Vec2::new(-0.1, 0.0), Vec2::new(0.1, 0.6)];
+        assert_eq!(person.drags(Vec2::ZERO, near), near);
+        // One foot alone that far away bears nobody.
+        let mut balance = Balance::default();
+        balance.push(person.front * 0.5, &person);
+        assert_eq!(balance.go_on(&person, Vec2::ZERO, feet, Some(0), DT), Next::Falls);
     }
 
     #[test]
