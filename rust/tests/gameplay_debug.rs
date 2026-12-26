@@ -88,8 +88,13 @@ behaviour Racer(pace: int = 2) {
             note(a as int + b as int);
             let late = try await this.nested(round) within 2fr else 7;
             note(late as int);
+            let beside = this.beside(round);
+            if (round % 3 == 0) { beside.paused = true; await 2fr; beside.paused = false; }
+            if (round % 5 == 0) { beside.stop(); }
+            note((try await beside else 9) as int);
         }
     }
+    async func beside(n: int): int { note(this.walk(n % 2, n)); await 1fr; this.pace + n }
     func walk(frames: int, what: int): int {
         for (i in 0..frames) {
             await 1fr;

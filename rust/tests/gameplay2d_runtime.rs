@@ -835,6 +835,110 @@ fn a_tween_that_takes_too_long_is_given_up() {
     assert_eq!(number(&game, "slow"), reached);
 }
 
+/// A tween that a paused task began stands still with it, and has as much time left afterwards as it had. One that belongs to
+/// nothing paused goes on, and one that is paused itself waits too.
+#[test]
+fn a_paused_task_holds_its_tweens() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var led: f32 = 0.0;
+    var own: f32 = 0.0;
+    var free: f32 = 0.0;
+    var said: text = "";
+    var lead: Task? = null;
+    var alone: Task<bool>? = null;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if (this.tick == 1) {
+            this.lead = this.leads();
+            this.alone = tween(this.own, to: 20.0, time: 312.5ms);
+            tween(this.free, to: 64.0, time: 1s);
+        }
+        if (this.tick == 6) { hold(this.lead, true); hold(this.alone, true); }
+        if (this.tick == 16) { hold(this.lead, false); }
+        if (this.tick == 18) { this.alone?.stop(); }
+    }
+    async func leads() {
+        this.said += "on ";
+        let got_there = await tween(this.led, to: 10.0, time: 156.25ms);
+        this.said += $"led {got_there} {this.tick} ";
+    }
+}
+func hold(task: Task?, paused: bool) { if (task != null) { task.paused = paused; } }"#,
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(60);
+    let run = |game: &mut Game, ticks: u32| -> Vec<[f64; 3]> {
+        let mut fields = vec![];
+        for _ in 0..ticks {
+            game.step();
+            fields.push(["led", "own", "free"].map(|name| number(game, name)));
+        }
+        fields
+    };
+    let fields = run(&mut game, 30);
+    let all = |at: usize| -> Vec<f64> { fields.iter().map(|now| now[at]).collect() };
+    let to = |from: i32, end: i32| (from..=end).map(f64::from);
+    let led: Vec<f64> = to(0, 5).chain([5.0; 10]).chain(to(6, 10)).chain([10.0; 9]).collect();
+    let own: Vec<f64> = to(0, 5).chain([5.0; 24]).collect();
+    assert_eq!((all(0), all(1), all(2)), (led, own, to(0, 29).collect()));
+    assert_eq!(game.text("said"), "on led true 20 ");
+    for back in [3, 8, 17] {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        assert_eq!(run(&mut game, 30 - back as u32), fields[back as usize..], "from tick {back}");
+        assert_eq!(game.text("said"), "on led true 20 ");
+    }
+}
+
+/// An `async func` belongs to whose script made the call. It goes on although the entity whose function it is has gone, and ends
+/// with its own.
+#[test]
+fn a_started_call_ends_with_who_made_it() {
+    let mut game = Game::new(
+        r#"var log: text = "";
+func note(what: text) { log += $"{what} "; }
+behaviour Door { public:
+    async func opens(who: text): int { for (i in 1..=4) { await 2fr; note($"{who}{i}"); } 7 }
+}
+behaviour First {
+    var tick: int = 0;
+    on ready { scene.Door.door.opens("a"); note("ready"); }
+    on fixed_tick(dt) { this.tick += 1; if (this.tick == 5) { destroy(me); } }
+}
+behaviour Second {
+    var tick: int = 0;
+    on ready { let got = await scene.Door.door.opens("b"); note($"got {got}"); }
+    on fixed_tick(dt) { this.tick += 1; if (this.tick == 3) { destroy(scene.Door); } }
+}
+behaviour Probe { var said: text = ""; on fixed_tick(dt) { this.said = log; } }"#,
+        "entity Door { Door door {} } entity One { First first {} } entity Two { Second second {} } entity Probe { Probe probe {} }",
+    );
+    game.steps(16);
+    assert_eq!(game.text("said"), "ready a1 b1 a2 b2 b3 b4 got 7 ");
+    assert_eq!(game.host.take_output(), "");
+}
+
+/// A mistake in a task that nobody waits for ends that alone, and the output says so once.
+#[test]
+fn a_mistake_in_a_started_call_is_told_of_and_the_game_goes_on() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var said: text = "";
+    on ready { this.fails(); this.said += "ready "; let task = this.fails(); this.said += try $"{await task}" catch (error) error.message; }
+    on fixed_tick(dt) { this.tick += 1; }
+    async func fails(): int { await 2fr; let none: list<int> = []; none[3] }
+}"#,
+        "entity Probe { Probe probe {} }",
+    );
+    game.steps(80);
+    assert_eq!(number(&game, "tick"), 80.0);
+    assert!(game.text("said").starts_with("ready ") && game.text("said").contains('3'), "{}", game.text("said"));
+    let said = game.host.take_output();
+    assert_eq!(said.matches("Task 'fails' failed at scripts/Probe.hor:6").count(), 1, "{said}");
+}
+
 /// The saved script has another kind of value there, which the tween knows nothing of.
 #[test]
 fn a_tween_ends_when_a_saved_script_changes_its_field() {
@@ -1300,8 +1404,8 @@ fn a_routine_that_is_ended_in_the_middle_of_a_tick_is_no_fault() {
     on ready {
         let both = race(this.walk("a", 2), this.walk("b", 2));
         await 2fr;
-        both.cancel();
-        this.shown += "cancelled ";
+        both.stop();
+        this.shown += "stopped ";
         let first = await race(this.walk("c", 1), this.walk("d", 1), this.walk("e", 9));
         this.shown += $"won {first}";
     }
@@ -1316,7 +1420,7 @@ fn a_routine_that_is_ended_in_the_middle_of_a_tick_is_no_fault() {
     for _ in 0..20 {
         game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
     }
-    assert_eq!(game.text("shown"), "a+ b+ cancelled c+ d+ e+ c- d- won c");
+    assert_eq!(game.text("shown"), "a+ b+ stopped c+ d+ e+ c- d- won c");
     assert!(game.host.fault().is_none());
     assert_eq!(game.host.take_output(), "");
 }
@@ -1385,6 +1489,16 @@ behaviour Probe {
         if this.tick % 23 == 0 && this.made.length > 0 { destroy(this.made.remove(0)); }
         if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.position, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
         if this.tick % 90 == 40 { scene.Song.sound.play(); }
+        if this.tick % 11 == 0 { this.walks = this.walk(this.tick % 5); }
+        if this.tick % 11 == 3 { this.hold(true); }
+        if this.tick % 11 == 6 { this.hold(this.tick % 4 == 0); }
+        if this.tick % 11 == 9 { this.walks?.stop(); }
+    }
+    var walks: Task? = null;
+    func hold(paused: bool) { let walks = this.walks; if (walks != null) { walks.paused = paused; } }
+    async func walk(n: int) {
+        for i in 0..n { await 1fr; this.log += $"{n}.{i} "; }
+        if (n > 0) { await race(this.walk(n - 1), 20ms); this.log += $"{n} "; }
     }
     func on_finished(clip: text) { this.log += $"{clip} "; }
 }

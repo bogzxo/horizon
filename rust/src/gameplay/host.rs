@@ -1812,7 +1812,7 @@ impl GameplayHost {
         self.stops.in_frame = false;
         self.age_drawings(world);
         self.tick_length = dt;
-        // Tasks are stamped with, and held to `within` and `deliver_after` by, the host's ticks.
+        // Tasks are stamped with, and held to `within` by, the host's ticks.
         self.vm.set_current_tick(self.state.tick);
         let advanced = self.vm.advance_timers(1, Duration::from_secs_f32(dt));
         self.trap(advanced, "host", None)?;
@@ -2055,13 +2055,17 @@ impl GameplayHost {
         (ways.len() > 1).then(|| hidl_compiler::gameplay::several(name, &ways))
     }
 
-    /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`.
+    /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`. Calls that began in it as
+    /// tasks and wait now belong to the entity whose script made them.
     fn after_call(
         &mut self,
         result: Result<Value, Trap>,
         hook: &'static str,
         owner: Option<usize>,
     ) -> Result<Value, ScriptFault> {
+        for (handle, owner) in self.vm.take_begun() {
+            self.state.suspended.extend(owner.and_then(|id| Some((handle, u32::try_from(id).ok()?))));
+        }
         match result {
             Err(Trap::Suspended(handle)) => {
                 if let Some(owner) = owner {
@@ -4128,9 +4132,19 @@ impl GameplayHost {
 
     /// Resumes every `await 2s` / `await next_tick` whose time has come, in the order
     /// the waits were made. Coroutines of destroyed entities are cancelled instead.
+    ///
+    /// One of them may let a paused task go on whose time had come when it was paused. That one is due now and not a tick
+    /// later, so this looks again until there is none.
     fn resume_ready(&mut self, world: &World) -> Result<(), Halt> {
-        let ready: Vec<_> = self.vm.ready_timers().collect();
-        self.resume_timers(world, &ready)
+        let mut before: Vec<Handle<hidl_runtime::Coroutine>> = vec![];
+        loop {
+            let ready: Vec<_> = self.vm.ready_timers().filter(|handle| !before.contains(handle)).collect();
+            if ready.is_empty() {
+                return Ok(());
+            }
+            self.resume_timers(world, &ready)?;
+            before.extend(ready);
+        }
     }
 
     fn resume_timers(

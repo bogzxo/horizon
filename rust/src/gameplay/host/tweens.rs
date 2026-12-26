@@ -1,6 +1,6 @@
 //! Fields that move to another value by themselves, which scripts ask for with `tween`. Each fixed tick moves them once,
 //! before the scripts run. The list belongs to the state of a game, so going back leads into the middle of one. Each has a
-//! task, which a script can wait for or cancel. It gives `true` when the field got there, and `false` when another tween
+//! task, which a script can wait for, pause or stop. It gives `true` when the field got there, and `false` when another tween
 //! took it over or its entity is gone.
 use std::{collections::HashMap, ops::ControlFlow};
 
@@ -242,9 +242,13 @@ impl GameplayHost {
         let mut fault = None;
         let vm = &mut self.vm;
         self.state.tweens.retain_mut(|tween| {
-            // A script may have cancelled it, also as the loser of a `race`.
+            // A script may have stopped it, also as the loser of a `race`.
             if vm.task_is_done(tween.task) {
                 return false;
+            }
+            // Or paused it, or what it belongs to.
+            if vm.stands_still(tween.task) && tween.entity.is_none_or(|entity| world.contains(entity)) {
+                return true;
             }
             let mut got_there = false;
             if tween.entity.is_none_or(|entity| world.contains(entity)) {
@@ -290,7 +294,7 @@ impl GameplayHost {
         }
         let places = self.places_of(&asked);
         for request in asked.into_iter().rev() {
-            // One that was cancelled in the tick in which it was asked for never begins.
+            // One that was stopped in the tick in which it was asked for never begins.
             if !self.vm.hold_task(request.task) {
                 continue;
             }
