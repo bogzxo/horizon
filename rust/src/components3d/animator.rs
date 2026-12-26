@@ -476,6 +476,24 @@ impl Animator3D {
         whole.into_iter().chain(self.parts.iter().filter(|part| part.end == End::Now).map(|part| &part.clip))
     }
 
+    /// Whether something that plays now still comes to an event with this name, so that nobody waits for one that can't come any
+    /// more. `events` are those of the model, see [`Rigs3D::events`].
+    pub fn comes_to(&self, name: &str, events: &[ClipEvent3D]) -> bool {
+        let mut named = events.iter().filter(|event| event.name == name);
+        named.any(|event| {
+            let time = f64::from(event.time);
+            // One that goes on over and over comes to all of its events.
+            let whole = self.clip == event.clip
+                && self.top().is_none_or(|top| {
+                    let is_ahead = if self.speed < 0.0 { time <= top.time[0] } else { time >= top.time[0] };
+                    self.looping || !top.steps.is_empty() || top.end == End::Ahead && is_ahead
+                });
+            whole || self.parts.iter().any(|part| {
+                part.clip == event.clip && (part.looping && !part.leaves || part.end == End::Ahead && time >= part.time[0])
+            })
+        })
+    }
+
     /// The events that the clip that is set and the clips on single bones came past in the last tick, the first one first. Of a
     /// walk it is the clip there is most of.
     fn passed<'a>(&self, events: &'a [ClipEvent3D], length: impl Fn(&str) -> Option<f32>) -> Vec<&'a ClipEvent3D> {
@@ -1257,6 +1275,29 @@ mod tests {
         assert_eq!(hears(&mut animator, 2), ["", ""]);
         animator.play_layer("hip", "walk", 0.0, false);
         assert_eq!(hears(&mut animator, 4), ["begins", "", "a b", ""]);
+    }
+
+    #[test]
+    fn nobody_waits_for_an_event_that_can_not_come() {
+        let events = [("walk", "a", 0.6), ("run", "fast", 1.0)];
+        let events = events.map(|(clip, name, time)| ClipEvent3D { clip: clip.into(), name: name.into(), time });
+        let mut animator = Animator3D { looping: false, ..Animator3D::new("walk") };
+        let comes = |animator: &Animator3D| ["a", "fast", "none"].map(|name| animator.comes_to(name, &events));
+        assert_eq!(comes(&animator), [true, false, false], "before its first tick");
+        go_on(&mut animator, 0.5);
+        assert_eq!(comes(&animator), [true, false, false]);
+        go_on(&mut animator, 0.25);
+        assert_eq!(comes(&animator), [false; 3], "it is past it");
+        animator.speed = -1.0;
+        assert_eq!(comes(&animator), [true, false, false], "on its way back");
+        (animator.speed, animator.looping) = (1.0, true);
+        assert_eq!(comes(&animator), [true, false, false], "in the next round");
+        animator.play("run", 0.5);
+        assert_eq!(comes(&animator), [false, true, false], "another one has taken over");
+        animator.play_layer("hip", "walk", 0.0, false);
+        assert_eq!(comes(&animator), [true, true, false]);
+        go_on(&mut animator, 0.75);
+        assert_eq!(comes(&animator), [false, true, false]);
     }
 
     #[test]
