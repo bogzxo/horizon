@@ -3435,10 +3435,6 @@ mod tests {
         w.event(c, &event(InputEvent::key(key, true), m, Vec2::ZERO));
     }
 
-    fn grid(w: &TerminalWidget) -> &TerminalGrid {
-        w.source_as::<TerminalGrid>().unwrap()
-    }
-
     fn captured() -> (Rc<RefCell<Vec<u8>>>, impl FnMut(&[u8]) + 'static) {
         let sink = Rc::new(RefCell::new(Vec::new()));
         let inner = sink.clone();

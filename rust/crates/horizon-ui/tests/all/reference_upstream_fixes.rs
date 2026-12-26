@@ -1,7 +1,7 @@
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font};
-use horizon_input::{Event, InputEvent, InputState, Modifiers, MouseButton, Phase, Pointer};
+use horizon_graphics::Font;
+use horizon_input::{Event, InputEvent, InputState, MouseButton, Phase, Pointer};
 use horizon_layout::Style;
 use horizon_ui::panels::ScrollPanel;
 use horizon_ui::{Action, EventCtx, Paint, Theme, Ui, Widget};

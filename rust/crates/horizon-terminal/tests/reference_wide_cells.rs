@@ -222,7 +222,6 @@ fn alt_screen_resize_clamps_cursor_and_preserves_saved_main() {
 }
 
 #[test]
-#[test]
 fn alt_screen_keeps_main_scrollback_and_restores_attrs_cursor() {
     let mut term = Terminal::new(10, 3);
     term.feed_str("l1\r\nl2\r\nl3\r\nl4"); // l1 scrolls into scrollback; grid shows l2,l3,l4

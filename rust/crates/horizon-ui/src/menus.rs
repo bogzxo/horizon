@@ -621,7 +621,6 @@ pub struct MenuBar {
     text_scale: f32,
     open_panel: MenuPanelState,
     hovered_title: Option<usize>,
-    popup_bounds: Vec<Rect>, // root + nested submenu bounds
     text_focus: bool,
     chord_hint: Option<ChordHint>,
     last_shortcut: Option<(u64, Key)>,
@@ -767,7 +766,6 @@ impl MenuBar {
             text_scale: 1.0,
             open_panel: MenuPanelState::root(),
             hovered_title: None,
-            popup_bounds: Vec::new(),
             text_focus: false,
             chord_hint: None,
             last_shortcut: None,
@@ -992,11 +990,6 @@ impl MenuBar {
         out
     }
 
-    fn open_root_menu(&self) -> Option<&MenuModel> {
-        let open = self.controller.state.open?;
-        self.controller.model.menus.get(open)
-    }
-
     fn layout_popup_for_menu(
         &self,
         menu: &MenuModel,
@@ -1139,20 +1132,6 @@ impl MenuBar {
         }
         let _ = bounds;
         out
-    }
-
-    fn menu_at_level<'a>(&'a self, root: &'a MenuModel, level: usize) -> &'a MenuModel {
-        let mut cur = root;
-        for &idx in self.open_panel.active_path.iter().take(level) {
-            if let Some(item) = cur.items.get(idx) {
-                if let Some(sub) = &item.submenu {
-                    cur = sub;
-                    continue;
-                }
-            }
-            break;
-        }
-        cur
     }
 
     fn set_keyed(&mut self, level: usize, idx: Option<usize>) {

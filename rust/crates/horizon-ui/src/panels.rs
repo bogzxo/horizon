@@ -2420,7 +2420,6 @@ impl WindowPanel {
     const GRIP: f32 = 14.0;
     const CLOSE_WIDTH: f32 = 30.0;
     const ACTION_WIDTH: f32 = 28.0;
-    const LIFT: f32 = 28.0;
     /// How long a window takes to come in, in seconds.
     pub const ENTER_TIME: f32 = 0.24;
     /// How long a window takes to go, in seconds.

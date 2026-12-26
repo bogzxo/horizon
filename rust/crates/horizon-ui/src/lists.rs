@@ -414,16 +414,6 @@ impl TableView {
         self.last_fit_scale.set(0.0);
     }
 
-    fn apply_fit_columns(&self, font: &Font, text_size: f32) {
-        let Some(fit) = self.pending_fit.get() else {
-            return;
-        };
-        let scale = if text_size > 0.0 { text_size } else { 13.0 };
-        // Apply using interior mutability pattern: widths are on table (needs &mut).
-        // Caller with &mut should use apply_fit_columns_mut; this is a no-op fallback.
-        let _ = (fit, scale, font);
-    }
-
     fn apply_fit_columns_mut(&mut self, font: &Font, text_size: f32) -> bool {
         let Some(fit) = self.pending_fit.get() else {
             return false;
