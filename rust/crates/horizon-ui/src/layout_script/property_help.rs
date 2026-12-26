@@ -632,7 +632,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "tint",
-        "a colour the picture is multiplied by, white for as it is",
+        "a colour the image is multiplied by, white for as it is",
     ),
     (
         "track_color",
