@@ -117,22 +117,48 @@ pub(crate) fn spawn_worker(work: Box<dyn FnOnce() + Send>) -> bool {
     }
 }
 
-/// The host that asks the operating system.
+/// Whether Windows would ask another machine about a path, `\\server\share` in either kind of slash. Nothing asks
+/// there by itself while somebody types or a program writes, since the answer can take many seconds.
+#[must_use]
+pub fn is_on_another_machine(path: &str) -> bool {
+    let slash = |at: usize| matches!(path.as_bytes().get(at), Some(b'\\' | b'/'));
+    // The long form of a path on a drive, `\\?\C:\work`, begins the same way.
+    let long = path.get(2..4).is_some_and(|mark| mark == "?\\") && path.as_bytes().get(5) == Some(&b':');
+    cfg!(windows) && slash(0) && slash(1) && !long
+}
+
+/// The host that asks the operating system, about this machine only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemHost;
 
 impl IntelliSenseHost for SystemHost {
     fn list_dir(&self, dir: &str) -> Vec<(String, bool)> {
+        if is_on_another_machine(dir) {
+            return Vec::new();
+        }
         let Ok(read) = std::fs::read_dir(dir) else {
             return Vec::new();
         };
         read.filter_map(Result::ok)
             .map(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let folder = entry.path().is_dir();
+                // The entry knows it already, only where a link leads has to be looked up.
+                let folder = match entry.file_type() {
+                    Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+                    Ok(kind) => kind.is_dir(),
+                    Err(_) => false,
+                };
                 (name, folder)
             })
             .collect()
+    }
+
+    fn is_dir(&self, path: &str) -> bool {
+        !is_on_another_machine(path) && std::path::Path::new(path).is_dir()
+    }
+
+    fn is_file(&self, path: &str) -> bool {
+        !is_on_another_machine(path) && std::path::Path::new(path).is_file()
     }
 
     fn environment(&self) -> Vec<(String, String)> {
@@ -1304,6 +1330,24 @@ mod tests {
                 ("API_TOKEN".into(), "x".into()),
             ]
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_machine_is_not_asked_about() {
+        for path in [r"\\server\share\x.rs", "//server/share", r"\/server", r"\\server", r"\\?\UNC\server\share", r"\\.\pipe\x"] {
+            assert!(is_on_another_machine(path), "{path}");
+        }
+        for path in [r"C:\work", "/c/work", r"\work", "work", "", "\\", r"\\?\C:\work", "\u{e9}\u{e9}\u{e9}"] {
+            assert!(!is_on_another_machine(path), "{path}");
+        }
+        let here = std::env::temp_dir().join(format!("horizon-listed-{}", std::process::id()));
+        std::fs::create_dir_all(here.join("folder")).unwrap();
+        std::fs::write(here.join("file"), "x").unwrap();
+        let mut listed = SystemHost.list_dir(&here.to_string_lossy());
+        listed.sort();
+        assert_eq!(listed, [("file".to_owned(), false), ("folder".to_owned(), true)]);
+        let _ = std::fs::remove_dir_all(&here);
     }
 
     #[test]
