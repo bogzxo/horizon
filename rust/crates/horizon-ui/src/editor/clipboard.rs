@@ -86,7 +86,7 @@ impl CodeEditor {
     pub fn cut_text(&mut self) -> String {
         let text = self.text_to_copy();
         if self.anything_selected() {
-            self.doc.insert("");
+            self.edit_linked(|doc| doc.insert(""));
         } else {
             self.doc.delete_lines();
         }
@@ -117,7 +117,7 @@ impl CodeEditor {
             }
         } else {
             let deep = self.doc.as_deep_as_the_caret(text);
-            self.doc.insert(deep.as_deref().unwrap_or(text));
+            self.edit_linked(|doc| doc.insert(deep.as_deref().unwrap_or(text)));
         }
         self.after_edit();
     }

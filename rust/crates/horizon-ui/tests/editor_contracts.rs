@@ -773,3 +773,34 @@ mod reveal_and_middle_click {
         assert_eq!(ui.get::<CodeEditor>(id).unwrap().document().caret(), caret);
     }
 }
+
+/// Where a language has tags, whoever types, pastes or cuts in the name of one changes the other, unless that is off.
+#[test]
+fn a_tag_is_renamed_together_with_the_one_that_belongs_to_it() {
+    let open = |path: &str, text: &str, column: usize| {
+        let mut editor = CodeEditor::new(text);
+        editor.set_file_path(path);
+        editor.document_mut().move_to(p(column), false);
+        editor
+    };
+    let mut editor = open("view.html", "<b>one</b>", 2);
+    keys(&mut editor, "ig");
+    assert_eq!(editor.document().text(), "<big>one</big>");
+    editor.document_mut().select(p(1), p(4));
+    assert_eq!(editor.cut_text(), "big");
+    assert_eq!(editor.document().text(), "<>one</>");
+    editor.paste_text("em");
+    assert_eq!(editor.document().text(), "<em>one</em>");
+    keys(&mut editor, " id");
+    assert_eq!(editor.document().text(), "<em id>one</em>", "an attribute belongs to one of them");
+
+    for (path, wanted) in [("list.tsx", "<ulx>a</ulx>"), ("list.xml", "<ulx>a</ulx>"), ("list.rs", "<ulx>a</ul>")] {
+        let mut editor = open(path, "<ul>a</ul>", 3);
+        keys(&mut editor, "x");
+        assert_eq!(editor.document().text(), wanted, "{path}");
+    }
+    let mut editor = open("view.html", "<b>one</b>", 2);
+    editor.set_linked_editing(false);
+    keys(&mut editor, "x");
+    assert_eq!(editor.document().text(), "<bx>one</b>");
+}

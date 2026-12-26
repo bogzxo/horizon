@@ -9,8 +9,10 @@ use unicode_width::UnicodeWidthStr;
 
 mod carets;
 mod lines;
+mod tags;
 mod typing;
 pub use lines::LetterCase;
+pub use tags::LinkedTag;
 pub use typing::{PairRules, keep_case};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

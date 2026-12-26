@@ -286,6 +286,7 @@ pub struct CodeEditor {
     column_selection: bool,
     highlight_todos: bool,
     in_a_field: bool,
+    linked_editing: bool,
     lenses: Vec<CodeLensItem>,
     /// The lines with a row of lenses over them, in order. Every line of a text is asked about when rows are counted.
     lines_under_lenses: Vec<usize>,
@@ -577,6 +578,7 @@ impl CodeEditor {
             column_selection: false,
             highlight_todos: true,
             in_a_field: false,
+            linked_editing: true,
             lenses: Vec::new(),
             lines_under_lenses: Vec::new(),
             hovered_lens: None,
@@ -800,7 +802,7 @@ impl CodeEditor {
         if self.read_only {
             return;
         }
-        self.doc.insert(text);
+        self.edit_linked(|doc| doc.insert(text));
         self.sync_snippet_after_edit();
         self.reconcile_folds();
         self.ensure_highlight();
@@ -1150,6 +1152,10 @@ impl CodeEditor {
     /// behind the line of the caret.
     pub fn set_in_a_field(&mut self, in_a_field: bool) {
         self.in_a_field = in_a_field;
+    }
+    /// Whether the name of a tag changes together with the one of the tag that belongs to it.
+    pub fn set_linked_editing(&mut self, enabled: bool) {
+        self.linked_editing = enabled;
     }
     pub fn tab_size(&self) -> usize {
         self.tab_size
@@ -5433,23 +5439,21 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Backspace => {
-                        match reach {
-                            CaretReach::Word => self.doc.delete_word(-1),
-                            CaretReach::Line => self.doc.delete_to_line_edge(false),
-                            _ => self.doc.backspace(),
-                        }
+                        self.edit_linked(|doc| match reach {
+                            CaretReach::Word => doc.delete_word(-1),
+                            CaretReach::Line => doc.delete_to_line_edge(false),
+                            _ => doc.backspace(),
+                        });
                         edited = true;
                         true
                     }
                     Key::Delete => {
-                        match reach {
-                            CaretReach::Word if cfg!(target_os = "macos") => {
-                                self.doc.delete_word_end();
-                            }
-                            CaretReach::Word => self.doc.delete_word(1),
-                            CaretReach::Line => self.doc.delete_to_line_edge(true),
-                            _ => self.doc.delete(),
-                        }
+                        self.edit_linked(|doc| match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => doc.delete_word_end(),
+                            CaretReach::Word => doc.delete_word(1),
+                            CaretReach::Line => doc.delete_to_line_edge(true),
+                            _ => doc.delete(),
+                        });
                         edited = true;
                         true
                     }
@@ -5509,7 +5513,7 @@ impl Widget for CodeEditor {
                 self.composition_cursor = None;
                 if ime {
                     self.clear_prediction();
-                    self.doc.insert(text);
+                    self.edit_linked(|doc| doc.insert(text));
                 } else {
                     for ch in text.chars() {
                         if ch == '\n' || ch == '\r' || ch == '\t' || ch.is_control() {
