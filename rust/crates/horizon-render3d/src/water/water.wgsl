@@ -22,6 +22,10 @@ const TURN_1 = vec2<f32>(0.7986, 0.6018);
 const TURN_2 = vec2<f32>(-0.3289, 0.9444);
 /// Metres of water over which foam at a shore goes out, and the share of light that foam sends back.
 const FOAM_DEPTH = 0.3;
+/// Metres that foam reaches from something steep, such as a post or a leg, in water without waves. Waves carry it further, by twice
+/// their height and by `FOAM_WASHED` at most.
+const FOAM_REACH = 0.08;
+const FOAM_WASHED = 0.2;
 const FOAM_WHITE = 0.7;
 /// Light patterns get lost further down.
 const PATTERN_DEPTH = 5.0;
@@ -114,7 +118,19 @@ fn noise_at(pixel: vec2<u32>) -> vec2<f32> {
     return vec2<f32>(a, fract(a * 61.8033989 + 0.7548777 * f32(view.frame & 63u)));
 }
 
-struct Under { light: vec3<f32>, way: f32, down: f32, place: vec3<f32>, is_ground: bool }
+/// Whether one of the four texels that a filtered look at `place` takes its colour from has something that stands before the water.
+fn stands_before(place: vec2<f32>) -> bool {
+    let corner = vec2<i32>(floor(place * view.viewport.xy - 0.5));
+    let last = vec2<i32>(view.viewport.xy) - 1;
+    var before = false;
+    for (var i = 0; i < 4; i++) {
+        let texel = clamp(corner + vec2<i32>(i & 1, i >> 1u), vec2<i32>(0), last);
+        before = before || textureLoad(depth, texel, 0) >= textureLoad(water_depth, texel, 0);
+    }
+    return before;
+}
+
+struct Under { light: vec3<f32>, way: f32, down: f32, place: vec3<f32>, is_ground: bool, texel: vec2<u32> }
 
 /// What is seen through the surface at `p`, along the way that light takes in the water. The picture has it, drawn as if there were no
 /// water, but at another place. The depth there says where the way really ends, and that is looked up a second time.
@@ -124,6 +140,8 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
     var z = textureLoad(depth, pixel, 0);
     var ground = place_of(vec2<f32>(pixel) + 0.5, max(z, 1.0e-9));
     var place = straight;
+    let first = p.y - ground.y;
+    under.texel = pixel;
     let steep = max(-along.y, 0.25);
     for (var i = 0u; i < 2u; i++) {
         let long = clamp(p.y - ground.y, 0.0, w.depth) / steep;
@@ -135,18 +153,80 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
         let asked = mix(straight, clamp(there, view.viewport.zw * 0.5, 1.0 - view.viewport.zw * 0.5), smoothstep(0.0, 0.05, min(border.x, border.y)));
         let texel = vec2<u32>(asked * view.viewport.xy);
         let found = textureLoad(depth, texel, 0);
-        // Something that stands in front of the water, or beside it, isn't under it.
-        if found >= textureLoad(water_depth, texel, 0) { break; }
+        // Something that stands in front of the water, or beside it, isn't under it, and nobody knows what it hides. The last place
+        // before it takes over then. A jump back to the straight way would draw the outline of it into the water a second time.
+        var beyond = asked;
+        var hidden = found >= textureLoad(water_depth, texel, 0);
+        // The way in the water only leads away from the camera. What is nearer than the surface may be the front of a wall below
+        // the water, seen past its top.
+        if !hidden && length(place_of(vec2<f32>(texel) + 0.5, max(found, 1.0e-9))) < length(p) {
+            for (var k = 0u; k < 5u; k++) {
+                let between = mix(place, asked, (f32(k) + 0.5) * 0.2);
+                let there = vec2<u32>(between * view.viewport.xy);
+                if textureLoad(depth, there, 0) >= textureLoad(water_depth, there, 0) { beyond = between; hidden = true; break; }
+            }
+        }
+        if hidden {
+            for (var k = 0u; k < 5u; k++) {
+                let middle = mix(place, beyond, 0.5);
+                let there = vec2<u32>(middle * view.viewport.xy);
+                let seen = textureLoad(depth, there, 0);
+                if seen >= textureLoad(water_depth, there, 0) { beyond = middle; continue; }
+                place = middle;
+                under.texel = there;
+                z = seen;
+            }
+            // The middle of the texel, so that none of what stands beside it gets in.
+            place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw;
+            // The ground goes on behind it as it sank up to there, so a wall gets no lighter patch where only its upper part is seen.
+            let last = p.y - place_of(vec2<f32>(under.texel) + 0.5, max(z, 1.0e-9)).y;
+            let share = distance(place, straight) / max(distance(asked, straight), 1.0e-6);
+            let sinks = (last - first) / clamp(share, 0.03, 1.0);
+            // The pixels beside it look a second time, further along if the ground was deeper there.
+            let again = select(1.0, clamp((first + sinks) / max(first, 0.01), 0.0, 3.0), i == 0u);
+            ground = p + along * clamp(first + sinks * again, 0.0, w.depth) / steep;
+            break;
+        }
         place = asked;
+        under.texel = texel;
         z = found;
         ground = place_of(vec2<f32>(texel) + 0.5, max(found, 1.0e-9));
     }
+    if any(under.texel != pixel) && stands_before(place) { place = (vec2<f32>(under.texel) + 0.5) * view.viewport.zw; }
     under.light = textureSampleLevel(behind, smooth_sampler, place, 0.0).rgb;
     under.is_ground = z > 0.0;
     under.place = ground;
     under.down = select(w.depth, clamp(p.y - ground.y, 0.0, w.depth), under.is_ground);
     under.way = select(w.depth / steep, distance(p, ground), under.is_ground);
     return under;
+}
+
+/// How flat the thing in a texel is, 1 for level ground and 0 for a wall. Of the texels on both sides the nearer one counts, as the
+/// other may show something else. They are some texels away, so that a buckle on a boot or a joint in a wall is no ground.
+fn flatness(texel: vec2<u32>) -> f32 {
+    let at = place_of(vec2<f32>(texel) + 0.5, max(textureLoad(depth, texel, 0), 1.0e-9));
+    let last = vec2<i32>(textureDimensions(depth)) - 1;
+    var ways = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+    for (var i = 0; i < 4; i++) {
+        let side = select(-4, 4, (i & 1) == 1);
+        let other = vec2<i32>(texel) + select(vec2<i32>(side, 0), vec2<i32>(0, side), i >= 2);
+        if any(other < vec2<i32>(0)) || any(other > last) { continue; }
+        let way = (place_of(vec2<f32>(other) + 0.5, max(textureLoad(depth, other, 0), 1.0e-9)) - at) * f32(side);
+        let known = ways[i >> 1u];
+        if dot(known, known) == 0.0 || dot(way, way) < dot(known, known) { ways[i >> 1u] = way; }
+    }
+    let across = cross(ways[0], ways[1]);
+    return abs(across.y) / max(length(across), 1.0e-12);
+}
+
+/// How close below the water at `p` something is, from 0 to 1 at the surface. Over flat ground its depth counts. Beside a wall or a leg
+/// it is how far the water is from it, since one sees far down on such a thing where the water isn't shallow at all.
+fn closeness(w: Water, p: vec3<f32>, texel: vec2<u32>, at: vec3<f32>) -> f32 {
+    let down = max(p.y - at.y, 0.0);
+    if down >= FOAM_DEPTH { return 0.0; }
+    let reach = FOAM_REACH + min(2.0 * w.highest, FOAM_WASHED);
+    let beside = 1.0 - clamp(distance(p.xz, at.xz) / reach, 0.0, 1.0);
+    return mix(beside, 1.0 - down / FOAM_DEPTH, smoothstep(0.35, 0.7, flatness(texel)));
 }
 
 /// How much brighter or darker the ground is where the waves above it gather the light of the sun. A crest does it like a lens.
@@ -232,7 +312,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let far = length(place);
             let down = clamp(w.place.y - place.y, 0.0, w.depth);
             let wide = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
-            let ground = Under(picture, far, down, place, z_behind > 0.0);
+            let ground = Under(picture, far, down, place, z_behind > 0.0, pixel);
             picture *= sun_below(w, ground, place, wide, light_on(pixel, vec3<f32>(0.0, waters.over, 0.0))) * exp(-w.taken * down);
             picture = through_water(w, pixel, picture, select(1000.0, far, z_behind > 0.0));
         }
@@ -294,9 +374,10 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         under.light *= sun_below(w, under, p, wide, on_water);
         seen = under.light * share_behind;
         sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
-        // Foam where the ground or something that swims lies close below, torn by the same waves.
-        let ground = place_of(vec2<f32>(pixel) + 0.5, max(z_behind, 1.0e-9));
-        let close = 1.0 - clamp(min(under.down, max(p.y - ground.y, 0.0)) / FOAM_DEPTH, 0.0, 1.0);
+        // Foam where the ground or something that swims lies close below, torn by the same waves. What the pixel would show without
+        // water doesn't count, as it is seen elsewhere.
+        var close = 0.0;
+        if under.is_ground { close = closeness(w, p, under.texel, under.place); }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
         foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.35, 0.85, close + torn * step(1.0e-3, close)) * 0.9;
     }
