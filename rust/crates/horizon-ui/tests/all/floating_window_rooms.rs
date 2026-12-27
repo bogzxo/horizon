@@ -283,7 +283,7 @@ fn a_room_opens_between_two_lines_takes_the_keys_and_folds_away_on_escape() {
 
 #[test]
 fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
-    let text = "@range(0, 360) let jump = 340;\n";
+    let text = "let jump: int in 0 to 360 = 340;\n";
     let (mut ui, id) = editor_ui(text);
     let bounds = ui.bounds(id).unwrap();
 
@@ -334,7 +334,7 @@ fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
             .document()
             .text()
             .contains("= 360;"),
-        "stopped by @range"
+        "stopped by its range"
     );
     drag(&mut ui, Phase::Up, start + vec2(400.0, 0.0));
     let editor = ui.get_mut::<CodeEditor>(id).unwrap();

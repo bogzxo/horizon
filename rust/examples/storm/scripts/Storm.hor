@@ -15,23 +15,23 @@ enum Moment { calm, gusts, first_drops, full_rain, easing_off, sun }
 behaviour Storm(
     begins: Moment = Moment.calm,
     /// Seconds of each part.
-    @range(0, 600) calm: float = 10,
-    @range(0, 600) gusts: float = 14,
-    @range(0, 600) first_drops: float = 10,
-    @range(0, 600) full_rain: float = 24,
-    @range(0, 600) easing_off: float = 14,
-    @range(0, 600) sun: float = 14,
+    calm: float in 0 to 600 = 10,
+    gusts: float in 0 to 600 = 14,
+    first_drops: float in 0 to 600 = 10,
+    full_rain: float in 0 to 600 = 24,
+    easing_off: float in 0 to 600 = 14,
+    sun: float in 0 to 600 = 14,
     /// How much of a part goes by until its weather is there.
-    @range(0, 1) share: float = 0.6,
+    share: float in 0 to 1 = 0.6,
     /// The wind before the storm and at its height, where 1 is a gale.
-    @range(0, 1) breeze: float = 0.12,
-    @range(0, 1) gale: float = 0.85,
+    breeze: float in 0 to 1 = 0.12,
+    gale: float in 0 to 1 = 0.85,
     /// The heaviest rain, where 1 is a cloudburst.
-    @range(0, 1) downpour: float = 1,
+    downpour: float in 0 to 1 = 1,
     /// How much lightning comes at its height, where 1 is a strike about every 5 seconds.
-    @range(0, 1) thunder: float = 0.7,
+    thunder: float in 0 to 1 = 0.7,
     /// How thick the mist is that the rain leaves over the wet land, where nothing is seen beyond 40 metres at 1.
-    @range(0, 1) mist: float = 0.2,
+    mist: float in 0 to 1 = 0.2,
     /// Where the wind blows to, around the y axis, and by how much the storm turns it.
     direction: angle = 0deg,
     turns: angle = 30deg,
