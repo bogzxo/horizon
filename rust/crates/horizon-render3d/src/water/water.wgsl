@@ -26,7 +26,7 @@ const FOAM_DEPTH = 0.3;
 /// their height and by `FOAM_WASHED` at most.
 const FOAM_REACH = 0.08;
 const FOAM_WASHED = 0.2;
-const FOAM_WHITE = 0.7;
+const FOAM_WHITE = 0.55;
 /// The share of the sun behind the white water of a fall that comes through it.
 const GOES_THROUGH = 0.3;
 /// Whether any of the waters may be a river. A scene with lakes alone has a pipeline without them.
