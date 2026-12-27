@@ -742,7 +742,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             readout.value = text;
         } else if let Ok(badge) = control_mut::<crate::display::Badge>(self.ui, id) {
             badge.text = text;
-        } else if let Ok(view) = control_mut::<crate::work_cards::CodePreview>(self.ui, id) {
+        } else if let Ok(view) = control_mut::<crate::code_preview::CodePreview>(self.ui, id) {
             view.set_text(text);
         } else if let Ok(editor) = control_mut::<crate::editor::CodeEditor>(self.ui, id) {
             editor.set_text(text);

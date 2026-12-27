@@ -32,7 +32,7 @@ use horizon::ui::look::Variant;
 use horizon::ui::menus::MenuBar;
 use horizon::ui::panels::{Panel, StatusBar, window_action};
 use horizon::ui::theme::Tone;
-use horizon::ui::work_cards::NotificationFeed;
+use horizon::ui::notices::NotificationFeed;
 use horizon::ui::{Action, Ui, WidgetId};
 use theme::{BackdropKind, ThemeKind, build_palette, paint_backdrop_canvas};
 

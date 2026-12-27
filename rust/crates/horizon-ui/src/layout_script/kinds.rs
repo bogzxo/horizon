@@ -20,7 +20,8 @@ use crate::panels::WindowPanel;
 use crate::theme::Tone;
 use crate::tree::TreeView;
 use crate::tree_widget::TreeWidget;
-use crate::work_cards::NotificationFeed;
+use crate::look::text;
+use crate::notices::NotificationFeed;
 
 fn parse_dock_chrome_style(name: &str) -> Result<DockChromeStyle, String> {
     match name.trim().to_ascii_lowercase().as_str() {
@@ -292,7 +293,7 @@ impl LayoutHost<'_, '_, '_> {
         if let Some(width) = prop_f32(props, "width")? {
             stack.width = if width > 0.0 { width } else { 380.0 };
         }
-        stack.set_text_scale(self.explicit_scale(props, 13.0)?);
+        stack.set_text_scale(self.explicit_scale(props, text::NAME)?);
         if let Some(shown) = prop_f32(props, "most_shown")? {
             stack.max_shown = shown.max(1.0) as usize;
         }
@@ -590,7 +591,7 @@ impl LayoutHost<'_, '_, '_> {
             true,
         )?;
         let mut view =
-            crate::work_cards::CodePreview::new(prop_text(props, "text")?.unwrap_or_default())
+            crate::code_preview::CodePreview::new(prop_text(props, "text")?.unwrap_or_default())
                 .with_language("hidl");
         view.font_size = self.text_px(
             view.font_size,

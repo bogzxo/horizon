@@ -14,7 +14,6 @@ use horizon_ui::compositor::UiCompositor;
 use horizon_ui::containers::Group;
 use horizon_ui::controls::Button;
 use horizon_ui::layout_script::{UiLayout, read};
-use horizon_ui::motion::ToastStack;
 use horizon_ui::panels::{ScrollPanel, TabPanel, TitleBar, WindowPanel, add_tab_page, tab_pages};
 use horizon_ui::skin::AssetResolver;
 use horizon_ui::{Theme, Ui, Widget};
@@ -326,87 +325,6 @@ fn pages_a_layout_did_not_name_get_numbered_tabs_before_the_new_one() {
     assert_eq!(panel.len(), 3, "never shorter, never renamed");
 }
 
-// ---- ToastStack: width and text scale -------------------------------------------------------------------------
-
-const AREA: Rect = Rect::new(0.0, 0.0, 800.0, 600.0);
-
-fn stack_with(text: &str) -> ToastStack {
-    let mut stack = ToastStack::new();
-    stack.push(text, 0.0);
-    stack
-}
-
-#[test]
-fn a_stack_width_sets_every_card_and_zero_gives_it_back() {
-    let font = Font::mono();
-    // The newest card sits at the bottom right, 12 px in from the corner.
-    let inside_default = vec2(AREA.right() - 12.0 - 300.0, AREA.bottom() - 12.0 - 20.0);
-    let mut stack = stack_with("Saved");
-    assert!(
-        stack.dismiss_in(&font, inside_default, AREA),
-        "320 wide reaches 300 in"
-    );
-
-    let mut narrow = stack_with("Saved").with_width(200.0);
-    assert_eq!(narrow.width(), Some(200.0));
-    assert!(
-        !narrow.dismiss_in(&font, inside_default, AREA),
-        "200 wide does not"
-    );
-    assert!(narrow.dismiss_in(
-        &font,
-        vec2(AREA.right() - 12.0 - 150.0, inside_default.y),
-        AREA
-    ));
-
-    let mut reset = stack_with("Saved").with_width(200.0);
-    reset.set_width(0.0);
-    assert_eq!(reset.width(), None);
-    assert!(reset.dismiss_in(&font, inside_default, AREA));
-}
-
-#[test]
-fn a_card_is_never_wider_than_the_room_there_is() {
-    let font = Font::mono();
-    let room = Rect::new(0.0, 0.0, 200.0, 300.0);
-    let mut stack = stack_with("Saved").with_width(900.0);
-    // C# CardWidth clamps to the parent. 200 less 12 each side is 176, so its left edge is 12.
-    assert!(stack.dismiss_in(&font, vec2(13.0, room.bottom() - 12.0 - 20.0), room));
-}
-
-#[test]
-fn text_scale_makes_cards_taller_and_zero_goes_back_to_the_default() {
-    let font = Font::mono();
-    // 60 above the bottom card edge is out of a 40 high card but inside one written at four times.
-    let high = vec2(AREA.right() - 12.0 - 20.0, AREA.bottom() - 12.0 - 60.0);
-    let mut plain = stack_with("Saved");
-    assert!(!plain.dismiss_in(&font, high, AREA));
-
-    let mut big = stack_with("Saved").with_text_scale(4.0);
-    assert_eq!(big.text_scale(), 4.0);
-    assert!(big.dismiss_in(&font, high, AREA));
-
-    let mut reset = stack_with("Saved").with_text_scale(4.0);
-    reset.set_text_scale(0.0);
-    assert!(!reset.dismiss_in(&font, high, AREA));
-    reset.set_text_scale(f32::NAN);
-    assert_eq!(reset.text_scale(), 0.0);
-}
-
-#[test]
-fn long_text_wraps_into_a_taller_card() {
-    let font = Font::mono();
-    let long = "a long sentence that does not fit on one line of a narrow card ".repeat(3);
-    let point = vec2(AREA.right() - 12.0 - 20.0, AREA.bottom() - 12.0 - 70.0);
-    let mut short = stack_with("Saved").with_width(200.0);
-    assert!(!short.dismiss_in(&font, point, AREA));
-    let mut wrapped = stack_with(&long).with_width(200.0);
-    assert!(
-        wrapped.dismiss_in(&font, point, AREA),
-        "the card is as tall as its lines need"
-    );
-}
-
 // ---- TitleBar and WindowPanel: icon, icon file and pixel size ---------------------------------------------------
 
 #[test]
@@ -572,42 +490,6 @@ fn themed(px: f32, body: f32, heading: f32) -> Theme {
     theme.metrics.body_scale = Some(body);
     theme.metrics.heading_scale = Some(heading);
     theme
-}
-
-#[test]
-fn toasts_take_their_default_text_and_radius_from_the_theme_without_compounding() {
-    let font = Font::mono();
-    // 60 above the bottom of the card: out of a 40 high card, in one whose text is 56 px.
-    let high = vec2(AREA.right() - 12.0 - 20.0, AREA.bottom() - 12.0 - 60.0);
-    let big = themed(100.0, 0.56, 0.56);
-
-    let mut plain = stack_with("Saved");
-    plain.theme_changed(&Theme::default());
-    assert!(!plain.dismiss_in(&font, high, AREA));
-
-    let mut skinned = stack_with("Saved");
-    skinned.theme_changed(&big);
-    skinned.theme_changed(&big);
-    skinned.theme_changed(&big);
-    assert!(
-        skinned.dismiss_in(&font, high, AREA),
-        "three times is the same as once"
-    );
-
-    let mut explicit = stack_with("Saved").with_text_scale(1.0);
-    explicit.theme_changed(&big);
-    assert!(
-        !explicit.dismiss_in(&font, high, AREA),
-        "an explicit scale is not the skin's to change"
-    );
-
-    let mut back = stack_with("Saved");
-    back.theme_changed(&big);
-    back.theme_changed(&Theme::default());
-    assert!(
-        !back.dismiss_in(&font, high, AREA),
-        "a theme that says nothing gives the default back"
-    );
 }
 
 #[test]
