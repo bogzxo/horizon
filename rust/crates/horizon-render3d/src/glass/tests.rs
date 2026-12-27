@@ -83,9 +83,9 @@ fn two_glass_layers_composite_in_order() {
         };
         let shots = [[0, 1, 2], [2, 1, 0], [1, 2, 0]].map(|order| shoot("", order));
         // With room for one pane the ones in front are worked out twice, from the same numbers.
-        let one_pane = shoot("one_pane=1", [0, 1, 2]);
+        let four_panes = shoot("one_pane=0", [0, 1, 2]);
         crate::trial::set("").unwrap();
-        for (usual, other) in shots[0].iter().zip(&one_pane) {
+        for (usual, other) in shots[0].iter().zip(&four_panes) {
             let most = usual.hdr.iter().zip(&other.hdr).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
             assert!(most < 1.0e-3, "{}: one pane at a time is off by {most}", rig.name);
         }

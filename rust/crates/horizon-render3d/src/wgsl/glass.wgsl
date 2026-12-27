@@ -28,7 +28,7 @@
 const PANE = 0.005;
 /// 1 keeps only one pane at a time and works the others out a second time, 0 keeps all of them in an array, which cards put into
 /// slow memory as it is asked by number.
-const TRIAL_ONE_PANE = 0u;
+const TRIAL_ONE_PANE = 1u;
 
 struct Pane {
     point: Point, depth: f32, layer: u32,

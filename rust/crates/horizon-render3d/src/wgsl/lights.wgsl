@@ -20,7 +20,7 @@ fn reach(light: GpuLight) -> vec4<f32> {
 
 /// 1 shares the lamps out among all invocations of a froxel, see trial.rs. Otherwise each has those of its own word, so a world of
 /// a hundred lamps keeps four of 32 busy, and they are done when the one with 32 lamps is.
-const TRIAL_SHARED_MASKS = 0u;
+const TRIAL_SHARED_MASKS = 1u;
 /// The lamps of the froxel, for that. The memory of the group isn't cleared for it.
 var<workgroup> found: array<atomic<u32>, 32>;
 

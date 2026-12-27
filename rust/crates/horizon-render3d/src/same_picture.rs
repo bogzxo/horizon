@@ -2,8 +2,10 @@
 //! scene that goes on. All of these pictures have to be the one that the usual way draws from the start.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Quat, Vec3};
+use horizon_graphics::pipeline_store::compiled;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{RasterClass, primitives};
 
@@ -115,11 +117,11 @@ const SAME: [f32; 2] = [0.02, 0.05];
 /// sees.
 const WAYS: [(&str, [f32; 2]); 59] = [
     ("", SAME),
-    ("few_passes=1", SAME),
-    ("close_apart=20", SAME),
-    ("close_apart=20,few_passes=1", SAME),
-    ("close_apart=20,hand_early=1", SAME),
-    ("close_apart=20,few_passes=1,hand_early=1", SAME),
+    ("few_passes=0", SAME),
+    ("close_apart=0", SAME),
+    ("close_apart=0,few_passes=0", SAME),
+    ("hand_early=0", SAME),
+    ("few_passes=0,hand_early=0", SAME),
     ("left_tiles=1", SAME),
     ("left_tiles=2", SAME),
     ("known_lists=0", SAME),
@@ -142,19 +144,19 @@ const WAYS: [(&str, [f32; 2]); 59] = [
     ("reflect_turns=2", [0.1, 0.5]),
     ("reflect_turns=4", [0.1, 0.5]),
     ("filter_places=1", SAME),
+    ("uniform_views=0", SAME),
     ("uniform_views=1", SAME),
     ("uniform_views=2", SAME),
-    ("uniform_views=3", SAME),
     ("discard_others=1", SAME),
-    ("one_pane=1", SAME),
+    ("one_pane=0", SAME),
     ("quick_lamps=1", [0.03, 0.1]),
     ("hidden_casters=1", SAME),
     ("hidden_sun=1", SAME),
     ("hidden_sun=1,bits_apart=2", SAME),
-    ("shared_masks=1", SAME),
-    ("classify_moves=1", SAME),
-    ("classify_moves=1,plain_tiles=1", SAME),
-    ("chains_by_turns=1", SAME),
+    ("shared_masks=0", SAME),
+    ("classify_moves=0", SAME),
+    ("classify_moves=0,plain_tiles=1", SAME),
+    ("chains_by_turns=0", SAME),
     ("short_pairs=1", SAME),
     ("inside_pairs=1", SAME),
     ("inside_pairs=1,short_pairs=1", SAME),
@@ -170,11 +172,11 @@ const WAYS: [(&str, [f32; 2]); 59] = [
     ("rough_half=1", [0.5, 3.0]),
     ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
     // What is usual on Vulkan, and what is on DX12.
-    ("bits_apart=0,uniform_views=0,filter_places=0", SAME),
-    ("bits_apart=2,uniform_views=2,filter_places=1", SAME),
+    ("bits_apart=0,uniform_views=3,filter_places=0", SAME),
+    ("bits_apart=2,uniform_views=3,filter_places=1", SAME),
     // The ways to read shadows that take the least time are meant to be used together.
-    ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
-    ("sort_tiles=1,uniform_views=3,filter_places=1,sun_once=1,discard_others=1,one_pane=1", [0.03, 0.1]),
+    ("bits_apart=2,uniform_views=3,filter_places=1,sun_once=1", [0.03, 0.1]),
+    ("sort_tiles=1,filter_places=1,sun_once=1,discard_others=1", [0.03, 0.1]),
 ];
 
 /// Ways in which some pixels go on with what was found a few frames ago, each with the way that it is compared with.
@@ -275,6 +277,15 @@ fn the_map_shows_which_tiles_wait() {
     });
 }
 
+/// Which of `count` things this run looks at. `HORIZON_PART=3/8` takes the third of eight parts, so that eight programs share a long
+/// list, and without it one program looks at all of them.
+fn part(count: usize) -> impl Iterator<Item = usize> {
+    let asked = std::env::var("HORIZON_PART").unwrap_or_else(|_| "1/1".into());
+    let numbers = asked.split_once('/').and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)));
+    let (part, parts) = numbers.filter(|(part, parts)| (1..=*parts).contains(part)).unwrap_or_else(|| panic!("HORIZON_PART={asked} isn't like 3/8"));
+    (part - 1..count).step_by(parts)
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn every_way_draws_the_picture_of_the_usual_one() {
@@ -289,9 +300,12 @@ fn every_way_draws_the_picture_of_the_usual_one() {
         let bright = usual.iter().filter(|pixel| pixel[1] > 100).count();
         assert!(bright > usual.len() / 2, "{bright} pixels of {} are lit", usual.len());
         let mut wrong = vec![];
-        for (way, most) in WAYS {
+        for (way, most) in part(WAYS.len()).map(|at| WAYS[at]) {
+            let (begun, before) = (Instant::now(), compiled());
             let off = apart(&usual, &shoot(way));
-            println!("{}: {way}: {:.3} of 255 in the mean, {:.3} % of the pixels by more than 2", rig.name, off[0], off[1]);
+            let [mean, many] = off;
+            let (took, made) = (begun.elapsed().as_secs_f32(), compiled() - before);
+            println!("{}: {way}: {mean:.3} of 255 in the mean, {many:.3} % of the pixels by more than 2, {took:.1} s and {made} pipelines", rig.name);
             if off[0] > most[0] || off[1] > most[1] {
                 wrong.push(way);
             }
@@ -324,12 +338,12 @@ fn more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers() {
             shown.draw(&rig, FRAMES);
             shown.picture(&rig)
         };
-        let [stored, again, uniform] = ["uniform_views=0", "uniform_views=0", "uniform_views=2"].map(shoot);
+        let [stored, again, uniform] = ["uniform_views=0", "uniform_views=0", "uniform_views=3"].map(shoot);
         crate::trial::set("").unwrap();
         let bright = stored.iter().filter(|pixel| pixel[1] > 100 && pixel[1] < 1_000).count();
         assert!(bright > stored.len() / 4, "only {bright} pixels of {} are neither dark nor white", stored.len());
         let [twice, other] = [&again, &uniform].map(|picture| apart(&stored, picture));
-        println!("{}: {twice:?} between two pictures of the usual way, {other:?} with uniform buffers", rig.name);
+        println!("{}: {twice:?} between two pictures with storage buffers, {other:?} with uniform ones", rig.name);
         assert!(other[0] <= SAME[0] && other[1] <= SAME[1]);
     });
 }

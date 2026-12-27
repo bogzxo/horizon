@@ -195,7 +195,7 @@ pub static SHARED_MASKS: Switch = Switch::new(
     "shared_masks",
     "Which lamps reach a froxel. 1 shares the lamps out among all 32 invocations, 0 each has the 32 of its word",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_SHARED_MASKS",
 );
 pub static BEHIND_WALLS: Switch = Switch::new(
@@ -216,10 +216,9 @@ pub static UNIFORM_VIEWS: Switch = Switch::new(
     "uniform_views",
     "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards may read faster, above all on DX12, 2 also the lamps where pixels ask for their shadows, 3 also the lamps where they light something, glass too",
     [0.0, 3.0, 1.0],
-    0.0,
+    3.0,
     "TRIAL_UNIFORM_VIEWS",
-)
-.on_dx12(2.0);
+);
 pub static QUICK_LAMPS: Switch = Switch::new(
     "quick_lamps",
     "Light of lamps on surfaces and glass. 1 works it out with fewer divisions and roots, and asks first whether the lamp is in shadow, 0 as it was. The numbers differ by what rounding does",
@@ -238,7 +237,7 @@ pub static ONE_PANE: Switch = Switch::new(
     "one_pane",
     "Glass. 1 keeps one layer at a time and works out those before the last a second time, 0 keeps all four, which takes slow memory in every pixel with glass",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_ONE_PANE",
 );
 /// The line of shadow.wgsl for each way, see [`UNIFORM_VIEWS`].
@@ -262,14 +261,14 @@ pub static CLASSIFY_MOVES: Switch = Switch::new(
     "classify_moves",
     "Tiles by shader class, and motion. 1 one pass finds both, 0 one before the surfaces are filled and one after them",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static CHAINS_BY_TURNS: Switch = Switch::new(
     "chains_by_turns",
     "Before the reflections, 1 the levels of the nearest depths and the smaller pictures are made by turns, 0 one after the other",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static GTAO_ONCE: Switch = Switch::new(
@@ -327,21 +326,21 @@ pub static FEW_PASSES: Switch = Switch::new(
     "few_passes",
     "Passes of a frame. 0 one or more for each step, 1 steps that follow each other share one, which costs the processor less",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static CLOSE_APART: Switch = Switch::new(
     "close_apart",
     "Closing the commands of a frame, which takes the processor longer than recording them. 0 all of them together at the end, otherwise other threads close a part each time the steps have asked for so many passes or copies. The picture is the same",
     [0.0, 200.0, 10.0],
-    0.0,
+    20.0,
     "",
 );
 pub static HAND_EARLY: Switch = Switch::new(
     "hand_early",
     "With close_apart. 1 gives each part of a frame to the card as soon as it is closed, so that the card begins while others are still being closed, 0 gives it all of them together. The picture is the same",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static FRAMES_AHEAD: Switch = Switch::new(
@@ -1354,7 +1353,7 @@ mod tests {
     /// it on both.
     #[test]
     fn each_backend_has_its_own_usual_ways() {
-        const OTHERS: [(&str, f32); 3] = [("bits_apart", 2.0), ("filter_places", 1.0), ("uniform_views", 2.0)];
+        const OTHERS: [(&str, f32); 2] = [("bits_apart", 2.0), ("filter_places", 1.0)];
         let [plain, dx12] = [false, true].map(|dx12| wanted("", dx12).unwrap());
         for ((switch, plain), dx12) in ALL.iter().zip(&plain).zip(&dx12) {
             let [least, most, step] = switch.range;
