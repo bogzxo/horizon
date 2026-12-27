@@ -2090,6 +2090,94 @@ fn a_little_light_is_kept_when_a_program_ends() {
     });
 }
 
+/// Somebody closes or opens a door and leaves the program, sometimes while the door still turns. The next start goes on from the file and
+/// has to find the light that it would find without one, whatever the door has done since.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_from_a_file_follows_a_door() {
+    Rig::each(module_path!(), "light_from_a_file_follows_a_door", |rig| {
+        let (low, high) = (Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5));
+        let mut paper = noon();
+        let mut blocks = walls(low, high, 0.25);
+        let front = blocks.pop().unwrap();
+        blocks.extend(pierced(front, [-0.5, 0.0], [0.5, 2.1]));
+        blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.25, 60.0), WHITE));
+        blocks.push(block(Vec3::new(-0.5, 0.0, 2.6), Vec3::new(0.5, 2.1, 2.7), WHITE));
+        paper.lamps = vec![(Vec3::new(-2.0, 2.3, -1.5), Vec3::new(120.0, 90.0, 50.0))];
+        paper.volumes = vec![volume(low - 0.5, high + Vec3::new(0.5, 0.7, 0.5))];
+        let camera = looking(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0));
+        paper.blocks = blocks;
+        let door = paper.blocks.len() - 1;
+        let shut = paper.blocks[door].center.x;
+        // How far to the side the door is, 0 for a room that is shut.
+        let start = |paper: &mut Paper, aside: f32, files: Option<&std::sync::Arc<dyn crate::LightStore>>| {
+            paper.blocks[door].center.x = shut + aside;
+            let mut stage = paper.stage(&rig, camera);
+            if let Some(files) = files {
+                keep_in(&mut stage, files);
+            }
+            stage
+        };
+        let slide = |stage: &mut Stage, way: f32, frames: usize| {
+            for _ in 0..frames {
+                stage.world.instances[door].world[0][3] += way / frames as f32;
+                stage.world.moved = vec![door as u32..door as u32 + 1];
+                run(&rig, stage, 1);
+            }
+            stage.world.moved.clear();
+        };
+        let fresh = [0.0, 1.4].map(|aside| {
+            let mut stage = start(&mut paper, aside, None);
+            bake(&rig, &mut stage);
+            lux(&rig, &stage, &format!("door_fresh_{aside}"))
+        });
+        let mut bad = vec![];
+        for (what, before, after, frames, faces) in [
+            ("a door that was open is shut", 1.4, 0.0, 0, u32::MAX),
+            ("a door that was shut is open", 0.0, 1.4, 0, u32::MAX),
+            ("a door shuts while the program ends", 1.4, 0.0, 60, u32::MAX),
+            ("a door opens while the program ends", 0.0, 1.4, 60, u32::MAX),
+            ("a door shuts for long while the program ends", 1.4, 0.0, 200, u32::MAX),
+            ("a door that was open is shut, with half of the light", 1.4, 0.0, 0, 1_500),
+            ("a door that was shut is open, with half of the light", 0.0, 1.4, 0, 1_500),
+            ("a door shuts with half of the light while the program ends", 1.4, 0.0, 60, 1_500),
+        ] {
+            let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+            let mut stage = start(&mut paper, before, Some(&files));
+            stage.world.views[0].settings.light_probe_faces = 384;
+            let mut drawn = 0;
+            for _ in 0..5_000 {
+                run(&rig, &mut stage, 1);
+                drawn += stage.passes.gi.counts()[2];
+                if drawn >= faces || drawn > 0 && stage.passes.gi.probes_left() == 0 {
+                    break;
+                }
+            }
+            if frames > 0 {
+                // The program ends with the door a tenth ahead of its end.
+                slide(&mut stage, (after - before) * 0.9, frames);
+            }
+            super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
+            drop(stage);
+            let mut stage = start(&mut paper, after, Some(&files));
+            stage.world.views[0].settings.light_probe_faces = 384;
+            run(&rig, &mut stage, 60);
+            bake(&rig, &mut stage);
+            let wanted = &fresh[usize::from(after > 0.0)];
+            let is = lux(&rig, &stage, &what.replace([' ', ','], "_"));
+            let sum = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>();
+            let mean = sum(wanted) / wanted.len() as f32;
+            let off = is.iter().zip(wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / sum(wanted);
+            let most = is.iter().zip(wanted).map(|(a, b)| a.dot(LUMA) / (b.dot(LUMA) + mean * 0.05)).fold(0.0, f32::max);
+            println!("{:6} {what}: {:.2} % off in the mean, a pixel at most {most:.2} times as bright, {drawn} faces before", rig.name, off * 100.0);
+            if off > 0.02 || most > 1.25 {
+                bad.push(what);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    });
+}
+
 /// Probes are drawn with submissions of their own, also beside a frame that the GPU refuses and whose shadows are then missing. What they
 /// find there is never kept. When frames come through again they get their light as if nothing had been.
 #[test]
@@ -2969,10 +3057,9 @@ fn the_corners_of_a_closed_room_do_not_shine() {
     });
 }
 
-/// What a frame of [`starts_with_a_bar`] shows: its number, the probes without light, the mean light, the most of a pixel, and how many
+/// What a frame of [`starts_with_a_bar`] shows: the probes without light, the mean light, the most of a pixel, and how many
 /// pixels have more than a hundredth of the daylight outside.
 struct Shown {
-    frame: u32,
     dark: u32,
     mean: Vec3,
     most: f32,
@@ -3015,7 +3102,7 @@ fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stag
             let bright = now.iter().filter(|lux| lux.dot(LUMA) > daylight * 0.01).count();
             let (dark, [is, high]) = (stage.passes.gi.probes_dark(), [mean.dot(LUMA), most].map(|lux| lux / daylight));
             println!("{:6} {name} {frame}: {dark} dark, {is:.6} of the daylight in the mean, {high:.4} at most, {bright} pixels", rig.name);
-            seen.push(Shown { frame, dark, mean, most, bright });
+            seen.push(Shown { dark, mean, most, bright });
         }
         if frame % 40 == 0 {
             lux(rig, &stage, &format!("{name}_{frame}"));
