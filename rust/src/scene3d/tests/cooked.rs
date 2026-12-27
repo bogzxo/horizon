@@ -540,6 +540,34 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
     assert_eq!(ways[0].0, first.0);
 }
 
+/// A terrain can have its field and the plants beside its layers. The blades have the color of the ground there, also once the
+/// models of the plants are ready, which come after it.
+#[test]
+fn blades_do_not_take_the_color_of_the_plants_beside_them() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let ground = place(&mut stage.world, Vec3::new(0.0, -0.5, 0.0));
+    let block = PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), material: "slate".into(), ..Default::default() };
+    stage.world.add(ground, block);
+    stage.world.add(ground, PlantField3D { size: Vec3::new(20.0, 4.0, 20.0), ..Default::default() });
+    let kind = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, draw_distance: 40.0, ..Default::default() };
+    stage.world.add(ground, kind);
+    let mut renderer = FakeRenderer::default();
+    let mut frame = stage.frame();
+    until("the plants", || {
+        Plants3D::find_ground(&mut stage.world);
+        let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
+        frame = stage.frame();
+        renderer.draw(&frame);
+        !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
+    });
+    let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_WHOLE != 0);
+    assert!(plants.count() > 100);
+    let below: Vec<_> = frame.grass[0].earths.iter().map(|earth| frame.materials[earth.material as usize].base_color).collect();
+    assert_eq!(below, [block_material("slate").base_color]);
+}
+
 /// Kinds of plants are one component and many instances. Fewer stand there in a lower quality, none where the camera is far away, and
 /// never more around it than the renderer has room for.
 #[test]

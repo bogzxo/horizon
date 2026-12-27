@@ -972,7 +972,15 @@ impl Extractor3D {
     /// The material of an entity's ground. One that has only the collider may have a child that is seen.
     fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
         let of = |id: EntityId| {
-            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_deref()?;
+            // The plants of a field may stand on the entity that has the ground, and are none.
+            let mut at = *self.heads.get(id.index())?;
+            let slot = loop {
+                let slot = self.slots.get(at as usize)?.as_deref()?;
+                if slot.crop.is_none() {
+                    break slot;
+                }
+                at = slot.next;
+            };
             let run = slot.materials.filter(|_| slot.component.owner == id)?;
             let material = self.materials.earth(run, part)?;
             let gives = if self.materials.is_real_ground(run, material) { gives::COLOR } else { gives::NOTHING };
