@@ -297,7 +297,7 @@ impl SettingsPage {
         if let Some(theme) = self.theme {
             widget.theme_changed(&theme);
         }
-        widget.open_at(at.x, at.y);
+        widget.open_at(at);
         self.popup = Some(Popup { menu, widget });
     }
 

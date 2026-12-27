@@ -229,7 +229,7 @@ impl UiLayoutsScene {
                 if let Some(name) = hit {
                     self.selected_mate = Some(name);
                     if let Some(menu) = module.ui.get_mut::<ContextMenu>(self.ctx_menu_id) {
-                        menu.open_at(local.x, local.y);
+                        menu.open_at(local);
                     }
                 }
             }

@@ -741,8 +741,9 @@ impl Default for Theme {
 }
 
 /// Semantic intent/tone role. Mirrors the C# `UITone`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tone {
+    #[default]
     Neutral,
     Accent,
     Success,

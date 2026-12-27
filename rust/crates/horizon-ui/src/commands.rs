@@ -602,6 +602,8 @@ pub struct MenuItemModel {
     pub label: String,
     pub shortcut: String,
     pub icon: String,
+    /// A dot of this color in place of an icon, for a menu of colors. A ring around it says that it is on.
+    pub dot: Option<[u8; 3]>,
     pub enabled: bool,
     pub checked: bool,
     pub visible: bool,
@@ -945,6 +947,7 @@ impl CommandRegistry {
             label: label.into(),
             shortcut: shortcut.to_string(),
             icon: icon.into(),
+            dot: None,
             enabled: true,
             checked: false,
             visible: true,

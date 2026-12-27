@@ -293,7 +293,7 @@ impl UiControlsScene {
                     .is_some_and(|b| b.contains(local))
                 {
                     if let Some(menu) = module.ui.get_mut::<ContextMenu>(self.ctx_menu_id) {
-                        menu.open_at(local.x, local.y);
+                        menu.open_at(local);
                     }
                 }
             }
