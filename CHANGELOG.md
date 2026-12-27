@@ -2,6 +2,17 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 17
+
+### What a game has to change
+
+- **A river digs its bed into the terrain below it.** `River3D` has `carves_terrain`, which is on at first, and `bank_width` for the metres over which the land goes down to the water. The files of the terrain keep their heights, and the bed goes along when the river is moved. For a river in a bed that was made by hand, set `carves_terrain: false`.
+
+### New
+
+- **Waterfalls look like falling water.** Where a river goes down steeply its water gets faster, tears into strands that fall along with it, and lets one see the rock behind. Drops, spray and mist come up at its foot by themselves.
+- **The ground beside a river is wet** where the water washes over it, and more so beside a fast one.
+
 ## Release 16
 
 ### What a game has to change
