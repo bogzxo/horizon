@@ -21,6 +21,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **The loading screen of a very large scene ends sooner.** Where the memory for geometry is full, or a file can't be read, it used to wait ten seconds for what could never come. Now it ends about a second after nothing more can come, and the log says so. A slow disk is waited for as before. It also stays until the scene has become as fine as it gets, so plants are no longer seen as cubes that shrink.
 - **A scene that a script sets up is whole when the loading screen goes.** Many scripts put the camera into its place in the first step of the game. That step is now made behind the loading screen, which waits for what is seen from there. Sounds, cutscenes and layouts that begin in it start when the screen is gone, and no keys are read in it.
 - **Small things have shadows under lamps.** Plates and cutlery darken what lies close beneath them, and a lamp no longer shines through a table top onto the chair below. It takes what GTAO knows of the place, so a view without `gtao` looks as before.
+- **Leaves with lamps behind them take less frame time.** The light that comes through a leaf takes its shadow from what the pixels around it share, as all other light of lamps does. A street with trees gains most in the evening.
 - **Every `debug_view` shows what its name says.** Until now `lod`, `overdraw`, `normals`, `roughness_metallic` and `lighting` drew the same as `clusters`, and freezing culling did nothing.
 
 ## Release 16, 27 December 2026
