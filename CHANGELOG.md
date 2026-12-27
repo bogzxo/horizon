@@ -23,6 +23,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### New
 
+- **Controls say what they are, as data.** `Ui::access_tree` gives the role, the name and the value of each control that can be seen, for tests now and for screen readers later. A widget of your own says it with `Widget::access_node`, and `Ui::set_access_name` names one that can't know what it is called.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.
@@ -57,6 +58,8 @@ What a game or a program has to change when it takes a new version of the engine
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.
+- **Git Bash no longer loses a letter after its terminal got another size.** It often lost the first key after that, so that `true` ran as `rue`. On Windows `PtyTerminalProcess` now sends a key that writes nothing in front of what is typed next, for it to lose.
+- **Ctrl+click in a text leads to a definition or an address also right after another click there.** Within 0.4 s it was taken for a double click, which chose the word.
 - **One scroll bar everywhere,** only a thumb that gets stronger under the pointer: lists, trees, text, the editor, the terminal and what a layout scrolls.
 - Trees, tables, forms, docked panels, floating windows and the keyboard on the screen take their colors, corners and icons from the same table as the buttons. A tree shows the names of Horizon's own icons as well.
 - `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.

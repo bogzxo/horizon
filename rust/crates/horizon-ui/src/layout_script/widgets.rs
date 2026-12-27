@@ -136,6 +136,10 @@ impl<W: crate::Widget> Styled<W> {
 }
 
 impl<W: Widget> Widget for Styled<W> {
+    fn access_node(&self, bounds: horizon_core::Rect) -> Option<crate::accessibility::AccessNode> {
+        self.inner.access_node(bounds)
+    }
+
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
         self.inner.measure(font, available)
     }

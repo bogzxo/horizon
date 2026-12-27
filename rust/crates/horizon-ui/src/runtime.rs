@@ -19,6 +19,7 @@
 //! with [`Widget::clips_children`], scroll them with [`Widget::child_offset`] and put room round them with
 //! [`Widget::child_insets`]; [`Widget::set_content_size`] tells a scrolling widget how large its content is.
 
+use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
 use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
@@ -120,6 +121,8 @@ struct Node {
     /// What a layout asks beyond the style, see [`Visual`]. Nothing until a program or a layout sets some.
     visual: Option<Box<Visual>>,
     tooltip: Option<String>,
+    /// What it is called for somebody who doesn't see it, see [`Ui::set_access_name`].
+    access_name: Option<String>,
     /// Whether the pointer can land on the node itself, see [`Widget::hit_test_visible`].
     hit_visible: bool,
     /// Runtime override matching C# `Panel.PreserveFocus`: pressing this node or any descendant
@@ -1499,6 +1502,7 @@ impl Ui {
             glass: None,
             visual: None,
             tooltip: None,
+            access_name: None,
             hit_visible: true,
             preserve_focus: false,
             laid: None,
@@ -5326,6 +5330,51 @@ impl Ui {
 
     // ---- tooltips, hit testing, overlays ------------------------------------------------------------------------
 
+    /// What can be seen now, as data: what each widget that is shown [says of itself](Widget::access_node), with what is in it. A
+    /// widget that says nothing is left out, and what is in it stands in its place.
+    #[must_use]
+    pub fn access_tree(&self) -> Vec<AccessNode> {
+        let mut found = Vec::new();
+        for &root in &self.roots {
+            self.access_into(root, true, &mut found);
+        }
+        found
+    }
+
+    fn access_into(&self, id: WidgetId, is_on: bool, found: &mut Vec<AccessNode>) {
+        let Some(node) = self.node(id).filter(|node| self.node_shown(node)) else {
+            return;
+        };
+        let is_on = is_on && node.enabled && node.widget.subtree_interactive();
+        let mut inside = Vec::new();
+        if node.widget.shows_children() {
+            for (at, &child) in node.children.iter().enumerate() {
+                if node.widget.child_shown(at) {
+                    self.access_into(child, is_on, &mut inside);
+                }
+            }
+        }
+        let Some(mut own) = node.widget.access_node(node.bounds) else {
+            found.append(&mut inside);
+            return;
+        };
+        own.is_disabled |= !is_on;
+        own.is_focused = self.focused == Some(id);
+        if let Some(name) = &node.access_name {
+            own.name.clone_from(name);
+        }
+        // An icon is called what its help says.
+        if let Some(tip) = self.tooltip(id) {
+            if own.name.is_empty() {
+                own.name = tip.to_owned();
+            } else if own.description.is_empty() && own.name != tip {
+                own.description = tip.to_owned();
+            }
+        }
+        own.children.append(&mut inside);
+        found.push(own);
+    }
+
     /// The help text of a widget: what was set for it with [`set_tooltip`](Self::set_tooltip), else what the
     /// widget says itself.
     pub fn tooltip(&self, id: WidgetId) -> Option<&str> {
@@ -5381,6 +5430,14 @@ impl Ui {
         node.widget
             .prepare_measure(node.font.as_ref().unwrap_or(&shared));
         self.invalidate();
+    }
+
+    /// What a widget is called in the [`access_tree`](Self::access_tree), where it can't know that itself: a list by what is in it, a
+    /// field by the words beside it. `None` takes it away again.
+    pub fn set_access_name(&mut self, id: WidgetId, name: Option<&str>) {
+        if let Some(node) = self.node_mut(id) {
+            node.access_name = name.map(str::to_owned);
+        }
     }
 
     /// Give a widget help text, `None` to take it away (what the widget says itself shows again).

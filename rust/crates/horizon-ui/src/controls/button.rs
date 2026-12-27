@@ -6,6 +6,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tween::{UISpring, UISpringPreset};
 
+use crate::accessibility::{AccessNode, Role};
 use super::{BASE_TEXT_PX, ease_toward, icon_in, parse_origin, parse_tone, shown};
 use crate::look::{
     Face, Icon, Joins, OFF, State, Variant, corner, height, icon, line, parts, space, text, width,
@@ -890,6 +891,15 @@ impl Button {
 }
 
 impl Widget for Button {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let node = AccessNode::new(Role::Button, shown(&self.label), bounds)
+            .with_value(&*self.note)
+            .with_keys(&*self.keys)
+            .selected(self.selected)
+            .disabled(!self.enabled);
+        Some(node.expanded(self.opens.then_some(self.selected)))
+    }
+
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
         Some(crate::Cursor::Pointer)
     }

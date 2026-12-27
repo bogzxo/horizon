@@ -4,6 +4,7 @@
 //! A test that sets something for the whole program (the speed of animations, reduced motion, the text smoothing, how fast a held arrow key
 //! goes) belongs into a file beside this folder, which is a program of its own.
 
+mod access_tree;
 mod button_icons;
 mod chooser_interaction;
 mod column_selection;

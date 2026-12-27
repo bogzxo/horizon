@@ -336,6 +336,51 @@ struct Started {
     size: Option<portable_pty::PtySize>,
 }
 
+/// The Shift key let go, the way the console of Windows wants keys described (win32-input-mode). It writes nothing, and
+/// whoever waits for any key waits for one that goes down.
+#[cfg(not(target_arch = "wasm32"))]
+const SHIFT_LET_GO: &[u8] = b"\x1b[16;42;0;0;0;1_";
+
+/// How long a new size can take to its program. It has a pipe of its own, so what is typed can be there before it.
+#[cfg(not(target_arch = "wasm32"))]
+const SIZE_ARRIVES: Duration = Duration::from_millis(250);
+
+/// The last new size of a program, and whether something has to be typed for it to lose.
+///
+/// Git Bash often loses the first key after a new size, whenever that is pressed, and `true` ran as `rue`. So on Windows a
+/// key that writes nothing goes in front of it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct NewSize {
+    /// Whether the console takes described keys, which it says as it begins.
+    takes_keys: AtomicBool,
+    /// When the size came, until something was typed after it.
+    came: Mutex<Option<Instant>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NewSize {
+    fn comes(&self) {
+        if let Ok(mut came) = self.came.lock() {
+            *came = Some(Instant::now());
+        }
+    }
+
+    /// The key to be lost, in front of what is typed next and of all that is typed while the size can be on its way.
+    fn lost_key(&self) -> &'static [u8] {
+        let Ok(mut came) = self.came.lock() else {
+            return &[];
+        };
+        let Some(at) = *came else {
+            return &[];
+        };
+        if at.elapsed() >= SIZE_ARRIVES {
+            *came = None;
+        }
+        if self.takes_keys.load(Ordering::Acquire) { SHIFT_LET_GO } else { &[] }
+    }
+}
+
 /// Native PTY-backed terminal process. Spawn is explicit; no shell is launched by this module.
 ///
 /// A thread of its own opens the pty and starts the program, because Windows can take seconds for that on a busy PC.
@@ -346,6 +391,7 @@ pub struct PtyTerminalProcess {
     writer: Mutex<mpsc::Sender<Vec<u8>>>,
     started: Arc<Mutex<Started>>,
     shutdown: Arc<AtomicBool>,
+    new_size: Arc<NewSize>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -366,12 +412,14 @@ impl PtyTerminalProcess {
         let bridge = InMemoryTerminalBridge::new(4096, 256);
         let shutdown = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Mutex::new(Started::default()));
+        let new_size = Arc::new(NewSize::default());
         let (writer, typed) = mpsc::channel();
         let process = Self {
             bridge: bridge.clone(),
             writer: Mutex::new(writer.clone()),
             started: Arc::clone(&started),
             shutdown: Arc::clone(&shutdown),
+            new_size: Arc::clone(&new_size),
         };
         thread::spawn(move || {
             let running = make(&bridge).and_then(|config| {
@@ -380,7 +428,7 @@ impl PtyTerminalProcess {
                     return Ok(None);
                 }
                 let command = config.command.clone();
-                let running = start(config, &bridge, &started, &shutdown, writer, typed);
+                let running = start(config, &bridge, &started, &shutdown, &new_size, writer, typed);
                 running.map(Some).map_err(|error| {
                     std::io::Error::new(error.kind(), format!("{command} can't be started, {error}"))
                 })
@@ -406,14 +454,14 @@ impl PtyTerminalProcess {
     }
 
     pub fn poll(&self) -> std::io::Result<()> {
-        // Forward bridge input/resizes to PTY.
+        // The sizes first, so that what was typed is known to come after a new one.
+        for (cols, rows) in self.bridge.drain_resizes() {
+            self.resize(cols, rows)?;
+        }
         let input = self.bridge.drain_input();
         // Keys pressed in the window of a program that has ended have nowhere to go, which is no fault.
         if !input.is_empty() && self.is_running() {
             self.send_input(&input)?;
-        }
-        for (cols, rows) in self.bridge.drain_resizes() {
-            self.resize(cols, rows)?;
         }
         if self.bridge.is_closed() {
             self.shutdown();
@@ -455,7 +503,9 @@ impl PtyTerminalProcess {
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         let mut started = self.started.lock().map_err(|_| other("master lock"))?;
         let size = cells(cols, rows);
-        started.size = Some(size);
+        if started.size.replace(size) != Some(size) {
+            self.new_size.comes();
+        }
         match &started.master {
             Some(master) => master.resize(size).map_err(other),
             None => Ok(()),
@@ -503,6 +553,7 @@ fn start(
     bridge: &InMemoryTerminalBridge,
     started: &Mutex<Started>,
     shutdown: &Arc<AtomicBool>,
+    new_size: &Arc<NewSize>,
     writer_tx: mpsc::Sender<Vec<u8>>,
     typed: mpsc::Receiver<Vec<u8>>,
 ) -> std::io::Result<Arc<Reading>> {
@@ -553,14 +604,16 @@ fn start(
     let reading = Arc::new(Reading::default());
     let answers = cfg!(windows).then_some((writer_tx, config.cursor));
     let (to, over, read) = (bridge.clone(), Arc::clone(shutdown), Arc::clone(&reading));
+    let hears = cfg!(windows).then(|| Arc::clone(new_size));
     thread::spawn(move || {
         let reader = FirstQuestions { reader, answers, read: 0 };
+        let reader = FirstWords { reader, hears, said: Vec::new() };
         read_loop(reader, to, over, read);
     });
 
     // What is typed goes to the pty from a thread of its own: a program that isn't reading its
     // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
-    let (to, over) = (bridge.clone(), Arc::clone(shutdown));
+    let (to, over, size) = (bridge.clone(), Arc::clone(shutdown), Arc::clone(new_size));
     thread::spawn(move || {
         while !over.load(Ordering::Acquire) {
             let chunk = match typed.recv_timeout(Duration::from_millis(100)) {
@@ -568,7 +621,7 @@ fn start(
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            if let Err(error) = writer.write_all(&chunk).and_then(|()| writer.flush()) {
+            if let Err(error) = writer.write_all(&[size.lost_key(), &chunk].concat()).and_then(|()| writer.flush()) {
                 to.push_event(TerminalEvent::Error(format!("input: {error}")));
                 break;
             }
@@ -721,6 +774,39 @@ impl Read for FirstQuestions {
     }
 }
 
+/// Hears whether the console of Windows takes described keys. An older one doesn't, and would hand such a key to the
+/// program as text.
+#[cfg(not(target_arch = "wasm32"))]
+struct FirstWords<R> {
+    reader: R,
+    /// Who is told, until it was said.
+    hears: Option<Arc<NewSize>>,
+    /// What came so far, because it can come in pieces.
+    said: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<R: Read> Read for FirstWords<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        /// It is among the first bytes.
+        const EARLY: usize = 256;
+        const TAKES_KEYS: &[u8] = b"\x1b[?9001h";
+        let size = self.reader.read(buf)?;
+        if let Some(hears) = &self.hears {
+            self.said.extend_from_slice(&buf[..size]);
+            let is_said = self.said.windows(TAKES_KEYS.len()).any(|bytes| bytes == TAKES_KEYS);
+            if is_said {
+                hears.takes_keys.store(true, Ordering::Release);
+            }
+            if is_said || self.said.len() >= EARLY {
+                self.hears = None;
+                self.said = Vec::new();
+            }
+        }
+        Ok(size)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_loop(
     mut reader: impl Read,
@@ -820,6 +906,56 @@ mod tests {
         let long = [&b"0123456789012345678901234567890123456789012345678901234567890123"[..], b"\x1b[6n"];
         assert_eq!(read(&long).1, "");
         assert_eq!(read(&[begins, b"\x1b[6n"]), ("\x1b[1t\x1b[?1004h\x1b[6n".to_owned(), both.to_owned()));
+    }
+
+    #[test]
+    fn a_console_says_in_its_first_words_whether_it_takes_described_keys() {
+        let hears = |pieces: &[&'static [u8]]| {
+            let size = Arc::new(NewSize::default());
+            let mut reader = FirstWords {
+                reader: Pieces(pieces.to_vec()),
+                hears: Some(Arc::clone(&size)),
+                said: Vec::new(),
+            };
+            let (mut shown, mut buf) = (Vec::new(), [0; 256]);
+            loop {
+                let size = reader.read(&mut buf).expect("bytes");
+                if size == 0 {
+                    break;
+                }
+                shown.extend_from_slice(&buf[..size]);
+            }
+            assert_eq!(shown, pieces.concat(), "nothing is kept from the pane");
+            size.takes_keys.load(Ordering::Acquire)
+        };
+        assert!(hears(&[b"\x1b[?9001h\x1b[?1004h", b"> "]));
+        assert!(hears(&[b"\x1b[?90", b"01h", b"> "]), "in two pieces");
+        assert!(!hears(&[b"\x1b[?1004h", b"> "]));
+        // What a program writes later isn't the console's.
+        assert!(!hears(&[&[b' '; 256], b"\x1b[?9001h"]));
+    }
+
+    /// What is typed after a new size has a key in front of it that writes nothing, because Git Bash often loses the first
+    /// one. A key that came with the size itself was no help where the size arrived after it.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_typed_after_a_new_size_has_a_key_before_it_that_writes_nothing() {
+        let line = "'be' + 'gins'; $keys = $Host.UI.RawUI; 1..3 | % { 'key ' + $keys.ReadKey('IncludeKeyUp,NoEcho').VirtualKeyCode }";
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: "powershell.exe".to_owned(),
+            args: ["-NoLogo", "-NoProfile", "-Command", line].map(str::to_owned).to_vec(),
+            ..Default::default()
+        });
+        says(&process, "begins");
+        process.resize(90, 20).expect("it runs");
+        thread::sleep(SIZE_ARRIVES);
+        process.send_input(b"a").expect("it runs");
+        says(&process, "key 16");
+        says(&process, "key 65");
+        // The same size again is no new one, so the next letter comes alone.
+        process.resize(90, 20).expect("it runs");
+        process.send_input(b"b").expect("it runs");
+        says(&process, "key 66");
     }
 
     /// A real PowerShell and the screen of its pane.

@@ -847,4 +847,9 @@ pub trait Widget: std::any::Any {
     }
     /// How large the children are together, before [`child_offset`](Self::child_offset), set after every layout.
     fn set_content_size(&mut self, _size: glam::Vec2) {}
+    /// What the widget is, what it is called and what it holds, for a screen reader or a test, with the parts of it that can be used by
+    /// themselves. The widgets in it say it for themselves. `None` for one that is only there for how the others stand.
+    fn access_node(&self, _bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        None
+    }
 }
