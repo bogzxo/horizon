@@ -24,6 +24,22 @@ fn crowded(rig: &Rig) -> RenderWorld3D {
     world
 }
 
+/// Draws until everything that the view needs is made, which happens beside the frames, and then until nothing moves any more.
+fn draw_all(shown: &mut Shown, rig: &Rig) {
+    let started = std::time::Instant::now();
+    shown.draw(rig, 1);
+    while shown.render.is_making() {
+        assert!(started.elapsed().as_secs() < 100, "{}: its pipelines are still being made", rig.name);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shown.draw(rig, 1);
+    }
+    let seconds = started.elapsed().as_secs_f32();
+    if seconds > 1.0 {
+        println!("{}: {:?} waits {seconds:.1} s for its pipelines", rig.name, shown.world.views[0].debug);
+    }
+    shown.draw(rig, FRAMES);
+}
+
 /// The colors in the shaders are those that the legend names.
 #[test]
 fn the_legend_has_the_colors_of_the_shaders() {
@@ -45,7 +61,7 @@ fn every_view_shows_something_of_its_own() {
         shown.draw(&rig, FRAMES);
         let images = DebugView::ALL.map(|view| {
             shown.world.views[0].debug = view;
-            shown.draw(&rig, FRAMES);
+            draw_all(&mut shown, &rig);
             shown.picture(&rig)
         });
         let mut alike = vec![];
@@ -68,10 +84,18 @@ fn every_view_shows_something_of_its_own() {
         assert!(image(DebugView::RoughnessMetallic).iter().filter(|[r, ..]| *r == 0).count() > 100_000);
         let gold = image(DebugView::RoughnessMetallic).iter().filter(|[_, _, metallic]| *metallic > 1000).count();
         assert!(gold > 1_000, "{}: {gold} pixels of metal", rig.name);
-        // Light has the color of the lamps, but the lacquer of the ball isn't red any more.
-        let red = |view| image(view).iter().filter(|[r, g, b]| *r > 3 * g.max(b) && *r > 100).count();
-        println!("{}: {} red pixels, and {} with the lighting only", rig.name, red(DebugView::Lit), red(DebugView::Lighting));
-        assert!(red(DebugView::Lighting) * 2 < red(DebugView::Lit));
+        // Stone that is painted darker looks darker, and the light on it is the same.
+        for material in shown.world.materials.iter_mut().filter(|material| material.shader_class == 0 && material.metallic == 0.0) {
+            material.base_color[..3].iter_mut().for_each(|color| *color *= 0.3);
+        }
+        shown.world.material_versions = [2; 2];
+        let [lit, lighting] = [DebugView::Lit, DebugView::Lighting].map(|view| {
+            shown.world.views[0].debug = view;
+            shown.draw(&rig, FRAMES);
+            apart(image(view), &shown.picture(&rig))
+        });
+        println!("{}: with darker stone the image is {lit:?} apart, and the lighting {lighting:?}", rig.name);
+        assert!(lit[1] > 40.0 && lighting[1] < 1.0);
     });
 }
 
@@ -126,7 +150,7 @@ fn culling_counts_what_it_leaves_out() {
         shown.draw(&rig, FRAMES);
         assert_eq!(shown.render.stats().left_out, None);
         shown.world.views[0].count_culling = true;
-        shown.draw(&rig, FRAMES);
+        draw_all(&mut shown, &rig);
         let left_out = shown.render.stats().left_out.expect("it was asked for");
         println!("{}: {left_out:?}", rig.name);
         let objects = left_out.objects;
