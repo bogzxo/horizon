@@ -817,7 +817,8 @@ impl Grown {
     /// after somebody has painted them, when their mask has been read, and when they or the places are others. The rays needn't be
     /// cast again for it.
     fn find_layers(&mut self, world: &World, on: PlantGround3D) {
-        if !self.left.is_empty() {
+        // Without physics, as before the first tick of a world, nobody has looked for a ground yet.
+        if !self.left.is_empty() || self.ground.is_empty() {
             return;
         }
         let (Some(grounds), true) = (&mut self.grounds, self.grows_on == on) else {
