@@ -18,7 +18,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, TerrainLook, block_tree, look_files,
+    Beds, Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, TerrainLook, beds_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -53,6 +53,8 @@ struct Wanted {
     masks: BTreeSet<AssetPath>,
     /// Ground that somebody has sculpted.
     terrains: Vec<TerrainLook>,
+    /// The beds that the rivers of each scene dig into it, by its folder.
+    beds: BTreeMap<AssetPath, Vec<Beds>>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
     /// What the light of the scenes' light probes is kept under.
@@ -74,6 +76,7 @@ impl Wanted {
     }
 
     fn read(&mut self, world: &World) {
+        beds_in(world).into_iter().for_each(|(path, beds)| self.beds.entry(path).or_default().push(beds));
         for (id, entity) in world.iter() {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant()));
@@ -205,7 +208,7 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
-    let ground = pack_terrains(&root, wanted.terrains, &mut game, &mut index);
+    let ground = pack_terrains(&root, wanted.terrains, &wanted.beds, &mut game, &mut index);
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
         .chain(wanted.blocks.into_iter().chain(ground).map(|block| (block, None)))
@@ -296,8 +299,15 @@ pub fn cook_game(
     Some(game)
 }
 
-/// Takes along the heights of terrains, and gives all their pieces to be cooked.
-fn pack_terrains(root: &Path, terrains: Vec<TerrainLook>, game: &mut CookedGame, index: &mut PackedIndex) -> Vec<MeshSource> {
+/// Takes along the heights of terrains, and gives all their pieces to be cooked: as they were sculpted, which is what a script sees
+/// that takes a river away, and with the beds of the rivers of each scene. A browser asks for them by their heights and can't cook any.
+fn pack_terrains(
+    root: &Path,
+    terrains: Vec<TerrainLook>,
+    beds: &BTreeMap<AssetPath, Vec<Beds>>,
+    game: &mut CookedGame,
+    index: &mut PackedIndex,
+) -> Vec<MeshSource> {
     let mut pieces = vec![];
     for look in terrains {
         let mut heights = Heights::new(look.cell);
@@ -319,6 +329,16 @@ fn pack_terrains(root: &Path, terrains: Vec<TerrainLook>, game: &mut CookedGame,
         tiles.sort_unstable_by_key(|tile| tile.to_array());
         index.add_terrain(&look.path, tiles);
         pieces.extend(look.pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))));
+        for beds in beds.get(&look.path).into_iter().flatten() {
+            let mut dug = heights.clone();
+            beds.dig(&mut dug);
+            for piece in look.changed(Some(beds.area())) {
+                let piece = MeshSource::Terrain(dug.part(Area::of_piece(piece)));
+                if !pieces.contains(&piece) {
+                    pieces.push(piece);
+                }
+            }
+        }
     }
     pieces
 }
@@ -429,6 +449,8 @@ mod tests {
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
     use crate::render3d::{KeptLight, LightStore};
+    use crate::terrain::{TILE, write_tile};
+    use glam::IVec2;
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
@@ -594,5 +616,83 @@ entity Hall {
         assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
         let there: Vec<_> = std::fs::read_dir(player.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(there, ["game.hpak"], "and nothing was copied out of it");
+    }
+
+    const VALE: &str = r#"scene 3d
+entity Land { rotation: (0, 20, 0), Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 } }
+entity Valley {
+  position: (3, 0, -2), rotation: (0, 37, 4),
+  entity Brook {
+    rotation: (0, -11, 0),
+    Path3D way { points: [(-40, 1.9, 3), (-10, 1.8, -4), (12, 1.2, 5), (38, 1, 0)], width: 4 },
+    River3D water { CARVES }
+  }
+}
+"#;
+
+    /// In a browser nobody can cook the ground, so all that a scene shows has to be there. The beds of its rivers are dug while it runs, and
+    /// a game without them had holes where its rivers were.
+    #[test]
+    fn a_finished_game_has_the_ground_with_the_beds_of_its_rivers() {
+        let project = Folder::new("vale");
+        for folder in ["scenes", "terrain", "terrain/Vale"] {
+            std::fs::create_dir(project.path().join(folder)).unwrap();
+        }
+        let hills: Vec<f32> = (0..TILE * TILE).map(|at| 2.0 + ((at % TILE) as f32 * 0.05).sin() * ((at / TILE) as f32 * 0.07).cos()).collect();
+        for tile in [IVec2::NEG_ONE, IVec2::new(0, -1), IVec2::new(-1, 0), IVec2::ZERO] {
+            std::fs::write(project.path().join("terrain/Vale").join(tile_name(tile)), write_tile(&hills).unwrap()).unwrap();
+        }
+        let documents = ["scenes/Dug.scene.hor", "scenes/Flat.scene.hor"].map(str::to_owned);
+        for (path, carves) in documents.iter().zip(["", "carves_terrain: false"]) {
+            std::fs::write(project.path().join(path), VALE.replace("CARVES", carves)).unwrap();
+        }
+        let game = cook_game(&documents, &mut CookService::new(project.path(), WorkScheduler::new(4)), &mut |_, _| true).unwrap();
+        assert_eq!(game.problems, Vec::<String>::new());
+
+        let player = Folder::new("walker");
+        let (mut pack, mut places) = (vec![0; 8], vec![]);
+        let files = game.files.iter().map(|(place, file)| (place.as_str(), std::fs::read(file).unwrap()));
+        for (place, bytes) in files.chain([(game.index.0.as_str(), game.index.1.clone())]) {
+            places.push((place, pack.len() as u64, bytes.len() as u64));
+            pack.extend(bytes);
+        }
+        let file = player.path().join("game.hpak");
+        std::fs::write(&file, pack).unwrap();
+        crate::assets3d::ship(player.path(), &file, places);
+        let mut service = CookService::new(player.path(), WorkScheduler::new(2));
+        let mut shown: Vec<Vec<MeshSource>> = vec![];
+        each_document(project.path(), &documents, |path, world| {
+            let mut world = world.unwrap();
+            world.fixed_update(1.0 / 60.0);
+            let ground = world.find("Land").unwrap();
+            let terrain = world.get::<Terrain3D>(ground).unwrap().clone();
+            let started = std::time::Instant::now();
+            let heights = loop {
+                service.provide_collisions(&mut world);
+                if let Some(heights) = terrain.heights_in(&world) {
+                    break heights;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "the heights of {path} aren't there");
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            // As another processor may work them out.
+            let mut nearly = heights.clone();
+            let (area, mut all) = (terrain.area().unwrap(), vec![]);
+            heights.read(area, &mut all);
+            all.iter_mut().for_each(|height| *height = height.next_up());
+            nearly.write(area, &all);
+            for heights in [heights, nearly] {
+                let pieces: Vec<_> = terrain.look().unwrap().pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))).collect();
+                for piece in &pieces {
+                    let ticket = service.request(piece.clone(), CookOptions::default());
+                    assert!(wait(|| service.state(ticket), &mut || true).unwrap().is_ok());
+                }
+                assert_eq!(service.stats().meshes_cooked, 0, "a piece of {path} isn't in the game");
+                shown.push(pieces);
+            }
+        });
+        let [dug, _, flat, _] = &shown[..] else { panic!("{} times all pieces", shown.len()) };
+        assert_eq!((dug.len(), flat.len()), (16, 16));
+        assert!(dug.iter().zip(flat).filter(|(dug, flat)| dug != flat).count() > 3, "the river digs nothing, so this test says nothing");
     }
 }
