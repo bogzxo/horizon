@@ -10,6 +10,7 @@ use horizon_input::{
 
 use horizon_tween::UISpring;
 
+use crate::controls::{self, crumbs, paint_crumbs};
 use crate::look::{Face, Icon, OFF, State, Variant, corner, files, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::skin::renderer::SkinState;
@@ -5305,18 +5306,11 @@ impl FileChooser {
         }
     }
 
-    fn crumb_rects(&self, font: &Font, bar: Rect) -> Vec<Rect> {
-        let mut out = Vec::with_capacity(self.crumbs.len());
-        let mut x = bar.x + 6.0;
-        for c in &self.crumbs {
-            let w = (font.measure(&c.label, text::SIDE).x + space::EDGE).max(24.0);
-            if x + w > bar.right() - 28.0 {
-                break;
-            }
-            out.push(Rect::new(x, bar.y + 3.0, w, (bar.height - 6.0).max(16.0)));
-            x += w + 6.0;
-        }
-        out
+    /// Where the folders of the path are, with room at the end for a press that begins to type it.
+    fn crumb_pieces(&self, font: &Font, bar: Rect) -> Vec<controls::Crumb> {
+        let labels: Vec<_> = self.crumbs.iter().map(|crumb| &*crumb.label).collect();
+        let room = Rect::new(bar.x + space::TIGHT, bar.y, (bar.width - space::TIGHT - space::APART).max(0.0), bar.height);
+        crumbs(font, text::SIDE, &labels, room)
     }
 
     fn emit_outcome(&self, ctx: &mut EventCtx, outcome: FileOutcome) {
@@ -5547,14 +5541,9 @@ impl Widget for FileChooser {
             );
         } else {
             parts::field(ctx.canvas, t, lo.path_bar, true, State::Rest);
-            let crumb_rs = self.crumb_rects(ctx.font, lo.path_bar);
-            for (idx, r) in crumb_rs.iter().enumerate() {
-                parts::word_in_middle(ctx.canvas, ctx.font, *r, &self.crumbs[idx].label, text::SIDE, t.ink());
-                if idx + 1 < crumb_rs.len() {
-                    let between = Rect::new(r.right(), r.y, space::NEAR, r.height);
-                    parts::sign(ctx.canvas, between, Icon::RIGHT, icon::ARROW, t.quiet());
-                }
-            }
+            let labels: Vec<_> = self.crumbs.iter().map(|crumb| &*crumb.label).collect();
+            let shown = self.crumb_pieces(ctx.font, lo.path_bar);
+            paint_crumbs(ctx.canvas, ctx.font, t, text::SIDE, &labels, &shown, None);
         }
 
         // The places at the left stand on the ground of the dialog, the list has one of its own.
@@ -5751,8 +5740,8 @@ impl Widget for FileChooser {
             }
             if lo.path_bar.contains(pos) {
                 if !self.editing_path {
-                    let crumb_rs = self.crumb_rects(&ctx.font, lo.path_bar);
-                    if let Some(idx) = crumb_rs.iter().position(|r| r.contains(pos)) {
+                    let shown = self.crumb_pieces(&ctx.font, lo.path_bar);
+                    if let Some(idx) = shown.iter().find(|piece| piece.place.contains(pos)).and_then(|piece| piece.index) {
                         self.press_crumb(idx);
                         ctx.redraw();
                         ctx.consume();

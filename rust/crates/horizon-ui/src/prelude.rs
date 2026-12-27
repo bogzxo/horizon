@@ -30,7 +30,8 @@ pub use horizon_layout::{Direction, Fill, Layout, Style};
 
 // ---- controls ---------------------------------------------------------------------------------------------------
 pub use crate::controls::{
-    Button, CheckBox, Label, NumericBox, ProgressBar, RadioButton, Slider, Spacer, TextBox, Toggle,
+    Breadcrumbs, Button, CheckBox, Label, NumericBox, ProgressBar, RadioButton, Slider, Spacer, TextBox, Toggle, Tool,
+    Toolbar,
 };
 pub use crate::controls::{NumericBox as NumberBox, Toggle as ToggleButton};
 

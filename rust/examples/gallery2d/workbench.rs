@@ -587,7 +587,7 @@ impl Panel {
             self.ui
                 .get_mut::<ArtPicker>(self.art)
                 .unwrap()
-                .set_entries(Vec::new());
+                .set_cards(Vec::new());
             self.status = format!("Skin load failed: {e}");
         }
     }
@@ -611,7 +611,7 @@ impl Panel {
         self.ui
             .get_mut::<ArtPicker>(self.art)
             .unwrap()
-            .set_entries(entries);
+            .set_cards(entries);
         skin.apply(&mut self.ui);
         self.status = format!("{pack} / {theme}   {count} previews   S skin   T theme");
         if self.drifters.is_empty() || self.pack == 0 {

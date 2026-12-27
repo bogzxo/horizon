@@ -22,6 +22,7 @@ pub mod code_preview;
 pub mod commands;
 pub mod theme;
 pub mod tree;
+pub mod units;
 
 pub mod compositor;
 pub mod draw_list;

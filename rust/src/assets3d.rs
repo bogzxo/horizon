@@ -57,6 +57,8 @@ mod shipped;
 mod spent;
 mod texture;
 mod texture_set;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub mod thumbnails;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
