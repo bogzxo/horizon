@@ -976,6 +976,14 @@ impl Work {
         self.probes.iter().filter(|probe| probe.is_dark()).count() as u32
     }
 
+    /// Has each probe with light drawn so many times more, until nothing of it is missing any more.
+    #[cfg(test)]
+    pub fn go_further(&mut self, rounds: u8) {
+        let lit = self.probes.iter_mut().filter(|probe| probe.lit && probe.counts && !probe.looks);
+        lit.for_each(|probe| probe.left = probe.left.max(rounds));
+        (self.ended, self.is_listed) = (false, false);
+    }
+
     /// All probes, those that have to be drawn at least once more, the faces of this frame, and [`Self::steps`].
     pub fn counts(&self) -> [u32; 4] {
         let [left, steps] = if self.rests { [0; 2] } else { [self.left() as u32, self.steps()] };

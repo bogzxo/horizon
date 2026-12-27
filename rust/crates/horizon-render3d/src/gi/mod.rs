@@ -502,6 +502,12 @@ impl Gi {
         self.work.as_ref().map_or([0; 4], Work::counts)
     }
 
+    /// Has each light probe drawn so many times more.
+    #[cfg(test)]
+    pub fn go_further(&mut self, rounds: u8) {
+        self.work.as_mut().expect("there are probes").go_further(rounds);
+    }
+
     /// Light probes that have no light yet.
     #[cfg(test)]
     pub fn probes_dark(&self) -> u32 {
