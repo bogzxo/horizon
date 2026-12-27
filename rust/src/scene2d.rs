@@ -408,6 +408,10 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
         self.canvas_layers.part(viewport, says)
     }
 
+    fn parts_to_click(&self) -> Option<Vec<String>> {
+        self.canvas_layers.parts_to_click()
+    }
+
     fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
         // Components queue what they draw and the world flushes it in camera order.
         crate::components2d::enable_sorting(ctx.world);

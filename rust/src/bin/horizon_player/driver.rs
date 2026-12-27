@@ -31,8 +31,13 @@ use crate::game::{Pushed, heard};
 const STUCK: Duration = Duration::from_secs(60);
 /// A line of HIDL may wait for something, but not for longer than this many ticks.
 const LONGEST_LINE: u32 = 1200;
+/// Ticks for which everything waits until something is there that shall be clicked. A layout comes with the first tick, and a menu
+/// a moment after the click that opens it.
+const TO_APPEAR: u32 = 30;
 /// Characters of all lines that go into one answer.
 const MOST_SAID: usize = 12_000;
+/// Parts of layouts that are named where one wasn't found.
+const MOST_PARTS: usize = 30;
 /// Characters of a value that somebody asked for alone.
 const LONGEST_VALUE: usize = 4_000;
 /// The gamepad that `Pad.A` and the others are on.
@@ -81,8 +86,11 @@ struct Running {
     /// What is held, and the tick it is let go in.
     held: Vec<(u32, Held)>,
     since: Instant,
+    /// Ticks for which it has waited for something to click.
+    waited: u32,
     /// Why it ended before its time.
     stopped: Option<&'static str>,
+    why: Option<String>,
     is_over: bool,
 }
 
@@ -258,8 +266,10 @@ impl Driver {
                 host.borrow_mut().resume();
             }
         }
+        let is_new = self.pushed.borrow().ticks == 0;
         for event in &run.events {
-            self.check(engine, event)?;
+            // What is clicked later may only be there by then.
+            self.check(engine, event, event.at == 0 && !is_new)?;
         }
         if let Some(film) = &run.film {
             self.camera(engine, film.look.as_ref())?;
@@ -287,7 +297,9 @@ impl Driver {
             frames: Vec::new(),
             held: Vec::new(),
             since: Instant::now(),
+            waited: 0,
             stopped: None,
+            why: None,
             is_over: false,
         })
     }
@@ -314,7 +326,8 @@ impl Driver {
         let is_shown = running.shown == Some(running.done);
         if !is_shown && (went > 0 || running.shown.is_none() || running.is_over) {
             running.shown = Some(running.done);
-            let due = |every: Option<u32>| every.map_or(running.is_over, |every| running.done.is_multiple_of(every) || running.is_over);
+            let is_asked = running.is_over || running.run.looks.contains(&running.done);
+            let due = |every: Option<u32>| is_asked || every.is_some_and(|every| running.done.is_multiple_of(every));
             if !running.questions.is_empty() && due(running.run.every) {
                 let row = self.row(&running.questions);
                 running.rows.push(row);
@@ -344,13 +357,40 @@ impl Driver {
             if let Some(stopped) = running.stopped {
                 told["stopped"] = stopped.into();
             }
+            if let Some(why) = running.why {
+                told["why"] = why.into();
+            }
             return Err(Driven { request_id: running.id, result: Ok(self.with_state(engine, told)) });
         }
         if went > 0 || running.done == 0 && running.held.is_empty() {
+            if let Some(why) = self.puts_off(engine, &mut running) {
+                // It ends here, with a row and a frame that show how it stands.
+                (running.why, running.stopped, running.is_over, running.shown) = (Some(why), Some("nothing_to_click"), true, None);
+                return self.go_on(engine, running);
+            }
             self.press(engine, &mut running);
         }
         engine.scenes.step();
         Ok(running)
+    }
+
+    /// Puts everything off by a tick that is still to come while something isn't there yet that shall be clicked now. Says why
+    /// if that has taken too long.
+    fn puts_off(&self, engine: &mut GameEngine, running: &mut Running) -> Option<String> {
+        let now = running.done;
+        let names = running.run.events.iter().filter(|event| event.at == now).filter_map(|event| event.click_on.as_deref());
+        let Some(why) = names.filter_map(|name| self.place_of(engine, name).err()).next() else {
+            running.waited = 0;
+            return None;
+        };
+        if running.waited == TO_APPEAR {
+            return Some(why);
+        }
+        running.waited += 1;
+        running.run.ticks += 1;
+        let later = running.run.events.iter_mut().map(|event| &mut event.at).chain(running.run.looks.iter_mut().filter(|look| **look > now));
+        later.filter(|at| **at >= now).for_each(|at| *at += 1);
+        None
     }
 
     /// Why the game doesn't go on although not all ticks have gone by.
@@ -450,8 +490,8 @@ impl Driver {
 
     // ---- inputs -----------------------------------------------------------------------------
 
-    /// What is wrong with an input, before anything is pressed.
-    fn check(&self, engine: &mut GameEngine, event: &Press) -> Result<(), String> {
+    /// What is wrong with an input, before anything is pressed. With `is_there` what it clicks has to be there already.
+    fn check(&self, engine: &mut GameEngine, event: &Press, is_there: bool) -> Result<(), String> {
         if let Some(key) = &event.key
             && Button::of(key).is_none()
         {
@@ -466,7 +506,9 @@ impl Driver {
         {
             return Err(format!("the project has no action `{action}`. They stand under `actions` in project.hor"));
         }
-        if let Some(name) = &event.click_on {
+        if let Some(name) = &event.click_on
+            && is_there
+        {
             self.place_of(engine, name)?;
         }
         Ok(())
@@ -574,7 +616,14 @@ impl Driver {
         }
         let view = engine.viewport();
         let world = engine.scenes.world().ok_or("no scene runs")?;
-        let entity = self.entity(world, name).ok_or_else(|| format!("there is no entity `{name}`, and no layout that is shown has a part that says so"))?;
+        let entity = self.entity(world, name).ok_or_else(|| {
+            let parts = match engine.parts_to_click() {
+                None => "no layout is shown now".to_owned(),
+                Some(parts) if parts.is_empty() => "the layout that is shown has nothing to click".to_owned(),
+                Some(parts) => format!("the layouts have no such part. What can be clicked there: {}", parts.iter().take(MOST_PARTS).cloned().collect::<Vec<_>>().join(", ")),
+            };
+            format!("there is no entity `{name}`, and {parts}")
+        })?;
         horizon::scene2d::screen_place(world, entity, view).ok_or_else(|| format!("`{name}` isn't in view, so nobody could click on it"))
     }
 
@@ -657,6 +706,7 @@ impl Driver {
             let frame = UnseenFrame {
                 file,
                 size: film.size,
+                as_window: film.as_window,
                 flat: outside.flat,
                 #[cfg(feature = "nanite")]
                 look: outside.camera,
