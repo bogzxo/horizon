@@ -10,6 +10,7 @@ use horizon_graphics::draw_list::Draw2D;
 use horizon_graphics::{Canvas, Font};
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
+use crate::containers::SplitAxis;
 use crate::rich_text::{TextTrimming, trim_text};
 use crate::settings::LineEdit;
 use crate::theme::{Elevation, Theme, towards};
@@ -526,29 +527,36 @@ pub fn typed(
     hint: &str,
     scroll: f32,
 ) -> f32 {
+    typed_at(canvas, font, t, room, (line, hint), scroll, text::NAME)
+}
+
+/// The same in another size than the one of a field.
+pub fn typed_at(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    room: Rect,
+    (line, hint): (&LineEdit, &str),
+    scroll: f32,
+    px: f32,
+) -> f32 {
     let mut typed = line.clone();
     // Nothing is left empty at the right that text could stand in.
     typed.scroll = scroll
-        .min(typed.measure(font, text::NAME).x + line::MARK - room.width)
+        .min(typed.measure(font, px).x + line::MARK - room.width)
         .max(0.0);
-    typed.keep_caret_in(font, text::NAME, room.width);
+    typed.keep_caret_in(font, px, room.width);
     let x = room.x - typed.scroll;
-    let high = font.line_height(text::NAME);
-    let y = top(font, room, text::NAME);
+    let high = font.line_height(px);
+    let y = top(font, room, px);
     if typed.is_empty() {
-        word(
-            canvas,
-            font,
-            Rect::new(
-                room.x + line::MARK,
-                room.y,
-                (room.width - line::MARK).max(0.0),
-                room.height,
-            ),
-            hint,
-            text::NAME,
-            t.quiet(),
+        let after = Rect::new(
+            room.x + line::MARK,
+            room.y,
+            (room.width - line::MARK).max(0.0),
+            room.height,
         );
+        word(canvas, font, after, hint, px, t.quiet());
     }
     canvas.clipped(
         Rect::new(
@@ -558,16 +566,16 @@ pub fn typed(
             room.height,
         ),
         |canvas| {
-            if let Some((from, to)) = typed.selection_span(font, text::NAME) {
+            if let Some((from, to)) = typed.selection_span(font, px) {
                 canvas.rounded_rect(
                     Rect::new(x + from, y, to - from, high),
                     line::MARK,
                     t.selection,
                 );
             }
-            canvas.text(font, typed.text(), Vec2::new(x, y), text::NAME, t.ink());
+            canvas.text(font, typed.text(), Vec2::new(x, y), px, t.ink());
             canvas.fill_rect(
-                Rect::new(x + typed.caret_x(font, text::NAME), y, line::CARET, high),
+                Rect::new(x + typed.caret_x(font, px), y, line::CARET, high),
                 t.accent,
             );
         },
@@ -1003,6 +1011,22 @@ pub fn part(
 /// The line between two parts or two panels.
 pub fn rule(canvas: &mut Canvas, t: &Theme, x: f32, y: f32, width: f32) {
     canvas.fill_rect(Rect::new(x, y, width, line::THIN), t.line());
+}
+
+/// The line in the middle of the gap between two panes. It is in the accent and thicker while it can be dragged or is.
+pub fn split_line(canvas: &mut Canvas, t: &Theme, gap: Rect, axis: SplitAxis, is_lit: bool) {
+    let (thick, ink) = if is_lit {
+        (line::MARK, t.accent)
+    } else {
+        (line::THIN, t.line())
+    };
+    let pixel = canvas.pixel_scale().max(1.0);
+    let on_a_pixel = |middle: f32| ((middle - thick * 0.5) * pixel).round() / pixel;
+    let area = match axis {
+        SplitAxis::Horizontal => Rect::new(on_a_pixel(gap.center().x), gap.y, thick, gap.height),
+        SplitAxis::Vertical => Rect::new(gap.x, on_a_pixel(gap.center().y), gap.width, thick),
+    };
+    canvas.fill_rect(area, ink);
 }
 
 /// The fill of a row that is chosen or under the pointer. `glow` is how far it has come up, from 0 to 1.

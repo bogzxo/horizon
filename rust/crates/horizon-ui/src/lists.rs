@@ -4,13 +4,17 @@ use crate::choices::{
 };
 use crate::look::{Density, Icon, OFF, State, corner, height, icon, line, parts, space, text, width};
 use crate::theme::{Elevation, TextRole};
-use crate::{Action, Appearance, EventCtx, Paint, Widget};
+use crate::{Action, Appearance, ContextMenuEntry, EventCtx, Paint, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use std::cell::Cell;
 use std::rc::Rc;
+
+mod cells;
+pub use cells::CellEdit;
+use cells::Cells;
 
 const ROW_H: f32 = 24.0;
 const HEADER_H: f32 = 28.0;
@@ -400,6 +404,10 @@ pub struct TableView {
     drag: Option<BarDrag>,
     pending_fit: Cell<Option<PendingFitColumns>>,
     last_fit_scale: Cell<f32>,
+    /// Single cells that are chosen and typed in, in place of whole rows.
+    cells: Option<Cells>,
+    has_numbers: bool,
+    menu: Vec<ContextMenuEntry>,
 }
 
 impl TableView {
@@ -413,7 +421,43 @@ impl TableView {
             drag: None,
             pending_fit: Cell::new(None),
             last_fit_scale: Cell::new(0.0),
+            cells: None,
+            has_numbers: false,
+            menu: Vec::new(),
         }
+    }
+
+    /// Shows the number of each row at the left, as the rows are in the table and not as they are sorted.
+    pub fn set_row_numbers(&mut self, shown: bool) {
+        self.has_numbers = shown;
+    }
+
+    #[must_use]
+    pub fn with_row_numbers(mut self, shown: bool) -> Self {
+        self.set_row_numbers(shown);
+        self
+    }
+
+    /// The menu of a right click on a row, which chooses the row first, and on the name of a column where cells are typed in.
+    /// The id of the picked entry comes with [`Action::Custom`].
+    pub fn set_menu(&mut self, entries: Vec<ContextMenuEntry>) {
+        self.menu = entries;
+    }
+
+    /// The table right of the numbers of its rows.
+    fn columns_room(&self, bounds: Rect) -> Rect {
+        let numbers = self.numbers_width().min(bounds.width);
+        Rect::new(
+            bounds.x + numbers,
+            bounds.y,
+            bounds.width - numbers,
+            bounds.height,
+        )
+    }
+
+    /// The size of the text in the cells.
+    fn text_px(&self) -> f32 {
+        text::SIDE * self.table.text_factor()
     }
 
     /// Fit columns to content. Deferred until font/measure is available.
@@ -429,12 +473,15 @@ impl TableView {
         let scale = if text_size > 0.0 { text_size } else { text::SIDE };
         for c in 0..self.table.columns().len() {
             let title = self.table.columns()[c].title.clone();
-            let mut widest = font.measure(&title, scale).x + 24.0;
+            // The arrow of the column it is sorted by has room beside the title.
+            let mut widest =
+                parts::bold().measure(&title, scale).x + PAD_X * 2.0 + icon::ARROW + space::TIGHT;
             let rows = self.table.rows().len().min(400);
             for r in 0..rows {
                 if let Some(text) = self.table.rows()[r].get(c) {
                     if !text.is_empty() {
-                        widest = widest.max(font.measure(text, scale).x + 16.0);
+                        let first = text.lines().next().unwrap_or("");
+                        widest = widest.max(font.measure(first, scale).x + PAD_X * 2.0);
                     }
                 }
             }
@@ -574,13 +621,14 @@ impl TableView {
 
     /// The widths of the columns in the table's bounds.
     fn widths(&self, bounds: Rect) -> Vec<f32> {
-        self.table.resolved_widths(bounds.width)
+        self.table.resolved_widths(self.columns_room(bounds).width)
     }
 
     /// Where each column is on screen: its left edge, with the table scrolled sideways, and its width. The first
     /// column stays at the left edge when it is frozen, whatever the scroll.
     fn column_spans(&self, bounds: Rect) -> Vec<(f32, f32)> {
         let widths = self.widths(bounds);
+        let bounds = self.columns_room(bounds);
         let freeze = self.table.freeze_first()
             && widths
                 .first()
@@ -601,6 +649,7 @@ impl TableView {
     /// Whether the first column is frozen in a table `bounds` wide with these column spans: it is asked to be, and
     /// it leaves room to scroll the rest in. A frozen column as wide as the table would take the others out of reach.
     fn is_frozen(&self, spans: &[(f32, f32)], bounds: Rect) -> bool {
+        let bounds = self.columns_room(bounds);
         self.table.freeze_first()
             && spans
                 .first()
@@ -631,6 +680,7 @@ impl TableView {
         } else {
             0.0
         };
+        let bounds = self.columns_room(bounds);
         Rect::new(
             bounds.x + frozen,
             bounds.y,
@@ -640,6 +690,9 @@ impl TableView {
     }
 
     fn column_at(&self, bounds: Rect, x: f32) -> Option<usize> {
+        if x < self.columns_room(bounds).x {
+            return None;
+        }
         let spans = self.column_spans(bounds);
         let freeze = self.is_frozen(&spans, bounds);
         // The frozen column is over whatever scrolled under it.
@@ -677,7 +730,7 @@ impl TableView {
                 let reachable = if freeze && i > 0 {
                     edge >= room.x
                 } else {
-                    edge >= bounds.x
+                    edge >= self.columns_room(bounds).x
                 };
                 (resizable && (mouse.x - edge).abs() <= 4.0 && reachable && edge <= bounds.right())
                     .then_some(i)
@@ -730,7 +783,8 @@ impl TableView {
     fn sync_viewport(&mut self, bounds: Rect) {
         let body = self.body_rect(bounds);
         self.table.set_viewport_height(body.height);
-        self.table.set_viewport_width(bounds.width);
+        self.table
+            .set_viewport_width(self.columns_room(bounds).width);
     }
 
     /// The track of the sideways scrollbar, along the foot of the rows.
@@ -775,8 +829,7 @@ impl TableView {
 
 impl Widget for TableView {
     fn prepare_measure(&mut self, font: &Font) -> bool {
-        let text_size = text::SIDE * self.table.text_factor();
-        self.apply_fit_columns_mut(font, text_size)
+        self.apply_fit_columns_mut(font, self.text_px())
     }
 
     /// Rows are as tall as the theme says (or as its text is), and the text as big as it says; what the table was
@@ -807,8 +860,7 @@ impl Widget for TableView {
         let b = ctx.bounds;
         list_ground(ctx);
 
-        let scale = self.table.text_factor();
-        let px = text::SIDE * scale;
+        let px = self.text_px();
         let header = self.header_rect(b);
         let body = self.body_rect(b);
         let row_h = self.table.row_height().max(1.0);
@@ -823,7 +875,12 @@ impl Widget for TableView {
         let sight = self.columns_in_sight(b, &spans);
         // What scrolls sideways is cut off at the frozen column, which is over it.
         let room = self.scrolling_room(b, &spans);
-        let frozen_width = if freeze { spans[0].1.min(b.width) } else { 0.0 };
+        let columns = self.columns_room(b);
+        let frozen_width = if freeze {
+            spans[0].1.min(columns.width)
+        } else {
+            0.0
+        };
         let scrolled_sideways = self.table.scroll_x() > 0.5;
 
         let head = header_ground(ctx.theme);
@@ -834,10 +891,16 @@ impl Widget for TableView {
             let rect = Rect::new(left, header.y, width, header.height);
             let sorted = col.sort_direction != SortDirection::None;
             let size = parts::bold().measure(&col.title, px);
-            let room = (width - PAD_X * 2.0).max(0.0);
+            let arrow = if sorted {
+                icon::ARROW + space::TIGHT
+            } else {
+                0.0
+            };
+            let room = (width - PAD_X * 2.0 - arrow).max(0.0);
             let tx = rect.x + PAD_X + col.align.factor() * (room - size.x).max(0.0);
             let ty = rect.y + (rect.height - size.y) * 0.5;
-            c.clipped(table_text_clip(rect), |cc| {
+            let clip = table_text_clip(Rect::new(rect.x, rect.y, rect.width - arrow, rect.height));
+            c.clipped(clip, |cc| {
                 cc.text(
                     parts::bold(),
                     &col.title,
@@ -879,7 +942,7 @@ impl Widget for TableView {
             }
         });
         if freeze {
-            let frozen_header = Rect::new(b.x, header.y, frozen_width, header.height);
+            let frozen_header = Rect::new(columns.x, header.y, frozen_width, header.height);
             ctx.canvas.clipped(frozen_header, |c| {
                 c.fill_rect(frozen_header, head);
                 paint_header(c, 0);
@@ -889,7 +952,7 @@ impl Widget for TableView {
         // The frozen column's strip under the rows, so the selection and the stripes tint it as they do the rest.
         if freeze && frozen_width > 0.0 {
             ctx.canvas.fill_rect(
-                Rect::new(body.x, body.y, frozen_width, body.height),
+                Rect::new(columns.x, body.y, frozen_width, body.height),
                 ctx.theme.panel(),
             );
         }
@@ -901,7 +964,7 @@ impl Widget for TableView {
             1,
         );
         let body_room = Rect::new(room.x, body.y, room.width, body.height);
-        let frozen_body = Rect::new(body.x, body.y, frozen_width, body.height);
+        let frozen_body = Rect::new(columns.x, body.y, frozen_width, body.height);
         ctx.canvas.clipped(body, |c| {
             // The row washes go across the whole row, the frozen column's too.
             for row in range.start..range.end {
@@ -910,12 +973,15 @@ impl Widget for TableView {
                 };
                 let y = body.y + row as f32 * row_h - scroll_y;
                 let row_rect = Rect::new(body.x, y, body.width, row_h);
-                if self.table.is_selected(row_index) {
+                if self.table.is_selected(row_index) && self.cells.is_none() {
                     c.fill_rect(row_rect, ctx.theme.chosen());
                 } else if row % 2 == 1 {
                     c.fill_rect(row_rect, stripe(ctx.theme));
                 }
             }
+        });
+        self.paint_chosen(ctx, room);
+        ctx.canvas.clipped(body, |c| {
             let paint_cells = |c: &mut horizon_graphics::Canvas, clip: Rect, frozen: bool| {
                 c.clipped(clip, |c| {
                     for row in range.start..range.end {
@@ -936,7 +1002,9 @@ impl Widget for TableView {
                             let col = &self.table.columns()[ci];
                             let (left, width) = spans[ci];
                             let cell = Rect::new(left, y, width, row_h);
-                            let value = row_data.get(ci).map(String::as_str).unwrap_or("");
+                            // A cell can have several lines, there is room for the first.
+                            let value = row_data.get(ci).and_then(|cell| cell.lines().next());
+                            let value = value.unwrap_or("");
                             let style = self.cell_style_of(row_data, ci);
                             if let Some(background) = style.background {
                                 c.fill_rect(cell, background);
@@ -967,7 +1035,7 @@ impl Widget for TableView {
                 if scrolled_sideways {
                     c.fill_rect(
                         Rect::new(
-                            body.x + frozen_width - line::THIN,
+                            columns.x + frozen_width - line::THIN,
                             body.y,
                             line::THIN,
                             body.height,
@@ -977,6 +1045,8 @@ impl Widget for TableView {
                 }
             }
         });
+        self.paint_numbers(ctx, range.start..range.end);
+        self.paint_current(ctx, room);
         draw_scrollbar(ctx, body, content_h, scroll_y);
         if let Some(track) = self.hscroll_track(b) {
             let held = if self.drag == Some(BarDrag::Horizontal) {
@@ -993,7 +1063,7 @@ impl Widget for TableView {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.apply_fit_columns_mut(&ctx.font, self.table.row_height() * 0.52);
+        self.apply_fit_columns_mut(&ctx.font, self.text_px());
         self.sync_viewport(ctx.bounds);
         match &event.event {
             InputEvent::Pointer(p) => {
@@ -1022,7 +1092,12 @@ impl Widget for TableView {
                             return;
                         }
                         if point_in(header, p.position) {
+                            self.finish_typing();
                             if let Some(col) = self.column_at(ctx.bounds, p.position.x) {
+                                if p.button == MouseButton::Right {
+                                    self.choose_column(ctx, col);
+                                    return;
+                                }
                                 if self.sort_column(col, None) {
                                     ctx.emit(Action::Changed);
                                 }
@@ -1056,6 +1131,9 @@ impl Widget for TableView {
                                 return;
                             }
                         }
+                        if self.cell_pointer(ctx, event, p) {
+                            return;
+                        }
                         if let Some(row) = self.row_at(ctx.bounds, p.position) {
                             self.table.select_visible_row(row, mods_from_event(event));
                             if let Some(i) = self.table.current_row() {
@@ -1088,7 +1166,9 @@ impl Widget for TableView {
                                 ctx.consume();
                                 ctx.redraw();
                             }
-                            None => {}
+                            None => {
+                                self.cell_pointer(ctx, event, p);
+                            }
                         }
                     }
                     Phase::Up | Phase::Cancel => {
@@ -1096,6 +1176,8 @@ impl Widget for TableView {
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
+                        } else {
+                            self.cell_pointer(ctx, event, p);
                         }
                     }
                     _ => {}
@@ -1129,6 +1211,9 @@ impl Widget for TableView {
                 key, down: true, ..
             } => {
                 if !ctx.focused {
+                    return;
+                }
+                if self.cell_key(ctx, event, *key) {
                     return;
                 }
                 if *key == Key::Escape && !self.filter_text.is_empty() {
@@ -1187,6 +1272,10 @@ impl Widget for TableView {
                     TableOutcome::None => {}
                 }
             }
+            InputEvent::Focus(false) => self.cells_lose_keyboard(ctx),
+            InputEvent::Text(_) | InputEvent::Paste(_) if self.cells.is_some() => {
+                self.cell_text_event(ctx, &event.event);
+            }
             InputEvent::Text(text) => {
                 if !ctx.focused || text.is_empty() || text.chars().any(|c| c.is_control()) {
                     return;
@@ -1202,6 +1291,37 @@ impl Widget for TableView {
     }
 
     fn focusable(&self) -> bool {
+        true
+    }
+
+    fn accepts_text(&self) -> bool {
+        self.is_editable()
+    }
+
+    /// Tab goes from cell to cell.
+    fn wants_tab(&self) -> bool {
+        self.is_editable()
+    }
+
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<crate::Cursor> {
+        self.resize_edge_at(bounds, point)
+            .map(|_| crate::Cursor::ResizeHorizontal)
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
+        let is_column = self.is_editable()
+            && self.header_rect(bounds).contains(point)
+            && self.column_at(bounds, point.x).is_some();
+        if is_column || self.row_at(bounds, point).is_some() {
+            self.menu.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        self.finish_typing();
+        ctx.emit(Action::Custom(id.to_owned()));
         true
     }
 }
