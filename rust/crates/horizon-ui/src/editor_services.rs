@@ -1768,7 +1768,7 @@ fn paint_keys<'a>(c: &mut Canvas, theme: &crate::Theme, foot: Rect, mut x: f32, 
         if keys.is_empty() || does.is_empty() || x + wide + BETWEEN_KEYS > end {
             continue;
         }
-        c.rounded_rect(Rect::new(x, foot.center().y - 9.0, plate, 18.0), 4.0, theme.sunken());
+        c.rounded_rect(Rect::new(x, foot.center().y - 9.0, plate, 18.0), 4.0, theme.field());
         c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.muted);
         c.text(&font, does, Vec2::new(x + plate + 6.0, y(SMALL)), SMALL, theme.muted);
         x += wide + BETWEEN_KEYS;

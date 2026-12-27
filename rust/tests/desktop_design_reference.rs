@@ -9,6 +9,7 @@ use horizon::ui::controls::{Button, Label, ProgressBar};
 use horizon::ui::display::codicon_char;
 use horizon::ui::layout_script::LayoutStyled;
 use horizon::ui::lists::TabStripView;
+use horizon::ui::look::Variant;
 use horizon::ui::panels::TitleBar;
 use horizon::ui::skin::SkinPack;
 
@@ -50,9 +51,9 @@ fn title_bar_icons_resolve_via_shared_codicons_for_all_four_apps() {
 fn bank_layout_uses_selected_state_not_primary_for_nav_and_filters() {
     let ui = load_with_flat_skin(BANK_LAYOUT);
     assert!(ui.get::<Button>(ui.find("nav_overview").unwrap()).unwrap().selected());
-    assert!(!ui.get::<Button>(ui.find("nav_overview").unwrap()).unwrap().primary);
+    assert!(ui.get::<Button>(ui.find("nav_overview").unwrap()).unwrap().is_flat());
     assert!(ui.get::<Button>(ui.find("filter_all").unwrap()).unwrap().selected());
-    assert!(!ui.get::<Button>(ui.find("filter_all").unwrap()).unwrap().primary);
+    assert!(ui.get::<Button>(ui.find("filter_all").unwrap()).unwrap().is_flat());
     for id in [
         "nav_overview",
         "nav_accounts",
@@ -68,15 +69,14 @@ fn bank_layout_uses_selected_state_not_primary_for_nav_and_filters() {
         "filter_pend",
     ] {
         let btn = ui.get::<Button>(ui.find(id).unwrap()).unwrap();
-        assert!(btn.flat(), "{id} should use flat button style from bank.layout.hor");
+        assert!(btn.is_flat(), "{id} should use flat button style from bank.layout.hor");
     }
     for id in ["btn_acrylic", "btn_mica", "btn_solid"] {
         let btn = ui.get::<Button>(ui.find(id).unwrap()).unwrap();
-        assert!(!btn.primary && !btn.selected(), "{id} should be neutral");
+        assert!(btn.is_flat() && !btn.selected(), "{id} should be neutral");
     }
     let send = ui.get::<Button>(ui.find("send_btn").unwrap()).unwrap();
-    assert!(send.primary);
-    assert!(!send.flat());
+    assert_eq!(send.variant(), Variant::Primary);
 }
 
 #[test]

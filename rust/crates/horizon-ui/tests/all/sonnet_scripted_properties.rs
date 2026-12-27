@@ -599,7 +599,8 @@ let doc = compositor.label({ text: "x", code_language: "hidl" });
 "#,
     );
     let ok = read::<Button>(&ui, layout.get("ok").unwrap()).unwrap();
-    assert!(ok.danger() && ok.tinted() && ok.selected() && !ok.animated() && !ok.flat());
+    assert_eq!(ok.variant(), horizon_ui::look::Variant::Danger);
+    assert!(ok.tinted() && ok.selected() && !ok.animated() && !ok.is_flat());
     let (flat_ui, flat_layout) = load(
         r#"
 let plain = compositor.button({ label: "Plain" });
@@ -611,19 +612,19 @@ let spaced = compositor.button({ label: "Trimmed", style: "  button_flat  " });
     assert!(
         !read::<Button>(&flat_ui, flat_layout.get("plain").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     let flat_btn = read::<Button>(&flat_ui, flat_layout.get("flat").unwrap()).unwrap();
-    assert!(flat_btn.flat() && flat_btn.selected());
+    assert!(flat_btn.is_flat() && flat_btn.selected());
     assert!(
         read::<Button>(&flat_ui, flat_layout.get("custom").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     assert!(
         read::<Button>(&flat_ui, flat_layout.get("spaced").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     assert_eq!(
         read::<Slider>(&ui, layout.get("volume").unwrap())
@@ -1642,15 +1643,15 @@ mod frames {
         assert!(close(raised.border, dark.border));
         let overlay = Tokens::new(dark).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, dark.elevated.with_alpha(1.0)));
-        assert!(close(overlay.border, dark.hairline_strong()));
-        assert!(overlay.border.a > dark.hairline().a);
+        assert!(close(overlay.border, dark.line()));
+        assert!(overlay.border.a > dark.line().a);
 
         let raised = Tokens::new(light).resolve_surface(SurfaceRole::Raised);
         assert!(raised.fill.a >= 0.96);
         let overlay = Tokens::new(light).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, light.elevated.with_alpha(1.0)));
-        assert!(close(overlay.border, light.hairline_strong()));
-        assert!(overlay.border.a > light.hairline().a);
+        assert!(close(overlay.border, light.line()));
+        assert!(overlay.border.a > light.line().a);
 
         // A theme no skin dressed keeps the fill and the edge it always had.
         let plain = Theme::dark();

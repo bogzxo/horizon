@@ -5,6 +5,7 @@
 use horizon::layout::{Direction, Fill, Layout, Style};
 use horizon::prelude::*;
 use horizon::ui::controls::{Button, Label, TextBox};
+use horizon::ui::look::Variant;
 use horizon::ui::panels::Panel;
 use horizon::ui::{Action, Ui, WidgetId};
 
@@ -170,9 +171,7 @@ impl LaunchDialog {
                 ..Default::default()
             },
         );
-        let mut start = Button::new(start_label);
-        start.primary = true;
-        let start = ui.add_child(row, start);
+        let start = ui.add_child(row, Button::new(start_label).with_variant(Variant::Primary));
         let cancel = ui.add_child(row, Button::new("Cancel"));
 
         if let Some(first) = fields.first() {

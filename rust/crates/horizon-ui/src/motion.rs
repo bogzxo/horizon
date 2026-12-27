@@ -1,4 +1,4 @@
-use crate::{Action, Appearance, EventCtx, Paint, Theme, Widget};
+use crate::{Appearance, EventCtx, Paint, Theme, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
@@ -116,16 +116,6 @@ fn clamp01(v: f32) -> f32 {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-fn color_lerp(a: Color, b: Color, t: f32) -> Color {
-    let t = clamp01(t);
-    Color::rgba(
-        lerp(a.r, b.r, t),
-        lerp(a.g, b.g, t),
-        lerp(a.b, b.b, t),
-        lerp(a.a, b.a, t),
-    )
 }
 
 /// Pure elastic overscroll state (C# `UIOverscroll` behavior), platform-independent.
@@ -1152,7 +1142,7 @@ impl ToastStack {
     /// The height of a card of one line of text at the default size.
     const MIN_HEIGHT: f32 = 40.0;
     /// How round a card is when the skin says nothing, in pixels.
-    const DEFAULT_RADIUS: f32 = crate::theme::ThemeMetrics::RADIUS_MD;
+    const DEFAULT_RADIUS: f32 = crate::look::corner::FLOAT;
     /// Horizontal slide-in offset for entering/exiting cards, in pixels.
     const SLIDE_PX: f32 = 16.0;
     /// Width of the left semantic tone indicator bar, in pixels.
@@ -1410,14 +1400,7 @@ impl Widget for ToastStack {
             let card = r.translate(Vec2::new(slide_x, 0.0));
             let tone_color = ctx.theme.tone(toast.tone);
             ctx.canvas.with_opacity(alpha, |canvas| {
-                crate::theme::paint_elevation(
-                    canvas,
-                    card,
-                    radius,
-                    ctx.theme.floating(),
-                    crate::theme::Elevation::E3,
-                    ctx.theme,
-                );
+                crate::look::parts::lifted(canvas, ctx.theme, card, radius, ctx.theme.popup(), crate::theme::Elevation::E3);
                 // 3px semantic tone bar clipped cleanly inside the card's left rounded edge.
                 let bar = Rect::new(card.x, card.y, Self::TONE_BAR_W, card.height);
                 canvas.rounded_rect_corners(bar, [radius, 0.0, 0.0, radius], tone_color);
@@ -1453,101 +1436,6 @@ impl Widget for ToastStack {
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         if self.tick_state(dt) {
             // Keep animating / expiry checks deterministic.
-            ctx.redraw_after(1.0 / 60.0);
-        }
-    }
-}
-
-/// Example motion widget: hover/press animated button surface that emits Action::Pressed.
-pub struct MotionButton {
-    pub label: String,
-    pub motion: HoverPressMotion,
-    pub action: Option<Action>,
-}
-
-impl MotionButton {
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            motion: HoverPressMotion::new(),
-            action: None,
-        }
-    }
-
-    pub fn with_action(mut self, action: Action) -> Self {
-        self.action = Some(action);
-        self
-    }
-}
-
-impl Widget for MotionButton {
-    fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let text = font.measure(&self.label, 14.0);
-        Vec2::new(text.x + 24.0, (text.y + 16.0).max(32.0))
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let base = ctx.theme.surface;
-        let hover = color_lerp(base, ctx.theme.accent, 0.18 * self.motion.hover);
-        let pressed = color_lerp(hover, ctx.theme.accent, 0.22 * self.motion.press);
-        let bg = if ctx.enabled {
-            pressed
-        } else {
-            base.with_alpha(0.5)
-        };
-        ctx.canvas.rounded_rect(ctx.bounds, 8.0, bg);
-        ctx.canvas
-            .stroke_rect(ctx.bounds, 8.0, 1.0, ctx.theme.border);
-        let text_size = ctx.font.measure(&self.label, 14.0);
-        let tx = Vec2::new(
-            ctx.bounds.x + (ctx.bounds.width - text_size.x) * 0.5,
-            ctx.bounds.y + (ctx.bounds.height - text_size.y) * 0.5,
-        );
-        let fg = if ctx.enabled {
-            ctx.theme.text
-        } else {
-            ctx.theme.muted
-        };
-        let _ = ctx.canvas.text(ctx.font, &self.label, tx, 14.0, fg);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match &event.event {
-            horizon_input::InputEvent::Pointer(p)
-                if p.kind == horizon_input::PointerKind::Mouse
-                    && p.phase == horizon_input::Phase::Down
-                    && p.button == horizon_input::MouseButton::Left =>
-            {
-                if ctx.bounds.contains(p.position) && ctx.enabled {
-                    ctx.focus();
-                    ctx.capture();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            horizon_input::InputEvent::Pointer(p)
-                if p.kind == horizon_input::PointerKind::Mouse
-                    && p.phase == horizon_input::Phase::Up
-                    && p.button == horizon_input::MouseButton::Left =>
-            {
-                let inside = ctx.bounds.contains(p.position);
-                ctx.release();
-                if inside && ctx.enabled {
-                    if let Some(action) = self.action.clone() {
-                        ctx.emit(action);
-                    } else {
-                        ctx.emit(Action::Pressed);
-                    }
-                    ctx.consume();
-                }
-                ctx.redraw();
-            }
-            _ => {}
-        }
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if self.motion.step(ctx.hovered, ctx.pressed, dt) {
             ctx.redraw_after(1.0 / 60.0);
         }
     }

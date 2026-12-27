@@ -121,7 +121,7 @@ impl DiffHunkView {
         Self {
             lines,
             mode: DiffMode::Unified,
-            code_px: crate::theme::TypeScale::DEFAULT.code.size,
+            code_px: crate::look::text::NAME,
         }
     }
 
@@ -301,9 +301,9 @@ pub fn paint_diff_rows(
                 let (bg, hi, sign, sign_color) = match line.kind {
                     DiffLineKind::Added => (Some(add_bg), add_hi, "+", theme.success),
                     DiffLineKind::Deleted => (Some(del_bg), del_hi, "-", theme.danger),
-                    DiffLineKind::Header => (Some(theme.raised()), Color::TRANSPARENT, "", theme.text_dim()),
-                    DiffLineKind::Filler => (Some(filler_bg), Color::TRANSPARENT, "", theme.text_faint()),
-                    DiffLineKind::Context => (None, Color::TRANSPARENT, " ", theme.text_faint()),
+                    DiffLineKind::Header => (Some(theme.filled()), Color::TRANSPARENT, "", theme.quiet()),
+                    DiffLineKind::Filler => (Some(filler_bg), Color::TRANSPARENT, "", theme.quiet()),
+                    DiffLineKind::Context => (None, Color::TRANSPARENT, " ", theme.quiet()),
                 };
                 if let Some(fill) = bg {
                     canvas.fill_rect(row, fill);
@@ -319,7 +319,7 @@ pub fn paint_diff_rows(
                             &s,
                             Vec2::new(rect.x + num_col_w - 6.0 - w, ny),
                             num_px,
-                            theme.text_faint(),
+                            theme.quiet(),
                         );
                     }
                     if let Some(new_n) = line.new_line {
@@ -330,7 +330,7 @@ pub fn paint_diff_rows(
                             &s,
                             Vec2::new(rect.x + num_col_w * 2.0 - 6.0 - w, ny),
                             num_px,
-                            theme.text_faint(),
+                            theme.quiet(),
                         );
                     }
                     if !sign.is_empty() {
@@ -351,7 +351,7 @@ pub fn paint_diff_rows(
                         &line.text,
                         Vec2::new(rect.x + 10.0, ty),
                         num_px,
-                        theme.text_dim(),
+                        theme.quiet(),
                     );
                 }
                 y += row_h;
@@ -368,14 +368,14 @@ pub fn paint_diff_rows(
                 }
                 if pair.left.as_ref().is_some_and(|l| l.kind == DiffLineKind::Header) {
                     let row = Rect::new(rect.x, y, rect.width, row_h);
-                    canvas.fill_rect(row, theme.raised());
+                    canvas.fill_rect(row, theme.filled());
                     let ty = y + (row_h - mono.line_height(num_px)) * 0.5;
                     canvas.text(
                         mono,
                         &pair.left.as_ref().unwrap().text,
                         Vec2::new(rect.x + 10.0, ty),
                         num_px,
-                        theme.text_dim(),
+                        theme.quiet(),
                     );
                     y += row_h;
                     continue;
@@ -416,7 +416,7 @@ pub fn paint_diff_rows(
                     del_hi,
                     filler_bg,
                 );
-                canvas.fill_rect(Rect::new(rect.x + half_w, y, 1.0, row_h), theme.hairline());
+                canvas.fill_rect(Rect::new(rect.x + half_w, y, 1.0, row_h), theme.line());
                 y += row_h;
             }
         }
@@ -448,8 +448,8 @@ fn paint_half(
     let (bg, hi, sign, sign_color) = match line.kind {
         DiffLineKind::Added => (Some(add_bg), add_hi, "+", theme.success),
         DiffLineKind::Deleted => (Some(del_bg), del_hi, "-", theme.danger),
-        DiffLineKind::Filler => (Some(filler_bg), Color::TRANSPARENT, "", theme.text_faint()),
-        DiffLineKind::Context | DiffLineKind::Header => (None, Color::TRANSPARENT, " ", theme.text_faint()),
+        DiffLineKind::Filler => (Some(filler_bg), Color::TRANSPARENT, "", theme.quiet()),
+        DiffLineKind::Context | DiffLineKind::Header => (None, Color::TRANSPARENT, " ", theme.quiet()),
     };
     if let Some(fill) = bg {
         canvas.fill_rect(rect, fill);
@@ -464,7 +464,7 @@ fn paint_half(
             &s,
             Vec2::new(rect.x + num_col_w - 6.0 - w, ny),
             num_px,
-            theme.text_faint(),
+            theme.quiet(),
         );
     }
     let ty = rect.y + (rect.height - mono.line_height(code_px)) * 0.5;

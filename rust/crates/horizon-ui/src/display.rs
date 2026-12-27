@@ -1,5 +1,6 @@
+use crate::look::{State, Variant, control, corner, height, line, parts, space, text};
 use crate::draw_list::SharedPaint;
-use crate::theme::{READABLE_CONTRAST, Tokens, Tone, ensure_contrast};
+use crate::theme::{READABLE_CONTRAST, Tone, ensure_contrast};
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 use glam::{Affine2, Vec2};
 use horizon_core::{Color, Insets, Origin, Rect};
@@ -1460,7 +1461,7 @@ impl Widget for Spinner {
             let text_sz = ctx.font.measure(label, 13.0);
             let tx = ctx.bounds.x + side + 6.0;
             let ty = ctx.bounds.center().y - text_sz.y * 0.5;
-            let ink = disabled_color(ctx.theme.readable_muted(), ctx.enabled);
+            let ink = disabled_color(ctx.theme.quiet(), ctx.enabled);
             ctx.canvas
                 .text(ctx.font, label, Vec2::new(tx, ty), 13.0, ink);
         }
@@ -1468,17 +1469,8 @@ impl Widget for Spinner {
 }
 
 // ============================================================================
-// Keycaps
+// Shortcuts
 // ============================================================================
-
-/// Gap between keycaps, matching C# `UIKeycaps.GAP`.
-pub const KEYCAP_GAP: f32 = 3.0;
-/// Padding either side of a keycap's text, matching C# `UIKeycaps.PAD`.
-pub const KEYCAP_PAD: f32 = 6.0;
-/// How much smaller a keycap's text is than the row's, matching C# `UIKeycaps.SCALE`.
-pub const KEYCAP_SCALE: f32 = 0.82;
-/// Largest corner radius of a keycap.
-const KEYCAP_RADIUS: f32 = 5.0;
 
 /// Whether this build's shortcuts use Command rather than Control as the primary key. C#
 /// `Keyboard.PrimaryIsCommand` reads the OS at run time, this reads the target at build time, so a wasm build
@@ -1553,248 +1545,6 @@ pub fn shortcut_shown(written: &str, mac: bool) -> String {
         .map(mac_stroke)
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn is_mac_modifier(c: char) -> bool {
-    matches!(c, '⌃' | '⌥' | '⇧' | '⌘')
-}
-
-fn normalize_cap(cap: &str) -> String {
-    match cap {
-        "⇞" => "PgUp".into(),
-        "⇟" => "PgDn".into(),
-        "↖" => "Home".into(),
-        "↘" => "End".into(),
-        _ if cap.eq_ignore_ascii_case("PageUp") => "PgUp".into(),
-        _ if cap.eq_ignore_ascii_case("PageDown") => "PgDn".into(),
-        _ => cap.to_string(),
-    }
-}
-
-fn add_stroke_caps(caps: &mut Vec<String>, stroke: &str) {
-    let mut rest = stroke;
-    while let Some(c) = rest.chars().next().filter(|c| is_mac_modifier(*c)) {
-        caps.push(c.to_string());
-        rest = &rest[c.len_utf8()..];
-    }
-    if !rest.is_empty() {
-        caps.push(normalize_cap(rest));
-    }
-}
-
-/// The keycaps of a keys string, a chord split at its spaces and each part at its pluses, a plus that is the key
-/// itself kept (`"Ctrl++"` is Ctrl and +). Every modifier and key is a cap of its own, on a Mac as elsewhere
-/// (`"⌥Space"` is `["⌥", "Space"]`). Matches C# `UIKeycaps.Split`.
-pub fn keycap_split(keys: &str, mac: bool) -> Vec<String> {
-    let mut caps = Vec::new();
-    if mac {
-        for stroke in shortcut_shown(keys, true)
-            .split(' ')
-            .filter(|s| !s.is_empty())
-        {
-            add_stroke_caps(&mut caps, stroke);
-        }
-        return caps;
-    }
-    for chord in keys.split(' ').filter(|s| !s.is_empty()) {
-        let plus_key = chord.len() > 1 && chord.ends_with("++");
-        let rest = if plus_key {
-            &chord[..chord.len() - 2]
-        } else {
-            chord
-        };
-        for part in rest.split('+').filter(|p| !p.is_empty()) {
-            add_stroke_caps(&mut caps, part);
-        }
-        if plus_key || chord == "+" {
-            caps.push("+".into());
-        }
-    }
-    caps
-}
-
-/// Height of a keycap in an area `area_height` tall for text of `px`.
-fn keycap_height(font: &Font, area_height: f32, px: f32) -> f32 {
-    (area_height - 6.0).min(font.line_height(px * KEYCAP_SCALE) + 6.0)
-}
-
-fn keycap_width(font: &Font, cap: &str, px: f32, height: f32) -> f32 {
-    height.max(font.measure(cap, px * KEYCAP_SCALE).x + KEYCAP_PAD * 2.0)
-}
-
-/// How wide a row of keycaps is, and how tall one is, for text of `px`.
-pub fn keycaps_size(font: &Font, keys: &str, px: f32, mac: bool) -> Vec2 {
-    let height = font.line_height(px * KEYCAP_SCALE) + 6.0;
-    let caps = keycap_split(keys, mac);
-    let width: f32 = caps
-        .iter()
-        .map(|c| keycap_width(font, c, px, height))
-        .sum::<f32>()
-        + KEYCAP_GAP * caps.len().saturating_sub(1) as f32;
-    Vec2::new(width, height)
-}
-
-fn paint_keycap<D: Draw2D>(
-    d: &mut D,
-    font: &Font,
-    theme: &Theme,
-    cap: &str,
-    boxed: Rect,
-    px: f32,
-    alpha: f32,
-    chosen: bool,
-) {
-    let alpha = alpha.min(1.0);
-    let radius = KEYCAP_RADIUS;
-    // Lifted away from both a popup background and a selected row's pill, with a 1 px edge so each cap stays crisp
-    let fill_opaque = crate::theme::towards(
-        theme.control().with_alpha(1.0),
-        theme.text.with_alpha(1.0),
-        if chosen { 0.16 } else { 0.10 },
-    );
-    let fill = fill_opaque.with_alpha(if chosen { 0.92 } else { 0.88 } * alpha);
-    let border = theme
-        .text
-        .with_alpha(if chosen { 0.30 } else { 0.22 } * alpha);
-    // The text is the theme's text, nudged to read on the fill where the fill took its colour from the text
-    let text = ensure_contrast(theme.text.with_alpha(1.0), fill_opaque, READABLE_CONTRAST)
-        .with_alpha(theme.text.a * alpha);
-    d.rounded_rect(boxed, radius, fill);
-    d.stroke_rect(boxed, radius, 1.0, border);
-    let size = font.measure(cap, px * KEYCAP_SCALE);
-    d.text(
-        font,
-        cap,
-        boxed.center() - size * 0.5,
-        px * KEYCAP_SCALE,
-        text,
-    );
-}
-
-/// Paints keys as keycaps from the right of `area`, giving back where the rest of the row has to stop. `ink` is
-/// only read for its alpha, as in C# `UIKeycaps.PaintRight`.
-pub fn paint_keycaps_right<D: Draw2D>(
-    d: &mut D,
-    font: &Font,
-    theme: &Theme,
-    keys: &str,
-    area: Rect,
-    px: f32,
-    ink: Color,
-    chosen: bool,
-    mac: bool,
-) -> f32 {
-    let mut right = area.right();
-    if keys.is_empty() {
-        return right;
-    }
-    let caps = keycap_split(keys, mac);
-    let height = keycap_height(font, area.height, px);
-    for cap in caps.iter().rev() {
-        let width = keycap_width(font, cap, px, height);
-        let boxed = Rect::from_min_size(
-            Vec2::new(right - width, area.center().y - height * 0.5),
-            Vec2::new(width, height),
-        );
-        paint_keycap(d, font, theme, cap, boxed, px, ink.a, chosen);
-        right -= width + KEYCAP_GAP;
-    }
-    right - KEYCAP_PAD * 2.0
-}
-
-/// Paints keys as keycaps from the left of `area`, cut off where the area ends, a column of a table.
-pub fn paint_keycaps_left<D: Draw2D>(
-    d: &mut D,
-    font: &Font,
-    theme: &Theme,
-    keys: &str,
-    area: Rect,
-    px: f32,
-    ink: Color,
-    chosen: bool,
-    mac: bool,
-) {
-    if keys.is_empty() {
-        return;
-    }
-    let caps = keycap_split(keys, mac);
-    let height = keycap_height(font, area.height, px);
-    d.clipped(area, |d| {
-        let mut left = area.x;
-        for cap in &caps {
-            let width = keycap_width(font, cap, px, height);
-            let boxed = Rect::from_min_size(
-                Vec2::new(left, area.center().y - height * 0.5),
-                Vec2::new(width, height),
-            );
-            paint_keycap(d, font, theme, cap, boxed, px, ink.a, chosen);
-            left += width + KEYCAP_GAP;
-        }
-    });
-}
-
-/// A row of keycaps for a keys string such as `"Ctrl+K Ctrl+S"`, the one look the command list and the key table
-/// give their shortcuts. Painted from the left of its bounds and cut off at their end.
-pub struct Keycaps {
-    pub keys: String,
-    pub font_size: f32,
-    /// Whether the row sits on a chosen row's pill, which lifts the caps a little.
-    pub chosen: bool,
-    /// Writes the keys the way a Mac does when `Some(true)`, as written when `Some(false)`; `None` is the build's
-    /// platform ([`PRIMARY_IS_COMMAND`]).
-    pub mac: Option<bool>,
-    cache: SharedPaint,
-}
-
-impl Keycaps {
-    pub fn new(keys: impl Into<String>) -> Self {
-        Self {
-            keys: keys.into(),
-            font_size: 13.0,
-            chosen: false,
-            mac: None,
-            cache: SharedPaint::new(),
-        }
-    }
-
-    pub fn with_chosen(mut self, chosen: bool) -> Self {
-        self.chosen = chosen;
-        self
-    }
-
-    pub fn with_font_size(mut self, px: f32) -> Self {
-        self.font_size = px.max(1.0);
-        self
-    }
-
-    fn is_mac(&self) -> bool {
-        self.mac.unwrap_or(PRIMARY_IS_COMMAND)
-    }
-}
-
-impl Widget for Keycaps {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-    fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        keycaps_size(font, &self.keys, self.font_size, self.is_mac())
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        if self.keys.is_empty() || ctx.bounds.is_empty() {
-            return;
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&(&self.keys, self.chosen, self.is_mac()), &mut hasher);
-        std::hash::Hasher::write_u32(&mut hasher, self.font_size.to_bits());
-        let revision = std::hash::Hasher::finish(&hasher);
-        let (px, chosen, mac, enabled) = (self.font_size, self.chosen, self.is_mac(), ctx.enabled);
-        self.cache
-            .paint_widget(ctx, revision, |list, font, theme, bounds| {
-                let ink = disabled_color(theme.text, enabled);
-                paint_keycaps_left(list, font, theme, &self.keys, bounds, px, ink, chosen, mac);
-            });
-    }
 }
 
 // ============================================================================
@@ -2317,7 +2067,7 @@ impl Widget for Lights {
 // Badge, Chip & Notice
 // ============================================================================
 
-/// Status/count pill matching C# `Badge`.
+/// A small text on a ground in the color of what it is about: a number, a state.
 pub struct Badge {
     pub text: String,
     pub icon: String,
@@ -2326,9 +2076,9 @@ pub struct Badge {
     pub dot: bool,
     pub pulse: bool,
     pub font_size: f32,
-    /// Opacity multiplier for the pill fill (`0.16` matches C# `Badge.FILL`).
+    /// How strong its ground is in the color of its tone.
     pub fill_alpha: f32,
-    /// Opacity multiplier for the pill outline rim (`0.32` matches C# `Badge.RIM`).
+    /// How strong the line around it is, 0 for none.
     pub rim_alpha: f32,
     beat: f32,
 }
@@ -2340,11 +2090,9 @@ impl Default for Badge {
 }
 
 impl Badge {
-    const PAD: f32 = 7.0;
-    const INNER_GAP: f32 = 5.0;
-    const TALL: f32 = 1.45;
+    const PAD: f32 = space::NEAR;
+    const INNER_GAP: f32 = space::TIGHT;
     const FILL_ALPHA: f32 = 0.16;
-    const RIM_ALPHA: f32 = 0.32;
     const BEAT_SECONDS: f32 = 2.0;
 
     pub fn new(text: impl Into<String>) -> Self {
@@ -2357,7 +2105,7 @@ impl Badge {
             pulse: false,
             font_size: 12.0,
             fill_alpha: Self::FILL_ALPHA,
-            rim_alpha: Self::RIM_ALPHA,
+            rim_alpha: 0.0,
             beat: 0.0,
         }
     }
@@ -2405,7 +2153,7 @@ impl Widget for Badge {
             12.0
         };
         let line = font.line_height(px);
-        let height = (line * Self::TALL).round();
+        let height = (line + space::HAIR).round().max(height::BADGE);
         let mut width = Self::PAD * 2.0
             + if self.text.is_empty() {
                 0.0
@@ -2461,10 +2209,11 @@ impl Widget for Badge {
         let fill = disabled_color(base.with_alpha(base.a * fill_alpha), ctx.enabled);
         let rim = disabled_color(base.with_alpha(base.a * rim_alpha), ctx.enabled);
         let ink = disabled_color(ink, ctx.enabled);
-        let radius = ctx.bounds.height * 0.5;
-
+        let radius = ctx.theme.radius(corner::FIELD);
         ctx.canvas.rounded_rect(ctx.bounds, radius, fill);
-        ctx.canvas.stroke_rect(ctx.bounds, radius, 1.0, rim);
+        if rim.a > 0.0 {
+            ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, rim);
+        }
 
         let mut x = ctx.bounds.x + Self::PAD;
         let cy = ctx.bounds.center().y;
@@ -2500,7 +2249,7 @@ impl Widget for Badge {
     }
 }
 
-/// Interactive/selectable pill matching C# `Chip`.
+/// One of some small buttons beside each other that can be on, such as the filters of a list.
 pub struct Chip {
     pub text: String,
     pub icon: String,
@@ -2523,9 +2272,9 @@ impl Default for Chip {
 }
 
 impl Chip {
-    const PAD_X: f32 = 8.0;
-    const GAP: f32 = 5.0;
-    const DOT_SIZE: f32 = 6.0;
+    const PAD_X: f32 = space::INNER;
+    const GAP: f32 = space::NEAR;
+    const DOT_SIZE: f32 = control::DOT * 3.0;
 
     pub fn new(text: impl Into<String>) -> Self {
         Self {
@@ -2566,7 +2315,7 @@ impl Widget for Chip {
         } else {
             12.0
         };
-        let h = (font.line_height(px) * 1.55).max(22.0).round();
+        let h = (font.line_height(px) + space::TIGHT).max(height::CHIP).round();
         let mut w = Self::PAD_X * 2.0;
         let mut parts = 0usize;
         if self.dot_color.is_some() {
@@ -2595,27 +2344,20 @@ impl Widget for Chip {
         } else {
             12.0
         };
-        let tokens = Tokens::new(*ctx.theme);
-        let radius = ctx.bounds.height * 0.5;
-        let (fill, border, ink) = if self.selected {
-            let r = tokens.resolve_tone(self.tone, true);
-            (r.fill, r.border, r.ink)
+        let state = if ctx.pressed { State::Pressed } else { State::over(ctx.hovered && self.interactive) };
+        let (fill, ink) = if self.selected && self.tone != Tone::Accent {
+            let tone = ctx.theme.tone(self.tone);
+            (Some(tone.with_alpha(0.16)), ctx.theme.ink_of(self.tone))
+        } else if self.selected {
+            Variant::Chosen.colors(ctx.theme, state)
         } else {
-            let fill = if ctx.pressed {
-                ctx.theme.elevated
-            } else if ctx.hovered && self.interactive {
-                ctx.theme.control()
-            } else {
-                ctx.theme.surface
-            };
-            (fill, ctx.theme.border, ctx.theme.text)
+            Variant::Secondary.colors(ctx.theme, state)
         };
-
-        ctx.canvas
-            .rounded_rect(ctx.bounds, radius, disabled_color(fill, ctx.enabled));
-        if border.a > 0.0 {
-            ctx.canvas
-                .stroke_rect(ctx.bounds, radius, 1.0, disabled_color(border, ctx.enabled));
+        if let Some(fill) = fill {
+            ctx.canvas.rounded_rect(ctx.bounds, ctx.theme.radius(corner::FIELD), disabled_color(fill, ctx.enabled));
+        }
+        if ctx.focus_visible() {
+            parts::ring(ctx.canvas, ctx.theme, ctx.bounds.expand(-line::MARK), ctx.theme.radius(corner::FIELD));
         }
 
         let mut x = ctx.bounds.x + Self::PAD_X;
@@ -2688,12 +2430,11 @@ impl Widget for Chip {
     }
 }
 
-/// Semantic callout / banner box matching C# `Notice`.
+/// A sentence that somebody should see, on a ground in the color of what it is about.
 pub struct Notice {
     pub text: String,
     pub tone: Tone,
     pub icon: String,
-    pub accent_stripe: bool,
     pub font_size: f32,
 }
 
@@ -2709,8 +2450,7 @@ impl Notice {
             text: text.into(),
             tone,
             icon: String::new(),
-            accent_stripe: true,
-            font_size: 13.0,
+            font_size: text::NAME,
         }
     }
 
@@ -2743,40 +2483,19 @@ impl Notice {
 
 impl Widget for Notice {
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
-        let stripe = if self.accent_stripe { 6.0 } else { 0.0 };
-        let pad_w = 20.0 + stripe;
+        let pad_w = space::GAP * 2.0;
         let inner_avail = Vec2::new((available.x - pad_w).max(1.0), available.y);
         let measured = self.inner_rich().measure(font, inner_avail);
-        Vec2::new(measured.x + pad_w, (measured.y + 12.0).max(28.0))
+        Vec2::new(measured.x + pad_w, (measured.y + space::NEAR * 2.0).max(height::BUTTON))
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         if ctx.bounds.is_empty() {
             return;
         }
-        let tokens = Tokens::new(*ctx.theme);
-        let recipe = tokens.resolve_tone(self.tone, true);
-        let radius = 6.0;
-        ctx.canvas.rounded_rect(ctx.bounds, radius, recipe.fill);
-        if recipe.border.a > 0.0 {
-            ctx.canvas
-                .stroke_rect(ctx.bounds, radius, 1.0, recipe.border);
-        }
-        if self.accent_stripe && ctx.bounds.height > 8.0 {
-            let stripe_col = if self.tone == Tone::Neutral {
-                ctx.theme.accent
-            } else {
-                ctx.theme.tone(self.tone)
-            };
-            let stripe_rect = Rect::new(
-                ctx.bounds.x + 3.0,
-                ctx.bounds.y + 4.0,
-                3.0,
-                ctx.bounds.height - 8.0,
-            );
-            ctx.canvas.rounded_rect(stripe_rect, 1.5, stripe_col);
-        }
-        let inset = Insets::new(if self.accent_stripe { 16.0 } else { 10.0 }, 6.0, 10.0, 6.0);
+        let color = if self.tone == Tone::Neutral { ctx.theme.filled() } else { ctx.theme.tone(self.tone) };
+        ctx.canvas.rounded_rect(ctx.bounds, ctx.theme.radius(corner::BUTTON), color.with_alpha(0.12));
+        let inset = Insets::new(space::GAP, space::NEAR, space::GAP, space::NEAR);
         let rt = self.inner_rich();
         let mut inner_ctx = Paint {
             canvas: ctx.canvas,
@@ -3563,7 +3282,7 @@ impl Widget for Readout {
 // Sorted Codicon Table (from Assets/fonts/codicons/codicons.hor)
 // ============================================================================
 
-const CODICONS: &[(&str, u16)] = &[
+pub(crate) const CODICONS: &[(&str, u16)] = &[
     ("account", 60313),
     ("activate_breakpoints", 60055),
     ("add", 60000),

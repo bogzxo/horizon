@@ -12,6 +12,7 @@ use horizon_layout::Style;
 use horizon_ui::choices::{Column, SortDirection, TabItem, TabStrip, Table};
 use horizon_ui::forms::{FormField, FormKind, FormPanel, FormValue};
 use horizon_ui::lists::{TabStripView, TableView};
+use horizon_ui::look::height;
 use horizon_ui::{Action, Theme, Ui, Widget, WidgetId};
 
 const SCREEN: Rect = Rect::new(0.0, 0.0, 800.0, 600.0);
@@ -344,9 +345,10 @@ fn tab_text_scale_scales_the_height_and_the_tabs() {
     let bounds = Rect::new(0.0, 0.0, 2000.0, 80.0);
     let plain = strip(2);
     let big = strip(2).with_text_scale(2.0);
-    assert!(near(plain.tab_height(), 32.0));
-    assert!(near(big.tab_height(), 64.0));
-    assert!(near(big.tab_bounds(&font, bounds, 0).height, 64.0));
+    // The table of the look says how high a strip is, 36 and no longer 32, so that a tab is as easy to hit as a button.
+    assert!(near(plain.tab_height(), height::STRIP));
+    assert!(near(big.tab_height(), height::STRIP * 2.0));
+    assert!(near(big.tab_bounds(&font, bounds, 0).height, height::STRIP * 2.0));
     assert!(big.tab_bounds(&font, bounds, 0).width > plain.tab_bounds(&font, bounds, 0).width);
     assert!(near(
         TabStripView::new(strip(1))
@@ -630,10 +632,10 @@ fn a_theme_with_bigger_text_grows_rows_headers_forms_and_tabs_once() {
     let mut tabs = TabStripView::new(strip(2));
     tabs.theme_changed(&theme);
     tabs.theme_changed(&theme);
-    assert!(near(tabs.strip.tab_height(), 64.0));
+    assert!(near(tabs.strip.tab_height(), height::STRIP * 2.0));
     tabs.set_text_scale(2.0);
     assert!(
-        near(tabs.strip.tab_height(), 128.0),
+        near(tabs.strip.tab_height(), height::STRIP * 4.0),
         "set over the theme's, not instead of it"
     );
 }

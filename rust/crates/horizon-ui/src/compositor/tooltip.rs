@@ -515,20 +515,13 @@ impl UiCompositor {
         canvas.with_opacity(eased, |canvas| {
             if !styled {
                 let fill = if appearance.reduce_transparency {
-                    theme.floating().with_alpha(1.0)
+                    theme.popup().with_alpha(1.0)
                 } else {
-                    theme.floating()
+                    theme.popup()
                 };
-                crate::theme::paint_elevation(
-                    canvas,
-                    area,
-                    radius,
-                    fill,
-                    crate::theme::Elevation::E2,
-                    &theme,
-                );
+                crate::look::parts::lifted(canvas, &theme, area, radius, fill, crate::theme::Elevation::E2);
                 if appearance.increase_contrast {
-                    canvas.stroke_rect(area, radius, 2.0, theme.hairline_strong());
+                    canvas.stroke_rect(area, radius, 2.0, theme.line());
                 }
             }
             canvas.draw_text(

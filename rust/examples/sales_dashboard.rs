@@ -477,7 +477,7 @@ impl DashboardScene {
         if let Some(tv) = self.ui.get_mut::<TableView>(pipeline_table) {
             let won = theme.success;
             let commit = theme.info();
-            let muted = theme.readable_muted();
+            let muted = theme.quiet();
             tv.set_cell_style(Some(CellStyler::new(move |row, col| {
                 if col == 2 {
                     match row.get(2).map(String::as_str) {

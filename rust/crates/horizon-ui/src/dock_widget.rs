@@ -1359,12 +1359,12 @@ impl DockHost {
             for tab in tabs {
                 let active = active_id == Some(tab.pane_id.as_str());
                 let bg = if active {
-                    theme.raised()
+                    theme.filled()
                 } else {
                     theme.surface
                 };
                 canvas.fill_rect(tab.rect, bg);
-                canvas.stroke_rect(tab.rect, 0.0, 1.0, theme.hairline());
+                canvas.stroke_rect(tab.rect, 0.0, 1.0, theme.line());
                 if active {
                     canvas.fill_rect(
                         Rect::new(tab.rect.x, tab.rect.y, tab.rect.width, 2.0),
@@ -1384,7 +1384,7 @@ impl DockHost {
                 let ink = if active {
                     crate::theme::ensure_contrast(theme.text, bg, 7.5)
                 } else {
-                    theme.readable_muted()
+                    theme.quiet()
                 };
                 canvas.text(
                     font,
@@ -1817,7 +1817,7 @@ impl Widget for DockHost {
             let (thickness, color) = if active || hovered {
                 (2.0, ctx.theme.accent)
             } else {
-                (1.0, ctx.theme.hairline())
+                (1.0, ctx.theme.line())
             };
             let vr = splitter.visual_rect;
             let line = match splitter.orientation {

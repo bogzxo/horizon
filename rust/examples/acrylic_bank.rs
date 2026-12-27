@@ -27,6 +27,8 @@ use horizon::ui::controls::{Button, NumericBox, ProgressBar, TextBox};
 use horizon::ui::dialogs::{Dialog, DialogChoice, DialogOutcome};
 use horizon::ui::display::{Badge, Graph, Readout, SegmentBar};
 use horizon::ui::lists::{CellStyler, TableView, dropdown_strings};
+#[cfg(test)]
+use horizon::ui::look::Variant;
 use horizon::ui::menus::MenuBar;
 use horizon::ui::panels::{Panel, StatusBar, window_action};
 use horizon::ui::theme::Tone;
@@ -432,7 +434,7 @@ impl BankScene {
             let warn = theme.warning();
             let pos = theme.success;
             let neg = theme.danger;
-            let muted = theme.readable_muted();
+            let muted = theme.quiet();
             tv.set_cell_style(Some(CellStyler::new(move |row, col| match col {
                 3 if row.get(3).is_some_and(|s| s == "Pending") => CellStyle::colored(warn),
                 3 => CellStyle::colored(muted),
@@ -445,7 +447,6 @@ impl BankScene {
         // Keep backdrop quick-toggle buttons neutral, matching C# BankScene.
         for id in [btn_acrylic, btn_mica, btn_solid] {
             if let Some(b) = self.ui.get_mut::<Button>(id) {
-                b.primary = false;
                 b.set_selected(false);
             }
         }
@@ -823,7 +824,6 @@ impl BankScene {
                 let mut picked_icon = "home";
                 for (i, &id) in nav_buttons.iter().enumerate() {
                     if let Some(b) = self.ui.get_mut::<Button>(id) {
-                        b.primary = false;
                         b.set_selected(id == source);
                         if id == source {
                             picked_label = b.label.clone();
@@ -851,7 +851,6 @@ impl BankScene {
                 ];
                 for (i, &id) in filter_buttons.iter().enumerate() {
                     if let Some(b) = self.ui.get_mut::<Button>(id) {
-                        b.primary = false;
                         b.set_selected(id == source);
                     }
                     if id == source {
@@ -1343,7 +1342,7 @@ mod live_table_tests {
             c.send_btn,
             c.status_bar,
         );
-        assert!(app.ui.get::<Button>(send_btn).unwrap().primary);
+        assert_eq!(app.ui.get::<Button>(send_btn).unwrap().variant(), Variant::Primary);
         assert_eq!(
             app.ui.get::<StatusBar>(status_bar).unwrap().text(0),
             "Backdrop: None (Off)"
@@ -1352,25 +1351,25 @@ mod live_table_tests {
             app.set_backdrop(bd);
             for id in backdrop_btns {
                 let b = app.ui.get::<Button>(id).unwrap();
-                assert!(!b.primary && !b.selected(), "{bd:?} made backdrop button highlighted");
+                assert!(b.is_flat() && !b.selected(), "{bd:?} made backdrop button highlighted");
             }
         }
         assert!(app.ui.get::<Button>(nav_btns[0]).unwrap().selected());
-        assert!(!app.ui.get::<Button>(nav_btns[0]).unwrap().primary);
+        assert!(app.ui.get::<Button>(nav_btns[0]).unwrap().is_flat());
         assert!(app.ui.get::<Button>(filter_btns[0]).unwrap().selected());
-        assert!(!app.ui.get::<Button>(filter_btns[0]).unwrap().primary);
+        assert!(app.ui.get::<Button>(filter_btns[0]).unwrap().is_flat());
 
         let mut cmds = horizon::SceneCommands::default();
         app.handle_action(nav_btns[1], Action::Pressed, None, &mut cmds);
         for (i, id) in nav_btns.iter().enumerate() {
             let b = app.ui.get::<Button>(*id).unwrap();
-            assert!(!b.primary);
+            assert!(b.is_flat());
             assert_eq!(b.selected(), i == 1);
         }
         app.handle_action(filter_btns[2], Action::Pressed, None, &mut cmds);
         for (i, id) in filter_btns.iter().enumerate() {
             let b = app.ui.get::<Button>(*id).unwrap();
-            assert!(!b.primary);
+            assert!(b.is_flat());
             assert_eq!(b.selected(), i == 2);
         }
         // Preserve all 5 painted columns plus hidden key column = 6 cells per row.

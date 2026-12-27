@@ -4,6 +4,7 @@ use crate::commands::{
     ShortcutRegistry, ShortcutResolve, match_spans, place_popup,
 };
 use crate::display::{codicon_char, draw_codicon};
+use crate::look::{corner, height, parts, space, text};
 use crate::skin::{SurfaceState, has_style, paint_style_on};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Widget};
 use glam::Vec2;
@@ -154,15 +155,8 @@ impl ContextPopup {
         if bounds.is_empty() {
             return;
         }
-        crate::theme::paint_elevation(
-            canvas,
-            bounds,
-            Self::RADIUS,
-            theme.floating(),
-            crate::theme::Elevation::E3,
-            theme,
-        );
-        canvas.stroke_rect(bounds, Self::RADIUS, 1.0, theme.hairline_strong());
+        crate::look::parts::lifted(canvas, theme, bounds, Self::RADIUS, theme.popup(), crate::theme::Elevation::E3);
+        canvas.stroke_rect(bounds, Self::RADIUS, 1.0, theme.line());
         let rows = self.rows_rect(bounds);
         let icons = self.entries.iter().any(|entry| entry.icon.is_some());
         let label_x = if icons { TEXT_X_ICON } else { TEXT_X_PLAIN };
@@ -181,7 +175,7 @@ impl ContextPopup {
                         Vec2::new(row.x + 4.0, y),
                         Vec2::new(row.right() - 4.0, y),
                         1.0,
-                        theme.hairline_strong(),
+                        theme.line(),
                     );
                 }
                 if self.hot == Some(index) && entry.enabled {
@@ -391,9 +385,8 @@ fn measure_shortcut_width(font: &Font, shortcut: &str, _font_px: f32) -> f32 {
     if shortcut.is_empty() {
         return 0.0;
     }
-    let shortcut = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
-    let px = crate::theme::TypeScale::DEFAULT.caption.size;
-    (font.measure(&shortcut, px).x + 12.0).max(20.0)
+    let shown = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
+    parts::keys_width(font, &shown)
 }
 
 fn draw_shortcut_pills(
@@ -407,13 +400,8 @@ fn draw_shortcut_pills(
     if shortcut.is_empty() {
         return;
     }
-    let w = measure_shortcut_width(font, shortcut, 0.0);
-    let origin = Vec2::new(
-        (row.right() - w - 8.0).round(),
-        (row.y + (row.height - 20.0) * 0.5).round(),
-    );
     let shown = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
-    crate::controls::paint_keycap(c, font, &shown, origin, theme);
+    parts::keys(c, font, theme, row.right() - space::INNER, row.center().y, &shown);
 }
 
 fn draw_menu_item_icon(
@@ -1000,7 +988,7 @@ impl MenuBar {
     ) -> (Rect, Vec<Rect>) {
         let mut w: f32 = POPUP_MIN_WIDTH;
         let mut h: f32 = POPUP_PAD * 2.0;
-        let row_h = crate::theme::ThemeMetrics::MENU_ROW_H * self.text_scale;
+        let row_h = height::BUTTON * self.text_scale;
         let font_px = self.font_px;
         let reserve_icon = menu_has_icon_column(menu);
         let extra_left = if reserve_icon {
@@ -1372,14 +1360,7 @@ fn paint_popup_surface(c: &mut Canvas, rect: Rect, theme: &crate::Theme) {
         );
         return;
     }
-    crate::theme::paint_elevation(
-        c,
-        rect,
-        crate::theme::ThemeMetrics::RADIUS_LG,
-        theme.floating(),
-        crate::theme::Elevation::E2,
-        theme,
-    );
+    crate::look::parts::lifted(c, theme, rect, theme.popup_radius(corner::FLOAT), theme.popup(), crate::theme::Elevation::E2);
 }
 
 fn paint_popup_highlight(c: &mut Canvas, row: Rect, theme: &crate::Theme, destructive: bool) {
@@ -2461,15 +2442,8 @@ impl Widget for CommandPalette {
         let calc = self.calculator_result();
         ctx.canvas.transformed(matrix, |c| {
             c.with_opacity(alpha, |c| {
-                let radius = crate::theme::ThemeMetrics::RADIUS_XL;
-                crate::theme::paint_elevation(
-                    c,
-                    b,
-                    radius,
-                    theme.floating(),
-                    crate::theme::Elevation::E3,
-                    theme,
-                );
+                let radius = theme.popup_radius(corner::FLOAT);
+                crate::look::parts::lifted(c, theme, b, radius, theme.popup(), crate::theme::Elevation::E3);
 
                 // 48px header zone: 4px + 40px input + 4px hairline divider.
                 let input = Rect::new(b.x + 8.0, b.y + 4.0, b.width - 16.0, 40.0);
@@ -2479,11 +2453,11 @@ impl Widget for CommandPalette {
                     self.query.as_str()
                 };
                 let q_color = if self.query.is_empty() {
-                    theme.text_dim()
+                    theme.quiet()
                 } else {
                     theme.text
                 };
-                let q_px = theme.type_scale().subtitle.size;
+                let q_px = text::NAME;
                 c.text(
                     font,
                     q,
@@ -2492,21 +2466,11 @@ impl Widget for CommandPalette {
                     q_color,
                 );
                 if let Some(chord) = &self.chord_preview {
-                    let w = measure_shortcut_width(font, chord, 0.0);
-                    crate::controls::paint_keycap(
-                        c,
-                        font,
-                        chord,
-                        Vec2::new(
-                            (input.right() - w - 8.0).round(),
-                            (input.y + (input.height - 20.0) * 0.5).round(),
-                        ),
-                        theme,
-                    );
+                    parts::keys(c, font, theme, input.right() - space::INNER, input.center().y, chord);
                 }
                 c.fill_rect(
                     Rect::new(b.x + 1.0, b.y + 47.0, (b.width - 2.0).max(0.0), 1.0),
-                    theme.hairline(),
+                    theme.line(),
                 );
 
                 let list = self.list_rect(b);
@@ -2519,7 +2483,7 @@ impl Widget for CommandPalette {
                     if let Some(ref res) = calc {
                         let rr = self.row_rect(list, 0);
                         let pill = Rect::new(rr.x + 6.0, rr.y + 2.0, (rr.width - 12.0).max(0.0), (rr.height - 4.0).max(0.0));
-                        c.rounded_rect(pill, 6.0, theme.accent_tint());
+                        c.rounded_rect(pill, 6.0, theme.chosen());
                         let label = format!("= {res}");
                         c.text(
                             &font.semibold(),
@@ -2535,7 +2499,7 @@ impl Widget for CommandPalette {
                             badge,
                             Vec2::new(pill.right() - bw - 10.0, optical_text_y(font, 12.0, pill)),
                             12.0,
-                            theme.accent_text(),
+                            theme.chosen_ink(),
                         );
                     }
                     if self.pending.is_some() {
@@ -2568,7 +2532,7 @@ impl Widget for CommandPalette {
                                 &choice.text,
                                 Vec2::new(x, optical_text_y(font, 12.0, pill)),
                                 12.0,
-                                theme.text_dim(),
+                                theme.quiet(),
                             );
                             continue;
                         }
@@ -2581,13 +2545,13 @@ impl Widget for CommandPalette {
                         } else if selected {
                             theme.text
                         } else {
-                            theme.accent_text()
+                            theme.chosen_ink()
                         };
                         if let Some(sep) = label.find(": ") {
                             let prefix_end = sep + 2;
                             let prefix = &label[..prefix_end];
                             let name = &label[prefix_end..];
-                            c.text(font, prefix, Vec2::new(x, ty), 13.5, theme.text_dim());
+                            c.text(font, prefix, Vec2::new(x, ty), 13.5, theme.quiet());
                             // Use shaped caret offset so the trailing space after ": " is never trimmed.
                             let name_x = x + font.offset_of(&label, prefix_end, 13.5);
                             let name_spans: Vec<(usize, usize)> = spans
@@ -2608,7 +2572,7 @@ impl Widget for CommandPalette {
                                 name,
                                 Vec2::new(name_x, ty),
                                 13.5,
-                                if disabled { theme.text_dim() } else { theme.text },
+                                if disabled { theme.quiet() } else { theme.text },
                                 match_ink,
                                 &name_spans,
                             );
@@ -2619,7 +2583,7 @@ impl Widget for CommandPalette {
                                 &label,
                                 Vec2::new(x, ty),
                                 13.5,
-                                if disabled { theme.text_dim() } else { theme.text },
+                                if disabled { theme.quiet() } else { theme.text },
                                 match_ink,
                                 &spans,
                             );
@@ -2631,21 +2595,11 @@ impl Widget for CommandPalette {
                                 &choice.detail,
                                 Vec2::new(detail_x.max(x + 120.0), optical_text_y(font, 12.0, pill)),
                                 12.0,
-                                theme.text_dim(),
+                                theme.quiet(),
                             );
                         } else if !choice.keys.is_empty() {
-                            let keys = &choice.keys;
-                            let kw = measure_shortcut_width(font, keys, 0.0);
-                            crate::controls::paint_keycap(
-                                c,
-                                font,
-                                keys,
-                                Vec2::new(
-                                    (pill.right() - kw - 8.0).max(x + 120.0).round(),
-                                    (pill.y + (pill.height - 20.0) * 0.5).round(),
-                                ),
-                                theme,
-                            );
+                            let right = (pill.right() - space::INNER).max(x + 120.0 + parts::keys_width(font, &choice.keys));
+                            parts::keys(c, font, theme, right, pill.center().y, &choice.keys);
                         }
                     }
                 });
@@ -2948,7 +2902,7 @@ impl ContextMenu {
     fn layout(&self, viewport: Rect) -> (Rect, Vec<Rect>) {
         let mut w = POPUP_MIN_WIDTH;
         let mut h = POPUP_PAD * 2.0;
-        let row_h = crate::theme::ThemeMetrics::MENU_ROW_H;
+        let row_h = height::BUTTON;
         let font_px = 13.0f32;
         let reserve_icon = menu_has_icon_column(&self.menu);
         let extra_left = if reserve_icon {

@@ -4,10 +4,21 @@ What a game or a program has to change when it takes a new version of the engine
 
 ## Release 18
 
+### What a game or a program has to change
+
+- **The controls have a new look, and it comes from one table.** `horizon_ui::look` holds the sizes of text, distances, corners, heights, icons and times of motion, and `Theme` has methods for colors by what they are for, such as `card()`, `quiet()`, `chosen()` and `go()`. Text of a control is 14 pixels high where it was about 12, so look once at places that were tight. A layout in HIDL needs no other names.
+- **`Button` has one look at a time, a `Variant`.** `button.primary = true` is `button.set_variant(Variant::Primary)`, `set_danger` and `set_flat` are `Variant::Danger` and `Variant::Ghost`, and `ButtonVariant` is called `look::Variant`. A button with nothing but an icon is `Button::icon_tool`. It gives a little under a press only with `set_animated(true)`.
+- **`Select`, `MotionButton`, `PaneHeader` and `Keycaps` are gone.** `Dropdown` is the list that opens, a `Button` with `set_animated` the one that moves, `look::parts::head` draws the head of a panel, and `Keycap` and `look::parts::keys` draw keys.
+- **`Theme` lost names that said how a color looks and not what it is for.** `floating()` is `popup()`, `raised()` is `filled()`, `sunken()` is `field()`, `ground()` is `window()`, `hairline()` is `line()`, `accent_tint()` and `accent_text()` are `chosen()` and `chosen_ink()`, `readable_muted()`, `text_dim()` and `text_faint()` are `quiet()`, and `axis_x()` is `axis(0)`. `paint_elevation` is `look::parts::lifted`, and `type_scale()` is `look::text`.
+- The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
+
 ### New
 
+- **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
+- **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
+- `EmptyState` says what a panel is for while there is nothing in it, with one button to begin. `look::files` says what a file is by its name and draws its icon.
 - For programs in Rust, **a window icon can have a drawing for each size.** `WindowIconSource::Ico` takes a Windows icon file, and each window shows the drawing that fits the scale of its display. Second windows have the icon of the first one. `WindowIconSource::load` is told the width in pixels.
-- **A program can draw the tabs of a `TabStrip` itself.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. A `TabItem` can say that something in it isn't saved.
+- **The tabs of a `TabStrip` can look another way.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. `look::tabs` has one for files, one for words and the usual one. A `TabItem` can say that something in it isn't saved.
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
 - `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.
 - `assets3d::flatten` puts the parts of an imported model together into one mesh, as the cook does it, for a tool that wants to show a model without cooking it.

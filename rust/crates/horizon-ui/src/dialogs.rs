@@ -10,21 +10,20 @@ use horizon_input::{
 
 use horizon_tween::UISpring;
 
+use crate::look::{Face, Icon, OFF, State, Variant, corner, files, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::skin::renderer::SkinState;
-use crate::theme::TextRole;
+use crate::theme::{Elevation, TextRole};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Theme, Widget};
 
 const SCRIM_ALPHA: f32 = 0.46;
 const DIALOG_DEFAULT_WIDTH: f32 = 460.0;
-const DIALOG_PAD_X: f32 = 28.0;
-const DIALOG_PAD_Y: f32 = 24.0;
-const DIALOG_GAP: f32 = 16.0;
-const BUTTON_H: f32 = 32.0;
-/// The size of the heading and of the text of a dialog when the theme says nothing of text.
-const DIALOG_HEADING_PX: f32 = 18.0;
-const DIALOG_BODY_PX: f32 = 14.0;
-const BUTTON_GAP: f32 = 10.0;
+/// The room around what a dialog says, between its parts and between its buttons.
+const DIALOG_PAD: f32 = space::STEP;
+const DIALOG_GAP: f32 = space::EDGE;
+const BUTTON_GAP: f32 = space::INNER;
+/// The narrowest a button of a dialog is, so that a short answer is as easy to hit as a long one.
+const BUTTON_W: f32 = 84.0;
 const SHAKE_DURATION: f32 = 0.34;
 // How the card comes and goes, as UIDialog.cs has it: the shade fades in over 0.16 s and a plain card over 0.18 s;
 // a sheet, a palette and a popover come on springs; every kind goes out on one
@@ -57,27 +56,28 @@ enum DialogMotion {
     Closing,
 }
 
-fn fade(color: Color, alpha: f32) -> Color {
-    color.with_alpha(color.a * alpha.clamp(0.0, 1.0))
-}
 const DOUBLE_CLICK_SECS: f64 = 0.45;
 
-fn mix_color(a: Color, b: Color, t: f32) -> Color {
-    a.lerp(b, t.clamp(0.0, 1.0))
-}
-
-fn contrasting_ink(fill: Color) -> Color {
-    let lin = fill.linear();
-    let lum = 0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b;
-    if lum > 0.32 {
-        Color::rgb8(16, 20, 28)
-    } else {
-        Color::WHITE
+/// The ground of a dialog: the art a skin has for one, or that of all that opens over the rest.
+fn paint_ground(ctx: &mut Paint<'_>, card: Rect) {
+    let t = ctx.theme;
+    let round = t.popup_radius(corner::FLOAT);
+    parts::shadow(ctx.canvas, t, card, round, Elevation::E4);
+    if ctx.skin("dialog", SkinState::Normal, card, Color::WHITE) {
+        return;
     }
+    parts::lifted(ctx.canvas, t, card, round, t.popup(), Elevation::Flat);
+    let more = Appearance::current().increase_contrast;
+    let (thick, ink) = if more { (line::MARK, t.ink()) } else { (line::THIN, t.line()) };
+    ctx.canvas.stroke_rect(card, round, thick, ink);
 }
 
-fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, radius: f32, accent: Color) {
-    canvas.stroke_rect(rect, radius, 1.5, accent.with_alpha(0.85));
+/// A button of a dialog, which draws and presses its own.
+fn paint_button(ctx: &mut Paint<'_>, area: Rect, face: Face<'_>, variant: Variant, state: State, has_keyboard: bool) {
+    parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, variant, state);
+    if ctx.focus_visible() && has_keyboard && state != State::Off {
+        parts::ring(ctx.canvas, ctx.theme, area, ctx.theme.radius(corner::BUTTON));
+    }
 }
 
 fn draw_checkerboard(canvas: &mut Canvas, area: Rect, cell: f32, alpha: f32) {
@@ -101,27 +101,6 @@ fn draw_checkerboard(canvas: &mut Canvas, area: Rect, cell: f32, alpha: f32) {
             y += cell;
             row += 1;
         }
-    });
-}
-
-fn draw_centered_text(
-    canvas: &mut Canvas,
-    font: &Font,
-    text: &str,
-    rect: Rect,
-    px: f32,
-    color: Color,
-) {
-    if text.is_empty() || rect.is_empty() {
-        return;
-    }
-    let size = font.measure(text, px);
-    let pos = Vec2::new(
-        rect.x + (rect.width - size.x).max(0.0) * 0.5,
-        rect.y + (rect.height - size.y).max(0.0) * 0.5,
-    );
-    canvas.clipped(rect, |c| {
-        let _ = c.text(font, text, pos, px, color);
     });
 }
 
@@ -282,8 +261,8 @@ impl LineInput {
     fn caret_rect(&self, rect: Rect, font: &Font, px: f32) -> Rect {
         let shown = self.shown();
         let upto = self.caret.min(char_len(&self.text)) + char_len(&self.composing);
-        let x = rect.x + 8.0 - self.scroll_x + font.measure(slice_chars(&shown, 0, upto), px).x;
-        Rect::new(x, rect.y + 4.0, 1.5, (rect.height - 8.0).max(4.0))
+        let x = rect.x + space::INNER - self.scroll_x + font.measure(slice_chars(&shown, 0, upto), px).x;
+        Rect::new(x, rect.y + 4.0, line::CARET, (rect.height - 8.0).max(4.0))
     }
 
     fn select_all(&mut self) {
@@ -476,7 +455,7 @@ impl LineInput {
         focused: bool,
         invalid: bool,
     ) {
-        let pad_x = 8.0;
+        let pad_x = space::INNER;
         let inner_w = (rect.width - pad_x * 2.0).max(1.0);
         let shown = compose(&self.text, &self.composing, self.caret);
         let caret_at = self.caret.min(char_len(&self.text));
@@ -492,20 +471,10 @@ impl LineInput {
         }
         self.scroll_x = self.scroll_x.max(0.0);
 
-        let border = if invalid {
-            theme.danger
-        } else if focused {
-            theme.accent
-        } else {
-            theme.border
-        };
-        canvas.rounded_rect(rect, 6.0, theme.field());
-        canvas.stroke_rect(
-            rect,
-            6.0,
-            if focused || invalid { 1.5 } else { 1.0 },
-            border,
-        );
+        parts::field(canvas, theme, rect, true, if focused { State::Pressed } else { State::Rest });
+        if invalid {
+            canvas.stroke_rect(rect, theme.radius(corner::FIELD), line::THIN, theme.wrong());
+        }
 
         let inner = Rect::new(
             rect.x + pad_x,
@@ -539,7 +508,7 @@ impl LineInput {
                     &self.placeholder,
                     Vec2::new(inner.x, text_y),
                     px,
-                    theme.readable_muted(),
+                    theme.quiet(),
                 );
             } else if !shown.is_empty() {
                 let _ = c.text(font, &shown, Vec2::new(base_x, text_y), px, theme.text);
@@ -559,7 +528,7 @@ impl LineInput {
             if focused {
                 let cx = base_x + caret_x;
                 c.fill_rect(
-                    Rect::new(cx, rect.y + 5.0, 1.5, (rect.height - 10.0).max(6.0)),
+                    Rect::new(cx, text_y, line::CARET, line_h),
                     theme.accent,
                 );
             }
@@ -807,8 +776,8 @@ impl Dialog {
             spring_opacity: UISpring::new(1.0),
             closing: false,
             text_scale: 0.0,
-            heading_base: DIALOG_HEADING_PX,
-            body_base: DIALOG_BODY_PX,
+            heading_base: text::HEAD,
+            body_base: text::NAME,
         }
     }
 
@@ -986,8 +955,8 @@ impl Dialog {
             return Rect::ZERO;
         }
         let card = self.card_rect(font, container);
-        let inner_w = (card.width - DIALOG_PAD_X * 2.0).max(40.0);
-        let mut y = card.y + DIALOG_PAD_Y + font.line_height(self.heading_px()) + DIALOG_GAP;
+        let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
+        let mut y = card.y + DIALOG_PAD + font.line_height(self.heading_px()) + DIALOG_GAP;
         let lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
         if !lines.is_empty() {
             y += lines.len() as f32 * font.line_height(self.text_px()) + DIALOG_GAP;
@@ -997,7 +966,7 @@ impl Dialog {
         } else {
             inner_w
         };
-        Rect::new(card.x + DIALOG_PAD_X, y, width, self.body_size.y)
+        Rect::new(card.x + DIALOG_PAD, y, width, self.body_size.y)
     }
 
     pub fn place_at(&mut self, point: Vec2, line_height: f32) {
@@ -1332,8 +1301,8 @@ impl Dialog {
     fn card_size(&self, font: &Font, max_width: f32) -> Vec2 {
         let width = self.card_width.min(max_width.max(220.0));
         // A body wider than the card makes it wider, so the text wraps to the width it has in the end
-        let width = width.max((self.body_size.x + DIALOG_PAD_X * 2.0).min(max_width.max(width)));
-        let inner_w = (width - DIALOG_PAD_X * 2.0).max(120.0);
+        let width = width.max((self.body_size.x + DIALOG_PAD * 2.0).min(max_width.max(width)));
+        let inner_w = (width - DIALOG_PAD * 2.0).max(120.0);
         let title_h = font.line_height(self.heading_px());
         let msg_lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
         let msg_h = if msg_lines.is_empty() {
@@ -1347,14 +1316,14 @@ impl Dialog {
             .map(|c| (font.measure(&c.label, self.text_px()).x + 28.0).max(80.0))
             .sum::<f32>()
             + self.choices.len().saturating_sub(1) as f32 * BUTTON_GAP;
-        let width = width.max((buttons_w + DIALOG_PAD_X * 2.0).min(max_width.max(width)));
+        let width = width.max((buttons_w + DIALOG_PAD * 2.0).min(max_width.max(width)));
         // The body is a row of the card like the others, a gap away from them
         let body_h = if self.body_size.y > 0.0 {
             self.body_size.y + DIALOG_GAP
         } else {
             0.0
         };
-        let height = DIALOG_PAD_Y * 2.0 + title_h + msg_h + body_h + DIALOG_GAP + BUTTON_H;
+        let height = DIALOG_PAD * 2.0 + title_h + msg_h + body_h + DIALOG_GAP + height::BUTTON;
         Vec2::new(width, height)
     }
 
@@ -1403,14 +1372,14 @@ impl Dialog {
 
     pub fn button_rects(&self, font: &Font, container: Rect) -> Vec<Rect> {
         let card = self.card_rect(font, container);
-        let y = card.bottom() - DIALOG_PAD_Y - BUTTON_H;
-        let mut right_x = card.right() - DIALOG_PAD_X;
+        let y = card.bottom() - DIALOG_PAD - height::BUTTON;
+        let mut right_x = card.right() - DIALOG_PAD;
         let mut rects = vec![Rect::ZERO; self.choices.len()];
         // Choice 0 is rightmost; last choice (Cancel) is leftmost.
         for (i, choice) in self.choices.iter().enumerate() {
-            let w = (font.measure(&choice.label, self.text_px()).x + 28.0).max(80.0);
+            let w = (font.semibold().measure(&choice.label, self.text_px()).x + space::EDGE * 2.0).max(BUTTON_W);
             let x = right_x - w;
-            rects[i] = Rect::new(x, y, w, BUTTON_H);
+            rects[i] = Rect::new(x, y, w, height::BUTTON);
             right_x = x - BUTTON_GAP;
         }
         rects
@@ -1510,7 +1479,7 @@ impl Dialog {
     fn paint_card_moving(&self, ctx: &mut Paint<'_>, container: Rect) {
         let (scale, drop, alpha) = self.card_visuals();
         if scale == 1.0 && drop == 0.0 && alpha >= 1.0 {
-            self.paint_card(ctx, container, 1.0);
+            self.paint_card(ctx, container);
             return;
         }
         if alpha <= 0.0 {
@@ -1522,69 +1491,27 @@ impl Dialog {
             0.0,
             middle * (1.0 - scale) + Vec2::new(0.0, drop),
         );
-        let t = ctx.theme;
-        let faded = Theme {
-            background: fade(t.background, alpha),
-            surface: fade(t.surface, alpha),
-            elevated: fade(t.elevated, alpha),
-            border: fade(t.border, alpha),
-            text: fade(t.text, alpha),
-            muted: fade(t.muted, alpha),
-            accent: fade(t.accent, alpha),
-            on_accent: fade(t.on_accent, alpha),
-            danger: fade(t.danger, alpha),
-            success: fade(t.success, alpha),
-            hover: fade(t.hover, alpha),
-            selection: fade(t.selection, alpha),
-            metrics: t.metrics,
-        };
-        let font = ctx.font;
-        let (bounds, viewport, density) = (ctx.bounds, ctx.viewport, ctx.scale);
-        let (focused, hovered, pressed, enabled) =
-            (ctx.focused, ctx.hovered, ctx.pressed, ctx.enabled);
+        let (font, theme, bounds, viewport, density) = (ctx.font, ctx.theme, ctx.bounds, ctx.viewport, ctx.scale);
+        let (focused, hovered, pressed, enabled) = (ctx.focused, ctx.hovered, ctx.pressed, ctx.enabled);
         ctx.canvas.transformed(matrix, |canvas| {
-            let mut inner = Paint {
-                canvas,
-                font,
-                theme: &faded,
-                bounds,
-                viewport,
-                scale: density,
-                focused,
-                hovered,
-                pressed,
-                enabled,
-            };
-            self.paint_card(&mut inner, container, alpha);
+            canvas.with_opacity(alpha, |canvas| {
+                let mut inner = Paint { canvas, font, theme, bounds, viewport, scale: density, focused, hovered, pressed, enabled };
+                self.paint_card(&mut inner, container);
+            });
         });
     }
 
-    fn paint_card(&self, ctx: &mut Paint<'_>, container: Rect, alpha: f32) {
+    fn paint_card(&self, ctx: &mut Paint<'_>, container: Rect) {
         let t = ctx.theme;
         let card = self.card_rect(ctx.font, container);
-        let radius = 10.0;
-        ctx.canvas
-            .shadow(card, radius, 22.0, Color::rgba(0.0, 0.0, 0.0, 0.42 * alpha));
-        if !ctx.skin(
-            "dialog",
-            SkinState::Normal,
-            card,
-            Color::WHITE.with_alpha(alpha),
-        ) {
-            ctx.canvas.rounded_rect(card, radius, t.elevated);
-            if Appearance::current().increase_contrast {
-                ctx.canvas.stroke_rect(card, radius, 2.0, t.text);
-            } else {
-                ctx.canvas.stroke_rect(card, radius, 1.0, t.border);
-            }
-        }
+        paint_ground(ctx, card);
 
-        let inner_x = card.x + DIALOG_PAD_X;
-        let inner_w = (card.width - DIALOG_PAD_X * 2.0).max(40.0);
-        let mut cursor_y = card.y + DIALOG_PAD_Y;
+        let inner_x = card.x + DIALOG_PAD;
+        let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
+        let mut cursor_y = card.y + DIALOG_PAD;
 
         let _ = ctx.canvas.text(
-            ctx.font,
+            &ctx.font.semibold(),
             &self.heading,
             Vec2::new(inner_x, cursor_y),
             self.heading_px(),
@@ -1595,7 +1522,7 @@ impl Dialog {
         let msg_lines = wrap_lines(ctx.font, &self.message, self.text_px(), inner_w);
         if !msg_lines.is_empty() {
             let line_h = ctx.font.line_height(self.text_px());
-            let msg_color = t.readable_muted();
+            let msg_color = t.quiet();
             for line in &msg_lines {
                 if !line.is_empty() {
                     let _ = ctx.canvas.text(
@@ -1612,55 +1539,19 @@ impl Dialog {
 
         let primary = self.primary_button();
         let rects = self.button_rects(ctx.font, container);
-        for (i, (choice, rect)) in self.choices.iter().zip(rects.iter()).enumerate() {
-            let is_primary = primary == Some(i);
-            let hovered = self.hovered_button == Some(i);
-            let pressed = self.pressed_button == Some(i);
-            let mut fill = if choice.risky {
-                t.danger
-            } else if is_primary {
-                t.accent
-            } else {
-                t.control()
+        for (i, (choice, rect)) in self.choices.iter().zip(rects).enumerate() {
+            let state = match () {
+                () if self.pressed_button == Some(i) => State::Pressed,
+                () => State::over(self.hovered_button == Some(i)),
             };
-            if !choice.enabled || !ctx.enabled {
-                fill = fill.with_alpha(0.45);
-            } else if pressed {
-                fill = mix_color(fill, Color::BLACK, 0.14);
-            } else if hovered {
-                fill = mix_color(fill, Color::WHITE, 0.08);
-            }
-
-            let border = if is_primary || choice.risky {
-                mix_color(fill, Color::BLACK, 0.16)
-            } else {
-                t.border
+            let variant = match () {
+                () if choice.risky => Variant::Danger,
+                () if primary == Some(i) => Variant::Primary,
+                () => Variant::Secondary,
             };
-            ctx.canvas.rounded_rect(*rect, 7.0, fill);
-            ctx.canvas.stroke_rect(*rect, 7.0, 1.0, border);
-            if ctx.focus_visible() && self.focused_button == i && choice.enabled {
-                draw_focus_ring(ctx.canvas, *rect, 7.0, t.accent);
-            }
-            let ink = if is_primary {
-                t.on_accent_for()
-            } else if choice.risky {
-                contrasting_ink(fill)
-            } else {
-                t.text
-            };
-            let ink = if choice.enabled && ctx.enabled {
-                ink
-            } else {
-                ink.with_alpha(0.6)
-            };
-            draw_centered_text(
-                ctx.canvas,
-                ctx.font,
-                &choice.label,
-                *rect,
-                self.text_px(),
-                ink,
-            );
+            let state = state.unless_off(!choice.enabled || !ctx.enabled);
+            let face = Face { px: self.text_px(), ..Face::text(&choice.label) };
+            paint_button(ctx, rect, face, variant, state, self.focused_button == i);
         }
     }
 
@@ -1685,8 +1576,8 @@ fn default_dialog_focus(choices: &[DialogChoice]) -> usize {
 
 impl Widget for Dialog {
     fn theme_changed(&mut self, theme: &Theme) {
-        self.heading_base = theme.text_size(DIALOG_HEADING_PX, TextRole::Heading);
-        self.body_base = theme.text_size(DIALOG_BODY_PX, TextRole::Body);
+        self.heading_base = theme.text_size(text::HEAD, TextRole::Heading);
+        self.body_base = theme.text_size(text::NAME, TextRole::Body);
     }
 
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
@@ -2065,33 +1956,22 @@ impl Widget for OptionPicker {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let t = ctx.theme;
         let active = self.enabled && ctx.enabled;
-        let mut fill = t.control();
-        if !active {
-            fill = fill.with_alpha(fill.a * 0.55);
-        } else if ctx.hovered || ctx.focused {
-            fill = mix_color(fill, Color::WHITE, 0.06);
-        }
-        ctx.canvas.rounded_rect(ctx.bounds, 6.0, fill);
-        ctx.canvas.stroke_rect(ctx.bounds, 6.0, 1.0, t.border);
+        let state = State::over(ctx.hovered).unless_off(!active);
+        parts::field(ctx.canvas, t, ctx.bounds, true, state);
         if ctx.focus_visible() && active {
-            draw_focus_ring(ctx.canvas, ctx.bounds, 6.0, t.accent);
+            parts::ring(ctx.canvas, t, ctx.bounds, t.radius(corner::FIELD));
         }
 
-        let inner = ctx.bounds.inset(Insets::symmetric(10.0, 0.0));
-        let arrow_col = if active { t.accent } else { t.muted };
-        let text_col = if active { t.text } else { t.muted };
-        let left_r = Rect::new(inner.x, inner.y, 16.0, inner.height);
-        let right_r = Rect::new(inner.right() - 16.0, inner.y, 16.0, inner.height);
-        let mid_r = Rect::new(
-            left_r.right(),
-            inner.y,
-            (right_r.x - left_r.right()).max(0.0),
-            inner.height,
-        );
-        let px = self.text_px();
-        draw_left_text(ctx.canvas, ctx.font, "<", left_r, px, arrow_col);
-        draw_centered_text(ctx.canvas, ctx.font, ">", right_r, px, arrow_col);
-        draw_centered_text(ctx.canvas, ctx.font, self.value(), mid_r, px, text_col);
+        let strength = if active { 1.0 } else { OFF };
+        let [arrows, ink] = [t.quiet(), t.ink()].map(|ink| ink.with_alpha(ink.a * strength));
+        let area = ctx.bounds;
+        let wide = area.height.min(area.width * 0.5);
+        let left = Rect::new(area.x, area.y, wide, area.height);
+        let right = Rect::new(area.right() - wide, area.y, wide, area.height);
+        parts::sign(ctx.canvas, left, Icon::LEFT, icon::ARROW, arrows);
+        parts::sign(ctx.canvas, right, Icon::RIGHT, icon::ARROW, arrows);
+        let middle = Rect::new(left.right(), area.y, right.x - left.right(), area.height);
+        parts::word_in_middle(ctx.canvas, ctx.font, middle, self.value(), self.text_px(), ink);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -2871,7 +2751,7 @@ impl Widget for ColorPicker {
             let readout_col = if self.intensity > 1.001 {
                 t.accent
             } else {
-                t.readable_muted()
+                t.quiet()
             };
             draw_left_text(
                 ctx.canvas,
@@ -2912,7 +2792,7 @@ impl Widget for ColorPicker {
                 "Hex",
                 label_r,
                 self.label_px(),
-                t.readable_muted(),
+                t.quiet(),
             );
             let box_r = Rect::new(
                 hex_r.x + label_w + 6.0,
@@ -2933,7 +2813,7 @@ impl Widget for ColorPicker {
         }
 
         if ctx.focus_visible() && !self.hex_focused && self.enabled && ctx.enabled {
-            draw_focus_ring(ctx.canvas, ctx.bounds, 6.0, t.accent);
+            parts::ring(ctx.canvas, t, ctx.bounds, t.radius(corner::FIELD));
         }
     }
 
@@ -3257,8 +3137,8 @@ impl ColorPickerDialog {
             pressed_button: None,
             focus_part: 0,
             last_picker: std::cell::Cell::new(Rect::ZERO),
-            title_px: 16.0,
-            button_px: 14.0,
+            title_px: text::HEAD,
+            button_px: text::NAME,
         }
     }
 
@@ -3330,9 +3210,9 @@ impl ColorPickerDialog {
 
     pub fn card_rect(&self, font: &Font, viewport: Rect) -> Rect {
         let p_size = self.picker.measure(font, viewport.size());
-        let w = p_size.x + 32.0;
+        let w = p_size.x + DIALOG_PAD * 2.0;
         let title_h = font.line_height(self.title_px);
-        let h = 16.0 + title_h + 12.0 + p_size.y + 14.0 + BUTTON_H + 16.0;
+        let h = DIALOG_PAD * 2.0 + title_h + p_size.y + DIALOG_GAP * 2.0 + height::BUTTON;
         Rect::new(
             viewport.x + (viewport.width - w) * 0.5,
             viewport.y + (viewport.height - h) * 0.5,
@@ -3345,24 +3225,24 @@ impl ColorPickerDialog {
         let title_h = font.line_height(self.title_px);
         let p_size = self.picker.measure(font, card.size());
         Rect::new(
-            card.x + 16.0,
-            card.y + 16.0 + title_h + 12.0,
+            card.x + DIALOG_PAD,
+            card.y + DIALOG_PAD + title_h + DIALOG_GAP,
             p_size.x,
             p_size.y,
         )
     }
 
     pub fn button_rects(&self, card: Rect) -> [Rect; 2] {
-        let y = card.bottom() - 16.0 - BUTTON_H;
-        let ok = Rect::new(card.right() - 16.0 - 84.0, y, 84.0, BUTTON_H);
-        let cancel = Rect::new(ok.x - BUTTON_GAP - 84.0, y, 84.0, BUTTON_H);
+        let y = card.bottom() - DIALOG_PAD - height::BUTTON;
+        let ok = Rect::new(card.right() - DIALOG_PAD - BUTTON_W, y, BUTTON_W, height::BUTTON);
+        let cancel = Rect::new(ok.x - BUTTON_GAP - BUTTON_W, y, BUTTON_W, height::BUTTON);
         [ok, cancel]
     }
 }
 
 impl Widget for ColorPickerDialog {
     fn theme_changed(&mut self, theme: &Theme) {
-        self.title_px = theme.text_size(16.0, TextRole::Heading);
+        self.title_px = theme.text_size(text::HEAD, TextRole::Heading);
         self.button_px = theme.text_size(14.0, TextRole::Body);
         // The picker inside is not in the tree of the UI, so it is told here
         self.picker.theme_changed(theme);
@@ -3390,20 +3270,11 @@ impl Widget for ColorPickerDialog {
                 .fill_rect(ctx.bounds, Color::rgba(0.0, 0.0, 0.0, SCRIM_ALPHA));
         }
         let card = self.card_rect(ctx.font, ctx.bounds);
-        ctx.canvas
-            .shadow(card, 10.0, 20.0, Color::rgba(0.0, 0.0, 0.0, 0.42));
-        if !ctx.skin("dialog", SkinState::Normal, card, Color::WHITE) {
-            ctx.canvas.rounded_rect(card, 10.0, t.elevated);
-            if Appearance::current().increase_contrast {
-                ctx.canvas.stroke_rect(card, 10.0, 2.0, t.text);
-            } else {
-                ctx.canvas.stroke_rect(card, 10.0, 1.0, t.border);
-            }
-        }
+        paint_ground(ctx, card);
         let _ = ctx.canvas.text(
-            ctx.font,
+            &ctx.font.semibold(),
             &self.title,
-            Vec2::new(card.x + 16.0, card.y + 16.0),
+            Vec2::new(card.x + DIALOG_PAD, card.y + DIALOG_PAD),
             self.title_px,
             t.text,
         );
@@ -3426,21 +3297,11 @@ impl Widget for ColorPickerDialog {
 
         let [ok_r, cancel_r] = self.button_rects(card);
         let labels = ["OK", "Cancel"];
-        for (idx, (rect, label)) in [ok_r, cancel_r].iter().zip(labels).enumerate() {
-            let is_ok = idx == 0;
-            let mut fill = if is_ok { t.accent } else { t.control() };
-            if self.pressed_button == Some(idx) {
-                fill = mix_color(fill, Color::BLACK, 0.14);
-            } else if self.hovered_button == Some(idx) {
-                fill = mix_color(fill, Color::WHITE, 0.08);
-            }
-            ctx.canvas.rounded_rect(*rect, 7.0, fill);
-            ctx.canvas.stroke_rect(*rect, 7.0, 1.0, t.border);
-            if ctx.focus_visible() && self.focus_part == idx + 1 {
-                draw_focus_ring(ctx.canvas, *rect, 7.0, t.accent);
-            }
-            let ink = if is_ok { t.on_accent_for() } else { t.text };
-            draw_centered_text(ctx.canvas, ctx.font, label, *rect, self.button_px, ink);
+        for (idx, (rect, label)) in [ok_r, cancel_r].into_iter().zip(labels).enumerate() {
+            let variant = if idx == 0 { Variant::Primary } else { Variant::Secondary };
+            let state = if self.pressed_button == Some(idx) { State::Pressed } else { State::over(self.hovered_button == Some(idx)) };
+            let face = Face { px: self.button_px, ..Face::text(label) };
+            paint_button(ctx, rect, face, variant, state.unless_off(!ctx.enabled), self.focus_part == idx + 1);
         }
     }
 
@@ -4303,40 +4164,6 @@ impl FileKinds {
         )
     }
 
-    pub fn icon_tag(name: &str, kind: FileEntryKind) -> &'static str {
-        if kind == FileEntryKind::Directory {
-            return "DIR";
-        }
-        let lower = name.to_ascii_lowercase();
-        if lower == "cargo.toml" || lower.ends_with(".rs") {
-            return "RS";
-        }
-        if lower.ends_with(".cs") || lower.ends_with(".csproj") || lower.ends_with(".sln") {
-            return "CS";
-        }
-        if lower.ends_with(".hor") {
-            return "HOR";
-        }
-        if lower.ends_with(".json")
-            || lower.ends_with(".toml")
-            || lower.ends_with(".yaml")
-            || lower.ends_with(".yml")
-        {
-            return "CFG";
-        }
-        if lower.ends_with(".md") || lower.ends_with(".txt") {
-            return "DOC";
-        }
-        if lower.ends_with(".png")
-            || lower.ends_with(".jpg")
-            || lower.ends_with(".jpeg")
-            || lower.ends_with(".svg")
-            || lower.ends_with(".webp")
-        {
-            return "IMG";
-        }
-        "FILE"
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4347,7 +4174,6 @@ struct DisplayRow {
     path: String,
     size_text: String,
     modified_text: String,
-    tag: &'static str,
 }
 
 /// A finger or pen on the list of entries, which scrolls it once it has moved far enough.
@@ -4437,11 +4263,11 @@ pub struct FileChooser {
 impl FileChooser {
     const CARD_W: f32 = 820.0;
     const CARD_H: f32 = 560.0;
-    const PAD: f32 = 12.0;
-    const GAP: f32 = 8.0;
-    const NAV_BTN: f32 = 30.0;
-    const ROW_H: f32 = 24.0;
-    const HEADER_H: f32 = 26.0;
+    const PAD: f32 = space::EDGE;
+    const GAP: f32 = space::INNER;
+    const NAV_BTN: f32 = height::BUTTON;
+    const ROW_H: f32 = 28.0;
+    const HEADER_H: f32 = 28.0;
     const PLACES_W: f32 = 185.0;
 
     pub fn with_fs(
@@ -4945,7 +4771,6 @@ impl FileChooser {
                 path: parent,
                 size_text: String::new(),
                 modified_text: String::new(),
-                tag: "UP",
             });
         }
         let dir_count = dirs.len();
@@ -4957,12 +4782,10 @@ impl FileChooser {
                 path: d.path,
                 size_text: String::new(),
                 modified_text: d.modified.unwrap_or_default(),
-                tag: "DIR",
             });
         }
         let file_count = matched_files.len();
         for f in matched_files {
-            let tag = FileKinds::icon_tag(&f.name, FileEntryKind::File);
             self.rows.push(DisplayRow {
                 label: f.name,
                 is_up: false,
@@ -4970,7 +4793,6 @@ impl FileChooser {
                 path: f.path,
                 size_text: FileKinds::format_size(f.size),
                 modified_text: f.modified.unwrap_or_default(),
-                tag,
             });
         }
 
@@ -5487,7 +5309,7 @@ impl FileChooser {
         let mut out = Vec::with_capacity(self.crumbs.len());
         let mut x = bar.x + 6.0;
         for c in &self.crumbs {
-            let w = (font.measure(&c.label, 12.0).x + 14.0).max(24.0);
+            let w = (font.measure(&c.label, text::SIDE).x + space::EDGE).max(24.0);
             if x + w > bar.right() - 28.0 {
                 break;
             }
@@ -5699,46 +5521,16 @@ impl Widget for FileChooser {
                 .fill_rect(ctx.bounds, Color::rgba(0.0, 0.0, 0.0, SCRIM_ALPHA));
         }
         let lo = self.layout(ctx.bounds);
-        ctx.canvas
-            .shadow(lo.card, 10.0, 22.0, Color::rgba(0.0, 0.0, 0.0, 0.45));
-        if !ctx.skin("dialog", SkinState::Normal, lo.card, Color::WHITE) {
-            ctx.canvas.rounded_rect(lo.card, 10.0, t.elevated);
-            if Appearance::current().increase_contrast {
-                ctx.canvas.stroke_rect(lo.card, 10.0, 2.0, t.text);
-            } else {
-                ctx.canvas.stroke_rect(lo.card, 10.0, 1.0, t.border);
-            }
-        }
+        paint_ground(ctx, lo.card);
+        let title = Rect::new(lo.card.x + Self::PAD, lo.card.y + Self::PAD, lo.card.width - Self::PAD * 2.0, 26.0);
+        parts::word(ctx.canvas, &ctx.font.semibold(), title, &self.title, text::HEAD, t.ink());
 
-        let _ = ctx.canvas.text(
-            ctx.font,
-            &self.title,
-            Vec2::new(lo.card.x + Self::PAD, lo.card.y + Self::PAD),
-            16.0,
-            t.text,
-        );
-
-        // Nav buttons.
-        for (rect, label, enabled) in [
-            (lo.back_btn, "<", self.can_go_back()),
-            (lo.forward_btn, ">", self.can_go_forward()),
-            (lo.up_btn, "^", self.fs.parent(&self.folder).is_some()),
+        for (rect, sign, enabled) in [
+            (lo.back_btn, Icon::ARROW_LEFT, self.can_go_back()),
+            (lo.forward_btn, Icon::ARROW_RIGHT, self.can_go_forward()),
+            (lo.up_btn, Icon::ARROW_UP, self.fs.parent(&self.folder).is_some()),
         ] {
-            let fill = if enabled {
-                t.control()
-            } else {
-                t.control().with_alpha(0.45)
-            };
-            ctx.canvas.rounded_rect(rect, 6.0, fill);
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, t.border);
-            draw_centered_text(
-                ctx.canvas,
-                ctx.font,
-                label,
-                rect,
-                14.0,
-                if enabled { t.text } else { t.muted },
-            );
+            paint_button(ctx, rect, Face::icon(sign), Variant::Ghost, State::Rest.unless_off(!enabled), false);
         }
 
         // Path bar / Breadcrumbs.
@@ -5749,167 +5541,86 @@ impl Widget for FileChooser {
                 ctx.font,
                 t,
                 lo.path_bar,
-                13.0,
+                text::NAME,
                 ctx.focused && self.focus == ChooserFocus::Path,
                 false,
             );
         } else {
-            ctx.canvas.rounded_rect(lo.path_bar, 6.0, t.field());
-            ctx.canvas.stroke_rect(lo.path_bar, 6.0, 1.0, t.border);
+            parts::field(ctx.canvas, t, lo.path_bar, true, State::Rest);
             let crumb_rs = self.crumb_rects(ctx.font, lo.path_bar);
             for (idx, r) in crumb_rs.iter().enumerate() {
-                ctx.canvas.rounded_rect(*r, 4.0, t.control());
-                draw_centered_text(
-                    ctx.canvas,
-                    ctx.font,
-                    &self.crumbs[idx].label,
-                    *r,
-                    12.0,
-                    t.text,
-                );
+                parts::word_in_middle(ctx.canvas, ctx.font, *r, &self.crumbs[idx].label, text::SIDE, t.ink());
                 if idx + 1 < crumb_rs.len() {
-                    let sep = Rect::new(r.right(), r.y, 6.0, r.height);
-                    draw_centered_text(ctx.canvas, ctx.font, "/", sep, 11.0, t.readable_muted());
+                    let between = Rect::new(r.right(), r.y, space::NEAR, r.height);
+                    parts::sign(ctx.canvas, between, Icon::RIGHT, icon::ARROW, t.quiet());
                 }
             }
         }
 
-        // Places sidebar.
-        ctx.canvas.rounded_rect(lo.places_rect, 6.0, t.surface);
-        ctx.canvas.stroke_rect(lo.places_rect, 6.0, 1.0, t.border);
+        // The places at the left stand on the ground of the dialog, the list has one of its own.
+        let round = t.radius(corner::FIELD);
         ctx.canvas.clipped(lo.places_rect, |c| {
             for (i, place) in self.places.iter().enumerate() {
                 let row = Rect::new(
-                    lo.places_rect.x + 4.0,
-                    lo.places_rect.y + 4.0 + i as f32 * Self::ROW_H,
-                    (lo.places_rect.width - 8.0).max(0.0),
+                    lo.places_rect.x,
+                    lo.places_rect.y + space::TIGHT + i as f32 * Self::ROW_H,
+                    lo.places_rect.width,
                     Self::ROW_H,
                 );
                 if row.y > lo.places_rect.bottom() {
                     break;
                 }
-                if self.fs.same_path(&place.path, &self.folder) {
-                    c.rounded_rect(row, 4.0, t.selection);
+                let is_here = self.fs.same_path(&place.path, &self.folder);
+                if is_here {
+                    parts::row(c, t, row, true, 0.0);
                 }
-                draw_left_text(
-                    c,
-                    ctx.font,
-                    &place.label,
-                    row.inset(Insets::symmetric(8.0, 0.0)),
-                    13.0,
-                    t.text,
-                );
+                let ink = if is_here { t.chosen_ink() } else { t.ink() };
+                let room = row.inset(Insets::symmetric(space::GAP, 0.0));
+                parts::word(c, ctx.font, room, &place.label, text::NAME, ink);
             }
         });
 
-        // Entries table.
-        ctx.canvas.rounded_rect(lo.entries_rect, 6.0, t.surface);
-        ctx.canvas.stroke_rect(lo.entries_rect, 6.0, 1.0, t.border);
+        ctx.canvas.rounded_rect(lo.entries_rect, round, t.field());
         let size_w = 72.0;
         let mod_w = 110.0;
         let name_col_w = (lo.entries_rect.width - size_w - mod_w - 16.0).max(80.0);
-        let h_pad = lo.entries_header.inset(Insets::symmetric(8.0, 0.0));
-        draw_left_text(
-            ctx.canvas,
-            ctx.font,
-            "Name",
-            Rect::new(h_pad.x, h_pad.y, name_col_w, h_pad.height),
-            12.0,
-            t.readable_muted(),
-        );
-        draw_left_text(
-            ctx.canvas,
-            ctx.font,
-            "Size",
-            Rect::new(h_pad.x + name_col_w, h_pad.y, size_w, h_pad.height),
-            12.0,
-            t.readable_muted(),
-        );
-        draw_left_text(
-            ctx.canvas,
-            ctx.font,
-            "Modified",
-            Rect::new(h_pad.x + name_col_w + size_w, h_pad.y, mod_w, h_pad.height),
-            12.0,
-            t.readable_muted(),
-        );
-        ctx.canvas.fill_rect(
-            Rect::new(
-                lo.entries_header.x,
-                lo.entries_header.bottom() - 1.0,
-                lo.entries_header.width,
-                1.0,
-            ),
-            t.border,
-        );
+        let h_pad = lo.entries_header.inset(Insets::symmetric(space::INNER, 0.0));
+        for (name, x, width) in [
+            ("Name", 0.0, name_col_w),
+            ("Size", name_col_w, size_w),
+            ("Modified", name_col_w + size_w, mod_w),
+        ] {
+            let room = Rect::new(h_pad.x + x, h_pad.y, width, h_pad.height);
+            parts::word(ctx.canvas, ctx.font, room, name, text::SMALL, t.quiet());
+        }
+        parts::rule(ctx.canvas, t, lo.entries_header.x, lo.entries_header.bottom() - line::THIN, lo.entries_header.width);
 
         ctx.canvas.clipped(lo.entries_body, |c| {
             if self.rows.is_empty() && !self.empty_note.is_empty() {
-                draw_centered_text(
-                    c,
-                    ctx.font,
-                    &self.empty_note,
-                    lo.entries_body,
-                    13.0,
-                    t.readable_muted(),
-                );
-            } else {
-                for (i, row_item) in self.rows.iter().enumerate() {
-                    let y = lo.entries_body.y + i as f32 * Self::ROW_H
-                        - (self.shown_scroll(lo.entries_body.height)
-                            + self.scroll_ease.over.stretch);
-                    if y + Self::ROW_H < lo.entries_body.y || y > lo.entries_body.bottom() {
-                        continue;
-                    }
-                    let row_r = Rect::new(
-                        lo.entries_body.x + 2.0,
-                        y,
-                        lo.entries_body.width - 4.0,
-                        Self::ROW_H,
-                    );
-                    if self.selected_row == Some(i) {
-                        c.rounded_rect(row_r, 4.0, t.selection);
-                    }
-                    let tag_col = if row_item.kind == FileEntryKind::Directory {
-                        t.accent
-                    } else {
-                        t.readable_muted()
-                    };
-                    let tag_r = Rect::new(row_r.x + 6.0, row_r.y, 32.0, row_r.height);
-                    draw_left_text(c, ctx.font, row_item.tag, tag_r, 10.0, tag_col);
-                    let display = if row_item.is_up {
-                        ".."
-                    } else {
-                        row_item.label.trim_end_matches('/')
-                    };
-                    let n_r = Rect::new(
-                        tag_r.right() + 4.0,
-                        row_r.y,
-                        (name_col_w - 36.0).max(40.0),
-                        row_r.height,
-                    );
-                    draw_left_text(c, ctx.font, display, n_r, 13.0, t.text);
-                    draw_left_text(
-                        c,
-                        ctx.font,
-                        &row_item.size_text,
-                        Rect::new(row_r.x + 8.0 + name_col_w, row_r.y, size_w, row_r.height),
-                        12.0,
-                        t.readable_muted(),
-                    );
-                    draw_left_text(
-                        c,
-                        ctx.font,
-                        &row_item.modified_text,
-                        Rect::new(
-                            row_r.x + 8.0 + name_col_w + size_w,
-                            row_r.y,
-                            mod_w,
-                            row_r.height,
-                        ),
-                        12.0,
-                        t.readable_muted(),
-                    );
+                parts::word_in_middle(c, ctx.font, lo.entries_body, &self.empty_note, text::NAME, t.quiet());
+                return;
+            }
+            let scroll = self.shown_scroll(lo.entries_body.height) + self.scroll_ease.over.stretch;
+            for (i, row_item) in self.rows.iter().enumerate() {
+                let y = lo.entries_body.y + i as f32 * Self::ROW_H - scroll;
+                if y + Self::ROW_H < lo.entries_body.y || y > lo.entries_body.bottom() {
+                    continue;
+                }
+                let row_r = Rect::new(lo.entries_body.x + space::HAIR, y, lo.entries_body.width - space::HAIR * 2.0, Self::ROW_H);
+                let is_chosen = self.selected_row == Some(i);
+                if is_chosen {
+                    parts::row(c, t, row_r, true, 0.0);
+                }
+                let (ink, quiet) = if is_chosen { (t.chosen_ink(), t.chosen_ink()) } else { (t.ink(), t.quiet()) };
+                let sign_r = Rect::new(row_r.x + space::NEAR, row_r.y, icon::USUAL, row_r.height);
+                files::sign(c, t, sign_r, &row_item.label, row_item.kind == FileEntryKind::Directory);
+                let display = if row_item.is_up { ".." } else { row_item.label.trim_end_matches('/') };
+                let name_x = sign_r.right() + space::NEAR;
+                let name_end = row_r.x + space::INNER + name_col_w;
+                let n_r = Rect::new(name_x, row_r.y, (name_end - name_x - space::INNER).max(40.0), row_r.height);
+                parts::word(c, ctx.font, n_r, display, text::NAME, ink);
+                for (words, x, width) in [(&row_item.size_text, 0.0, size_w), (&row_item.modified_text, size_w, mod_w)] {
+                    parts::word(c, ctx.font, Rect::new(name_end + x, row_r.y, width, row_r.height), words, text::SIDE, quiet);
                 }
             }
         });
@@ -5921,82 +5632,25 @@ impl Widget for FileChooser {
             ctx.font,
             t,
             lo.name_box,
-            13.0,
+            text::NAME,
             ctx.focused && self.focus == ChooserFocus::Name,
             false,
         );
 
-        // Options row.
+        let usual = State::Rest;
         if let Some(fr) = lo.filter_btn {
-            ctx.canvas.rounded_rect(fr, 6.0, t.control());
-            ctx.canvas.stroke_rect(fr, 6.0, 1.0, t.border);
-            draw_left_text(
-                ctx.canvas,
-                ctx.font,
-                self.filter_name(),
-                fr.inset(Insets::symmetric(8.0, 0.0)),
-                12.0,
-                t.text,
-            );
+            parts::field(ctx.canvas, t, fr, true, usual);
+            let (room, arrow) = (fr.inset(Insets::symmetric(space::INNER, 0.0)), Rect::new(fr.right() - fr.height, fr.y, fr.height, fr.height));
+            let room = Rect::new(room.x, room.y, (arrow.x - room.x).max(0.0), room.height);
+            parts::word(ctx.canvas, ctx.font, room, self.filter_name(), text::NAME, t.ink());
+            parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
         }
-        let hidden_fill = if self.show_hidden {
-            t.selection
-        } else {
-            t.control()
-        };
-        ctx.canvas.rounded_rect(lo.hidden_btn, 6.0, hidden_fill);
-        ctx.canvas.stroke_rect(lo.hidden_btn, 6.0, 1.0, t.border);
-        draw_centered_text(
-            ctx.canvas,
-            ctx.font,
-            "Hidden files",
-            lo.hidden_btn,
-            12.0,
-            t.text,
-        );
-        if !self.message.is_empty() {
-            draw_left_text(
-                ctx.canvas,
-                ctx.font,
-                &self.message,
-                lo.message_rect,
-                12.0,
-                t.warning(),
-            );
-        }
-
-        // Action buttons.
-        ctx.canvas.rounded_rect(lo.new_folder_btn, 6.0, t.control());
-        ctx.canvas
-            .stroke_rect(lo.new_folder_btn, 6.0, 1.0, t.border);
-        draw_centered_text(
-            ctx.canvas,
-            ctx.font,
-            "New folder",
-            lo.new_folder_btn,
-            13.0,
-            t.text,
-        );
-
-        ctx.canvas.rounded_rect(lo.cancel_btn, 6.0, t.control());
-        ctx.canvas.stroke_rect(lo.cancel_btn, 6.0, 1.0, t.border);
-        draw_centered_text(ctx.canvas, ctx.font, "Cancel", lo.cancel_btn, 13.0, t.text);
-
-        ctx.canvas.rounded_rect(lo.accept_btn, 6.0, t.accent);
-        ctx.canvas.stroke_rect(
-            lo.accept_btn,
-            6.0,
-            1.0,
-            mix_color(t.accent, Color::BLACK, 0.15),
-        );
-        draw_centered_text(
-            ctx.canvas,
-            ctx.font,
-            self.accept_label(),
-            lo.accept_btn,
-            13.0,
-            t.on_accent_for(),
-        );
+        let hidden = if self.show_hidden { Variant::Chosen } else { Variant::Secondary };
+        paint_button(ctx, lo.hidden_btn, Face::text("Hidden files"), hidden, usual, false);
+        parts::word(ctx.canvas, ctx.font, lo.message_rect, &self.message, text::SIDE, t.held());
+        paint_button(ctx, lo.new_folder_btn, Face::text("New folder"), Variant::Secondary, usual, false);
+        paint_button(ctx, lo.cancel_btn, Face::text("Cancel"), Variant::Secondary, usual, false);
+        paint_button(ctx, lo.accept_btn, Face::text(self.accept_label()), Variant::Primary, usual, false);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -6109,7 +5763,7 @@ impl Widget for FileChooser {
                     self.path_input.select_all();
                 } else {
                     self.path_input
-                        .handle_pointer_down(lo.path_bar, pos, &ctx.font, 13.0);
+                        .handle_pointer_down(lo.path_bar, pos, &ctx.font, text::NAME);
                 }
                 self.focus = ChooserFocus::Path;
                 ctx.redraw();
@@ -6152,7 +5806,7 @@ impl Widget for FileChooser {
             if lo.name_box.contains(pos) {
                 self.focus = ChooserFocus::Name;
                 self.name_input
-                    .handle_pointer_down(lo.name_box, pos, &ctx.font, 13.0);
+                    .handle_pointer_down(lo.name_box, pos, &ctx.font, text::NAME);
                 ctx.redraw();
                 ctx.consume();
                 return;
@@ -6450,10 +6104,10 @@ impl Widget for FileChooser {
         if ctx.focused {
             match self.focus {
                 ChooserFocus::Name => {
-                    ctx.set_ime_area(self.name_input.caret_rect(lo.name_box, &ctx.font, 13.0));
+                    ctx.set_ime_area(self.name_input.caret_rect(lo.name_box, &ctx.font, text::NAME));
                 }
                 ChooserFocus::Path if self.editing_path => {
-                    ctx.set_ime_area(self.path_input.caret_rect(lo.path_bar, &ctx.font, 13.0));
+                    ctx.set_ime_area(self.path_input.caret_rect(lo.path_bar, &ctx.font, text::NAME));
                 }
                 _ => {}
             }

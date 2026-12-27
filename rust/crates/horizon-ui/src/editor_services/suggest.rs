@@ -293,13 +293,13 @@ impl EditorServices {
         let foot = Rect::new(plate.x, plate.bottom() - FOOT, plate.width, FOOT);
         let c = &mut *ctx.canvas;
         c.shadow(plate, ROUND, 24.0, Color::BLACK.with_alpha(0.32));
-        c.rounded_rect(plate, ROUND, ctx.theme.floating());
+        c.rounded_rect(plate, ROUND, ctx.theme.popup());
         c.stroke_rect(plate, ROUND, 1.0, ctx.theme.border);
         self.paint_rows(ctx, list);
         if !card.is_empty() {
             let between = if card.x < list.x { list.x } else { card.x };
             let line = Rect::new(between, plate.y + 1.0, 1.0, foot.y - plate.y - 1.0);
-            ctx.canvas.fill_rect(line, ctx.theme.hairline());
+            ctx.canvas.fill_rect(line, ctx.theme.line());
             self.paint_card(ctx, Rect::new(card.x, card.y, card.width, card.height - FOOT));
         }
         self.paint_foot(ctx, foot);
@@ -309,7 +309,7 @@ impl EditorServices {
     fn paint_foot(&self, ctx: &mut Paint<'_>, foot: Rect) {
         let (theme, font) = (ctx.theme, Font::ui());
         let c = &mut *ctx.canvas;
-        c.fill_rect(Rect::new(foot.x + 1.0, foot.y, foot.width - 2.0, 1.0), theme.hairline());
+        c.fill_rect(Rect::new(foot.x + 1.0, foot.y, foot.width - 2.0, 1.0), theme.line());
         let y = |px: f32| foot.y + (foot.height - font.line_height(px)) * 0.5;
         let at = format!("{} of {}", self.completion_index + 1, self.completions.len());
         let end = foot.right() - ICON_AT - font.measure(&at, SMALL).x;
@@ -334,7 +334,7 @@ impl EditorServices {
                 let y = list.y + PAD + row as f32 * ROW;
                 let back = Rect::new(list.x + 5.0, y, list.width - 10.0, ROW);
                 if first + row == self.completion_index {
-                    c.rounded_rect(back, 4.0, theme.accent_tint());
+                    c.rounded_rect(back, 4.0, theme.chosen());
                 } else if Some(first + row) == self.suggest.hovered {
                     c.rounded_rect(back, 4.0, theme.hover);
                 }
@@ -361,7 +361,7 @@ impl EditorServices {
                 let bold = font.bold();
                 for (piece, found) in pieces(&label, &fuzzy_runs(&label, &self.suggest.typed)) {
                     let (font, ink) = if found {
-                        (&bold, theme.accent_text())
+                        (&bold, theme.chosen_ink())
                     } else {
                         (font, theme.text)
                     };

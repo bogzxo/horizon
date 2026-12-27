@@ -9,6 +9,7 @@ use horizon_graphics::Canvas;
 use horizon_input::InputState;
 use horizon_ui::controls::Button;
 use horizon_ui::display::Readout;
+use horizon_ui::look::{OFF, Variant};
 use horizon_ui::panels::{Collapsible, StatusBar};
 use horizon_ui::skin::palette::{self, Palette, READS, contrast, luminance};
 use horizon_ui::skin::{AssetResolver, SkinPack};
@@ -106,7 +107,7 @@ fn aero_utility_preserves_dark_navy_text_and_muted_ink_on_light_cards() {
         "aero_utility: ui.theme text={:?} muted={:?} readable_muted={:?} surface={:?} elevated={:?} border={:?} control_text={:?}",
         t.text,
         t.muted,
-        t.readable_muted(),
+        t.quiet(),
         t.surface,
         t.elevated,
         t.border,
@@ -143,9 +144,9 @@ fn aero_utility_preserves_dark_navy_text_and_muted_ink_on_light_cards() {
         contrast_ratio(t.text, Color::WHITE)
     );
     assert!(
-        contrast_ratio(t.readable_muted(), Color::WHITE) >= READS,
+        contrast_ratio(t.quiet(), Color::WHITE) >= READS,
         "readable_muted contrast on white card too low: {}",
-        contrast_ratio(t.readable_muted(), Color::WHITE)
+        contrast_ratio(t.quiet(), Color::WHITE)
     );
     // Surface styles parsed and retained on the SkinPack.
     assert!(!skin.metrics.surface_styles.is_empty());
@@ -522,136 +523,72 @@ fn theme_text_size_uses_measured_font_height_ratio_and_keeps_bare_bitmap_semanti
 }
 
 #[test]
-fn button_primary_acrylic_dark_emits_the_ink_that_reads_best() {
+fn the_main_button_has_the_ink_that_reads_best_on_its_accent() {
     let flat_base = SkinPack::from_hidl(FLAT_SKIN).unwrap().resolve_theme();
     let acrylic = SkinPack::from_hidl(&format!("{ACRYLIC_DARK_HOR}\nlet skin = theme;"))
         .unwrap()
         .apply_to_theme(&flat_base);
 
     assert!(close(acrylic.on_accent, Color::WHITE, 1e-3));
-    assert!(
-        close(acrylic.on_accent_for(), Color::WHITE, 1e-3),
-        "skinned on_accent_for must match C# UIPalette.OnAccent WHITE, got {:?}",
-        acrylic.on_accent_for()
-    );
+    // White has 4.0 to 1 on this blue. That is too little for a text of this size, and nearly black has more.
+    let ink = acrylic.on_accent_for();
+    assert!(contrast_ratio(ink, acrylic.accent) >= READS && contrast_ratio(Color::WHITE, acrylic.accent) < READS);
 
-    let mut btn = Button::new("Send Transfer");
-    btn.primary = true;
-    let quads = paint_quads(
-        &mut btn,
-        &acrylic,
-        Rect::new(0.0, 0.0, 160.0, 36.0),
-        false,
-        false,
-        true,
-    );
+    let mut btn = Button::new("Send Transfer").with_variant(Variant::Primary);
+    let bounds = Rect::new(0.0, 0.0, 160.0, 36.0);
+    let quads = paint_quads(&mut btn, &acrylic, bounds, false, false, true);
     let glyphs: Vec<_> = quads.iter().filter(|q| q.is_glyph()).collect();
     assert!(!glyphs.is_empty(), "primary button must emit text glyphs");
-    assert!(
-        glyphs.iter().all(|q| close(q.start, Color::WHITE, 1e-3)),
-        "expected WHITE glyphs on acrylic_dark #007AFF button, got {:?}",
-        glyphs[0].start
-    );
+    assert!(glyphs.iter().all(|q| close(q.start, ink, 1e-3)), "{:?}", glyphs[0].start);
 
-    // An ink of its own that reads a little worse than the white of the skin's bar gives way to it.
+    // An ink that the theme writes is used as it is where it reads.
     let mut custom = acrylic;
+    custom.accent = Color::rgb8(20, 60, 140);
     custom.on_accent = Color::rgba(0.95, 0.98, 1.0, 1.0);
-    let quads = paint_quads(
-        &mut btn,
-        &custom,
-        Rect::new(0.0, 0.0, 160.0, 36.0),
-        false,
-        false,
-        true,
-    );
+    let quads = paint_quads(&mut btn, &custom, bounds, false, false, true);
     let glyphs: Vec<_> = quads.iter().filter(|q| q.is_glyph()).collect();
     assert!(!glyphs.is_empty());
-    assert!(close(glyphs[0].start, Color::WHITE, 1e-3));
+    assert!(close(glyphs[0].start, custom.on_accent, 1e-3));
 }
 
 #[test]
-fn button_flat_idle_disabled_hovered_and_selected_states() {
+fn a_button_without_a_ground_gets_one_under_the_pointer_and_while_it_is_chosen() {
     let theme = load_flat("acrylic_dark").resolve_theme();
     let bounds = Rect::new(0.0, 0.0, 140.0, 32.0);
 
-    // Idle flat button: no background fill, no border, authored control_text ink.
-    let mut btn = Button::new("Overview");
-    assert!(!btn.flat());
-    btn.set_flat(true);
-    assert!(btn.flat());
+    // At rest it is only a text, and quiet, since a bar of them stands beside what the user looks at.
+    let mut btn = Button::new("Overview").with_variant(Variant::Ghost);
     let idle = paint_quads(&mut btn, &theme, bounds, false, false, true);
-    assert!(
-        idle.iter().all(|q| q.is_glyph()),
-        "idle flat button must have no body/border, got {idle:?}"
-    );
-    assert!(close(idle[0].start, theme.control_text(), 1e-3));
+    assert!(idle.iter().all(|q| q.is_glyph()), "{idle:?}");
+    assert!(close(idle[0].start, theme.quiet(), 1e-3));
+    assert!(contrast_ratio(idle[0].start, opaque_over_black(theme.surface)) >= READS);
 
-    // Disabled flat button: no body/border, quiet muted ink without double-fade.
+    // One that is off is the same at two fifths of its strength, as everything that is off.
     let disabled = paint_quads(&mut btn, &theme, bounds, false, false, false);
-    assert!(
-        disabled.iter().all(|q| q.is_glyph()),
-        "disabled flat button must have no body/border"
-    );
-    assert!(
-        contrast_ratio(
-            horizon_ui::theme::composite(disabled[0].start, theme.surface),
-            opaque_over_black(theme.surface)
-        ) >= READS,
-        "disabled flat label must remain readable: {:?}",
-        disabled[0].start
-    );
+    assert!(disabled.iter().all(|q| q.is_glyph()));
+    assert!(close(disabled[0].start, theme.quiet().with_alpha(theme.quiet().a * OFF), 1e-3));
 
-    // Hovered flat button: subtle hover fill, still no border. Without motion it is there at once.
-    btn.set_animated(false);
+    // The fill comes over some frames, so it is looked at with less motion, where it is there at once.
+    horizon_tween::MotionPolicy::set_reduced_motion(true);
     let hovered = paint_quads(&mut btn, &theme, bounds, true, false, true);
-    let h_fills: Vec<_> = hovered.iter().filter(|q| q.is_fill()).collect();
-    let h_borders: Vec<_> = hovered.iter().filter(|q| q.is_border()).collect();
-    assert_eq!(h_fills.len(), 1);
-    assert!(
-        h_borders.is_empty(),
-        "hovered neutral flat button must not draw border"
-    );
-    assert!(close(h_fills[0].start, theme.hover, 1e-3));
+    horizon_tween::MotionPolicy::set_reduced_motion(false);
+    let fills = |quads: &[RecordedQuad]| quads.iter().filter(|q: &&RecordedQuad| q.is_fill()).map(|q| q.start).collect::<Vec<_>>();
+    assert_eq!(fills(&hovered).len(), 1);
+    assert!(close(fills(&hovered)[0], theme.filled(), 1e-3));
+    assert!(!hovered.iter().any(|q| q.is_border()), "a fill is enough, it needs no line as well");
 
-    // Selected flat button: accent tint fill (0.18) + rim (0.45), no hover fill stacked.
+    // The chosen one has the accent behind it, once, and the pointer changes nothing about it.
     btn.set_selected(true);
-    let selected = paint_quads(&mut btn, &theme, bounds, false, false, true);
-    let s_fills: Vec<_> = selected.iter().filter(|q| q.is_fill()).collect();
-    let s_borders: Vec<_> = selected.iter().filter(|q| q.is_border()).collect();
-    assert_eq!(s_fills.len(), 1);
-    assert_eq!(s_borders.len(), 1);
-    assert!(close(s_fills[0].start, theme.accent.with_alpha(0.18), 1e-3));
-    assert!(close(
-        s_borders[0].start,
-        theme.accent.with_alpha(0.45),
-        1e-3
-    ));
-    assert!(
-        !s_fills
-            .iter()
-            .any(|q| close(q.start, theme.accent.with_alpha(0.26), 1e-3))
-    );
-
-    // Selected and pointer-hovered flat button: switches to 0.26 fill + 0.45 rim.
-    let sel_hov = paint_quads(&mut btn, &theme, bounds, true, false, true);
-    let sh_fills: Vec<_> = sel_hov.iter().filter(|q| q.is_fill()).collect();
-    let sh_borders: Vec<_> = sel_hov.iter().filter(|q| q.is_border()).collect();
-    assert_eq!(sh_fills.len(), 1);
-    assert_eq!(sh_borders.len(), 1);
-    assert!(close(
-        sh_fills[0].start,
-        theme.accent.with_alpha(0.26),
-        1e-3
-    ));
-    assert!(close(
-        sh_borders[0].start,
-        theme.accent.with_alpha(0.45),
-        1e-3
-    ));
+    for is_over in [false, true] {
+        let chosen = paint_quads(&mut btn, &theme, bounds, is_over, false, true);
+        assert_eq!(fills(&chosen).len(), 1);
+        assert!(close(fills(&chosen)[0], theme.chosen(), 1e-3));
+        assert!(!chosen.iter().any(|q| q.is_border()));
+    }
 }
 
 #[test]
-fn button_normal_uses_authored_control_color_and_muted_border_alpha() {
+fn a_usual_button_is_filled_and_needs_no_line() {
     let flat_base = SkinPack::from_hidl(FLAT_SKIN).unwrap().resolve_theme();
     let acrylic = SkinPack::from_hidl(&format!("{ACRYLIC_DARK_HOR}\nlet skin = theme;"))
         .unwrap()
@@ -660,40 +597,26 @@ fn button_normal_uses_authored_control_color_and_muted_border_alpha() {
         .unwrap()
         .apply_to_theme(&flat_base);
 
-    assert!(close(acrylic.control(), acrylic.elevated, 1e-4));
-    assert!(close(aero.control(), aero.elevated, 1e-4));
-
     let mut btn = Button::new("Clear History");
     let bounds = Rect::new(0.0, 0.0, 120.0, 32.0);
-    let enabled = paint_quads(&mut btn, &aero, bounds, false, false, true);
-    let e_fill = enabled.iter().find(|q| q.is_fill()).unwrap();
-    let e_border = enabled.iter().find(|q| q.is_border()).unwrap();
-    let e_glyph = enabled.iter().find(|q| q.is_glyph()).unwrap();
-    assert!(close(e_fill.start, aero.elevated, 1e-3));
-    assert!(
-        close(
-            e_border.start,
-            aero.border.with_alpha(aero.border.a * 0.5),
-            1e-3
-        ),
-        "expected half border alpha, got {:?}",
-        e_border.start
-    );
-    assert!(close(e_glyph.start, aero.control_text(), 1e-3));
+    for theme in [acrylic, aero] {
+        let enabled = paint_quads(&mut btn, &theme, bounds, false, false, true);
+        let fill = enabled.iter().find(|q| q.is_fill()).unwrap();
+        let glyph = enabled.iter().find(|q| q.is_glyph()).unwrap();
+        assert!(close(fill.start, theme.filled(), 1e-3));
+        assert!(close(glyph.start, theme.ink(), 1e-3));
+        assert!(contrast_ratio(glyph.start, fill.start) >= READS);
+        // It is seen by its fill, and a line around each button is what makes a dialog look full of boxes.
+        assert!(contrast_ratio(fill.start, opaque_over_black(theme.surface)) >= 1.1);
+        assert!(!enabled.iter().any(|q| q.is_border()));
 
-    let disabled = paint_quads(&mut btn, &aero, bounds, false, false, false);
-    let d_fill = disabled.iter().find(|q| q.is_fill()).unwrap();
-    let d_border = disabled.iter().find(|q| q.is_border()).unwrap();
-    assert!(close(
-        d_fill.start,
-        aero.elevated.with_alpha(aero.elevated.a * 0.7),
-        1e-3
-    ));
-    assert!(close(
-        d_border.start,
-        aero.border.with_alpha(aero.border.a * 0.35),
-        1e-3
-    ));
+        // Off, all of it has two fifths of its strength.
+        let disabled = paint_quads(&mut btn, &theme, bounds, false, false, false);
+        let fill = disabled.iter().find(|q| q.is_fill()).unwrap();
+        let glyph = disabled.iter().find(|q| q.is_glyph()).unwrap();
+        assert!(close(fill.start, theme.filled().with_alpha(OFF), 1e-3));
+        assert!(close(glyph.start, theme.ink().with_alpha(theme.ink().a * OFF), 1e-3));
+    }
 }
 
 #[test]
@@ -802,7 +725,7 @@ fn readout_and_status_bar_emit_srgb_preblended_readable_ink_on_aero_utility() {
 fn collapsible_and_readable_muted_emit_opaque_readable_ink_on_light_surface() {
     let mut low_muted = Theme::light();
     low_muted.muted = Color::rgba(0.6, 0.6, 0.6, 0.5);
-    let rm = low_muted.readable_muted();
+    let rm = low_muted.quiet();
     assert!(
         (rm.a - 1.0).abs() < 1e-4,
         "readable_muted fallback must be opaque, got {rm:?}"
@@ -826,7 +749,7 @@ fn collapsible_and_readable_muted_emit_opaque_readable_ink_on_light_surface() {
         .iter()
         .find(|q| q.is_glyph())
         .expect("collapsible title glyph expected");
-    assert!(close(glyph.start, aero.readable_muted(), 1e-3));
+    assert!(close(glyph.start, aero.quiet(), 1e-3));
     assert!(contrast_ratio(glyph.start, Color::WHITE) >= READS);
 
     let custom = Color::rgb8(10, 50, 90);

@@ -26,39 +26,31 @@ use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use crate::controls::ButtonVariant;
-use crate::theme::{Elevation, Theme, paint_elevation};
+use crate::look::{Face, Icon, State, Variant, corner, height, icon, line, parts, space, text, time};
+use crate::theme::{Elevation, Theme};
 use crate::widget::{Appearance, Cursor, EventCtx, Paint, Presentation, Widget};
 use crate::{Action, Ui, WidgetId};
 
 /// The height of the header.
-pub const WINDOW_HEADER_H: f32 = 44.0;
+pub const WINDOW_HEADER_H: f32 = height::BAR;
 /// The height of the footer of a window that has footer buttons.
-pub const WINDOW_FOOTER_H: f32 = 52.0;
-/// The radius of a window.
-pub const WINDOW_RADIUS: f32 = 14.0;
+pub const WINDOW_FOOTER_H: f32 = height::FOOT;
 /// The most of the viewport's height a window takes.
 pub const WINDOW_MAX_HEIGHT_SHARE: f32 = 0.8;
 /// How long a window takes to arrive and to leave, in seconds.
-pub const WINDOW_ENTER_TIME: f32 = 0.2;
-pub const WINDOW_EXIT_TIME: f32 = 0.14;
+pub const WINDOW_ENTER_TIME: f32 = time::CALM;
+pub const WINDOW_EXIT_TIME: f32 = time::QUICK;
 /// What a window emits (as [`Action::Custom`]) when it starts to close.
 pub const WINDOW_CLOSING: &str = "floating.closing";
 /// What a window with [`FloatingWindow::with_confirm_close`] emits instead of closing.
 pub const WINDOW_CLOSE_REQUESTED: &str = "floating.close_requested";
 
-const MARGIN: f32 = 16.0;
-const CLOSE_SIDE: f32 = 28.0;
-const ACTION_GAP: f32 = 8.0;
-const BUTTON_H: f32 = 32.0;
+const MARGIN: f32 = space::EDGE;
 const ENTER_SCALE: f32 = 0.97;
 const RISE: f32 = 6.0;
 /// The share of the motion in which the surface becomes opaque; the contents fade in after it, so text is
 /// never drawn over a see-through surface with other text behind it.
 const SURFACE_SHARE: f32 = 0.4;
-const TITLE_PX: f32 = 15.0;
-const SUBTITLE_PX: f32 = 11.5;
-const BUTTON_PX: f32 = 13.0;
 
 /// The three widths a window comes in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,7 +79,7 @@ impl WindowSize {
 #[derive(Clone, Debug)]
 pub struct FooterButton {
     pub label: String,
-    pub variant: ButtonVariant,
+    pub variant: Variant,
     pub command: u64,
     pub enabled: bool,
 }
@@ -176,7 +168,7 @@ impl FloatingWindow {
             size: WindowSize::Medium,
             height: None,
             fixed_layout: false,
-            body_padding: 16.0,
+            body_padding: space::EDGE,
             footer: Vec::new(),
             closable: true,
             dismiss_outside: true,
@@ -227,7 +219,7 @@ impl FloatingWindow {
         self
     }
 
-    /// The room round the body, 16 px unless told. Lists that reach the edges use 0.
+    /// The room round the body, that of the edge of a panel unless told. Lists that reach the edges use 0.
     #[must_use]
     pub fn with_body_padding(mut self, padding: f32) -> Self {
         self.body_padding = padding.max(0.0);
@@ -252,7 +244,7 @@ impl FloatingWindow {
     pub fn with_footer_button(
         mut self,
         label: impl Into<String>,
-        variant: ButtonVariant,
+        variant: Variant,
         command: u64,
     ) -> Self {
         self.footer.push(FooterButton {
@@ -411,10 +403,10 @@ impl FloatingWindow {
 
     fn close_rect(card: Rect) -> Rect {
         Rect::new(
-            card.right() - 8.0 - CLOSE_SIDE,
-            card.y + (WINDOW_HEADER_H - CLOSE_SIDE) * 0.5,
-            CLOSE_SIDE,
-            CLOSE_SIDE,
+            card.right() - space::INNER - height::BUTTON,
+            card.y + (WINDOW_HEADER_H - height::BUTTON) * 0.5,
+            height::BUTTON,
+            height::BUTTON,
         )
     }
 
@@ -424,12 +416,12 @@ impl FloatingWindow {
         let card = self.card(bounds);
         let widths = self.footer_widths.borrow();
         let width = *widths.get(index)?;
-        let after: f32 = widths.iter().skip(index + 1).map(|w| w + ACTION_GAP).sum();
+        let after: f32 = widths.iter().skip(index + 1).map(|w| w + space::INNER).sum();
         Some(Rect::new(
             card.right() - MARGIN - after - width,
-            card.bottom() - WINDOW_FOOTER_H + (WINDOW_FOOTER_H - BUTTON_H) * 0.5,
+            card.bottom() - WINDOW_FOOTER_H + (WINDOW_FOOTER_H - height::BUTTON) * 0.5,
             width,
-            BUTTON_H,
+            height::BUTTON,
         ))
     }
 
@@ -517,7 +509,7 @@ impl FloatingWindow {
         self.selected.or_else(|| {
             self.footer
                 .iter()
-                .rposition(|b| b.variant == ButtonVariant::Primary && b.enabled)
+                .rposition(|b| b.variant == Variant::Primary && b.enabled)
         })
     }
 
@@ -534,65 +526,22 @@ impl FloatingWindow {
         ((self.progress - SURFACE_SHARE) / (1.0 - SURFACE_SHARE)).clamp(0.0, 1.0)
     }
 
-    fn paint_footer(&self, canvas: &mut Canvas, font: &Font, theme: &Theme, bounds: Rect) {
+    fn paint_footer(&self, canvas: &mut Canvas, font: &Font, t: &Theme, bounds: Rect) {
         let card = self.card(bounds);
-        let semi = font.semibold();
-        canvas.fill_rect(
-            Rect::new(card.x, card.bottom() - WINDOW_FOOTER_H, card.width, 1.0),
-            theme.hairline(),
-        );
+        parts::rule(canvas, t, card.x, card.bottom() - WINDOW_FOOTER_H, card.width);
         for (index, button) in self.footer.iter().enumerate() {
-            let Some(rect) = self.footer_button_rect(bounds, index) else {
+            let Some(area) = self.footer_button_rect(bounds, index) else {
                 continue;
             };
             let part = Some(Part::Footer(index));
-            let lit = button.enabled && (self.hover == part || self.pressed == part);
-            let (mut fill, mut ink) = match button.variant {
-                ButtonVariant::Primary => (theme.accent, theme.on_accent_for()),
-                ButtonVariant::Danger => (theme.danger, Color::WHITE),
-                ButtonVariant::Secondary => (theme.raised(), theme.text),
-                ButtonVariant::Ghost | ButtonVariant::Icon => (Color::TRANSPARENT, theme.text),
-            };
-            if lit {
-                fill = if fill.a <= 0.0 {
-                    theme.hover
-                } else {
-                    mix(fill, Color::WHITE, 0.1)
-                };
-            }
-            if !button.enabled {
-                fill = fill.with_alpha(fill.a * 0.45);
-                ink = ink.with_alpha(ink.a * 0.55);
-            }
-            if fill.a > 0.0 {
-                canvas.rounded_rect(rect, 6.0, fill);
-            }
-            let width = semi.measure(&button.label, BUTTON_PX).x;
-            canvas.text(
-                &semi,
-                &button.label,
-                Vec2::new(
-                    (rect.center().x - width * 0.5).round(),
-                    (rect.center().y - semi.line_height(BUTTON_PX) * 0.5).round(),
-                ),
-                BUTTON_PX,
-                ink,
-            );
+            let state = if self.pressed == part { State::Pressed } else { State::over(self.hover == part) };
+            parts::button(canvas, font, t, area, Face::text(&button.label), button.variant, state.unless_off(!button.enabled));
             // The arrows move the choice, so it shows whenever they have been used.
             if self.selected == Some(index) {
-                canvas.stroke_rect(rect.expand(2.0), 8.0, 2.0, theme.accent);
+                parts::ring(canvas, t, area, t.radius(corner::BUTTON));
             }
         }
     }
-}
-
-fn mix(from: Color, to: Color, amount: f32) -> Color {
-    Color::rgba(
-        from.r + (to.r - from.r) * amount,
-        from.g + (to.g - from.g) * amount,
-        from.b + (to.b - from.b) * amount,
-        from.a,
-    )
 }
 
 impl Widget for FloatingWindow {
@@ -600,14 +549,9 @@ impl Widget for FloatingWindow {
         // What is offered here is the room inside the insets; the card is placed in all of it.
         let available = available + self.given.get().size();
         self.available.set(available);
-        let semi = font.semibold();
         let mut widths = self.footer_widths.borrow_mut();
         widths.clear();
-        widths.extend(self.footer.iter().map(|b| {
-            (semi.measure(&b.label, BUTTON_PX).x + 28.0)
-                .max(80.0)
-                .ceil()
-        }));
+        widths.extend(self.footer.iter().map(|b| parts::button_width(font, Face::text(&b.label), b.variant)));
         available
     }
 
@@ -666,84 +610,34 @@ impl Widget for FloatingWindow {
         let content = self.content_alpha();
         let theme = ctx.theme;
         let header = Rect::new(card.x, card.y, card.width, WINDOW_HEADER_H);
+        let round = theme.popup_radius(corner::FLOAT);
         ctx.canvas.with_opacity(surface, |canvas| {
-            paint_elevation(
-                canvas,
-                card,
-                WINDOW_RADIUS,
-                theme.floating(),
-                Elevation::E4,
-                theme,
-            );
-            // The raised header keeps the card's rounded top corners.
-            canvas.clipped(header, |canvas| {
-                canvas.rounded_rect(card, WINDOW_RADIUS, theme.raised());
-            });
-            canvas.fill_rect(
-                Rect::new(card.x, header.bottom() - 1.0, card.width, 1.0),
-                theme.hairline(),
-            );
+            parts::lifted(canvas, theme, card, round, theme.popup(), Elevation::E4);
+            parts::rule(canvas, theme, card.x, header.bottom() - line::THIN, card.width);
         });
         if content <= 0.0 {
             return;
         }
         let mut x = card.x + MARGIN;
         let title_right = if self.closable {
-            Self::close_rect(card).x - 8.0
+            Self::close_rect(card).x - space::INNER
         } else {
             card.right() - MARGIN
         };
-        let scale = ctx.scale;
-        let semi = ctx.font.semibold();
         let font = ctx.font;
         ctx.canvas.with_opacity(content, |canvas| {
-            if let Some(glyph) = crate::display::codicon_char(&self.icon) {
-                let icon = Rect::new(x.round(), (header.center().y - 8.0).round(), 16.0, 16.0);
-                crate::display::draw_codicon(canvas, glyph, icon, theme.text_dim(), scale);
-                x += 24.0;
+            if let Some(sign) = Icon::named(&self.icon) {
+                parts::sign(canvas, Rect::new(x, header.y, icon::USUAL, header.height), sign, icon::USUAL, theme.quiet());
+                x += icon::USUAL + space::INNER;
             }
-            let room = (title_right - x).max(0.0);
-            canvas.clipped(Rect::new(x, header.y, room, header.height), |canvas| {
-                canvas.text(
-                    &semi,
-                    &self.title,
-                    Vec2::new(
-                        x,
-                        (header.center().y - semi.line_height(TITLE_PX) * 0.5).round(),
-                    ),
-                    TITLE_PX,
-                    theme.text,
-                );
-                if !self.subtitle.is_empty() {
-                    let after = semi.measure(&self.title, TITLE_PX).x + 8.0;
-                    canvas.text(
-                        font,
-                        &self.subtitle,
-                        Vec2::new(
-                            x + after,
-                            (header.center().y - font.line_height(SUBTITLE_PX) * 0.5).round(),
-                        ),
-                        SUBTITLE_PX,
-                        theme.readable_muted(),
-                    );
-                }
-            });
+            let room = |x: f32| Rect::new(x, header.y, (title_right - x).max(0.0), header.height);
+            let end = parts::word(canvas, parts::bold(), room(x), &self.title, text::HEAD, theme.ink());
+            if !self.subtitle.is_empty() {
+                parts::word(canvas, font, room(end + space::INNER), &self.subtitle, text::SIDE, theme.quiet());
+            }
             if self.closable {
-                let close = Self::close_rect(card);
-                let lit = self.hover == Some(Part::Close);
-                if lit {
-                    canvas.rounded_rect(close, 6.0, theme.danger_hover());
-                }
-                if let Some(glyph) = crate::display::codicon_char("close") {
-                    let icon = Rect::new(
-                        (close.center().x - 8.0).round(),
-                        (close.center().y - 8.0).round(),
-                        16.0,
-                        16.0,
-                    );
-                    let ink = if lit { Color::WHITE } else { theme.text_dim() };
-                    crate::display::draw_codicon(canvas, glyph, icon, ink, scale);
-                }
+                let state = if self.pressed == Some(Part::Close) { State::Pressed } else { State::over(self.hover == Some(Part::Close)) };
+                parts::button(canvas, font, theme, Self::close_rect(card), Face::icon(Icon::CLOSE), Variant::Ghost, state);
             }
         });
         if !self.footer.is_empty() {
@@ -753,8 +647,7 @@ impl Widget for FloatingWindow {
             });
         }
         if ctx.focus_visible() && self.selected.is_none() {
-            ctx.canvas
-                .stroke_rect(card, WINDOW_RADIUS, 2.0, theme.accent.with_alpha(0.6));
+            parts::ring(ctx.canvas, theme, card.expand(-line::MARK * 2.0), round);
         }
     }
 

@@ -7,20 +7,11 @@ use crate::{Action, EventCtx, Paint, Theme, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::draw_list::Draw2D;
-use horizon_graphics::{Font, TextAlign, TextLayout, TextOptions, TextWrap};
+use horizon_graphics::{Font, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_syntax::{Highlighter, Language, SyntaxSpan};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
-use std::sync::Arc;
-
-fn disabled_color(color: Color, enabled: bool) -> Color {
-    if enabled {
-        color
-    } else {
-        color.with_alpha(color.a * 0.45)
-    }
-}
 
 fn draw_shared_text(
     ctx: &mut Paint<'_>,
@@ -94,282 +85,6 @@ fn paint_progress_control(
                 ctx.theme.accent,
                 ctx.theme.border.with_alpha(0.35),
             );
-        }
-    }
-}
-
-// ============================================================================
-// EmptyState (from C# EmptyState.cs)
-// ============================================================================
-
-/// Centered empty-state view with optional Codicon, bold title, wrapped body, and action button.
-pub struct EmptyState {
-    pub icon: String,
-    pub title: String,
-    pub body: String,
-    pub action_label: Option<String>,
-    pub padding: Insets,
-    pub spacing: f32,
-    button_hovered: bool,
-    button_pressed: bool,
-}
-
-impl Default for EmptyState {
-    fn default() -> Self {
-        Self::new("", "", "")
-    }
-}
-
-impl EmptyState {
-    pub fn new(icon: impl Into<String>, title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self {
-            icon: icon.into(),
-            title: title.into(),
-            body: body.into(),
-            action_label: None,
-            padding: Insets::new(12.0, 32.0, 12.0, 12.0),
-            spacing: 8.0,
-            button_hovered: false,
-            button_pressed: false,
-        }
-    }
-
-    pub fn with_action(mut self, label: impl Into<String>) -> Self {
-        let s = label.into();
-        self.action_label = if s.is_empty() { None } else { Some(s) };
-        self
-    }
-
-    fn layout_parts(&self, font: &Font, bounds: Rect) -> EmptyStateLayout {
-        let content = bounds.inset(self.padding);
-        let max_w = content.width.max(40.0);
-        let wrap_opts = TextOptions {
-            max_width: Some(max_w),
-            wrap: TextWrap::Word,
-            align: TextAlign::Center,
-            ..TextOptions::default()
-        };
-
-        let icon_h = if !self.icon.is_empty() && codicon_char(&self.icon).is_some() {
-            36.0
-        } else {
-            0.0
-        };
-        let title_layout =
-            (!self.title.is_empty()).then(|| font.layout_shared(&self.title, 15.0, &wrap_opts));
-        let body_layout =
-            (!self.body.is_empty()).then(|| font.layout_shared(&self.body, 13.0, &wrap_opts));
-        let btn_layout = self
-            .action_label
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|s| font.layout_shared(s, 13.0, &TextOptions::default()));
-
-        let mut total_h = 0.0f32;
-        let mut count = 0usize;
-        if icon_h > 0.0 {
-            total_h += icon_h;
-            count += 1;
-        }
-        if let Some(t) = &title_layout {
-            total_h += t.size.y;
-            count += 1;
-        }
-        if let Some(b) = &body_layout {
-            total_h += b.size.y;
-            count += 1;
-        }
-        let btn_h = if btn_layout.is_some() { 28.0 } else { 0.0 };
-        if btn_h > 0.0 {
-            total_h += btn_h;
-            count += 1;
-        }
-        total_h += count.saturating_sub(1) as f32 * self.spacing;
-
-        let mut y = content.y + ((content.height - total_h).max(0.0)) * 0.5;
-        let cx = content.center().x;
-
-        let icon_rect = if icon_h > 0.0 {
-            let r = Rect::new(cx - 18.0, y, 36.0, icon_h);
-            y += icon_h + self.spacing;
-            Some(r)
-        } else {
-            None
-        };
-        let title_pos = title_layout.as_ref().map(|t| {
-            let p = Vec2::new(content.x + (content.width - t.size.x).max(0.0) * 0.5, y);
-            y += t.size.y + self.spacing;
-            p
-        });
-        let body_pos = body_layout.as_ref().map(|b| {
-            let p = Vec2::new(content.x + (content.width - b.size.x).max(0.0) * 0.5, y);
-            y += b.size.y + self.spacing;
-            p
-        });
-        let button_rect = btn_layout.as_ref().map(|bl| {
-            let bw = (bl.size.x + 24.0).max(76.0);
-            Rect::new(cx - bw * 0.5, y, bw, btn_h)
-        });
-
-        EmptyStateLayout {
-            total_h,
-            max_w,
-            icon_rect,
-            title_layout,
-            title_pos,
-            body_layout,
-            body_pos,
-            btn_layout,
-            button_rect,
-        }
-    }
-}
-
-struct EmptyStateLayout {
-    total_h: f32,
-    max_w: f32,
-    icon_rect: Option<Rect>,
-    title_layout: Option<Arc<TextLayout>>,
-    title_pos: Option<Vec2>,
-    body_layout: Option<Arc<TextLayout>>,
-    body_pos: Option<Vec2>,
-    btn_layout: Option<Arc<TextLayout>>,
-    button_rect: Option<Rect>,
-}
-
-impl Widget for EmptyState {
-    fn focusable(&self) -> bool {
-        self.action_label.as_deref().is_some_and(|s| !s.is_empty())
-    }
-
-    fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
-        let w = if available.x.is_finite() && available.x > 0.0 {
-            available.x
-        } else {
-            280.0
-        };
-        let layout = self.layout_parts(font, Rect::new(0.0, 0.0, w, 10_000.0));
-        Vec2::new(
-            (layout.max_w + self.padding.horizontal()).min(w),
-            layout.total_h + self.padding.vertical(),
-        )
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, _dt: f32) {
-        if !ctx.hovered && (self.button_hovered || self.button_pressed) {
-            self.button_hovered = false;
-            self.button_pressed = false;
-            ctx.redraw();
-        }
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        if ctx.bounds.is_empty() {
-            return;
-        }
-        let layout = self.layout_parts(ctx.font, ctx.bounds);
-        let muted = disabled_color(ctx.theme.readable_muted(), ctx.enabled);
-        let secondary = disabled_color(ctx.theme.text.with_alpha(0.86), ctx.enabled);
-
-        if let (Some(r), Some(ch)) = (layout.icon_rect, codicon_char(&self.icon)) {
-            draw_codicon(ctx.canvas, ch, r, muted, ctx.scale);
-        }
-        if let (Some(tl), Some(pos)) = (&layout.title_layout, layout.title_pos) {
-            ctx.canvas
-                .draw_text(ctx.font, tl, pos, 15.0, ctx.scale.max(1.0), secondary);
-            ctx.canvas.draw_text(
-                ctx.font,
-                tl,
-                pos + Vec2::new(0.5, 0.0),
-                15.0,
-                ctx.scale.max(1.0),
-                secondary.with_alpha(secondary.a * 0.5),
-            );
-        }
-        if let (Some(bl), Some(pos)) = (&layout.body_layout, layout.body_pos) {
-            ctx.canvas
-                .draw_text(ctx.font, bl, pos, 13.0, ctx.scale.max(1.0), muted);
-        }
-        if let (Some(btn_rect), Some(bl)) = (layout.button_rect, &layout.btn_layout) {
-            let fill = if self.button_pressed {
-                ctx.theme.elevated
-            } else if self.button_hovered {
-                ctx.theme.control()
-            } else {
-                ctx.theme.surface
-            };
-            ctx.canvas
-                .rounded_rect(btn_rect, 6.0, disabled_color(fill, ctx.enabled));
-            let border = if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            };
-            ctx.canvas.stroke_rect(
-                btn_rect,
-                6.0,
-                if ctx.focused { 1.5 } else { 1.0 },
-                disabled_color(border, ctx.enabled),
-            );
-            let tpos = btn_rect.min() + (btn_rect.size() - bl.size) * 0.5;
-            ctx.canvas.draw_text(
-                ctx.font,
-                bl,
-                tpos,
-                13.0,
-                ctx.scale.max(1.0),
-                disabled_color(ctx.theme.text, ctx.enabled),
-            );
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !ctx.enabled || !self.focusable() {
-            return;
-        }
-        let layout = self.layout_parts(&ctx.font, ctx.bounds);
-        let Some(btn) = layout.button_rect else {
-            return;
-        };
-        match &event.event {
-            InputEvent::Pointer(p) => match p.phase {
-                Phase::Move => {
-                    let h = btn.contains(p.position);
-                    if h != self.button_hovered {
-                        self.button_hovered = h;
-                        ctx.redraw();
-                    }
-                }
-                Phase::Down if p.button == MouseButton::Left && btn.contains(p.position) => {
-                    self.button_pressed = true;
-                    ctx.focus();
-                    ctx.capture();
-                    ctx.redraw();
-                    ctx.consume();
-                }
-                Phase::Up if p.button == MouseButton::Left => {
-                    let fire = self.button_pressed && btn.contains(p.position);
-                    self.button_pressed = false;
-                    ctx.release();
-                    if fire {
-                        ctx.emit(Action::Pressed);
-                        ctx.consume();
-                    }
-                    ctx.redraw();
-                }
-                Phase::Cancel => {
-                    self.button_pressed = false;
-                    ctx.release();
-                }
-                _ => {}
-            },
-            InputEvent::Key {
-                key, down: true, ..
-            } if ctx.focused && matches!(key, Key::Enter | Key::KeypadEnter | Key::Space) => {
-                ctx.emit(Action::Pressed);
-                ctx.consume();
-            }
-            _ => {}
         }
     }
 }
@@ -1226,7 +941,7 @@ impl Widget for NotificationFeed {
                     Vec2::new(text_left, below),
                     detail_px,
                     &single_opts,
-                    ctx.theme.readable_muted().with_alpha(0.75 * alpha),
+                    ctx.theme.quiet().with_alpha(0.75 * alpha),
                 );
                 below += d_sz.y + Self::GAP * 0.5;
             }
@@ -1991,7 +1706,7 @@ impl Widget for WorkCards {
                 let d_col = if item.state == WorkState::Failed {
                     ctx.theme.danger
                 } else {
-                    ctx.theme.readable_muted()
+                    ctx.theme.quiet()
                 };
                 let d_sz = draw_shared_text(
                     ctx,
