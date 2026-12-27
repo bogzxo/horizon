@@ -215,6 +215,7 @@ impl NotificationFeed {
             has_cross: true,
             keyboard: None,
             progress: card.progress,
+            most_lines: super::LINES,
             px: self.text_pixels(),
         }
     }

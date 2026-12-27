@@ -12,8 +12,12 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use std::cell::Cell;
 use std::rc::Rc;
 
+mod cards;
 mod cells;
+mod lines;
+pub use cards::{Card, CardFace, CardGrid, CardLayout, paint_cover};
 pub use cells::CellEdit;
+pub use lines::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
 use cells::Cells;
 
 const ROW_H: f32 = 24.0;

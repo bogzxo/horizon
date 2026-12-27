@@ -675,7 +675,7 @@ fn readout_and_status_bar_emit_srgb_preblended_readable_ink_on_aero_utility() {
             .any(|q| q.is_glyph() && close(q.start, explicit, 1e-3))
     );
 
-    // StatusBar default text is opaque sRGB pre-blended at TEXT_SHARE (0.78).
+    // A line of status without a color of its own has the quiet ink of the theme, so that it stays behind the content.
     let mut bar = StatusBar::new();
     bar.add("Backdrop: None (Off)", false);
     let s_quads = paint_quads(
@@ -690,12 +690,7 @@ fn readout_and_status_bar_emit_srgb_preblended_readable_ink_on_aero_utility() {
         .iter()
         .find(|q| q.is_glyph())
         .expect("status bar glyph expected");
-    let expected_status = towards(
-        aero.surface.with_alpha(1.0),
-        aero.text.with_alpha(1.0),
-        0.78,
-    )
-    .with_alpha(aero.text.a);
+    let expected_status = aero.quiet();
     assert!(
         close(s_glyph.start, expected_status, 1e-3),
         "expected status ink {expected_status:?}, got {:?}",

@@ -4551,7 +4551,8 @@ mod tests {
         for _ in 0..10 {
             w.feed_str("\r\n");
         }
-        assert_eq!(paint(&w, b, &theme, true).len(), without + 2);
+        // Only a thumb, no track under it, as every scroll bar has it.
+        assert_eq!(paint(&w, b, &theme, true).len(), without + 1);
         let (track, thumb) = w.scroll_bar(b).unwrap();
         assert!(thumb.y >= track.y && thumb.bottom() <= track.bottom() + 0.01);
         // At the bottom the thumb is at the bottom, scrolled to the top it is at the top

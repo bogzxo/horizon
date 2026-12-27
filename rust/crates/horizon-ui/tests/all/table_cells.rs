@@ -265,10 +265,16 @@ fn numbers_at_the_left_move_the_columns_and_not_what_a_click_finds() {
         .with_editable(true);
     let mut sheet = Sheet::new(table);
     let edge = sheet.at(1, 0) - Vec2::new(WIDE * 0.5 - 4.0, 0.0);
+    // A press on a number is one on its row, so the column stays what it was.
+    sheet
+        .ui
+        .get_mut::<TableView>(sheet.id)
+        .unwrap()
+        .set_current_cell(2, 1);
     sheet.click(edge);
-    assert_ne!(
+    assert_eq!(
         sheet.table().current_cell(),
-        Some((1, 0)),
+        Some((1, 1)),
         "a number is not a cell"
     );
     sheet.click(sheet.at(1, 0));

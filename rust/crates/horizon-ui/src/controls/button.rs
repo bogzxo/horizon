@@ -547,13 +547,13 @@ impl Button {
         match self.shape {
             Shape::Usual => {
                 let face = self.face(icon, &label);
-                let pad = self.padding();
-                let wide = face.width(&self.shown_variant().font(font)) + pad.left + pad.right;
-                if face.is_icon() {
-                    wide.max(self.height(font)).ceil()
-                } else {
-                    wide.ceil()
+                let wide = face.width(&self.shown_variant().font(font));
+                if face.is_icon() && self.padding.is_none() {
+                    // A square, unless the icon is larger than a button is high.
+                    return self.height(font).max((wide + space::TIGHT * 2.0).ceil());
                 }
+                let pad = self.padding();
+                (wide + pad.left + pad.right).ceil()
             }
             Shape::Rail => width::RAIL,
             Shape::Field => {

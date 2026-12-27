@@ -42,6 +42,7 @@ mod limbs;
 mod locomotion;
 mod look;
 mod made;
+mod measures;
 mod particles;
 mod plant_field;
 mod plant_kind;
@@ -79,6 +80,7 @@ pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D
 pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
+pub use measures::field_measure;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};

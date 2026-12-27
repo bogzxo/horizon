@@ -140,7 +140,7 @@ fn escape_clears_a_search_first_then_closes_only_the_top_window() {
     let mut windows = WindowStack::new();
     let below = ui.add(FloatingWindow::new("Settings"));
     let above = ui.add(FloatingWindow::new("Extensions"));
-    let search = ui.add_child(above, TextBox::new("").with_clear_on_escape(true));
+    let search = ui.add_child(above, TextBox::search("Search"));
     windows.open(&mut ui, below);
     windows.open(&mut ui, above);
     settle(&mut ui, &mut windows);

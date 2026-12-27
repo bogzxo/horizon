@@ -5,10 +5,11 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{InputEvent, InputState, MouseButton};
+use horizon_syntax::{Highlighter, Language};
 use horizon_ui::controls::{Button, Shape};
 use horizon_ui::look::{Icon, parts};
 use horizon_ui::theme::Tone;
-use horizon_ui::{Action, Ui, Widget, WidgetId};
+use horizon_ui::{Action, Theme, Ui, Widget, WidgetId};
 
 const WINDOW: Rect = Rect::new(0.0, 0.0, 400.0, 100.0);
 
@@ -98,11 +99,49 @@ fn a_text_keeps_as_many_letters_as_there_is_room_for() {
                 kept.is_empty() || font.measure(&cut, 13.0).x <= width,
                 "{cut:?} in {width}"
             );
-            let next = text[kept.len()..].chars().next().unwrap();
+            // A blank in front of the dots is left out, so the next thing to see is the letter behind it.
+            let rest = &text[kept.len()..];
+            let next = rest.find(|letter: char| !letter.is_whitespace()).unwrap();
+            let letter = rest[next..].chars().next().unwrap();
+            let blanks = &rest[..next];
             assert!(
-                font.measure(&format!("{kept}{next}\u{2026}"), 13.0).x > width,
+                font.measure(&format!("{kept}{blanks}{letter}\u{2026}"), 13.0)
+                    .x
+                    > width,
                 "{cut:?} in {width}"
             );
         }
     }
+}
+
+#[test]
+fn a_line_of_code_is_written_in_its_colors_and_ends_where_its_letters_do() {
+    let font = Font::mono();
+    let theme = Theme::dark();
+    let code = "let größe = 12; // so";
+    let found = Highlighter::new(Language::Hidl).highlight(code);
+    let spans = found.line(0).expect("one line");
+    let long = Rect::new(10.0, 0.0, 600.0, 20.0);
+    let draw = |area: Rect| {
+        let mut canvas = Canvas::new();
+        let end = parts::code(&mut canvas, &font, &theme, area, code, spans, 13.0);
+        let snapshots = Canvas::render_snapshots([&canvas]);
+        let mut inks: Vec<_> = snapshots[0]
+            .iter()
+            .filter(|line| line.starts_with("quads Quad "))
+            .filter_map(|line| line.split_once("start: [")?.1.split_once(']'))
+            .map(|(ink, _)| ink.to_owned())
+            .collect();
+        inks.dedup();
+        (end, inks.len())
+    };
+    let (end, inks) = draw(long);
+    assert!((end - 10.0 - font.measure(code, 13.0).x).abs() < 0.5);
+    assert!(inks > 2, "one color for all of it");
+    let short = Rect {
+        width: 70.0,
+        ..long
+    };
+    let (end, _) = draw(short);
+    assert!(end <= short.right() + 0.5, "it goes on past its room");
 }

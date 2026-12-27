@@ -5,7 +5,9 @@
 //!
 //! [`NoticeCard`] is one card, which a program places where it likes. [`NotificationFeed`] is a stack of them in a corner that come,
 //! go by themselves and can be pushed away, which a layout calls `compositor.notifications`.
+//! [`NoticeBar`] is one line over what it is about.
 
+mod bar;
 mod feed;
 
 use std::sync::LazyLock;
@@ -15,6 +17,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+pub use bar::NoticeBar;
 pub use feed::{NotificationCard, NotificationFeed};
 
 use crate::look::parts::{self, Face};
@@ -28,7 +31,7 @@ const CLOSED: &str = "notice.close";
 
 /// The room above the first line and below the last.
 const TOP: f32 = 11.0;
-/// The longest reason a card shows.
+/// The longest reason a card shows, unless it says otherwise.
 const LINES: usize = 12;
 /// A button beside the words is no wider than this, or it goes into a foot.
 const BESIDE: f32 = 150.0;
@@ -135,6 +138,8 @@ struct Shown<'a> {
     keyboard: Option<usize>,
     /// How much of what is under way is done, `NaN` where nobody knows it.
     progress: Option<f32>,
+    /// How many lines of the reason are shown.
+    most_lines: usize,
     /// The size of the title, which the rest goes by.
     px: f32,
 }
@@ -229,8 +234,8 @@ impl<'a> Shown<'a> {
         places.title = lines(parts::bold(), &self.words.title, name, room);
         places.place = lines(code_font(), &self.words.place, side, room);
         places.reason = lines(font, &self.words.reason, side, room);
-        if places.reason.len() > LINES {
-            places.reason.truncate(LINES);
+        if places.reason.len() > self.most_lines {
+            places.reason.truncate(self.most_lines);
             places.reason.push("\u{2026}".to_owned());
         }
         let mut y = TOP + places.title.len() as f32 * font.line_height(name);
@@ -383,6 +388,8 @@ pub struct NoticeCard {
     pub hint: String,
     /// How much of it is there while it comes and goes, from 0 to 1.
     pub strength: f32,
+    /// So many lines of the reason are shown, and an ellipsis for the rest.
+    pub most_lines: usize,
     touched: Touched,
 }
 
@@ -401,6 +408,7 @@ impl NoticeCard {
             queue: String::new(),
             hint: String::new(),
             strength: 1.0,
+            most_lines: LINES,
             touched: Touched::default(),
         }
     }
@@ -432,6 +440,7 @@ impl NoticeCard {
             has_cross: self.has_cross,
             keyboard: has_keyboard.then_some(self.at),
             progress: None,
+            most_lines: self.most_lines,
             px: text::NAME,
         }
     }

@@ -509,7 +509,6 @@ pub struct MenuBar {
     controller: MenuBarController,
     shortcuts: ShortcutRegistry,
     row_h: f32,
-    pad_x: f32,
     font_px: f32,
     text_scale: f32,
     open_panel: MenuPanelState,
@@ -618,7 +617,6 @@ impl MenuBar {
         self.text_scale = scale;
         self.font_px = text::NAME * scale;
         self.row_h = 28.0 * scale;
-        self.pad_x = 13.0 * scale;
     }
 
     /// The factor of the default text size the bar is set to.
@@ -656,7 +654,6 @@ impl MenuBar {
             controller: MenuBarController::new(MenuBarModel::default()),
             shortcuts: ShortcutRegistry::new(),
             row_h: 28.0,
-            pad_x: 13.0,
             font_px: text::NAME,
             text_scale: 1.0,
             open_panel: MenuPanelState::root(),
@@ -738,6 +735,12 @@ impl MenuBar {
         self.controller.model.menus.get_mut(index)
     }
 
+    /// How wide a title written `px` pixels high is on the bar.
+    #[must_use]
+    pub fn title_width(font: &Font, title: &str, px: f32) -> f32 {
+        font.measure(title, px).x + space::INNER * 2.0 * px / text::NAME
+    }
+
     /// Intrinsic width needed to show all visible menu titles (no folding).
     pub fn ideal_width(&self, font: &Font) -> f32 {
         let mut w = 0.0f32;
@@ -746,7 +749,7 @@ impl MenuBar {
                 continue;
             }
             let title = menu_text(&menu.title);
-            w += (font.measure(&title, self.font_px).x + self.pad_x * 2.0).max(40.0);
+            w += Self::title_width(font, &title, self.font_px);
         }
         w
     }
@@ -771,7 +774,7 @@ impl MenuBar {
             .filter(|m| m.visible)
             .map(|m| {
                 let title = menu_text(&m.title);
-                (font.measure(&title, self.font_px).x + self.pad_x * 2.0).max(40.0)
+                Self::title_width(font, &title, self.font_px)
             })
             .collect();
         if visible.is_empty() {
@@ -863,13 +866,13 @@ impl MenuBar {
             .collect();
         let mut used = 0usize;
         for (idx, (i, title)) in visible.iter().enumerate() {
-            let w = font.measure(title, self.font_px).x + self.pad_x * 2.0;
+            let w = Self::title_width(font, title, self.font_px);
             let remaining = visible.len() - idx - 1;
             let reserve = if remaining > 0 { overflow_w } else { 0.0 };
             if x + w + reserve > bounds.right() && !out.is_empty() {
                 break;
             }
-            let r = Rect::new(x, bounds.y, w.max(40.0), bounds.height.max(self.row_h));
+            let r = Rect::new(x, bounds.y, w, bounds.height.max(self.row_h));
             out.push((*i, r));
             x = r.right();
             used += 1;
@@ -1302,7 +1305,7 @@ impl Widget for MenuBar {
                 continue;
             }
             let title = menu_text(&menu.title);
-            w += (font.measure(&title, self.font_px).x + self.pad_x * 2.0).max(40.0);
+            w += Self::title_width(font, &title, self.font_px);
         }
         let max_w = if available.x.is_finite() && available.x > 0.0 {
             available.x

@@ -6,9 +6,9 @@
 use horizon_graphics::{Filter, Image};
 use horizon_hidl::Value;
 
-use super::widgets::{Breadcrumbs, RegionImage};
+use super::widgets::RegionImage;
 use super::{
-    LayoutHost, Props, SKIN_TEXT_SCALE, check_props, parse_origin, prop_f32, prop_text, prop_value,
+    Breadcrumbs, LayoutHost, Props, SKIN_TEXT_SCALE, check_props, parse_origin, prop_f32, prop_text, prop_value,
     to_bool, to_color, to_vec2,
 };
 use crate::design::DrawingPanel;
@@ -482,7 +482,7 @@ impl LayoutHost<'_, '_, '_> {
     }
 
     /// `compositor.breadcrumbs`: the path to where one is. Its parts are set from the program, with
-    /// `compositor.set_parts` or [`Breadcrumbs::set`](super::widgets::Breadcrumbs::set).
+    /// `compositor.set_parts` or [`Breadcrumbs::set`].
     pub(super) fn make_breadcrumbs(&mut self, props: Props<'_>) -> Result<Value, String> {
         check_props("compositor.breadcrumbs", props, &["text_scale"], true)?;
         let mut crumbs = Breadcrumbs::new();

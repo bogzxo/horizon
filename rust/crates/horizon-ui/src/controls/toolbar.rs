@@ -2,27 +2,50 @@
 
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::Font;
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use crate::look::{Face, Icon, State, Variant, height, parts, space};
-use crate::theme::Elevation;
+use crate::look::{Face, Icon, State, Variant, height, line, parts, space};
+use crate::theme::{Elevation, Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// One button of a [`Toolbar`].
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tool {
     /// What [`Action::Custom`] says when it is pressed.
     pub id: String,
     pub text: String,
     pub icon: Option<Icon>,
+    /// The keys that do the same, on the button itself.
+    pub keys: String,
     /// What it does, for the tooltip.
     pub tip: String,
+    /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
+    pub variant: Variant,
+    /// What its icon says with its color, such as the red of one that ends something.
+    pub tone: Tone,
     /// Switched on, or the chosen one of several.
     pub is_chosen: bool,
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+}
+
+impl Default for Tool {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            text: String::new(),
+            icon: None,
+            keys: String::new(),
+            tip: String::new(),
+            variant: Variant::Ghost,
+            tone: Tone::Neutral,
+            is_chosen: false,
+            is_off: false,
+            begins_group: false,
+        }
+    }
 }
 
 impl Tool {
@@ -46,6 +69,36 @@ impl Tool {
         self
     }
 
+    #[must_use]
+    pub fn with_keys(mut self, keys: impl Into<String>) -> Self {
+        self.keys = keys.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_variant(mut self, variant: Variant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    #[must_use]
+    pub const fn chosen(mut self, is_chosen: bool) -> Self {
+        self.is_chosen = is_chosen;
+        self
+    }
+
+    #[must_use]
+    pub const fn off(mut self, is_off: bool) -> Self {
+        self.is_off = is_off;
+        self
+    }
+
     /// Begins a group of buttons, apart from the ones before it.
     #[must_use]
     pub const fn apart(mut self) -> Self {
@@ -54,11 +107,35 @@ impl Tool {
     }
 
     fn face(&self) -> Face<'_> {
-        let face = Face::text(&self.text);
+        let face = Face::text(&self.text).with_keys(&self.keys);
         match self.icon {
             Some(icon) => face.with_icon(icon),
             None => face,
         }
+    }
+
+    const fn shown_as(&self) -> Variant {
+        if self.is_chosen {
+            Variant::Chosen
+        } else {
+            self.variant
+        }
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State) {
+        let mut face = self.face();
+        if self.tone != Tone::Neutral {
+            face.icon_ink = Some(ctx.theme.ink_of(self.tone));
+        }
+        parts::button(
+            ctx.canvas,
+            ctx.font,
+            ctx.theme,
+            place,
+            face,
+            self.shown_as(),
+            state,
+        );
     }
 }
 
@@ -97,9 +174,11 @@ impl Toolbar {
     }
 
     pub fn set_tools(&mut self, tools: Vec<Tool>) {
+        let id = |tools: &[Tool], at: usize| tools.get(at).map(|tool| tool.id.clone());
+        let stays = |at: &usize| id(&self.tools, *at) == id(&tools, *at);
+        self.under = self.under.filter(stays);
+        self.held = self.held.filter(stays);
         self.tools = tools;
-        self.under = None;
-        self.held = None;
         self.at = self.at.min(self.tools.len().saturating_sub(1));
     }
 
@@ -113,11 +192,11 @@ impl Toolbar {
         let mut places = Vec::with_capacity(self.tools.len());
         let (mut x, mut y, mut widest) = (room, room, 0.0_f32);
         for tool in &self.tools {
-            let wide = parts::button_width(font, tool.face(), Variant::Ghost);
+            let wide = parts::button_width(font, tool.face(), tool.shown_as());
             let gap = match (x > room, tool.begins_group) {
                 (false, _) => 0.0,
                 (true, false) => space::HAIR,
-                (true, true) => space::GAP,
+                (true, true) => space::EDGE,
             };
             if x > room && x + gap + wide + room > width {
                 (x, y) = (room, y + height::BUTTON + space::HAIR);
@@ -160,6 +239,16 @@ impl Toolbar {
     }
 }
 
+/// The line between a group and the one before it.
+fn paint_gap(canvas: &mut Canvas, t: &Theme, first: Rect) {
+    let high = first.height - space::GAP;
+    let x = (first.x - space::EDGE * 0.5).round();
+    canvas.fill_rect(
+        Rect::new(x, first.y + space::GAP * 0.5, line::THIN, high),
+        t.line(),
+    );
+}
+
 impl Widget for Toolbar {
     fn visual_outset(&self) -> f32 {
         if self.floats {
@@ -187,20 +276,10 @@ impl Widget for Toolbar {
             } else {
                 State::over(self.under == Some(index) && ctx.hovered)
             };
-            let variant = if tool.is_chosen {
-                Variant::Chosen
-            } else {
-                Variant::Ghost
-            };
-            parts::button(
-                ctx.canvas,
-                ctx.font,
-                ctx.theme,
-                place,
-                tool.face(),
-                variant,
-                state,
-            );
+            if tool.begins_group && place.x > ctx.bounds.x + self.room() {
+                paint_gap(ctx.canvas, ctx.theme, place);
+            }
+            tool.paint(ctx, place, state);
             if ctx.focus_visible() && index == self.at {
                 parts::ring(ctx.canvas, ctx.theme, place, 0.0);
             }

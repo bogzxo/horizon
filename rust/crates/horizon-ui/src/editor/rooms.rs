@@ -124,6 +124,13 @@ impl CodeEditor {
         (content.as_mut() as &mut dyn std::any::Any).downcast_mut()
     }
 
+    /// The hosted widget, to read.
+    #[must_use]
+    pub fn room_content<T: Widget>(&self) -> Option<&T> {
+        let content = self.room.content.as_deref()?;
+        (content as &dyn std::any::Any).downcast_ref()
+    }
+
     /// Where the room is, not cut off at the editor's edges; `None` while it is folded away.
     #[must_use]
     pub fn room_bounds(&self, bounds: Rect, font: &Font) -> Option<Rect> {
@@ -167,6 +174,8 @@ impl CodeEditor {
         self.room.capturing = false;
         if let Some(editor) = self.room_content_mut::<CodeEditor>() {
             editor.end_drag();
+        } else if let Some(peek) = self.room_content_mut::<PeekView>() {
+            peek.code_mut().end_drag();
         }
     }
 
@@ -223,6 +232,10 @@ impl CodeEditor {
                 self.forward_to_room(ctx, full, event);
                 if p.phase == Phase::Cancel {
                     self.room.capturing = false;
+                }
+                if self.room_content_mut::<PeekView>().is_some_and(PeekView::take_closes) {
+                    self.close_room_by_user(ctx);
+                    return true;
                 }
                 // The wheel's button keeps its root autoscroll.
                 if p.phase == Phase::Down && p.button != MouseButton::Middle {

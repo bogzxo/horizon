@@ -6460,7 +6460,8 @@ mod tests {
         let on_list = ui.bounds(list).unwrap().center();
         click(&mut ui, on_list);
         let popup = ui.overlay_rect(list).expect("the list is open");
-        let entry = Vec2::new(popup.center().x, popup.bottom() - 2.);
+        // The list has an edge around its entries.
+        let entry = Vec2::new(popup.center().x, popup.bottom() - crate::look::space::GAP);
         assert!(ui.bounds(button).unwrap().contains(entry), "the button isn't under the entry");
         let said = click(&mut ui, entry);
         assert!(ui.overlay_rect(list).is_none(), "the list is still open");

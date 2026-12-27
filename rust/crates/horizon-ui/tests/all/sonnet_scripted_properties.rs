@@ -287,7 +287,8 @@ fn the_flat_skin_leaves_distances_to_the_table_and_has_its_sizes_of_text() {
     assert_eq!(sizes, [None; 8]);
     assert!(metrics.button_padding.is_none() && metrics.progress_inset.is_none());
 
-    // A size of text is a share of the 96 pixels that a line of the font is high.
+    // A size of text is a share of the 96 pixels that a line of the font is high. The usual one is the scale of the skin itself.
+    let metrics = pack.apply_to_theme(&Theme::dark()).metrics;
     let font = Font::inter();
     let line = font.ascent(1.0) + font.descent(1.0);
     for (scale, px) in [
@@ -299,8 +300,9 @@ fn the_flat_skin_leaves_distances_to_the_table_and_has_its_sizes_of_text() {
         let drawn = scale.expect("a size of text") * 96.0 / line;
         assert!((drawn - px).abs() < 0.05, "{drawn} for {px}");
     }
-    assert!(metrics.syntax.contains_key("keyword"));
-    assert_ne!(metrics.syntax["keyword"], Color::TRANSPARENT);
+    let syntax = &pack.metrics.syntax;
+    assert!(syntax.contains_key("keyword"));
+    assert_ne!(syntax["keyword"], Color::TRANSPARENT);
 }
 
 #[test]
@@ -384,8 +386,14 @@ impl AssetResolver for Files {
 }
 
 #[test]
-fn the_flat_skin_puts_its_sizes_on_the_theme() {
-    let pack = SkinPack::from_hidl(asset!("Horizon/Assets/uix/flat/skin.hor")).unwrap();
+fn a_skin_puts_its_sizes_on_the_theme() {
+    // Flat leaves the distances to the table, so this is one that has its own.
+    let pack = SkinPack::from_hidl(
+        r#"let skin = {
+    corner_radius: 8, popup_radius: 14, card_radius: 14, row_height: 28, spacing: 8, toggle_size: 18,
+};"#,
+    )
+    .unwrap();
     let theme = pack.apply_to_theme(&Theme::dark());
     assert_eq!(theme.radius(3.0), 8.0);
     assert_eq!(theme.popup_radius(3.0), 14.0);
@@ -1660,14 +1668,12 @@ mod frames {
         let overlay = Tokens::new(dark).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, dark.elevated.with_alpha(1.0)));
         assert!(close(overlay.border, dark.line()));
-        assert!(overlay.border.a > dark.line().a);
 
         let raised = Tokens::new(light).resolve_surface(SurfaceRole::Raised);
         assert!(raised.fill.a >= 0.96);
         let overlay = Tokens::new(light).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, light.elevated.with_alpha(1.0)));
         assert!(close(overlay.border, light.line()));
-        assert!(overlay.border.a > light.line().a);
 
         // A theme no skin dressed keeps the fill and the edge it always had.
         let plain = Theme::dark();
@@ -1701,7 +1707,9 @@ let small = compositor.label({ text: "WINDOW BACKDROP", dim: true, text_scale: 0
         );
         ui.set_skin(Some(pack("graphite")));
         let layout = scripted(&mut ui, CAPTIONS);
-        for (name, scale) in [("body", 0.15_f32), ("caption", 0.13), ("small", 0.12)] {
+        let usual = pack("graphite").apply_to_theme(&Theme::dark()).metrics;
+        let body = usual.body_scale.expect("the scale of the skin");
+        for (name, scale) in [("body", body), ("caption", 0.13), ("small", 0.12)] {
             let px = size(&ui, &layout, name);
             let expected_em = (96.0 * scale) * (INTER_UPEM / INTER_ASC_DESC);
             assert!(

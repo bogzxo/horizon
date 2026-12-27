@@ -469,7 +469,7 @@ impl EventCtx {
 
     /// Takes what a hosted child asked for during a call (see [`EventCtx::nested`]) as if this widget had
     /// asked for it: its actions go out in order, a wish for the keyboard or the pointer (or to let either go)
-    /// is this widget's, and its redraw, relayout, timer, clipboard text and caret area carry over. Says
+    /// is this widget's, and its redraw, relayout, smooth frames, timer, clipboard text and caret area carry over. Says
     /// whether the child consumed the event. A release this widget has already asked to keep as a capture
     /// is not undone by the child.
     pub fn absorb(&mut self, mut child: EventCtx) -> bool {
@@ -487,6 +487,7 @@ impl EventCtx {
         }
         self.redraw |= child.redraw;
         self.relayout |= child.relayout;
+        self.smooth |= child.smooth;
         if let Some(after) = child.redraw_after {
             self.redraw_after(after);
         }
@@ -510,7 +511,9 @@ impl EventCtx {
         (result, consumed)
     }
 
-    pub(crate) fn take_actions(&mut self) -> Vec<Action> {
+    /// What a hosted child asked for so far, taken out of its context before [`absorb`](EventCtx::absorb), for a widget that
+    /// answers to some of it itself. What should go out of this widget is said again with [`emit`](EventCtx::emit).
+    pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }
 
