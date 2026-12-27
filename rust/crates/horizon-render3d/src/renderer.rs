@@ -2349,8 +2349,8 @@ mod tests {
                         // In its first seconds a scene may take longer.
                         let early = first.get_or_insert(since).elapsed().as_secs_f32() < 3.0;
                         let [takes, may] = passes.gi.pace.takes(stats.light_probe_faces, early);
-                        // What a face takes was measured once more since it was decided how many there are.
-                        over += u32::from(stats.light_probe_faces > 1 && takes > may * 1.2);
+                        // What a face takes was measured once more since it was decided how many there are. The usual six are always drawn.
+                        over += u32::from(stats.light_probe_faces > 6 && takes > may * 1.2);
                         missed += u32::from(refresh_ms > 0.0 && busy_ms.max(waited_ms) > refresh_ms);
                         (frames, faces) = (frames + 1, faces + stats.light_probe_faces);
                         if begins {

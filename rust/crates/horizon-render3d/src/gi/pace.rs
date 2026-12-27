@@ -8,6 +8,9 @@
 //!
 //! That goes for the first round, in which every probe gets some light. In the rounds after it a frame has at most four times the usual
 //! number of faces, see `faces_now` in work.rs, so a fast computer has time left over then.
+//!
+//! There are never fewer than the usual number, also where they take longer than they may. On a computer that has other work too a face
+//! takes several times as long, and with one or two in a frame a room there would wait far too long for its light.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -118,8 +121,8 @@ impl Pace {
         self.time.more_ms > 0.0
     }
 
-    /// The faces that fit into this frame, at least one, or `None` where they go by numbers. As long as the GPU says nothing about its
-    /// time there are no more than `usual`. In the first seconds of a scene, `early`, they may take [`EARLY`] times as long.
+    /// The faces that fit into this frame, at least `usual`, or `None` where they go by numbers. As long as the GPU says nothing about its
+    /// time there are no more than that. In the first seconds of a scene, `early`, they may take [`EARLY`] times as long.
     pub fn fits(&self, usual: u32, early: bool) -> Option<u32> {
         if !self.is_on() || usual == 0 {
             return None;
@@ -130,7 +133,7 @@ impl Pace {
         // Some devices have such marks and answer nothing but zeros.
         let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
         let most = if is_known { fits(1) } else { usual };
-        Some(fits(0).min(most).max(1))
+        Some(fits(0).min(most).max(usual))
     }
 
     /// Milliseconds a face, on the processor and on the GPU.
@@ -220,6 +223,9 @@ impl Pace {
 mod tests {
     use super::*;
 
+    /// The faces in a frame that goes by numbers, and the fewest in one that goes by the time.
+    const USUAL: u32 = 6;
+
     /// A computer that takes so many milliseconds for a face and for everything else, on the processor and on the GPU.
     struct Computer {
         face: [f32; 2],
@@ -232,7 +238,7 @@ mod tests {
             let mut last = (0, 0.0);
             for _ in 0..frames {
                 pace.expect(FrameTime { more_ms: 3.5, refresh_ms, busy_ms: self.other[0] + pace.spent });
-                let faces = pace.fits(6, false).unwrap();
+                let faces = pace.fits(USUAL, false).unwrap();
                 let took = self.face.map(|ms| ms * faces as f32);
                 pace.spent = took[0];
                 for at in 0..2 {
@@ -251,29 +257,29 @@ mod tests {
         for (face, other, expected) in [
             // The processor waits 2.4 ms for the GPU, and has them for the faces as well.
             ([0.65, 0.45], [2.0, 4.4], 7),
-            ([1.2, 0.45], [2.0, 4.4], 4),
             ([0.2, 0.05], [2.0, 4.4], 29),
-            ([0.3, 1.0], [2.0, 9.0], 3),
-            // Slower than that can't be helped, or the light would never be found.
-            ([9.0, 3.0], [8.0, 20.0], 1),
+            // Four and three of these would fit, and one of the last not even by itself. The usual ones are drawn all the same.
+            ([1.2, 0.45], [2.0, 4.4], USUAL),
+            ([0.3, 1.0], [2.0, 9.0], USUAL),
+            ([9.0, 3.0], [8.0, 20.0], USUAL),
         ] {
             let mut pace = Pace::default();
             let (faces, longer) = Computer { face, other }.draw(&mut pace, 20, 0.0);
             assert_eq!(faces, expected, "{face:?}");
-            assert!(longer <= 3.5 || faces == 1, "{face:?} {longer}");
+            assert!(longer <= 3.5 || faces == USUAL, "{face:?} {longer}");
         }
     }
 
     #[test]
     fn with_a_display_they_fill_the_time_until_its_next_image() {
         let fast = Computer { face: [0.65, 0.45], other: [2.0, 4.4] };
-        // Between two images of 60 a second there is room for more, and with 144 a second for less than may be added elsewhere.
-        for (hz, expected) in [(60.0, 18), (144.0, 3)] {
+        // Between two images of 60 a second there is room for more. With 144 a second there is room for three, and the usual ones are drawn.
+        for (hz, expected) in [(60.0, 18), (144.0, USUAL)] {
             let mut pace = Pace::default();
             let refresh_ms = 1e3 / hz;
             let (faces, _) = fast.draw(&mut pace, 20, refresh_ms);
             assert_eq!(faces, expected, "{hz}");
-            assert!(faces as f32 * 0.65 + 2.0 <= refresh_ms && faces as f32 * 0.45 + 4.4 <= refresh_ms);
+            assert!(faces == USUAL || faces as f32 * 0.65 + 2.0 <= refresh_ms && faces as f32 * 0.45 + 4.4 <= refresh_ms);
         }
         // A frame that takes longer than one image waits for the second one anyway.
         let slow = Computer { face: [0.65, 0.45], other: [5.0, 20.0] };
@@ -284,7 +290,6 @@ mod tests {
     /// The faces of each frame of a first round, and what the frame took with them, on a computer whose processor needs so many
     /// milliseconds for a face, frame by frame. The GPU takes a third less.
     fn first_round(face: &[f32], refresh_ms: f32) -> Vec<(u32, f32)> {
-        const USUAL: u32 = 6;
         const OTHER: [f32; 2] = [2.0, 1.0];
         let mut pace = Pace::default();
         let frame = |&face: &f32| {
@@ -322,11 +327,30 @@ mod tests {
         for (refresh_ms, may) in [(0.0, 2.0 + 3.5 * EARLY), (1e3 / 60.0, 1e3 / 60.0 * FILLED)] {
             for face in computers() {
                 for (frame, (faces, took)) in first_round(&face, refresh_ms).into_iter().enumerate() {
-                    // That a face takes longer now is known once two of them did. And one is always drawn, or there would never be light.
+                    // That a face takes longer now is known once two of them did. And the usual number is always drawn, however long it
+                    // takes, so only a frame with more faces than that has to keep to its time.
                     let is_new = frame < 2 || face[frame] > face[frame - 1].min(face[frame - 2]);
-                    assert!(is_new || faces == 1 || took <= may + 1e-3, "frame {frame}: {faces} faces of {} ms took {took} of {may} ms", face[frame]);
+                    let is_in_time = faces == USUAL || took <= may + 1e-3;
+                    assert!(is_new || is_in_time, "frame {frame}: {faces} faces of {} ms took {took} of {may} ms", face[frame]);
                 }
             }
+        }
+    }
+
+    /// Beside builds and other programs on the GPU a face took about 1.5 ms, and by the time alone there were one or two in a frame.
+    #[test]
+    fn a_busy_computer_draws_no_fewer_faces_than_by_numbers() {
+        for face in [1.5, 4.0, 8.5] {
+            for refresh_ms in [0.0, 1e3 / 60.0, 1e3 / 144.0] {
+                let faces: Vec<_> = first_round(&[face; 60], refresh_ms).into_iter().map(|(faces, _)| faces).collect();
+                assert!(faces.iter().all(|faces| *faces >= USUAL), "{face} ms, {refresh_ms} ms: {faces:?}");
+                // Only a display that leaves much time has room for more of the first ones.
+                assert!(refresh_ms > 10.0 && face < 2.0 || faces.iter().all(|faces| *faces == USUAL), "{face} ms, {refresh_ms} ms: {faces:?}");
+            }
+            // And the same after the first seconds.
+            let mut pace = Pace::default();
+            let (faces, _) = Computer { face: [face; 2], other: [5.0, 10.0] }.draw(&mut pace, 20, 0.0);
+            assert_eq!(faces, USUAL, "{face} ms");
         }
     }
 
@@ -351,7 +375,7 @@ mod tests {
         assert_eq!(pace.fits(6, false), None);
         pace.expect(FrameTime { more_ms: 3.5, ..Default::default() });
         // Nothing is measured yet, and the scene is still loading at 0.
-        assert_eq!((pace.fits(6, false), pace.fits(0, false)), (Some(1), None));
+        assert_eq!((pace.fits(6, false), pace.fits(0, false)), (Some(6), None));
         // The GPU gives no times.
         pace.faces[0].note(0.1);
         assert_eq!(pace.fits(6, false), Some(6));
