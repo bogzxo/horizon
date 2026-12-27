@@ -562,11 +562,12 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var mirrors = returned(vec3<f32>(F0), table).x;
     if is_below { mirrors = mirrored_by(n_v, 1.0 / INDEX); }
 
-    // Light goes to and fro in white water that falls, so a shadow on it has a soft edge. Each frame looks from another place around, and
-    // the antialiasing takes their mean.
+    // Light goes to and fro in white water that falls, so a shadow on it has a soft edge. Each pixel looks from another place on a line
+    // through its own, and the next frame on one across it. Nine pixels beside each other have nine places evenly along the line, which
+    // the antialiasing takes the mean of. Places spread over a disc left a pattern of dots.
     var lit_at = p;
     if RIVERS && reach.fall > 0.0 {
-        let around = SHADOW_SOFT * reach.fall * sqrt(noise.y) * vec2<f32>(cos(6.2831853 * noise.x), sin(6.2831853 * noise.x));
+        let around = SHADOW_SOFT * reach.fall * 0.7 * (2.0 * noise.x - 1.0) * vec2<f32>(1.0, select(-1.0, 1.0, (view.frame & 1u) == 0u));
         let down = normalize(vec3<f32>(reach.along.x, reach.slope, reach.along.y));
         lit_at += vec3<f32>(-reach.along.y, 0.0, reach.along.x) * around.x + down * around.y;
     }
