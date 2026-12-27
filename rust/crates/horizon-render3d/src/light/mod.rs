@@ -454,6 +454,65 @@ impl Shadowed {
     }
 }
 
+/// A shader for the bits of the shadows: what it leaves out, whether it is one of two that share the work, and whether it knows of plants.
+type BitsKind = [u32; 3];
+
+/// Those that know only of the sun or only of lamps, see [`BITS_APART`](crate::trial::BITS_APART). Which one a frame asks for changes with
+/// the first plant, the first lamp and the last light of the sun, and each takes seconds to compile. So they are made beside the window,
+/// and [`Shadowed::bits`], which knows of everything, does their work until they are there.
+#[derive(Default)]
+struct Apart {
+    made: Vec<(BitsKind, Late<wgpu::ComputePipeline>)>,
+    /// Whether a window goes on meanwhile. A tool or a test waits for them.
+    window: bool,
+    /// Whether any scene may come next, as in an editor. Then those that no frame has asked for yet are made too, one after the other.
+    any: bool,
+    /// Whether a test wants to see frames without them.
+    #[cfg(test)]
+    held: bool,
+}
+
+impl Apart {
+    const ALL: [[u32; 2]; 4] = [[LEFT_LAMPS, 1], [LEFT_SUN_SHADOW, 1], [LEFT_LAMPS, 0], [LEFT_SUN_SHADOW, 0]];
+
+    fn at(&mut self, kind: BitsKind) -> usize {
+        self.made.iter().position(|(made, _)| *made == kind).unwrap_or_else(|| {
+            self.made.push((kind, Late::beside(self.window)));
+            self.made.len() - 1
+        })
+    }
+
+    fn is_making(&self) -> bool {
+        self.made.iter().any(|(_, late)| late.is_making())
+    }
+
+    /// Orders it if nobody has, and takes it in once it is there.
+    fn ask(&mut self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], kind: BitsKind) -> usize {
+        let at = self.at(kind);
+        let layouts = layouts.to_vec();
+        self.made[at].1.get(gpu, move |gpu| {
+            let [left, apart, plants] = kind.map(f64::from);
+            compute(gpu, BITS, &layouts, &[("LEAVE_OUT", left), ("SUN_APART", apart), ("SHADOW_PLANTS", plants)])
+        });
+        at
+    }
+
+    /// The `wanted` ones, or none of them while one is missing, because one of two alone leaves out what the other one finds.
+    fn get(&mut self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], wanted: &[BitsKind]) -> Vec<&wgpu::ComputePipeline> {
+        #[cfg(test)]
+        if self.held {
+            return vec![];
+        }
+        let at: Vec<_> = wanted.iter().map(|kind| self.ask(gpu, layouts, *kind)).collect();
+        if self.any && !self.is_making() {
+            let all = [0, 1].into_iter().flat_map(|plants| Self::ALL.map(|[left, apart]| [left, apart, plants]));
+            let next = all.into_iter().find(|kind| self.made.iter().all(|(made, _)| made != kind));
+            next.map(|kind| self.ask(gpu, layouts, kind));
+        }
+        at.into_iter().map(|at| self.made[at].1.made()).collect::<Option<_>>().unwrap_or_default()
+    }
+}
+
 pub struct Light {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     masks: wgpu::ComputePipeline,
@@ -464,8 +523,7 @@ pub struct Light {
     swaying: Late<Shadowed>,
     /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], what they were at, and `plain` with the first.
     tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
-    /// With [`crate::trial::BITS_APART`], each with what it leaves out, whether it is one of two, and whether it knows of plants.
-    apart: Vec<([u32; 3], wgpu::ComputePipeline)>,
+    apart: Apart,
     sorting: sorting::Sorting,
     counts: counts::Counts,
     slots: LampSlots,
@@ -517,7 +575,7 @@ impl Light {
             still,
             swaying: Late::default(),
             tried: None,
-            apart: vec![],
+            apart: Apart::default(),
             sorting: sorting::Sorting::new(gpu),
             counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
@@ -538,6 +596,7 @@ impl Light {
     /// What the sky needs, ahead of the first frame with one, and what plants need if there are some or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
+        (self.apart.window, self.apart.any) = (true, always);
         let Self { atmosphere, swaying, layouts, .. } = self;
         let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
         join(plants, || atmosphere.make(gpu));
@@ -737,17 +796,10 @@ impl Light {
         let sorts = crate::trial::SORT_TILES.on() && !counting;
         let shaders = if sorts { &[] } else { shaders };
         let mut bits = vec![];
-        for [leaves, apart] in shaders {
-            let wanted = [left | leaves, *apart, ctx.scene.finds_plants.into()];
-            let at = self.apart.iter().position(|(made, _)| *made == wanted).unwrap_or_else(|| {
-                let [left, apart, plants] = wanted.map(f64::from);
-                let constants = [("LEAVE_OUT", left), ("SUN_APART", apart), ("SHADOW_PLANTS", plants)];
-                self.apart.push((wanted, compute(ctx.gpu, BITS, &self.layouts[BITS], &constants)));
-                self.apart.len() - 1
-            });
-            bits.push(at);
+        if !shaders.is_empty() {
+            let wanted: Vec<_> = shaders.iter().map(|[leaves, apart]| [left | leaves, *apart, ctx.scene.finds_plants.into()]).collect();
+            bits = self.apart.get(ctx.gpu, &self.layouts[BITS], &wanted);
         }
-        let mut bits: Vec<_> = bits.into_iter().map(|at| &self.apart[at].1).collect();
         if bits.is_empty() {
             bits.push(&shadowed.bits);
         }

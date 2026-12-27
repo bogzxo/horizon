@@ -1104,6 +1104,16 @@ fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
     });
 }
 
+/// A small fir in a storm, whose shadow lies where the wind has it.
+fn add_fir(stage: &mut Stage, fir: &Arc<horizon_nanite::NaniteMesh>) {
+    let handle = stage.world.meshes.len() as u32;
+    stage.world.meshes.push((MeshHandle(handle), fir.clone()));
+    let green = GpuMaterial { base_color: [0.2, 0.5, 0.1, 1.0], roughness: 1.0, ..Default::default() };
+    stage.place(handle, Vec3::new(-0.6, 0.0, 0.6), Quat::IDENTITY, Vec3::splat(0.5), green);
+    stage.world.instances.last_mut().unwrap().flags |= crate::wind::tests::swaying(9, 0);
+    stage.world.wind = Wind { direction: Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0, ..Default::default() };
+}
+
 /// The same under a small fir in a storm, whose shadow lies where the wind has it. Each read of the sun then looks for the plant too.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1113,12 +1123,7 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let shoot = |way: &str| {
             crate::trial::set(way).unwrap();
             let mut stage = leaf_and_lamps(&rig, three_lights(400.0));
-            let handle = stage.world.meshes.len() as u32;
-            stage.world.meshes.push((MeshHandle(handle), fir.clone()));
-            let green = GpuMaterial { base_color: [0.2, 0.5, 0.1, 1.0], roughness: 1.0, ..Default::default() };
-            stage.place(handle, Vec3::new(-0.6, 0.0, 0.6), Quat::IDENTITY, Vec3::splat(0.5), green);
-            stage.world.instances.last_mut().unwrap().flags |= crate::wind::tests::swaying(9, 0);
-            stage.world.wind = Wind { direction: Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0, ..Default::default() };
+            add_fir(&mut stage, &fir);
             stage.settle(&rig);
             for _ in 0..40 {
                 stage.shoot(&rig);
@@ -1134,6 +1139,113 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {stored} with storage buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
         assert!(upright > few * 2);
         assert!(again == 0 && stored == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
+    });
+}
+
+/// Once a window has shown a scene, a part of what comes into it may be missing until its pipelines are there, but no frame waits for
+/// one. Hex stood still for 13 seconds when the first plant was painted, because two shaders of the shadows were compiled right then.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_frame_waits_for_a_pipeline_after_the_first_one() {
+    use horizon_graphics::pipeline_store::{compiled, compiled_here};
+    Rig::each(module_path!(), "no_frame_waits_for_a_pipeline_after_the_first_one", |rig| {
+        let fir = Arc::new(crate::shadow::tests::plant::fir());
+        let add = |stage: &mut Stage, name: &str| match name {
+            "a plant" => add_fir(stage, &fir),
+            "lamps with shadows" => {
+                stage.world.lights = three_lights(400.0);
+                stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+            }
+            "the night" => {
+                stage.world.environment.flags &= !SUN_SHADOWS;
+                stage.world.environment.sun_color = [0.0; 3];
+            }
+            "a lake" => stage.world.waters.push(crate::water::Water { size: Vec3::new(6.0, 1.0, 6.0), ..Default::default() }),
+            "grass" => {
+                let samples = (0..21 * 21).map(|_| crate::grass::GrassField::sample(0.0, 1.0)).collect();
+                stage.world.grass.push(crate::grass::GrassField { origin: Vec2::splat(-5.0), spacing: 0.5, size: [21; 2], samples, ..Default::default() });
+            }
+            "fog" => stage.world.environment.fog_density = 0.05,
+            "light probes" => {
+                stage.world.views[0].settings.gi = GiMode::Probes;
+                stage.world.environment.gi_mode = GiMode::Probes as u32;
+                stage.world.light_probes.push(crate::gi::tests::volume(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 2.0, 2.0)));
+            }
+            _ => unreachable!("{name}"),
+        };
+        let mut waited = vec![];
+        // In an editor any scene may come next, and a game only makes what it has.
+        for (who, any) in [("an editor", true), ("a game", false)] {
+            let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+            let mut stage = Stage::new(&rig, gi_view([320, 180], eye, GiMode::Off));
+            set_scene(&mut stage);
+            stage.world.environment = GpuEnvironment {
+                sun_direction: sun_from(35.0, 60.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0, 90.0, 70.0],
+                ambient: [2.0, 3.0, 5.0],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            stage.passes.begin(&rig.gpu);
+            stage.passes.make(&rig.gpu, &mut stage.scene, &stage.world, &stage.world.views[0], any);
+            let before = compiled_here();
+            stage.shoot(&rig);
+            println!("{}: the first frame of {who} compiled {} itself", rig.name, compiled_here() - before);
+            for name in ["a plant", "lamps with shadows", "the night", "a lake", "grass", "fog", "light probes"] {
+                add(&mut stage, name);
+                let (began, here, all) = (std::time::Instant::now(), compiled_here(), compiled());
+                let mut calm = 0;
+                // A pass that is there may only then ask for the next one, so a few more frames follow.
+                while calm < 5 && began.elapsed().as_secs() < 60 {
+                    stage.shoot(&rig);
+                    calm = if stage.passes.is_making() || stage.passes.light.apart.is_making() { 0 } else { calm + 1 };
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let (here, all) = (compiled_here() - here, compiled() - all);
+                println!("{}: {name} in {who}: {all} pipelines, {here} of them on the thread that draws", rig.name);
+                assert_eq!(calm, 5, "{}: {name} in {who} is never finished", rig.name);
+                if here > 0 {
+                    waited.push((who, name, here));
+                }
+            }
+        }
+        assert!(waited.is_empty(), "{}: frames have waited for pipelines with {waited:?}", rig.name);
+    });
+}
+
+/// While the shaders for the sun alone and for lamps alone are compiled, the one that knows of everything does their work. A scene that
+/// goes over from it to them in the middle looks like one that has had them from the start, before that and afterwards.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn nobody_sees_that_a_shader_of_the_shadows_comes_later() {
+    Rig::each(module_path!(), "nobody_sees_that_a_shader_of_the_shadows_comes_later", |rig| {
+        let fir = Arc::new(crate::shadow::tests::plant::fir());
+        for (name, plant) in [("a fir with sun and three lamps", true), ("many lamps", false)] {
+            let shoot = |held: [bool; 2]| {
+                crate::trial::BITS_APART.set(2.0);
+                let mut stage = leaf_and_lamps(&rig, if plant { three_lights(400.0) } else { many_lamps() });
+                if plant {
+                    add_fir(&mut stage, &fir);
+                }
+                // The stage has drawn already, with shaders that waited for nobody.
+                stage.passes.light.apart = Apart::default();
+                held.map(|held| {
+                    stage.passes.light.apart.held = held;
+                    for _ in 0..40 {
+                        stage.shoot(&rig);
+                    }
+                    (stage.shoot(&rig).hdr, stage.passes.light.apart.made.len())
+                })
+            };
+            let [usual, later] = [[false, false], [true, false]].map(shoot);
+            crate::trial::set("").unwrap();
+            let made = [usual[0].1, later[0].1, later[1].1];
+            assert!(made[0] > 1 && made[1] == 0 && made[2] > 1, "{}: {name} made {made:?}", rig.name);
+            let off = [0, 1].map(|at| others(&usual[at].0, &later[at].0));
+            println!("{}: {name}: {off:?} other pixels of {} before and after the change", rig.name, usual[0].0.len());
+            assert_eq!(off, [0; 2], "{}: {name}", rig.name);
+        }
     });
 }
 

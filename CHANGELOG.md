@@ -36,6 +36,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Leaves with lamps behind them take less frame time.** The light that comes through a leaf takes its shadow from what the pixels around it share, as all other light of lamps does. A street with trees gains most in the evening.
 - **Every `debug_view` shows what its name says.** Until now `lod`, `overdraw`, `normals`, `roughness_metallic` and `lighting` drew the same as `clusters`, and freezing culling did nothing.
 - For programs in Rust, **a second window doesn't slow the first one down.** The window that somebody works in waits for its display and draws first. The others draw without waiting, at most 60 to 119 frames a second, always a whole part of the rate of their display. Before, all of them waited, one after the other.
+- **The first plant or lamp in a running scene doesn't stop it.** Shaders for the shadows are compiled beside the window now, and until they are there a slower one draws the same. Until now a scene that got its first plant could stand still for some ten seconds after an update of the engine or of the graphics driver.
 - **Shadows go along with a sun that moves.** Their edges move in every frame, also when a cutscene lets hours pass in seconds. Before, they stood still for a while and then jumped.
 - **A figure no longer flickers under many lamps.** What moves may take half as much again as `shadow_work_limit`, so a figure doesn't have its shadow of the frame before on its own back.
 
