@@ -245,6 +245,8 @@ pub struct CodeEditor {
     revealed: Option<Revealed>,
     scroll_dirty: bool,
     previous_scroll: std::cell::Cell<Vec2>,
+    /// The whole place of the editor when it was painted last, with the room of the find bar.
+    find_whole: std::cell::Cell<Option<Rect>>,
     /// What the next paint puts back to its place in the view, after the size of the text changed.
     kept_place: std::cell::Cell<Option<KeptPlace>>,
     /// Where the last frame stood in which version of the text, and the seconds since either changed.
@@ -553,6 +555,7 @@ impl CodeEditor {
             ),
             scroll_dirty: false,
             previous_scroll: Default::default(),
+            find_whole: Default::default(),
             kept_place: Default::default(),
             rested_at: None,
             rested: f32::INFINITY,
@@ -924,17 +927,18 @@ impl CodeEditor {
         Ok(())
     }
 
+    /// Shows the find bar and gives it the keyboard. With `replace` it is in the lower field when what is selected says already
+    /// what to look for.
     pub fn open_find(&mut self, replace: bool) {
         if self.find.open {
             // A selection may take the place of what is in the box.
             self.find.note(false);
         } else {
             self.find.go_on();
+            self.show_find(true);
         }
-        self.find.open = true;
         self.find.focused = true;
         self.find.focus = FindField::Query;
-        self.find.replace_mode = replace;
         self.find.error = None;
         if self.doc.has_selection() {
             let sel = self.doc.selected_text();
@@ -946,10 +950,15 @@ impl CodeEditor {
                 self.find.query.set_text(sel);
                 self.find.in_selection = false;
                 self.find.selection_scope = None;
+                // What is looked for is known, what comes in its place isn't.
+                if replace && !self.read_only {
+                    self.find.focus = FindField::Replace;
+                }
             }
         }
         // What is there is easy to type over.
         self.find.query.select_all();
+        self.find.replace.select_all();
         self.find.invalidate_matches();
         self.find.sync_matches(&self.doc);
     }
@@ -971,10 +980,44 @@ impl CodeEditor {
     pub fn close_find(&mut self) {
         if self.find.open {
             self.find.note(false);
+            self.show_find(false);
         }
-        self.find.open = false;
         self.find.focused = false;
         self.find.error = None;
+    }
+
+    /// The text begins below the bar. What is read stays where it is on the screen for that, only the first lines of a text
+    /// move, and a row with the caret that would go under the bar.
+    fn show_find(&mut self, open: bool) {
+        let view = self.find_whole.get().zip(self.painted());
+        let before = view.as_ref().map_or(0.0, |(whole, _)| self.find.room(*whole, self.read_only));
+        self.find.open = open;
+        let Some((whole, (bounds, font))) = view else { return };
+        let by = self.find.room(whole, self.read_only) - before;
+        let from = self.scroll_pixels();
+        if by == 0.0 || from <= 0.0 {
+            return;
+        }
+        let caret = self.visual_row_of_pos(bounds, &font, self.doc.caret()) as f32 * self.effective_line_height(&font) - from;
+        let by = if (0.0..by).contains(&caret) { caret } else { by };
+        let to = Vec2::new(self.scroll.get().x, (from + by).max(0.0).round());
+        self.scroll_ease_y.set_offset(to.y, to.y);
+        self.scroll.set(to);
+        self.previous_scroll.set(to);
+        self.kept_place.set(None);
+        self.scroll_dirty = true;
+    }
+
+    /// What is left for the text in the place `whole` of the editor, below the find bar while that is open. This is what every
+    /// function that asks for the bounds of the text means.
+    pub fn text_bounds(&self, whole: Rect) -> Rect {
+        let room = self.find.room(whole, self.read_only);
+        Rect::new(whole.x, whole.y + room, whole.width, whole.height - room)
+    }
+
+    /// The find bar lies over the text instead of moving it down. For a text that stays level with others beside it.
+    pub fn set_find_over_text(&mut self, over: bool) {
+        self.find.floats = over;
     }
 
     pub fn find_next(&mut self, forward: bool) -> bool {
@@ -3140,6 +3183,14 @@ impl Widget for CodeEditor {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if self.find.open {
+            let layout = self.find.layout(bounds, self.read_only, &self.doc);
+            if layout.bar.contains(point) {
+                let button = self.find.hit_button(&layout, point)?;
+                return Some(self.find.says(button).to_owned()).filter(|says| !says.is_empty());
+            }
+        }
+        let bounds = self.text_bounds(bounds);
         match self.room_content_at(bounds, point) {
             Some((content, full)) => content.tooltip_at(full, point),
             None => self.tooltip().map(str::to_owned),
@@ -3166,6 +3217,7 @@ impl Widget for CodeEditor {
     }
 
     fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<crate::ContextMenuEntry> {
+        let bounds = self.text_bounds(bounds);
         if let Some(entries) = self.room_menu(bounds, point) {
             return entries;
         }
@@ -3214,6 +3266,7 @@ impl Widget for CodeEditor {
     /// Only an editor with more text than it shows scrolls, so a finger on a short one selects and
     /// a swipe over it moves the page it sits in.
     fn accepts_scroll_in(&self, bounds: Rect) -> bool {
+        let bounds = self.text_bounds(bounds);
         let painted = self.cache.borrow().painted_view.clone();
         match painted {
             Some((_, font)) => self.max_scroll(bounds, &font) != Vec2::ZERO,
@@ -3222,6 +3275,7 @@ impl Widget for CodeEditor {
     }
 
     fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
+        let bounds = self.text_bounds(bounds);
         if !bounds.contains(point) {
             return (false, false);
         }
@@ -3236,6 +3290,7 @@ impl Widget for CodeEditor {
     }
 
     fn autoscroll_at(&mut self, bounds: Rect, _anchor: Vec2, delta_px: Vec2) -> bool {
+        let bounds = self.text_bounds(bounds);
         let font = self
             .cache
             .borrow()
@@ -3258,6 +3313,18 @@ impl Widget for CodeEditor {
         if self.is_pulling_text() {
             return Some(Cursor::Default);
         }
+        let whole = bounds;
+        let bounds = self.text_bounds(whole);
+        if self.find.open {
+            let layout = self.find.layout(whole, self.read_only, &self.doc);
+            if layout.bar.contains(point) || whole.contains(point) && point.y < bounds.y {
+                return Some(match self.find.hit_button(&layout, point) {
+                    Some(find_bar::FindButton::QueryBox | find_bar::FindButton::ReplaceBox) => Cursor::Text,
+                    Some(button) if self.find.is_enabled(button) => Cursor::Pointer,
+                    _ => Cursor::Default,
+                });
+            }
+        }
         if let Some((content, full)) = self.room_content_at(bounds, point) {
             return Some(content.cursor(full, point).unwrap_or(Cursor::Default));
         }
@@ -3268,20 +3335,6 @@ impl Widget for CodeEditor {
             && self.gutter_cursor(bounds, &font, point)
         {
             return Some(Cursor::Pointer);
-        }
-        if self.find.open {
-            let has_map = minimap_rect(bounds, self.minimap).is_some();
-            if let Some(btn) = self.find.hit_button(bounds, has_map, point) {
-                return Some(match btn {
-                    find_bar::FindButton::QueryBox | find_bar::FindButton::ReplaceBox => {
-                        Cursor::Text
-                    }
-                    _ => Cursor::Pointer,
-                });
-            }
-            if self.find.layout(bounds, has_map).bar.contains(point) {
-                return Some(Cursor::Default);
-            }
         }
         // Measuring for the bars writes to the cache.
         let font = self
@@ -3324,7 +3377,10 @@ impl Widget for CodeEditor {
         let font = &code_font;
         let theme = ctx.theme;
         let ink = theme.syntax_ink(self.background.unwrap_or(theme.background));
-        let bounds = ctx.bounds;
+        let whole = ctx.bounds;
+        let bounds = self.text_bounds(whole);
+        self.find_whole.set(Some(whole));
+        ctx.bounds = bounds;
         self.ensure_paint_caches();
         self.annotations.begin_paint();
         self.begin_gutter_paint();
@@ -3364,7 +3420,6 @@ impl Widget for CodeEditor {
         let gutter_w = lanes.width;
         let origin_x = bounds.x + gutter_w;
         let map_rect = minimap_rect_for_content(bounds, self.minimap, max.y + bounds.height);
-        let has_minimap = map_rect.is_some();
         let text_clip_right = map_rect.map(|r| r.x - 2.0).unwrap_or(bounds.right() - 6.0);
         let text_viewport = Rect::new(
             origin_x,
@@ -3382,7 +3437,7 @@ impl Widget for CodeEditor {
             .services
             .starts_to_tell(self.doc.version(), self.doc.caret().line);
         ctx.canvas
-            .fill_rect(bounds, self.background.unwrap_or(theme.background));
+            .fill_rect(whole, self.background.unwrap_or(theme.background));
         if let Some(ref img) = self.background_image
             && self.background_opacity > 0.001
         {
@@ -3408,7 +3463,10 @@ impl Widget for CodeEditor {
             }
         }
         if !self.in_a_field {
-            ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+            ctx.canvas.stroke_rect(whole, 0.0, 1.0, theme.border);
+        }
+        if bounds.y > whole.y {
+            ctx.canvas.fill_rect(Rect::new(whole.x, whole.y, gutter_w, bounds.y - whole.y), theme.surface);
         }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
@@ -3738,6 +3796,10 @@ impl Widget for CodeEditor {
                                 continue;
                             }
                             let is_active = ms == sel_start && me == sel_end;
+                            if is_active && ms.line == me.line {
+                                // It is drawn again over the text, in full color.
+                                continue;
+                            }
                             self.paint_selection_range(
                                 c,
                                 line,
@@ -3748,11 +3810,7 @@ impl Widget for CodeEditor {
                                 &row,
                                 y,
                                 row_h,
-                                if is_active {
-                                    theme.warning().with_alpha(0.40)
-                                } else {
-                                    theme.warning().with_alpha(0.18)
-                                },
+                                theme.warning().with_alpha(if is_active { 0.40 } else { 0.22 }),
                             );
                         }
                     }
@@ -3901,6 +3959,18 @@ impl Widget for CodeEditor {
                             text_viewport,
                         );
                     });
+                    let here = (sel_start, sel_end);
+                    if sel_start.line == line && sel_end.line == line && visible_find_matches.contains(&here) {
+                        let (from, to) = (sel_start.column.max(vrow.start_col), sel_end.column.min(vrow.end_col));
+                        for (x, width) in row.boxes(from, to).filter(|_| from < to) {
+                            let hit = Rect::new(x, y + 1.0, width, (row_h - 2.0).max(2.0));
+                            c.rounded_rect(hit, 3.0, theme.accent);
+                            c.clipped(hit, |c| {
+                                let on_accent = crate::Theme { text: theme.on_accent_for(), ..*theme };
+                                row.draw(c, font, self.font_px, y + text_y_off, &[], &[], &on_accent, &ink, text_viewport);
+                            });
+                        }
+                    }
                     if self.services.completions().is_empty()
                         && let Some(edits) = self.prediction_edits()
                     {
@@ -4330,10 +4400,12 @@ impl Widget for CodeEditor {
                 .paint_overlay_at(ctx, &self.doc, layout, caret_display);
         }
 
-        self.find.paint(ctx, &self.doc, has_minimap);
+        ctx.bounds = whole;
+        self.find.paint(ctx, &self.doc, self.read_only, font);
     }
 
     fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
+        let bounds = self.text_bounds(bounds);
         if self.services.completions().is_empty() {
             return None;
         }
@@ -4347,14 +4419,38 @@ impl Widget for CodeEditor {
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
+        let whole = ctx.bounds;
+        ctx.bounds = self.text_bounds(whole);
         if let Some(anchor) = self.completion_anchor(ctx.bounds, ctx.font) {
             let layout = self.layout(ctx.bounds, ctx.font);
             self.services
                 .paint_overlay_at(ctx, &self.doc, layout, Some(anchor));
         }
+        ctx.bounds = whole;
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let whole = ctx.bounds;
+        ctx.bounds = self.text_bounds(whole);
+        self.tick_text(ctx, dt);
+        ctx.bounds = whole;
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let whole = ctx.bounds;
+        ctx.bounds = self.text_bounds(whole);
+        self.text_event(ctx, event, whole);
+        ctx.bounds = whole;
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+/// What the widget does with the place that the find bar leaves for the text, `ctx.bounds`.
+impl CodeEditor {
+    fn tick_text(&mut self, ctx: &mut EventCtx, dt: f32) {
         if self.tick_fold_alpha(dt) {
             ctx.redraw();
         }
@@ -4483,14 +4579,15 @@ impl Widget for CodeEditor {
         self.ensure_highlight();
     }
 
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+    /// `whole` is the place of the editor with the find bar.
+    fn text_event(&mut self, ctx: &mut EventCtx, event: &Event, whole: Rect) {
         // A caret key held long enough is stepped on quicker than the system repeats it, each step is the key again
         if !self.caret_look.replaying && ctx.focused {
             let more = self.fast_caret_repeats(event);
             if more > 0 {
                 self.caret_look.replaying = true;
                 for _ in 0..more {
-                    self.event(ctx, event);
+                    self.text_event(ctx, event, whole);
                 }
                 self.caret_look.replaying = false;
             }
@@ -4518,7 +4615,6 @@ impl Widget for CodeEditor {
         self.narrow_completions();
         let bounds = ctx.bounds;
         let font = ctx.font.clone();
-        let has_minimap = minimap_rect(bounds, self.minimap).is_some();
         match &event.event {
             InputEvent::MouseMotion(point) => {
                 self.hover_annotation(*point);
@@ -4575,18 +4671,19 @@ impl Widget for CodeEditor {
         if !self.services.completions().is_empty() && !self.completion_current() {
             ctx.redraw();
         }
+        // Text that is being selected goes on under the bar.
         match &event.event {
-            InputEvent::Pointer(p) => {
+            InputEvent::Pointer(p) if !self.dragging && !self.minimap_dragging => {
                 let (consumed, action) = self.find.handle_pointer(
-                    bounds,
-                    has_minimap,
+                    whole,
+                    self.read_only,
                     p.phase,
                     p.position,
                     &self.doc,
                     &font,
                 );
                 if consumed {
-                    self.find.scroll_boxes(bounds, has_minimap, &font);
+                    self.find.scroll_boxes(whole, self.read_only, &self.doc, &font);
                     match p.phase {
                         Phase::Down => ctx.capture(),
                         Phase::Move => {}
@@ -4600,17 +4697,21 @@ impl Widget for CodeEditor {
                     return;
                 }
             }
-            InputEvent::MouseMotion(pos) if self.find.open => {
+            InputEvent::MouseMotion(pos) if self.find.open && !self.dragging && !self.minimap_dragging => {
+                let before = self.find.hover;
                 let (consumed, _) = self.find.handle_pointer(
-                    bounds,
-                    has_minimap,
+                    whole,
+                    self.read_only,
                     Phase::Move,
                     *pos,
                     &self.doc,
                     &font,
                 );
-                if consumed {
+                if before != self.find.hover {
                     ctx.redraw();
+                }
+                if consumed {
+                    return;
                 }
             }
             _ => {}
@@ -4647,10 +4748,10 @@ impl Widget for CodeEditor {
                 }
             } else {
                 self.find
-                    .handle_input(&event.event, event.modifiers, &self.doc)
+                    .handle_input(&event.event, event.modifiers, &self.doc, self.read_only)
             };
             if consumed {
-                self.find.scroll_boxes(bounds, has_minimap, &font);
+                self.find.scroll_boxes(whole, self.read_only, &self.doc, &font);
                 self.apply_find_action(action, bounds, &font);
                 self.update_ime_area(ctx, bounds, &font);
                 ctx.consume();
@@ -5640,10 +5741,6 @@ impl Widget for CodeEditor {
             }
             _ => {}
         }
-    }
-
-    fn focusable(&self) -> bool {
-        true
     }
 }
 
