@@ -519,7 +519,7 @@ mod tests {
             stood.restless()
         };
         // The probes hear of it until then, and look for themselves.
-        let known = (0..RESTLESS).filter(|frame| !go(10.0 + *frame as f32 * 0.05).is_empty()).count();
+        let known = (0..RESTLESS).filter(|frame| !go(10.05 + *frame as f32 * 0.05).is_empty()).count();
         assert_eq!(known, 0);
         assert_eq!(go(20.0), [(ball(20.0), true)]);
         // It shakes, and after a while it is clear that it won't go away.

@@ -139,6 +139,9 @@ const DOUBTS: u32 = 64;
 /// were switched off by such a thing are looked at in a frame.
 const PASSES_IN: u32 = 180;
 const PASSED: usize = 64;
+/// Frames for which the place of such a probe has to be free before it looks at it again. Each time it takes twice as long, so often at most,
+/// or something that swings to and fro would keep it busy for good.
+const FREE_FOR: (u32, u32) = (4, 10);
 const SAID: usize = 512;
 /// Probes beside something that changed that may be drawn on top of `light_probe_faces`, and the frames after which one more may.
 /// Something that moves all the time would have them drawn in every frame otherwise.
@@ -366,8 +369,10 @@ struct Probe {
     /// Something that never stands still was where it is while it was drawn. If that has switched it off nobody says when the thing is
     /// gone, so it looks for its place again as soon as it is free, see [`Work::let_pass`].
     passed: bool,
-    /// Since which frame it waits until such a thing has passed.
-    put_off: Option<u32>,
+    /// Since which frame it waits until such a thing has passed or, while it is off, since which its place is free.
+    since: Option<u32>,
+    /// Times it has looked again because its place was free.
+    again: u8,
 }
 
 /// The light that a probe without any was told, and the probe that told it.
@@ -409,7 +414,7 @@ impl Probe {
     fn look(&mut self) {
         (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
         (self.left, self.asked, self.outdated, self.answer, self.first) = (ROUNDS, false, false, None, false);
-        self.passed = false;
+        (self.passed, self.again) = (false, 0);
     }
     /// Whether it is off only because something that never stands still was in its place.
     fn is_off_for_now(&self) -> bool {
@@ -485,7 +490,8 @@ impl Probe {
             first: false,
             jumped: false,
             passed: is(12),
-            put_off: None,
+            since: None,
+            again: 0,
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
@@ -1209,7 +1215,8 @@ impl Work {
             first: false,
             jumped: false,
             passed: false,
-            put_off: None,
+            since: None,
+            again: 0,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
         for (index, _) in std::mem::take(&mut self.coming) {
@@ -1557,11 +1564,12 @@ impl Work {
         }
         let probe = &self.probes[index as usize];
         let grid = &grids[probe.grid as usize];
-        // One that is off begins to look at its place in the grid.
-        let place = grid.home(index) + if probe.is_off_for_now() { BESIDE } else { probe.at };
+        // One that is off begins at its place in the grid and may come to where it was switched off.
+        let begins = if probe.is_off_for_now() { BESIDE } else { probe.at };
+        let places = [begins, probe.at].map(|at| grid.home(index) + at);
         let air = grid.step.min_element() * AIR;
-        let here = self.restless.iter().filter(|(ball, _)| place.distance(ball.center) < ball.radius + air);
-        here.map(|(_, goes)| *goes).reduce(|a, b| a || b)
+        let is_near = |ball: &Ball| places.iter().any(|place| place.distance(ball.center) < ball.radius + air);
+        self.restless.iter().filter(|(ball, _)| is_near(ball)).map(|(_, goes)| *goes).reduce(|a, b| a || b)
     }
 
     /// Whether a probe that would be drawn next lets something pass before. Drawn from inside of it, its light would be lost and it
@@ -1572,10 +1580,10 @@ impl Work {
         let probe = &mut self.probes[index as usize];
         probe.passed = here.is_some();
         if here.is_none() {
-            probe.put_off = None;
+            probe.since = None;
         }
         here == Some(true) && probe.lit && probe.counts && !probe.looks && {
-            let since = *probe.put_off.get_or_insert(frame);
+            let since = *probe.since.get_or_insert(frame);
             frame.wrapping_sub(since) < PASSES_IN
         }
     }
@@ -1601,13 +1609,18 @@ impl Work {
                 continue;
             }
             // What its volume had around it is still to be compared with what is there now, or the thing is still in its place.
-            if self.books[probe.grid as usize].before.is_some() || self.who_stands_at(&field.grids, index).is_some() {
+            let is_free = self.books[probe.grid as usize].before.is_none() && self.who_stands_at(&field.grids, index).is_none();
+            let probe = &mut self.probes[index as usize];
+            let since = *probe.since.get_or_insert(frame);
+            if !is_free {
+                probe.since = None;
+            }
+            if !is_free || frame.wrapping_sub(since) < FREE_FOR.0 << u32::from(probe.again).min(FREE_FOR.1) {
                 self.passed.push(index);
                 continue;
             }
-            let probe = &mut self.probes[index as usize];
             (probe.at, probe.looks, probe.waited, probe.moves, probe.left) = (BESIDE, true, 0, MOVES, ROUNDS);
-            (probe.passed, any) = (false, true);
+            (probe.passed, probe.since, probe.again, any) = (false, None, probe.again.saturating_add(1), true);
             if !self.starting && PROBE_FIRST.on() && !probe.first {
                 probe.first = true;
                 self.ahead.push((0.0, index));
@@ -2681,7 +2694,7 @@ impl Work {
             }
             // One that is looking goes on with it, or it would never be done while something moves in every frame.
             if other_place && !probe.looks {
-                probe.moves = MOVES;
+                (probe.moves, probe.again) = (MOVES, 0);
                 // One that is switched off first has to find a place. Drawn with light it would be switched on wherever it is.
                 if !probe.counts {
                     (probe.at, probe.looks, probe.waited) = (BESIDE, true, 0);
@@ -3280,7 +3293,8 @@ mod tests {
             first: false,
             jumped: false,
             passed: false,
-            put_off: None,
+            since: None,
+            again: 0,
         };
         let again = |probe: &Probe| {
             format!("{:?}", Probe::at_progress(2, &probe.progress(probe.answer.map_or(UNKNOWN, |answer| answer.around.far))))

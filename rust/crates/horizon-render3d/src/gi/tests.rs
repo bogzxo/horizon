@@ -3440,66 +3440,78 @@ fn a_closed_room_with_a_lamp_starts_in_its_color() {
     });
 }
 
-/// A bar that never stands still shakes in the place of a probe while a lamp gets darker, so the probe is drawn from inside of the bar and
-/// switched off. The probes don't hear of such a bar, so nobody would ever look at that place again, and the wall beside it could have the light of
-/// those on the roof for good. The probe has to be back a few frames after the bar has gone, and some seconds later the room has to look as if
-/// the bar had never been there.
+/// A chest that never stands still shakes in the place of a probe while a lamp gets darker, so the probe is drawn from inside of it and
+/// switched off. The chest is so large that the probe can't step aside. The probes don't hear of such a thing, so nobody would ever look at
+/// that place again. The probe has to be back a few frames after the chest has gone, and some seconds later the room has to look as if
+/// the chest had never been there.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_probe_comes_back_when_the_thing_in_its_place_has_gone() {
     Rig::each(module_path!(), "a_probe_comes_back_when_the_thing_in_its_place_has_gone", |rig| {
         let lamp = (Vec3::new(1.5, 2.4, -1.0), Vec3::new(900.0, 420.0, 130.0));
-        let (mut stage, bar) = room_with_a_bar(&rig, Some(lamp));
+        let (mut stage, chest) = room_with_a_bar(&rig, Some(lamp));
+        let place = Vec3::new(-1.0, 1.5, -3.0);
+        // Where no probe is it stands high above the house.
+        let (here, away) = (place.y, 40.0);
+        for axis in 0..3 {
+            stage.world.instances[chest].world[axis][axis] = 0.95;
+            stage.world.instances[chest].world[axis][3] = place[axis];
+        }
+        stage.world.instances[chest].world[1][3] = away;
         stage.world.views[0].settings.light_probe_faces = 384;
         bake(&rig, &mut stage);
         let mut frames = 0;
-        let mut shake = |stage: &mut Stage, x: f32| {
+        let mut shake = |stage: &mut Stage, height: f32| {
             frames += 1;
-            stage.world.instances[bar].world[0][3] = x + (frames % 3) as f32 * 0.01;
-            stage.world.moved = vec![bar as u32..bar as u32 + 1];
+            stage.world.instances[chest].world[1][3] = height + (frames % 3) as f32 * 0.01;
+            stage.world.moved = vec![chest as u32..chest as u32 + 1];
             stage.world.epoch += 1;
             run(&rig, stage, 1);
         };
-        let probe = stage.passes.gi.field.as_ref().unwrap().grids[0].nearest(Vec3::new(-1.0, 1.5, -3.0)).unwrap() as usize;
+        let probe = stage.passes.gi.field.as_ref().unwrap().grids[0].nearest(place).unwrap() as usize;
         let lit = |stage: &Stage| stage.passes.gi.work.as_ref().unwrap().give_light();
-        // Between two probes, until they hear of it no longer.
-        (0..140).for_each(|_| shake(&mut stage, -2.0));
-        while stage.passes.gi.probes_left() > 0 {
-            shake(&mut stage, -2.0);
+        // Until they hear of it no longer.
+        stage.world.views[0].settings.light_probe_faces = 48;
+        let mut above = 0;
+        while above < 400 && (above < 140 || stage.passes.gi.probes_left() > 0) {
+            shake(&mut stage, away);
+            above += 1;
         }
+        assert!(above < 400, "a chest that shakes above the house keeps the probes busy");
         let all = lit(&stage);
         assert!(all[probe], "the probe has no light although nothing stands in its place");
         stage.world.lights[0].color = stage.world.lights[0].color.map(|c| c * 0.4);
         let mut inside = 0;
         while inside < 400 && (inside < 20 || stage.passes.gi.probes_left() > 0) {
-            shake(&mut stage, -1.0);
+            shake(&mut stage, here);
             inside += 1;
         }
-        lux(&rig, &stage, "bar_inside");
-        assert!(!lit(&stage)[probe], "the bar didn't switch the probe off, so this tells nothing");
-        assert!(inside < 400, "a bar that shakes in the place of a probe keeps the probes busy");
+        lux(&rig, &stage, "chest_inside");
+        assert!(inside < 400, "a chest that shakes in the place of a probe keeps the probes busy");
+        assert!(!lit(&stage)[probe], "the chest didn't switch the probe off, so this tells nothing");
         let mut back = 0;
         while back < 200 && !lit(&stage)[probe] {
-            shake(&mut stage, 2.0);
+            shake(&mut stage, away);
             back += 1;
         }
-        lux(&rig, &stage, "bar_gone");
+        lux(&rig, &stage, "chest_gone");
         // Four seconds.
-        (back..240).for_each(|_| shake(&mut stage, 2.0));
-        let (seen, others) = (lux(&rig, &stage, "bar_gone_later"), lit(&stage));
-        // The bar rests, and all of the light is found once more.
-        stage.world.moved.clear();
-        run(&rig, &mut stage, 40);
-        stage.world.lights[0].color = stage.world.lights[0].color.map(|c| c * 1.001);
-        run(&rig, &mut stage, 1);
-        bake(&rig, &mut stage);
-        let end = lux(&rig, &stage, "bar_gone_end");
+        (back..240).for_each(|_| shake(&mut stage, away));
+        let (seen, others) = (lux(&rig, &stage, "chest_gone_later"), lit(&stage));
+        // Another start with the darker lamp, and with the chest above the house from the beginning.
+        let lights = stage.world.lights.clone();
+        let (mut fresh, _) = room_with_a_bar(&rig, Some(lamp));
+        fresh.world.instances[chest] = stage.world.instances[chest];
+        fresh.world.lights = lights;
+        fresh.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut fresh);
+        let end = lux(&rig, &fresh, "chest_never_there");
         let light: f32 = end.iter().map(|l| l.dot(LUMA)).sum();
         let error = seen.iter().zip(&end).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
-        println!("{:6} off after {inside} frames, back after {back}, {:.2} % off the light in the end after four seconds", rig.name, error * 100.0);
-        assert!(back <= 40, "the probe was off for {back} frames after the bar had gone");
-        assert_eq!(others, all, "others are lit than before the bar came");
-        assert!(error < 0.03, "{:.2} % off the light in the end", error * 100.0);
+        println!("{:6} off after {inside} frames, back after {back}, {:.2} % off the light of a new start after four seconds", rig.name, error * 100.0);
+        assert!(back <= 40, "the probe was off for {back} frames after the chest had gone");
+        assert_eq!(others, all, "others are lit than before the chest came");
+        assert!(error < 0.03, "{:.2} % off the light of a new start", error * 100.0);
     });
 }
 
