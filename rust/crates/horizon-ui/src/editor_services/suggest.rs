@@ -14,7 +14,6 @@ pub(super) const SHOWN: usize = 10;
 const FEWEST: usize = 6;
 const PAD: f32 = 5.0;
 const TEXT: f32 = 14.0;
-const SMALL: f32 = 13.0;
 /// From the edge of the list to the icon, how large that is, and from the edge to the name past it.
 const ICON_AT: f32 = 14.0;
 const ICON: f32 = 16.0;
@@ -23,7 +22,6 @@ const MARGIN: f32 = 6.0;
 const ROUND: f32 = 8.0;
 /// The line at the foot, with the keys and how far down the list the chosen one is.
 const FOOT: f32 = 32.0;
-const KEYS: f32 = 12.0;
 const NARROWEST: f32 = 264.0;
 const WIDEST: f32 = 560.0;
 /// What is said of the chosen one stands beside the list on the same ground.
@@ -321,19 +319,8 @@ impl EditorServices {
             (_, true) => "less",
             _ => "",
         };
-        let mut x = foot.x + ICON_AT;
-        for (keys, does) in [("Tab", "take"), (self.suggest.card_keys.as_str(), more)] {
-            let wide = font.measure(keys, KEYS).x + 12.0;
-            let words = font.measure(does, SMALL).x;
-            if keys.is_empty() || does.is_empty() || x + wide + 6.0 + words + 16.0 > end {
-                continue;
-            }
-            let plate = Rect::new(x, foot.center().y - 9.0, wide, 18.0);
-            c.rounded_rect(plate, 4.0, theme.sunken());
-            c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.muted);
-            c.text(&font, does, Vec2::new(x + wide + 6.0, y(SMALL)), SMALL, theme.muted);
-            x += wide + 6.0 + words + 16.0;
-        }
+        let keys = [("Tab", "take"), (self.suggest.card_keys.as_str(), more)];
+        paint_keys(c, theme, foot, foot.x + ICON_AT, end, keys);
     }
 
     fn paint_rows(&self, ctx: &mut Paint<'_>, list: Rect) {

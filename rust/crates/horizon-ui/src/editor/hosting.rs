@@ -1217,9 +1217,8 @@ mod tests {
         let mut editor = CodeEditor::new("hello world");
         editor.set_hover_at(
             HoverInfo {
-                action: String::new(),
-                range: None,
                 contents: "x".into(),
+                ..HoverInfo::default()
             },
             TextPosition::new(0, 6),
         );
