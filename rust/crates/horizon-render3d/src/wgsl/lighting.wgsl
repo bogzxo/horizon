@@ -35,7 +35,7 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
-const TRIAL_CONE_SHADOW = 0.0;
+const TRIAL_CONE_SHADOW = 1.0;
 /// Over how much of the cosine that begins, so that the shade of small things has no hard end.
 const CONE_EDGE = 0.3;
 

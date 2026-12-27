@@ -537,7 +537,7 @@ pub static CONE_SHADOW: Switch = Switch::new(
     "cone_shadow",
     "Shadows of plates and cutlery under lamps for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
     [0.0, 1.0, 0.05],
-    0.0,
+    1.0,
     "TRIAL_CONE_SHADOW",
 );
 pub static FAR_OFFSET: Switch = Switch::new(
