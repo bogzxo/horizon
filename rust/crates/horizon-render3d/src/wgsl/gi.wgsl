@@ -34,7 +34,7 @@ const TRIAL_PROBE_FRONT = 0u;
 /// to a second wall that the places behind that wall weigh the most. Then those behind it choose, and a bright line runs along the edge.
 /// 1 goes by GTAO, and where there is none by the walls beside a surface. 2 goes by these in every view. With both the faces of probes go
 /// towards their probe. What they find stays in the room as light.
-const TRIAL_PROBE_OPEN = 0u;
+const TRIAL_PROBE_OPEN = 1u;
 /// Where `volume_light` was last asked for light, and the way the surface there faces without its bumps. That is 0 in the air, and
 /// wherever it doesn't matter who stands behind.
 struct Asked { at: vec3<f32>, way: vec3<f32> }
