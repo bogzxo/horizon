@@ -37,6 +37,7 @@ What a game or a program has to change when it takes a new version of the engine
 - Where a river falls down a step its water is flat and white.
 - At the very first start of a 3D scene the window can still freeze for a few seconds at a time, longer when the computer is busy with something else.
 - A very large level can still take a minute and many gigabytes of memory to load.
+- In a browser a landscape with many plants loads slowly. A small valley with a river took 24 seconds, and 48 while the computer was busy with something else.
 - A figure that falls forwards doesn't catch itself with its arms, light crates don't move when a figure bumps into them, and one that sprints still doesn't trip over a kerb reliably, although the reference says so about `can_trip`.
 
 ## Release 15, 26 December 2026
