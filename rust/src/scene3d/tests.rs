@@ -1356,7 +1356,8 @@ fn a_game_makes_its_first_step_behind_the_loading_picture() {
             let at = |engine: &mut GameEngine| engine.tick(frame).world3d.as_ref().unwrap().views[0].camera.position;
             let [seen, meant] = [at(&mut engine), at(&mut other)];
             assert_eq!(*steps.lock().unwrap(), (*others.lock().unwrap()).max(1), "frame {i} of {frame} s");
-            assert!((engine.total_time - other.total_time).abs() < 1e-5);
+            // Until the step that was made ahead is over, the clock stands at its end.
+            assert!((engine.total_time - other.total_time.max(1.0 / 60.0)).abs() < 1e-5, "frame {i} of {frame} s");
             // The other one slides to its place in the first steps.
             assert!(seen.x >= walked(1).x && (i < 5 || seen.distance(meant) < 1e-3), "frame {i} of {frame} s: {seen} and {meant}");
         }
@@ -1463,7 +1464,7 @@ fn a_cutscene_of_the_first_step_begins_once_the_loading_picture_is_gone() {
     async func begin() { await cutscene.play(this.flight(), skip: jump, letterbox: true); }
     async func flight() {
         await scene.Far.camera.show(fade: 500ms);
-        await wait(2s);
+        await 2s;
     }
 }"#;
     const SCENE: &str = "scene 3d
