@@ -2,8 +2,10 @@
 //! scene that goes on. All of these pictures have to be the one that the usual way draws from the start.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Quat, Vec3};
+use horizon_graphics::pipeline_store::compiled;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{RasterClass, primitives};
 
@@ -275,6 +277,15 @@ fn the_map_shows_which_tiles_wait() {
     });
 }
 
+/// Which of `count` things this run looks at. `HORIZON_PART=3/8` takes the third of eight parts, so that eight programs share a long
+/// list, and without it one program looks at all of them.
+fn part(count: usize) -> impl Iterator<Item = usize> {
+    let asked = std::env::var("HORIZON_PART").unwrap_or_else(|_| "1/1".into());
+    let numbers = asked.split_once('/').and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)));
+    let (part, parts) = numbers.filter(|(part, parts)| (1..=*parts).contains(part)).unwrap_or_else(|| panic!("HORIZON_PART={asked} isn't like 3/8"));
+    (part - 1..count).step_by(parts)
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn every_way_draws_the_picture_of_the_usual_one() {
@@ -289,9 +300,12 @@ fn every_way_draws_the_picture_of_the_usual_one() {
         let bright = usual.iter().filter(|pixel| pixel[1] > 100).count();
         assert!(bright > usual.len() / 2, "{bright} pixels of {} are lit", usual.len());
         let mut wrong = vec![];
-        for (way, most) in WAYS {
+        for (way, most) in part(WAYS.len()).map(|at| WAYS[at]) {
+            let (begun, before) = (Instant::now(), compiled());
             let off = apart(&usual, &shoot(way));
-            println!("{}: {way}: {:.3} of 255 in the mean, {:.3} % of the pixels by more than 2", rig.name, off[0], off[1]);
+            let [mean, many] = off;
+            let (took, made) = (begun.elapsed().as_secs_f32(), compiled() - before);
+            println!("{}: {way}: {mean:.3} of 255 in the mean, {many:.3} % of the pixels by more than 2, {took:.1} s and {made} pipelines", rig.name);
             if off[0] > most[0] || off[1] > most[1] {
                 wrong.push(way);
             }
