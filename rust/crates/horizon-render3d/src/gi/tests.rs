@@ -384,13 +384,14 @@ fn add(to: &mut TriMesh, b: &Block) {
 }
 
 /// Rooms with walls of 2 cm, and probes that stand close behind them in the light of noon. In a corner the place next to a surface may be
-/// one that nobody but those probes sees, and a bright line ran along the edge. So that place is looked for away from both walls, and with
-/// `probe_open=0` along the normal as before. The volume reaches so far past the walls that it doesn't fade within the room, as there the light outside would come in.
+/// one that nobody but those probes sees, and then a bright line runs along the edge. With `probe_open` that place is looked for away from
+/// both walls. It is off, because it leaves single bright pixels on the edges of a closed hall and takes a third of the light from a shelf
+/// below a small window. The volume reaches so far past the walls that it doesn't fade within the room, as there the light outside would come in.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_corner_takes_no_light_from_behind_its_walls() {
     Rig::each(module_path!(), "a_corner_takes_no_light_from_behind_its_walls", |rig| {
-        let ways = ["probe_open=0", "probe_front=1,probe_open=0", "", "probe_front=1", "probe_open=2"];
+        let ways = ["", "probe_front=1", "probe_open=1", "probe_front=1,probe_open=1", "probe_open=2"];
         let mut worst = [0.0f32; 5];
         for shift in [0.0, 0.1, 0.2] {
             let mut paper = noon();
@@ -1759,7 +1760,7 @@ fn sunlit_window_lights_a_room() {
 }
 
 /// Two chairs of thin laths before a window that reaches down to the floor. Next to a lath the most open way isn't along its normal, and
-/// what a place there gets may not be farther from the paper than with `probe_open=0`, or the corners cost the furniture its light.
+/// what a place there gets with `probe_open` may not be farther from the paper than without it, or the corners cost the furniture its light.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn chairs_beside_a_window_match_path_tracer() {
@@ -1797,7 +1798,7 @@ fn chairs_match(rig: &Rig, pane: Option<[Vec3; 2]>) {
     paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.5), Vec3::new(3.0, 3.2, 3.5))];
     let camera = looking(Vec3::new(-0.6, 1.35, -0.3), Vec3::new(0.1, 0.6, 1.8));
     let mut errors = vec![];
-    for (number, way) in ["probe_open=0", "", "probe_open=2"].into_iter().enumerate() {
+    for (number, way) in ["", "probe_open=1", "probe_open=2"].into_iter().enumerate() {
         crate::trial::set(way).unwrap();
         let mut stage = paper.stage(rig, camera);
         if let Some(pane) = pane {
