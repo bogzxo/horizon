@@ -1343,7 +1343,9 @@ fn the_far_wall_of_a_room_is_never_black() {
         let [low, high] = in_fields.iter().map(|now| beside(now)).fold([f32::INFINITY, 0.0], |[a, b], [c, d]| [a.min(c), b.max(d)]);
         let steps = in_fields.windows(2).map(step).fold(0.0, f32::max);
         println!("{:6} the fields have {low:.2} to {high:.2} of their light all the time, and go {steps:.2} of it in a frame at most", rig.name);
-        assert!(least.0 > end * 0.4, "{least:?} of {end}");
+        // Until its own light comes, after some 1,400 more faces, the far wall has an estimate of a third. In release 16 the cover of this
+        // test stayed for 700 faces longer, and the room had less of its light then.
+        assert!(least.0 > end * 0.3, "{least:?} of {end}");
         // On a screen a third of the light is nearly two thirds of the brightness, and a tenth of it is still a third. The cover of a
         // game stays for longer than this one, so more of the light is there when it comes off.
         assert!((0.3..1.5).contains(&(first / all)), "{first} of {all}");
@@ -1534,13 +1536,14 @@ fn a_room_seen_from_outside_is_lit_before_the_street() {
         bake(&rig, &mut stage);
         run(&rig, &mut stage, 40);
         let end = on(&stage);
-        let share = |now: &[f32]| now.iter().zip(&end).filter(|(now, end)| (0.9..1.1).contains(&(*now / *end))).count() as f32 / end.len() as f32;
+        // A field can be a little darker than all of them together, which have 0.92 on DX12 and 0.93 on Vulkan by then.
+        let share = |now: &[f32]| now.iter().zip(&end).filter(|(now, end)| (0.85..1.15).contains(&(*now / *end))).count() as f32 / end.len() as f32;
+        let of_all = |now: &[f32]| now.iter().sum::<f32>() / end.iter().sum::<f32>();
         for (faces, dark, now) in seen.iter().step_by(seen.len().div_ceil(12)) {
-            let of_all = now.iter().sum::<f32>() / end.iter().sum::<f32>();
-            println!("{:6} {faces} faces, {dark} probes dark: {of_all:.2} of the light in the room, {:.2} of its fields are right", rig.name, share(now));
+            println!("{:6} {faces} faces, {dark} probes dark: {:.2} of the light in the room, {:.2} of its fields are right", rig.name, of_all(now), share(now));
         }
-        // From then on nine of ten fields have nine tenths of their light.
-        let there = seen.iter().rev().take_while(|(.., now)| share(now) >= 0.9).last();
+        // From then on the room has nine tenths of its light, and nine of ten fields nearly as much of theirs.
+        let there = seen.iter().rev().take_while(|(.., now)| share(now) >= 0.9 && (0.9..1.1).contains(&of_all(now))).last();
         let first = seen.first().map_or(0, |(_, dark, _)| *dark);
         println!("{:6} the room is right after {:?} faces of {faces}, of {first} probes that were dark {:?} still are", rig.name, there.map(|there| there.0), there.map(|there| there.1));
         assert!(there.is_some_and(|(_, dark, _)| *dark > first / 4), "{:?} of {first}", there.map(|there| there.1));

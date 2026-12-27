@@ -24,10 +24,13 @@ fn crowded(rig: &Rig) -> RenderWorld3D {
     world
 }
 
-/// Draws until everything that the view needs is made, which happens beside the frames, and then until nothing moves any more.
+/// Draws until everything that the view needs is made, which happens beside the frames, and then until nothing moves any more. It
+/// begins with a cut, or the antialiasing would still have a third of what the view before showed.
 fn draw_all(shown: &mut Shown, rig: &Rig) {
     let started = std::time::Instant::now();
+    shown.world.views[0].cut = true;
     shown.draw(rig, 1);
+    shown.world.views[0].cut = false;
     while shown.render.is_making() {
         assert!(started.elapsed().as_secs() < 100, "{}: its pipelines are still being made", rig.name);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -84,18 +87,18 @@ fn every_view_shows_something_of_its_own() {
         assert!(image(DebugView::RoughnessMetallic).iter().filter(|[r, ..]| *r == 0).count() > 100_000);
         let gold = image(DebugView::RoughnessMetallic).iter().filter(|[_, _, metallic]| *metallic > 1000).count();
         assert!(gold > 1_000, "{}: {gold} pixels of metal", rig.name);
-        // Stone that is painted darker looks darker, and the light on it is the same.
+        // Stone that is painted darker looks darker, and the light on it is the same. The rock and the column are a tenth of the image.
         for material in shown.world.materials.iter_mut().filter(|material| material.shader_class == 0 && material.metallic == 0.0) {
             material.base_color[..3].iter_mut().for_each(|color| *color *= 0.3);
         }
         shown.world.material_versions = [2; 2];
         let [lit, lighting] = [DebugView::Lit, DebugView::Lighting].map(|view| {
             shown.world.views[0].debug = view;
-            shown.draw(&rig, FRAMES);
+            draw_all(&mut shown, &rig);
             apart(image(view), &shown.picture(&rig))
         });
         println!("{}: with darker stone the image is {lit:?} apart, and the lighting {lighting:?}", rig.name);
-        assert!(lit[1] > 40.0 && lighting[1] < 1.0);
+        assert!(lit[1] > 5.0 && lighting[1] < 1.0, "{}: {lit:?} and {lighting:?}", rig.name);
     });
 }
 
