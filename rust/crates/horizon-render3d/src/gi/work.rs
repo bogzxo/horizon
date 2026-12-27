@@ -84,6 +84,11 @@ const BEHIND_A_WINDOW: f32 = 0.35;
 const ROOMS_EVERY: u8 = 8;
 /// So many probes in the open have to be close to a dark one to say by how few of them see it that it stands in a room.
 const ENOUGH: u8 = 4;
+/// Whoever sees the sky in so much of the half above it stands in the open. Close to a high wall it is half, and beside a window of two
+/// metres a third.
+const IN_THE_OPEN: f32 = 0.45;
+/// A place that is seen by less than this part of those in the open around it stands in a room. Right behind a window it is up to two thirds.
+const IN_THE_STREET: f32 = 0.75;
 /// The light that arrives at the walls of a room beside what arrives at the probes in it. Those in the middle see more of the windows, and
 /// the corners get less.
 const AT_THE_WALLS: f32 = 0.8;
@@ -408,11 +413,24 @@ impl Outside {
             (self.near, self.see, self.light) = (self.near + 1, self.see + u8::from(sees), self.light + light);
         }
     }
-    /// Whether it stands in a room, and how much light there is outside. A street is seen by most of those in it, and a room through its
-    /// window by hardly any. `None` as long as too few have been asked.
+    /// Whether it stands in a room, and the light that it is thought to have. A street is seen by nearly all of those in it, a place right
+    /// behind a window by half of them, and the rest of the room by hardly any. `None` as long as too few have been asked.
     fn says(&self) -> Option<(bool, f32)> {
-        (self.near >= ENOUGH).then(|| (u32::from(self.see) * 4 < u32::from(self.near), self.light / f32::from(self.near)))
+        (self.near >= ENOUGH).then(|| (self.part() < IN_THE_STREET, self.light / f32::from(self.near) * self.comes_in()))
     }
+    fn part(&self) -> f32 {
+        f32::from(self.see) / f32::from(self.near.max(1))
+    }
+    /// The part of the light outside that gets to it.
+    fn comes_in(&self) -> f32 {
+        let seen = ((self.part() - 0.25) / (IN_THE_STREET - 0.25)).clamp(0.0, 1.0);
+        BEHIND_A_WINDOW + (1.0 - BEHIND_A_WINDOW) * seen
+    }
+}
+
+/// Whether the probe `index` stands under the open sky, as far as somebody knows.
+fn is_in_the_open(far: &[Far], index: u32) -> bool {
+    far.get(index as usize).is_some_and(|far| Tiles::sky(far) >= IN_THE_OPEN)
 }
 
 /// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
@@ -2119,7 +2137,7 @@ impl Work {
             let light = self.seen.factors.sum(&probe.light) + probe.misses;
             let in_room = Tiles::closed(far) >= CLOSED;
             let own_cell = IVec3::from(grid.cell(index).map(|c| c as i32));
-            let says = !probe.said && !in_room;
+            let says = !probe.said && is_in_the_open(&self.far, index);
             for beside in grid.near(index, TELLS).filter(is_dark) {
                 let sees = self.see_each_other(grid, index, beside);
                 if says {
@@ -2141,12 +2159,14 @@ impl Work {
         said.into_iter().for_each(|(index, sees, light)| self.probes[index as usize].outside.add(sees, light));
         let most = self.most;
         told.retain(|index, heard| {
+            // Who tells it may stand in the street and see it through a window, or in the same room.
+            let is_beside = self.probes.get(heard.by as usize).is_some_and(|by| by.behind);
+            let is_outside = is_in_the_open(&self.far, heard.by);
             let probe = &mut self.probes[*index as usize];
-            // One in the street sees it through a window.
-            let through = !heard.in_room && probe.outside.says().is_some_and(|(in_room, _)| in_room);
-            let guess = guess_of(heard.light * if through { BEHIND_A_WINDOW } else { 1.0 });
+            let through = is_outside && probe.outside.says().is_some_and(|(in_room, _)| in_room);
+            let guess = guess_of(heard.light * if through { probe.outside.comes_in() } else { 1.0 });
             let is_other = probe.is_thought(guess, heard.in_room || through, most);
-            (probe.hears, probe.thought, probe.behind) = (*heard, false, probe.behind || through);
+            (probe.hears, probe.thought, probe.behind) = (*heard, false, through || is_beside && !is_outside);
             is_other
         });
         self.going_over.extend(told.into_keys());
@@ -2181,9 +2201,9 @@ impl Work {
         // and the street before its windows must not become as dark as that.
         let known = |probe: &Probe| {
             if probe.is_dark() {
-                let outside = || probe.outside.says().map(|(in_room, light)| (in_room, light * if in_room { BEHIND_A_WINDOW } else { 1.0 }));
-                let told = probe.told && !probe.thought && probe.hears.in_room;
-                return if told { Some((probe.behind, probe.hears.light)) } else { outside() };
+                // Whoever is in the same room knows best. In a cellar that is not the bright hall above it.
+                let is_told = probe.told && !probe.thought && probe.hears.in_room && !is_in_the_open(&self.far, probe.hears.by);
+                return if is_told { Some((probe.behind, probe.hears.light)) } else { probe.outside.says() };
             }
             (probe.lit && probe.counts).then(|| (probe.behind, self.seen.factors.sum(&probe.light) + probe.misses))
         };
@@ -3120,10 +3140,13 @@ mod tests {
         (0..3).for_each(|_| outside.add(false, 900.0));
         assert_eq!(outside.says(), None);
         outside.add(true, 1_300.0);
-        // One of four may be a corner in the street.
+        assert_eq!(outside.says(), Some((true, 1_000.0 * BEHIND_A_WINDOW)));
+        // Right behind the window it is seen by more of them, and has more of their light.
+        (0..4).for_each(|_| outside.add(true, 1_000.0));
+        assert!(outside.says().is_some_and(|(in_room, light)| in_room && (600.0..1_000.0).contains(&light)), "{outside:?}");
+        // At a corner in the street a few don't see it.
+        (0..8).for_each(|_| outside.add(true, 1_000.0));
         assert_eq!(outside.says(), Some((false, 1_000.0)));
-        outside.add(false, 1_000.0);
-        assert_eq!(outside.says(), Some((true, 1_000.0)));
     }
 
     #[test]
