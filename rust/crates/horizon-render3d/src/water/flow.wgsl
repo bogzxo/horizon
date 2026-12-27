@@ -135,8 +135,8 @@ fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
 /// which went with it would be drawn out into long strokes.
 const FOAM_CARRIED = 2.2;
 
-/// How much of the river is white here, from 0 to 1. Foam lies in patches with holes. Where there is less of it the holes grow, until
-/// only a net of threads is left.
+/// How much of the river is white here, from 0 to 1. Foam lies in patches with holes. Where there is less of it the holes grow, and
+/// farther down only flecks are left, each in the middle of a patch.
 fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     let white = max(r.white, 0.8 * wake_at(w, r, p, wide));
     if white <= 0.02 { return 0.0; }
@@ -157,10 +157,14 @@ fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     let even = 1.0 / sqrt(evens);
     // How much of the water is under foam around here. The middle of a patch has the most.
     // Little of it is gone sooner than much of it, so it thins out within a few metres of the foot of a fall.
-    let covered = clamp(white * sqrt(white) * (1.0 + 0.9 * patches * even * (1.0 - 0.6 * white)), 0.0, 1.0);
-    // 1 on the threads and 0 in the middle of a hole, and about as often one value as another.
+    let few = 1.0 - smoothstep(0.15, 0.75, white);
+    let dense = white * sqrt(white) * (1.0 + 0.9 * patches * even * (1.0 - 0.6 * white));
+    let gathered = 1.7 * white * smoothstep(-0.3, 0.5, patches * even);
+    let covered = clamp(mix(dense, gathered, few), 0.0, 1.0);
+    // 1 on the threads of a net and 0 in the middle of its holes, or 1 in the middle of a fleck. Each value comes about as often as another.
     let thread = 1.0 - tanh(abs(holes) * even * 2.1);
-    let torn = smoothstep(-0.16, 0.16, thread - (1.0 - covered)) * smoothstep(0.02, 0.12, covered);
+    let fleck = 0.5 + 0.5 * tanh(holes * even * 2.2);
+    let torn = smoothstep(-0.13, 0.13, mix(thread, fleck, 0.7 * few) - (1.0 - covered)) * smoothstep(0.02, 0.12, covered);
     // From afar one sees no holes, but how much there is.
     return mix(torn, covered * covered, smoothstep(0.08, 0.4, wide));
 }

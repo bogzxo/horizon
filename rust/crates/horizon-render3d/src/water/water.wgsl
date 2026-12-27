@@ -29,6 +29,9 @@ const FOAM_WASHED = 0.2;
 const FOAM_WHITE = 0.55;
 /// The share of the sun behind the white water of a fall that comes through it.
 const GOES_THROUGH = 0.3;
+/// Metres over which a shadow on a fall gets lighter, and the share of light that the ground before it sends back.
+const SHADOW_SOFT = 0.35;
+const GROUND_SENDS = 0.25;
 /// Whether any of the waters may be a river. A scene with lakes alone has a pipeline without them.
 override RIVERS: bool = true;
 /// Steps of a ray that a river mirrors. It lies among plants, where rays go slowly, and its ripples hide what is missing.
@@ -416,15 +419,17 @@ fn mirrored_by(n_v: f32, index: f32) -> f32 {
     return clamp(0.5 * a * a * (1.0 + b * b), 0.0, 1.0);
 }
 
-struct OnWater { from_sun: vec3<f32>, from_above: vec3<f32> }
+/// `open` is what comes from the sun where nothing stands in its way.
+struct OnWater { from_sun: vec3<f32>, from_above: vec3<f32>, open: vec3<f32> }
 
 /// The light on the water at `p`: the sun with one read of its shadow, and what comes from above.
 fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
     let up = vec3<f32>(0.0, 1.0, 0.0);
-    var light = OnWater(vec3<f32>(0.0), environment.ambient * PI);
+    var light = OnWater(vec3<f32>(0.0), environment.ambient * PI, vec3<f32>(0.0));
     let sun_down = max(-environment.sun_direction.y, 0.0);
     if any(sky_light.sun > vec3<f32>(0.0)) && sun_down > 0.0 {
-        light.from_sun = sky_light.sun * sun_down * sun_past_clouds(p, -environment.sun_direction);
+        light.open = sky_light.sun * sun_down * sun_past_clouds(p, -environment.sun_direction);
+        light.from_sun = light.open;
         if (environment.flags & SUN_SHADOWS) != 0u { light.from_sun *= select(0.0, 1.0, sun_lit(p, up)); }
     }
     if inputs.gi != GI_OFF {
@@ -557,10 +562,19 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var mirrors = returned(vec3<f32>(F0), table).x;
     if is_below { mirrors = mirrored_by(n_v, 1.0 / INDEX); }
 
-    let on_water = light_on(pixel, p);
+    // Light goes to and fro in white water that falls, so a shadow on it has a soft edge. Each frame looks from another place around, and
+    // the antialiasing takes their mean.
+    var lit_at = p;
+    if RIVERS && reach.fall > 0.0 {
+        let around = SHADOW_SOFT * reach.fall * sqrt(noise.y) * vec2<f32>(cos(6.2831853 * noise.x), sin(6.2831853 * noise.x));
+        let down = normalize(vec3<f32>(reach.along.x, reach.slope, reach.along.y));
+        lit_at += vec3<f32>(-reach.along.y, 0.0, reach.along.x) * around.x + down * around.y;
+    }
+    let on_water = light_on(pixel, lit_at);
     let from_sun = on_water.from_sun;
-    // Half of what a wall sees is the ground.
-    let from_above = on_water.from_above * (0.5 + 0.5 * faces.y);
+    // Half of what a wall sees is the ground, which sends back some of what falls on it.
+    let from_below = (on_water.open + on_water.from_above) * GROUND_SENDS;
+    let from_above = on_water.from_above * (0.5 + 0.5 * faces.y) + from_below * (0.5 - 0.5 * faces.y);
     let on_it = from_sun + from_above;
 
     var seen = vec3<f32>(0.0);
@@ -640,7 +654,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     lit.reflected = vec3<f32>(mirrors);
     lit.boost = vec3<f32>(mirrors / (F0 * table.x + table.y));
     lit.diffuse = vec3<f32>(white * (1.0 - mirrors));
-    let point = Point(p, to_eye, lit, roughness, 0.0, 1.0, false, vec3<f32>(0.0));
+    let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, vec3<f32>(0.0));
 
     let through = (1.0 - mirrors) * (1.0 - foam);
     var fog = vec4<f32>(0.0);
