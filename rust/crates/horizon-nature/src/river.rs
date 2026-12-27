@@ -537,6 +537,7 @@ mod tests {
         // Without any friction it would come down with 8.3 m/s.
         assert!((1.4..1.6).contains(&runs(9.0)) && (5.0..8.3).contains(&runs(12.0)), "{} and {}", runs(9.0), runs(12.0));
         assert!(runs(13.0) < runs(12.0) && runs(16.0) < 3.0 && (1.4..1.6).contains(&runs(25.0)), "{} {} {}", runs(13.0), runs(16.0), runs(25.0));
+        assert!(river.windows(2).all(|pair| pair[1].middle.y <= pair[0].middle.y), "water flows up");
         // One sees the bend at its top.
         let steep = river.windows(2).filter(|pair| pair[0].middle.y - pair[1].middle.y > 0.45);
         assert!(steep.clone().count() == 0, "{:?}", steep.collect::<Vec<_>>());

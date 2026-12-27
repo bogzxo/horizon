@@ -188,9 +188,10 @@ impl Line {
             for piece in 1..=pieces {
                 let part = piece as f32 / pieces as f32;
                 let mut at = if piece == pieces { to } else { curve([before, from, to, after], part) };
-                // It would swing past them, and water doesn't flow up.
-                at.y = at.y.clamp(from.y.min(to.y), from.y.max(to.y));
-                let gone = cuts[cuts.len() - 1].gone + cuts[cuts.len() - 1].at.distance(at);
+                // It would swing past them and come back, and water doesn't flow up.
+                let last = cuts[cuts.len() - 1];
+                at.y = at.y.clamp(last.at.y.min(to.y), last.at.y.max(to.y));
+                let gone = last.gone + last.at.distance(at);
                 let half = wide + (next - wide) * part * part * (3.0 - 2.0 * part);
                 cuts.push(Cut { at, along: Vec2::ZERO, half, gone });
             }
