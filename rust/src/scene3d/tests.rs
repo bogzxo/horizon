@@ -1358,8 +1358,8 @@ fn a_game_makes_its_first_step_behind_the_loading_picture() {
             assert_eq!(*steps.lock().unwrap(), (*others.lock().unwrap()).max(1), "frame {i} of {frame} s");
             // Until the step that was made ahead is over, the clock stands at its end.
             assert!((engine.total_time - other.total_time.max(1.0 / 60.0)).abs() < 1e-5, "frame {i} of {frame} s");
-            // The other one slides to its place in the first steps.
-            assert!(seen.x >= walked(1).x && (i < 5 || seen.distance(meant) < 1e-3), "frame {i} of {frame} s: {seen} and {meant}");
+            // The other one slides to its place in the first steps. This one may be off by what a float rounds.
+            assert!(seen.x > walked(1).x - 1e-3 && (i < 5 || seen.distance(meant) < 1e-3), "frame {i} of {frame} s: {seen} and {meant}");
         }
     }
 
@@ -1531,8 +1531,11 @@ entity Far { position: (40, 4, 0), Camera3D camera { active: false } }";
     assert_eq!(engine.scenes.world().unwrap().resources.get::<horizon_camera::Letterbox>().map(|bars| bars.share), seen(&mut other).0);
     for i in 0..60 {
         let [(bars, at), (meant, there)] = [seen(&mut engine), seen(&mut other)];
-        assert!(bars.is_some() && bars == meant && at.distance(there) < 1e-3, "frame {i}: {bars:?} and {meant:?}, seen from {at} and {there}");
+        assert!(bars == meant && at.distance(there) < 1e-3, "frame {i}: {bars:?} and {meant:?}, seen from {at} and {there}");
     }
+    // The bars come some steps after the script asked, so only the end shows that the cutscene played.
+    let (bars, at) = seen(&mut engine);
+    assert!(bars == Some([1.0, 1.0]) && at.distance(Vec3::new(40.0, 4.0, 0.0)) < 0.5, "{bars:?}, seen from {at}");
 }
 
 /// A floor with grass on it.
