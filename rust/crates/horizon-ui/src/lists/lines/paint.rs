@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_syntax::SyntaxKind;
 
@@ -11,13 +11,24 @@ use super::{LineList, LineSign, ListLine};
 use crate::look::{
     Face, Ink, State, Variant, control, corner, height, icon, line, parts, space, text,
 };
-use crate::theme::{READABLE_CONTRAST, composite, ensure_contrast};
+use crate::theme::{READABLE_CONTRAST, Tone, composite, ensure_contrast};
 use crate::{Paint, Theme, Widget};
 
 /// How much of the accent lies behind the marked part of a line of code.
 const MARKED: f32 = 0.28;
 /// How much of its color lies behind a label.
 const LABEL: f32 = 0.2;
+/// How much of the ink lies on a line under the pointer that has a ground of its own already.
+const OVER: f32 = 0.045;
+
+fn paint_dot(canvas: &mut Canvas, middle: Vec2, ink: Color, is_filled: bool) {
+    if is_filled {
+        canvas.circle(middle, control::POINT, ink);
+    } else {
+        let ring = Rect::from_center_size(middle, Vec2::splat(control::POINT * 2.0));
+        canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
+    }
+}
 
 /// The part of a long line of code that fits into `room` with its marked part, and where that part is now.
 fn near(font: &Font, code: &str, marked: &Range<usize>, room: f32) -> (String, Range<usize>) {
@@ -111,30 +122,31 @@ impl LineList {
             parts::rule(canvas, t, drawn.bounds.x, y, drawn.bounds.width);
         }
         let is_over = drawn.over == Some(at);
-        let is_chosen = self.chosen == Some(at);
-        parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
-        let ink = match (is_chosen, line.is_quiet) {
-            (true, _) => t.chosen_ink(),
-            (false, true) => t.quiet(),
-            (false, false) => t.ink(),
+        if self.is_wide {
+            self.paint_wide_ground(canvas, drawn, at, place);
+        } else {
+            parts::row(canvas, t, place, self.is_chosen(at), if is_over { 1.0 } else { 0.0 });
+        }
+        // Where the whole width says it, the words keep their colors.
+        let is_chosen = self.is_chosen(at) && !self.is_wide;
+        let ink = match (is_chosen, line.is_quiet, line.tone) {
+            (true, ..) => t.chosen_ink(),
+            (false, true, _) => t.quiet(),
+            (false, false, Tone::Neutral) => t.ink(),
+            (false, false, tone) => t.ink_of(tone),
         };
-        let mut x = line.from(place);
-        let before = Rect::new(x, place.y, icon::ARROW, place.height);
+        let row = line.first_row(place);
+        let mut x = self.from(line, place);
+        let before = Rect::new(x, row.y, icon::ARROW, row.height);
         if let Some(is_open) = line.opens {
             parts::fold(canvas, t, before, is_open);
         } else if let Some((tone, is_filled)) = line.point {
-            let (ink, middle) = (t.ink_of(tone), before.center());
-            if is_filled {
-                canvas.circle(middle, control::POINT, ink);
-            } else {
-                let ring = Rect::from_center_size(middle, Vec2::splat(control::POINT * 2.0));
-                canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
-            }
+            paint_dot(canvas, before.center(), t.ink_of(tone), is_filled);
         }
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        let area = Rect::new(x, place.y, icon::USUAL, place.height);
+        let area = Rect::new(x, row.y, icon::USUAL, row.height);
         match line.sign {
             Some(LineSign::Icon(sign, by)) => {
                 let ink = if by == Ink::Code(SyntaxKind::Name) {
@@ -146,6 +158,10 @@ impl LineList {
             }
             Some(LineSign::File(kind)) => {
                 kind.paint(canvas, area, icon::USUAL, kind.color(t));
+            }
+            Some(LineSign::Dot(tone, is_filled)) => {
+                let middle = Vec2::new(area.x + control::POINT, area.center().y);
+                paint_dot(canvas, middle, t.ink_of(tone), is_filled);
             }
             None => {}
         }
@@ -170,8 +186,26 @@ impl LineList {
             if !is_lit || (line.tools.is_empty() && self.offers.is_none()) {
                 self.paint_said(canvas, drawn, line, &mut room, is_chosen);
             }
-            let end = parts::word(canvas, font, room, &line.name, text::NAME, ink);
+            let end = parts::word(canvas, Self::font_of(line, font), room, &line.name, text::NAME, ink);
             Self::paint_note(canvas, drawn, line, room, end);
+        }
+        if let Some(below) = &line.below {
+            let ink = if is_chosen { ink } else { t.quiet() };
+            parts::word(canvas, font, self.second_row(line, place), below, text::SIDE, ink);
+        }
+    }
+
+    /// The ground of a line that goes from edge to edge.
+    fn paint_wide_ground(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, at: usize, place: Rect) {
+        let t = drawn.t;
+        let ground = Rect::new(drawn.bounds.x, place.y, drawn.bounds.width, place.height);
+        if drawn.over == Some(at) || self.lines[at].is_inner {
+            canvas.fill_rect(ground, t.card());
+        }
+        if self.is_chosen(at) {
+            canvas.fill_rect(ground, t.chosen());
+        } else if drawn.over == Some(at) && self.lines[at].is_inner {
+            canvas.fill_rect(ground, t.ink().with_alpha(OVER));
         }
     }
 
@@ -246,10 +280,12 @@ impl LineList {
             .map(|(said, _)| font.measure(said, text::SIDE).x + space::TIGHT)
             .sum();
         // A name is worth more than what is said of it. Of a line of code there is mostly enough to see either way.
+        // With a second row there is always something to read, so there the name gives way.
         let has_room = line.is_code
+            || line.below.is_some()
             || font.measure(&line.name, text::NAME).x + space::GAP + wide <= room.width;
         for (said, tone) in line.says.iter().rev().filter(|_| has_room) {
-            let ink = if is_chosen && *tone == crate::theme::Tone::Neutral {
+            let ink = if is_chosen && *tone == Tone::Neutral {
                 t.chosen_ink()
             } else {
                 t.ink_of(*tone)
@@ -257,20 +293,17 @@ impl LineList {
             let from = parts::word_at_end(canvas, font, *room, said, text::SIDE, ink);
             room.width = (from - space::TIGHT - room.x).max(0.0);
         }
+        if line.below.is_some() && !line.says.is_empty() {
+            room.width = (room.width - space::TIGHT).max(0.0);
+        }
     }
 
     fn paint_note(canvas: &mut Canvas, drawn: &Drawn<'_>, line: &ListLine, room: Rect, end: f32) {
         let x = end + space::GAP;
         if !line.note.is_empty() && x + icon::USUAL < room.right() {
             let place = Rect::new(x, room.y, room.right() - space::TIGHT - x, room.height);
-            parts::word(
-                canvas,
-                drawn.font,
-                place,
-                &line.note,
-                text::SIDE,
-                drawn.t.quiet(),
-            );
+            let ink = drawn.t.ink_of(line.note_tone);
+            parts::word(canvas, drawn.font, place, &line.note, text::SIDE, ink);
         }
     }
 
@@ -280,7 +313,7 @@ impl LineList {
         drawn: &Drawn<'_>,
         line: &ListLine,
         room: Rect,
-        ink: horizon_core::Color,
+        ink: Color,
     ) {
         let Some(value) = &line.value else { return };
         let (font, t) = (drawn.font, drawn.t);
@@ -313,7 +346,7 @@ impl LineList {
         t: &Theme,
         line: &ListLine,
         mut room: Rect,
-        ink: horizon_core::Color,
+        ink: Color,
     ) {
         room.width = (room.width - space::TIGHT).max(0.0);
         let (code, marked) = near(&self.code, &line.name, &line.marked, room.width);

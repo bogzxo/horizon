@@ -178,6 +178,7 @@ impl ContextPopup {
                     dot: None,
                     label: &entry.label,
                     keys: entry.shortcut.as_deref().unwrap_or_default(),
+                    why: "",
                     opens: false,
                     is_enabled: entry.enabled,
                     is_risky: entry.danger,
@@ -368,6 +369,8 @@ struct MenuRow<'a> {
     dot: Option<([u8; 3], bool)>,
     label: &'a str,
     keys: &'a str,
+    /// In place of the keys, why it is off.
+    why: &'a str,
     opens: bool,
     is_enabled: bool,
     /// It destroys something.
@@ -401,6 +404,9 @@ impl MenuRow<'_> {
         if self.opens {
             end -= icon::ARROW;
             parts::sign(c, Rect::new(end, row.y, icon::ARROW, row.height), Icon::RIGHT, icon::ARROW, quiet);
+        } else if !self.why.is_empty() {
+            let place = Rect::new(row.x, row.y, end - row.x, row.height);
+            end = parts::word_at_end(c, font, place, self.why, text::SIDE, t.quiet());
         } else if !self.keys.is_empty() {
             end = parts::keys(c, font, t, end, row.center().y, self.keys).x;
         }
@@ -436,6 +442,7 @@ fn draw_menu_rows(
             dot: item.dot.map(|color| (color, item.checked)),
             label: &menu_text(&item.label),
             keys: &crate::display::shortcut_shown(&item.shortcut, cfg!(target_os = "macos")),
+            why: if keyed == Some(i) && !item.enabled { &item.why } else { "" },
             opens: item.submenu.is_some(),
             is_enabled: item.enabled,
             is_risky: item.is_destructive,
@@ -921,12 +928,12 @@ impl MenuBar {
             let label = menu_text(&item.label);
             let sc_w = if item.submenu.is_some() {
                 SUBMENU_GAP + icon::ARROW + ROW_PAD
-            } else if !item.shortcut.is_empty() {
-                SHORTCUT_GAP
-                    + ROW_PAD
-                    + measure_shortcut_width(&self.popup_font, &item.shortcut, font_px)
             } else {
-                ROW_PAD
+                // The menu doesn't become wider when the reason comes up.
+                let keys = measure_shortcut_width(&self.popup_font, &item.shortcut, font_px);
+                let why = self.popup_font.measure(&item.why, text::SIDE).x;
+                let more = keys.max(why);
+                ROW_PAD + if more > 0.0 { SHORTCUT_GAP + more } else { 0.0 }
             };
             w = w.max(self.popup_font.measure(&label, font_px).x + extra_left + sc_w);
             h += row_h;

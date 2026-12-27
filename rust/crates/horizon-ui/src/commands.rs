@@ -605,6 +605,8 @@ pub struct MenuItemModel {
     /// A dot of this color in place of an icon, for a menu of colors. A ring around it says that it is on.
     pub dot: Option<[u8; 3]>,
     pub enabled: bool,
+    /// Why it can't be picked, in a word or two. It stands where the keys were, while the pointer or the keyboard is on it.
+    pub why: String,
     pub checked: bool,
     pub visible: bool,
     pub is_separator: bool,
@@ -622,6 +624,12 @@ impl MenuItemModel {
             visible: true,
             ..Self::default()
         }
+    }
+
+    /// It stays at its place and can't be picked, because of `why`.
+    pub fn turn_off(&mut self, why: impl Into<String>) {
+        self.enabled = false;
+        self.why = why.into();
     }
 
     pub fn separator() -> Self {
@@ -955,6 +963,7 @@ impl CommandRegistry {
             is_destructive: destructive,
             palette_only: false,
             submenu: None,
+            why: String::new(),
         };
         self.group_mut(where_path)?.push(item);
         self.next_id += 1;
