@@ -2,6 +2,15 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 17
+
+### New
+
+- **A meadow isn't the same everywhere.** With `patch_size` a `PlantField3D` has patches of tall green grass and shorter, drier grass between them. `patch_height` and `patch_color` say how much.
+- **Plants stand in groups.** `patch_size` of a `PlantKind3D` is how far one group is from the next, and `patch_cover` how much of the ground lies in them.
+- **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
+- **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
+
 ## Release 16, 27 December 2026
 
 ### What a game has to change

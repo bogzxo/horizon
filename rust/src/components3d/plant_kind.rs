@@ -31,10 +31,16 @@ pub struct PlantKind3D {
     pub scale_spread: f32,
     /// None grow on ground that is steeper, in degrees.
     pub slope_limit: f32,
+    /// None grow on ground that is flatter, in degrees. For stones and dry grass on a slope.
+    pub slope_min: f32,
     /// How far they lean at most, in degrees, each to a side of its own.
     pub random_tilt: f32,
     /// Metres that they stand above the ground. Below 0 they are in it.
     pub ground_offset: f32,
+    /// Metres from one group of them to the next. 0 spreads them evenly. Each kind has groups in other places.
+    pub patch_size: f32,
+    /// How much of the ground lies in these groups, from 0 to 1. `weight` counts inside of them.
+    pub patch_cover: f32,
     /// Metres from the camera after which none are left. Some of them end before that, so there is no line.
     pub draw_distance: f32,
     /// How they move in the wind.
@@ -58,8 +64,11 @@ impl Default for PlantKind3D {
             scale: 1.0,
             scale_spread: 0.25,
             slope_limit: 40.0,
+            slope_min: 0.0,
             random_tilt: 8.0,
             ground_offset: 0.0,
+            patch_size: 0.0,
+            patch_cover: 0.4,
             draw_distance: 60.0,
             wind: WindKind3D::None,
             cast_shadows: true,
@@ -198,6 +207,8 @@ impl Grown {
         let block = (BLOCK / look.weight.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
         let paint = PlantPaint::read(&look.painted).unwrap_or_default();
         let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
+        let most = look.slope_min.clamp(0.0, 90.0).to_radians().cos() + 1e-4;
+        let groups = Groups::new(look, seed);
         // They are counted from the middle, so they stay where they are when the field gets larger.
         let half = (whole * 0.5 / spacing).ceil().as_ivec2();
         let mut found = Vec::new();
@@ -207,13 +218,13 @@ impl Grown {
                 let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * spacing;
                 // The cells of the paint would be seen otherwise.
                 let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 0.4).unwrap_or(look.density);
-                let much = there.clamp(0.0, 1.0) * look.weight.min(1.0);
+                let much = there.clamp(0.0, 1.0) * look.weight.min(1.0) * groups.at(from_middle);
                 let [chance, turn, lean, way] = chances(x, z, seed ^ 0x5bd1_e995);
                 if chance >= much * MOST_AMOUNT {
                     continue;
                 }
                 let Some((height, up, layer)) = self.stand(middle + from_middle) else { continue };
-                if up < least || chance >= much * layer * MOST_AMOUNT {
+                if up < least || up > most || chance >= much * layer * MOST_AMOUNT {
                     continue;
                 }
                 let need = chance / (much * layer);
@@ -297,6 +308,51 @@ impl Grown {
         let layer = if self.shares.is_empty() { 1.0 } else { mixed(corners.map(|index| self.shares[index])) };
         Some((mixed(heights), up, layer))
     }
+}
+
+/// Where the plants of a kind stand together, see `PlantKind3D::patch_size`.
+struct Groups {
+    /// Of them to a metre, or 0 if the plants are spread evenly.
+    often: f32,
+    /// What the noise has to reach for the middle of the edge of a group.
+    limit: f32,
+    seed: u32,
+}
+
+impl Groups {
+    /// How far the noise is from its mean on average, as a standard deviation.
+    const SPREAD: f32 = 0.165;
+    /// Half of the edge in which a group gets thinner, in the same measure as the noise.
+    const EDGE: f32 = 0.06;
+
+    fn new(look: &PlantKind3D, seed: u32) -> Self {
+        let often = if look.patch_size > 0.0 && look.patch_cover < 1.0 { 1.0 / look.patch_size.max(0.1) } else { 0.0 };
+        // So much of a normal distribution lies above the limit. The logistic one is close enough to it.
+        let cover = look.patch_cover.clamp(0.01, 0.99);
+        Self { often, limit: 0.5 + Self::SPREAD * ((1.0 - cover) / cover).ln() / 1.702, seed: seed ^ 0x2545_f491 }
+    }
+
+    /// How much of the plants is left at a place that is counted from the middle of the field, from 0 between the groups to 1.
+    fn at(&self, place: Vec2) -> f32 {
+        if self.often <= 0.0 {
+            return 1.0;
+        }
+        let at = place * self.often;
+        let noise = 0.7 * noise(at, self.seed) + 0.3 * noise(at * 2.7 + 11.0, self.seed ^ 0x9e37_79b9);
+        let part = ((noise - self.limit) / (2.0 * Self::EDGE) + 0.5).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    }
+}
+
+/// Even noise between 0 and 1, by a random number for each whole place.
+fn noise(at: Vec2, seed: u32) -> f32 {
+    let cell = at.floor();
+    let part = at - cell;
+    let part = part * part * (3.0 - 2.0 * part);
+    let cell = cell.as_ivec2();
+    let corner = |x: i32, z: i32| chances(cell.x + x, cell.y + z, seed)[0];
+    let (near, far) = (corner(0, 0) + (corner(1, 0) - corner(0, 0)) * part.x, corner(0, 1) + (corner(1, 1) - corner(0, 1)) * part.x);
+    near + (far - near) * part.y
 }
 
 /// Four numbers from 0 to 1 that only depend on these, by pcg4d of Jarzynski and Olano, 2020.
