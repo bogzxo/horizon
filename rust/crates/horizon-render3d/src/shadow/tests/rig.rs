@@ -507,7 +507,7 @@ impl Rig {
         hidden
     }
 
-    /// Says which level of the sun answers around a point the last camera sees, the coarsest of those the filter reads.
+    /// Says which level of the sun answers around a point the last camera sees, the coarsest of those the filter may read.
     /// `first` is the level a pixel there asks for. Fails when none answers.
     pub fn levels_that_answer(&self) -> impl Fn(Vec3, usize) -> usize {
         let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
@@ -520,23 +520,29 @@ impl Rig {
         // the reach covers more than an eighth of the ring.
         let ring: [Vec3; 8] = std::array::from_fn(|step| Quat::from_axis_angle(sun, step as f32 * FRAC_PI_4) * side);
         move |position, first| {
-            let level_at = |position: Vec3| {
-                let answers = |level: &usize| {
-                    let view = clip.view(*level);
-                    let at = view.view_proj * (position.as_dvec3() - view.origin).as_vec3().extend(1.0);
-                    let page = [at.x, -at.y].map(|v| ((v * 0.5 + 0.5) * PAGES as f32).floor());
-                    if page.iter().any(|v| *v < 0.0 || *v >= PAGES as f32) {
-                        return false;
-                    }
-                    let [x, y] = [0, 1].map(|side| (page[side] as u32 + view.wrap[side]) % PAGES as u32);
-                    table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0
-                };
-                (first..LEVELS).find(answers).unwrap_or_else(|| panic!("no level answers at {position}"))
+            let has_page = |level: usize, position: Vec3| {
+                let view = clip.view(level);
+                let at = view.view_proj * (position.as_dvec3() - view.origin).as_vec3().extend(1.0);
+                let page = [at.x, -at.y].map(|v| ((v * 0.5 + 0.5) * PAGES as f32).floor());
+                if page.iter().any(|v| *v < 0.0 || *v >= PAGES as f32) {
+                    return false;
+                }
+                let [x, y] = [0, 1].map(|side| (page[side] as u32 + view.wrap[side]) % PAGES as u32);
+                table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0
             };
             // The point is moved off its surface by one and a half texels, and the filter is as wide.
-            let middle = level_at(position);
-            let reach = 2.0 * 3.0 * clip.view(middle).texel as f32;
-            ring.iter().map(|way| level_at(position + *way * reach)).fold(middle, usize::max)
+            let around = |level: usize| {
+                let reach = 2.0 * 3.0 * clip.view(level).texel as f32;
+                [Vec3::ZERO].into_iter().chain(ring).map(move |way| position + way * reach)
+            };
+            for place in around(first) {
+                assert!((first..LEVELS).any(|level| has_page(level, place)), "no level answers at {place}");
+            }
+            // Those are texels of the level that is read, so each level is read a little elsewhere. Beside the edge of a page one
+            // level may lack what is on this side and the next one what is on the other, and then neither of them answers. Only a
+            // level that has all of it surely does.
+            let sure = |level: &usize| around(*level).all(|place| has_page(*level, place));
+            (first..LEVELS).find(sure).unwrap_or(LEVELS - 1)
         }
     }
 

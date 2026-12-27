@@ -703,7 +703,6 @@ fn a_jumping_sun_leaves_no_holes() {
             let limit = if by_work { rig.pairs() / 3 } else { rig.drawn() / 3 };
             let settings = &mut rig.world.views[0].settings;
             *(if by_work { &mut settings.shadow_work_limit } else { &mut settings.shadow_page_limit }) = limit;
-            let mut wrong = [0; 2];
             let (most, frames) = jump_and_wait(&mut rig, |rig, frame| {
                 if frame % 10 >= 8 {
                     let level_at = rig.levels_that_answer();
@@ -718,17 +717,13 @@ fn a_jumping_sun_leaves_no_holes() {
                         texel * if level < 7 { 4.0 } else { 4.0 + 4.0 * 0.7 }
                     };
                     // Where only coarse levels answer, few places are so deep in a shadow that it is sure to be there.
-                    let now = wrong_receivers(rig, None, margin, 2_000, 30, &format!("jump {frame}"));
-                    wrong = [wrong[0] + now[0], wrong[1] + now[1]];
+                    let wrong = wrong_receivers(rig, None, margin, 2_000, 30, &format!("jump {frame}"));
+                    assert_eq!(wrong, [0, 0], "{name}, jump {frame}");
                     println!("{name}: level {} was the coarsest that answered", coarsest.get());
                 }
             });
             println!("{name}: limit {limit}, at most {most} pages hidden, all there {frames} frames after the last jump");
             assert!(most > 0, "{name}: the limit made nothing wait");
-            // In 2 of 75 runs a few points close together had a wrong answer in one of the jumps, and nobody knows why yet. No
-            // more than were seen then may be wrong in all jumps, and none once the sun stands still. No game has a sun that goes six
-            // degrees to and fro in every frame.
-            assert!(wrong[0] <= 1 && wrong[1] <= 3, "{name}: {wrong:?} points are wrong while the sun jumps");
             assert!(frames <= 10, "{name}: {frames} frames");
             // The coarse levels follow one after the other.
             (0..60).for_each(|_| rig.draw());
