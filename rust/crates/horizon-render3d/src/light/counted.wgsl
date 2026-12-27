@@ -19,11 +19,10 @@ fn count_one(what: u32, many: u32) { atomicAdd(&counted[what * COUNTED_PLACES + 
 fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
     count_one(COUNTED_READS, shadow_reads);
     shadow_reads = 0u;
-    let params = textureLoad(gb_params, pixel, 0);
-    let leaf = (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0 && !is_left_out(LEFT_LAYERS);
+    let leaf = is_leaf(pixel) && !is_left_out(LEFT_LAYERS);
     let noise = shadow_noise(pixel, 0u);
     let sun = environment.sun_direction;
-    if leaf && (environment.flags & 4u) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && dot(normal, sun) > 0.0
+    if TRIAL_LEAF_BITS == 0u && leaf && (environment.flags & 4u) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && dot(normal, sun) > 0.0
         && !is_left_out(LEFT_SUN_SHADOW) {
         _ = sun_shadow(position, -normal, sun, environment.sun_cos_radius, noise);
     }
@@ -43,7 +42,8 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
             if behind && !leaf { continue; }
             reaching += 1u;
             let slot = lamp_slots[i];
-            if is_left_out(LEFT_LAMP_SHADOWS) || slot == LAMP_OPEN || (!behind && slot != LAMP_ALONE) { continue; }
+            let has_bits = slot != LAMP_ALONE && (!behind || TRIAL_LEAF_LAMPS != 0u);
+            if is_left_out(LEFT_LAMP_SHADOWS) || slot == LAMP_OPEN || has_bits { continue; }
             _ = local_shadow(i, lights[i].position, lights[i].source_radius, position, select(normal, -normal, behind), noise);
         }
     }

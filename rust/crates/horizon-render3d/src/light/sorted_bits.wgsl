@@ -32,7 +32,7 @@ var<workgroup> found_later: array<atomic<u32>, 2u + 126u * u32(TRIAL_SORT_TILES 
 fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(1u << (slot & 31u), 0u), vec2<u32>(0u, 1u << (slot & 31u)), slot >= LAMP_MORE); }
 
 /// A pixel of the tile, and whether there is a surface.
-struct Place { depth: f32, position: vec3<f32>, normal: vec3<f32> }
+struct Place { depth: f32, position: vec3<f32>, normal: vec3<f32>, leaf: bool }
 fn place_at(pixel: vec2<u32>) -> Place {
     var place: Place;
     if any(vec2<f32>(pixel) >= view.viewport.xy) { return place; }
@@ -42,16 +42,17 @@ fn place_at(pixel: vec2<u32>) -> Place {
     let at = view.inv_view_proj * vec4<f32>(ndc, place.depth, 1.0);
     place.position = at.xyz / at.w;
     place.normal = normal_at(pixel);
+    if TRIAL_LEAF_LAMPS != 0u && FOR_LAMPS { place.leaf = is_leaf(pixel); }
     return place;
 }
 fn pixel_in(corner: vec2<u32>, at: u32) -> vec2<u32> { return corner + vec2<u32>(at & 7u, at >> 3u); }
 fn asking_from(place: Place, at: u32) -> Asking {
-    return asking_at(place.position, place.normal, (at & 3u) | (((at >> 3u) & 3u) << 2u));
+    return asking_at(place.position, place.normal, place.leaf, (at & 3u) | (((at >> 3u) & 3u) << 2u));
 }
 
 /// Whether a lamp lights a pixel, as `NO_LIGHT`, `DARK` or `LIT`.
 fn ask(i: u32, from_here: Asking) -> u32 {
-    if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
+    if !shines_on(i, from_here) { return NO_LIGHT; }
     return select(DARK, LIT, comes_through(i, from_here));
 }
 
@@ -181,7 +182,7 @@ fn lamp_bits(corner: vec2<u32>, record: u32, index: u32, there: bool, mine: Aski
             if beside && is_lit != is_dark && all((several & own) == vec2<u32>(0u)) {
                 if is_lit { bits |= own; }
             } else if EVENLY {
-                if shines_on(i, mine.position, mine.normal) { atomicOr(&open_questions[lamp * 2u + (index >> 5u)], 1u << (index & 31u)); }
+                if shines_on(i, mine) { atomicOr(&open_questions[lamp * 2u + (index >> 5u)], 1u << (index & 31u)); }
             } else if ask(i, mine) == LIT {
                 bits |= own;
             }

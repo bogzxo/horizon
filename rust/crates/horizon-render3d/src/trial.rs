@@ -119,6 +119,13 @@ pub static LEAF_BITS: Switch = Switch::new(
     0.0,
     "TRIAL_LEAF_BITS",
 );
+pub static LEAF_LAMPS: Switch = Switch::new(
+    "leaf_lamps",
+    "Leaves with a lamp behind them. 1 asks for the shadow on their other side with one read that the pixels around share, as everything else does, 0 with 25 for each lamp and pixel",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_LEAF_LAMPS",
+);
 pub static SUN_TILES: Switch = Switch::new(
     "sun_tiles",
     "Shadow of the sun. 1 lets the pixels of a tile look for its edge only where they disagree about it, 2 lets them say so after two reads in place of five, 0 lets each of them look",
@@ -932,8 +939,8 @@ pub static STORM_FOG: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 123] = [
-    &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
+pub static ALL: [&Switch; 124] = [
+    &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
@@ -1021,7 +1028,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &PROBE_OPEN].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &PROBE_FRONT, &PROBE_OPEN].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

@@ -1751,7 +1751,7 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_leaf_lit_from_behind_shines() {
-    use crate::trial::LEAF_BITS;
+    use crate::trial::{LEAF_BITS, LEAF_LAMPS};
     Rig::each(module_path!(), "a_leaf_lit_from_behind_shines", |rig| {
         let color = Vec3::new(0.2, 0.5, 0.1);
         let shoot = |shader_class, lamps: bool| {
@@ -1779,10 +1779,12 @@ fn a_leaf_lit_from_behind_shines() {
             [hdr[45 * 160 + 45], hdr[45 * 160 + 115]]
         };
         // Lamps, and whether the bits of a pixel tell of the other side.
-        for (lamps, bits) in [(false, 0.0), (false, 1.0), (true, 0.0)] {
+        for (lamps, bits) in [(false, 0.0), (false, 1.0), (true, 0.0), (true, 1.0)] {
             LEAF_BITS.set(bits);
+            LEAF_LAMPS.set(bits);
             let (open, roofed) = (shoot(CLASS_FOLIAGE, lamps), shoot(CLASS_STANDARD, lamps));
             LEAF_BITS.set(LEAF_BITS.usual);
+            LEAF_LAMPS.set(LEAF_LAMPS.usual);
             println!("{:6} lamps {lamps}, bits {bits}: a leaf {open:?}, anything else {roofed:?}", rig.name);
             let [a, b] = [open[0], open[1]].map(|c| c.max_element());
             assert!(a > 1.0 && b < a * 0.01, "{open:?}: light on the left, the shadow of the roof on the right");
@@ -1792,6 +1794,57 @@ fn a_leaf_lit_from_behind_shines() {
                 assert!((open[0].y / expected - 1.0).abs() < 0.02, "{open:?} instead of {expected}");
             }
             assert!(roofed.iter().all(|c| c.max_element() == 0.0), "{roofed:?}: no light comes through anything else");
+        }
+    });
+}
+
+/// Shading reads no shadow map for a leaf with lamps behind it, because the bits of its pixels tell of its other side. The light that
+/// comes through is the same as with 25 reads for each lamp, with a stick between them that throws a shadow on the leaf.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_leaf_with_lamps_behind_it_reads_no_shadows_while_it_is_shaded() {
+    Rig::each(module_path!(), "a_leaf_with_lamps_behind_it_reads_no_shadows_while_it_is_shaded", |rig| {
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut stage = Stage::new(&rig, gi_view([320, 180], looking(Vec3::new(0.0, 0.0, 0.01), Vec3::new(0.0, 2.0, 0.0)), GiMode::Off));
+            stage.world.views[0].settings.taa = false;
+            let mut leaf = primitives::plane(8.0, 4);
+            leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+            let (leaf, stick) = (stage.cook(&leaf), stage.cook(&primitives::cuboid(Vec3::new(6.0, 0.1, 0.3))));
+            let base_color = [0.2, 0.5, 0.1, 1.0];
+            let (flags, reserved) = (MATERIAL_TWO_SIDED, [0.6, 0.0, 0.0, 0.0]);
+            let green = GpuMaterial { base_color, roughness: 1.0, shader_class: CLASS_FOLIAGE, flags, reserved, ..Default::default() };
+            stage.place(leaf, Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY, Vec3::ONE, green);
+            stage.place(stick, Vec3::new(0.0, 2.6, 0.2), Quat::from_rotation_y(0.4), Vec3::ONE, GpuMaterial::default());
+            // One close behind the leaf, one farther away, and one on the side that is seen.
+            let lamps = [(Vec3::new(0.3, 3.2, 0.1), 60.0), (Vec3::new(-1.5, 4.0, -0.8), 200.0), (Vec3::new(1.0, 0.6, 0.5), 10.0)];
+            let shadow = LIGHT_CASTS_SHADOWS;
+            stage.world.lights = lamps.map(|(at, bright)| GpuLight { shadow, ..lamp(at, Vec3::splat(bright), 12.0) }).to_vec();
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Default::default() };
+            stage.settle(&rig);
+            // Until every page of the shadows is drawn.
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let light = stage.shoot(&rig).hdr;
+            let counts = stage.light_counts(&rig);
+            crate::trial::set("").unwrap();
+            (light, counts[2].mean, counts[3].mean)
+        };
+        let (old, bits, reads) = shoot("leaf_lamps=0");
+        assert!(reads > 20.0, "{}: only {reads} reads while shading, so no lamp is behind the leaf", rig.name);
+        let sum = |light: &[Vec3]| light.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
+        let mut found = vec![];
+        for way in ["leaf_lamps=1", "leaf_lamps=1,short_ask=1", "leaf_lamps=1,sort_tiles=1", "leaf_lamps=1,sort_tiles=2", "leaf_lamps=1,bits_apart=2"] {
+            let (new, more, fewer) = shoot(way);
+            let apart = old.iter().zip(&new).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>() / sum(&old);
+            let whole = sum(&new) / sum(&old);
+            println!("{}: {way}: {apart} of the light is others, {whole} of it all, {reads} reads while shading and then {fewer}, {bits} for the bits and then {more}", rig.name);
+            found.push((way, apart, whole, fewer));
+        }
+        for (way, apart, whole, fewer) in found {
+            assert_eq!(fewer, 0.0, "{}: {way} reads shadow maps while it shades", rig.name);
+            assert!(apart < 0.02 && (whole - 1.0).abs() < 0.005, "{}: {way} gives other light, {apart} and {whole}", rig.name);
         }
     });
 }

@@ -49,40 +49,48 @@ fn reaches(light: GpuLight, tile: Extent, leaf: bool) -> vec2<bool> {
     let d = tile.normal_hi * hi;
     let least = dot(min(min(a, b), min(c, d)), vec3<f32>(1.0));
     let far = length(max(abs(lo), abs(hi)));
-    return vec2<bool>(leaf || least < 1.0e-3 * far, least < (TRIAL_TILE_AWAY + 1.0e-3) * far);
+    // The box around the normals doesn't know the other side of a leaf.
+    return vec2<bool>(leaf || least < 1.0e-3 * far, (TRIAL_LEAF_LAMPS != 0u && leaf) || least < (TRIAL_TILE_AWAY + 1.0e-3) * far);
 }
 
 /// What a pixel needs to ask for a lamp.
-struct Asking { position: vec3<f32>, normal: vec3<f32>, far_off: f32, across: f32, taps: ShadowTaps }
+struct Asking { position: vec3<f32>, normal: vec3<f32>, leaf: bool, far_off: f32, across: f32, taps: ShadowTaps }
 
-fn asking_at(position: vec3<f32>, normal: vec3<f32>, place: u32) -> Asking {
-    return Asking(position, normal, shadow_level_of_detail(position), sun_pixel(position), lamp_places(place));
+fn asking_at(position: vec3<f32>, normal: vec3<f32>, leaf: bool, place: u32) -> Asking {
+    return Asking(position, normal, leaf, shadow_level_of_detail(position), sun_pixel(position), lamp_places(place));
+}
+
+/// The way a pixel looks when it asks for a lamp. As with `sunny_side`, what comes through a leaf arrives on its other side.
+fn lit_side(from_here: Asking, from_light: vec3<f32>) -> vec3<f32> {
+    if TRIAL_LEAF_LAMPS == 0u || !from_here.leaf || dot(from_here.normal, from_light) <= 0.0 { return from_here.normal; }
+    return -from_here.normal;
 }
 
 /// Whether the light of a lamp arrives at a pixel if nothing is in the way.
-fn shines_on(i: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
-    let from_light = position - lights[i].position;
+fn shines_on(i: u32, from_here: Asking) -> bool {
+    let from_light = from_here.position - lights[i].position;
     let range = lights[i].range;
     let d2 = dot(from_light, from_light);
     if d2 >= range * range { return false; }
     let along = from_light / sqrt(max(d2, 1.0e-12));
-    return dot(normal, along) < TURNED_AWAY && (lights[i].kind != 1u || dot(lights[i].direction, along) > lights[i].cos_outer);
+    return dot(lit_side(from_here, from_light), along) < TURNED_AWAY && (lights[i].kind != 1u || dot(lights[i].direction, along) > lights[i].cos_outer);
 }
 
 /// Whether nothing is in the way of a lamp that shines on a pixel.
 fn comes_through(i: u32, from_here: Asking) -> bool {
     let from_light = from_here.position - lights[i].position;
+    let normal = lit_side(from_here, from_light);
     if TRIAL_SHORT_ASK != 0u {
-        return lamp_read_short(first_local_view(i), lights[i].source_radius, from_here.position, from_light, from_here.normal,
+        return lamp_read_short(first_local_view(i), lights[i].source_radius, from_here.position, from_light, normal,
             from_here.far_off, from_here.across, from_here.taps);
     }
     let now = from_light / max(length(from_light), 1.0e-6);
-    return lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, from_here.normal, from_here.far_off,
+    return lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, normal, from_here.far_off,
         from_here.across, from_here.taps);
 }
 /// What the others ask for a pixel that has left them a lamp. It knew already that the lamp shines there.
 fn is_lit_there(i: u32, from_here: Asking) -> bool {
-    return (TRIAL_SHORT_ASK != 0u || shines_on(i, from_here.position, from_here.normal)) && comes_through(i, from_here);
+    return (TRIAL_SHORT_ASK != 0u || shines_on(i, from_here)) && comes_through(i, from_here);
 }
 
 /// The pixel of a reader in the tile. There is one in every other 2 x 2 pixels.

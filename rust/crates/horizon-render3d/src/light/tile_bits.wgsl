@@ -27,7 +27,7 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
-/// Of each pixel, with 1 in `w` where there is a surface.
+/// Of each pixel, with 1 in `w` where there is a surface and 2 where it is a leaf.
 var<workgroup> places: array<vec4<f32>, 64>;
 var<workgroup> normals: array<vec3<f32>, 64>;
 /// Of each eight pixels.
@@ -95,7 +95,7 @@ fn around_tile() -> Extent {
 
 /// Whether a lamp lights a pixel, as `NO_LIGHT`, `DARK` or `LIT`.
 fn ask(i: u32, from_here: Asking) -> u32 {
-    if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
+    if !shines_on(i, from_here) { return NO_LIGHT; }
     return select(DARK, LIT, comes_through(i, from_here));
 }
 
@@ -107,7 +107,7 @@ fn is_beside(reader: u32, mine: Asking) -> bool {
 }
 
 /// The same for any pixel of the tile.
-fn asking_in(at: u32) -> Asking { return asking_at(places[at].xyz, normals[at], (at & 3u) | (((at >> 3u) & 3u) << 2u)); }
+fn asking_in(at: u32) -> Asking { return asking_at(places[at].xyz, normals[at], places[at].w > 1.0, (at & 3u) | (((at >> 3u) & 3u) << 2u)); }
 
 /// Asks for some of the lamps from the places of the readers.
 fn read_for_all(index: u32) {
@@ -148,7 +148,7 @@ fn leave_to_all(index: u32, mine: Asking) -> Rest {
             let slot = firstTrailingBit(here);
             here &= here - 1u;
             let i = lamp_of[half * 32u + slot];
-            if !shines_on(i, mine.position, mine.normal) { continue; }
+            if !shines_on(i, mine) { continue; }
             let at = atomicAdd(&many_left, 1u);
             if at < LEFT_ROOM {
                 left_over[at] = index | ((half * 32u + slot) << 6u);
@@ -194,7 +194,7 @@ fn slots_that_shine(mine: Asking) -> vec2<u32> {
         while here != 0u {
             let slot = half * 32u + firstTrailingBit(here);
             here &= here - 1u;
-            if shines_on(lamp_of[slot], mine.position, mine.normal) { found[half] |= 1u << (slot & 31u); }
+            if shines_on(lamp_of[slot], mine) { found[half] |= 1u << (slot & 31u); }
         }
     }
     return found;
@@ -262,9 +262,9 @@ fn cs_tile_bits(
         let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
         let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
-        mine = asking_at(at.xyz / at.w, normal_at(pixel), place);
+        mine = asking_at(at.xyz / at.w, normal_at(pixel), is_leaf(pixel), place);
     }
-    places[index] = vec4<f32>(mine.position, select(0.0, 1.0, is_there));
+    places[index] = vec4<f32>(mine.position, select(select(0.0, 1.0, is_there), 2.0, mine.leaf));
     normals[index] = mine.normal;
     workgroupBarrier();
 
@@ -276,8 +276,7 @@ fn cs_tile_bits(
             // Nearly always another pixel was here before.
             if (mask & ~atomicLoad(&froxel_lamps[word])) != 0u { atomicOr(&froxel_lamps[word], mask); }
         }
-        let params = textureLoad(gb_params, pixel, 0);
-        if (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0 && atomicLoad(&some_leaf) == 0u { atomicStore(&some_leaf, 1u); }
+        if mine.leaf && atomicLoad(&some_leaf) == 0u { atomicStore(&some_leaf, 1u); }
     }
     workgroupBarrier();
 
