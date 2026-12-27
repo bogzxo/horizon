@@ -592,8 +592,11 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         if under.is_ground && p.y - under.place.y < FOAM_DEPTH {
             var washes = 1.0;
             // The rock behind a fall lies close to all of it.
-            if RIVERS && cut != NO_CUT { washes = washes_at(w, reach, wide) * (1.0 - reach.fall); }
+            // Beside a bank it is the bank, which water flows along and doesn't break on.
+            if RIVERS && cut != NO_CUT { washes = washes_at(w, reach, wide) * (1.0 - reach.fall) * mix(1.0, mix(0.35, 1.0, smoothstep(0.2, 0.9, reach.rest)), reach.own); }
             if washes > 0.0 { close = washes * closeness(w, p, under.texel, under.place); }
+            // Where a river runs out on its bank it is a film that no foam lies on, so its edge is wet ground and no white seam.
+            if RIVERS && cut != NO_CUT { streaks *= mix(1.0, smoothstep(0.01, 0.09, p.y - under.place.y), reach.own * (1.0 - reach.fall)); }
         }
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
         foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.2, 1.0, close + torn * smoothstep(0.0, 0.3, close)) * 0.85;
