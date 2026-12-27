@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::Folders;
 
-/// A folder with files, a server for `.lang` that calls every line with `wrong` an error, and none for others.
+/// A folder with files, a server for `.lang` and `.hor` that calls every line with `wrong` an error, and none for others.
 struct Desk {
     folder: tempfile::TempDir,
     served: Option<Arc<LanguageServer>>,
@@ -82,7 +82,7 @@ impl Project for Desk {
 
     fn server(&self, path: &Path) -> Result<Served, NoServer> {
         match &self.served {
-            Some(server) if path.extension().is_some_and(|it| it == "lang") => {
+            Some(server) if path.extension().is_some_and(|it| it == "lang" || it == "hor") => {
                 let known = path.to_string_lossy().into_owned();
                 server.open(&known, &self.text(path).map_err(NoServer::Off)?);
                 Ok(Served { server: server.clone(), path: known })
@@ -182,6 +182,20 @@ fn an_edit_answers_with_what_it_broke_and_what_it_mended() {
     assert_eq!(answer, "Replaced all of a.lang, which had 3 lines.\nNo new problems.\n3 problems are gone.");
     let answer = said(&desk, "edit_file", json!({"path": "new/b.lang", "content": "fine\n"}));
     assert!(answer.starts_with("Created new/b.lang."), "{answer}");
+}
+
+/// Nobody has to open a file first, and an answer without problems says what it doesn't know.
+#[test]
+fn the_problems_of_a_project_are_those_of_files_that_nobody_opened() {
+    let mut files = vec![("scripts/a.hor".to_owned(), "wrong\n"), ("tools/b.py".to_owned(), "x = 1\n"), ("notes.txt".to_owned(), "")];
+    let of = |files: &[(String, &str)]| Desk::served(&files.iter().map(|(name, text)| (name.as_str(), *text)).collect::<Vec<_>>(), |_, _| Value::Null);
+    let missing = "a server isn't installed, so there is no code sense for this file. The person can install it in Hex, or with \"get it\".";
+    assert_eq!(said(&of(&files), "problems", json!({})), format!("1 error, 0 warnings\nscripts/a.hor:1:1 error: this is wrong [test]\n{missing}"));
+    assert_eq!(said(&of(&files), "problems", json!({"path": "tools"})), format!("No problems are known.\n{missing}"));
+    assert_eq!(said(&of(&files[2..]), "problems", json!({})), "No problems are known.\nThere is no language server for the files here. build may check them.");
+    files.extend((0..40).map(|at| (format!("scripts/more{at}.hor"), "")));
+    let answer = said(&of(&files), "problems", json!({}));
+    assert!(answer.contains("Of 41 files with .hor 27 were looked at. build checks all of the project."), "{answer}");
 }
 
 #[test]

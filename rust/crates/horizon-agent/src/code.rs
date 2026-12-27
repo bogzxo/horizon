@@ -27,6 +27,9 @@ const FOR_AN_ANSWER: Duration = Duration::from_secs(15);
 const FOR_A_START: Duration = Duration::from_secs(20);
 /// How long to wait for the problems of a changed file.
 const FOR_A_CHECK: Duration = Duration::from_secs(10);
+/// The most files that are opened in language servers to know the problems of a project, and the most kinds of files.
+const MOST_LOOKED_AT: usize = 30;
+const MOST_KINDS: usize = 5;
 /// How long a server may take to say that a check begins.
 const FOR_MORE_WORK: Duration = Duration::from_millis(250);
 /// How far a name may stand from the line that was given, because lines move with edits.
@@ -357,10 +360,7 @@ impl Code {
                 Err(why) => notes.push(why.to_string()),
             }
         } else {
-            let running = self.project.servers();
-            if running.is_empty() {
-                notes.push("No language server runs yet. Ask for a file, then the one for its language starts.".to_owned());
-            }
+            notes = self.look_at_all(path.as_deref(), cancel);
         }
         let least = match asked.severity.unwrap_or(Severity::Warning) {
             Severity::Error => Level::Error,
@@ -382,6 +382,66 @@ impl Code {
         self.write_problems(found.iter().collect(), &mut lines);
         notes.iter().for_each(|note| lines.note(note));
         Ok(lines.finish("Ask with a path or a larger limit."))
+    }
+
+    /// Lets the language servers look at the files below a folder or of the whole project, since most of them only know those that
+    /// are open. Gives what has to be said about it: a list without problems isn't worth much while half of the files are missing.
+    fn look_at_all(&self, folder: Option<&Path>, cancel: &Cancel) -> Vec<String> {
+        let folders = self.project.folders();
+        let roots = folder.map_or_else(|| folders.all().to_vec(), |folder| vec![folder.to_path_buf()]);
+        let mut kinds: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        for path in roots.iter().flat_map(|root| crate::files::below(root)).filter(|path| Reader::for_file(path).is_some()) {
+            let kind = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            kinds.entry(kind).or_default().push(path);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(_, files)| std::cmp::Reverse(files.len()));
+        kinds.truncate(MOST_KINDS);
+        let mut notes: Vec<String> = Vec::new();
+        let mut looked = Vec::new();
+        let mut room = MOST_LOOKED_AT;
+        let count = kinds.len();
+        for (at, (kind, files)) in kinds.into_iter().enumerate() {
+            // Each kind that is still to come gets a few as well.
+            let part = room.saturating_sub((count - at - 1) * 3).min(files.len());
+            let mut had = 0;
+            for path in files.iter().take(part) {
+                if cancel.is_stopped() {
+                    return notes;
+                }
+                let why = match self.project.server(path) {
+                    Ok(served) if had == 0 => match self.settle(&served, path, cancel) {
+                        Ok(note) => {
+                            notes.extend(note);
+                            None
+                        }
+                        Err(why) => Some(why),
+                    },
+                    Ok(_) => None,
+                    Err(NoServer::NotKnown) => break,
+                    Err(why) => Some(why.to_string()),
+                };
+                if let Some(why) = why {
+                    if !notes.contains(&why) {
+                        notes.push(why);
+                    }
+                    break;
+                }
+                had += 1;
+                looked.push(path.clone());
+            }
+            room -= had;
+            if had > 0 && had < files.len() {
+                notes.push(format!("Of {} files with .{kind} {had} were looked at. build checks all of the project.", files.len()));
+            }
+        }
+        if looked.is_empty() && notes.is_empty() {
+            notes.push("There is no language server for the files here. build may check them.".to_owned());
+        }
+        if !until(FOR_A_CHECK, cancel, || looked.iter().all(|path| self.project.is_checked(path))) {
+            notes.push("Some files aren't checked yet, so ask again in a moment.".to_owned());
+        }
+        notes
     }
 
     /// The problems, errors first. Of several in one line only the first is shown, the others mostly follow from it.
