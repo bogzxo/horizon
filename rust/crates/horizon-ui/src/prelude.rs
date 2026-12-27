@@ -64,6 +64,7 @@ pub use crate::display::{
     Badge, Chip, Graph, Icon, Meter, Notice, Readout, SegmentBar, Sparkline, Spinner, SpinnerStyle, Viewport,
 };
 pub use crate::image_view::{ImageFit, ImageView};
+pub use crate::output_view::OutputView;
 pub use crate::rich_text::RichText;
 
 // ---- editors, trees, docking, terminal ----------------------------------------------------------------------------

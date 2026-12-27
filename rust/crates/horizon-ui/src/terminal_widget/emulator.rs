@@ -197,7 +197,7 @@ fn convert_color(color: vt::TerminalColor) -> TermColor {
     }
 }
 
-fn convert_style(style: &vt::CellStyle) -> TermStyle {
+pub(crate) fn convert_style(style: &vt::CellStyle) -> TermStyle {
     TermStyle {
         fg: convert_color(style.foreground),
         bg: convert_color(style.background),

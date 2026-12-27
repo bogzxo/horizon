@@ -295,7 +295,7 @@ const DRAG_THRESHOLD: f32 = 4.0;
 
 /// The byte range of the word at a byte index of a text: a run of letters and digits, or of white space, or of
 /// the one kind of mark it is on.
-fn word_range(text: &str, index: usize) -> (usize, usize) {
+pub(crate) fn word_range(text: &str, index: usize) -> (usize, usize) {
     if text.is_empty() {
         return (0, 0);
     }

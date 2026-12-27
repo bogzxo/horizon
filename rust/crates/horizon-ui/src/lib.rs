@@ -61,6 +61,7 @@ pub mod image_view;
 pub mod keyboard;
 pub mod multibuffer;
 pub mod notices;
+pub mod output_view;
 pub mod pickers;
 pub mod platform;
 pub mod prelude;
