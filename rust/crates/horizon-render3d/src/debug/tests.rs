@@ -162,10 +162,14 @@ fn a_frozen_view_keeps_its_clusters_while_the_camera_moves() {
             (Vec3::new(1.0, 2.4, -1.0), Vec3::new(1.0, 1.0, -8.0)),
         ] {
             shown.world.views[0].camera = looking(eye, at);
-            for frame in 0..3 {
+            // The shadows still go with the camera and may ask for a finer page, which takes a few frames to come.
+            for frame in 0..60 {
                 shown.draw(&rig, 1);
                 assert_eq!(shown.render.drawn_clusters(), held, "{} from {eye}, frame {frame}", rig.name);
                 shown.world.views[0].previous = shown.world.views[0].camera;
+                if frame >= 2 && shown.render.stats().pages_missing == 0 {
+                    break;
+                }
             }
             assert!(apart(&image, &shown.picture(&rig))[1] > 10.0, "{}: the image goes on with the camera", rig.name);
         }
