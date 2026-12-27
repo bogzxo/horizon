@@ -174,8 +174,9 @@ fn a_loading_screen_waits_for_a_slow_disk_but_not_for_a_full_memory() {
     assert!(plenty.resident > 300, "too few pages for the rest to say anything");
     assert!(slow.missing == 0 && !slow.goes_without && slow.seconds > TURNS_AFTER, "nobody sees half a scene");
     assert!(slow.resident * 100 >= plenty.resident * 99, "nobody sees half a scene");
-    // The memory holds a part of it. Once it is full the stones get as coarse as it needs, and that takes some seconds.
-    assert!(full.resident * 2 < plenty.resident && full.resident > 100 && full.error > plenty.error * 1.5);
+    // The memory holds a part of it. Once it is full the stones get coarser until nothing is missing, or the screen ends before that.
+    assert!(full.resident * 2 < plenty.resident && full.resident > 100 && full.error > plenty.error);
+    assert!(full.goes_without || full.missing == 0, "it was shown while something could still come");
     assert!(full.after_the_last < 6.0, "nothing more could come for {} seconds", full.after_the_last);
     // The stones are there at their coarsest level.
     assert!(damaged.goes_without && damaged.missing > 0 && damaged.seconds < 6.0);
