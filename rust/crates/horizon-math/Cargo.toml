@@ -1,0 +1,20 @@
+[package]
+name = "horizon-math"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+horizon-core.workspace = true
+# The rules of TeX for the space between signs, with the measures of KaTeX's fonts. Exact, because the fonts in
+# `Horizon/Assets/fonts/katex` and the tests go with these versions. Without `mhchem`, the chemistry.
+ratex-font = "=0.1.16"
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-types = "=0.1.16"
+# The version that `rustybuzz` in `horizon-graphics` has.
+ttf-parser = "0.25"
+
+[lints]
+workspace = true

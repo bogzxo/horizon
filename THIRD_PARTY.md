@@ -13,6 +13,7 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 | Devicon 2.16.0 | Devicon contributors | MIT. The logos are trademarks of their owners |
 | Hack 3.003 | Source Foundry Authors | MIT, and the Bitstream Vera License for what comes from Bitstream Vera |
 | Inter 4.1 | Rasmus Andersson | SIL Open Font License 1.1 |
+| KaTeX 0.19.4, 19 of its 20 fonts | Design Science, Inc., Khan Academy | SIL Open Font License 1.1 |
 
 Copyright notices and licences are in the folder of each of these fonts. The bitmap fonts `klaxon_mono` and `vcr_mono`: used under a licence held by the author of this repository, not covered by MIT.
 
@@ -48,6 +49,7 @@ Copyright notices and licences are in the folder of each of these fonts. The bit
 | `rust/crates/horizon-graphics/src/effects/fsr1_easu.wgsl`, `fsr1_rcas.wgsl` | Port of FidelityFX Super Resolution 1 | Advanced Micro Devices, Inc. | MIT, in the files |
 | `rust/crates/horizon-graphics/src/effects/cas.wgsl` | Port of FidelityFX Contrast Adaptive Sharpening | Advanced Micro Devices, Inc. | MIT, below |
 | `rust/crates/horizon-graphics/src/effects/gsr1.wgsl` | Port of Snapdragon Game Super Resolution 1 | Qualcomm Innovation Center, Inc. | BSD-3-Clause, in the file |
+| `rust/crates/horizon-math/tests/formulas.txt` | The list of formulas that [RaTeX](https://github.com/erweixin/RaTeX) compares with KaTeX | The RaTeX contributors | MIT |
 | `rust/crates/horizon-graphics/src/font_raster.rs` | Changed parts of [fontdue](https://github.com/mooman219/fontdue) 0.9 | Joe C (mooman219) | MIT, Apache-2.0 or Zlib |
 
 ### FidelityFX Contrast Adaptive Sharpening

@@ -25,6 +25,7 @@ horizon-physics2d = { path = "crates/horizon-physics2d" }
 horizon-input = { path = "crates/horizon-input" }
 horizon-audio = { path = "crates/horizon-audio" }
 horizon-content = { path = "crates/horizon-content" }
+horizon-math = { path = "crates/horizon-math" }
 horizon-tween = { path = "crates/horizon-tween" }
 horizon-camera = { path = "crates/horizon-camera" }
 horizon-tilemap = { path = "crates/horizon-tilemap" }
