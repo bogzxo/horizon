@@ -89,6 +89,11 @@ const SENT_ON: u32 = 12;
 const NEARLY_ALL: f32 = 0.1;
 /// The part of what a probe sees that has to be walls and ground for it to stand in a room.
 const CLOSED: f32 = 0.6;
+/// The same for a room whose walls send most of its light to each other. In front of a house, where the street and its wall are three
+/// quarters of all, most of it still comes from the sky.
+const SHUT: f32 = 0.8;
+/// Rounds more that a view's own part of such a room has once the walls that nobody sees have light of their own.
+const WITH_IT: u8 = 2;
 /// `IN_ROOM` in gi.wgsl. It comes on top of the lux that a probe in a room is thought to get, and keeps the light of the sky out.
 const IN_ROOM: f32 = 65_536.0;
 /// The part of the way to a new estimate that the views go in a frame.
@@ -358,14 +363,14 @@ struct Probe {
 struct Heard {
     light: f32,
     by: u32,
-    /// That one stands in a room.
-    in_room: bool,
+    /// The part of what that one sees that is walls and ground, see [`CLOSED`].
+    closed: f32,
     /// How far away it is, in probes. Whoever is nearer knows better. At the far end of a room it is much darker than at its windows.
     apart: u32,
 }
 
 impl Heard {
-    const NOTHING: Self = Self { light: f32::INFINITY, by: NOBODY, in_room: false, apart: u32::MAX };
+    const NOTHING: Self = Self { light: f32::INFINITY, by: NOBODY, closed: 0.0, apart: u32::MAX };
 
     /// Without what it was told by one of `drawn`, in order of their numbers, which are about to tell their light of now. In the first of
     /// its rounds a probe has no light yet that comes from the walls, a small part of what it has in the end. Whoever is far from the
@@ -454,7 +459,7 @@ impl Probe {
             hears: Heard {
                 light: if from.guess >= 0.0 { from.guess / (std::f32::consts::PI * GUESS) } else { f32::INFINITY },
                 by: NOBODY,
-                in_room: is(11),
+                closed: if is(11) { CLOSED } else { 0.0 },
                 apart: if from.guess < 0.0 { u32::MAX } else { TELLS },
             },
             doubts: is(9),
@@ -583,14 +588,34 @@ impl Tools {
 }
 
 /// How far the probes are that light what the views show, while the first light is found.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InSight {
     /// Some of them haven't begun.
     Begins,
     /// All have begun and go on nearly to the end, and nobody else begins.
     GoesOn,
-    /// It is the turn of those that nobody sees.
+    /// The walls of the same rooms that no view shows begin, so many probes at most. They send a part of the light that is seen, and until
+    /// they have some of their own an estimate stands for it that is rather too dark.
+    Beside(usize),
+    /// What is in view goes on with that light.
+    GoesOnWithIt,
+    /// It is the turn of all others.
     Done,
+}
+
+impl InSight {
+    /// What comes once a group has its light. `begins` says that some in view still wait, `beside` that some beside them do, and `seen` how
+    /// many the views show. As many again may begin beside them, or a flat with all its rooms would be the next.
+    fn next(self, begins: bool, beside: bool, seen: usize) -> Self {
+        match self {
+            _ if begins => Self::Begins,
+            Self::Begins => Self::GoesOn,
+            Self::GoesOn if beside => Self::Beside(seen.max(GROUP as usize)),
+            Self::Beside(1..) if beside => self,
+            Self::Beside(_) => Self::GoesOnWithIt,
+            Self::GoesOn | Self::GoesOnWithIt | Self::Done => Self::Done,
+        }
+    }
 }
 
 pub struct Work {
@@ -899,14 +924,14 @@ impl Work {
     /// How many rounds a probe with light keeps for later. The ones around the camera begin with some of them, because light
     /// that has gone to and fro only once is half as bright as it gets in a room with bright walls. All others have two, because until
     /// then their places show an estimate, and wait with the rest until nobody is dark. When all that light what the views show have
-    /// theirs they go on nearly to the end, ahead of those that nobody sees. Behind a cover it matters more that no wall is
+    /// theirs they go on nearly to the end, ahead of those that nobody sees, and once more with the light of the walls beside them. Behind a cover it matters more that no wall is
     /// black when it comes off, so there the second ones come when all that the camera may see has had its first.
     fn begins(&self) -> u8 {
         let [first, later] = LONGEST_ROUNDS;
         match (self.first_group, self.covered) {
             _ if !self.starting => 0,
             // The last one is for all together, see [`NearFirst`].
-            _ if self.in_sight == InSight::GoesOn && self.seen_rounds < first => 1,
+            _ if matches!(self.in_sight, InSight::GoesOn | InSight::GoesOnWithIt) && self.seen_rounds < first => 1,
             _ if self.first_few || self.covered && self.more_inside => ROUNDS,
             (false, false) if self.seen_rounds < first => ROUNDS - FIRST_ROUNDS,
             (_, true) | (true, _) if self.seen_rounds < later => ROUNDS - 2,
@@ -1973,18 +1998,30 @@ impl Work {
                 let covered = field.grids[..number].iter().any(|over| over.holds(place));
                 let hidden = if self.probes[index as usize].inside { 1.0 } else { HIDDEN };
                 // The ones around the camera say how bright it is there.
-                let turn = if marks.is_none() || !begun && is_beside(grid.cell(index), eye_at) { 0 } else { 2 + u8::from(!is_wanted(&self.probes, index)) };
+                let turn = match &self.probes[index as usize] {
+                    _ if marks.is_none() || !begun && is_beside(grid.cell(index), eye_at) => 0,
+                    _ if is_wanted(&self.probes, index) => 2,
+                    probe if probe.told && probe.hears.closed >= SHUT => 3,
+                    _ => 4,
+                };
                 waiting.push((covered, turn, away_from(eye, ahead, place) * hidden, index));
             }
         }
-        // What is in view gets nearly all of its light, and then those have their turn that nobody sees.
+        // What is in view gets nearly all of its light, with that of the walls beside it, and then all others have their turn.
         let has_wanted = waiting.iter().any(|(.., index)| is_wanted(&self.probes, *index));
-        self.in_sight = match self.in_sight {
-            _ if !begun || has_wanted || marks.is_none() || self.covered => InSight::Begins,
-            InSight::Begins => InSight::GoesOn,
-            InSight::GoesOn | InSight::Done => InSight::Done,
-        };
-        if self.in_sight == InSight::GoesOn {
+        let is_seen = |index: &u32| marks.is_some_and(|marks| marks.has(*index));
+        let seen: Vec<u32> = (0..self.probes.len() as u32).filter(is_seen).collect();
+        let begins = !begun || has_wanted || marks.is_none() || self.covered;
+        self.in_sight = self.in_sight.next(begins, waiting.iter().any(|(covered, turn, ..)| !covered && *turn == 3), seen.len());
+        if self.in_sight == InSight::GoesOnWithIt {
+            for index in &seen {
+                let probe = &mut self.probes[*index as usize];
+                if probe.lit && probe.counts && !probe.looks && Tiles::closed(&self.far[*index as usize]) >= SHUT {
+                    probe.left = probe.left.max(1 + WITH_IT);
+                }
+            }
+        }
+        if matches!(self.in_sight, InSight::GoesOn | InSight::GoesOnWithIt) {
             self.seen_rounds = 0;
             return;
         }
@@ -2027,6 +2064,11 @@ impl Work {
         let goes_first = |(.., index): &(bool, u8, f32, u32)| is_wanted(&self.probes, *index);
         if waiting.iter().filter(|probe| goes_first(probe)).count() >= FIRST_FEW {
             waiting.retain(goes_first);
+        }
+        if let InSight::Beside(more) = &mut self.in_sight {
+            waiting.retain(|(covered, turn, ..)| !covered && *turn == 3);
+            waiting.truncate(*more);
+            *more -= waiting.len();
         }
         for (.., index) in &waiting {
             self.probes[*index as usize].waits = false;
@@ -2124,12 +2166,12 @@ impl Work {
                 inside.extend(grid.near(index, reaches).filter(is_dark).filter(|beside| Tiles::reach(far, place, there(beside))));
             }
             let light = self.seen.factors.sum(&probe.light) + probe.misses;
-            let in_room = Tiles::closed(far) >= CLOSED;
+            let closed = Tiles::closed(far);
             let own_cell = IVec3::from(grid.cell(index).map(|c| c as i32));
             for beside in grid.near(index, TELLS).filter(is_dark).filter(|beside| self.see_each_other(grid, index, *beside)) {
                 let apart = (IVec3::from(grid.cell(beside).map(|c| c as i32)) - own_cell).abs().max_element() as u32;
                 let heard = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.before(drawn));
-                heard.hear(Heard { light, by: index, in_room, apart });
+                heard.hear(Heard { light, by: index, closed, apart });
             }
         }
         inside.into_iter().for_each(|index| self.probes[index as usize].inside = true);
@@ -2137,10 +2179,11 @@ impl Work {
             let probe = &mut self.probes[*index as usize];
             let guess = guess_of(heard.light);
             // Whoever saw the light of the sky until now goes on from what is known instead of it.
-            let goes_on = probe.told && probe.in_room == heard.in_room;
+            let in_room = heard.closed >= CLOSED;
+            let goes_on = probe.told && probe.in_room == in_room;
             probe.shows = if goes_on { probe.shows } else { guess };
             let is_other = !goes_on || probe.shows != guess;
-            (probe.hears, probe.guess, probe.told, probe.in_room) = (*heard, guess, true, heard.in_room);
+            (probe.hears, probe.guess, probe.told, probe.in_room) = (*heard, guess, true, in_room);
             is_other
         });
         self.going_over.extend(told.into_keys());
@@ -2800,7 +2843,7 @@ mod tests {
     fn whoever_has_more_light_by_now_says_so() {
         // The seventh probe has little light in its first round, and the ninth has more.
         let mut heard = Heard::NOTHING;
-        let says = |light: f32, by: u32| Heard { light, by, in_room: by == 7, apart: 1 };
+        let says = |light: f32, by: u32| Heard { light, by, closed: if by == 7 { CLOSED } else { 0.0 }, apart: 1 };
         for (light, by) in [(9.0, 7), (30.0, 9)] {
             heard.hear(says(light, by));
         }
@@ -2825,6 +2868,28 @@ mod tests {
             assert_eq!(end.light, counts);
         }
         assert_eq!([tells_to(32, true), tells_to(192, true), tells_to(96, false), tells_to(1536, false), tells_to(30_000, true)], [8, 8, 5, 3, 3]);
+    }
+
+    #[test]
+    fn a_view_waits_for_the_walls_beside_it_and_for_nobody_else() {
+        use InSight::{Begins, Beside, Done, GoesOn, GoesOnWithIt};
+        let go = |mut now: InSight, says: &[(bool, bool)]| -> Vec<InSight> {
+            let next = |(begins, beside): &(bool, bool)| {
+                now = now.next(*begins, *beside, 200);
+                now
+            };
+            says.iter().map(next).collect()
+        };
+        // A room behind a window, whose walls beside the window are found by those in view.
+        let (waits, goes) = ((true, true), (false, true));
+        assert_eq!(go(Begins, &[waits, goes, goes, goes, (false, false), (false, false)]), [Begins, GoesOn, Beside(200), Beside(200), GoesOnWithIt, Done]);
+        // All of a small room is in view, or the views show a street.
+        assert_eq!(go(Begins, &[(false, false); 3]), [GoesOn, Done, Done]);
+        // Behind them are more rooms than are in view.
+        assert_eq!(go(Beside(0), &[goes, goes]), [GoesOnWithIt, Done]);
+        // The camera goes somewhere else.
+        assert_eq!(go(Done, &[waits, goes]), [Begins, GoesOn]);
+        assert_eq!(GoesOn.next(false, true, 3), Beside(GROUP as usize));
     }
 
     /// Probes in a row that see this many on each side of them, with their own light and what is found in so many rounds.
@@ -3068,7 +3133,7 @@ mod tests {
             shows: 40.0,
             told: true,
             in_room: true,
-            hears: Heard { light: 40.0 / (std::f32::consts::PI * GUESS), by: NOBODY, in_room: true, apart: TELLS },
+            hears: Heard { light: 40.0 / (std::f32::consts::PI * GUESS), by: NOBODY, closed: CLOSED, apart: TELLS },
             doubts: true,
             skips: false,
             first: false,

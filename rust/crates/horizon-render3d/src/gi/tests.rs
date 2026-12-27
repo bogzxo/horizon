@@ -1492,6 +1492,61 @@ fn a_room_starts_as_itself_seen_from_outside() {
     });
 }
 
+/// The same room has nearly all of its light while most of the street that nobody sees still waits. The walls beside its window send a part of
+/// that light although no view shows them, and with the nearest probes first they had their turn after the street.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_room_seen_from_outside_is_lit_before_the_street() {
+    Rig::each(module_path!(), "a_room_seen_from_outside_is_lit_before_the_street", |rig| {
+        let (paper, camera) = before_the_window();
+        let mut stage = paper.stage(&rig, camera);
+        let size = stage.targets.size;
+        let mut fields: Vec<Vec<usize>> = vec![vec![]; 144];
+        for pixel in (0..(size[0] * size[1]) as usize).filter(|pixel| paper.seen(&camera, size, *pixel).is_some_and(|(_, _, _, p)| is_in_long_room(p))) {
+            let [x, y] = [pixel as u32 % size[0], pixel as u32 / size[0]];
+            fields[(y * 9 / size[1] * 16 + x * 16 / size[0]) as usize].push(pixel);
+        }
+        fields.retain(|field| field.len() as u32 > size[0] * size[1] / 144 / 2);
+        assert!(fields.len() > 3, "{}", fields.len());
+        let on = |stage: &Stage| -> Vec<f32> {
+            let lux = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
+            fields.iter().map(|field| field.iter().map(|pixel| lux[*pixel].dot(LUMA)).sum::<f32>() / field.len() as f32).collect()
+        };
+        stage.world.views[0].settings.light_probe_faces = 64;
+        stage.world.views[0].covered = true;
+        let (mut hidden, mut frames, mut faces) = (0, 0, 0);
+        while hidden < 600 && (hidden < 3 || !stage.passes.gi.has_first_light()) {
+            run(&rig, &mut stage, 1);
+            hidden += 1;
+        }
+        stage.world.views[0].covered = false;
+        stage.world.views[0].settings.light_probe_faces = 6;
+        let mut seen = vec![];
+        while frames < 4_000 && stage.passes.gi.is_starting() {
+            run(&rig, &mut stage, 1);
+            faces += stage.passes.gi.counts()[2];
+            frames += 1;
+            if frames % 8 == 0 {
+                seen.push((faces, stage.passes.gi.probes_dark(), on(&stage)));
+            }
+        }
+        stage.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut stage);
+        run(&rig, &mut stage, 40);
+        let end = on(&stage);
+        let share = |now: &[f32]| now.iter().zip(&end).filter(|(now, end)| (0.9..1.1).contains(&(*now / *end))).count() as f32 / end.len() as f32;
+        for (faces, dark, now) in seen.iter().step_by(seen.len().div_ceil(12)) {
+            let of_all = now.iter().sum::<f32>() / end.iter().sum::<f32>();
+            println!("{:6} {faces} faces, {dark} probes dark: {of_all:.2} of the light in the room, {:.2} of its fields are right", rig.name, share(now));
+        }
+        // From then on nine of ten fields have nine tenths of their light.
+        let there = seen.iter().rev().take_while(|(.., now)| share(now) >= 0.9).last();
+        let first = seen.first().map_or(0, |(_, dark, _)| *dark);
+        println!("{:6} the room is right after {:?} faces of {faces}, of {first} probes that were dark {:?} still are", rig.name, there.map(|there| there.0), there.map(|there| there.1));
+        assert!(there.is_some_and(|(_, dark, _)| *dark > first / 4), "{:?} of {first}", there.map(|there| there.1));
+    });
+}
+
 /// A hall under the open sky, a cellar below it and a room with a lamp far away, all in one volume.
 fn hall_and_cellar() -> Paper {
     let mut paper = noon();
