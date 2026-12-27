@@ -11,6 +11,7 @@ mod completion_popup;
 mod contrast_reference;
 mod control_interaction;
 mod crumbs_and_lines;
+mod dialog_answers;
 mod dialog_validation;
 mod display_locale_boundary;
 mod dock_chrome;
