@@ -9,6 +9,7 @@ What a game or a program has to change when it takes a new version of the engine
 - For programs in Rust, **a window icon can have a drawing for each size.** `WindowIconSource::Ico` takes a Windows icon file, and each window shows the drawing that fits the scale of its display. Second windows have the icon of the first one. `WindowIconSource::load` is told the width in pixels.
 - **A program can draw the tabs of a `TabStrip` itself.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. A `TabItem` can say that something in it isn't saved.
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
+- `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.
 
 ## Release 17
 
