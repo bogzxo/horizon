@@ -2,7 +2,7 @@
 //! widths in em that KaTeX 0.19.4 gives some of them in a browser.
 use std::time::{Duration, Instant};
 
-use horizon_math::{Formula, LetterSize, Mistake, Shape, Step, Style, layout};
+use horizon_math::{Formula, LetterSize, Mistake, Shape, OutlineStep, Style, layout};
 
 const FORMULAS: &str = include_str!("formulas.txt");
 const WIDTHS: &str = include_str!("katex_widths.txt");
@@ -19,12 +19,12 @@ fn is_sound(formula: &Formula) -> bool {
             Shape::Letter { at, size, .. } => fine(*at) && *size > 0.,
             Shape::Rect(rect) => fine(rect.min()) && fine(rect.max()) && !rect.is_empty(),
             Shape::Outline { steps, .. } => {
-                matches!(steps.first(), Some(Step::Move(_)))
+                matches!(steps.first(), Some(OutlineStep::Move(_)))
                     && steps.iter().all(|step| match *step {
-                        Step::Move(to) | Step::Line(to) => fine(to),
-                        Step::Quad { control, to } => fine(control) && fine(to),
-                        Step::Cubic { from_control, to_control, to } => fine(from_control) && fine(to_control) && fine(to),
-                        Step::Close => true,
+                        OutlineStep::Move(to) | OutlineStep::Line(to) => fine(to),
+                        OutlineStep::Quad { control, to } => fine(control) && fine(to),
+                        OutlineStep::Cubic { from_control, to_control, to } => fine(from_control) && fine(to_control) && fine(to),
+                        OutlineStep::Close => true,
                     })
             }
         })

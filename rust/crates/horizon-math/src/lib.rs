@@ -29,7 +29,7 @@ mod mistake;
 
 pub use face::Face;
 pub use mistake::Mistake;
-pub use horizon_core::Vec2;
+pub use horizon_core::{OutlineStep, Vec2};
 
 /// Longer sources aren't read. A page of formulas has a few thousand letters.
 const LONGEST_SOURCE: usize = 64 * 1024;
@@ -96,18 +96,7 @@ pub enum Shape {
     /// The bar of a fraction, a line of a table, a frame or the area behind something.
     Rect(Rect),
     /// A stretched arrow, brace or root.
-    Outline { steps: Box<[Step]>, stroke: Option<f32> },
-}
-
-/// One step along an outline, to a place in the formula.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step {
-    Move(Vec2),
-    Line(Vec2),
-    Quad { control: Vec2, to: Vec2 },
-    Cubic { from_control: Vec2, to_control: Vec2, to: Vec2 },
-    /// Back to where the outline began.
-    Close,
+    Outline { steps: Box<[OutlineStep]>, stroke: Option<f32> },
 }
 
 /// Lays out `source`, which is the LaTeX without its dollars. `letters` tells the size of a letter that the fonts of
@@ -252,29 +241,29 @@ fn push_rect(parts: &mut Vec<Part>, at: Vec2, width: f64, height: f64, color: Op
     }
 }
 
-fn steps(commands: &[PathCommand], at: impl Fn(f64, f64) -> Vec2) -> Vec<Step> {
+fn steps(commands: &[PathCommand], at: impl Fn(f64, f64) -> Vec2) -> Vec<OutlineStep> {
     commands
         .iter()
         .map(|command| match *command {
-            PathCommand::MoveTo { x, y } => Step::Move(at(x, y)),
-            PathCommand::LineTo { x, y } => Step::Line(at(x, y)),
-            PathCommand::QuadTo { x1, y1, x, y } => Step::Quad { control: at(x1, y1), to: at(x, y) },
+            PathCommand::MoveTo { x, y } => OutlineStep::Move(at(x, y)),
+            PathCommand::LineTo { x, y } => OutlineStep::Line(at(x, y)),
+            PathCommand::QuadTo { x1, y1, x, y } => OutlineStep::Quad { control: at(x1, y1), to: at(x, y) },
             PathCommand::CubicTo { x1, y1, x2, y2, x, y } => {
-                Step::Cubic { from_control: at(x1, y1), to_control: at(x2, y2), to: at(x, y) }
+                OutlineStep::Cubic { from_control: at(x1, y1), to_control: at(x2, y2), to: at(x, y) }
             }
-            PathCommand::Close => Step::Close,
+            PathCommand::Close => OutlineStep::Close,
         })
         .collect()
 }
 
 /// The parts of an outline that begin with a move of their own and have more than that.
-fn pieces(steps: &[Step]) -> impl Iterator<Item = &[Step]> {
+fn pieces(steps: &[OutlineStep]) -> impl Iterator<Item = &[OutlineStep]> {
     let mut rest = steps;
     std::iter::from_fn(move || {
         if rest.is_empty() {
             return None;
         }
-        let end = rest.iter().skip(1).position(|step| matches!(step, Step::Move(_))).map_or(rest.len(), |at| at + 1);
+        let end = rest.iter().skip(1).position(|step| matches!(step, OutlineStep::Move(_))).map_or(rest.len(), |at| at + 1);
         let (piece, others) = rest.split_at(end);
         rest = others;
         Some(piece)
@@ -408,7 +397,7 @@ mod tests {
     #[test]
     fn every_piece_of_an_outline_begins_with_its_move() {
         let (a, b) = (Vec2::ZERO, Vec2::ONE);
-        let steps = [Step::Move(a), Step::Line(b), Step::Close, Step::Move(a), Step::Move(b), Step::Line(a)];
+        let steps = [OutlineStep::Move(a), OutlineStep::Line(b), OutlineStep::Close, OutlineStep::Move(a), OutlineStep::Move(b), OutlineStep::Line(a)];
         let pieces: Vec<_> = pieces(&steps).collect();
         assert_eq!(pieces, [&steps[..3], &steps[4..]]);
     }

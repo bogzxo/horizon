@@ -1,7 +1,7 @@
 //! WebGPU rendering for Horizon. All GPU objects belong to one explicit device.
 //! Simulation may prepare images and draw lists without a device or a running window.
 
-pub use horizon_core::{Color, Insets, Origin, Rect};
+pub use horizon_core::{Color, Insets, Origin, OutlineStep, Rect};
 pub use wgpu;
 mod ui_hdr;
 mod tone_map;
