@@ -95,6 +95,7 @@ impl Tool {
         let or = |key: &str, other: &str| word(key).unwrap_or_else(|| other.to_owned());
         let of = |key: &str, front: &str| word(key).map(|word| format!("{front}{word}")).unwrap_or_default();
         match self.name.as_str() {
+            "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("delete {}", or("path", "a file")),
             "edit_file" => format!("change {}", or("path", "a file")),
             "rename" => format!("rename {} to {}", word("name").unwrap_or_else(|| or("path", "a file")), or("new_name", "?")),
             "quick_fix" => format!("make a repair in {}", or("path", "a file")),
@@ -139,6 +140,7 @@ mod tests {
     fn a_person_is_asked_in_words() {
         let wants = |name: &str, arguments: Value| find(name).expect("it is there").wants(arguments.as_object().expect("an object"));
         assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs" })), "change src/gate.rs");
+        assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs", "delete": true })), "delete src/gate.rs");
         assert_eq!(wants("rename", json!({ "path": "a.rs", "name": "open", "new_name": "shut" })), "rename open to shut");
         assert_eq!(wants("run_tests", json!({ "path": "tests/gate.hor" })), "run the tests of tests/gate.hor");
         assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this in the game: coins");

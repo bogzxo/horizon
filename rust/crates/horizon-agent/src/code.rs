@@ -146,6 +146,8 @@ struct Edit {
     #[serde(default)]
     edits: Vec<Replacement>,
     content: Option<String>,
+    #[serde(default)]
+    delete: bool,
 }
 
 #[derive(Deserialize)]
@@ -757,6 +759,14 @@ impl Code {
         let is_there = path.exists();
         let shown = self.show(&path);
         let old = if is_there { Some(self.project.text(&path)?) } else { None };
+        if asked.delete {
+            let Some(before) = old else { return Err(format!("{shown} isn't there.")) };
+            if asked.content.is_some() || !asked.edits.is_empty() {
+                return Err("Give delete alone, without edits or content. Nothing was changed.".to_owned());
+            }
+            self.project.change(Change::Delete { path, before })?;
+            return Ok(format!("Deleted {shown}. If something used it, ask for problems in a moment."));
+        }
         let (text, said) = match (&asked.content, &old) {
             (Some(_), _) if !asked.edits.is_empty() => return Err("Give edits or content, not both. Nothing was changed.".to_owned()),
             (Some(content), Some(old)) => {

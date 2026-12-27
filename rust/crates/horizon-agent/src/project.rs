@@ -92,6 +92,8 @@ pub enum Change {
     Server { edit: Box<WorkspaceEdit>, encoding: PositionEncodingKind },
     /// A file or folder gets another name or place, and what names it follows.
     Move { from: PathBuf, to: PathBuf },
+    /// A file with text goes away, if it still has this one.
+    Delete { path: PathBuf, before: String },
 }
 
 /// What came of a change.

@@ -33,6 +33,8 @@ const STUCK: Duration = Duration::from_secs(60);
 const LONGEST_LINE: u32 = 1200;
 /// Characters of all lines that go into one answer.
 const MOST_SAID: usize = 12_000;
+/// Characters of a value that somebody asked for alone.
+const LONGEST_VALUE: usize = 4_000;
 /// The gamepad that `Pad.A` and the others are on.
 const PAD: u64 = 0xD21E;
 
@@ -203,6 +205,9 @@ impl Driver {
                 done(Ok(self.with_state(engine, json!({}))))
             }
             Drive::Evaluate { code } => {
+                if let Some(value) = self.read_only(&code) {
+                    return done(Ok(self.with_state(engine, json!({ "value": value }))));
+                }
                 let was_running = !engine.scenes.paused;
                 let began = self.begin_line(engine, &code);
                 match began {
@@ -706,6 +711,13 @@ impl Driver {
     }
 
     // ---- a line of HIDL ---------------------------------------------------------------------
+
+    /// The value of `code` when it only reads something. That needs no tick, so a game that went back in time keeps what
+    /// came after it, and one that stopped at a fault can still be asked.
+    fn read_only(&self, code: &str) -> Option<String> {
+        let question = Question::new(code.trim()).ok()?.at_length(LONGEST_VALUE);
+        self.host.as_ref()?.borrow().ask(&question).ok().map(|answered| answered.text)
+    }
 
     fn begin_line(&mut self, engine: &mut GameEngine, code: &str) -> Result<(), String> {
         if let Some(why) = self.stands_at_fault() {

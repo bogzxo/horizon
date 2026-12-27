@@ -141,6 +141,10 @@ impl Project for Desk {
                 std::fs::rename(&from, &to).map_err(|why| why.to_string())?;
                 files.insert(to);
             }
+            Change::Delete { path, before } => {
+                assert_eq!(self.text(&path), Ok(before));
+                std::fs::remove_file(&path).map_err(|why| why.to_string())?;
+            }
         }
         Ok(Changed { files: files.into_iter().collect(), not_saved: Vec::new() })
     }
@@ -178,6 +182,16 @@ fn an_edit_answers_with_what_it_broke_and_what_it_mended() {
     assert_eq!(answer, "Replaced all of a.lang, which had 3 lines.\nNo new problems.\n3 problems are gone.");
     let answer = said(&desk, "edit_file", json!({"path": "new/b.lang", "content": "fine\n"}));
     assert!(answer.starts_with("Created new/b.lang."), "{answer}");
+}
+
+#[test]
+fn a_file_goes_away_only_when_that_is_all_that_was_asked() {
+    let desk = Desk::with(&[("a.txt", "one\n")]);
+    assert!(refused(&desk, "edit_file", json!({"path": "a.txt", "content": "x", "delete": true})).contains("delete alone"));
+    assert!(refused(&desk, "edit_file", json!({"path": "b.txt", "delete": true})).contains("isn't there"));
+    assert!(refused(&desk, "edit_file", json!({"path": ".", "delete": true})).contains("folder"));
+    assert!(said(&desk, "edit_file", json!({"path": "a.txt", "delete": true})).starts_with("Deleted a.txt."));
+    assert!(refused(&desk, "read_file", json!({"path": "a.txt"})).len() > 5);
 }
 
 #[test]
