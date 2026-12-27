@@ -118,9 +118,11 @@ impl Pace {
         if !self.is_on() || usual == 0 {
             return None;
         }
+        let busy = self.others.each_ref().map(|lately| lately.usual().unwrap_or(0.0));
+        let all = self.whole(busy[0].max(busy[1]));
         let fits = |at: usize| {
-            let busy = self.others[at].usual().unwrap_or(0.0);
-            (self.room(busy) / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32
+            let room = all.map_or(self.time.more_ms, |all| all - busy[at]);
+            (room / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32
         };
         // Some devices have such marks and answer nothing but zeros.
         let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
@@ -134,15 +136,12 @@ impl Pace {
         self.faces.each_ref().map(Lately::usual)
     }
 
-    /// Milliseconds that are left beside so many of other work.
-    fn room(&self, busy: f32) -> f32 {
+    /// Milliseconds that a frame may fill whose other work takes so many, until the refresh that it reaches anyway. `None` without a display
+    /// that holds the program back, and for one so fast that waiting for its next refresh takes no longer than what the faces may add.
+    fn whole(&self, busy: f32) -> Option<f32> {
         let FrameTime { more_ms, refresh_ms, .. } = self.time;
-        // Waiting for another refresh of such a display is less than what the faces may take anyway.
-        if refresh_ms <= more_ms {
-            return more_ms;
-        }
         let filled = refresh_ms * FILLED;
-        (busy / filled).ceil().max(1.0) * filled - busy
+        (refresh_ms > more_ms).then(|| (busy / filled).ceil().max(1.0) * filled)
     }
 
     /// The probes have their turn. Gives back what the marks around their faces go into.
