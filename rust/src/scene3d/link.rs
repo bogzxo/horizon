@@ -39,6 +39,8 @@ pub(super) struct Link {
     whole: AtomicU32,
     /// The last picture lacked nothing but the light of the probes, see `SceneRenderer3D::waits_for_light`.
     lights: AtomicBool,
+    /// The last picture goes without some pages of geometry because they can't come, see [`Patience`].
+    without: AtomicBool,
     /// How many pages of geometry the renderer held after the last picture, and how many it lacked.
     pages: [AtomicU32; 2],
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
@@ -190,6 +192,10 @@ impl Link {
     pub(super) fn lacks_only_light(&self, is: bool) {
         self.lights.store(is, Ordering::Release);
     }
+    /// Whether the last picture lacked geometry that nobody waits for any more, because it can't come.
+    pub(super) fn goes_without_pages(&self) -> bool {
+        self.without.load(Ordering::Acquire)
+    }
     /// Says what the device reads before its renderer is made, so that the scene's textures are read beside it.
     fn will_read(&self, device: &GraphicsDevice) {
         let caps = Caps3D::offered(device.device.features(), &device.device.limits());
@@ -325,6 +331,40 @@ pub struct SceneRenderer3D {
     /// Since when a covered picture has lacked nothing but the first light of some probes, the last frame in which it did, and for how many
     /// seconds of that no frame stood still.
     dark: Option<(Stopwatch, Stopwatch, f32)>,
+    /// The last frame of a covered picture, and how long it has waited for geometry in vain.
+    patience: Option<(Stopwatch, Patience)>,
+}
+
+/// How long a loading screen waits for pages of geometry that can't come. In a scene that is larger than the memory for geometry some
+/// are always missing, and those of a damaged file never arrive. A slow disk is no reason to give up: as long as a page is being read
+/// and there is room for it, the scene stays covered.
+#[derive(Debug, Default)]
+struct Patience {
+    /// The most pages that were ever there.
+    most: u32,
+    /// Seconds in which none of those that were missing could come.
+    stuck: f32,
+}
+
+impl Patience {
+    /// Seconds after which it is over. By then what is asked for first is there, because the most urgent pages are read first.
+    const LONGEST: f32 = 1.0;
+    /// What a frame counts at most. While the graphics card is busy with something else one can take seconds, and then a single frame
+    /// would decide.
+    const FRAME: f32 = 0.1;
+
+    /// Whether what is missing isn't worth another frame, `elapsed` seconds after the last one. Then that stays so until there are more
+    /// pages than ever.
+    fn is_over(&mut self, stats: &Stats3D, elapsed: f32) -> bool {
+        let elapsed = elapsed.min(Self::FRAME);
+        if stats.pages_resident > self.most {
+            (self.most, self.stuck) = (stats.pages_resident, 0.0);
+        } else if self.stuck < Self::LONGEST && stats.pages_missing > 0 {
+            // In a full heap pages throw each other out, and between two of them there is room for a moment.
+            self.stuck = if stats.pages_stuck { self.stuck + elapsed } else { (self.stuck - elapsed).max(0.0) };
+        }
+        self.stuck >= Self::LONGEST
+    }
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -614,6 +654,7 @@ impl SceneRenderer3D {
             card: CardLog::on(device),
             unwritten: None,
             dark: None,
+            patience: None,
         }
     }
 
@@ -695,6 +736,7 @@ impl SceneRenderer3D {
         if switched {
             self.write_light();
             self.render.forget_scene();
+            self.patience = None;
         }
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
         let changed = !frame.meshes.is_empty()
@@ -753,14 +795,28 @@ impl SceneRenderer3D {
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
+        let gives_up = self.gives_up_pages(frame, brings);
+        frame.link.without.store(gives_up, Ordering::Release);
+        // Pages that throw each other out in a full heap are read for ever.
+        let lacks_pages = !gives_up && (pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
-        let lacks = brings || pages[1] > 0 || self.render.is_making() || self.reads.load(Ordering::Acquire) > 0;
+        let lacks = brings || lacks_pages || self.render.is_making();
         let waits_for_light = self.waits_for_light(frame, lacks);
         frame.link.drew(lacks || waits_for_light);
         frame.link.lacks_only_light(!lacks && waits_for_light);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
+    }
+
+    /// Whether a loading screen no longer waits for the geometry that is missing, see [`Patience`].
+    fn gives_up_pages(&mut self, frame: &WorldFrame3D, brings: bool) -> bool {
+        if brings || !frame.views.iter().any(|view| view.covered) {
+            self.patience = None;
+            return false;
+        }
+        let (last, patience) = self.patience.get_or_insert_with(|| (Stopwatch::start(), Patience::default()));
+        patience.is_over(self.render.stats(), last.lap())
     }
 
     /// Whether the cover of a scene stays because the light probes have no light yet. What they would light has only an estimate
@@ -901,6 +957,40 @@ impl FakeRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[there, missing]`, and whether those can't come.
+    fn pages([pages_resident, pages_missing]: [u32; 2], pages_stuck: bool) -> Stats3D {
+        Stats3D { pages_resident, pages_missing, pages_stuck, ..Default::default() }
+    }
+
+    #[test]
+    fn a_loading_screen_gives_up_only_what_cannot_come() {
+        let frame = 0.04;
+        let frames = |patience: &mut Patience, stats: Stats3D| {
+            (1..1_000).find(|_| patience.is_over(&stats, frame)).map(|frames| frames as f32 * frame)
+        };
+        // A disk that takes a minute for a page is waited for, as is one that brings a page now and then.
+        assert_eq!(frames(&mut Patience::default(), pages([10, 90], false)), None);
+        let mut slow = Patience::default();
+        assert!((10..100).all(|there| (0..20).all(|_| !slow.is_over(&pages([there, 100 - there], true), frame))));
+        // A full heap isn't, and neither are pages that can't be read.
+        let mut full = Patience::default();
+        let after = frames(&mut full, pages([100, 381], true)).unwrap();
+        assert!((1.0..1.2).contains(&after), "it takes {after} seconds");
+        // Then it stays so while they throw each other out, until there is more than ever.
+        assert!(full.is_over(&pages([99, 0], false), frame) && full.is_over(&pages([100, 20], false), frame));
+        assert!(!full.is_over(&pages([101, 20], false), frame));
+        // In the forest there is room for a moment in every few frames.
+        let mut swaps = Patience::default();
+        let some = |i: u32| pages([4_096 - i % 3, 381 * u32::from(i % 5 != 0)], i % 4 != 0);
+        let after = (0..).find(|i| swaps.is_over(&some(*i), frame)).unwrap() as f32 * frame;
+        assert!((1.0..3.0).contains(&after), "it takes {after} seconds");
+        // One frame that takes ten seconds doesn't decide.
+        let mut busy = Patience::default();
+        assert!((0..5).all(|_| !busy.is_over(&pages([100, 5], true), 10.0)));
+        // A scene that has everything has nothing to give up.
+        assert_eq!(frames(&mut Patience::default(), pages([100, 0], false)), None);
+    }
 
     #[test]
     fn a_viewport_at_rest_sees_that_the_weather_changes() {

@@ -33,7 +33,7 @@ const BACKEND: &str = "HORIZON_SCENE3D_TEST_BACKEND";
 const LABEL: Rect = Rect { x: 40.0, y: 40.0, width: 160.0, height: 48.0 };
 
 /// A sphere with waves on it, of about 130,000 triangles.
-fn boulder() -> NaniteMesh {
+pub(super) fn boulder() -> NaniteMesh {
     let (rings, sides) = (256u32, 256u32);
     let mut mesh = canonical_spec(&PrototypeBlock3D::default().spec()).mesh();
     (mesh.colors, mesh.indices) = (None, vec![]);

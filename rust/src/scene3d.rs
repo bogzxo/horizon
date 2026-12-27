@@ -87,7 +87,8 @@ impl StartWithRenderer3D {
     /// time takes minutes, and the game would start without it.
     pub(crate) const LONGEST_AT_WORK: f32 = 900.0;
     /// So long a picture that lacks something stays hidden once every mesh and texture is loaded, counted from the last
-    /// page of geometry that arrived. A scene that is larger than the memory of the card never gets everything.
+    /// page of geometry that arrived. It is the last way out: for geometry that can't come the renderer stops waiting much sooner, see
+    /// `Patience` in `scene3d/link.rs`.
     const LONGEST_UNFINISHED: f32 = 10.0;
 
     /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time. `left` is how many meshes

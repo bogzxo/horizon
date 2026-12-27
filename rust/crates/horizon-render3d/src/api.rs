@@ -714,6 +714,9 @@ pub struct Stats3D {
     pub over_budget: bool,
     pub pages_resident: u32,
     pub pages_missing: u32,
+    /// Those that are missing can't come: the geometry heap is as large as it may get and full of what is in use, or none of them is
+    /// being read, as after a fault. A single frame may say so in the middle of a load.
+    pub pages_stuck: bool,
     /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
     pub overflow: u32,
     pub hardware: HardwareRaster,
@@ -778,6 +781,7 @@ impl Default for Stats3D {
             over_budget: false,
             pages_resident: 0,
             pages_missing: 0,
+            pages_stuck: false,
             overflow: 0,
             hardware: HardwareRaster::VertexPulling,
             software: SoftwareRaster::Off,

@@ -510,6 +510,12 @@ impl Extractor3D {
         self.was_drawn() && !self.is_loading() && self.link.waits_for_light()
     }
 
+    /// Whether the last picture lacked geometry for which a loading screen doesn't wait any longer, as it can't come. The memory for
+    /// geometry is full then, or a file can't be read.
+    pub(crate) fn goes_without_pages(&self) -> bool {
+        self.link.goes_without_pages()
+    }
+
     /// How many pages of geometry the renderer holds, and how many the last picture lacked.
     pub fn pages(&self) -> [u32; 2] {
         self.link.pages()

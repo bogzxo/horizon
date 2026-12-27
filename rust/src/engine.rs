@@ -2689,6 +2689,7 @@ impl GameEngine {
         let work = scene.work_to_load();
         let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
+        let goes_without = scene.goes_without_pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
@@ -2698,7 +2699,11 @@ impl GameEngine {
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);
-            if drawn && whole {
+            if drawn && whole && goes_without {
+                crate::core::log_warning!(
+                    "The 3D scene was held for {held:.1} s and is shown without all of its geometry, because the rest can't come. The memory for geometry is full, or a file can't be read. The renderer lacks {missing} pages and holds {pages}.",
+                );
+            } else if drawn && whole {
                 crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.");
             } else {
                 crate::core::log_warning!(

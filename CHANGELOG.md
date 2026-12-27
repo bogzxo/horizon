@@ -15,6 +15,10 @@ What a game or a program has to change when it takes a new version of the engine
 ### Better
 
 - **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
+- **What you see gets its light first, and frames stay short meanwhile.** At the first start of a scene with light probes the light is found in the time that a frame has left, not a fixed amount in every frame. It begins with the surfaces in view, so other rooms can take longer than before.
+- **A door that shuts keeps the daylight out.** Until now some of it stayed in the room, also at the next start. Something that moves close to a wall no longer lets daylight into a closed room either. Because light files made so far can hold such daylight, the light of every scene with probes is found once more at its first start with this release.
+- **A room seen from the street starts as dark as it is.** It no longer shines with the light of the sky for its first seconds.
+- **The loading screen of a very large scene ends sooner.** Where the memory for geometry is full, or a file can't be read, it used to wait ten seconds for what could never come. Now it ends about a second after nothing more can come, and the log says so. A slow disk is waited for as before.
 - **Every `debug_view` shows what its name says.** Until now `lod`, `overdraw`, `normals`, `roughness_metallic` and `lighting` drew the same as `clusters`, and freezing culling did nothing.
 
 ## Release 16, 27 December 2026

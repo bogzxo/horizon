@@ -33,6 +33,8 @@ mod land;
 mod one_world;
 mod quiet;
 mod shelf;
+#[cfg(windows)]
+mod waits;
 use shelf::{Shelf, place, ready};
 
 /// A world, its extraction and a camera at (0, 0, 10).

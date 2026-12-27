@@ -239,6 +239,8 @@ impl Render3D {
             self.stats.over_budget |= state.budget.is_over(view.settings.triangle_budget);
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
+        let is_short = Pressure::is_short([stream.pages_missing, stream.pages_again], stream.pages_free);
+        self.stats.pages_stuck = is_short || stream.pages_missing > 0 && !passes.stream.is_reading();
 
         self.firsts.clear();
         for (number, view) in world.views.iter().enumerate() {
@@ -763,6 +765,12 @@ impl Pressure {
         missing > 0 || self.heap > 1.0
     }
 
+    /// Whether the heap has no room for what is missing. Pages that are used by turns throw each other out, and each of them finds
+    /// room.
+    fn is_short([missing, again]: [u32; 2], free: u32) -> bool {
+        missing > 0 && (free == 0 || again > 0)
+    }
+
     /// `missing` pages were asked for and aren't there, of which `again` had been thrown out just before, and `free` of the `most`
     /// that the heap can have are not in use. With `is_sudden` a view shows something else than in the frame before.
     ///
@@ -780,8 +788,7 @@ impl Pressure {
         if is_sudden {
             (self.from, self.floor, self.wait) = (None, None, Self::HELD);
         }
-        // Pages that are used by turns throw each other out, and each of them finds room.
-        let is_short = missing > 0 && (free == 0 || again > 0);
+        let is_short = Self::is_short([missing, again], free);
         self.since = if is_short { 0 } else { self.since.saturating_add(1) };
         self.starved = if is_short || self.starved > 0 && self.since < Self::PAUSE { self.starved + 1 } else { 0 };
         let most = most.max(1) as f32;
