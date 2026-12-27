@@ -9,7 +9,7 @@
 //! - **Runtime**: [`runtime`] (the tree, focus, capture), [`widget`] (the widget contract), [`navigation`] (keyboard
 //!   and gamepad focus), [`compositor`] (modules and windows over a `Ui`), [`layout_script`] (`.hor` layout files).
 //! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`menus`], [`dialogs`],
-//!   [`pickers`], [`forms`], [`settings`], [`display`], [`motion`], [`notices`] and [`code_preview`].
+//!   [`pickers`], [`forms`], [`settings`], [`display`], [`formulas`], [`motion`], [`notices`] and [`code_preview`].
 //! - **Containers**: [`panels`] (panels, windows, tab panels, scrolling), [`containers`], [`dock_widget`].
 //! - **Editors**: [`editor`] and its services ([`editor_services`], [`snippets`], [`multibuffer`], [`rich_text`]),
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
@@ -55,6 +55,7 @@ pub mod editor_services;
 pub mod file_browser;
 mod empty_state;
 pub mod forms;
+pub mod formulas;
 pub mod fuzzy;
 pub mod keyboard;
 pub mod multibuffer;
@@ -83,6 +84,8 @@ pub use motion::{
 };
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
 pub use empty_state::EmptyState;
+#[cfg(feature = "formulas")]
+pub use formulas::{Formula, FormulaView};
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
 pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};
 pub use theme::{Elevation, QuietChrome, Theme};
