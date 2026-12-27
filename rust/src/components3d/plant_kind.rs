@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{IVec2, Quat};
 
-use super::plant_field::{Area, Grid, Grown, Painted, Painting, Texts};
+use super::plant_field::{Area, Grid, Grown, Painted, Painting, Texts, read_ahead};
 use super::*;
 use crate::render3d::grass::MOST_AMOUNT;
 use crate::render3d::trial::PLANT_REACH;
@@ -151,7 +151,7 @@ pub(super) struct Crop {
     seed: u32,
     /// Of the ground they stand on.
     land: u32,
-    painted: Painted,
+    pub(super) painted: Painted,
     lattice: Option<Lattice>,
     /// The place in the lattice of each of `sown`.
     cells: Vec<IVec2>,
@@ -227,6 +227,12 @@ impl Grown {
         if self.shown.is_none() || !self.knows_layers() {
             return changed;
         }
+        let is_unread = |(id, look): &&(ComponentId, &PlantKind3D)| {
+            let known = self.crops.iter().find(|crop| crop.id == *id);
+            !painting.contains_key(id) && !known.is_some_and(|crop| crop.painted.is(&look.painted, None))
+        };
+        read_ahead(kinds.iter().filter(is_unread).map(|(_, look)| &look.painted), read);
+        let mut others = Vec::new();
         for (index, (id, look)) in kinds.iter().enumerate() {
             // Two kinds with the same model don't stand in the same places.
             let twins = kinds[..index].iter().filter(|(_, other)| other.asset == look.asset).count() as u32;
@@ -271,17 +277,22 @@ impl Grown {
                 crop.look = (*look).clone();
             }
             (crop.seed, crop.land) = (seed, self.land);
-            match (lattice, part) {
-                (Some(lattice), Some(part)) => changed |= self.sow(&mut crop, lattice, part),
-                (None, _) if !crop.sown.places.is_empty() => {
-                    (crop.sown, crop.cells) = (Arc::default(), Vec::new());
-                    changed = true;
-                }
-                _ => {}
+            if lattice.is_none() && !crop.sown.places.is_empty() {
+                (crop.sown, crop.cells) = (Arc::default(), Vec::new());
+                changed = true;
             }
             crop.lattice = lattice;
-            self.crops.push(crop);
+            others.push((crop, part, false));
         }
+        // Each kind only looks at the ground, so several can grow at a time.
+        let is_much = others.iter().filter(|(_, part, _)| part.is_some()).count() > 1;
+        crate::threads::on_each(&mut others, is_much, |(crop, part, is_other)| {
+            if let (Some(lattice), Some(part)) = (crop.lattice, *part) {
+                *is_other = self.sow(crop, lattice, part);
+            }
+        });
+        changed |= others.iter().any(|(.., is_other)| *is_other);
+        self.crops.extend(others.into_iter().map(|(crop, ..)| crop));
         changed
     }
 
@@ -350,6 +361,13 @@ impl Grown {
         let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
         let most = look.slope_min.clamp(0.0, 90.0).to_radians().cos() + 1e-4;
         let groups = Groups::new(look, seed);
+        let (mut from, mut to) = (from, to);
+        // Most of a land is bare, and to look for what is painted is far less work than to try each place. For the part below a brush it isn't.
+        if look.density <= 0.0 && (to - from).element_product() as usize * 16 > paint.len() {
+            let Some(area) = paint.grows_in() else { return Vec::new() };
+            let [low, high] = lattice.within(area);
+            (from, to) = (from.max(low), to.min(high));
+        }
         let mut found = Vec::new();
         for z in from.y..to.y {
             for x in from.x..to.x {

@@ -125,6 +125,8 @@ pub mod secondary;
 pub mod sound;
 #[cfg(feature = "nanite")]
 pub mod sound3d;
+#[cfg(feature = "nanite")]
+mod threads;
 #[cfg(all(feature = "nanite", feature = "audio"))]
 mod weather_sound;
 pub use capture::{Capture, CaptureError, CaptureOptions, ShotPlan};

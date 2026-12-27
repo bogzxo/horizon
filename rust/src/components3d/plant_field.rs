@@ -127,6 +127,11 @@ const CELL: f32 = 0.5;
 const FULL: u8 = 15;
 const UNTOUCHED: u8 = 255;
 
+/// A share from 0 to 1 as a cell has it.
+fn level(share: f32) -> u8 {
+    (share.clamp(0.0, 1.0) * f32::from(FULL)).round() as u8
+}
+
 /// Where somebody has painted grass, taken it away or mowed it. The cells are counted from the middle of the field, so they stay
 /// where they are when it is made larger or smaller.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -168,7 +173,7 @@ impl PlantPaint {
         }
         let mowed = self.heights.iter().any(|height| *height < FULL);
         let heights = if mowed { &self.heights[..] } else { &[] };
-        let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         let head = self.half.map(u16::to_le_bytes);
         // Writing to memory doesn't fail.
         _ = out.write_all(head.as_flattened()).and_then(|()| out.write_all(&self.cells)).and_then(|()| out.write_all(heights));
@@ -253,6 +258,52 @@ impl PlantPaint {
         changed
     }
 
+    /// Gives cells other densities, for a brush that has worked them out itself. A cell is 0.5 m wide and is counted from the middle of the
+    /// field. One that nobody has touched stays like that if it is as dense already. `field` and `usual` are those of [`dab`](Self::dab).
+    /// Whether anything has changed.
+    pub fn set(paint: &mut Arc<Self>, field: Vec3, usual: f32, cells: &[(IVec2, f32)]) -> bool {
+        let usual = level(usual);
+        let is_other = |old: Option<u8>, new: u8| old.filter(|old| *old != UNTOUCHED).unwrap_or(usual) != new;
+        let new = paint.others(field, cells, |cell, new| is_other(cell.map(|cell| paint.cells[cell]), new));
+        if new.is_empty() {
+            return false;
+        }
+        let paint = Arc::make_mut(paint);
+        paint.fit(field);
+        for (place, level) in new {
+            if let Some(cell) = paint.cell(place) {
+                paint.cells[cell] = level;
+            }
+        }
+        true
+    }
+
+    /// The same for how tall the grass is, as in [`trim`](Self::trim).
+    pub fn mow(paint: &mut Arc<Self>, field: Vec3, cells: &[(IVec2, f32)]) -> bool {
+        let new = paint.others(field, cells, |cell, new| cell.and_then(|cell| paint.heights.get(cell)).copied().unwrap_or(FULL) != new);
+        if new.is_empty() {
+            return false;
+        }
+        let paint = Arc::make_mut(paint);
+        paint.fit(field);
+        paint.heights.resize(paint.cells.len(), FULL);
+        for (place, level) in new {
+            if let Some(cell) = paint.cell(place) {
+                paint.heights[cell] = level;
+            }
+        }
+        true
+    }
+
+    /// Those of `cells` inside of a field that get another level by it. Where somebody goes over a place again that is none of them, and
+    /// then nothing is copied.
+    fn others(&self, field: Vec3, cells: &[(IVec2, f32)], is_other: impl Fn(Option<usize>, u8) -> bool) -> Vec<([i32; 2], u8)> {
+        let [x, z] = self.half_for(field).map(i32::from);
+        let inside = cells.iter().filter(|(place, _)| (-x..x).contains(&place.x) && (-z..z).contains(&place.y));
+        let new = inside.map(|(place, share)| (place.to_array(), level(*share)));
+        new.filter(|(place, new)| is_other(self.cell(*place), *new)).collect()
+    }
+
     /// The part in which `other` has something else, or `None` if it is the same.
     pub(super) fn difference<'a>(&'a self, other: &'a Self) -> Option<Area> {
         if self.half != other.half {
@@ -281,14 +332,38 @@ impl PlantPaint {
             };
             look(&of(self), &of(other));
         }
+        all.map(|corners| self.area(corners))
+    }
+
+    /// The part in which something is painted that isn't nothing. Outside of it nothing grows, unless the field has a density of its own.
+    pub(super) fn grows_in(&self) -> Option<Area> {
+        let grows = |cell: &u8| (1..=FULL).contains(cell);
+        let rows = self.cells.chunks_exact(self.columns().max(1)).enumerate();
+        let rows = rows.filter_map(|(z, row)| Some([row.iter().position(grows)?, z, row.iter().rposition(grows)?, z]));
+        let all = rows.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        all.map(|corners| self.area(corners))
+    }
+
+    /// The area from one cell to another, both with it.
+    fn area(&self, [x0, z0, x1, z1]: [usize; 4]) -> Area {
         let place = |x: usize, z: usize| (Vec2::new(x as f32, z as f32) - Vec2::new(self.half[0].into(), self.half[1].into())) * CELL;
-        all.map(|[x0, z0, x1, z1]| Area { low: place(x0, z0), high: place(x1 + 1, z1 + 1) })
+        Area { low: place(x0, z0), high: place(x1 + 1, z1 + 1) }
+    }
+
+    /// How many cells it has.
+    pub(super) fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Cells to each side of the middle, so that there is one for every place of the field and of what is painted.
+    fn half_for(&self, field: Vec3) -> [u16; 2] {
+        let half = [field.x, field.z].map(|side| (side * 0.5 / CELL).ceil().clamp(0.0, MOST as f32) as u16);
+        [half[0].max(self.half[0]), half[1].max(self.half[1])]
     }
 
     /// Gives it a cell for every place of the field, and keeps what is painted, also outside of it.
     fn fit(&mut self, field: Vec3) {
-        let half = [field.x, field.z].map(|side| (side * 0.5 / CELL).ceil().clamp(0.0, MOST as f32) as u16);
-        let half = [half[0].max(self.half[0]), half[1].max(self.half[1])];
+        let half = self.half_for(field);
         if half == self.half {
             return;
         }
@@ -349,6 +424,14 @@ pub(super) struct Painted {
 
 /// What texts say, so that kinds with the same one read it once.
 pub(super) type Texts = HashMap<String, Arc<PlantPaint>>;
+
+/// Reads the texts that nobody has read yet, several at a time. A wood has dozens of kinds.
+pub(super) fn read_ahead<'a>(texts: impl Iterator<Item = &'a String>, read: &mut Texts) {
+    let new: std::collections::BTreeSet<_> = texts.filter(|text| !read.contains_key(*text)).collect();
+    let mut new: Vec<_> = new.into_iter().map(|text| (text, Arc::<PlantPaint>::default())).collect();
+    crate::threads::on_each(&mut new, true, |(text, paint)| *paint = Arc::new(PlantPaint::read(text).unwrap_or_default()));
+    read.extend(new.into_iter().map(|(text, paint)| (text.clone(), paint)));
+}
 
 impl Painted {
     pub(super) fn paint(&self) -> &PlantPaint {
@@ -505,6 +588,8 @@ pub(super) struct Grown {
 pub struct Plants3D {
     fields: BTreeMap<EntityId, Grown>,
     painting: Painting,
+    /// What a brush has written into the scene since the last frame.
+    written: Texts,
 }
 
 /// What somebody paints just now, by the component.
@@ -539,6 +624,19 @@ impl Plants3D {
         self.painting.insert(component, paint);
     }
 
+    /// Says which text the scene gets for something that was painted, so that nobody has to read it again.
+    pub fn is_written(&mut self, text: String, paint: Arc<PlantPaint>) {
+        self.written.insert(text, paint);
+    }
+
+    /// What a text says, as [`PlantPaint::read`] does. That of a component whose plants stand here is known already.
+    pub fn read(&self, text: &str) -> Option<Arc<PlantPaint>> {
+        let painted = self.fields.values().flat_map(|field| field.crops.iter().map(|crop| &crop.painted).chain([&field.painted]));
+        let known = painted.filter(|painted| painted.is(text, None)).map(|painted| painted.paint.clone()).next();
+        // Plants grow as if nothing was painted where a text can't be read, but whoever asks has to know.
+        known.filter(|paint| text.is_empty() || **paint != PlantPaint::default()).or_else(|| PlantPaint::read(text).map(Arc::new))
+    }
+
     /// Goes back to what the components say. If that is what was painted, nothing grows anew.
     pub fn let_go(&mut self) {
         self.painting.clear();
@@ -569,7 +667,7 @@ impl Plants3D {
         for field in all.fields.values_mut() {
             field.seen = false;
         }
-        let mut read = Texts::new();
+        let mut read = std::mem::take(&mut all.written);
         let physics = world.resources.get::<Physics3D>();
         let mut budget = if all.fields.values().all(|field| field.shown.is_some()) { RAYS } else { FIRST_RAYS };
         for (component, middle) in fields {
@@ -753,31 +851,38 @@ impl Grown {
     fn find_layers_in(&mut self, world: &World, part: Part) {
         let _slow = SlowRender::scope("plants of a field", "find the layers of their ground");
         let on = self.grows_on.part();
+        let wide = self.grid.size[0];
         let mut readers: Vec<(EntityId, Option<GroundReader>)> = Vec::new();
+        for id in places_in(part, wide).filter_map(|index| self.under[index]) {
+            // Neighbours mostly lie on the same ground.
+            if readers.iter().rev().all(|(known, _)| *known != id) {
+                readers.push((id, Terrain3D::reader(world, id)));
+            }
+        }
+        // To read a mask is most of the work, and a click that adds a layer has the whole land read.
+        let mut rows: Vec<_> = (part[1]..part[3]).map(|z| (z, Vec::new())).collect();
+        let is_much = (part[2] - part[0]) as usize * rows.len() > 8_192;
+        crate::threads::on_each(&mut rows, is_much, |(z, row)| {
+            let shares = |x: u32| {
+                let index = (*z * wide + x) as usize;
+                let reader = readers.iter().find(|(known, _)| Some(*known) == self.under[index])?.1.as_ref()?;
+                reader.shares(self.grid.place(index), Some(self.ground[index][1]).filter(|up| !up.is_nan()))
+            };
+            row.extend((part[0]..part[2]).map(shares));
+        });
+        let mut rows = rows.into_iter().flat_map(|(_, row)| row);
         let mut other: Option<Part> = None;
         let mut has_other_shares = false;
-        let wide = self.grid.size[0];
         let made_of = Arc::make_mut(&mut self.made_of);
         for index in places_in(part, wide) {
             let id = self.under[index];
-            // Neighbours mostly lie on the same ground.
-            let known = id.map(|id| {
-                readers.iter().rposition(|(known, _)| *known == id).unwrap_or_else(|| {
-                    readers.push((id, Terrain3D::reader(world, id)));
-                    readers.len() - 1
-                })
-            });
-            let reader = known.map(|known| &readers[known].1);
-            // Ground without layers is known as a whole, and one whose mask nobody has read isn't yet.
-            let shares = match reader {
-                Some(Some(reader)) => reader.shares(self.grid.place(index), Some(self.ground[index][1]).filter(|up| !up.is_nan())),
-                _ => None,
-            };
+            let shares = rows.next().flatten();
             let most = |shares: [f32; 4]| (0..4).max_by(|a, b| shares[*a].total_cmp(&shares[*b])).unwrap_or(0);
             let layer = match (id, &shares) {
                 (None, _) => None,
                 (Some(id), Some(shares)) => Some((id, on.unwrap_or_else(|| most(*shares)) as u8)),
-                (Some(id), None) => reader.is_some_and(Option::is_none).then_some((id, 0)),
+                // Ground without layers is known as a whole, and one whose mask nobody has read isn't yet.
+                (Some(id), None) => readers.iter().any(|(known, reader)| *known == id && reader.is_none()).then_some((id, 0)),
             };
             let number = layer.map_or(NO_EARTH, |layer| {
                 let known = self.stands_on.iter().position(|known| *known == layer).unwrap_or_else(|| {
@@ -1077,6 +1182,35 @@ mod tests {
         assert!(!grow(&mut world), "nothing has changed");
     }
 
+    /// A brush that works out the cells itself gets the same as one that paints a spot in each of them.
+    #[test]
+    fn cells_are_set_as_a_spot_in_each_of_them_does_it() {
+        let size = Vec3::new(20.0, 10.0, 12.0);
+        let cells: Vec<_> = (-30..30).map(|x| (IVec2::new(x, x / 3), (x + 30) as f32 / 60.0)).collect();
+        let mut spots = PlantPaint::default();
+        for (cell, share) in &cells {
+            let place = (cell.as_vec2() + 0.5) * CELL;
+            spots.dab(size, 0.5, place, 0.4, *share, 1.0);
+            spots.trim(size, place, 0.4, *share, 1.0);
+        }
+        let mut paint = Arc::<PlantPaint>::default();
+        assert!(PlantPaint::set(&mut paint, size, 0.5, &cells));
+        assert!(PlantPaint::mow(&mut paint, size, &cells));
+        assert_eq!((paint.half, &paint.heights), (spots.half, &spots.heights));
+        let usual = f32::from(level(0.5)) / f32::from(FULL);
+        let mut places = (-20..20).flat_map(|x| (-12..12).map(move |z| (IVec2::new(x, z).as_vec2() + 0.5) * CELL));
+        assert!(places.all(|place| paint.at(place).unwrap_or(usual) == spots.at(place).unwrap_or(usual)));
+        // A cell that is as dense as before isn't touched.
+        assert_eq!((paint.at(Vec2::splat(0.25)), spots.at(Vec2::splat(0.25))), (None, Some(usual)));
+
+        // Nothing is copied where nothing changes, so the plants there don't grow anew.
+        let shown = paint.clone();
+        assert!(!PlantPaint::set(&mut paint, size, 0.5, &cells));
+        assert!(!PlantPaint::mow(&mut paint, size, &cells));
+        assert!(Arc::ptr_eq(&shown, &paint));
+        assert!(!PlantPaint::set(&mut Arc::default(), size, 0.5, &[(IVec2::ZERO, 0.5), (IVec2::new(500, 0), 1.0)]));
+    }
+
     #[test]
     fn what_is_painted_is_kept_in_the_text_of_a_scene() {
         let size = Vec3::new(20.0, 10.0, 12.0);
@@ -1374,8 +1508,16 @@ mod tests {
             }
             world.resources.get_mut::<Plants3D>().unwrap().let_go();
         };
-        write(&mut world, &paints.each_ref().map(PlantPaint::text));
+        let texts = paints.each_ref().map(PlantPaint::text);
+        let last = Arc::new(paints[1].clone());
+        world.resources.get_mut::<Plants3D>().unwrap().is_written(texts[1].clone(), last.clone());
+        write(&mut world, &texts);
         assert!(!grow(&mut world));
+        // Nobody has read this one.
+        let read = |text: &str| world.resources.get::<Plants3D>().unwrap().read(text);
+        assert!(Arc::ptr_eq(&read(&texts[1]).unwrap(), &last));
+        assert_eq!(*read(&texts[2]).unwrap(), paints[2]);
+        assert!(read("no grass").is_none());
         assert!(before.iter().zip(kinds(&world)).all(|(old, new)| Arc::ptr_eq(old, &new)));
 
         // The stone goes, and what grows there stands on the floor.
