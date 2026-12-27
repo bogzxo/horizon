@@ -1,0 +1,65 @@
+// The sprites of the Glass skin, cells of sixty four painted by Art/make_test_skins.py. It is drawn at half that size,
+// so it stays sharp with the UI scaled up. Pixel art blown up next to art this smooth looks broken, so nothing a text
+// draws is borrowed. What is left, the coin or a click, is Blocks' at three times its size.
+
+let on_color = (1.0, 1.0, 1.0, 1.0);
+
+let art = {
+    file: "art.aseprite",
+    themes: "layers",
+    fallback: "blue",
+    cell: 64,
+    size: 64,
+    sprites: {
+        button:            { cell: (0, 0), border: 20, content: (20, 14, 20, 14), text_color: on_color },
+        button_hover:      { cell: (1, 0), border: 20, content: (20, 14, 20, 14), text_color: on_color },
+        button_pressed:    { cell: (2, 0), border: 20, content: (20, 14, 20, 14), text_color: on_color },
+        button_selected:   { cell: (3, 0), border: 20, content: (20, 14, 20, 14) },
+        button_flat:       { cell: (4, 0), border: 20 },
+        button_flat_hover: { cell: (5, 0), border: 20 },
+        button_outline:    { cell: (6, 0), border: 20 },
+        key:               { cell: (7, 0), border: 20 },
+        panel:             { cell: (0, 1), border: 22 },
+        panel_window:      { cell: (1, 1), border: 22 },
+        frame:             { cell: (2, 1), border: 22 },
+        header:            { cell: (3, 1), border: 16, text_color: on_color },
+        slot:              { cell: (4, 1), border: 16 },
+        check_on:          { cell: (5, 1) },
+        check_off:         { cell: (6, 1) },
+        radio_on:          { cell: (7, 1) },
+        radio_off:         { cell: (0, 2) },
+        slider_track:      { x: 66, y: 150, w: 60, h: 20, border: (10, 8, 10, 8) },
+        slider_knob:       { cell: (2, 2) },
+        bar_frame:         { x: 194, y: 144, w: 60, h: 32, border: 13 },
+        bar_fill:          { x: 258, y: 148, w: 60, h: 24, border: 10 },
+        selector:          { cell: (5, 2), border: 20 },
+        round_check:       { cell: (6, 2) },
+        round_cross:       { cell: (7, 2) },
+        arrow_up:          { cell: (0, 3) },
+        arrow_right:       { cell: (1, 3) },
+        arrow_down:        { cell: (2, 3) },
+        arrow_left:        { cell: (3, 3) },
+        heart:             { cell: (4, 3) },
+        star:              { cell: (5, 3) },
+        star_flat:         { cell: (5, 3) },
+        icon_lock:         { cell: (6, 3) },
+        icon_sword:        { cell: (7, 3) },
+        icon_shield:       { cell: (0, 4) },
+        pad_a:             { cell: (1, 4) },
+        pad_b:             { cell: (2, 4) },
+        pad_x:             { cell: (3, 4) },
+        pad_y:             { cell: (4, 4) },
+        pad_cross:         { cell: (5, 4) },
+        pad_dpad:          { cell: (6, 4) },
+        pad_stick_up:      { cell: (7, 4) },
+        key_w:             { cell: (0, 5) },
+        key_space:         { cell: (1, 5), w: 128 },
+        mouse_left:        { cell: (3, 5) },
+        mouse_right:       { cell: (4, 5) }
+    }
+};
+
+let sheet = {
+    images: { art: art },
+    inherit: { sheet: "../blocks/sprites.hor", scale: 3 }
+};

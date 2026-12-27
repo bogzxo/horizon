@@ -6,7 +6,7 @@ The app-wide ~20–34% text-scale overshoot in Rust came from two exact mismatch
 
 1. **`font.size` unit mismatch (`ascent - descent` vs `units_per_em`)**:
    - C# `DistanceFieldFont.BuildFromTrueTypeData` (`Horizon/Rendering/2D/Text/DistanceFieldFont.cs:153-160`) and `GlyphOutlines` (`Horizon/Rendering/2D/Text/GlyphOutlines.cs:87,369`) scale TrueType fonts with `stbtt_ScaleForPixelHeight(info, emSize)`, which divides by **`ascent - descent`** (not `units_per_em`).
-   - `UISkin.Loading.cs:362-380` passes `font.size` straight through to `UIFont` (`flat/skin.hor:25`: `size: 96` for `inter.ttf`; `adventure`/`kenney`/`retro_windows`/`scifi`: `size: 55` for `cascadia_mono.ttf`).
+   - `UISkin.Loading.cs:362-380` passes `font.size` straight through to `UIFont` (`flat/skin.hor:25`: `size: 96` for `inter.ttf`; a skin written in Cascadia Mono: `size: 55` for `cascadia_mono.ttf`).
    - `UIDrawList.Text.cs:150` renders at `GlyphAtlas.SizeOf(font.Field.EmSize * scale * pixels)`, so `line_height = font.size * scale` and effective `em_px = font.size * scale * (units_per_em / (ascent - descent))`.
    - Rust `horizon_graphics::Font` (`crates/horizon-graphics/src/font.rs:862-875,1312`) interprets `px` as **pixels per em** (`scale = px / units_per_em`).
 

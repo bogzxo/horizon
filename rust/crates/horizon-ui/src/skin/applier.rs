@@ -9,7 +9,7 @@ use crate::{Ui, Widget};
 /// art and the theme its colours make. Cloning shares the sprites.
 ///
 /// ```ignore
-/// let skin = Skin::load("Assets/uix/kenney/skin.hor", &FsResolver::new(root))?;
+/// let skin = Skin::load("Assets/uix/flat/skin.hor", &FsResolver::new(root))?;
 /// skin.apply(&mut ui);                                   // the colours, and the sprites for `Ui::paint_skin`
 /// let ok = ui.add(skin.surface("button", Button::new("OK")));   // one widget in the skin's clothes
 /// ```

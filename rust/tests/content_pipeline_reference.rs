@@ -435,12 +435,12 @@ mod native_disk {
         let mut pkg = MemorySource::new();
         let entries = [
             (
-                "Assets/fonts/vcr_mono/vcr_mono.fnt",
-                engine_assets.join("fonts/vcr_mono/vcr_mono.fnt"),
+                "Assets/fonts/blocks/blocks.fnt",
+                testing_assets.join("examples/fonts/blocks/blocks.fnt"),
             ),
             (
-                "Assets/fonts/vcr_mono/vcr_mono.png",
-                engine_assets.join("fonts/vcr_mono/vcr_mono.png"),
+                "Assets/fonts/blocks/blocks.png",
+                testing_assets.join("examples/fonts/blocks/blocks.png"),
             ),
             (
                 "Assets/global/loading.aseprite",
@@ -489,9 +489,9 @@ mod native_disk {
         let src = store.source();
 
         // 1. Font atlas (.fnt + companion .png page, no disk fallback).
-        let fnt_text = src.read_text("Assets/fonts/vcr_mono/vcr_mono.fnt").unwrap();
+        let fnt_text = src.read_text("Assets/fonts/blocks/blocks.fnt").unwrap();
         let bm_font = BitmapFont::from_fnt_with_pages(&fnt_text, |page| {
-            let bytes = src.read_bytes(&format!("Assets/fonts/vcr_mono/{page}"))?;
+            let bytes = src.read_bytes(&format!("Assets/fonts/blocks/{page}"))?;
             Image::decode(&bytes, Filter::Nearest)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
         })

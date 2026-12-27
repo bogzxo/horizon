@@ -1,0 +1,39 @@
+// The Glass skin, the one that isn't pixel art, for the tests and the gallery. Two lines make it that: art_scale 0.5
+// has every pixel of the art take half a unit of the screen, and smooth has it filtered on the way down.
+//
+// It inherits from Blocks. The heights Blocks gives its icons are for art a few pixels tall and this art is sixty four,
+// so they are said again here, or an arrow would come out seven lines tall.
+
+let slate = (0.18, 0.2, 0.28, 1.0);
+
+let skin = {
+    inherit: "../blocks/skin.hor",
+    title: "Glass",
+    sprites: "sprites.hor",
+    theme: "blue",
+    font: { dir: "Assets/fonts/inter/", file: "inter.ttf", size: 96 },
+
+    art_scale: 0.5,
+    smooth: true,
+    text_scale: 0.17,
+    text_color: slate,
+    control_text_color: slate,
+    panel_color: (0.9, 0.92, 0.96, 1.0),
+    control_color: (0.86, 0.88, 0.93, 1.0),
+    field_color: (1.0, 1.0, 1.0, 0.6),
+    hover_color: (0.18, 0.2, 0.28, 0.1),
+    disabled_tint: (1.0, 1.0, 1.0, 0.45),
+
+    icons: {
+        up: { sprite: "arrow_up", height: 64 },
+        down: { sprite: "arrow_down", height: 64 },
+        left: { sprite: "arrow_left", height: 64 },
+        right: { sprite: "arrow_right", height: 64 },
+        stick_up: { sprite: "pad_stick_up", height: 64 }
+    },
+
+    themes: {
+        blue: { accent_color: (0.23, 0.48, 0.84, 1.0) },
+        red: { accent_color: (0.84, 0.29, 0.3, 1.0) }
+    }
+};

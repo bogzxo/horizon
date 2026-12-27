@@ -350,26 +350,26 @@ fn a_page_with_a_huge_number_takes_no_more_room_than_another() {
 }
 
 #[test]
-fn the_shipped_klaxon_mono_font_reads_and_becomes_a_distance_field() {
-    let fnt = include_str!("../../../../Horizon/Assets/fonts/klaxon_mono/klaxon_mono.fnt");
-    let png = include_bytes!("../../../../Horizon/Assets/fonts/klaxon_mono/klaxon_mono.png");
-    let mut font = BitmapFont::parse_fnt(fnt).expect("klaxon_mono.fnt");
+fn a_bitmap_font_of_a_whole_alphabet_reads_and_becomes_a_distance_field() {
+    let fnt = include_str!("../../../../Horizon.Testing/Assets/examples/fonts/blocks/blocks.fnt");
+    let png = include_bytes!("../../../../Horizon.Testing/Assets/examples/fonts/blocks/blocks.png");
+    let mut font = BitmapFont::parse_fnt(fnt).expect("blocks.fnt");
     assert_eq!(font.info.size, 48.0);
-    assert_eq!((font.line_height, font.base), (60.0, 48.0));
+    assert_eq!((font.line_height, font.base), (64.0, 48.0));
     assert_eq!(font.glyphs.len(), 95, "the printable ASCII");
     assert!(!font.kerning.is_empty());
-    assert_eq!(font.page_files()[0].file, "klaxon_mono.png");
+    assert_eq!(font.page_files()[0].file, "blocks.png");
 
     font.attach_page(0, Image::decode(png, Filter::Nearest).expect("the page"));
     let field = DistanceFieldFont::from_bitmap_font(&font, 0).expect("a field");
     assert_eq!(field.kind(), FieldKind::Sdf);
 
-    // The atlas is 1140 wide, over 1024, so the field is halved and the spread with it, as in C#
-    assert_eq!(field.atlas_dimensions(), (570, 150));
+    // The atlas is 1152 wide, over 1024, so the field is halved and the spread with it, as in C#
+    assert_eq!(field.atlas_dimensions(), (576, 128));
     assert_eq!(field.spread, 4.0);
     assert_eq!(field.em_size, 48);
     let texels = field.field_texels();
-    assert_eq!(texels.len(), 570 * 150);
+    assert_eq!(texels.len(), 576 * 128);
     assert!(texels.iter().any(|&t| t > 128), "ink");
     assert!(texels.iter().any(|&t| t < 128), "and air");
 

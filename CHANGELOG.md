@@ -25,6 +25,8 @@ What a game or a program has to change when it takes a new version of the engine
 - The cross of a tab in a `TabStrip` says `Action::Custom("tab-closed:<index>")`, as closing it with the keyboard does, in place of `Action::Changed`.
 - `SettingsTexts` lost the words of the two filters above the list, which are gone. `differs_one`, `differs_many`, `section_one` and `section_many` are what the head of a section says.
 - The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
+- **The engine ships one skin, Flat, in eight themes.** The skins with art and their two bitmap fonts are gone. A game that wants a skin with art brings its own. `Horizon.Testing/Assets/examples/skins/blocks` is a small one to look at, and its `sprites.hor` explains everything a sheet can say.
+- For programs in Rust, `SkinPicker::with_default_presets` offers Flat alone. Give `SkinPicker::new` the skins of your game.
 
 ### New
 
