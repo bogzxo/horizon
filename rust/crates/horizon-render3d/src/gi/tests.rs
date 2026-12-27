@@ -3130,9 +3130,9 @@ fn a_closed_room_in_which_something_moves_stays_dark() {
         let [first, later] = [true, false].map(most_of);
         println!("{:6} {first:?} while probes have no light, {later:?} after that", rig.name);
         assert!(first.0 < 1.0e-5 && first.1 < 1.0e-4, "{first:?}");
-        // Close to a wall the bar hides places from the probes of the room, and those on the roof give them daylight. Release 15 had 0.0039,
-        // 0.38 and 1,413 pixels, for longer, and 16 has 0.0063 and 0.49 for a quarter of a second. Release 17 has to bring all three to zero.
-        assert!(later.0 < 0.0065 && later.1 < 0.5 && later.2 < 1_420, "{later:?}");
+        // Close to a wall the bar hides places from the probes of the room, and in releases 15 and 16 those on the roof gave them daylight, up
+        // to half of it and in 1,400 pixels.
+        assert!(later.0 < 1.0e-5 && later.1 < 1.0e-4 && later.2 == 0, "{later:?}");
     });
 }
 
@@ -3160,8 +3160,7 @@ fn a_closed_room_with_a_lamp_starts_in_its_color() {
         let [first, later] = [true, false].map(range_of);
         println!("{:6} {first:.2?} of {:.0} lux while probes have no light, {later:.2?} after that", rig.name, end.dot(LUMA));
         assert!(first.0 > 0.25 && first.1 < 1.2 && first.2 < 0.1, "{first:?}");
-        // Without the daylight that the dark room gets close to the bar this would be 1.2 and 0.02 too.
-        assert!(later.0 > 0.8 && later.1 < 1.7 && later.2 < 0.12, "{later:?}");
+        assert!(later.0 > 0.8 && later.1 < 1.2 && later.2 < 0.02, "{later:?}");
     });
 }
 

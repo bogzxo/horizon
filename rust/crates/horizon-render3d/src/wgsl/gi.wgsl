@@ -34,9 +34,6 @@ const TRIAL_PROBE_FRONT = 0u;
 /// to a second wall that the places behind that wall weigh the most. Then those behind it choose, and a bright line runs along the edge.
 /// 1 goes by GTAO, and where there is none, as in the faces of probes, by the walls beside a surface. 2 goes by these everywhere.
 const TRIAL_PROBE_OPEN = 0u;
-/// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
-/// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.
-const TRIAL_DOUBT_MIDDLE = 0u;
 /// Where `volume_light` was last asked for light, and the way the surface there faces without its bumps. That is 0 in the air, and
 /// wherever it doesn't matter who stands behind.
 struct Asked { at: vec3<f32>, way: vec3<f32> }
@@ -362,8 +359,26 @@ fn from_cell(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, seen: Eight, p: v
         a.weight + b.weight + c.weight + d.weight + e.weight + f.weight + g.weight + h.weight);
 }
 
+/// For each of the 8 probes of a cell, how much it sees of what lies close to a point of a surface: two places in front of it, and from
+/// there two to each side along the surface.
+fn sight_close_by(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, place: f32) -> Eight {
+    let along = normalize(cross(normal, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.7))) * (2.0 * place);
+    let across = cross(normal, along);
+    let ahead = p + normal * (2.0 * place);
+    let c = vec3<i32>(cell);
+    let a = sight_of(v, c, vec3<i32>(floor((to_world(v.to_grid, ahead) - cell) * f32(SIGHT))), 0u).x;
+    let b = sight_of(v, c, vec3<i32>(floor((to_world(v.to_grid, ahead + along) - cell) * f32(SIGHT))), 0u).x;
+    let d = sight_of(v, c, vec3<i32>(floor((to_world(v.to_grid, ahead - along) - cell) * f32(SIGHT))), 0u).x;
+    let e = sight_of(v, c, vec3<i32>(floor((to_world(v.to_grid, ahead + across) - cell) * f32(SIGHT))), 0u).x;
+    let f = sight_of(v, c, vec3<i32>(floor((to_world(v.to_grid, ahead - across) - cell) * f32(SIGHT))), 0u).x;
+    return weigh_all(Eight(vec4<f32>(0.2), vec4<f32>(0.2, 0.0, 0.0, 0.0)), vec4<u32>(a, b, d, e), vec4<u32>(f, 0u, 0u, 0u));
+}
+
 /// What a place gets that no probe is known to see, from those around it whose sight is in doubt. It may have been hidden by
 /// what has moved on since. Whoever stands behind the surface knows another room. Its weight is 0 if none of them is in doubt.
+///
+/// One in doubt may stand on the roof, and in the end nobody but those there is in doubt. So where anybody sees what lies close by, the
+/// light is that of those who do, in doubt or not. What moves seldom hides all of it.
 fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Counted {
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
@@ -372,34 +387,18 @@ fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     var sum = Counted(vec4<f32>(0.0), 0.0);
-    // The mean of how bright they are in steps of twice as much, and how much each counts there. The second time those that are far from
-    // that mean count for little.
-    var steps = 0.0;
-    var middle = 0.0;
-    for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {
-        if n == 8u {
-            if sum.weight <= 0.0 { break; }
-            middle = steps / sum.weight;
-            sum = Counted(vec4<f32>(0.0), 0.0);
-            steps = 0.0;
-        }
-        let i = n & 7u;
+    for (var i = 0u; i < 8u; i++) {
         let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
         let c = vec3<u32>(cell) + corner;
         let moved = probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)];
         if moved.w < IN_DOUBT || dot(to_world(v.to_world, vec3<f32>(c)) + moved.xyz - p, normal) <= 0.0 { continue; }
         let one = from_probe(v, vec3<u32>(cell), corner, 1.0, part, p, normal, towards, outside);
-        if one.weight <= 0.0 { continue; }
-        let step = log2(max(brightness(one.light) / one.weight, 1.0e-3));
-        let share = select(1.0, 1.0 / (1.0 + 4.0 * (step - middle) * (step - middle)), n >= 8u);
-        sum.light += one.light * share;
-        sum.weight += one.weight * share;
-        steps += step * one.weight * share;
+        sum.light += one.light;
+        sum.weight += one.weight;
     }
-    if TRIAL_DOUBT_MIDDLE != 0u && sum.weight > 0.0 {
-        let light = exp2(steps / sum.weight) * sum.weight;
-        sum.light = vec4<f32>(sum.light.rgb * min(light / max(brightness(sum.light), 1.0e-9), 1.0), sum.light.a);
-    }
+    if sum.weight <= 0.0 { return sum; }
+    let close = from_cell(v, cell, grid, sight_close_by(v, cell, p, normal, place), p, normal, towards, outside);
+    if close.weight > 0.0 { return close; }
     return sum;
 }
 
