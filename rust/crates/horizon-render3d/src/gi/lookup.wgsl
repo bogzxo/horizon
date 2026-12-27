@@ -85,7 +85,7 @@ fn place_before(p: vec3<f32>) -> f32 {
 }
 /// The way to a place before this surface that is just as far from the walls beside it, in places like `ahead_way`. The picture shows
 /// where these walls are and how they face: two rings of pixels around this one, as wide as the place is far away and a third of that.
-/// The faces of probes have no GTAO that could say which way is open.
+/// Some views have no GTAO that could say which way is open.
 fn away_from_walls(pixel: vec2<u32>, s: Surface) -> vec3<f32> {
     let place = place_before(s.p);
     if place <= 0.0 { return s.n; }
@@ -112,6 +112,13 @@ fn away_from_walls(pixel: vec2<u32>, s: Surface) -> vec3<f32> {
     way += s.n * max(0.5 - dot(way, s.n), 0.0);
     return way * min(1.7 / length(way), 1.0);
 }
+/// The same for the faces of a probe. It sees the surface, so nothing stands on the way to it, and a place on that way is never behind a wall
+/// that nobody knows of. Pixels beside this one would be too few in a face to find a wall by. Only for those, as the eye of a view moves.
+fn towards_the_probe(s: Surface) -> vec3<f32> {
+    let to_probe = normalize(-s.p);
+    let side = to_probe - s.n * dot(s.n, to_probe);
+    return s.n + side / max(length(side), 0.3);
+}
 
 /// What a pixel with this surface gets.
 fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
@@ -127,7 +134,9 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     // As far from the surface as along the normal. Between two walls that is as far from the second one too. Where the way leans over so
     // much that it would go on for long it ends before that.
     var ahead_way = n;
-    if TRIAL_PROBE_OPEN == 2u || (TRIAL_PROBE_OPEN == 1u && textureDimensions(occlusion_map).x <= 1u) {
+    if TRIAL_PROBE_OPEN != 0u && (view.flags & VIEW_OF_PROBE) != 0u {
+        ahead_way = towards_the_probe(s);
+    } else if TRIAL_PROBE_OPEN == 2u || (TRIAL_PROBE_OPEN == 1u && textureDimensions(occlusion_map).x <= 1u) {
         ahead_way = away_from_walls(pixel, s);
     } else if TRIAL_PROBE_OPEN == 1u && closed.a != 0.0 {
         // The open way was found at half the size and leans too little right at an edge, where single bright pixels were left with it.
