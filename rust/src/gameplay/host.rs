@@ -1295,7 +1295,8 @@ pub(super) fn compile_texts(
         let errors = CompileError::Type(resolution.errors.clone());
         return Err(GameplayError::Compile(errors.lines(&resolution)));
     }
-    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &WorldSchema::default(), rules.typing)
+    let world = WorldSchema { is_published: !rules.target.debug, ..WorldSchema::default() };
+    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &world, rules.typing)
         .map_err(|error| GameplayError::Compile(error.lines(&resolution)))
 }
 
@@ -3713,7 +3714,8 @@ impl GameplayHost {
             {
                 heap.set_field(mutable, "entity", Value::Object(view.handle))?;
             }
-            close(heap, mutable, "")?;
+            // From here on its rules hold for this object.
+            self.vm.close_component(mutable, made)?;
             Ok(Value::Object(mutable))
         })();
         self.trap(mutable, "construct", Some(instance))
