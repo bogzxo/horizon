@@ -431,16 +431,16 @@ impl SettingsPage {
             }
             SettingKind::Cards => {
                 let (cols, w) = self.card_grid(setting, main.width);
-                let gap = self.row_gap();
+                let gap = self.card_gap(setting);
                 for at in 0..setting.choices.len() {
                     let (col, line) = (at % cols, at / cols);
                     parts.push((
                         Target::Card(at),
                         Rect::new(
                             main.x + col as f32 * (w + gap),
-                            main.y + line as f32 * (self.card_height() + gap),
+                            main.y + line as f32 * (self.card_height(setting) + gap),
                             w,
-                            self.card_height(),
+                            self.card_height(setting),
                         ),
                     ));
                 }
@@ -520,7 +520,7 @@ impl SettingsPage {
         if let Some(label) = &geo.block.action {
             // On a line of its own under the status
             let help_px = self.help_px();
-            let line_h = font.line_height(help_px);
+            let line_h = self.help_line(font);
             let lines =
                 geo.block.help.len() + geo.block.choice_lines.len() + geo.block.status_lines.len();
             let w = (font.measure(label, help_px).x + 20.0 * z).min(geo.text_w.max(40.0));
@@ -889,7 +889,7 @@ impl SettingsPage {
         if let Some(says) = self.section_says(group) {
             let px = self.help_px();
             let font = Font::ui();
-            let below = Rect::new(name.x, name.bottom(), name.width, font.line_height(px));
+            let below = Rect::new(name.x, name.bottom(), name.width, self.help_line(&font));
             parts::word(c, &font, below, &says, px, theme.quiet());
         }
     }
@@ -984,8 +984,9 @@ impl SettingsPage {
         }
 
         // Its sentence and the lines under it
-        let line_h = font.line_height(help_px);
-        let mut y = title.bottom();
+        let line_h = self.help_line(font);
+        // A line is higher than its letters, which stand in its middle.
+        let mut y = title.bottom() + ((line_h - font.line_height(help_px)) * 0.5).floor();
         let block = &geo.block;
         for range in &block.help {
             let text = &block.help_text[range.clone()];
@@ -1115,7 +1116,7 @@ impl SettingsPage {
                     text.clone()
                 }
             }
-            Some(Value::Number(n)) => trim_number(*n as f32, 3),
+            Some(Value::Number(n)) => setting.number_text(*n as f32),
             Some(Value::Null) | None => String::new(),
             Some(other) => horizon_hidl::write_value(other),
         }
@@ -1253,7 +1254,7 @@ impl SettingsPage {
                     (Target::Component(i), Some(Value::Vector(v))) => {
                         trim_number(v.get(i).copied().unwrap_or(0.0), 3)
                     }
-                    (Target::Number, Some(Value::Number(n))) => trim_number(*n as f32, 3),
+                    (Target::Number, Some(Value::Number(n))) => setting.number_text(*n as f32),
                     (Target::Component(_), _) | (Target::Number, _) => String::new(),
                     _ => self.text_shown(setting),
                 };
@@ -1402,6 +1403,17 @@ impl SettingsPage {
                 c.rounded_rect(r, radius, faded(ground, cdim));
                 if on {
                     c.stroke_rect(r, radius, line::MARK, faded(theme.accent, cdim));
+                }
+                if let Some(color) = setting.choice_colors.get(at) {
+                    let side = control::SWATCH * z;
+                    let inner = Rect::new(r.x + space::INNER * z, r.y, (r.width - space::INNER * 2.0 * z).max(1.0), r.height);
+                    let swatch = Rect::new(inner.x, r.y + (r.height - side) * 0.5, side, side);
+                    c.rounded_rect(swatch, theme.radius(corner::FIELD), faded(*color, cdim));
+                    c.stroke_rect(swatch, theme.radius(corner::FIELD), line::THIN, faded(theme.line(), cdim));
+                    let words = Rect { x: inner.x + side + space::INNER * z, width: (inner.width - side - space::INNER * z).max(1.0), ..inner };
+                    let name = setting.label_at(Some(at), &choice);
+                    parts::word(c, font, words, &resolved(&name), px, faded(theme.ink(), cdim));
+                    return;
                 }
                 let mut text = inset(r, self.card_inset());
                 let parsed_swatch = parse_swatch_color(&choice);

@@ -376,8 +376,8 @@ impl SettingsPage {
                 SettingsTexts::fill(
                     &self.texts.between,
                     &[
-                        ("least", &trim_number(setting.least, 2)),
-                        ("most", &trim_number(setting.most, 2)),
+                        ("least", &setting.number_text(setting.least)),
+                        ("most", &setting.number_text(setting.most)),
                     ],
                 )
             })

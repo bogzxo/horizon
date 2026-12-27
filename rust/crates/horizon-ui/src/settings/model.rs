@@ -1,5 +1,6 @@
 //! What a setting is: its description (`UiSetting`), the words a settings page says (`SettingsTexts`) and how a value
 //! is checked and said. Port of `UISetting`, `SettingsTexts` and `SettingValues`.
+use horizon_core::Color;
 use horizon_hidl::{Value, write_value};
 
 /// What sets a setting, `UIFormKind` of Horizon.UI.
@@ -90,6 +91,12 @@ pub struct UiSetting {
     pub choice_card_columns: usize,
     /// How many components a `Vec` has, two when zero.
     pub components: usize,
+    /// The colors of the choices, by their order. With them cards are small, each with its color and its name.
+    pub choice_colors: Vec<Color>,
+    /// What a number is taken times to be read and typed, one when zero. A share of 0.8 with 100 is 80, and `unit` says "%".
+    pub shown_times: f32,
+    /// The value `depends_on` has to have for the row to do anything, for one that isn't a switch.
+    pub depends_value: String,
 }
 
 impl UiSetting {
@@ -132,6 +139,21 @@ impl UiSetting {
     pub fn unit(mut self, unit: impl Into<String>) -> Self {
         self.unit = unit.into();
         self
+    }
+    /// A number that is read and typed in another unit than the one it is kept in: `shown(100.0, "%")` for a share, and
+    /// `shown(1000.0, "ms")` for seconds. The range and the step stay in the unit it is kept in.
+    pub fn shown(mut self, times: f32, unit: impl Into<String>) -> Self {
+        self.shown_times = times;
+        self.unit(unit)
+    }
+    pub fn choice_colors(mut self, colors: impl IntoIterator<Item = Color>) -> Self {
+        self.choice_colors = colors.into_iter().collect();
+        self
+    }
+    /// The row only does something while the choice `key` is `value`, and is faint while it is another one.
+    pub fn depends_on_value(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.depends_value = value.into();
+        self.depends_on(key)
     }
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
@@ -202,6 +224,28 @@ impl UiSetting {
     pub fn help_at(&self, at: Option<usize>) -> &str {
         at.and_then(|at| self.choice_help.get(at))
             .map_or("", String::as_str)
+    }
+
+    fn times(&self) -> f32 {
+        if self.shown_times > 0.0 { self.shown_times } else { 1.0 }
+    }
+    /// A number that is kept as it is read, in the unit the row shows.
+    pub fn as_shown(&self, kept: f32) -> f32 {
+        kept * self.times()
+    }
+    /// A number that was typed as it is kept.
+    pub fn as_kept(&self, shown: f64) -> f64 {
+        if self.shown_times > 0.0 {
+            // What a person types has few places, and so has what is written into a file.
+            (shown / f64::from(self.shown_times) * 1e6).round() / 1e6
+        } else {
+            shown
+        }
+    }
+    /// How a number is written in a field, without its unit.
+    pub fn number_text(&self, kept: f32) -> String {
+        let places = if self.times() >= 10.0 { 1 } else { 3 };
+        trim_number(self.as_shown(kept), places)
     }
 
     /// How many components a vector setting has.
@@ -464,6 +508,9 @@ pub fn values_same(a: Option<&Value>, b: Option<&Value>) -> bool {
 /// How a slider's number is written, a share as a percentage, seconds as milliseconds under one, and anything else as
 /// it is with its unit after (`SettingRow.Said`).
 pub fn said(setting: &UiSetting, number: f32) -> String {
+    if setting.shown_times > 0.0 {
+        return format!("{} {}", setting.number_text(number), setting.unit);
+    }
     if setting.unit == "s" {
         return if number < 1.0 {
             format!("{:.0} ms", number * 1000.0)
