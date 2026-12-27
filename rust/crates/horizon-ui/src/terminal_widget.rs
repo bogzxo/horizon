@@ -31,6 +31,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
 
+use crate::look::{State, parts};
 use crate::theme::{Theme, towards};
 use crate::{Action, EventCtx, Paint, Widget};
 
@@ -1339,8 +1340,8 @@ impl TerminalPalette {
     /// (danger red, success green, warning yellow, link blue), the bright eight a step towards the text.
     #[must_use]
     pub fn from_theme(theme: &Theme) -> Self {
-        let ground = theme.surface.with_alpha(1.0);
-        let ink = theme.text.with_alpha(1.0);
+        let ground = theme.panel().with_alpha(1.0);
+        let ink = theme.ink().with_alpha(1.0);
         let dark = theme.is_dark();
         let magenta = if dark {
             Color::rgb8(198, 120, 221)
@@ -3350,10 +3351,13 @@ impl TerminalWidget {
         }
 
         // The scroll bar down the right
-        if let Some((track, thumb)) = self.scroll_bar(bounds) {
-            canvas.rounded_rect(track, 3.0, theme.muted.with_alpha(0.12));
-            let alpha = if self.dragging_bar { 0.7 } else { 0.4 };
-            canvas.rounded_rect(thumb, 3.0, theme.muted.with_alpha(alpha));
+        if let Some((_, thumb)) = self.scroll_bar(bounds) {
+            let state = if self.dragging_bar {
+                State::Pressed
+            } else {
+                State::Rest
+            };
+            parts::scroll(canvas, theme, thumb, state);
         }
 
         self.paint_features(canvas, bounds, palette, reverse, scale);

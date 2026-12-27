@@ -215,7 +215,7 @@ impl Selector {
                         bounds.height,
                     )
                 };
-                canvas.rounded_rect(half_rect, CORNER_RADIUS, theme.hover.with_alpha(0.18));
+                canvas.rounded_rect(half_rect, CORNER_RADIUS, theme.filled());
             }
         }
 

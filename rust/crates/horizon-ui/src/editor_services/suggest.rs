@@ -6,6 +6,7 @@ use horizon_syntax::SyntaxKind;
 
 use super::*;
 use crate::fuzzy::fuzzy_runs;
+use crate::look::{State, parts};
 use crate::rich_text::syntax_color;
 
 pub(super) const ROW: f32 = 28.0;
@@ -19,7 +20,6 @@ const ICON_AT: f32 = 14.0;
 const ICON: f32 = 16.0;
 const NAME_AT: f32 = ICON_AT + ICON + 8.0;
 const MARGIN: f32 = 6.0;
-const ROUND: f32 = 8.0;
 /// The line at the foot, with the keys and how far down the list the chosen one is.
 const FOOT: f32 = 32.0;
 const NARROWEST: f32 = 264.0;
@@ -292,9 +292,7 @@ impl EditorServices {
         let plate = if card.is_empty() { list } else { list.union(card) };
         let foot = Rect::new(plate.x, plate.bottom() - FOOT, plate.width, FOOT);
         let c = &mut *ctx.canvas;
-        c.shadow(plate, ROUND, 24.0, Color::BLACK.with_alpha(0.32));
-        c.rounded_rect(plate, ROUND, ctx.theme.popup());
-        c.stroke_rect(plate, ROUND, 1.0, ctx.theme.border);
+        parts::popup(c, ctx.theme, plate);
         self.paint_rows(ctx, list);
         if !card.is_empty() {
             let between = if card.x < list.x { list.x } else { card.x };
@@ -313,7 +311,7 @@ impl EditorServices {
         let y = |px: f32| foot.y + (foot.height - font.line_height(px)) * 0.5;
         let at = format!("{} of {}", self.completion_index + 1, self.completions.len());
         let end = foot.right() - ICON_AT - font.measure(&at, SMALL).x;
-        c.text(&font, &at, Vec2::new(end, y(SMALL)), SMALL, theme.muted);
+        c.text(&font, &at, Vec2::new(end, y(SMALL)), SMALL, theme.quiet());
         let more = match (self.suggest.card_hidden, self.suggest.has_card()) {
             (true, _) => "more",
             (_, true) => "less",
@@ -333,26 +331,17 @@ impl EditorServices {
             for (row, item) in self.completions[first..].iter().take(rows).enumerate() {
                 let y = list.y + PAD + row as f32 * ROW;
                 let back = Rect::new(list.x + 5.0, y, list.width - 10.0, ROW);
-                if first + row == self.completion_index {
-                    c.rounded_rect(back, 4.0, theme.chosen());
-                } else if Some(first + row) == self.suggest.hovered {
-                    c.rounded_rect(back, 4.0, theme.hover);
-                }
+                let is_chosen = first + row == self.completion_index;
+                let is_over = Some(first + row) == self.suggest.hovered;
+                parts::row(c, theme, back, is_chosen, f32::from(u8::from(is_over)));
                 let (icon, ink) = look(item.kind.as_deref().unwrap_or(""));
                 let ink = if ink == SyntaxKind::Name {
-                    theme.text
+                    theme.ink()
                 } else {
                     syntax_color(theme, ink)
                 };
-                if let Some(icon) = crate::display::codicon_char(icon) {
-                    crate::display::draw_codicon(
-                        c,
-                        icon,
-                        Rect::new(list.x + ICON_AT, y + (ROW - ICON) * 0.5, ICON, ICON),
-                        ink,
-                        1.0,
-                    );
-                }
+                let sign = Rect::new(list.x + ICON_AT, y, ICON, ROW);
+                parts::codicon(c, sign, icon, ICON, ink);
                 let end = list.right() - ICON_AT;
                 let mut x = list.x + NAME_AT;
                 // The name keeps its room first, then what it takes, and the type gets the rest.
@@ -363,7 +352,7 @@ impl EditorServices {
                     let (font, ink) = if found {
                         (&bold, theme.chosen_ink())
                     } else {
-                        (font, theme.text)
+                        (font, theme.ink())
                     };
                     c.text(font, piece, Vec2::new(x, top), TEXT, ink);
                     x += font.measure(piece, TEXT).x;
@@ -373,7 +362,7 @@ impl EditorServices {
                 if !item.parameters.is_empty() {
                     let room = (end - x - (wanted + 20.0).min((end - x) * 0.5)).max(0.0);
                     let parameters = fitting(font, &item.parameters, TEXT, room);
-                    c.text(font, &parameters, Vec2::new(x, top), TEXT, theme.muted);
+                    c.text(font, &parameters, Vec2::new(x, top), TEXT, theme.quiet());
                     x += font.measure(&parameters, TEXT).x;
                 }
                 if end - x > 40.0 {
@@ -382,7 +371,7 @@ impl EditorServices {
                         end - small.measure(&origin, SMALL).x,
                         y + middle(&small, SMALL),
                     );
-                    c.text(&small, &origin, at, SMALL, theme.muted);
+                    c.text(&small, &origin, at, SMALL, theme.quiet());
                 }
             }
             if scrolls {
@@ -390,7 +379,7 @@ impl EditorServices {
                 let thumb = (track * rows as f32 / self.completions.len() as f32).max(18.0);
                 let at = first as f32 / (self.completions.len() - rows) as f32 * (track - thumb);
                 let thumb = Rect::new(list.right() - 4.5, list.y + PAD + at, 3.0, thumb);
-                c.rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+                parts::scroll(c, theme, thumb, State::Rest);
             }
         });
     }
@@ -423,8 +412,7 @@ impl EditorServices {
             let thumb = (inner.height * inner.height / height).max(18.0);
             let at = scroll / most * (inner.height - thumb);
             let thumb = Rect::new(card.right() - 5.0, inner.y + at, 3.0, thumb);
-            ctx.canvas
-                .rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+            parts::scroll(ctx.canvas, theme, thumb, State::Rest);
         }
     }
 

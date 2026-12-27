@@ -2170,7 +2170,6 @@ fn tall_theme() -> horizon_ui::theme::Theme {
         row_height: Some(44.0),
         spacing: Some(10.0),
         corner_radius: Some(12.0),
-        popup_radius: Some(14.0),
         card_radius: Some(16.0),
         card_inset: Some(11.0),
         icon_scale: Some(1.5),
@@ -2226,7 +2225,6 @@ fn a_live_page_follows_the_theme_the_runtime_gives_it_and_keeps_what_the_host_fi
     assert_eq!(44.0, follows.control_height);
     assert_eq!(10.0, follows.row_gap);
     assert_eq!(12.0, follows.radius);
-    assert_eq!(14.0, follows.popup_radius);
     assert_eq!(16.0, follows.card_radius);
     assert_eq!(11.0, follows.card_inset);
     assert_eq!(1.5, follows.icon_scale);

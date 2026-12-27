@@ -905,7 +905,7 @@ impl Widget for Label {
         }
         if self.wraps_round() && ctx.bounds.width > 0.0 {
             self.shaped_at.set(Some(ctx.bounds));
-            let color = self.color.unwrap_or(ctx.theme.text);
+            let color = self.color.unwrap_or(ctx.theme.ink());
             let lines = self.shaped_lines(ctx.font, ctx.bounds, ctx.bounds.width);
             let bounds = ctx.bounds;
             ctx.canvas.clipped(bounds, |canvas| {
@@ -929,7 +929,7 @@ impl Widget for Label {
             origin,
             self.size,
             ctx.scale,
-            self.color.unwrap_or(ctx.theme.text),
+            self.color.unwrap_or(ctx.theme.ink()),
         );
     }
     fn hit_test_visible(&self) -> bool {

@@ -206,7 +206,7 @@ impl CodeEditor {
             mark(from, to, theme.selection.with_alpha(theme.selection.a * 0.55));
         }
         for &(from, to, writes) in marks.symbol.iter().take_while(|(from, ..)| *from < row_end) {
-            let color = if writes { theme.accent.with_alpha(0.26) } else { theme.text.with_alpha(0.11) };
+            let color = if writes { theme.accent.with_alpha(0.26) } else { theme.ink().with_alpha(0.11) };
             mark(from, to, color);
         }
     }

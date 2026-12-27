@@ -726,8 +726,8 @@ impl Widget for FileListView {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let bounds = ctx.bounds;
-        ctx.canvas.fill_rect(bounds, ctx.theme.surface);
-        ctx.canvas.stroke_rect(bounds, 4.0, 1.0, ctx.theme.border);
+        ctx.canvas.fill_rect(bounds, ctx.theme.panel());
+        ctx.canvas.stroke_rect(bounds, 4.0, 1.0, ctx.theme.line());
         ctx.canvas.clipped(bounds, |canvas| {
             let range = self.visible_range(bounds.height);
             for row in range {

@@ -828,7 +828,7 @@ impl CodeEditor {
             &note.text,
             Vec2::new(x, y + (row_h - font.line_height(px)) * 0.5),
             px,
-            theme.muted.with_alpha(NOTE_INK),
+            theme.quiet().with_alpha(NOTE_INK),
         );
         true
     }

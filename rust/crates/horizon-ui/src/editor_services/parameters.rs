@@ -180,9 +180,7 @@ impl EditorServices {
         let card = Rect::new(x, y, size.x, size.y);
         known.painted.set(card);
         let c = &mut *ctx.canvas;
-        c.shadow(card, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
-        c.rounded_rect(card, 8.0, theme.elevated);
-        c.stroke_rect(card, 8.0, 1.0, theme.border);
+        crate::look::parts::popup(c, theme, card);
         for (row, &(from, to)) in rows.1.iter().enumerate() {
             let at = Vec2::new(x + PAD.x, y + PAD.y + row as f32 * row_h);
             let text = &help.label[from..to];
@@ -194,7 +192,7 @@ impl EditorServices {
             if let Some((start, end)) = active {
                 let wide = font.measure(&help.label[start..end], TEXT).x;
                 let back = Rect::new(place(start).x - 2.0, at.y - 1.0, wide + 4.0, row_h - 1.0);
-                c.rounded_rect(back, 4.0, theme.accent.with_alpha(0.24));
+                c.rounded_rect(back, 4.0, theme.chosen());
             }
             // Every letter once, a second one over it would look bold.
             let mut done = from;
@@ -205,11 +203,11 @@ impl EditorServices {
                     &help.label[done..start],
                     place(done),
                     TEXT,
-                    theme.text,
+                    theme.ink(),
                 );
                 let ink = match active {
                     Some((from, to)) if from <= start && end <= to => theme.chosen_ink(),
-                    _ if kind == SyntaxKind::Name => theme.text,
+                    _ if kind == SyntaxKind::Name => theme.ink(),
                     _ => syntax_color(theme, kind),
                 };
                 c.text(font, &help.label[start..end], place(start), TEXT, ink);

@@ -407,7 +407,7 @@ impl Widget for ArtPicker {
                     &shown,
                     Vec2::new(filter_inner.x, text_y),
                     px,
-                    theme.text,
+                    theme.ink(),
                 );
                 if !self.composing.is_empty() {
                     let from = ctx.font.measure(&self.filter, px).x;
@@ -419,7 +419,7 @@ impl Widget for ArtPicker {
                             (to - from).max(1.0),
                             1.0,
                         ),
-                        theme.text,
+                        theme.ink(),
                     );
                 }
             }
@@ -453,8 +453,8 @@ impl Widget for ArtPicker {
 
         let list = self.list_rect(ctx.bounds);
         ctx.canvas
-            .rounded_rect(list, 6.0, theme.background.with_alpha(0.65));
-        ctx.canvas.stroke_rect(list, 6.0, 1.0, theme.border);
+            .rounded_rect(list, 6.0, theme.window().with_alpha(0.65));
+        ctx.canvas.stroke_rect(list, 6.0, 1.0, theme.line());
 
         ctx.canvas.clipped(list, |c| {
             if self.filtered.is_empty() {
@@ -495,7 +495,7 @@ impl Widget for ArtPicker {
                 } else if is_cursor {
                     c.stroke_rect(tile, 5.0, 1.5, theme.accent.with_alpha(0.65));
                 } else {
-                    c.stroke_rect(tile, 5.0, 1.0, theme.border);
+                    c.stroke_rect(tile, 5.0, 1.0, theme.line());
                 }
 
                 let room = Rect::new(
@@ -517,7 +517,7 @@ impl Widget for ArtPicker {
                 let label_color = if chosen {
                     theme.accent
                 } else if active {
-                    theme.text
+                    theme.ink()
                 } else {
                     tokens.resolve_ink(InkRole::Muted)
                 };
@@ -922,6 +922,6 @@ fn paint_entry_preview(canvas: &mut Canvas, entry: &ArtEntry, room: Rect, theme:
         let box_rect =
             Rect::from_min_size(room.center() - Vec2::splat(side * 0.5), Vec2::splat(side));
         canvas.rounded_rect(box_rect, 4.0, fill);
-        canvas.stroke_rect(box_rect, 4.0, 1.0, theme.border);
+        canvas.stroke_rect(box_rect, 4.0, 1.0, theme.line());
     }
 }

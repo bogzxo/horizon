@@ -701,7 +701,7 @@ impl FindState {
             let is_over = self.hover == Some(button);
             let ink = match (self.is_enabled(button), is_over) {
                 (false, _) => theme.quiet().with_alpha(0.4),
-                (true, true) => theme.text,
+                (true, true) => theme.ink(),
                 (true, false) => theme.quiet(),
             };
             if let Some(words) = words(button) {
@@ -709,8 +709,8 @@ impl FindState {
                     continue;
                 }
                 let enabled = self.is_enabled(button);
-                canvas.rounded_rect(area, ROUND + 2.0, theme.text.with_alpha(if is_over { 0.14 } else { 0.08 }));
-                let ink = if enabled { theme.text } else { ink };
+                canvas.rounded_rect(area, ROUND + 2.0, if is_over { theme.filled_over() } else { theme.filled() });
+                let ink = if enabled { theme.ink() } else { ink };
                 Self::paint_middle(canvas, &font, &words, area, TEXT, ink);
                 continue;
             }
@@ -725,7 +725,7 @@ impl FindState {
             if is_on {
                 canvas.rounded_rect(area, ROUND, theme.chosen());
             } else if is_over {
-                canvas.rounded_rect(area, ROUND, theme.hover);
+                canvas.rounded_rect(area, ROUND, theme.filled());
             }
             let ink = if is_on { theme.chosen_ink() } else { ink };
             let (sign, letters) = match button {
@@ -798,7 +798,7 @@ impl FindState {
         if is_wrong || focused {
             canvas.stroke_rect(area, ROUND, 1.0, if is_wrong { theme.danger } else { theme.accent });
         }
-        let (text, ink) = if value.is_empty() { (hint, theme.quiet()) } else { (value.text(), theme.text) };
+        let (text, ink) = if value.is_empty() { (hint, theme.quiet()) } else { (value.text(), theme.ink()) };
         let inner = Rect::new(area.x + 4.0, area.y + 1.0, (area.width - 8.0).max(4.0), area.height - 2.0);
         canvas.clipped(inner, |c| {
             let left = area.x + Self::INSET - value.scroll;

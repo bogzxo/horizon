@@ -2,11 +2,11 @@ use crate::choices::{
     CellStyle, Dropdown, DropdownOutcome, ListBox, ListOutcome, Modifiers, SortDirection,
     TabOutcome, TabStrip, Table, TableOutcome, cell_ordering,
 };
-use crate::look::{Density, Icon, OFF, State, corner, height, icon, parts, space, width};
+use crate::look::{Density, Icon, OFF, State, corner, height, icon, line, parts, space, text, width};
 use crate::theme::{Elevation, TextRole};
 use crate::{Action, Appearance, EventCtx, Paint, Widget};
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use std::cell::Cell;
@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 const ROW_H: f32 = 24.0;
 const HEADER_H: f32 = 28.0;
-const PAD_X: f32 = 8.0;
+const PAD_X: f32 = space::INNER;
 
 // Table.cs keeps the authored cell literal and leaves half the padding clear at each edge.
 fn table_text_clip(cell: Rect) -> Rect {
@@ -50,22 +50,36 @@ fn draw_scrollbar(paint: &mut Paint<'_>, area: Rect, content_h: f32, scroll_y: f
     if content_h <= area.height + 0.5 || area.height <= 0.0 {
         return;
     }
-    let track = Rect::new(
-        area.right() - SCROLLBAR_W - 2.0,
-        area.y + 2.0,
-        SCROLLBAR_W,
-        (area.height - 4.0).max(0.0),
-    );
-    paint
-        .canvas
-        .rounded_rect(track, 3.0, paint.theme.border.with_alpha(0.15));
+    let track = scrollbar_track(area);
     let max_scroll = (content_h - area.height).max(1.0);
     let thumb_h = (area.height / content_h * track.height).clamp(18.0_f32.min(track.height), track.height);
     let thumb_y = track.y + (scroll_y / max_scroll) * (track.height - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
-    paint
-        .canvas
-        .rounded_rect(thumb, 3.0, paint.theme.muted.with_alpha(0.55));
+    parts::scroll(paint.canvas, paint.theme, thumb, State::Rest);
+}
+
+/// Behind the names of the columns.
+fn header_ground(t: &crate::Theme) -> Color {
+    t.bar()
+}
+
+/// Every other row, so that the eye stays in its line.
+fn stripe(t: &crate::Theme) -> Color {
+    t.ink().with_alpha(0.025)
+}
+
+/// The ground of a list or a table, with a line in the accent while it has the keyboard.
+fn list_ground(ctx: &mut Paint<'_>) {
+    let round = ctx.theme.radius(corner::FIELD);
+    ctx.canvas
+        .rounded_rect(ctx.bounds, round, ctx.theme.panel());
+    let line = if ctx.focused {
+        ctx.theme.accent
+    } else {
+        ctx.theme.line()
+    };
+    ctx.canvas
+        .stroke_rect(ctx.bounds, round, line::THIN, line);
 }
 
 fn point_in(rect: Rect, p: Vec2) -> bool {
@@ -114,7 +128,7 @@ impl<T: AsRef<str> + 'static> ListBox<T> {
 
 impl<T: AsRef<str> + 'static> Widget for ListBox<T> {
     fn theme_changed(&mut self, theme: &crate::Theme) {
-        let ratio = theme.text_ratio(13.0, TextRole::Body);
+        let ratio = theme.text_ratio(text::SIDE, TextRole::Body);
         self.apply_theme_row_height(theme.row_height(ROW_H * ratio));
     }
 
@@ -129,17 +143,7 @@ impl<T: AsRef<str> + 'static> Widget for ListBox<T> {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let b = ctx.bounds;
-        ctx.canvas.fill_rect(b, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            b,
-            2.0,
-            1.0,
-            if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            },
-        );
+        list_ground(ctx);
 
         let row_h = self.row_height().max(1.0);
         let range = crate::choices::visible_range(
@@ -164,12 +168,9 @@ impl<T: AsRef<str> + 'static> Widget for ListBox<T> {
                 let row_rect = Rect::new(b.x + 1.0, y, (b.width - 2.0).max(0.0), row_h);
                 let selected = self.is_selected(item_index);
                 if selected {
-                    c.fill_rect(row_rect, ctx.theme.selection);
+                    parts::row(c, ctx.theme, row_rect, true, 0.0);
                 } else if self.alternating_rows() && row % 2 == 1 {
-                    c.fill_rect(
-                        row_rect,
-                        ctx.theme.hover.with_alpha(ctx.theme.hover.a * 0.35),
-                    );
+                    c.fill_rect(row_rect, stripe(ctx.theme));
                 }
                 // A `@key` item is shown as the locale has it; the item itself, and what is emitted of it, stays the key
                 let label = crate::controls::shown(
@@ -187,7 +188,11 @@ impl<T: AsRef<str> + 'static> Widget for ListBox<T> {
                         label,
                         Vec2::new(b.x + PAD_X, ty),
                         self.text_size,
-                        ctx.theme.text,
+                        if selected {
+                            ctx.theme.chosen_ink()
+                        } else {
+                            ctx.theme.ink()
+                        },
                     );
                 });
             }
@@ -421,7 +426,7 @@ impl TableView {
         let Some(fit) = self.pending_fit.get() else {
             return false;
         };
-        let scale = if text_size > 0.0 { text_size } else { 13.0 };
+        let scale = if text_size > 0.0 { text_size } else { text::SIDE };
         for c in 0..self.table.columns().len() {
             let title = self.table.columns()[c].title.clone();
             let mut widest = font.measure(&title, scale).x + 24.0;
@@ -770,14 +775,14 @@ impl TableView {
 
 impl Widget for TableView {
     fn prepare_measure(&mut self, font: &Font) -> bool {
-        let text_size = 13.0 * self.table.text_factor();
+        let text_size = text::SIDE * self.table.text_factor();
         self.apply_fit_columns_mut(font, text_size)
     }
 
     /// Rows are as tall as the theme says (or as its text is), and the text as big as it says; what the table was
     /// set to (`set_row_height`, `set_text_scale`) is kept apart and applies over that.
     fn theme_changed(&mut self, theme: &crate::Theme) {
-        let ratio = theme.text_ratio(13.0, TextRole::Body);
+        let ratio = theme.text_ratio(text::SIDE, TextRole::Body);
         self.table.apply_theme(
             theme.row_height(crate::choices::DEFAULT_ROW_HEIGHT * ratio),
             ratio,
@@ -800,20 +805,10 @@ impl Widget for TableView {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let b = ctx.bounds;
-        ctx.canvas.fill_rect(b, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            b,
-            2.0,
-            1.0,
-            if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            },
-        );
+        list_ground(ctx);
 
         let scale = self.table.text_factor();
-        let (header_px, cell_px) = (13.0 * scale, 13.0 * scale);
+        let px = text::SIDE * scale;
         let header = self.header_rect(b);
         let body = self.body_rect(b);
         let row_h = self.table.row_height().max(1.0);
@@ -831,45 +826,49 @@ impl Widget for TableView {
         let frozen_width = if freeze { spans[0].1.min(b.width) } else { 0.0 };
         let scrolled_sideways = self.table.scroll_x() > 0.5;
 
-        ctx.canvas.fill_rect(header, ctx.theme.surface);
+        let head = header_ground(ctx.theme);
+        ctx.canvas.fill_rect(header.expand(-line::THIN), head);
         let paint_header = |c: &mut horizon_graphics::Canvas, i: usize| {
             let col = &self.table.columns()[i];
             let (left, width) = spans[i];
             let rect = Rect::new(left, header.y, width, header.height);
             let sorted = col.sort_direction != SortDirection::None;
-            let size = ctx.font.measure(&col.title, header_px);
+            let size = parts::bold().measure(&col.title, px);
             let room = (width - PAD_X * 2.0).max(0.0);
             let tx = rect.x + PAD_X + col.align.factor() * (room - size.x).max(0.0);
             let ty = rect.y + (rect.height - size.y) * 0.5;
             c.clipped(table_text_clip(rect), |cc| {
                 cc.text(
-                    ctx.font,
+                    parts::bold(),
                     &col.title,
                     Vec2::new(tx.round_ties_even(), ty.round_ties_even()),
-                    header_px,
-                    ctx.theme.text,
+                    px,
+                    ctx.theme.ink(),
                 );
             });
             if sorted {
-                let center = Vec2::new(rect.right() - PAD_X - 4.0, rect.y + rect.height * 0.5);
-                let (a, b2, c2) = if col.sort_direction == SortDirection::Asc {
-                    (
-                        Vec2::new(center.x - 4.0, center.y + 2.0),
-                        Vec2::new(center.x + 4.0, center.y + 2.0),
-                        Vec2::new(center.x, center.y - 3.0),
-                    )
+                let arrow = if col.sort_direction == SortDirection::Asc {
+                    Icon::UP
                 } else {
-                    (
-                        Vec2::new(center.x - 4.0, center.y - 2.0),
-                        Vec2::new(center.x + 4.0, center.y - 2.0),
-                        Vec2::new(center.x, center.y + 3.0),
-                    )
+                    Icon::DOWN
                 };
-                c.fill_triangle(a, b2, c2, ctx.theme.accent);
+                let place = Rect::new(
+                    rect.right() - PAD_X - icon::ARROW,
+                    rect.y,
+                    icon::ARROW,
+                    rect.height,
+                );
+                parts::sign(c, place, arrow, icon::ARROW, ctx.theme.chosen_ink());
             }
+            // The line a column is made wider at.
             c.fill_rect(
-                Rect::new(rect.right() - 1.0, header.y, 1.0, header.height),
-                ctx.theme.border,
+                Rect::new(
+                    rect.right() - line::THIN,
+                    header.y + space::NEAR,
+                    line::THIN,
+                    (header.height - space::NEAR * 2.0).max(0.0),
+                ),
+                ctx.theme.line(),
             );
         };
         // The scrolling columns first and the frozen one last, over them, in a clip of its own.
@@ -882,7 +881,7 @@ impl Widget for TableView {
         if freeze {
             let frozen_header = Rect::new(b.x, header.y, frozen_width, header.height);
             ctx.canvas.clipped(frozen_header, |c| {
-                c.fill_rect(frozen_header, ctx.theme.surface);
+                c.fill_rect(frozen_header, head);
                 paint_header(c, 0);
             });
         }
@@ -891,7 +890,7 @@ impl Widget for TableView {
         if freeze && frozen_width > 0.0 {
             ctx.canvas.fill_rect(
                 Rect::new(body.x, body.y, frozen_width, body.height),
-                ctx.theme.surface,
+                ctx.theme.panel(),
             );
         }
         let range = crate::choices::visible_range(
@@ -912,9 +911,9 @@ impl Widget for TableView {
                 let y = body.y + row as f32 * row_h - scroll_y;
                 let row_rect = Rect::new(body.x, y, body.width, row_h);
                 if self.table.is_selected(row_index) {
-                    c.fill_rect(row_rect, ctx.theme.selection);
+                    c.fill_rect(row_rect, ctx.theme.chosen());
                 } else if row % 2 == 1 {
-                    c.fill_rect(row_rect, ctx.theme.hover.with_alpha(0.04));
+                    c.fill_rect(row_rect, stripe(ctx.theme));
                 }
             }
             let paint_cells = |c: &mut horizon_graphics::Canvas, clip: Rect, frozen: bool| {
@@ -942,9 +941,9 @@ impl Widget for TableView {
                             if let Some(background) = style.background {
                                 c.fill_rect(cell, background);
                             }
-                            let color = style.color.unwrap_or(ctx.theme.text);
+                            let color = style.color.unwrap_or(ctx.theme.ink());
                             c.clipped(table_text_clip(cell), |cc| {
-                                let size = ctx.font.measure(value, cell_px);
+                                let size = ctx.font.measure(value, px);
                                 let room = (width - PAD_X * 2.0).max(0.0);
                                 let tx =
                                     cell.x + PAD_X + col.align.factor() * (room - size.x).max(0.0);
@@ -953,7 +952,7 @@ impl Widget for TableView {
                                     ctx.font,
                                     value,
                                     Vec2::new(tx.round_ties_even(), ty.round_ties_even()),
-                                    cell_px,
+                                    px,
                                     color,
                                 );
                             });
@@ -967,19 +966,25 @@ impl Widget for TableView {
                 // A line where the rest scrolls under the frozen column, once it does.
                 if scrolled_sideways {
                     c.fill_rect(
-                        Rect::new(body.x + frozen_width - 1.0, body.y, 1.0, body.height),
-                        ctx.theme.border,
+                        Rect::new(
+                            body.x + frozen_width - line::THIN,
+                            body.y,
+                            line::THIN,
+                            body.height,
+                        ),
+                        ctx.theme.line(),
                     );
                 }
             }
         });
         draw_scrollbar(ctx, body, content_h, scroll_y);
         if let Some(track) = self.hscroll_track(b) {
-            ctx.canvas
-                .rounded_rect(track, 3.0, ctx.theme.border.with_alpha(0.15));
-            let thumb = self.hscroll_thumb(track);
-            ctx.canvas
-                .rounded_rect(thumb, 3.0, ctx.theme.muted.with_alpha(0.55));
+            let held = if self.drag == Some(BarDrag::Horizontal) {
+                State::Pressed
+            } else {
+                State::Rest
+            };
+            parts::scroll(ctx.canvas, ctx.theme, self.hscroll_thumb(track), held);
         }
     }
 
@@ -2084,17 +2089,6 @@ impl Widget for Table<Vec<String>> {
     }
     fn focusable(&self) -> bool {
         true
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ListBoxView<T: AsRef<str> + 'static> {
-    pub list: ListBox<T>,
-}
-
-impl<T: AsRef<str> + 'static> ListBoxView<T> {
-    pub fn new(list: ListBox<T>) -> Self {
-        Self { list }
     }
 }
 

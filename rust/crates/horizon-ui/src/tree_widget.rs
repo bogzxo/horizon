@@ -8,7 +8,8 @@ use horizon_input::{
     ScrollUnit,
 };
 
-use crate::display::{codicon_char, draw_codicon};
+use crate::look::parts::{self, Variant};
+use crate::look::{Icon, State, corner, icon, line, space};
 use crate::theme::TextRole;
 use crate::tree::{
     Modifiers, TreeAction, TreeColumn, TreeDropTarget, TreeKey, TreeNodeId, TreeView, VisibleRow,
@@ -27,8 +28,6 @@ const DRAG_START: f32 = 6.0;
 const EDGE_ROWS: f32 = 1.5;
 /// How fast, in rows a second, a drag at the very edge scrolls (C# `EDGE_SPEED`).
 const EDGE_SPEED: f32 = 14.0;
-/// Thickness of the line along the top of a tree with the keyboard (C# `FocusLine`).
-const FOCUS_LINE_HEIGHT: f32 = 2.0;
 /// What a cut text ends in (C# `CUT`).
 const ELLIPSIS: &str = "...";
 /// Row height when neither the script nor the skin says one (the model's own default).
@@ -177,7 +176,7 @@ pub struct TreeWidget {
 /// What the drag's tag shows: its text, the icon of what is carried and whether the drop copies.
 struct DragTag {
     text: String,
-    icon: Option<char>,
+    icon: Option<Icon>,
     copy: bool,
 }
 
@@ -686,7 +685,7 @@ impl TreeWidget {
         let icon = node.map(|n| n.icon.as_str()).unwrap_or("");
         let slot = self.icon_side();
         let mut x = left + self.padding_x + row.depth as f32 * self.indent + slot + ICON_GAP;
-        if Self::resolve_codicon(icon, has_children, expanded).is_some() {
+        if Self::icon_of(icon, has_children, expanded).is_some() {
             x += slot + ICON_GAP;
         }
         x
@@ -757,7 +756,7 @@ impl TreeWidget {
         }
     }
 
-    fn resolve_codicon(name: &str, has_children: bool, expanded: bool) -> Option<char> {
+    fn icon_of(name: &str, has_children: bool, expanded: bool) -> Option<Icon> {
         let normalized = name.trim();
         if normalized.is_empty() {
             return None;
@@ -782,13 +781,14 @@ impl TreeWidget {
             "db" => "database",
             _ => normalized,
         };
-        if let Some(ch) = codicon_char(mapped).or_else(|| codicon_char(normalized)) {
-            return Some(ch);
+        if let Some(icon) = Icon::named(mapped).or_else(|| Icon::named(normalized)) {
+            return Some(icon);
         }
-        if normalized.chars().count() == 1 {
-            return normalized.chars().next();
+        let mut characters = normalized.chars();
+        if let (Some(only), None) = (characters.next(), characters.next()) {
+            return Some(Icon::codicon(only));
         }
-        codicon_char(if has_children {
+        Icon::named(if has_children {
             if expanded { "folder-opened" } else { "folder" }
         } else {
             "file"
@@ -1236,7 +1236,7 @@ impl TreeWidget {
             } else {
                 n.icon.as_str()
             };
-            Self::resolve_codicon(name, n.has_children(), n.expanded)
+            Self::icon_of(name, n.has_children(), n.expanded)
         });
         DragTag {
             text,
@@ -1519,15 +1519,14 @@ impl Widget for TreeWidget {
         };
 
         let keyed = ctx.focused && self.takes_keys;
-        // The radius asked for, else the skin's corner radius, else 4
         let radius = if self.radius > 0.0 {
             self.radius
         } else {
-            ctx.theme.radius(4.0)
+            ctx.theme.radius(corner::FIELD)
         };
 
-        // Background: the skin's surface, or the colour asked for, see-through for none
-        let background = self.color.unwrap_or(ctx.theme.surface);
+        // The ground of a panel, or the color asked for, see-through for none
+        let background = self.color.unwrap_or(ctx.theme.panel());
         if background.a > 0.0 {
             ctx.canvas.rounded_rect(bounds, radius, background);
         }
@@ -1546,16 +1545,13 @@ impl Widget for TreeWidget {
         // a rule between columns and one under the strip (C# `PaintHeader`)
         if !self.tree.columns().is_empty() {
             let header = Rect::new(bounds.x, bounds.y, bounds.width, header_h);
-            ctx.canvas.fill_rect(header, ctx.theme.elevated);
+            ctx.canvas.fill_rect(header, ctx.theme.bar());
             let sorted_column = self.tree.sort_column();
-            let arrow = (self.row_height - 8.0).clamp(10.0, 16.0);
+            let arrow = icon::ARROW * ctx.theme.icon_scale();
             for (column, (rect, col)) in self.column_layout(bounds).into_iter().enumerate() {
                 if self.hovered_header == Some(column) {
-                    ctx.canvas.rounded_rect(
-                        rect.inset(horizon_core::Insets::symmetric(2.0, 1.0)),
-                        3.0,
-                        ctx.theme.hover,
-                    );
+                    let lit = rect.inset(horizon_core::Insets::symmetric(space::HAIR, 1.0));
+                    parts::row(ctx.canvas, ctx.theme, lit, false, 1.0);
                 }
                 let sorted = sorted_column == Some(column);
                 let tx = if column == 0 {
@@ -1566,50 +1562,37 @@ impl Widget for TreeWidget {
                 };
                 let room =
                     rect.right() - tx - LEFT_PAD - if sorted { arrow + ICON_GAP } else { 0.0 };
-                let title = fit_text(ctx.font, &col.title, self.font_size, room);
+                let font = parts::bold();
+                let title = fit_text(font, &col.title, self.font_size, room);
                 if !title.is_empty() {
-                    let ty = Self::text_top(ctx.font, rect, self.font_size);
-                    ctx.canvas.text(
-                        ctx.font,
-                        &title,
-                        Vec2::new(tx, ty),
-                        self.font_size,
-                        if sorted {
-                            ctx.theme.text
-                        } else {
-                            ctx.theme.muted
-                        },
-                    );
+                    let ty = Self::text_top(font, rect, self.font_size);
+                    let ink = if sorted {
+                        ctx.theme.ink()
+                    } else {
+                        ctx.theme.quiet()
+                    };
+                    let at = Vec2::new(tx, ty);
+                    ctx.canvas.text(font, &title, at, self.font_size, ink);
                     if sorted {
-                        let name = if self.tree.sort_descending() {
-                            "arrow-down"
+                        let icon = if self.tree.sort_descending() {
+                            Icon::DOWN
                         } else {
-                            "arrow-up"
+                            Icon::UP
                         };
-                        if let Some(ch) = codicon_char(name) {
-                            let size = ctx.font.measure(&title, self.font_size).x;
-                            let left = (tx + size + ICON_GAP).min(rect.right() - LEFT_PAD - arrow);
-                            let at =
-                                Rect::new(left, rect.y + (header_h - arrow) * 0.5, arrow, arrow);
-                            draw_codicon(ctx.canvas, ch, at, ctx.theme.muted, ctx.scale);
-                        }
+                        let size = font.measure(&title, self.font_size).x;
+                        let left = (tx + size + ICON_GAP).min(rect.right() - LEFT_PAD - arrow);
+                        let at = Rect::new(left, rect.y, arrow, header_h);
+                        parts::sign(ctx.canvas, at, icon, arrow, ctx.theme.quiet());
                     }
                 }
                 if column > 0 {
-                    ctx.canvas.line(
-                        Vec2::new(rect.x, rect.y + 4.0),
-                        Vec2::new(rect.x, rect.bottom() - 4.0),
-                        1.0,
-                        ctx.theme.border,
-                    );
+                    let high = (header_h - space::TIGHT * 2.0).max(0.0);
+                    let between = Rect::new(rect.x, rect.y + space::TIGHT, line::THIN, high);
+                    ctx.canvas.fill_rect(between, ctx.theme.line());
                 }
             }
-            ctx.canvas.line(
-                Vec2::new(bounds.x, header.bottom()),
-                Vec2::new(bounds.right(), header.bottom()),
-                1.0,
-                ctx.theme.border,
-            );
+            let y = header.bottom() - line::THIN;
+            parts::rule(ctx.canvas, ctx.theme, bounds.x, y, bounds.width);
         }
 
         ctx.canvas.clipped(rows_clip, |canvas| {
@@ -1624,34 +1607,31 @@ impl Widget for TreeWidget {
                 }
                 let selected = self.tree.is_selected(row.id);
                 let hovered = self.hovered == Some(row.id);
-                // What's picked is the theme's selection while the tree has the keyboard, a quiet
-                // hover tone while it hasn't
-                let bg = if selected {
-                    if keyed {
-                        ctx.theme.selection
-                    } else {
-                        ctx.theme.hover
-                    }
-                } else if hovered {
-                    ctx.theme.hover
+                // What is chosen wears the color of the theme while the tree has the keyboard, a quiet
+                // ground while it hasn't
+                if selected && !keyed {
+                    canvas.rounded_rect(
+                        row_rect,
+                        ctx.theme.radius(corner::FIELD),
+                        ctx.theme.filled(),
+                    );
                 } else {
-                    Color::TRANSPARENT
-                };
-                if bg.a > 0.0 {
-                    canvas.fill_rect(row_rect, bg);
+                    let glow = f32::from(u8::from(hovered));
+                    parts::row(canvas, ctx.theme, row_rect, selected, glow);
                 }
+                let ink = if selected && keyed {
+                    ctx.theme.chosen_ink()
+                } else {
+                    ctx.theme.ink()
+                };
 
                 // guides
                 if self.show_guides && row.depth > 0 {
                     let slot = self.icon_side();
                     for d in 0..row.depth {
                         let gx = bounds.x + self.padding_x + d as f32 * self.indent + slot * 0.5;
-                        canvas.line(
-                            Vec2::new(gx, row_rect.y),
-                            Vec2::new(gx, row_rect.bottom()),
-                            1.0,
-                            ctx.theme.border,
-                        );
+                        let guide = Rect::new(gx, row_rect.y, line::THIN, row_rect.height);
+                        canvas.fill_rect(guide, ctx.theme.faint_line());
                     }
                 }
 
@@ -1665,46 +1645,26 @@ impl Widget for TreeWidget {
                 // disclosure chevron
                 let chev = self.chevron_rect(bounds, row_rect.y, row.depth);
                 if has_children {
-                    let name = if expanded {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    };
-                    if let Some(ch) = codicon_char(name) {
-                        draw_codicon(
-                            canvas,
-                            ch,
-                            chev.inset(horizon_core::Insets::all(2.0)),
-                            ctx.theme.muted,
-                            ctx.scale,
-                        );
-                    } else {
-                        let glyph = if expanded { "v" } else { ">" };
-                        canvas.text(
-                            ctx.font,
-                            glyph,
-                            Vec2::new(
-                                chev.x + 4.0,
-                                Self::text_top(ctx.font, row_rect, self.font_size),
-                            ),
-                            self.font_size,
-                            ctx.theme.muted,
-                        );
-                    }
+                    parts::fold(canvas, ctx.theme, chev, expanded);
                 }
 
-                // node codicon
+                // the node's own icon
                 let slot = self.icon_side();
                 let mut text_x =
                     bounds.x + self.padding_x + row.depth as f32 * self.indent + slot + ICON_GAP;
-                if let Some(ch) = Self::resolve_codicon(icon, has_children, expanded) {
+                if let Some(icon) = Self::icon_of(icon, has_children, expanded) {
                     let icon_rect = Rect::new(
                         text_x,
                         row_rect.y + ((row_rect.height - slot) * 0.5).max(0.0),
                         slot,
                         slot,
                     );
-                    draw_codicon(canvas, ch, icon_rect, ctx.theme.accent, ctx.scale);
+                    let ink = if selected && keyed {
+                        ink
+                    } else {
+                        ctx.theme.quiet()
+                    };
+                    parts::sign(canvas, icon_rect, icon, slot, ink);
                     text_x += slot + ICON_GAP;
                 }
 
@@ -1750,27 +1710,21 @@ impl Widget for TreeWidget {
                         (bounds.right() - text_x - 80.0).max(60.0),
                         (self.row_height - 4.0).max(16.0),
                     );
-                    canvas.fill_rect(edit_rect, ctx.theme.elevated);
-                    canvas.stroke_rect(edit_rect, 3.0, 1.0, ctx.theme.accent);
-                    canvas.text(
-                        ctx.font,
-                        &edit.buffer,
-                        Vec2::new(
-                            edit_rect.x + 4.0,
-                            Self::text_top(ctx.font, edit_rect, self.font_size),
-                        ),
-                        self.font_size,
-                        ctx.theme.text,
-                    );
-                    // caret
+                    parts::field(canvas, ctx.theme, edit_rect, true, State::Pressed);
+                    let room = edit_rect.inset(horizon_core::Insets::symmetric(space::TIGHT, 0.0));
+                    let top = Self::text_top(ctx.font, room, self.font_size);
+                    canvas.clipped(room, |canvas| {
+                        let at = Vec2::new(room.x, top);
+                        canvas.text(ctx.font, &edit.buffer, at, self.font_size, ctx.theme.ink());
+                    });
                     let before: String = edit.buffer.chars().take(edit.cursor).collect();
-                    let caret_x = edit_rect.x + 4.0 + ctx.font.measure(&before, self.font_size).x;
-                    canvas.line(
-                        Vec2::new(caret_x, edit_rect.y + 3.0),
-                        Vec2::new(caret_x, edit_rect.bottom() - 3.0),
-                        1.0,
-                        ctx.theme.text,
+                    let caret = Rect::new(
+                        room.x + ctx.font.measure(&before, self.font_size).x,
+                        room.y + 3.0,
+                        line::CARET,
+                        room.height - 6.0,
                     );
+                    canvas.fill_rect(caret, ctx.theme.ink());
                 } else {
                     // The label cut to its room with dots; a row that wraps keeps every line.
                     let label = if has_cols {
@@ -1787,7 +1741,7 @@ impl Widget for TreeWidget {
                         &label,
                         Vec2::new(text_x, Self::text_top(ctx.font, row_rect, self.font_size)),
                         self.font_size,
-                        ctx.theme.text,
+                        ink,
                     );
                 }
 
@@ -1806,7 +1760,7 @@ impl Widget for TreeWidget {
                                         Self::text_top(ctx.font, row_rect, self.cell_px(column)),
                                     ),
                                     self.cell_px(column),
-                                    ctx.theme.muted,
+                                    ctx.theme.quiet(),
                                 );
                             }
                         }
@@ -1824,7 +1778,7 @@ impl Widget for TreeWidget {
                             Self::text_top(ctx.font, row_rect, small),
                         ),
                         self.font_size * 0.9,
-                        ctx.theme.muted,
+                        ctx.theme.quiet(),
                     );
                 } else if !has_cols && !detail_shown.is_empty() {
                     let w = ctx.font.measure(&detail_shown, small).x;
@@ -1834,7 +1788,7 @@ impl Widget for TreeWidget {
                         &detail_shown,
                         Vec2::new(x, Self::text_top(ctx.font, row_rect, small)),
                         self.font_size * 0.9,
-                        ctx.theme.muted,
+                        ctx.theme.quiet(),
                     );
                 }
 
@@ -1843,50 +1797,31 @@ impl Widget for TreeWidget {
                         actions.iter().zip(action_rects.iter()).enumerate()
                     {
                         let act_hovered = self.hovered_action == Some((row.id, action_idx));
-                        if act_hovered {
-                            canvas.rounded_rect(*act_rect, 3.0, ctx.theme.hover);
+                        let (fill, color) =
+                            Variant::Ghost.colors(ctx.theme, State::over(act_hovered));
+                        if let Some(fill) = fill {
+                            let round = ctx.theme.radius(corner::FIELD);
+                            canvas.rounded_rect(*act_rect, round, fill);
                         }
-                        let color = if act_hovered {
-                            ctx.theme.accent
-                        } else {
-                            ctx.theme.muted
-                        };
                         let name = if act.icon.is_empty() {
                             &act.id
                         } else {
                             &act.icon
                         };
-                        if let Some(ch) = Self::resolve_codicon(name, false, false) {
-                            draw_codicon(
-                                canvas,
-                                ch,
-                                act_rect.inset(horizon_core::Insets::all(2.0)),
-                                color,
-                                ctx.scale,
-                            );
+                        if let Some(icon) = Self::icon_of(name, false, false) {
+                            let side = (act_rect.height - space::TIGHT).min(icon::USUAL);
+                            parts::sign(canvas, *act_rect, icon, side, color);
                         } else {
-                            let gw = ctx.font.measure(name, self.font_size * 0.85).x;
-                            let gx = act_rect.x + ((act_rect.width - gw) * 0.5).max(1.0);
-                            let gy = Self::text_top(ctx.font, *act_rect, self.font_size * 0.85);
-                            canvas.text(
-                                ctx.font,
-                                name,
-                                Vec2::new(gx, gy),
-                                self.font_size * 0.85,
-                                color,
-                            );
+                            let px = self.font_size * 0.85;
+                            parts::word_in_middle(canvas, ctx.font, *act_rect, name, px, color);
                         }
                     }
                 }
 
-                // focused row outline
                 if selected && keyed {
-                    canvas.stroke_rect(
-                        row_rect.inset(horizon_core::Insets::all(1.0)),
-                        2.0,
-                        1.0,
-                        ctx.theme.accent,
-                    );
+                    let inside = row_rect.inset(horizon_core::Insets::all(line::THIN));
+                    let round = ctx.theme.radius(corner::FIELD);
+                    canvas.stroke_rect(inside, round, line::THIN, ctx.theme.accent);
                 }
             }
 
@@ -1907,7 +1842,7 @@ impl Widget for TreeWidget {
                             canvas.line(
                                 Vec2::new(bounds.x + self.padding_x, y),
                                 Vec2::new(bounds.right() - self.padding_x, y),
-                                2.0,
+                                line::MARK,
                                 ctx.theme.accent,
                             );
                             if drag.copy {
@@ -1924,8 +1859,8 @@ impl Widget for TreeWidget {
                 }
             }
 
-            // the drag's tag by the pointer, up and to its right: a plus while the drop copies, the icon of
-            // what is carried, its name; lit and in the accent when there is a place to drop
+            // What is carried, by the pointer, up and to its right: a plus while the drop copies, its icon, its
+            // name; in the full ink when there is a place to drop
             if let Some(drag) = self.drag.as_ref().filter(|d| d.started) {
                 let tag = self.drag_tag(drag);
                 let size = ctx.font.measure(&tag.text, self.font_size);
@@ -1941,50 +1876,30 @@ impl Widget for TreeWidget {
                 let y = (drag.pos.y - 10.0 - h).min(clip.bottom() - h).max(clip.y);
                 let at = Rect::new(x, y, w, h);
                 let dropping = drag.target.is_some();
-                canvas.rounded_rect(at, radius, ctx.theme.elevated);
-                canvas.stroke_rect(
-                    at,
-                    radius,
-                    1.0,
-                    if dropping {
-                        ctx.theme.accent
-                    } else {
-                        ctx.theme.border
-                    },
-                );
+                parts::popup(canvas, ctx.theme, at);
+                if dropping {
+                    let round = ctx.theme.popup_radius(corner::FLOAT);
+                    canvas.stroke_rect(at, round, line::THIN, ctx.theme.accent);
+                }
                 let mut left = x + 8.0;
-                let top = y + (h - icon) * 0.5;
                 if tag.copy {
-                    if let Some(ch) = codicon_char("add") {
-                        let at = Rect::new(left, top, icon, icon);
-                        draw_codicon(canvas, ch, at, ctx.theme.accent, ctx.scale);
-                    } else {
-                        canvas.text(
-                            ctx.font,
-                            "+",
-                            Vec2::new(left, y + (h - ctx.font.line_height(self.font_size)) * 0.5),
-                            self.font_size,
-                            ctx.theme.accent,
-                        );
-                    }
+                    let at = Rect::new(left, y, icon, h);
+                    parts::sign(canvas, at, Icon::ADD, icon, ctx.theme.accent);
                     left += slot;
                 }
-                if let Some(ch) = tag.icon {
-                    let at = Rect::new(left, top, icon, icon);
-                    draw_codicon(canvas, ch, at, ctx.theme.muted, ctx.scale);
+                if let Some(carried) = tag.icon {
+                    let at = Rect::new(left, y, icon, h);
+                    parts::sign(canvas, at, carried, icon, ctx.theme.quiet());
                     left += slot;
                 }
-                canvas.text(
-                    ctx.font,
-                    &tag.text,
-                    Vec2::new(left, y + (h - ctx.font.line_height(self.font_size)) * 0.5),
-                    self.font_size,
-                    if dropping {
-                        ctx.theme.text
-                    } else {
-                        ctx.theme.muted
-                    },
-                );
+                let ink = if dropping {
+                    ctx.theme.ink()
+                } else {
+                    ctx.theme.quiet()
+                };
+                let top = y + (h - ctx.font.line_height(self.font_size)) * 0.5;
+                let at = Vec2::new(left, top);
+                canvas.text(ctx.font, &tag.text, at, self.font_size, ink);
             }
         });
 
@@ -1992,15 +1907,14 @@ impl Widget for TreeWidget {
         if self.focus_line && keyed {
             ctx.canvas.clipped(clip, |canvas| {
                 canvas.fill_rect(
-                    Rect::new(bounds.x, bounds.y, bounds.width, FOCUS_LINE_HEIGHT),
+                    Rect::new(bounds.x, bounds.y, bounds.width, line::MARK),
                     ctx.theme.accent,
                 );
             });
         }
 
-        // border
         ctx.canvas
-            .stroke_rect(bounds, radius, 1.0, ctx.theme.border);
+            .stroke_rect(bounds, radius, line::THIN, ctx.theme.line());
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {

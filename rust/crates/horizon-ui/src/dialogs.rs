@@ -511,7 +511,7 @@ impl LineInput {
                     theme.quiet(),
                 );
             } else if !shown.is_empty() {
-                let _ = c.text(font, &shown, Vec2::new(base_x, text_y), px, theme.text);
+                let _ = c.text(font, &shown, Vec2::new(base_x, text_y), px, theme.ink());
             }
             if composing_len > 0 {
                 let from = base_x + font.measure(slice_chars(&shown, 0, caret_at), px).x;
@@ -522,7 +522,7 @@ impl LineInput {
                         (base_x + caret_x - from).max(1.0),
                         1.0,
                     ),
-                    theme.text,
+                    theme.ink(),
                 );
             }
             if focused {

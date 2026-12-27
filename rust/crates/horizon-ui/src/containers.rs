@@ -1,3 +1,4 @@
+use crate::look::{State, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::{Action, Appearance, EventCtx, Paint, Ui, Widget, WidgetId};
 use glam::Vec2;
@@ -20,8 +21,35 @@ fn point_in(rect: Rect, p: Vec2) -> bool {
 fn px(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
-fn draw_focus(canvas: &mut horizon_graphics::Canvas, rect: Rect, color: horizon_core::Color) {
-    canvas.stroke_rect(rect, 0.0, 1.5, color.with_alpha(0.85));
+
+/// The ground of a list and the line around it, in the accent while it has the keyboard.
+fn list_ground(ctx: &mut Paint<'_>) {
+    let ink = if ctx.focused {
+        ctx.theme.accent
+    } else {
+        ctx.theme.line()
+    };
+    ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
+    ctx.canvas.stroke_rect(ctx.bounds, 0.0, line::THIN, ink);
+}
+
+/// The scroll bar at the right of a list whose rows are `whole` high and scrolled by `offset`.
+fn list_scroll(ctx: &mut Paint<'_>, content: Rect, whole: f32, offset: f32) {
+    if whole <= content.height + 0.5 {
+        return;
+    }
+    let track = Rect::new(
+        ctx.bounds.right() - 7.0,
+        content.y + space::HAIR,
+        5.0,
+        (content.height - space::TIGHT).max(0.0),
+    );
+    let least = 16.0_f32.min(track.height);
+    let high = (content.height / whole * track.height).clamp(least, track.height);
+    let share = offset / (whole - content.height).max(1.0);
+    let y = track.y + share * (track.height - high);
+    let thumb = Rect::new(track.x, y, track.width, high);
+    parts::scroll(ctx.canvas, ctx.theme, thumb, State::Rest);
 }
 
 // Divider/TabPanel/Collapsible are owned by panels.rs (canonical). This file focuses on
@@ -143,15 +171,15 @@ impl Widget for Splitter {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let h = self.handle_rect(ctx.bounds);
         let color = if self.dragging || ctx.pressed {
-            ctx.theme.accent.with_alpha(0.9)
+            ctx.theme.accent
         } else if ctx.hovered {
-            ctx.theme.text.with_alpha(0.35)
+            ctx.theme.edge()
         } else {
-            ctx.theme.border.with_alpha(0.9)
+            ctx.theme.line()
         };
         ctx.canvas.fill_rect(h, color);
         if ctx.focus_visible() {
-            draw_focus(ctx.canvas, h, ctx.theme.accent);
+            parts::ring(ctx.canvas, ctx.theme, h, 0.0);
         }
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -495,17 +523,7 @@ impl Widget for VirtualStackView {
         if b.width <= 0.0 || b.height <= 0.0 {
             return;
         }
-        ctx.canvas.fill_rect(b, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            b,
-            1.0,
-            1.0,
-            if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            },
-        );
+        list_ground(ctx);
         let content = content_rect(b, self.padding);
         if content.width <= 0.0 || content.height <= 0.0 {
             return;
@@ -538,37 +556,19 @@ impl Widget for VirtualStackView {
                     row.height,
                 );
                 if Some(row.index) == self.selected {
-                    c.fill_rect(row_rect, ctx.theme.selection);
+                    parts::row(c, ctx.theme, row_rect, true, 0.0);
                 }
                 let _ = c.text_with(
                     ctx.font,
                     text,
                     Vec2::new(row_rect.x + 8.0, row_rect.y + 4.0),
-                    14.0,
+                    text::NAME,
                     &wrap_opts,
-                    ctx.theme.text,
+                    ctx.theme.ink(),
                 );
             }
         });
-        let content_h = layout.content_height;
-        if content_h > content.height + 0.5 {
-            let track = Rect::new(
-                b.right() - 7.0,
-                content.y + 2.0,
-                5.0,
-                (content.height - 4.0).max(0.0),
-            );
-            ctx.canvas
-                .rounded_rect(track, 2.0, ctx.theme.border.with_alpha(0.2));
-            let max_scroll = (content_h - content.height).max(1.0);
-            let thumb_h = (content.height / content_h * track.height).clamp(16.0_f32.min(track.height), track.height);
-            let thumb_y = track.y + ((layout.offset / max_scroll) * (track.height - thumb_h));
-            ctx.canvas.rounded_rect(
-                Rect::new(track.x, thumb_y, track.width, thumb_h),
-                2.0,
-                ctx.theme.muted.with_alpha(0.6),
-            );
-        }
+        list_scroll(ctx, content, layout.content_height, layout.offset);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let content = content_rect(ctx.bounds, self.padding);

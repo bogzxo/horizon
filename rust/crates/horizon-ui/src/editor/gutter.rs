@@ -968,8 +968,8 @@ impl CodeEditor {
 
         // Lane 2: Breakpoint / conditional / logpoint dot, lightbulb, or diagnostic mark.
         if breakpoint && !mark.is_plain() {
-            let colour = if mark.contains(BreakpointMark::UNBOUND) { theme.muted } else { red };
-            paint_breakpoint_mark(canvas, centre, side, mark, colour, theme.surface);
+            let colour = if mark.contains(BreakpointMark::UNBOUND) { theme.quiet() } else { red };
+            paint_breakpoint_mark(canvas, centre, side, mark, colour, theme.panel());
         } else if let Some((_, preferred)) = action.filter(|_| !breakpoint) {
             paint_lightbulb(canvas, centre, side, preferred, amber);
             self.gutter.action_bounds.set(Some(slot));
@@ -983,9 +983,9 @@ impl CodeEditor {
             canvas.circle(centre, radius, colour);
         } else if let Some(warning) = wrong {
             if warning {
-                paint_warning(canvas, centre, side, amber, theme.surface);
+                paint_warning(canvas, centre, side, amber, theme.panel());
             } else {
-                paint_error(canvas, centre, side, red, theme.surface);
+                paint_error(canvas, centre, side, red, theme.panel());
             }
         }
 
@@ -1002,7 +1002,7 @@ impl CodeEditor {
             let arrow_side = if breakpoint {
                 // Keep the breakpoint visible around the smaller execution glyph.
                 let ring = slot.expand(1.0);
-                canvas.rounded_rect(ring, ring.width * 0.5, theme.surface);
+                canvas.rounded_rect(ring, ring.width * 0.5, theme.panel());
                 canvas.stroke_rect(ring, ring.width * 0.5, 1.6, red);
                 side * 0.70
             } else {
@@ -1016,7 +1016,7 @@ impl CodeEditor {
                     paint_exec_arrow(canvas, centre, arrow_side, theme.info(), false)
                 }
                 ExecutionMarkerKind::Fault => {
-                    paint_error(canvas, centre, arrow_side, red, theme.surface)
+                    paint_error(canvas, centre, arrow_side, red, theme.panel())
                 }
             }
         }

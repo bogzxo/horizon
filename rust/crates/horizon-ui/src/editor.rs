@@ -3111,7 +3111,7 @@ impl CodeEditor {
         let ime_layout = font.layout_shared(text, self.font_px, opts);
         let ime_w = ime_layout.size.x.max(4.0);
         let box_rect = Rect::new(ime_x, y + 1.0, ime_w, (row_h - 2.0).max(2.0));
-        canvas.fill_rect(box_rect, theme.elevated);
+        canvas.fill_rect(box_rect, theme.filled());
 
         if let Some(range) = &self.composition_cursor {
             let s =
@@ -3133,7 +3133,7 @@ impl CodeEditor {
             Vec2::new(ime_x, y + text_y_off),
             self.font_px,
             opts,
-            theme.text,
+            theme.ink(),
         );
         canvas.line(
             Vec2::new(ime_x, box_rect.bottom()),
@@ -3376,7 +3376,7 @@ impl Widget for CodeEditor {
         let code_font = self.editor_font(ctx.font);
         let font = &code_font;
         let theme = ctx.theme;
-        let ink = theme.syntax_ink(self.background.unwrap_or(theme.background));
+        let ink = theme.syntax_ink(self.background.unwrap_or(theme.window()));
         let whole = ctx.bounds;
         let bounds = self.text_bounds(whole);
         self.find_whole.set(Some(whole));
@@ -3437,7 +3437,7 @@ impl Widget for CodeEditor {
             .services
             .starts_to_tell(self.doc.version(), self.doc.caret().line);
         ctx.canvas
-            .fill_rect(whole, self.background.unwrap_or(theme.background));
+            .fill_rect(whole, self.background.unwrap_or(theme.window()));
         if let Some(ref img) = self.background_image
             && self.background_opacity > 0.001
         {
@@ -3463,10 +3463,10 @@ impl Widget for CodeEditor {
             }
         }
         if !self.in_a_field {
-            ctx.canvas.stroke_rect(whole, 0.0, 1.0, theme.border);
+            ctx.canvas.stroke_rect(whole, 0.0, 1.0, theme.line());
         }
         if bounds.y > whole.y {
-            ctx.canvas.fill_rect(Rect::new(whole.x, whole.y, gutter_w, bounds.y - whole.y), theme.surface);
+            ctx.canvas.fill_rect(Rect::new(whole.x, whole.y, gutter_w, bounds.y - whole.y), theme.panel());
         }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
@@ -3515,7 +3515,7 @@ impl Widget for CodeEditor {
         ctx.canvas.clipped(bounds, |canvas| {
             // Full-height gutter background fill so short files never stop half-way down.
             if gutter_w > 0.0 {
-                canvas.fill_rect(Rect::new(bounds.x, bounds.y, gutter_w, bounds.height), theme.surface);
+                canvas.fill_rect(Rect::new(bounds.x, bounds.y, gutter_w, bounds.height), theme.panel());
             }
             paint_rulers(
                 canvas,
@@ -3533,7 +3533,7 @@ impl Widget for CodeEditor {
                 let y = bounds.y - scroll.y + di as f32 * row_h;
                 let line = vrow.line;
 
-                canvas.fill_rect(Rect::new(bounds.x, y, gutter_w, row_h), theme.surface);
+                canvas.fill_rect(Rect::new(bounds.x, y, gutter_w, row_h), theme.panel());
 
                 if vrow.block.is_some() {
                     continue;
@@ -3555,7 +3555,7 @@ impl Widget for CodeEditor {
                         Vec2::new(origin_x - scroll.x, y + text_y_off),
                         self.font_px,
                         &opts,
-                        theme.muted,
+                        theme.quiet(),
                     );
                     continue;
                 }
@@ -3586,7 +3586,7 @@ impl Widget for CodeEditor {
                 if line == caret.line && !self.in_a_field && (!has_error_diag || told) {
                     canvas.fill_rect(
                         Rect::new(origin_x, y, text_viewport.width, row_h),
-                        theme.text.with_alpha(0.035),
+                        theme.ink().with_alpha(0.035),
                     );
                 }
                 if has_error_diag && !told {
@@ -3599,7 +3599,7 @@ impl Widget for CodeEditor {
                     if line == caret.line {
                         canvas.fill_rect(
                             Rect::new(origin_x, y, text_viewport.width, row_h),
-                            theme.text.with_alpha(0.02),
+                            theme.ink().with_alpha(0.02),
                         );
                     }
                     canvas.fill_rect(
@@ -3660,7 +3660,7 @@ impl Widget for CodeEditor {
                     let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
                     let right = bounds.x + lanes.number_right;
                     let ink = if line == caret.line {
-                        theme.text
+                        theme.ink()
                     } else {
                         theme.quiet()
                     };
@@ -3868,7 +3868,7 @@ impl Widget for CodeEditor {
                                 if hl.is_primary {
                                     theme.accent.with_alpha(0.75)
                                 } else {
-                                    theme.muted.with_alpha(0.75)
+                                    theme.quiet().with_alpha(0.75)
                                 },
                             );
                         }
@@ -4066,14 +4066,14 @@ impl Widget for CodeEditor {
                             let label = format!("... ({hidden})");
                             let lw = font.measure(&label, 11.0).x + 8.0;
                             let pill = Rect::new(end_x, y + 2.0, lw, (row_h - 4.0).max(12.0));
-                            c.rounded_rect(pill, 4.0, theme.surface);
-                            c.stroke_rect(pill, 4.0, 1.0, theme.border);
+                            c.rounded_rect(pill, 4.0, theme.panel());
+                            c.stroke_rect(pill, 4.0, 1.0, theme.line());
                             c.text(
                                 font,
                                 &label,
                                 Vec2::new(pill.x + 4.0, y + text_y_off),
                                 11.0,
-                                theme.muted,
+                                theme.quiet(),
                             );
                             end_x = pill.right() + 10.0;
                         }
@@ -4181,7 +4181,7 @@ impl Widget for CodeEditor {
                                     if let Some(glyph) = glyph {
                                         let behind = self
                                             .background
-                                            .unwrap_or(theme.background)
+                                            .unwrap_or(theme.window())
                                             .with_alpha(1.0);
                                         cc.text(
                                             font,
@@ -4274,7 +4274,7 @@ impl Widget for CodeEditor {
                     let y = bounds.y + i as f32 * row_h;
                     c.fill_rect(
                         Rect::new(bounds.x, y, text_clip_right - bounds.x, row_h),
-                        theme.surface,
+                        theme.panel(),
                     );
                     if self.line_numbers {
                         // Below the numbers of the other lines.
@@ -4283,7 +4283,7 @@ impl Widget for CodeEditor {
                         let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
                         let right = bounds.x + lanes.number_right;
                         let left = right - font.measure(digits.as_str(), gpx).x;
-                        c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.muted);
+                        c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.quiet());
                     }
                     // In the colours it has in its place. More than this is on no screen.
                     let text = self.doc.line_at(line);
@@ -4344,8 +4344,8 @@ impl Widget for CodeEditor {
                 width_bits: mrect.width.to_bits(),
                 height_bits: mrect.height.to_bits(),
                 row_count,
-                surface_bits: theme.surface.to_array().map(f32::to_bits),
-                muted_bits: theme.muted.to_array().map(f32::to_bits),
+                surface_bits: theme.panel().to_array().map(f32::to_bits),
+                muted_bits: theme.quiet().to_array().map(f32::to_bits),
                 is_dark: theme.is_dark(),
             };
             let hit = self.cache.borrow().minimap_key == Some(key);
@@ -6200,7 +6200,7 @@ mod tests {
         let ctx = mk_ctx();
         let font = editor.editor_font(&ctx.font);
         let theme = crate::Theme::dark();
-        let ink = theme.syntax_ink(theme.background);
+        let ink = theme.syntax_ink(theme.window());
         let row = editor.shaped_row(&font, 0, 0, 17, None, 0.0);
         let half_pixels = |density: f32| {
             let mut canvas = horizon_graphics::Canvas::new();

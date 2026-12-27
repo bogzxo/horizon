@@ -399,11 +399,11 @@ impl CodeEditor {
                 let w = font.measure(caption, self.font_px).x.min(budget - close_w);
                 let close = Rect::new(x + w, y, close_w, h);
                 let rect = Rect::new(x, y, close.right() - x, h);
-                c.fill_rect(rect, ctx.theme.surface.with_alpha(1.));
+                c.fill_rect(rect, ctx.theme.panel().with_alpha(1.));
                 c.clipped(Rect::new(x, y, close.x - x, h), |c| {
                     c.text(font, caption, Vec2::new(x, y), self.font_px, ink);
                 });
-                c.text(font, " \u{d7}", close.min(), self.font_px, ctx.theme.text);
+                c.text(font, " \u{d7}", close.min(), self.font_px, ctx.theme.ink());
                 if let Some(r) = hit(rect.translate(hit_dx)) {
                     boxes.push((r, Hit::Agent(i), hit(close.translate(hit_dx))));
                 }

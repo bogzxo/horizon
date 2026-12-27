@@ -1291,7 +1291,7 @@ impl Widget for MenuBar {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let c = &mut *ctx.canvas;
         if !self.transparent_background {
-            c.fill_rect(ctx.bounds, ctx.theme.surface);
+            c.fill_rect(ctx.bounds, ctx.theme.panel());
         }
         // No full-width bottom border line under the menu titles (unified titlebar chrome).
         let titles = self.title_rects(ctx.bounds, ctx.font);
@@ -1338,7 +1338,7 @@ impl Widget for MenuBar {
                     optical_text_y(ctx.font, self.font_px, r),
                 ),
                 self.font_px,
-                ctx.theme.text,
+                ctx.theme.ink(),
             );
         }
     }
@@ -2314,7 +2314,7 @@ impl Widget for CommandPalette {
                 let q_color = if self.query.is_empty() {
                     theme.quiet()
                 } else {
-                    theme.text
+                    theme.ink()
                 };
                 let q_px = text::NAME;
                 c.text(
@@ -2346,7 +2346,7 @@ impl Widget for CommandPalette {
                             &label,
                             Vec2::new(pill.x + 10.0, optical_text_y(font, text::NAME, pill)),
                             text::NAME,
-                            theme.text,
+                            theme.ink(),
                         );
                         let badge = "Enter to copy";
                         let bw = font.measure(badge, text::SMALL).x;
@@ -2422,7 +2422,7 @@ impl Widget for CommandPalette {
                                 name,
                                 Vec2::new(name_x, ty),
                                 text::NAME,
-                                if disabled { theme.quiet() } else { theme.text },
+                                if disabled { theme.quiet() } else { theme.ink() },
                                 match_ink,
                                 &name_spans,
                             );
@@ -2433,7 +2433,7 @@ impl Widget for CommandPalette {
                                 &label,
                                 Vec2::new(x, ty),
                                 text::NAME,
-                                if disabled { theme.quiet() } else { theme.text },
+                                if disabled { theme.quiet() } else { theme.ink() },
                                 match_ink,
                                 &spans,
                             );

@@ -18,18 +18,6 @@ pub use face::PerformanceFace;
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let t = clamp01(t);
-    Color::rgba(
-        lerp(a.r, b.r, t),
-        lerp(a.g, b.g, t),
-        lerp(a.b, b.b, t),
-        lerp(a.a, b.a, t),
-    )
-}
 fn with_a(c: Color, a: f32) -> Color {
     Color::rgba(c.r, c.g, c.b, clamp01(a))
 }
@@ -937,13 +925,13 @@ impl Widget for PerformanceOverlay {
             return;
         }
         let s = self.display();
-        let panel = with_a(mix(ctx.theme.surface, Color::BLACK, 0.15), 0.92);
-        let border = with_a(ctx.theme.border, 0.9);
-        let text = ctx.theme.text;
-        let muted = ctx.theme.muted;
+        let panel = ctx.theme.plate();
+        let border = with_a(ctx.theme.line(), 0.9);
+        let text = ctx.theme.ink();
+        let muted = ctx.theme.quiet();
         let accent = ctx.theme.accent;
-        let bad = Color::rgb8(230, 92, 92);
-        let warn = Color::rgb8(240, 180, 80);
+        let bad = ctx.theme.wrong();
+        let warn = ctx.theme.held();
 
         match self.detail {
             PerformanceDetail::Off => {}
@@ -1009,7 +997,7 @@ impl Widget for PerformanceOverlay {
                 ctx.canvas.rounded_rect(
                     Rect::new(b.x, b.y, b.width, 28.0),
                     10.0,
-                    with_a(mix(ctx.theme.elevated, accent, 0.08), 0.95),
+                    with_a(ctx.theme.bar(), 0.95),
                 );
                 let title = format!(
                     "Diagnostics / Performance  [{}]{}",

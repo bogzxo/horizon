@@ -530,7 +530,7 @@ impl UiCompositor {
                 Vec2::new(area.x + PADDING * scale, area.y + PADDING * scale),
                 px,
                 scale,
-                theme.text,
+                theme.ink(),
             );
         });
         self.tooltips.area = Some(area);

@@ -3,7 +3,7 @@ use crate::display::{
     paint_icon_glyph, split_icon_name,
 };
 use crate::draw_list::{PaintContext, SharedPaint};
-use crate::look::text;
+use crate::look::{State, parts, text};
 use crate::theme::Tone;
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 use glam::{Affine2, Vec2};
@@ -132,7 +132,7 @@ fn byte_to_char(text: &str, byte_index: usize) -> usize {
 
 /// Maps a syntax token kind to a theme-aware color matching `editor.rs`.
 pub fn syntax_color(theme: &Theme, kind: SyntaxKind) -> Color {
-    theme.syntax_ink(theme.background).color(kind)
+    theme.syntax_ink(theme.window()).color(kind)
 }
 
 /// How single-line text is truncated when it exceeds available width.
@@ -1400,7 +1400,7 @@ impl RichText {
             if self.muted {
                 ctx.theme.quiet()
             } else {
-                ctx.theme.text
+                ctx.theme.ink()
             }
         });
         let base_ink = disabled_color(base_ink, ctx.enabled);
@@ -1425,7 +1425,7 @@ impl RichText {
                         content.width.max(line.width),
                         line.height,
                     );
-                    canvas.fill_rect(bg, ctx.theme.elevated);
+                    canvas.fill_rect(bg, ctx.theme.field());
                 }
                 if line.quote_depth > 0 {
                     for d in 0..line.quote_depth {
@@ -1446,8 +1446,7 @@ impl RichText {
             let flush_code = |canvas: &mut D, active: &mut Option<(usize, usize, Rect)>| {
                 if let Some((_, _, rect)) = active.take() {
                     let pill = rect.expand(1.5);
-                    canvas.rounded_rect(pill, 4.0, ctx.theme.elevated);
-                    canvas.stroke_rect(pill, 4.0, 1.0, ctx.theme.border);
+                    canvas.rounded_rect(pill, 4.0, ctx.theme.field());
                 }
             };
             for piece in &layout.pieces {
@@ -1500,7 +1499,7 @@ impl RichText {
                 if piece.is_rule {
                     canvas.fill_rect(
                         Rect::new(origin.x, px_y, content.width, 1.0),
-                        ctx.theme.border,
+                        ctx.theme.line(),
                     );
                     continue;
                 }
@@ -1558,7 +1557,7 @@ impl RichText {
                         .is_some_and(|u| focused_url.as_deref() == Some(u.as_str()));
 
                 if is_hovered || is_focused_link {
-                    canvas.rounded_rect(piece_rect.expand(1.5), 3.0, ctx.theme.hover);
+                    canvas.rounded_rect(piece_rect.expand(1.5), 3.0, ctx.theme.filled());
                 }
 
                 if let Some(ch) = piece.icon {
@@ -1659,15 +1658,11 @@ impl RichText {
                         SCROLLBAR_W,
                         track_h,
                     );
-                    canvas.rounded_rect(track, 2.5, ctx.theme.border.with_alpha(0.15));
                     let raw_thumb = content.height / layout.size.y * track_h;
                     let thumb_h = raw_thumb.clamp(18.0_f32.min(track_h), track_h);
                     let thumb_y = track.y + (scroll / max_scroll) * (track_h - thumb_h);
-                    canvas.rounded_rect(
-                        Rect::new(track.x, thumb_y, track.width, thumb_h),
-                        2.5,
-                        ctx.theme.muted.with_alpha(0.55),
-                    );
+                    let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
+                    parts::scroll(canvas, ctx.theme, thumb, State::Rest);
                 }
             }
         });
@@ -3034,7 +3029,7 @@ impl MarkdownDoc {
                         w,
                         px,
                         line_of(px),
-                        theme.text,
+                        theme.ink(),
                         theme,
                     );
                     y += h + 6.0;
@@ -3050,7 +3045,7 @@ impl MarkdownDoc {
                         w,
                         text::NAME,
                         line_of(text::NAME),
-                        theme.text,
+                        theme.ink(),
                         theme,
                     );
                     y += h + 8.0;
@@ -3086,7 +3081,7 @@ impl MarkdownDoc {
                         (w - pad_x).max(20.0),
                         text::NAME,
                         line_of(text::NAME),
-                        theme.text,
+                        theme.ink(),
                         theme,
                     );
                     y += h + 4.0;
@@ -3148,7 +3143,7 @@ impl MarkdownDoc {
                                 cell,
                                 Vec2::new(cx + 8.0, y + (row_h - hf.line_height(text::SMALL)) * 0.5),
                                 text::SMALL,
-                                theme.text,
+                                theme.ink(),
                             );
                         }
                         c.fill_rect(Rect::new(table_rect.x, y + row_h, table_rect.width, 1.0), theme.line());
@@ -3161,7 +3156,7 @@ impl MarkdownDoc {
                                     cell,
                                     Vec2::new(cx + 8.0, ry + (row_h - font.line_height(text::SMALL)) * 0.5),
                                     text::SMALL,
-                                    theme.text,
+                                    theme.ink(),
                                 );
                             }
                             if ri + 1 < rows.len() {
@@ -3243,7 +3238,7 @@ impl MarkdownDoc {
                                     Vec::new()
                                 };
                                 if spans.is_empty() {
-                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.text);
+                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.ink());
                                 } else {
                                     let mut cursor = 0usize;
                                     for sp in &spans {
@@ -3252,7 +3247,7 @@ impl MarkdownDoc {
                                         if s > cursor {
                                             let seg = &ln[cursor..s];
                                             let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.text);
+                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
                                         }
                                         if e > s {
                                             let seg = &ln[s..e];
@@ -3264,7 +3259,7 @@ impl MarkdownDoc {
                                     if cursor < ln.len() {
                                         let seg = &ln[cursor..];
                                         let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.text);
+                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
                                     }
                                 }
                                 cy += line_h;
@@ -3320,7 +3315,7 @@ fn paint_md_inline_flow(
                     c.rounded_rect(pill, 4.0, theme.field());
                     c.stroke_rect(pill, 4.0, 1.0, theme.line());
                     let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
-                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.text);
+                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.ink());
                 }
                 x += pill_w + 2.0;
             }

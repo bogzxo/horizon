@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
+use horizon_graphics::draw_list::Draw2D;
 use horizon_graphics::{Canvas, Font};
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
@@ -750,6 +751,42 @@ pub fn slider_track(canvas: &mut Canvas, t: &Theme, area: Rect, x: Option<f32>, 
             control::TRACK * 0.5,
             t.accent.with_alpha(t.accent.a * strength),
         );
+    }
+}
+
+/// The thumb of a scroll bar. It has no track, so that what scrolls goes on up to its edge.
+pub fn scroll<D: Draw2D>(canvas: &mut D, t: &Theme, thumb: Rect, state: State) {
+    let strength = match state {
+        State::Rest | State::Off => 0.45,
+        State::Over => 0.65,
+        State::Pressed => 0.85,
+    };
+    let round = thumb.width.min(thumb.height) * 0.5;
+    canvas.rounded_rect(thumb, round, t.quiet().with_alpha(strength));
+}
+
+/// How much of something is done, over all of `track`. With `None` nobody knows it, and a piece goes over the track again and
+/// again, whose way from 0 to 1 is `beat`.
+pub fn progress(canvas: &mut Canvas, t: &Theme, track: Rect, share: Option<f32>, beat: f32) {
+    /// How much of the track that piece covers.
+    const PIECE: f32 = 0.3;
+    let round = track.height * 0.5;
+    canvas.rounded_rect(track, round, t.field());
+    let [from, to] = share.map_or_else(
+        || {
+            let at = beat.rem_euclid(1.0) * (1.0 + PIECE);
+            [(at - PIECE).max(0.0), at.min(1.0)]
+        },
+        |share| [0.0, share.clamp(0.0, 1.0)],
+    );
+    if to > from {
+        let done = Rect::new(
+            track.x + track.width * from,
+            track.y,
+            track.width * (to - from),
+            track.height,
+        );
+        canvas.rounded_rect(done, round, t.accent);
     }
 }
 

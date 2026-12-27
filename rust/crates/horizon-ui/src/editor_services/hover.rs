@@ -2,11 +2,12 @@
 use horizon_input::ScrollUnit;
 
 use super::*;
+use crate::look::parts::{self, Face, Variant};
+use crate::look::{Icon, State};
 
 const WIDEST: f32 = 560.0;
 const TALLEST: f32 = 300.0;
 const PAD: Vec2 = Vec2::new(14.0, 11.0);
-const ROUND: f32 = 8.0;
 const TEXT: f32 = 14.0;
 /// The sign of a problem, and from its left edge to the words beside it.
 const SIGN: f32 = 16.0;
@@ -105,9 +106,7 @@ impl EditorServices {
         }
 
         let c = &mut *ctx.canvas;
-        c.shadow(card, ROUND, 18.0, Color::BLACK.with_alpha(0.32));
-        c.rounded_rect(card, ROUND, theme.elevated);
-        c.stroke_rect(card, ROUND, 1.0, theme.border);
+        parts::popup(c, theme, card);
         let page = Rect::new(card.x + PAD.x, card.y + PAD.y, width, (card.height - foot - 2.0 * PAD.y).max(0.0));
         let beyond = (whole - page.height).max(0.0);
         let scroll = self.hover_scroll.get().min(beyond);
@@ -130,7 +129,7 @@ impl EditorServices {
             let tall = (page.height * page.height / whole).max(18.0);
             let down = (page.height - tall) * scroll / beyond;
             let thumb = Rect::new(card.right() - 6.0, page.y + down, 3.0, tall);
-            c.rounded_rect(thumb, 1.5, theme.text.with_alpha(0.28));
+            parts::scroll(c, theme, thumb, State::Rest);
         }
         if foot == 0.0 {
             return (card, Rect::ZERO);
@@ -143,14 +142,14 @@ impl EditorServices {
         let mut x = page.x;
         if button_w > 0.0 {
             button = Rect::new(x, foot.center().y - BUTTON * 0.5, button_w.min(width), BUTTON);
-            c.rounded_rect(button, 6.0, theme.accent);
-            c.text(&small, parts.action, Vec2::new(button.x + 12.0, middle(TEXT)), TEXT, theme.on_accent);
+            let face = Face::text(parts.action).at(TEXT);
+            parts::button(c, &small, theme, button, face, Variant::Primary, State::Rest);
             x = button.right() + BETWEEN_KEYS;
         }
         let mut end = page.right();
         if source_w > 0.0 && x + source_w <= end {
             end -= source_w;
-            c.text(&small, parts.source, Vec2::new(end, middle(SMALL)), SMALL, theme.muted);
+            c.text(&small, parts.source, Vec2::new(end, middle(SMALL)), SMALL, theme.quiet());
         } else {
             // Without a source behind them the keys may go to the edge.
             end += BETWEEN_KEYS;
@@ -190,25 +189,24 @@ impl EditorServices {
 
 fn paint_problem(c: &mut Canvas, theme: &crate::Theme, at: Vec2, severity: DiagnosticSeverity, lines: &Lines) {
     let (font, title_font) = (Font::ui(), Font::ui().semibold());
-    let (sign, ink) = match severity {
-        DiagnosticSeverity::Error => ("error", theme.danger),
-        DiagnosticSeverity::Warning => ("warning", severity_color(severity)),
-        DiagnosticSeverity::Information => ("info", severity_color(severity)),
-        DiagnosticSeverity::Hint => ("lightbulb", severity_color(severity)),
+    let sign = match severity {
+        DiagnosticSeverity::Error => Icon::ERROR,
+        DiagnosticSeverity::Warning => Icon::WARNING,
+        DiagnosticSeverity::Information => Icon::INFO,
+        DiagnosticSeverity::Hint => Icon::HINT,
     };
+    let ink = severity_color(theme, severity);
     let row = font.line_height(TEXT);
-    if let Some(sign) = crate::display::codicon_char(sign) {
-        let place = Rect::new(at.x, at.y + (row - SIGN) * 0.5, SIGN, SIGN);
-        crate::display::draw_codicon(c, sign, place, ink, 1.0);
-    }
+    let place = Rect::new(at.x, at.y, SIGN, row);
+    parts::sign(c, place, sign, SIGN, ink);
     let mut y = at.y;
     for line in &lines.title {
-        c.text(&title_font, line, Vec2::new(at.x + WORDS_AT, y), TEXT, theme.text);
+        c.text(&title_font, line, Vec2::new(at.x + WORDS_AT, y), TEXT, theme.ink());
         y += row;
     }
     y += 2.0;
     for line in &lines.says {
-        c.text(&font, line, Vec2::new(at.x + WORDS_AT, y), SMALL, theme.muted);
+        c.text(&font, line, Vec2::new(at.x + WORDS_AT, y), SMALL, theme.quiet());
         y += font.line_height(SMALL);
     }
 }
