@@ -2264,6 +2264,7 @@ mod tests {
         #[ignore = "needs a GPU"]
         fn the_light_of_a_new_scene_is_found_in_the_time_there_is() {
             let mut rig = Rig::new(1);
+            rig.world.environment.gi_mode = crate::GiMode::Probes as u32;
             rig.world.light_probes = vec![crate::LightProbeVolume {
                 entity: 1,
                 position: Vec3::Y,
