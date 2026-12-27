@@ -666,6 +666,7 @@ impl Extractor3D {
             let _slow = SlowRender::scope("3D scene", "take in meshes");
             self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
+        let slow = SlowRender::scope("3D scene", "take in textures");
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
         }
@@ -679,6 +680,8 @@ impl Extractor3D {
         if let Some(names) = self.textures.names() {
             self.link.name_maps(names);
         }
+        drop(slow);
+        let slow = SlowRender::scope("3D scene", "look at what has changed");
         let mut environment = GpuEnvironment::default();
         let mut look = None;
         let changes = world.changes_since(&mut self.visits.seen);
@@ -729,13 +732,17 @@ impl Extractor3D {
             self.list(&walk, id, entity, &mut environment, &mut look);
         }
         self.visits.listed = listed;
+        drop(slow);
         environment.probe_count = self.probes.len() as u32;
         if let Some((look, hours)) = look.and_then(|look| Some((look, look.time_of_day?))) {
             shine(hours, look, &mut environment);
         }
 
         let own = self.own_camera(world, interpolation);
-        self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
+        {
+            let _slow = SlowRender::scope("3D scene", "put plants where they grow");
+            self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
+        }
 
         self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 
@@ -776,6 +783,7 @@ impl Extractor3D {
         }
         let loading = self.is_loading();
         let gloom = weather.as_ref().map_or(0.0, |weather| gloom(weather.clouds, weather.rain));
+        let _slow = SlowRender::scope("3D scene", "write down the frame");
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
