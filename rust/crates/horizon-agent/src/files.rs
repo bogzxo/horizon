@@ -187,8 +187,8 @@ pub fn write_hits<'a>(hits: impl IntoIterator<Item = &'a Hit>, show: impl Fn(&Pa
     }
 }
 
-/// Lines of a text with their numbers, and what more there is.
-pub fn numbered(text: &str, from: usize, lines: usize) -> String {
+/// Lines of a text with their numbers, about `room` characters of them, and what more there is.
+pub fn numbered(text: &str, from: usize, lines: usize, room: usize) -> String {
     let count = text.lines().count();
     let from = from.max(1);
     if count == 0 {
@@ -204,7 +204,7 @@ pub fn numbered(text: &str, from: usize, lines: usize) -> String {
         let cut = line.char_indices().nth(2_000).map(|(end, _)| &line[..end]);
         out.push_str(&format!("{:>5}  {}{}\n", at + 1, cut.unwrap_or(line), if cut.is_some() { "… (cut)" } else { "" }));
         shown += 1;
-        if out.len() > crate::answer::MOST_TEXT - 200 {
+        if out.len() > room {
             break;
         }
     }
@@ -352,9 +352,9 @@ mod tests {
     #[test]
     fn a_part_of_a_file_says_how_to_go_on() {
         let text = "a\n  b\nc\nd\n";
-        assert_eq!(numbered(text, 2, 2), "    2    b\n    3  c\n... 1 more lines, go on with from 4.");
-        assert_eq!(numbered(text, 9, 2), "The file has only 4 lines.");
-        assert_eq!(numbered(text, 0, 9).lines().count(), 4);
+        assert_eq!(numbered(text, 2, 2, 100), "    2    b\n    3  c\n... 1 more lines, go on with from 4.");
+        assert_eq!(numbered(text, 9, 2, 100), "The file has only 4 lines.");
+        assert_eq!(numbered(text, 0, 9, 100).lines().count(), 4);
     }
 
     #[test]

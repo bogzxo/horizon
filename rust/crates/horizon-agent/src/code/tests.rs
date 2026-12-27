@@ -317,6 +317,26 @@ fn a_folder_is_a_map_and_a_file_its_signatures() {
 }
 
 #[test]
+fn several_files_are_read_at_once() {
+    let long = "a line of words\n".repeat(1_500);
+    let files = [("a.txt", "one\ntwo\n"), ("src/b.rs", "fn b() {}\n"), ("src/c.rs", "fn c() {}\n"), ("src/[id].ts", "let id;\n"), ("long/1.md", &long), ("long/2.md", &long), ("long/3.md", "end\n")];
+    let desk = Desk::with(&files);
+    let rust = "== src/b.rs, 1 line\n    1  fn b() {}\n\n== src/c.rs, 1 line\n    1  fn c() {}";
+    assert_eq!(said(&desk, "read_file", json!({"path": "*.rs"})), rust);
+    assert_eq!(said(&desk, "read_file", json!({"path": "src/[id].ts"})), "    1  let id;", "a name with a bracket in it is a name");
+    let mixed = said(&desk, "read_file", json!({"paths": ["a.txt", "src/b.rs", "src/*.rs", "gone.txt", "*.png"], "lines": 1}));
+    assert!(mixed.starts_with("== a.txt, 2 lines\n    1  one\n... 1 more lines, go on with from 2.\n\n== src/b.rs"), "{mixed}");
+    assert!(mixed.matches("src/b.rs").count() == 1 && mixed.contains("\ngone.txt isn't there.") && mixed.ends_with("No file is named *.png."), "{mixed}");
+    let long = said(&desk, "read_file", json!({"path": "long/*"}));
+    assert!(long.starts_with("== long/1.md, 1500 lines\n") && long.contains("\n== long/3.md, 1 line\n"), "a short one still fits");
+    assert!(long.ends_with("No room for long/2.md (1500 lines). Ask for them in another call."), "{}", &long[long.len() - 200..]);
+    assert!(refused(&desk, "read_file", json!({"path": "*.png"})).contains("No file is named *.png."));
+    assert!(refused(&desk, "read_file", json!({})).starts_with("Which file?"));
+    assert_eq!(said(&desk, "read_file", json!({"paths": "a.txt"})), "    1  one\n    2  two");
+    assert!(refused(&desk, "read_file", json!({"paths": 3})).contains("a text or a list of texts"));
+}
+
+#[test]
 fn a_declaration_is_shown_to_its_end() {
     let text = "fn a() {\n    1\n}\nfn b() {}\nfn c(\n    x: i32,\n) {\n}\n";
     assert_eq!(beginning_of(text, 0).lines().count(), 3);
