@@ -1,3 +1,4 @@
+use crate::look::{Icon, State, corner, icon, line, parts, space, text};
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
 use glam::Vec2;
 use horizon_core::Rect;
@@ -5,7 +6,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use std::collections::BTreeMap;
 
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = crate::look::Density::Comfortable.row();
 const GAP: f32 = 6.0;
 const CLEAR_W: f32 = 24.0;
 const SECTION_H: f32 = 24.0;
@@ -745,19 +746,7 @@ impl FormPanel {
     fn paint_editor(&self, ctx: &mut Paint<'_>, field: &FormField, rect: Rect, focused: bool) {
         let value = self.values.get(&field.key).or(field.default.as_ref());
         let has_error = self.errors.get(&field.key).is_some_and(|e| !e.is_empty());
-        let border = if has_error {
-            ctx.theme.danger
-        } else if focused {
-            ctx.theme.accent
-        } else {
-            ctx.theme.border
-        };
-        let bg = if field.read_only {
-            ctx.theme.surface
-        } else {
-            ctx.theme.field()
-        };
-        let muted = ctx.theme.readable_muted();
+        let muted = ctx.theme.quiet();
         let active_typing = self
             .typing
             .as_ref()
@@ -765,9 +754,7 @@ impl FormPanel {
 
         match &field.kind {
             FormKind::Text | FormKind::Secret | FormKind::Pairs | FormKind::List => {
-                ctx.canvas.rounded_rect(rect, ctx.theme.radius(4.0), bg);
-                ctx.canvas
-                    .stroke_rect(rect, ctx.theme.radius(4.0), 1.0, border);
+                field_ground(ctx, rect, value.is_some(), field.read_only, focused, has_error);
                 let text = active_typing
                     .map(str::to_owned)
                     .unwrap_or_else(|| display_value(value, field));
@@ -777,10 +764,10 @@ impl FormPanel {
                     text
                 };
                 let is_placeholder = shown.is_empty();
-                let color = if is_placeholder {
+                let color = if is_placeholder || field.read_only {
                     muted
                 } else {
-                    ctx.theme.text
+                    ctx.theme.ink()
                 };
                 let shown = if is_placeholder {
                     field.placeholder.clone()
@@ -801,9 +788,7 @@ impl FormPanel {
                 );
             }
             FormKind::Number | FormKind::Whole => {
-                ctx.canvas.rounded_rect(rect, ctx.theme.radius(4.0), bg);
-                ctx.canvas
-                    .stroke_rect(rect, ctx.theme.radius(4.0), 1.0, border);
+                field_ground(ctx, rect, value.is_some(), field.read_only, focused, has_error);
                 let text = if let Some(typed) = active_typing {
                     typed.to_owned()
                 } else {
@@ -814,10 +799,10 @@ impl FormPanel {
                         _ => field.placeholder.clone(),
                     }
                 };
-                let color = if active_typing.is_none() && value.is_none() {
+                let color = if active_typing.is_none() && value.is_none() || field.read_only {
                     muted
                 } else {
-                    ctx.theme.text
+                    ctx.theme.ink()
                 };
                 draw_text_in(
                     ctx,
@@ -831,34 +816,26 @@ impl FormPanel {
                     self.px(13.0),
                     color,
                 );
-                let ax = rect.right() - 18.0;
-                draw_text_in(
-                    ctx,
-                    "▴",
-                    Rect::new(ax, rect.y, 16.0, rect.height * 0.5),
-                    self.px(10.0),
-                    muted,
-                );
-                draw_text_in(
-                    ctx,
-                    "▾",
-                    Rect::new(ax, rect.y + rect.height * 0.5, 16.0, rect.height * 0.5),
-                    self.px(10.0),
-                    muted,
-                );
+                let half = rect.height * 0.5;
+                let up = Rect::new(rect.right() - 18.0, rect.y, 16.0, half);
+                for (area, icon) in [
+                    (up, Icon::UP),
+                    (up.translate(Vec2::new(0.0, half)), Icon::DOWN),
+                ] {
+                    parts::sign(ctx.canvas, area, icon, icon::ARROW, muted);
+                }
             }
             FormKind::Flag => {
                 let chk = Rect::new(rect.x, rect.y + 5.0, 18.0, 18.0);
-                ctx.canvas.rounded_rect(chk, ctx.theme.radius(4.0), bg);
-                ctx.canvas
-                    .stroke_rect(chk, ctx.theme.radius(4.0), 1.0, border);
                 let on = matches!(value, Some(FormValue::Bool(true)));
-                if on {
-                    ctx.canvas.rounded_rect(
-                        Rect::new(chk.x + 4.0, chk.y + 4.0, 10.0, 10.0),
-                        2.0,
-                        ctx.theme.accent,
-                    );
+                let state = if field.read_only {
+                    State::Off
+                } else {
+                    State::Rest
+                };
+                parts::tick(ctx.canvas, ctx.theme, chk, false, on, state);
+                if focused || has_error {
+                    outline(ctx, chk, has_error);
                 }
                 let label = if value.is_none() && !field.placeholder.is_empty() {
                     field.placeholder.as_str()
@@ -877,19 +854,17 @@ impl FormPanel {
                         rect.height,
                     ),
                     self.px(13.0),
-                    ctx.theme.text,
+                    ctx.theme.ink(),
                 );
             }
-            FormKind::Choice { choices } => {
-                ctx.canvas.rounded_rect(rect, ctx.theme.radius(4.0), bg);
-                ctx.canvas
-                    .stroke_rect(rect, ctx.theme.radius(4.0), 1.0, border);
+            FormKind::Choice { .. } => {
+                field_ground(ctx, rect, value.is_some(), field.read_only, focused, has_error);
                 let text = match value {
                     Some(FormValue::Text(s)) => s.clone(),
                     _ => field.placeholder.clone(),
                 };
-                let color = if matches!(value, Some(FormValue::Text(_))) {
-                    ctx.theme.text
+                let color = if matches!(value, Some(FormValue::Text(_))) && !field.read_only {
+                    ctx.theme.ink()
                 } else {
                     muted
                 };
@@ -905,34 +880,20 @@ impl FormPanel {
                     self.px(13.0),
                     color,
                 );
-                draw_text_in(
-                    ctx,
-                    "▾",
-                    Rect::new(rect.right() - 18.0, rect.y, 16.0, rect.height),
-                    self.px(12.0),
-                    muted,
-                );
-                let _ = choices;
+                let open = Rect::new(rect.right() - 18.0, rect.y, 16.0, rect.height);
+                parts::sign(ctx.canvas, open, Icon::DOWN, icon::ARROW, muted);
             }
             FormKind::Flags { choices } => {
                 let selected = selected_flags(value);
                 for (chip, choice) in flag_chip_rects(ctx.font, rect, choices, self.px(12.0)) {
                     let on = selected.iter().any(|s| s.eq_ignore_ascii_case(choice));
-                    ctx.canvas.rounded_rect(
-                        chip,
-                        ctx.theme.radius(4.0),
-                        if on { ctx.theme.selection } else { bg },
-                    );
-                    ctx.canvas.stroke_rect(
-                        chip,
-                        ctx.theme.radius(4.0),
-                        1.0,
-                        if on {
-                            ctx.theme.accent
-                        } else {
-                            ctx.theme.border
-                        },
-                    );
+                    let (fill, ink) = if on {
+                        (ctx.theme.chosen(), ctx.theme.chosen_ink())
+                    } else {
+                        (ctx.theme.filled(), ctx.theme.ink())
+                    };
+                    let round = ctx.theme.radius(corner::FIELD);
+                    ctx.canvas.rounded_rect(chip, round, fill);
                     draw_text_in(
                         ctx,
                         choice,
@@ -943,7 +904,7 @@ impl FormPanel {
                             chip.height,
                         ),
                         self.px(12.0),
-                        ctx.theme.text,
+                        ink,
                     );
                 }
             }
@@ -953,9 +914,7 @@ impl FormPanel {
                     _ => None,
                 };
                 if choices.is_empty() {
-                    ctx.canvas.rounded_rect(rect, ctx.theme.radius(4.0), bg);
-                    ctx.canvas
-                        .stroke_rect(rect, ctx.theme.radius(4.0), 1.0, border);
+                    field_ground(ctx, rect, false, field.read_only, focused, has_error);
                     draw_text_in(
                         ctx,
                         &field.placeholder,
@@ -980,36 +939,21 @@ impl FormPanel {
                         .hovered_card
                         .as_ref()
                         .is_some_and(|(key, index)| key == &field.key && *index == i);
-                    ctx.canvas
-                        .rounded_rect(card, ctx.theme.card_radius(6.0), bg);
-                    if on {
-                        ctx.canvas.rounded_rect(
-                            card,
-                            ctx.theme.card_radius(6.0),
-                            ctx.theme.selection,
-                        );
+                    let (fill, ink) = if on {
+                        (ctx.theme.chosen(), ctx.theme.chosen_ink())
                     } else if hot && !field.read_only {
-                        ctx.canvas
-                            .rounded_rect(card, ctx.theme.card_radius(6.0), ctx.theme.hover);
+                        (ctx.theme.filled(), ctx.theme.ink())
+                    } else {
+                        (ctx.theme.card(), ctx.theme.ink())
+                    };
+                    let round = ctx.theme.card_radius(corner::BUTTON);
+                    ctx.canvas.rounded_rect(card, round, fill);
+                    if on || has_error {
+                        let wide = if on && focused { line::MARK } else { line::THIN };
+                        let ink = if on { ctx.theme.accent } else { ctx.theme.wrong() };
+                        ctx.canvas.stroke_rect(card, round, wide, ink);
                     }
-                    let outline = if on {
-                        ctx.theme.accent
-                    } else if has_error {
-                        ctx.theme.danger
-                    } else {
-                        ctx.theme.border
-                    };
-                    ctx.canvas.stroke_rect(
-                        card,
-                        ctx.theme.card_radius(6.0),
-                        if on && focused { 2.0 } else { 1.0 },
-                        outline,
-                    );
-                    let color = if field.read_only {
-                        muted
-                    } else {
-                        ctx.theme.text
-                    };
+                    let color = if field.read_only { muted } else { ink };
                     let size = ctx.font.measure(choice, self.px(12.5));
                     let room = (card.width - 12.0).max(0.0);
                     let inner = Rect::new(
@@ -1031,14 +975,7 @@ impl FormPanel {
                 for i in 0..n {
                     let r = Rect::new(rect.x + i as f32 * (each + GAP), rect.y, each, rect.height);
                     let comp_focused = focused && self.focus_vec_index == Some(i);
-                    let comp_border = if comp_focused {
-                        ctx.theme.accent
-                    } else {
-                        border
-                    };
-                    ctx.canvas.rounded_rect(r, ctx.theme.radius(4.0), bg);
-                    ctx.canvas
-                        .stroke_rect(r, ctx.theme.radius(4.0), 1.0, comp_border);
+                    field_ground(ctx, r, value.is_some(), field.read_only, comp_focused, has_error);
                     let text = if comp_focused && active_typing.is_some() {
                         active_typing.unwrap_or("").to_owned()
                     } else {
@@ -1050,7 +987,7 @@ impl FormPanel {
                         &text,
                         Rect::new(r.x + 4.0, r.y, (r.width - 8.0).max(0.0), r.height),
                         self.px(12.0),
-                        ctx.theme.text,
+                        ctx.theme.ink(),
                     );
                 }
             }
@@ -1288,6 +1225,38 @@ fn display_value(value: Option<&FormValue>, field: &FormField) -> String {
     }
 }
 
+/// The ground of an editor of a form, with a line around it while it is typed in or holds something wrong.
+fn field_ground(
+    ctx: &mut Paint<'_>,
+    area: Rect,
+    is_set: bool,
+    is_read_only: bool,
+    is_focused: bool,
+    is_wrong: bool,
+) {
+    let state = if is_focused {
+        State::Pressed
+    } else if is_read_only {
+        State::Off
+    } else {
+        State::Rest
+    };
+    parts::field(ctx.canvas, ctx.theme, area, is_set, state);
+    if is_wrong {
+        outline(ctx, area, true);
+    }
+}
+
+fn outline(ctx: &mut Paint<'_>, area: Rect, is_wrong: bool) {
+    let ink = if is_wrong {
+        ctx.theme.wrong()
+    } else {
+        ctx.theme.accent
+    };
+    let round = ctx.theme.radius(corner::FIELD);
+    ctx.canvas.stroke_rect(area, round, line::THIN, ink);
+}
+
 fn draw_text_in(
     ctx: &mut Paint<'_>,
     text: &str,
@@ -1363,27 +1332,20 @@ impl Widget for FormPanel {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (sections, rows, _) = self.compute_layout(ctx.bounds);
-        let muted = ctx.theme.readable_muted();
+        let muted = ctx.theme.quiet();
 
         for sec in &sections {
             if sec.rect.bottom() < ctx.bounds.y || sec.rect.y > ctx.bounds.bottom() {
                 continue;
             }
-            ctx.canvas
-                .rounded_rect(sec.rect, ctx.theme.radius(4.0), ctx.theme.surface);
-            let mark = if sec.collapsed { "▸" } else { "▾" };
-            draw_text_in(
-                ctx,
-                &format!("{mark} {}", sec.name),
-                Rect::new(
-                    sec.rect.x + 6.0,
-                    sec.rect.y,
-                    (sec.rect.width - 12.0).max(0.0),
-                    sec.rect.height,
-                ),
-                12.5,
-                ctx.theme.text,
+            let area = Rect::new(
+                sec.rect.x + space::TIGHT,
+                sec.rect.y,
+                (sec.rect.width - space::INNER).max(0.0),
+                sec.rect.height,
             );
+            let is_open = !sec.collapsed;
+            parts::part(ctx.canvas, ctx.font, ctx.theme, area, &sec.name, "", is_open);
         }
 
         for row in &rows {
@@ -1395,7 +1357,7 @@ impl Widget for FormPanel {
             };
             let focused = ctx.focused && self.focus_key.as_deref() == Some(field.key.as_str());
             let label_color = if self.values.contains_key(&field.key) {
-                ctx.theme.text
+                ctx.theme.ink()
             } else {
                 muted
             };
@@ -1413,24 +1375,7 @@ impl Widget for FormPanel {
             );
             self.paint_editor(ctx, field, row.editor_rect, focused);
             if self.values.contains_key(&field.key) && !field.read_only {
-                ctx.canvas.stroke_rect(
-                    row.clear_rect,
-                    ctx.theme.radius(4.0),
-                    1.0,
-                    ctx.theme.border,
-                );
-                draw_text_in(
-                    ctx,
-                    "×",
-                    Rect::new(
-                        row.clear_rect.x + 6.0,
-                        row.clear_rect.y,
-                        (row.clear_rect.width - 12.0).max(0.0),
-                        row.clear_rect.height,
-                    ),
-                    self.px(14.0),
-                    muted,
-                );
+                parts::sign(ctx.canvas, row.clear_rect, Icon::CLOSE, icon::ARROW, muted);
             }
             if !row.error.is_empty() {
                 let err_rect = Rect::new(
@@ -1439,7 +1384,7 @@ impl Widget for FormPanel {
                     row.editor_rect.width,
                     self.px(14.0),
                 );
-                draw_text_in(ctx, &row.error, err_rect, 11.0, ctx.theme.danger);
+                draw_text_in(ctx, &row.error, err_rect, text::SMALL, ctx.theme.wrong());
             }
         }
 
@@ -1450,7 +1395,7 @@ impl Widget for FormPanel {
                 ctx.bounds.width,
                 18.0,
             );
-            ctx.canvas.fill_rect(r, ctx.theme.elevated);
+            ctx.canvas.fill_rect(r, ctx.theme.bar());
             draw_text_in(
                 ctx,
                 help,

@@ -9,6 +9,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::InputState;
 use horizon_ui::controls::Button;
 use horizon_ui::display::codicon_char;
+use horizon_ui::look::{Icon, height, icon, space};
 use horizon_ui::{Paint, Theme, Ui, Widget, WidgetId};
 
 const SCREEN: Rect = Rect::new(0.0, 0.0, 900.0, 600.0);
@@ -67,11 +68,8 @@ fn every_catalogued_name_finds_its_character_and_the_icon_font_draws_it() {
 
 #[test]
 fn an_icon_takes_its_room_and_a_gap_before_the_label() {
-    let font = Font::default();
-    let px = 14.0;
-    let line = font.line_height(px);
-    let room = (line * 0.9).round();
-    let gap = 7.0;
+    // The table says how large an icon beside a text is and how far from it, the same in every control.
+    let (room, gap) = (icon::USUAL, space::NEAR);
     let label = "Treasury Vault Transfers";
     let plain = width(&Button::new(label));
     for name in BANK_ICONS {
@@ -87,21 +85,21 @@ fn an_icon_takes_its_room_and_a_gap_before_the_label() {
             (from_script - from_setter).abs() < 0.001,
             "{name}: the script's form and the setter measure alike"
         );
-        assert_eq!(set.icon(), codicon_char(name));
-        assert_eq!(scripted(name, label).icon(), codicon_char(name));
+        // A name goes to an icon that Horizon draws where there is one, a character is always the Codicon.
+        assert_eq!(set.icon(), Icon::named(name));
+        assert_eq!(scripted(name, label).icon(), Some(Icon::codicon(icon_char(name))));
     }
 }
 
 #[test]
 fn an_icon_alone_is_its_room_and_a_label_of_blanks_is_not_an_icon_label() {
     let font = Font::default();
-    let line = font.line_height(14.0);
     let alone = Button::new(icon_char("home").to_string());
-    assert_eq!(alone.icon(), codicon_char("home"));
+    assert_eq!(alone.icon(), Some(Icon::codicon(icon_char("home"))));
     let size = alone.measure(&font, Vec2::splat(1000.0));
     assert!(
-        size.x >= size.y && size.x < 72.0 && size.y >= line.max(32.0),
-        "about a square, not as wide as a button with a label: {size}"
+        size.x == size.y && size.y == height::BUTTON,
+        "a square as high as every other button: {size}"
     );
 }
 
@@ -216,7 +214,7 @@ fn a_key_label_after_an_icon_is_translated_and_the_authored_text_stays() {
     // The icon does not go with the language
     assert_eq!(
         ui.get::<Button>(scripted_button).unwrap().icon(),
-        codicon_char("home")
+        Some(Icon::codicon(icon_char("home")))
     );
 }
 

@@ -821,7 +821,7 @@ impl Visual {
             let colour = if on {
                 theme.accent
             } else {
-                theme.muted.with_alpha(theme.muted.a * 0.6)
+                theme.quiet().with_alpha(0.6)
             };
             (on, colour)
         };

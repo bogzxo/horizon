@@ -5,7 +5,7 @@ use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, MouseButton, Phase, Pointer, Scroll};
 use horizon_text::TextPosition;
 use horizon_tooling::{Diagnostic, DiagnosticSeverity, LspPosition, LspRange};
-use horizon_ui::{Ui, WidgetId, editor::CodeEditor, editor_services::HoverInfo};
+use horizon_ui::{Ui, WidgetId, editor::CodeEditor, editor_services::{HoverInfo, Problem}};
 
 const SCREEN: Rect = Rect::new(0., 0., 1000., 700.);
 
@@ -61,11 +61,10 @@ impl Bench {
     }
 
     fn hover(&mut self, line: usize, contents: &str) -> Rect {
-        let info = HoverInfo {
-            range: None,
-            contents: contents.into(),
-            action: String::new(),
-        };
+        self.hover_info(line, HoverInfo { contents: contents.into(), ..HoverInfo::default() })
+    }
+
+    fn hover_info(&mut self, line: usize, info: HoverInfo) -> Rect {
         self.editor().set_hover_at(info, TextPosition::new(line, 0));
         self.frame();
         let card = self.editor().services().hover_card();
@@ -137,4 +136,30 @@ fn the_wheel_over_the_card_leaves_the_code() {
     assert_eq!(wheel(&mut bench, card.center()), 0.0);
     let beside = Vec2::new(card.right() + 60.0, card.center().y);
     assert!(wheel(&mut bench, beside) > 0.0);
+}
+
+#[test]
+fn a_problem_has_a_title_and_the_button_that_mends_it_at_its_foot() {
+    let mismatch = Problem::new(DiagnosticSeverity::Error, "mismatched types\nexpected `f32`, found integer", "E0308");
+    assert_eq!((mismatch.title.as_str(), mismatch.says.as_str()), ("mismatched types", "expected `f32`, found integer · E0308"));
+    let short = Problem::new(DiagnosticSeverity::Warning, " unused variable ", "");
+    assert_eq!((short.title.as_str(), short.says.as_str()), ("unused variable", ""));
+
+    let mut bench = Bench::new(&"word\n".repeat(30));
+    let bare = HoverInfo { problem: Some(mismatch), ..HoverInfo::default() };
+    let card = bench.hover_info(20, bare.clone());
+    assert_eq!(bench.editor().services().hover_button(), None);
+    let foot = HoverInfo {
+        action: "Write 1.0".into(),
+        keys: vec![("Ctrl+.".into(), "more fixes".into())],
+        source: "rustc".into(),
+        ..bare.clone()
+    };
+    let with_foot = bench.hover_info(20, foot);
+    let button = bench.editor().services().hover_button().expect("the button");
+    assert!(with_foot.height > card.height && with_foot.contains(button.center()));
+    assert!(button.y >= with_foot.y + card.height - 1.0, "under the words, {button:?} in {with_foot:?}");
+    // What the name is goes under the problem.
+    let both = bench.hover_info(20, HoverInfo { contents: "A word.".into(), ..bare });
+    assert!(both.height > card.height + 20.0);
 }

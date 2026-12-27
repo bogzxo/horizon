@@ -9,10 +9,10 @@ use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton, Phase, 
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::{Button, TextBox};
 use horizon_ui::editor::{CodeEditor, ROOM_MAX_SHARE};
+use horizon_ui::look::{Icon, Variant, height, space};
 use horizon_ui::theme::contrast_ratio;
 use horizon_ui::{
-    Action, ButtonVariant, FloatingWindow, ListRow, Paint, Theme, Ui, Widget, WindowSize,
-    WindowStack,
+    Action, FloatingWindow, ListRow, Paint, Theme, Ui, Widget, WindowSize, WindowStack,
 };
 
 const SCREEN: Rect = Rect::new(0., 0., 1440., 900.);
@@ -83,7 +83,7 @@ fn a_body_that_takes_all_the_room_stays_under_the_header() {
 
     let card = ui.get::<FloatingWindow>(window).unwrap().card(SCREEN);
     let body_bounds = ui.bounds(body).unwrap();
-    assert_eq!(body_bounds.y, card.y + 44.0, "under the header of {card:?}");
+    assert_eq!(body_bounds.y, card.y + height::BAR, "under the header of {card:?}");
     assert_eq!(
         body_bounds.bottom(),
         card.bottom(),
@@ -100,8 +100,8 @@ fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
     let window = ui.add(
         FloatingWindow::new("Publish Game")
             .with_size(WindowSize::Medium)
-            .with_footer_button("Cancel", ButtonVariant::Secondary, 1)
-            .with_footer_button("Publish", ButtonVariant::Primary, 2),
+            .with_footer_button("Cancel", Variant::Secondary, 1)
+            .with_footer_button("Publish", Variant::Primary, 2),
     );
     let body = ui.add_child(window, Button::new("Body"));
     windows.open(&mut ui, window);
@@ -116,7 +116,7 @@ fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
         card.height < SCREEN.height * 0.8,
         "fits its contents: {card:?}"
     );
-    assert!(card.height >= body_bounds.height + 44.0 + 52.0);
+    assert!(card.height >= body_bounds.height + height::BAR + height::FOOT);
     assert!(ui.is_modal(window));
     assert!(ui.focused().is_some_and(|id| id == window || id == body));
     assert_ne!(ui.hit_test(vec2(4., 4.)), Some(behind), "the scrim covers");
@@ -127,7 +127,8 @@ fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
         .unwrap()
         .footer_button_rect(SCREEN, 1)
         .unwrap();
-    assert_eq!(publish.right(), card.right() - 16.0);
+    // All that stands at the edge of a panel has the same distance from it.
+    assert_eq!(publish.right(), card.right() - space::EDGE);
     let _ = ui.drain_actions().count();
     frame(&mut ui, &click(publish.center()));
     assert!(ui.drain_actions().any(|(_, a)| a == Action::Command(2)));
@@ -192,17 +193,18 @@ fn a_press_on_the_scrim_closes_a_window_without_changes_only() {
 #[test]
 fn design_system_controls_are_consistent_and_readable() {
     for variant in [
-        ButtonVariant::Primary,
-        ButtonVariant::Secondary,
-        ButtonVariant::Ghost,
-        ButtonVariant::Danger,
+        Variant::Primary,
+        Variant::Go,
+        Variant::Danger,
+        Variant::Secondary,
+        Variant::Ghost,
     ] {
         assert_eq!(Button::new("Go").with_variant(variant).variant(), variant);
     }
-    let icon = Button::new("")
-        .with_icon("close")
-        .with_variant(ButtonVariant::Icon);
-    assert_eq!(icon.variant(), ButtonVariant::Icon);
+    // One with nothing but an icon has no look of its own, it is a button of a bar of tools without a text.
+    let icon = Button::icon_tool(Icon::CLOSE);
+    assert_eq!((icon.variant(), icon.icon()), (Variant::Ghost, Some(Icon::CLOSE)));
+    assert!(!icon.is_focusable());
     assert_eq!(ListRow::HEIGHT, 24.0);
 
     for theme in [Theme::dark(), Theme::light()] {
@@ -212,8 +214,7 @@ fn design_system_controls_are_consistent_and_readable() {
         assert!(contrast_ratio(theme.diff_edge(true), surface) >= 3.0);
         assert!(contrast_ratio(theme.diff_edge(false), surface) >= 3.0);
         assert_ne!(theme.diff_add(), theme.diff_remove());
-        assert!(contrast_ratio(theme.axis_x(), surface) >= 3.0);
-        assert!(contrast_ratio(theme.axis_y(), surface) >= 3.0);
+        assert!((0..3).all(|axis| contrast_ratio(theme.axis(axis), surface) >= 3.0));
         assert!(theme.scrim().a > 0.0 && theme.scrim() != Color::TRANSPARENT);
     }
 }

@@ -826,20 +826,29 @@ fn a_sheet_slides_in_on_a_spring_and_what_is_hit_is_where_it_rests() {
 fn a_button_says_what_it_is_for_and_how_it_is_marked() {
     use horizon_ui::ResizeEdges;
     use horizon_ui::controls::{edges_name, tone_name};
+    use horizon_ui::look::Variant;
     use horizon_ui::theme::Tone;
 
     // C# Button: Danger, Tone, Tinted, Indicator, Animated, Selected
     let mut button = Button::new("Delete");
-    assert!(button.animated(), "it gives a little unless told not to");
-    assert!(!button.danger() && !button.tinted() && !button.selected());
+    // It stands still unless told to give, since a program with dozens of them would never be at rest under a pointer.
+    assert!(!button.animated());
+    assert_eq!(button.variant(), Variant::Secondary);
+    assert!(!button.tinted() && !button.selected());
     assert_eq!(button.tone(), Tone::Neutral);
     assert!(button.indicator().is_empty());
 
-    button.set_danger(true);
+    button.set_as(Variant::Danger, true);
     button.set_tinted(true);
     button.set_selected(true);
-    button.set_animated(false);
-    assert!(button.danger() && button.tinted() && button.selected() && !button.animated());
+    button.set_animated(true);
+    assert_eq!(button.variant(), Variant::Danger);
+    assert!(button.tinted() && button.selected() && button.animated());
+    // Something else that it isn't changes nothing, and what it is can be taken back.
+    button.set_as(Variant::Primary, false);
+    assert_eq!(button.variant(), Variant::Danger);
+    button.set_as(Variant::Danger, false);
+    assert_eq!(button.variant(), Variant::Secondary);
 
     assert!(button.set_tone_name("Danger").is_ok());
     assert_eq!(button.tone(), Tone::Danger);
@@ -867,7 +876,9 @@ fn an_animated_button_squeezes_while_it_is_held_and_a_plain_one_does_not() {
     let _motion = Motion::take();
     let button = |rig: &Rig| rig.ui.get::<Button>(rig.id).expect("button").clone();
 
-    let mut rig = Rig::new(Button::new("Go"), vec2(120.0, 36.0));
+    let mut gives = Button::new("Go");
+    gives.set_animated(true);
+    let mut rig = Rig::new(gives, vec2(120.0, 36.0));
     let inside = rig.bounds().center();
     let outside = vec2(700.0, 500.0);
     assert_eq!(button(&rig).press_scale(), 1.0);
@@ -881,31 +892,26 @@ fn an_animated_button_squeezes_while_it_is_held_and_a_plain_one_does_not() {
         "squeezed, not crushed ({})",
         held.press_scale()
     );
-    assert!(held.press_depth() > 0.5, "and the label has sunk");
 
     // The pointer leaves with the button still held: it is not pressed any more, and lets go
     for _ in 0..60 {
         rig.step(InputEvent::moved(outside));
     }
     assert!((button(&rig).press_scale() - 1.0).abs() < 0.01);
-    assert!(button(&rig).press_depth() < 0.05);
     rig.release(outside);
     assert!(
         !rig.actions().iter().any(|a| matches!(a, Action::Pressed)),
         "let go away from it is no press"
     );
 
-    // Told not to give, it keeps its size, and the label still sinks
-    let mut plain = Button::new("Go");
-    plain.set_animated(false);
-    let mut rig = Rig::new(plain, vec2(120.0, 36.0));
+    // A plain one keeps its size. Its label doesn't sink any more, the darker fill says that it is held.
+    let mut rig = Rig::new(Button::new("Go"), vec2(120.0, 36.0));
     let inside = rig.bounds().center();
     rig.press(inside);
     for _ in 0..5 {
         rig.step(InputEvent::moved(inside));
     }
     assert_eq!(button(&rig).press_scale(), 1.0);
-    assert_eq!(button(&rig).press_depth(), 1.0);
     rig.release(inside);
     assert_eq!(
         rig.actions()

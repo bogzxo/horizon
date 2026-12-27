@@ -21,6 +21,7 @@ use glam::Vec2;
 use crate::desktop::MonitorInfo;
 use crate::input::{GamepadInput, GamepadKind, InputState, Key};
 use crate::ui::compositor::{ModuleId, UiCompositor};
+use crate::ui::look::Variant;
 use crate::ui::pickers::Selector;
 use crate::ui::prelude::{
     Action, Button, Color, Direction, Group, Insets, Label, Layout, Origin, Panel, ScrollPanel,
@@ -1484,9 +1485,7 @@ impl GraphicsMenu {
             label.size = 13.0;
             label.color = Some(caution());
         }
-        let mut keep = Button::new("Keep");
-        keep.primary = true;
-        let keep = ui.add_child(confirm_box, keep);
+        let keep = ui.add_child(confirm_box, Button::new("Keep").with_variant(Variant::Primary));
         ui.set_style(keep, fixed(100.0, 32.0));
         let go_back = ui.add_child(confirm_box, Button::new("Go back"));
         ui.set_style(go_back, fixed(100.0, 32.0));
@@ -1642,9 +1641,7 @@ impl GraphicsMenu {
         ui.set_style(reset, fixed(120.0, 34.0));
         let discard = ui.add_child(footer, Button::new("Discard"));
         ui.set_style(discard, fixed(90.0, 34.0));
-        let mut apply = Button::new("Apply");
-        apply.primary = true;
-        let apply = ui.add_child(footer, apply);
+        let apply = ui.add_child(footer, Button::new("Apply").with_variant(Variant::Primary));
         ui.set_style(apply, fixed(90.0, 34.0));
         let close = ui.add_child(footer, Button::new("Close"));
         ui.set_style(close, fixed(90.0, 34.0));

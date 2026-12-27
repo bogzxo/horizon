@@ -8,6 +8,7 @@ use horizon_tooling::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::look::parts;
 use crate::{EventCtx, Paint};
 
 mod hover;
@@ -310,13 +311,39 @@ pub struct SignatureHelp {
     /// The ending of the files the label is written like, for its colours.
     pub language: String,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HoverInfo {
     pub range: Option<TextRange>,
     pub contents: String,
     /// The label of a button under the text, empty for none. A press on it is taken once with
     /// [`EditorServices::take_hover_action`].
     pub action: String,
+    /// What is wrong there, over the rest.
+    pub problem: Option<Problem>,
+    /// Keys and what each does there, at the foot, such as `F12` and `definition`.
+    pub keys: Vec<(String, String)>,
+    /// Who says so, at the end of the foot.
+    pub source: String,
+}
+/// What is wrong at a place, as a card says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub severity: DiagnosticSeverity,
+    pub title: String,
+    /// The rest of it, quieter. Empty for none.
+    pub says: String,
+}
+impl Problem {
+    /// The first line of a message is its title, and what follows goes under it with the code.
+    pub fn new(severity: DiagnosticSeverity, message: &str, code: &str) -> Self {
+        let (title, rest) = message.trim().split_once('\n').unwrap_or((message.trim(), ""));
+        let says = match (rest.trim(), code.trim()) {
+            (rest, "") => rest.to_owned(),
+            ("", code) => code.to_owned(),
+            (rest, code) => format!("{rest} · {code}"),
+        };
+        Self { severity, title: title.trim_end().to_owned(), says }
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct CodeActionItem {
@@ -1259,9 +1286,9 @@ impl EditorServices {
         if row_start == 0 && self.paint_breakpoint_dots {
             if let Some(bp) = self.breakpoints.iter().find(|b| b.line == line) {
                 let color = if bp.enabled {
-                    Color::rgb8(220, 80, 80)
+                    theme.wrong()
                 } else {
-                    theme.muted
+                    theme.quiet()
                 };
                 let gx = layout.bounds.x + 6.0;
                 canvas.fill_rect(
@@ -1314,7 +1341,7 @@ impl EditorServices {
             }
             let mut draw = |x0: f32, w: f32| {
                 let w = w.max((layout.line_height * 0.4).max(4.0));
-                let color = severity_color(diag.severity);
+                let color = severity_color(theme, diag.severity);
                 if diag.severity == DiagnosticSeverity::Hint {
                     draw_hint_dots(canvas, x0, y + layout.line_height - 2.5, w, color);
                 } else {
@@ -1363,7 +1390,7 @@ impl EditorServices {
             let pill_w = text_w + 6.0;
             canvas.fill_rect(
                 Rect::new(x, y + 2.0, pill_w, (layout.line_height - 4.0).max(4.0)),
-                theme.surface.with_alpha(0.9),
+                theme.panel().with_alpha(0.9),
             );
             canvas.text(
                 font,
@@ -1373,7 +1400,7 @@ impl EditorServices {
                     y + (layout.line_height - font.line_height(pill_px)) * 0.5,
                 ),
                 pill_px,
-                theme.muted,
+                theme.quiet(),
             );
         }
 
@@ -1428,7 +1455,7 @@ impl EditorServices {
                             preview,
                             Vec2::new(x, y + 2.0),
                             layout.font_px,
-                            theme.muted.with_alpha(0.7),
+                            theme.quiet().with_alpha(0.7),
                         );
                     }
                 }
@@ -1567,22 +1594,17 @@ impl EditorServices {
         let item_h = 20.0f32;
         let rect = self.code_action_rect(anchor, line_h, container);
         let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
+        parts::popup(c, ctx.theme, rect);
         for (i, action) in self.code_actions.iter().take(6).enumerate() {
             let y = rect.y + 4.0 + i as f32 * item_h;
-            if i == self.code_action_index {
-                c.fill_rect(
-                    Rect::new(rect.x + 2.0, y, rect.width - 4.0, item_h),
-                    ctx.theme.selection,
-                );
-            }
+            let row = Rect::new(rect.x + 4.0, y, rect.width - 8.0, item_h);
+            parts::row(c, ctx.theme, row, i == self.code_action_index, 0.0);
             c.text(
                 ctx.font,
                 &action.title,
                 Vec2::new(rect.x + 8.0, y + 2.0),
                 13.0,
-                ctx.theme.text,
+                ctx.theme.ink(),
             );
         }
     }
@@ -1724,13 +1746,40 @@ fn wrap_text_with_font(
     out
 }
 
-fn severity_color(sev: DiagnosticSeverity) -> Color {
-    match sev {
-        DiagnosticSeverity::Error => Color::rgb8(240, 80, 80),
-        DiagnosticSeverity::Warning => Color::rgb8(240, 180, 60),
-        DiagnosticSeverity::Information => Color::rgb8(90, 170, 255),
-        DiagnosticSeverity::Hint => Color::rgb8(140, 200, 140),
+const KEYS: f32 = 12.0;
+const SMALL: f32 = 13.0;
+
+/// How wide a key on its plate is with what it does beside it, and the plate alone.
+fn width_of_key(font: &Font, keys: &str, does: &str) -> (f32, f32) {
+    let plate = font.measure(keys, KEYS).x + 12.0;
+    (plate + 6.0 + font.measure(does, SMALL).x, plate)
+}
+
+/// Draws the keys of a foot from `x` on, and leaves out what has no room before `end`.
+fn paint_keys<'a>(c: &mut Canvas, theme: &crate::Theme, foot: Rect, mut x: f32, end: f32, keys: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let font = Font::ui();
+    let y = |px: f32| foot.y + (foot.height - font.line_height(px)) * 0.5;
+    for (keys, does) in keys {
+        let (wide, plate) = width_of_key(&font, keys, does);
+        if keys.is_empty() || does.is_empty() || x + wide + BETWEEN_KEYS > end {
+            continue;
+        }
+        c.rounded_rect(Rect::new(x, foot.center().y - 9.0, plate, 18.0), 4.0, theme.field());
+        c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.quiet());
+        c.text(&font, does, Vec2::new(x + plate + 6.0, y(SMALL)), SMALL, theme.quiet());
+        x += wide + BETWEEN_KEYS;
     }
+}
+const BETWEEN_KEYS: f32 = 16.0;
+
+fn severity_color(theme: &crate::Theme, severity: DiagnosticSeverity) -> Color {
+    use crate::theme::Tone;
+    theme.ink_of(match severity {
+        DiagnosticSeverity::Error => Tone::Danger,
+        DiagnosticSeverity::Warning => Tone::Warning,
+        DiagnosticSeverity::Information => Tone::Info,
+        DiagnosticSeverity::Hint => Tone::Neutral,
+    })
 }
 
 fn draw_hint_dots(canvas: &mut Canvas, x: f32, y: f32, width: f32, color: Color) {

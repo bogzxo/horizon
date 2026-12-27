@@ -9,6 +9,7 @@
 use horizon::graphics_menu::{GraphicsMenu, GraphicsOptions, GraphicsRequest, GraphicsState};
 use horizon::prelude::*;
 use horizon_ui::compositor::{ModuleId, UiCompositor, UiFit};
+use horizon_ui::look::Variant;
 use horizon_ui::prelude::*;
 use horizon_ui::theme::SurfaceRole;
 
@@ -251,8 +252,7 @@ impl SelectorScene {
         let source_label = line(&mut ui, "", 13.0, None);
         let csharp_label = line(&mut ui, "", 13.0, Some(dim()));
         let command_label = line(&mut ui, "", 13.0, Some(dim()));
-        let mut run = Button::new("Run it");
-        run.primary = true;
+        let run = Button::new("Run it").with_variant(Variant::Primary);
         let actions = ui.add_child(details, Group);
         ui.set_style(
             actions,

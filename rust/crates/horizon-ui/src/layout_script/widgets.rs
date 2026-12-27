@@ -46,8 +46,8 @@ impl Ink {
 
     fn of(self, theme: &Theme) -> Color {
         match self {
-            Self::Text => theme.text,
-            Self::Muted => theme.muted,
+            Self::Text => theme.ink(),
+            Self::Muted => theme.quiet(),
             Self::Accent => theme.accent,
             Self::OnAccent => theme.on_accent,
             Self::Danger => theme.danger,
@@ -492,9 +492,9 @@ impl Widget for Breadcrumbs {
                 let color = if hovered {
                     ctx.theme.accent
                 } else if piece.index == Some(last) {
-                    ctx.theme.text
+                    ctx.theme.ink()
                 } else {
-                    ctx.theme.muted
+                    ctx.theme.quiet()
                 };
                 if hovered {
                     canvas.rounded_rect(rect, 4.0, ink(ctx.theme.accent.with_alpha(0.16)));
@@ -528,7 +528,7 @@ impl Widget for Breadcrumbs {
                     let half = arrow * 0.25;
                     let tip = Vec2::new(x + half, cy);
                     let thickness = 1.5;
-                    let color = ink(ctx.theme.muted);
+                    let color = ink(ctx.theme.quiet());
                     canvas.line(Vec2::new(x, cy - half), tip, thickness, color);
                     canvas.line(Vec2::new(x, cy + half), tip, thickness, color);
                 }

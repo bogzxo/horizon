@@ -749,7 +749,7 @@ impl CodeEditor {
                 &hint.text,
                 Vec2::new(x, y + (row_h - font.line_height(px)) * 0.5),
                 px,
-                theme.text_faint(),
+                theme.quiet(),
             );
             x += width + HINT_GAP;
         }
@@ -828,7 +828,7 @@ impl CodeEditor {
             &note.text,
             Vec2::new(x, y + (row_h - font.line_height(px)) * 0.5),
             px,
-            theme.muted.with_alpha(NOTE_INK),
+            theme.quiet().with_alpha(NOTE_INK),
         );
         true
     }
@@ -1217,9 +1217,8 @@ mod tests {
         let mut editor = CodeEditor::new("hello world");
         editor.set_hover_at(
             HoverInfo {
-                action: String::new(),
-                range: None,
                 contents: "x".into(),
+                ..HoverInfo::default()
             },
             TextPosition::new(0, 6),
         );

@@ -1267,14 +1267,7 @@ impl Ui {
         let t = tip.shown;
         let theme = &self.theme;
         canvas.with_opacity(t, |canvas| {
-            crate::theme::paint_elevation(
-                canvas,
-                rect,
-                6.0,
-                theme.floating(),
-                crate::theme::Elevation::E2,
-                theme,
-            );
+            crate::look::parts::lifted(canvas, theme, rect, theme.radius(crate::look::corner::BUTTON), theme.popup(), crate::theme::Elevation::E2);
             canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, canvas.text_density(), theme.text);
         });
     }
@@ -1449,7 +1442,7 @@ impl Ui {
         if let Some(menu) = &self.context_menu
             && self.is_visible_enabled(menu.owner)
         {
-            menu.paint(canvas, &self.font, &self.theme, self.viewport, self.scale);
+            menu.paint(canvas, &self.font, &self.theme, self.viewport);
         }
         self.redraw = false;
         if let Some(after) = crate::widget::take_paint_wake() {
@@ -3813,8 +3806,8 @@ impl Ui {
         };
         let origin = state.anchor;
         let badge = Rect::new(origin.x - 13.0, origin.y - 13.0, 26.0, 26.0);
-        canvas.rounded_rect(badge, 13.0, self.theme.floating());
-        canvas.stroke_rect(badge, 13.0, 1.0, self.theme.hairline_strong());
+        canvas.rounded_rect(badge, 13.0, self.theme.popup());
+        canvas.stroke_rect(badge, 13.0, 1.0, self.theme.line());
         canvas.circle(origin, 1.5, self.theme.accent);
         for (enabled, axis) in [(state.axes.0, Vec2::X), (state.axes.1, Vec2::Y)] {
             if enabled {

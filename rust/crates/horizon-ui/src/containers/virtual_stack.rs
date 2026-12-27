@@ -9,6 +9,8 @@ use horizon_input::{
 };
 use horizon_layout::{VirtualLayout, VirtualStack};
 
+use super::{list_ground, list_scroll};
+use crate::look::parts;
 use crate::motion::ScrollEase;
 use crate::{Action, Appearance, EventCtx, Paint, Theme, Widget};
 
@@ -887,17 +889,7 @@ impl Widget for VirtualStackWidget {
         if b.width <= 0.0 || b.height <= 0.0 {
             return;
         }
-        ctx.canvas.fill_rect(b, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            b,
-            1.0,
-            1.0,
-            if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            },
-        );
+        list_ground(ctx);
         let content = content_rect(b, self.padding);
         if content.width <= 0.0 || content.height <= 0.0 {
             return;
@@ -926,7 +918,7 @@ impl Widget for VirtualStackWidget {
                 }
                 let row_rect = Rect::new(content.x, y, content.width, item.height);
                 if Some(item.index) == self.selected && self.focused_row.is_none() {
-                    c.fill_rect(row_rect, ctx.theme.selection);
+                    parts::row(c, ctx.theme, row_rect, true, 0.0);
                 }
                 let mut child_paint = Paint {
                     canvas: c,
@@ -944,25 +936,7 @@ impl Widget for VirtualStackWidget {
             }
         });
 
-        let content_h = window.content_height;
-        if content_h > content.height + 0.5 {
-            let track = Rect::new(
-                b.right() - 7.0,
-                content.y + 2.0,
-                5.0,
-                (content.height - 4.0).max(0.0),
-            );
-            ctx.canvas
-                .rounded_rect(track, 2.0, ctx.theme.border.with_alpha(0.2));
-            let max_scroll = (content_h - content.height).max(1.0);
-            let thumb_h = (content.height / content_h * track.height).clamp(16.0_f32.min(track.height), track.height);
-            let thumb_y = track.y + ((window.offset / max_scroll) * (track.height - thumb_h));
-            ctx.canvas.rounded_rect(
-                Rect::new(track.x, thumb_y, track.width, thumb_h),
-                2.0,
-                ctx.theme.muted.with_alpha(0.6),
-            );
-        }
+        list_scroll(ctx, content, window.content_height, window.offset);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {

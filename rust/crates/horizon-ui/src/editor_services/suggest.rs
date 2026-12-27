@@ -6,23 +6,29 @@ use horizon_syntax::SyntaxKind;
 
 use super::*;
 use crate::fuzzy::fuzzy_runs;
+use crate::look::{State, parts};
 use crate::rich_text::syntax_color;
 
-pub(super) const ROW: f32 = 24.0;
+pub(super) const ROW: f32 = 28.0;
 pub(super) const SHOWN: usize = 10;
 /// With room for this many under the line the list stays there and gets shorter, rather than go over the line.
 const FEWEST: usize = 6;
 const PAD: f32 = 5.0;
-const TEXT: f32 = 13.0;
-const SMALL: f32 = 12.0;
-/// From the edge of the list to the name, past the icon.
-const NAME_AT: f32 = 31.0;
+const TEXT: f32 = 14.0;
+/// From the edge of the list to the icon, how large that is, and from the edge to the name past it.
+const ICON_AT: f32 = 14.0;
+const ICON: f32 = 16.0;
+const NAME_AT: f32 = ICON_AT + ICON + 8.0;
 const MARGIN: f32 = 6.0;
-const NARROWEST: f32 = 260.0;
+/// The line at the foot, with the keys and how far down the list the chosen one is.
+const FOOT: f32 = 32.0;
+const NARROWEST: f32 = 264.0;
 const WIDEST: f32 = 560.0;
-const CARD: Vec2 = Vec2::new(420.0, 340.0);
-const NARROWEST_CARD: f32 = 220.0;
-const COMFORTABLE_CARD: f32 = 300.0;
+/// What is said of the chosen one stands beside the list on the same ground.
+const CARD: Vec2 = Vec2::new(380.0, 340.0);
+const CARD_PAD: Vec2 = Vec2::new(14.0, 11.0);
+const NARROWEST_CARD: f32 = 200.0;
+const COMFORTABLE_CARD: f32 = 248.0;
 /// The tallest a picture on the card gets, and the room under it.
 const PICTURE: f32 = 96.0;
 const UNDER_PICTURE: f32 = 8.0;
@@ -50,6 +56,8 @@ pub(super) struct Suggest {
     card_scroll: Cell<f32>,
     /// The reader doesn't want the card.
     pub card_hidden: bool,
+    /// The keys that show the card and put it away, said at the foot. Empty for an editor without them.
+    pub card_keys: String,
     pointer: Vec2,
     hovered: Option<usize>,
     wheel: f32,
@@ -57,9 +65,9 @@ pub(super) struct Suggest {
 
 impl Suggest {
     pub(super) fn closed(&mut self) {
-        let card_hidden = self.card_hidden;
         *self = Self {
-            card_hidden,
+            card_hidden: self.card_hidden,
+            card_keys: std::mem::take(&mut self.card_keys),
             pointer: self.pointer,
             ..Self::default()
         };
@@ -152,7 +160,7 @@ impl EditorServices {
                     .detail
                     .as_deref()
                     .map_or(0.0, |text| small.measure(text, SMALL).x + 28.0);
-                let parameters = font.measure(&item.parameters, SMALL).x.min(200.0);
+                let parameters = font.measure(&item.parameters, TEXT).x.min(200.0);
                 font.measure(&item.label, TEXT).x + parameters + origin.min(260.0)
             });
             let widest = widest.fold(self.suggest.width.get(), |most, width| {
@@ -163,7 +171,7 @@ impl EditorServices {
         self.suggest.width.get()
     }
 
-    /// Where the list goes. Its names stand under what is typed. It goes over the line when there is no room
+    /// Where the list goes, with its foot. Its names stand under what is typed. It goes over the line when there is no room
     /// under it for as many rows as it ever had, so that it doesn't change sides as it gets shorter.
     pub(super) fn list_rect(
         &self,
@@ -176,14 +184,14 @@ impl EditorServices {
             .list_width(font)
             .min((container.width - 2.0 * MARGIN).max(0.0));
         let most = (container.height - 2.0 * MARGIN).max(0.0);
-        let under = (container.bottom() - MARGIN - anchor.y - 2.0 * PAD) / ROW;
+        let under = (container.bottom() - MARGIN - anchor.y - 2.0 * PAD - FOOT) / ROW;
         let under = under.max(0.0) as usize;
         self.suggest.fits.set(if under >= FEWEST {
             under.min(SHOWN)
         } else {
             SHOWN
         });
-        let height = (self.shown_rows() as f32 * ROW + 2.0 * PAD).min(most);
+        let height = (self.shown_rows() as f32 * ROW + 2.0 * PAD + FOOT).min(most);
         let tallest = self.suggest.tallest.get().max(height);
         self.suggest.tallest.set(tallest);
         let (left, top) = (container.x + MARGIN, container.y + MARGIN);
@@ -202,7 +210,8 @@ impl EditorServices {
         )
     }
 
-    /// The card beside the list, on the right wherever it can be read there. Nothing when there is no room.
+    /// The part beside the list, down to the end of the foot, on the right wherever it can be read there. Nothing when there is no
+    /// room.
     fn card_rect(
         &self,
         list: Rect,
@@ -211,8 +220,8 @@ impl EditorServices {
         font: &Font,
         theme: &crate::Theme,
     ) -> Rect {
-        let right = container.right() - MARGIN - (list.right() + MARGIN);
-        let left = list.x - MARGIN - (container.x + MARGIN);
+        let right = container.right() - MARGIN - list.right();
+        let left = list.x - (container.x + MARGIN);
         let on_left = self.suggest.card_left.get();
         let on_left = on_left.unwrap_or(right < COMFORTABLE_CARD && left > right);
         let room = if on_left { left } else { right };
@@ -221,34 +230,27 @@ impl EditorServices {
         }
         self.suggest.card_left.set(Some(on_left));
         let width = room.min(CARD.x);
+        let inner = width - 2.0 * CARD_PAD.x;
         if self.suggest.card_height.get().0 != width {
-            let height = self
-                .suggest
-                .card
-                .measure_card(width - 24.0, &Font::ui(), font, theme);
-            let height = match self.suggest.picture_size(width - 24.0).y {
+            let height = self.suggest.card.measure_card(inner, &Font::ui(), font, theme);
+            let height = match self.suggest.picture_size(inner).y {
                 0.0 => height,
                 picture if self.suggest.card.blocks.is_empty() => picture,
                 picture => picture + UNDER_PICTURE + height,
             };
             self.suggest.card_height.set((width, height));
         }
-        let height = (self.suggest.card_height.get().1 + 14.0)
-            .min(CARD.y)
-            .min(container.height - 2.0 * MARGIN);
-        let x = if on_left {
-            list.x - MARGIN - width
+        // The rows stay where they are, whatever is said beside them. It goes on away from the line that is written in.
+        let most = if over {
+            list.bottom() - container.y - MARGIN
         } else {
-            list.right() + MARGIN
+            container.bottom() - MARGIN - list.y
         };
+        let wanted = self.suggest.card_height.get().1 + 2.0 * CARD_PAD.y + FOOT;
+        let height = wanted.min(CARD.y).max(list.height).min(most);
+        let x = if on_left { list.x - width } else { list.right() };
         let y = if over { list.bottom() - height } else { list.y };
-        let top = container.y + MARGIN;
-        Rect::new(
-            x,
-            y.clamp(top, (container.bottom() - MARGIN - height).max(top)),
-            width,
-            height,
-        )
+        Rect::new(x, y, width, height)
     }
 
     /// The list and the card, as last painted. Presses on either stay with the popup.
@@ -287,18 +289,36 @@ impl EditorServices {
             ctx.theme,
         );
         self.suggest.painted.set((list, card));
-        for rect in [list, card] {
-            if !rect.is_empty() {
-                let c = &mut *ctx.canvas;
-                c.shadow(rect, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
-                c.rounded_rect(rect, 8.0, ctx.theme.elevated);
-                c.stroke_rect(rect, 8.0, 1.0, ctx.theme.border);
-            }
-        }
+        let plate = if card.is_empty() { list } else { list.union(card) };
+        let foot = Rect::new(plate.x, plate.bottom() - FOOT, plate.width, FOOT);
+        let c = &mut *ctx.canvas;
+        parts::popup(c, ctx.theme, plate);
         self.paint_rows(ctx, list);
         if !card.is_empty() {
-            self.paint_card(ctx, card);
+            let between = if card.x < list.x { list.x } else { card.x };
+            let line = Rect::new(between, plate.y + 1.0, 1.0, foot.y - plate.y - 1.0);
+            ctx.canvas.fill_rect(line, ctx.theme.line());
+            self.paint_card(ctx, Rect::new(card.x, card.y, card.width, card.height - FOOT));
         }
+        self.paint_foot(ctx, foot);
+    }
+
+    /// The keys that take the chosen one and show more of it, and which of how many it is.
+    fn paint_foot(&self, ctx: &mut Paint<'_>, foot: Rect) {
+        let (theme, font) = (ctx.theme, Font::ui());
+        let c = &mut *ctx.canvas;
+        c.fill_rect(Rect::new(foot.x + 1.0, foot.y, foot.width - 2.0, 1.0), theme.line());
+        let y = |px: f32| foot.y + (foot.height - font.line_height(px)) * 0.5;
+        let at = format!("{} of {}", self.completion_index + 1, self.completions.len());
+        let end = foot.right() - ICON_AT - font.measure(&at, SMALL).x;
+        c.text(&font, &at, Vec2::new(end, y(SMALL)), SMALL, theme.quiet());
+        let more = match (self.suggest.card_hidden, self.suggest.has_card()) {
+            (true, _) => "more",
+            (_, true) => "less",
+            _ => "",
+        };
+        let keys = [("Tab", "take"), (self.suggest.card_keys.as_str(), more)];
+        paint_keys(c, theme, foot, foot.x + ICON_AT, end, keys);
     }
 
     fn paint_rows(&self, ctx: &mut Paint<'_>, list: Rect) {
@@ -310,28 +330,19 @@ impl EditorServices {
         ctx.canvas.clipped(list, |c| {
             for (row, item) in self.completions[first..].iter().take(rows).enumerate() {
                 let y = list.y + PAD + row as f32 * ROW;
-                let back = Rect::new(list.x + 4.0, y, list.width - 8.0, ROW);
-                if first + row == self.completion_index {
-                    c.rounded_rect(back, 5.0, theme.selection);
-                } else if Some(first + row) == self.suggest.hovered {
-                    c.rounded_rect(back, 5.0, theme.hover);
-                }
+                let back = Rect::new(list.x + 5.0, y, list.width - 10.0, ROW);
+                let is_chosen = first + row == self.completion_index;
+                let is_over = Some(first + row) == self.suggest.hovered;
+                parts::row(c, theme, back, is_chosen, f32::from(u8::from(is_over)));
                 let (icon, ink) = look(item.kind.as_deref().unwrap_or(""));
                 let ink = if ink == SyntaxKind::Name {
-                    theme.text
+                    theme.ink()
                 } else {
                     syntax_color(theme, ink)
                 };
-                if let Some(icon) = crate::display::codicon_char(icon) {
-                    crate::display::draw_codicon(
-                        c,
-                        icon,
-                        Rect::new(list.x + 9.0, y + 4.0, 16.0, 16.0),
-                        ink,
-                        1.0,
-                    );
-                }
-                let end = list.right() - if scrolls { 14.0 } else { 10.0 };
+                let sign = Rect::new(list.x + ICON_AT, y, ICON, ROW);
+                parts::codicon(c, sign, icon, ICON, ink);
+                let end = list.right() - ICON_AT;
                 let mut x = list.x + NAME_AT;
                 // The name keeps its room first, then what it takes, and the type gets the rest.
                 let label = fitting(font, &item.label, TEXT, end - x);
@@ -339,9 +350,9 @@ impl EditorServices {
                 let bold = font.bold();
                 for (piece, found) in pieces(&label, &fuzzy_runs(&label, &self.suggest.typed)) {
                     let (font, ink) = if found {
-                        (&bold, theme.accent_text())
+                        (&bold, theme.chosen_ink())
                     } else {
-                        (font, ink)
+                        (font, theme.ink())
                     };
                     c.text(font, piece, Vec2::new(x, top), TEXT, ink);
                     x += font.measure(piece, TEXT).x;
@@ -350,15 +361,9 @@ impl EditorServices {
                 let wanted = small.measure(origin, SMALL).x;
                 if !item.parameters.is_empty() {
                     let room = (end - x - (wanted + 20.0).min((end - x) * 0.5)).max(0.0);
-                    let parameters = fitting(font, &item.parameters, SMALL, room);
-                    c.text(
-                        font,
-                        &parameters,
-                        Vec2::new(x, y + middle(font, SMALL)),
-                        SMALL,
-                        theme.muted,
-                    );
-                    x += font.measure(&parameters, SMALL).x;
+                    let parameters = fitting(font, &item.parameters, TEXT, room);
+                    c.text(font, &parameters, Vec2::new(x, top), TEXT, theme.quiet());
+                    x += font.measure(&parameters, TEXT).x;
                 }
                 if end - x > 40.0 {
                     let origin = fitting(&small, origin, SMALL, end - x - 20.0);
@@ -366,25 +371,25 @@ impl EditorServices {
                         end - small.measure(&origin, SMALL).x,
                         y + middle(&small, SMALL),
                     );
-                    c.text(&small, &origin, at, SMALL, theme.muted);
+                    c.text(&small, &origin, at, SMALL, theme.quiet());
                 }
             }
             if scrolls {
                 let track = rows as f32 * ROW;
                 let thumb = (track * rows as f32 / self.completions.len() as f32).max(18.0);
                 let at = first as f32 / (self.completions.len() - rows) as f32 * (track - thumb);
-                let thumb = Rect::new(list.right() - 7.0, list.y + PAD + at, 3.0, thumb);
-                c.rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+                let thumb = Rect::new(list.right() - 4.5, list.y + PAD + at, 3.0, thumb);
+                parts::scroll(c, theme, thumb, State::Rest);
             }
         });
     }
 
     fn paint_card(&self, ctx: &mut Paint<'_>, card: Rect) {
         let inner = Rect::new(
-            card.x + 12.0,
-            card.y + 7.0,
-            card.width - 24.0,
-            card.height - 14.0,
+            card.x + CARD_PAD.x,
+            card.y + CARD_PAD.y,
+            card.width - 2.0 * CARD_PAD.x,
+            card.height - 2.0 * CARD_PAD.y,
         );
         let height = self.suggest.card_height.get().1;
         let most = (height - inner.height).max(0.0);
@@ -406,9 +411,8 @@ impl EditorServices {
         if most > 0.0 {
             let thumb = (inner.height * inner.height / height).max(18.0);
             let at = scroll / most * (inner.height - thumb);
-            let thumb = Rect::new(card.right() - 6.0, inner.y + at, 3.0, thumb);
-            ctx.canvas
-                .rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+            let thumb = Rect::new(card.right() - 5.0, inner.y + at, 3.0, thumb);
+            parts::scroll(ctx.canvas, theme, thumb, State::Rest);
         }
     }
 
@@ -526,6 +530,11 @@ impl EditorServices {
         self.suggest.card_hidden = !self.suggest.card_hidden;
     }
 
+    /// The keys that do that, as they are shown to the reader.
+    pub fn set_completion_card_keys(&mut self, keys: impl Into<String>) {
+        self.suggest.card_keys = keys.into();
+    }
+
     fn choose(&mut self, index: usize) {
         self.completion_index = index;
         self.completion_chosen = true;
@@ -616,6 +625,31 @@ mod tests {
             ]
         );
         assert_eq!(cut("größe", "öße"), [("gr", false), ("öße", true)]);
+    }
+
+    #[test]
+    fn the_rows_stay_where_they_are_whatever_is_said_beside_them() {
+        let (font, theme) = (Font::ui(), crate::Theme::default());
+        let doc = TextDocument::new();
+        let mut services = EditorServices::new();
+        services.begin_completion_request(&doc);
+        let names = ["floor_normal", "on_floor", "leave_floor", "platform_velocity"];
+        services.set_completions(names.map(|name| CompletionItem { label: name.to_owned(), ..Default::default() }).to_vec());
+        let container = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        for over in [false, true] {
+            let anchor = Vec2::new(300.0, if over { 780.0 } else { 100.0 });
+            services.suggest.tallest.set(0.0);
+            let list = services.list_rect(&font, anchor, 23.0, container);
+            assert_eq!(list.y < anchor.y - 23.0, over);
+            for text in ["Short.", &"A long text. ".repeat(60)] {
+                services.suggest.show_card(Some(text));
+                let card = services.card_rect(list, over, container, &font, &theme);
+                assert_eq!(card.x, list.right());
+                assert_eq!(if over { card.bottom() } else { card.y }, if over { list.bottom() } else { list.y });
+                assert!(card.height >= list.height && card.height <= CARD.y);
+                assert_eq!(services.list_rect(&font, anchor, 23.0, container), list);
+            }
+        }
     }
 
     #[test]

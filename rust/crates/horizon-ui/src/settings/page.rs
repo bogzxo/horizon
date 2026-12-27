@@ -1,5 +1,5 @@
 //! The settings page: a search over all the settings, the sections down the left, a row a setting with its name, its
-//! sentence and what sets it, a line in the accent down the edge of a row that isn't what it comes as, and a reset
+//! sentence and what sets it, a dot in the accent beside a row that isn't what it comes as, and a reset
 //! beside its name. Port of `SettingsPage` and `SettingRow` of Horizon.UI as one retained widget that paints its rows
 //! itself and only the ones in sight, so a page of thousands of settings costs what is on the screen.
 //!
@@ -15,6 +15,7 @@ use super::search::{self, Query};
 use super::source::SettingsSource;
 use super::state::{SettingsState, Snapshot};
 use crate::commands::KeyStroke;
+use crate::look::{Density, corner, height, space, text};
 use crate::theme::{TextRole, Theme};
 use crate::{Action, EventCtx, Paint, Widget};
 use glam::Vec2;
@@ -29,18 +30,16 @@ use std::{
     rc::Rc,
 };
 
-pub(super) const SEARCH_HEIGHT: f32 = 34.0;
+pub(super) const SEARCH_HEIGHT: f32 = height::BUTTON;
 pub(super) const NAV_WIDTH: f32 = 210.0;
 pub(super) const GAP: f32 = 12.0;
-pub(super) const CONTROL_HEIGHT: f32 = 28.0;
+pub(super) const CONTROL_HEIGHT: f32 = Density::Comfortable.row();
 pub(super) const ROW_GAP: f32 = 12.0;
-const BODY_TEXT: f32 = 14.0;
-const HELP_TEXT: f32 = 13.0;
-
-const RADIUS: f32 = 6.0;
-const POPUP_RADIUS: f32 = 8.0;
-const CARD_RADIUS: f32 = 8.0;
-const CARD_INSET: f32 = 12.0;
+const BODY_TEXT: f32 = text::NAME;
+const HELP_TEXT: f32 = text::SIDE;
+const RADIUS: f32 = corner::BUTTON;
+const CARD_RADIUS: f32 = corner::BUTTON;
+const CARD_INSET: f32 = space::GAP;
 
 /// The sizes of the page a skin can say, before the page's zoom. What the page measures, paints and finds the pointer
 /// by is made from these, so the three agree. The defaults are what the page has always been.
@@ -61,8 +60,6 @@ pub struct SettingsMetrics {
     pub help_text: f32,
     /// The corner radius of fields, buttons and the pills that light up under the pointer.
     pub radius: f32,
-    /// The corner radius of the list a dropdown opens and of the keyboard help.
-    pub popup_radius: f32,
     /// The corner radius of a choice's card, and the room between its edge and what is in it.
     pub card_radius: f32,
     pub card_inset: f32,
@@ -78,7 +75,6 @@ impl Default for SettingsMetrics {
             body_text: BODY_TEXT,
             help_text: HELP_TEXT,
             radius: RADIUS,
-            popup_radius: POPUP_RADIUS,
             card_radius: CARD_RADIUS,
             card_inset: CARD_INSET,
             icon_scale: 1.0,
@@ -96,7 +92,6 @@ impl SettingsMetrics {
             body_text: theme.text_size(own.body_text, TextRole::Body),
             help_text: theme.text_size(own.help_text, TextRole::Caption),
             radius: theme.radius(own.radius),
-            popup_radius: theme.popup_radius(own.popup_radius),
             card_radius: theme.card_radius(own.card_radius),
             card_inset: theme.card_inset(own.card_inset),
             icon_scale: theme.icon_scale(),
@@ -113,7 +108,6 @@ pub struct MetricOverrides {
     pub body_text: Option<f32>,
     pub help_text: Option<f32>,
     pub radius: Option<f32>,
-    pub popup_radius: Option<f32>,
     pub card_radius: Option<f32>,
     pub card_inset: Option<f32>,
     pub icon_scale: Option<f32>,
@@ -128,7 +122,6 @@ impl MetricOverrides {
             body_text: ok(self.body_text),
             help_text: ok(self.help_text),
             radius: ok(self.radius),
-            popup_radius: ok(self.popup_radius),
             card_radius: ok(self.card_radius),
             card_inset: ok(self.card_inset),
             icon_scale: ok(self.icon_scale),
@@ -143,7 +136,6 @@ impl MetricOverrides {
             body_text: self.body_text.unwrap_or(base.body_text),
             help_text: self.help_text.unwrap_or(base.help_text),
             radius: self.radius.unwrap_or(base.radius),
-            popup_radius: self.popup_radius.unwrap_or(base.popup_radius),
             card_radius: self.card_radius.unwrap_or(base.card_radius),
             card_inset: self.card_inset.unwrap_or(base.card_inset),
             icon_scale: self.icon_scale.unwrap_or(base.icon_scale),
@@ -2246,9 +2238,6 @@ impl SettingsPage {
     pub(super) fn radius(&self) -> f32 {
         self.metrics.radius * self.zoom
     }
-    pub(super) fn popup_radius(&self) -> f32 {
-        self.metrics.popup_radius * self.zoom
-    }
     pub(super) fn card_radius(&self) -> f32 {
         self.metrics.card_radius * self.zoom
     }
@@ -2278,7 +2267,6 @@ impl SettingsPage {
             body_text: Some(metrics.body_text),
             help_text: Some(metrics.help_text),
             radius: Some(metrics.radius),
-            popup_radius: Some(metrics.popup_radius),
             card_radius: Some(metrics.card_radius),
             card_inset: Some(metrics.card_inset),
             icon_scale: Some(metrics.icon_scale),

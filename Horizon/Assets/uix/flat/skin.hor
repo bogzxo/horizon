@@ -1,10 +1,12 @@
 // The flat skin, for tools and anything else with a lot to read and click on. It has no art at all.
-// Every component draws itself as a box in the colours below, with corners as round as corner_radius says,
-// and those are worked out as they are drawn. So it is crisp at any size, where pixel art only is at whole multiples of itself.
+// Every component draws itself as a box in the colours below, worked out as it is drawn. So it is crisp at any size,
+// where pixel art only is at whole multiples of itself. How round a corner is, how high a row, how much room is kept and
+// how long a movement takes isn't written here but in the table of Horizon UI (horizon_ui::look), so every control of a
+// program has the same. A skin can still say corner_radius, popup_radius, row_height and the like, and then those hold.
 //
 // The font is Inter (Assets/fonts/inter, OFL), a font made for reading on a screen, the TrueType itself drawn as a
 // distance field at 96 pixels to the em like the pixel fonts were baked, so a text scale of 0.125 is small print here
-// like it is with those. It was Cascadia Mono, which is right for code and the terminal (Hack is what Hex writes code
+// like it is with those. The sizes below are the 14, 12, 17 and 24 pixels of that table. It was Cascadia Mono, which is right for code and the terminal (Hack is what Hex writes code
 // and Dusk its terminals in) and tiring for a sentence, a menu or a setting.
 //
 // A button whose style ends in _flat (button_flat) is only its label until the pointer finds it, which is what
@@ -23,15 +25,8 @@ let skin = {
     title: "Flat",
     theme: "horizon",
     font: { dir: "Assets/fonts/inter/", file: "inter.ttf", size: 96 },
-    text_scale: 0.15,
-    text_sizes: { caption: 0.13, heading: 0.19, title: 0.24 },
-
-    corner_radius: 8,
-    popup_radius: 14,
-    card_radius: 14,
-    card_inset: 5,
-    pane_header_height: 28,
-    row_height: 28,
+    text_scale: 0.1764,
+    text_sizes: { caption: 0.1513, heading: 0.2142, title: 0.3025 },
 
     text_color: vec(0.84, 0.87, 0.93, 1.0),
     control_text_color: vec(0.9, 0.92, 0.97, 1.0),
@@ -45,11 +40,6 @@ let skin = {
     highlight_color: vec(0.38, 0.62, 1.0, 1.0),
     disabled_tint: vec(1.0, 1.0, 1.0, 0.56),
     bar_text_color: vec(1.0, 1.0, 1.0, 1.0),
-
-    button_padding: vec(12, 7),
-    progress_inset: vec(3, 3),
-    toggle_size: 18,
-    spacing: 8,
 
     syntax: {
         name: vec(0.84, 0.87, 0.93, 1.0),

@@ -612,9 +612,9 @@ pub(crate) fn paint_indent_guides(
         }
         let is_scope = scope_col == Some(col);
         let color = if is_scope {
-            theme.text.with_alpha(0.14)
+            theme.ink().with_alpha(0.14)
         } else {
-            theme.text.with_alpha(0.06)
+            theme.ink().with_alpha(0.06)
         };
         canvas.line(
             Vec2::new(x.floor() + 0.5, row_y),
@@ -631,7 +631,7 @@ pub(crate) fn paint_indent_guides(
                     Vec2::new(x.floor() + 0.5, row_y),
                     Vec2::new(x.floor() + 0.5, row_y + row_h),
                     1.0,
-                    theme.text.with_alpha(0.14),
+                    theme.ink().with_alpha(0.14),
                 );
             }
         }
@@ -650,7 +650,7 @@ pub(crate) fn paint_rulers(
     if rulers.is_empty() {
         return;
     }
-    let color = theme.border.with_alpha(0.6);
+    let color = theme.line().with_alpha(0.6);
     for &col in rulers {
         if col == 0 {
             continue;
@@ -695,7 +695,7 @@ pub(crate) fn paint_whitespace(
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(0);
 
-    let color = theme.muted.with_alpha(0.45);
+    let color = theme.quiet().with_alpha(0.45);
     let mid_y = row_y + row_h * 0.5;
     let slice = &line_text[row_start..row_end];
     for (rel, ch) in slice.char_indices() {
@@ -1083,7 +1083,7 @@ pub(crate) fn rebuild_minimap_bars<'a>(
 ) {
     out_bars.clear();
     let cell_key = |line: usize, byte: usize| (1u64 << 63) | ((line as u64) << 32) | byte as u64;
-    let ink = theme.syntax_ink(theme.surface);
+    let ink = theme.syntax_ink(theme.panel());
     let line_count = doc.line_count().max(1);
     let pitch = minimap_pitch(rect.height, row_count);
     let rows_f = row_count.max(1) as f32;
@@ -1146,7 +1146,7 @@ pub(crate) fn rebuild_minimap_bars<'a>(
                         rel_y,
                         width: (len as f32 * scale_x).min((rect.width - inner_x).max(0.0)),
                         height: row_px.min(2.0),
-                        color: theme.muted.with_alpha(0.35),
+                        color: theme.quiet().with_alpha(0.35),
                         key: cell_key(line, 0),
                     });
                 }
@@ -1294,7 +1294,7 @@ pub(crate) fn paint_minimap(
             (slider.width - 4.0).max(4.0),
             slider.height,
         );
-        c.rounded_rect(slab, 3.0, theme.text.with_alpha(0.06));
+        c.rounded_rect(slab, 3.0, theme.ink().with_alpha(0.06));
     });
 }
 
@@ -1320,7 +1320,7 @@ pub(crate) fn paint_lenses_for_line(
             continue;
         }
         if any {
-            canvas.text(font, "|", Vec2::new(x, ty), px, theme.muted.with_alpha(0.5));
+            canvas.text(font, "|", Vec2::new(x, ty), px, theme.quiet().with_alpha(0.5));
             x += font.measure("|", px).x + 6.0;
         }
         let w = font.measure(&lens.title, px).x;
@@ -1328,7 +1328,7 @@ pub(crate) fn paint_lenses_for_line(
         let color = if hovered {
             theme.accent
         } else {
-            theme.muted.with_alpha(0.85)
+            theme.quiet().with_alpha(0.85)
         };
         canvas.text(font, &lens.title, Vec2::new(x, ty), px, color);
         if hovered {

@@ -1,53 +1,8 @@
 pub(crate) mod syntax;
-use horizon_core::{Color, Insets, Rect};
-use horizon_graphics::Canvas;
+use horizon_core::{Color, Insets};
 pub use syntax::SyntaxOverrides;
 
-/// One named typography role (`size`, `line_height`, and weight hints).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TypeStyle {
-    pub size: f32,
-    pub line_height: f32,
-    pub medium: bool,
-    pub semibold: bool,
-    pub bold: bool,
-}
-
-/// Named desktop IDE typography scale (`caption` through `display`, plus `code` and `terminal`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TypeScale {
-    pub caption: TypeStyle,
-    pub small: TypeStyle,
-    pub body: TypeStyle,
-    pub body_strong: TypeStyle,
-    pub subtitle: TypeStyle,
-    pub title: TypeStyle,
-    pub headline: TypeStyle,
-    pub display: TypeStyle,
-    pub code: TypeStyle,
-    pub terminal: TypeStyle,
-}
-
-impl TypeScale {
-    pub const DEFAULT: Self = Self {
-        caption: TypeStyle { size: 11.0, line_height: 16.0, medium: true, semibold: false, bold: false },
-        small: TypeStyle { size: 12.0, line_height: 16.0, medium: false, semibold: false, bold: false },
-        body: TypeStyle { size: 14.0, line_height: 20.0, medium: false, semibold: false, bold: false },
-        body_strong: TypeStyle { size: 14.0, line_height: 20.0, medium: false, semibold: true, bold: false },
-        subtitle: TypeStyle { size: 15.0, line_height: 22.0, medium: false, semibold: true, bold: false },
-        title: TypeStyle { size: 18.0, line_height: 26.0, medium: false, semibold: true, bold: false },
-        headline: TypeStyle { size: 22.0, line_height: 30.0, medium: false, semibold: true, bold: false },
-        display: TypeStyle { size: 30.0, line_height: 38.0, medium: false, semibold: false, bold: true },
-        code: TypeStyle { size: 14.0, line_height: 22.0, medium: false, semibold: false, bold: false },
-        terminal: TypeStyle { size: 13.0, line_height: 19.0, medium: false, semibold: false, bold: false },
-    };
-}
-
-impl Default for TypeScale {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
+use crate::look::ink_on;
 
 /// Elevation tier for cards, menus, palettes, and floating windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -72,64 +27,17 @@ impl Elevation {
             Self::E4 => 90.0,
         }
     }
-}
 
-/// Paints an elevated rounded surface following the exact depth recipe:
-/// drop shadow(s) -> opaque fill -> outer `edge_dark` ring (`E2..=E4`) -> inner `hairline_strong` -> top `specular`.
-pub fn paint_elevation(
-    canvas: &mut Canvas,
-    rect: Rect,
-    radius: f32,
-    fill: Color,
-    level: Elevation,
-    theme: &Theme,
-) {
-    if rect.is_empty() {
-        return;
-    }
-    let shadow_base = Color::rgb8(0x07, 0x06, 0x0B);
-    let shadow_scale = if theme.is_dark() { 1.0 } else { 0.45 };
-    let shadow = |canvas: &mut Canvas, dy: f32, blur: f32, alpha: f32| {
-        canvas.shadow(
-            rect.translate(glam::Vec2::new(0.0, dy)),
-            radius,
-            blur,
-            shadow_base.with_alpha(alpha * shadow_scale),
-        );
-    };
-    match level {
-        Elevation::Flat => {
-            canvas.rounded_rect(rect, radius, fill);
-            return;
+    /// Its shadows, each how far down it lies, how soft it is and how strong on a dark theme.
+    #[must_use]
+    pub const fn shadows(self) -> &'static [[f32; 3]] {
+        match self {
+            Self::Flat => &[],
+            Self::E1 => &[[1.0, 3.0, 0.24]],
+            Self::E2 => &[[2.0, 6.0, 0.28], [8.0, 24.0, 0.32]],
+            Self::E3 => &[[4.0, 10.0, 0.30], [16.0, 40.0, 0.40]],
+            Self::E4 => &[[6.0, 14.0, 0.32], [24.0, 64.0, 0.48]],
         }
-        Elevation::E1 => {
-            shadow(canvas, 1.0, 3.0, 0.24);
-            canvas.rounded_rect(rect, radius, fill);
-            canvas.stroke_rect(rect, radius, 1.0, theme.hairline());
-            return;
-        }
-        Elevation::E2 => {
-            shadow(canvas, 2.0, 6.0, 0.28);
-            shadow(canvas, 8.0, 24.0, 0.32);
-        }
-        Elevation::E3 => {
-            shadow(canvas, 4.0, 10.0, 0.30);
-            shadow(canvas, 16.0, 40.0, 0.40);
-        }
-        Elevation::E4 => {
-            shadow(canvas, 6.0, 14.0, 0.32);
-            shadow(canvas, 24.0, 64.0, 0.48);
-        }
-    }
-    canvas.rounded_rect(rect, radius, fill);
-    canvas.stroke_rect(rect.expand(1.0), radius + 1.0, 1.0, theme.edge_dark());
-    canvas.stroke_rect(rect, radius, 1.0, theme.hairline_strong());
-    let inset = radius.min(rect.width * 0.5).max(1.0);
-    if rect.width > inset * 2.0 + 2.0 {
-        canvas.fill_rect(
-            Rect::new(rect.x + inset, rect.y + 1.0, rect.width - inset * 2.0, 1.0),
-            theme.specular(),
-        );
     }
 }
 
@@ -273,20 +181,6 @@ impl ThemeColors {
 pub const DEFAULT_TEXT_SCALE: f32 = 0.4;
 
 impl ThemeMetrics {
-    /// Target next-gen IDE layout geometry and corner radii.
-    pub const TOP_BAR_H: f32 = 44.0;
-    pub const RAIL_W: f32 = 52.0;
-    pub const ROW_H: f32 = 30.0;
-    pub const MENU_ROW_H: f32 = 32.0;
-    pub const TAB_STRIP_H: f32 = 38.0;
-    pub const PANE_HEADER_H: f32 = 36.0;
-    pub const STATUS_BAR_H: f32 = 26.0;
-    pub const CONTROL_H: f32 = 30.0;
-    pub const RADIUS_SM: f32 = 6.0;
-    pub const RADIUS_MD: f32 = 10.0;
-    pub const RADIUS_LG: f32 = 12.0;
-    pub const RADIUS_XL: f32 = 14.0;
-
     /// Nothing said.
     pub const NONE: Self = Self {
         body_scale: None,
@@ -571,19 +465,9 @@ impl Theme {
         }
     }
 
-    /// Named typography scale for the theme.
+    /// Behind everything, no brighter than a panel on a dark theme and no brighter on a light one.
     #[must_use]
-    pub const fn type_scale(&self) -> TypeScale {
-        TypeScale::DEFAULT
-    }
-
-    /// Deep window canvas behind islands and titlebar, derived from the active theme's hue.
-    pub fn ground(&self) -> Color {
-        self.canvas()
-    }
-
-    /// Window gutter behind islands and titlebar, derived from the active theme's hue.
-    pub fn canvas(&self) -> Color {
+    pub fn window(&self) -> Color {
         let surf = self.surface.with_alpha(1.0);
         let bg = self.background.with_alpha(1.0);
         let color = if self.is_dark() {
@@ -600,21 +484,9 @@ impl Theme {
         color.with_alpha(self.background.a)
     }
 
-    /// Input wells, code-block wells, and tracks. Always visibly recessed below `surface`
-    /// and `floating()` in the active theme's hue.
-    pub fn sunken(&self) -> Color {
-        let surf = self.surface.with_alpha(1.0);
-        let color = if self.is_dark() {
-            towards(surf, Color::BLACK, 0.26)
-        } else {
-            towards(surf, self.text.with_alpha(1.0), 0.08)
-        };
-        color.with_alpha(self.surface.a)
-    }
-
     /// Interactive controls, buttons, and active thumbs with `>= 1.38:1` contrast against
     /// `surface` in dark themes, preserving the active theme's hue.
-    pub fn raised(&self) -> Color {
+    pub(crate) fn raised(&self) -> Color {
         let surf = self.surface.with_alpha(1.0);
         let elev = self.elevated.with_alpha(1.0);
         let color = if self.is_dark() {
@@ -646,106 +518,12 @@ impl Theme {
         color.with_alpha(self.surface.a)
     }
 
-    /// Floating windows, modals, and popups (pair with [`Elevation::E4`]). Perceptibly lighter
-    /// than `surface` in dark themes, preserving the active theme's hue.
-    pub fn floating(&self) -> Color {
-        let surf = self.surface.with_alpha(1.0);
-        let elev = self.elevated.with_alpha(1.0);
-        let color = if self.is_dark() {
-            let base = if relative_luminance(elev) > relative_luminance(surf) {
-                towards(surf, elev, 0.70)
-            } else {
-                towards(surf, self.text.with_alpha(1.0), 0.08)
-            };
-            if contrast_ratio(base, surf) < 1.15 {
-                let target = self.text.with_alpha(1.0);
-                let mut candidate = base;
-                for step in 1..=25 {
-                    candidate = towards(base, target, step as f32 * 0.02);
-                    if contrast_ratio(candidate, surf) >= 1.15 {
-                        break;
-                    }
-                }
-                candidate
-            } else {
-                base
-            }
-        } else if relative_luminance(elev) > relative_luminance(surf) {
-            elev
-        } else {
-            Color::WHITE
-        };
-        color.with_alpha(self.elevated.a)
-    }
-
-    pub fn hairline(&self) -> Color {
-        let base = if self.border.a > 0.0 {
-            self.border
-        } else {
-            self.text.with_alpha(if self.is_dark() { 0.08 } else { 0.09 })
-        };
-        let alpha = if self.is_dark() {
-            base.a.clamp(0.06, 0.14)
-        } else {
-            base.a.clamp(0.07, 0.14)
-        };
-        base.with_alpha(alpha)
-    }
-
-    pub fn hairline_strong(&self) -> Color {
-        let h = self.hairline();
-        h.with_alpha((h.a * 1.75).clamp(0.12, 0.28))
-    }
-
-    pub fn specular(&self) -> Color {
-        if self.is_dark() {
-            self.text.with_alpha(0.10)
-        } else {
-            towards(self.elevated.with_alpha(1.0), Color::WHITE, 0.85).with_alpha(0.65)
-        }
-    }
-
-    pub fn edge_dark(&self) -> Color {
-        if self.is_dark() {
-            Color::rgba(0.0, 0.0, 0.0, 0.45)
-        } else {
-            Color::rgba(0.0, 0.0, 0.0, 0.12)
-        }
-    }
-
-    pub fn text_dim(&self) -> Color {
-        self.muted
-    }
-
     /// The dimming behind a modal window.
     pub fn scrim(&self) -> Color {
         if self.is_dark() {
             Color::rgba(0.0, 0.0, 0.0, 0.45)
         } else {
             Color::rgb8(0x1B, 0x16, 0x26).with_alpha(0.25)
-        }
-    }
-
-    /// The one red of a close button or destructive control under the pointer.
-    pub fn danger_hover(&self) -> Color {
-        self.danger.with_alpha(0.88)
-    }
-
-    /// The colour of the X axis in gizmos and vector fields.
-    pub fn axis_x(&self) -> Color {
-        if self.is_dark() {
-            Color::rgb8(240, 98, 102)
-        } else {
-            Color::rgb8(186, 40, 52)
-        }
-    }
-
-    /// The colour of the Y axis in gizmos and vector fields.
-    pub fn axis_y(&self) -> Color {
-        if self.is_dark() {
-            Color::rgb8(122, 201, 90)
-        } else {
-            Color::rgb8(46, 125, 30)
         }
     }
 
@@ -782,36 +560,8 @@ impl Theme {
             title,
             icon: ensure_contrast(towards(text, surface, 0.45), surface, 3.0),
             accent: towards(surface, text, 0.3),
-            hairline: self.hairline(),
+            hairline: self.line(),
         }
-    }
-
-    pub fn text_faint(&self) -> Color {
-        let bg = opaque_over_black(self.surface);
-        let muted_opaque = composite(self.muted, bg);
-        towards(muted_opaque, bg, 0.28).with_alpha(1.0)
-    }
-
-    /// High-contrast accent ink (`>= 6:1` against `surface` when possible) for text/icons on neutral grounds.
-    pub fn accent_text(&self) -> Color {
-        let ground = opaque_over_black(self.surface);
-        let base = self.accent.with_alpha(1.0);
-        if contrast_ratio(base, ground) >= 6.0 {
-            return base;
-        }
-        let target = if self.is_dark() { Color::WHITE } else { Color::BLACK };
-        for step in 1..=20 {
-            let candidate = towards(base, target, step as f32 * 0.05);
-            if contrast_ratio(candidate, ground) >= 6.0 {
-                return candidate;
-            }
-        }
-        target
-    }
-
-    /// Soft tinted accent fill for toggled toolbar buttons and active pills.
-    pub fn accent_tint(&self) -> Color {
-        self.accent.with_alpha(0.16)
     }
 
     /// A number that is another whenever any color of the theme is, for the keys of what was
@@ -942,85 +692,12 @@ impl Theme {
             .unwrap_or(Color::rgba(0.0, 0.0, 0.0, 0.35))
     }
 
-    /// A secondary/muted text color that still reads on `surface`.
-    pub fn readable_muted(&self) -> Color {
-        // Keep the theme's muted hue/alpha intent but enforce a floor on the
-        // actual surface so "quiet" text doesn't become illegible.
-        let candidate = composite(self.muted, self.surface);
-        let surface = opaque_over_black(self.surface);
-        if contrast_ratio(candidate, surface) >= QUIET_CONTRAST {
-            self.muted
-        } else {
-            // Blend text toward surface until we hit quiet contrast from above,
-            // returning an opaque sRGB color so linear-space targets don't wash it out.
-            let mut best = composite(self.muted, self.surface);
-            let mut t = 0.0f32;
-            while t <= 1.0 {
-                let c = composite(
-                    towards(self.text.with_alpha(1.0), surface, t)
-                        .with_alpha(self.muted.a.max(0.75)),
-                    self.surface,
-                );
-                if contrast_ratio(c, surface) >= QUIET_CONTRAST {
-                    best = c;
-                }
-                t += 0.02;
-            }
-            best
-        }
-    }
-
-    /// The color to use for text/icons placed on the accent fill.
-    ///
-    /// For skinned themes (which populate `bar_text`), matches C# `UIPalette.OnAccent`:
-    /// picks whichever of `bar_text` and `text` contrasts more, falling back to opaque
-    /// `surface` only when neither reaches [`READABLE_CONTRAST`] and `surface` beats `best`.
-    /// For unskinned themes, picks the highest-contrast ink among `on_accent`, `text`,
-    /// white, and dark ink.
+    /// The ink on the accent: the one the theme writes where it reads, else the one that reads best.
+    #[must_use]
     pub fn on_accent_for(&self) -> Color {
         let accent = opaque_over_black(self.accent);
-        if self.metrics.colors.bar_text.is_some() {
-            let bar = self.bar_text();
-            let best = if contrast_ratio(bar, accent) >= contrast_ratio(self.text, accent) {
-                bar
-            } else {
-                self.text
-            };
-            let panel = opaque_over_black(self.surface);
-            let best_ratio = contrast_ratio(composite(best, accent), accent);
-            return if best_ratio < READABLE_CONTRAST && contrast_ratio(panel, accent) > best_ratio {
-                panel
-            } else {
-                best.with_alpha(1.0)
-            };
-        }
-        let candidates = [
-            self.on_accent,
-            self.text,
-            Color::WHITE,
-            Color::rgb8(16, 20, 28),
-        ];
-        let mut best = self.on_accent;
-        let mut best_ratio = contrast_ratio(composite(self.on_accent, self.accent), accent);
-        for c in candidates {
-            let r = contrast_ratio(composite(c, self.accent), accent);
-            if r > best_ratio {
-                best = c;
-                best_ratio = r;
-            }
-        }
-        if best_ratio < READABLE_CONTRAST {
-            // Prefer the ink that reads best; this covers mid accents.
-            let dark = Color::rgb8(16, 20, 28);
-            let light = Color::WHITE;
-            if contrast_ratio(light, accent) >= contrast_ratio(dark, accent) {
-                light
-            } else {
-                dark
-            }
-        } else {
-            best.with_alpha(1.0)
-        }
+        let own = composite(self.on_accent, accent);
+        if contrast_ratio(own, accent) >= READABLE_CONTRAST { own } else { ink_on(accent) }
     }
 
     /// Apply user overrides, returning a new theme with derived fields refreshed
@@ -1050,9 +727,10 @@ impl Theme {
         }
     }
 
-    /// A field/input background derived from the theme background.
+    /// What something is typed or chosen in, and the track of a slider. It lies a little deeper than a panel.
+    #[must_use]
     pub fn field(&self) -> Color {
-        towards(self.background, self.surface, 0.35)
+        towards(self.window().with_alpha(1.0), self.surface.with_alpha(1.0), 0.35).with_alpha(self.surface.a)
     }
 }
 
@@ -1275,7 +953,7 @@ impl Tokens {
             // The raised colour with the strong edge, what a popup floats on. Nothing shines through it.
             SurfaceRole::Overlay => SurfaceRecipe {
                 fill: t.elevated.with_alpha(1.0),
-                border: t.hairline_strong(),
+                border: t.line(),
             },
             SurfaceRole::Field => SurfaceRecipe {
                 fill: t.field(),
@@ -1354,11 +1032,11 @@ impl Tokens {
             },
             SurfaceRole::Menu => SurfaceRecipe {
                 fill: t.elevated.with_alpha(1.0),
-                border: t.hairline_strong(),
+                border: t.line(),
             },
             SurfaceRole::Tooltip => SurfaceRecipe {
                 fill: t.elevated.with_alpha(1.0),
-                border: t.hairline(),
+                border: t.line(),
             },
             SurfaceRole::ScrollTrack => SurfaceRecipe {
                 fill: Color::TRANSPARENT,
@@ -1435,7 +1113,7 @@ impl Tokens {
         match role {
             InkRole::Default | InkRole::Primary => t.text,
             InkRole::Secondary => towards(t.text, t.surface, if t.is_dark() { 0.20 } else { 0.24 }),
-            InkRole::Muted => t.readable_muted(),
+            InkRole::Muted => t.quiet(),
             InkRole::Accent => t.link(),
             InkRole::Success => t.tone(Tone::Success),
             InkRole::Warning => t.tone(Tone::Warning),
@@ -1460,7 +1138,7 @@ impl Tokens {
             let ink = match tone {
                 Tone::Accent => t.on_accent_for(),
                 Tone::Neutral => t.text,
-                _ => pick_readable_ink(base, t),
+                _ => ink_on(base),
             };
             ToneRecipe {
                 fill: base,
@@ -1508,22 +1186,6 @@ fn stronger_border(theme: &Theme) -> Color {
     }
 }
 
-fn pick_readable_ink(fill: Color, theme: &Theme) -> Color {
-    let bg = opaque_over_black(fill);
-    let white = Color::WHITE;
-    let dark = Color::rgb8(16, 20, 28);
-    let on_accent = theme.on_accent_for();
-    let mut best = white;
-    let mut best_r = contrast_ratio(white, bg);
-    for c in [dark, on_accent, theme.text] {
-        let r = contrast_ratio(c, bg);
-        if r > best_r {
-            best = c;
-            best_r = r;
-        }
-    }
-    best
-}
 /// User overrides applied on top of a base [`Theme`].
 ///
 /// Any field set to `Some` replaces the corresponding theme color. This is the
@@ -1731,18 +1393,6 @@ pub fn ensure_contrast(color: Color, background: Color, target: f32) -> Color {
     best
 }
 
-/// Pick white or dark ink for readability on `fill`.
-pub fn pick_ink(fill: Color) -> Color {
-    let bg = opaque_over_black(fill);
-    let white = Color::WHITE;
-    let dark = Color::rgb8(16, 20, 28);
-    if contrast_ratio(white, bg) >= contrast_ratio(dark, bg) {
-        white
-    } else {
-        dark
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1823,8 +1473,8 @@ mod tests {
     fn muted_text_meets_quiet_contrast() {
         let dark = Theme::dark();
         let light = Theme::light();
-        let dm = composite(dark.readable_muted(), dark.surface);
-        let lm = composite(light.readable_muted(), light.surface);
+        let dm = composite(dark.quiet(), dark.surface);
+        let lm = composite(light.quiet(), light.surface);
         assert_contrast_at_least(
             dm,
             opaque_over_black(dark.surface),
@@ -1878,24 +1528,20 @@ mod tests {
     }
 
     #[test]
-    fn on_accent_picks_dark_ink_for_mid_accent() {
-        let t = Theme::dark().with_accent(Color::rgb8(255, 166, 77)); // orange
-        let on = t.on_accent_for();
-        let r_white = contrast_ratio(Color::WHITE, t.accent);
-        let r_dark = contrast_ratio(Color::rgb8(16, 20, 28), t.accent);
-        // Should pick the better one (dark on orange).
-        let picked = contrast_ratio(on, t.accent);
-        assert!(
-            picked >= r_white.min(r_dark),
-            "picked should be competitive"
-        );
-        assert!(
-            picked >= 3.0,
-            "on_accent on orange should be readable: {picked}"
-        );
-        // For this orange, dark should win.
-        assert!(r_dark > r_white, "sanity: dark should beat white on orange");
-        assert_eq!(on, Color::rgb8(16, 20, 28));
+    fn the_ink_on_an_accent_is_the_themes_own_where_it_reads_and_the_better_one_elsewhere() {
+        // On this orange white has 1.9 to 1.
+        let orange = Theme::dark().with_accent(Color::rgb8(255, 166, 77));
+        assert_contrast_at_least(orange.on_accent_for(), orange.accent, 7.0, "on orange");
+
+        // White has 4.0 to 1 on this blue, a touch too little to read a small text, and dark has more.
+        let mut blue = Theme::dark().with_accent(Color::rgb8(0, 122, 255));
+        blue.on_accent = Color::WHITE;
+        assert_contrast_at_least(blue.on_accent_for(), blue.accent, READABLE_CONTRAST, "on blue");
+
+        let own = Color::rgb8(240, 250, 255);
+        let mut deep = Theme::dark().with_accent(Color::rgb8(20, 60, 140));
+        deep.on_accent = own;
+        assert_eq!(deep.on_accent_for(), own, "what the theme writes stays where it reads");
     }
 
     #[test]
@@ -2016,16 +1662,18 @@ mod tests {
     }
 
     #[test]
-    fn pick_ink_prefers_white_on_dark_fill() {
-        assert_eq!(pick_ink(Color::rgb8(20, 20, 20)), Color::WHITE);
-        assert_eq!(
-            pick_ink(Color::rgb8(240, 240, 240)),
-            Color::rgb8(16, 20, 28)
-        );
+    fn the_ink_on_a_fill_is_white_or_nearly_black_whichever_reads() {
+        assert_eq!(ink_on(Color::rgb8(20, 20, 20)), Color::WHITE);
+        let light = Color::rgb8(240, 240, 240);
+        assert_contrast_at_least(ink_on(light), light, 7.0, "on light");
+        for hue in 0..36 {
+            let fill = Color::from_hsva(hue as f32 * 10.0, 0.8, 0.8, 1.0);
+            assert_contrast_at_least(ink_on(fill), fill, READABLE_CONTRAST, &format!("on hue {hue}0"));
+        }
     }
 
     #[test]
-    fn depth_ladder_derives_dynamically_from_active_theme() {
+    fn the_grounds_of_a_theme_follow_each_other_in_its_own_hue() {
         let acrylic = Theme {
             background: Color::rgb8(0x1A, 0x20, 0x29),
             surface: Color::rgb8(0x21, 0x28, 0x32),
@@ -2033,51 +1681,30 @@ mod tests {
             ..Theme::dark()
         };
         for theme in [Theme::dark(), Theme::solstice_dark(), acrylic] {
-            assert_eq!(theme.ground(), theme.canvas());
-            let surf_lum = relative_luminance(theme.surface);
-            let sunken_lum = relative_luminance(theme.sunken());
-            let float_lum = relative_luminance(theme.floating());
-            let raised_lum = relative_luminance(theme.raised());
-            assert!(sunken_lum < surf_lum, "sunken must be darker than surface");
-            assert!(sunken_lum < float_lum, "sunken must be darker than floating");
-            assert!(float_lum > surf_lum, "floating must be lighter than surface");
-            assert!(raised_lum > surf_lum, "raised must be lighter than surface");
-            assert!(
-                contrast_ratio(theme.raised(), theme.surface) >= 1.38,
-                "raised vs surface contrast was {}",
-                contrast_ratio(theme.raised(), theme.surface)
-            );
-            assert!(
-                contrast_ratio(ensure_contrast(theme.text, theme.raised(), 7.5), theme.raised())
-                    >= 7.5
-            );
+            let grounds = [theme.window(), theme.field(), theme.panel(), theme.card(), theme.filled(), theme.filled_over()];
+            for pair in grounds.windows(2) {
+                let [below, above] = [pair[0], pair[1]].map(relative_luminance);
+                assert!(below < above, "each is brighter than the one below it, {grounds:?}");
+            }
+            assert!(contrast_ratio(theme.filled(), theme.surface) >= 1.2, "a filled button stands out of its panel");
         }
-        // Cool slate-navy Acrylic must not leak Solstice plum hue into depth ladder.
-        let a_sunken = acrylic.sunken();
-        assert!(a_sunken.b > a_sunken.r, "acrylic sunken must preserve cool blue hue");
-        let a_float = acrylic.floating();
-        assert!(a_float.b > a_float.r, "acrylic floating must preserve cool blue hue");
-        let a_raised = acrylic.raised();
-        assert!(a_raised.b > a_raised.r, "acrylic raised must preserve cool blue hue");
-
-        for light in [Theme::light(), Theme::solstice_light()] {
-            assert_eq!(light.ground(), light.canvas());
-            assert!(relative_luminance(light.sunken()) < relative_luminance(light.surface));
-            assert!(relative_luminance(light.raised()) >= relative_luminance(light.surface));
-            assert!(relative_luminance(light.floating()) >= relative_luminance(light.surface));
+        for ground in [acrylic.field(), acrylic.card(), acrylic.filled()] {
+            assert!(ground.b > ground.r, "a cool theme has no warm ground, {ground:?}");
         }
-
-        // Translucent Acrylic alphas must survive the depth ladder.
+        // On paper nothing is brighter than the paper, so what stands out is darker.
+        for theme in [Theme::light(), Theme::solstice_light()] {
+            for ground in [theme.window(), theme.field(), theme.card(), theme.filled()] {
+                assert!(relative_luminance(ground) < relative_luminance(theme.surface));
+            }
+        }
+        // What is seen through stays so, and what opens over text never is.
         let translucent = Theme {
-            background: Color::rgb8(0x1A, 0x20, 0x29).with_alpha(0.35),
-            surface: Color::rgb8(0x21, 0x28, 0x32).with_alpha(0.62),
-            elevated: Color::rgb8(0x30, 0x39, 0x49).with_alpha(0.84),
-            ..Theme::dark()
+            background: acrylic.background.with_alpha(0.35),
+            surface: acrylic.surface.with_alpha(0.62),
+            ..acrylic
         };
-        assert!((translucent.canvas().a - 0.35).abs() < 1e-5);
-        assert!((translucent.ground().a - 0.35).abs() < 1e-5);
-        assert!((translucent.sunken().a - 0.62).abs() < 1e-5);
-        assert!((translucent.raised().a - 0.62).abs() < 1e-5);
-        assert!((translucent.floating().a - 0.84).abs() < 1e-5);
+        assert!((translucent.window().a - 0.35).abs() < 1e-5);
+        assert!((translucent.field().a - 0.62).abs() < 1e-5);
+        assert_eq!((translucent.popup().a, translucent.filled().a), (1.0, 1.0));
     }
 }

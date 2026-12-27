@@ -84,7 +84,7 @@ impl CodeEditor {
         };
         if to.column >= start && (to.column < end || last && to.column == end) {
             let x = row.x_at(to.column, self.affinity(to));
-            canvas.fill_rect(Rect::new(x - 1.0, y, 2.0, row_h), theme.text.with_alpha(0.8));
+            canvas.fill_rect(Rect::new(x - 1.0, y, 2.0, row_h), theme.ink().with_alpha(0.8));
         }
     }
 }

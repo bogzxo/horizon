@@ -80,7 +80,8 @@ pub use hotkey::{
     HotKey, HotKeyBackend, HotKeyCode, HotKeyId, HotKeyModifiers, HotKeyParseError, HotKeyPresses,
     HotKeys, PlatformHotKeys,
 };
-pub use icon::{WindowIconSource, WindowIconStatus, window_icon_support};
+pub(crate) use icon::SharedIcon;
+pub use icon::{WindowIconSource, WindowIconStatus, icon_frame, window_icon_support};
 pub use paths::{FileAccessRetry, HostOs, PathRoots, PlatformPaths};
 pub use persistence::{BoundsStore, decode_bounds, encode_bounds};
 pub use power::{
@@ -258,6 +259,7 @@ pub struct DesktopServices {
     document_edited: bool,
     represented_file: Option<PathBuf>,
     window_icon: Mutex<WindowIconStatus>,
+    pub(crate) icon: SharedIcon,
     min_window_size: Option<[u32; 2]>,
     window_maximized: bool,
     window_fullscreen: bool,
@@ -282,6 +284,7 @@ impl DesktopServices {
     /// Creates desktop services and optionally opts into `horizon_ui::platform` appearance/dialogs.
     #[must_use]
     pub fn new(config: DesktopConfig, wake: Option<WakeHandle>) -> Self {
+        let icon = SharedIcon::new(config.window_icon.clone());
         let mut ui_bridge = DesktopUiBridge::new();
         if config.enable_system_appearance {
             ui_bridge.register_system_appearance();
@@ -320,6 +323,7 @@ impl DesktopServices {
             document_edited: false,
             represented_file: None,
             window_icon: Mutex::new(WindowIconStatus::NotRequested),
+            icon,
             min_window_size,
             window_maximized: false,
             window_fullscreen: false,
@@ -519,14 +523,12 @@ impl DesktopServices {
                 .with_fullsize_content_view(true)
                 .with_title_hidden(true);
         }
-        if let Some(source) = &self.config.window_icon {
-            let (next, status) = icon::apply_to_attributes(attrs, source);
-            attrs = next;
-            *self
-                .window_icon
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = status;
-        }
+        let (next, status) = self.icon.dress(attrs);
+        attrs = next;
+        *self
+            .window_icon
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = status;
         if let Some([w, h]) = self.min_window_size {
             attrs = attrs.with_min_inner_size(LogicalSize::new(f64::from(w), f64::from(h)));
         }
@@ -561,6 +563,7 @@ impl DesktopServices {
             let _ = self.bounds.restore_bounds(window, bounds);
         }
         self.refresh_window_metrics(window);
+        self.icon.fit(window);
         if let Some(theme) = window.theme() {
             let prefs = self.ui_bridge.on_theme_changed(theme);
             self.backdrop.set_appearance(prefs);
@@ -696,6 +699,7 @@ impl DesktopServices {
                 .handle_scale_factor_changed(window, scale_factor, writer);
         }
         self.refresh_window_metrics(window);
+        self.icon.fit(window);
         let current_bounds = self.bounds.capture_from_window(window);
         self.events
             .push_back(DesktopEvent::BoundsChanged(current_bounds));
@@ -971,6 +975,7 @@ impl DesktopServices {
                     }
                     _ => {}
                 }
+                *self.icon.get() = source;
                 *self
                     .window_icon
                     .lock()
