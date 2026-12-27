@@ -5,6 +5,9 @@
 //! program back the faces may add [`FrameTime::more_ms`] to a frame, and the one of both that would wait for the other may fill that time
 //! too. With one they take what is left until the next refresh, where they cost nothing that anybody sees, and no more than that, because a
 //! frame that misses a refresh is shown for twice as long.
+//!
+//! That goes for the first round, in which every probe gets some light. In the rounds after it a frame has at most four times the usual
+//! number of faces, see `faces_now` in work.rs, so a fast computer has time left over then.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -276,6 +279,55 @@ mod tests {
         let slow = Computer { face: [0.65, 0.45], other: [5.0, 20.0] };
         let (faces, _) = slow.draw(&mut Pace::default(), 20, 1e3 / 60.0);
         assert_eq!(faces, 18);
+    }
+
+    /// The faces of each frame of a first round, and what the frame took with them, on a computer whose processor needs so many
+    /// milliseconds for a face, frame by frame. The GPU takes a third less.
+    fn first_round(face: &[f32], refresh_ms: f32) -> Vec<(u32, f32)> {
+        const USUAL: u32 = 6;
+        const OTHER: [f32; 2] = [2.0, 1.0];
+        let mut pace = Pace::default();
+        let frame = |&face: &f32| {
+            pace.expect(FrameTime { more_ms: 3.5, refresh_ms, busy_ms: OTHER[0] + pace.spent });
+            // As in `faces_now`, which has four times the usual number where nobody goes by the time.
+            let faces = pace.fits(USUAL, true).unwrap_or(USUAL * 4);
+            pace.spent = face * faces as f32;
+            pace.faces[0].note(face);
+            pace.faces[1].note(face / 1.5);
+            pace.others[1].note(OTHER[1]);
+            (faces, OTHER[0] + pace.spent)
+        };
+        face.iter().map(frame).collect()
+    }
+
+    /// Milliseconds for a face, frame by frame. What it took on Vulkan and on DX12 when nothing else ran, more than that, and last a
+    /// computer on which something else begins and ends.
+    fn computers() -> Vec<Vec<f32>> {
+        let jumps = [0.3, 8.5, 0.3, 1.2, 0.6, 8.5, 2.4, 0.3].map(|face| [face; 30]).concat();
+        let mut all = [0.16, 0.3, 0.6, 1.2].map(|face| vec![face; 100]).to_vec();
+        all.push(jumps);
+        all
+    }
+
+    #[test]
+    fn a_display_of_60_hz_brings_half_as_many_faces_again() {
+        for face in computers() {
+            let [without, with] = [0.0, 1e3 / 60.0].map(|refresh_ms| first_round(&face, refresh_ms).iter().map(|(faces, _)| faces).sum::<u32>());
+            assert!(with * 2 > without * 3, "{with} faces with a display of 60 images a second, {without} without, {} ms for the first", face[0]);
+        }
+    }
+
+    #[test]
+    fn no_frame_of_a_first_round_goes_over_its_time() {
+        for (refresh_ms, may) in [(0.0, 2.0 + 3.5 * EARLY), (1e3 / 60.0, 1e3 / 60.0 * FILLED)] {
+            for face in computers() {
+                for (frame, (faces, took)) in first_round(&face, refresh_ms).into_iter().enumerate() {
+                    // That a face takes longer now is known once two of them did. And one is always drawn, or there would never be light.
+                    let is_new = frame < 2 || face[frame] > face[frame - 1].min(face[frame - 2]);
+                    assert!(is_new || faces == 1 || took <= may + 1e-3, "frame {frame}: {faces} faces of {} ms took {took} of {may} ms", face[frame]);
+                }
+            }
+        }
     }
 
     #[test]
