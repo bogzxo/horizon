@@ -131,22 +131,41 @@ fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     return most * smoothstep(0.25, 1.2, fast);
 }
 
-/// How much of the river is white here, from 0 to 1. Foam lies in streaks that go with the water.
+/// The most metres a second that foam is carried along with. Below a fall the water slows down so much within a few metres that a pattern
+/// which went with it would be drawn out into long strokes.
+const FOAM_CARRIED = 2.2;
+
+/// How much of the river is white here, from 0 to 1. Foam lies in patches with holes. Where there is less of it the holes grow, until
+/// only a net of threads is left.
 fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     let white = max(r.white, 0.8 * wake_at(w, r, p, wide));
     if white <= 0.02 { return 0.0; }
-    var streaks = 0.0;
+    // Foam holds together, so the slow water at the bank holds it back less than the rest.
+    let carried = clamp(r.fast, -FOAM_CARRIED, FOAM_CARRIED) * (1.0 - 0.5 * r.bank * r.bank);
+    var patches = 0.0;
+    var holes = 0.0;
     var evens = 0.0;
     for (var i = 0u; i < 2u; i++) {
         let at = fract(w.drifts.x + 0.5 * f32(i));
         let share = 1.0 - abs(2.0 * at - 1.0);
         let jump = fract(select(w.drifts.z, w.drifts.y, i == 0u) * vec2<f32>(0.754878, 0.569840));
-        let with_it = vec2<f32>((r.gone - r.speed * (at - 0.5) * PERIOD) * 0.45, r.aside);
-        let large = textureSampleLevel(wave_tables, around_and_around, with_it / 1.9 + jump, w.table, log2(max(wide * POINTS / 1.9, 1.0))).y;
-        let small = textureSampleLevel(wave_tables, around_and_around, turned(with_it, TURN_2) / 0.53 + jump.yx, w.table, log2(max(wide * POINTS / 0.53, 1.0))).y;
-        streaks += (large + 0.8 * small) * share;
+        let with_it = vec2<f32>((r.gone - carried * (at - 0.5) * PERIOD) * 0.8, r.aside);
+        patches += foam_at(w, with_it, 2.7, jump, wide) * share;
+        holes += (foam_at(w, turned(with_it, TURN_1), 1.15, jump.yx, wide) + 0.6 * foam_at(w, turned(with_it, TURN_2), 0.41, jump, wide)) * share;
         evens += share * share;
     }
-    streaks = streaks / (max(w.highest, 1.0e-3) * sqrt(evens));
-    return smoothstep(0.35, 0.9, white + streaks * 0.55 * smoothstep(0.0, 0.3, white));
+    let even = 1.0 / sqrt(evens);
+    // How much of the water is under foam around here. The middle of a patch has the most.
+    // Little of it is gone sooner than much of it, so it thins out within a few metres of the foot of a fall.
+    let covered = clamp(white * sqrt(white) * (1.0 + 0.9 * patches * even * (1.0 - 0.6 * white)), 0.0, 1.0);
+    // 1 on the threads and 0 in the middle of a hole, and about as often one value as another.
+    let thread = 1.0 - tanh(abs(holes) * even * 2.1);
+    let torn = smoothstep(-0.16, 0.16, thread - (1.0 - covered)) * smoothstep(0.02, 0.12, covered);
+    // From afar one sees no holes, but how much there is.
+    return mix(torn, covered * covered, smoothstep(0.08, 0.4, wide));
+}
+
+/// A pattern of foam, `metres` large, about from -1 to 1 and mostly small.
+fn foam_at(w: Water, place: vec2<f32>, metres: f32, jump: vec2<f32>, wide: f32) -> f32 {
+    return textureSampleLevel(wave_tables, around_and_around, place / metres + jump, w.table, log2(max(wide * POINTS / metres, 1.0))).y / max(w.highest, 1.0e-3);
 }
