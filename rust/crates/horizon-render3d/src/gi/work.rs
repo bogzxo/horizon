@@ -582,6 +582,17 @@ impl Tools {
     }
 }
 
+/// How far the probes are that light what the views show, while the first light is found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InSight {
+    /// Some of them haven't begun.
+    Begins,
+    /// All have begun and go on nearly to the end, and nobody else begins.
+    GoesOn,
+    /// It is the turn of those that nobody sees.
+    Done,
+}
+
 pub struct Work {
     capture: Capture,
     /// By place in `PASSES`, from `LIGHT` on.
@@ -714,6 +725,7 @@ pub struct Work {
     /// The faces of this frame go by their time.
     paced: bool,
     pub in_view: InView,
+    in_sight: InSight,
     /// When somebody first saw the scene without a cover, as far as its faces go by their time.
     shown: Option<Instant>,
 }
@@ -843,6 +855,7 @@ impl Work {
             found: false,
             paced: false,
             in_view: InView::default(),
+            in_sight: InSight::Begins,
             shown: None,
         }
     }
@@ -885,12 +898,15 @@ impl Work {
 
     /// How many rounds a probe with light keeps for later. The ones around the camera begin with some of them, because light
     /// that has gone to and fro only once is half as bright as it gets in a room with bright walls. All others have two, because until
-    /// then their places show an estimate, and wait with the rest until nobody is dark. Behind a cover it matters more that no wall is
+    /// then their places show an estimate, and wait with the rest until nobody is dark. When all that light what the views show have
+    /// theirs they go on nearly to the end, ahead of those that nobody sees. Behind a cover it matters more that no wall is
     /// black when it comes off, so there the second ones come when all that the camera may see has had its first.
     fn begins(&self) -> u8 {
         let [first, later] = LONGEST_ROUNDS;
         match (self.first_group, self.covered) {
             _ if !self.starting => 0,
+            // The last one is for all together, see [`NearFirst`].
+            _ if self.in_sight == InSight::GoesOn && self.seen_rounds < first => 1,
             _ if self.first_few || self.covered && self.more_inside => ROUNDS,
             (false, false) if self.seen_rounds < first => ROUNDS - FIRST_ROUNDS,
             (_, true) | (true, _) if self.seen_rounds < later => ROUNDS - 2,
@@ -1961,9 +1977,20 @@ impl Work {
                 waiting.push((covered, turn, away_from(eye, ahead, place) * hidden, index));
             }
         }
+        // What is in view gets nearly all of its light, and then those have their turn that nobody sees.
+        let has_wanted = waiting.iter().any(|(.., index)| is_wanted(&self.probes, *index));
+        self.in_sight = match self.in_sight {
+            _ if !begun || has_wanted || marks.is_none() || self.covered => InSight::Begins,
+            InSight::Begins => InSight::GoesOn,
+            InSight::GoesOn | InSight::Done => InSight::Done,
+        };
+        if self.in_sight == InSight::GoesOn {
+            self.seen_rounds = 0;
+            return;
+        }
         // The second round of those that began behind the cover, before anybody whom the camera can't see.
         let more_inside = !begun
-            || waiting.iter().any(|(.., index)| is_wanted(&self.probes, *index))
+            || has_wanted
             || !(0..self.probes.len() as u32).any(|index| is_wanted(&self.probes, index));
         self.seen_rounds = 0;
         if self.covered && std::mem::replace(&mut self.more_inside, more_inside) && !more_inside {
