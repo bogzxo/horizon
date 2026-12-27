@@ -349,9 +349,10 @@ struct Patience {
     most: u32,
     /// Seconds in which none of those that were missing could come.
     stuck: f32,
-    /// The error of the last frame in pixels, for how many seconds it is still taken to fall, and how long the cover has stayed for that.
+    /// The error of the last frame in pixels, the frames and seconds since it changed if it ever has, and how long the cover has stayed
+    /// for that.
     error: f32,
-    falls: f32,
+    still: Option<(u32, f32)>,
     finer: f32,
 }
 
@@ -378,8 +379,9 @@ impl Patience {
     /// Seconds that a cover stays at most for a finer level, and what a frame counts of them. On a busy computer that is 60 frames.
     const LONGEST_FINER: f32 = 3.0;
     const FINER_FRAME: f32 = 0.05;
-    /// Seconds without a smaller error after which it stays as it is.
-    const FALLS: f32 = 0.25;
+    /// Frames and seconds without another error after which it stays as it is. When the memory has room again the renderer first makes
+    /// sure that nothing is missing any more, for some 36 frames, and only then draws finer.
+    const STILL: (u32, f32) = (48, 0.25);
     /// How many times the error that the settings ask for nobody sees any more.
     const FINE: f32 = 1.5;
 
@@ -387,10 +389,14 @@ impl Patience {
     /// memory or the lists of the renderer. Then nothing is missing at that level, and plants would be seen as cubes that shrink. A scene
     /// that stays coarser, because its triangle budget or the memory asks for it, isn't waited for. `asked` is the error of the settings.
     fn gets_finer(&mut self, stats: &Stats3D, asked: f32, elapsed: f32) -> bool {
-        let falls = stats.error_px < self.error * 0.9995;
-        self.falls = if falls { Self::FALLS } else { (self.falls - elapsed.min(Self::FRAME)).max(0.0) };
-        self.error = stats.error_px;
-        let is = self.falls > 0.0 && stats.error_px > asked * Self::FINE && self.finer < Self::LONGEST_FINER;
+        let before = std::mem::replace(&mut self.error, stats.error_px);
+        if before > 0.0 && (stats.error_px - before).abs() > before * 0.0005 {
+            self.still = Some((0, 0.0));
+        } else if let Some((frames, seconds)) = &mut self.still {
+            (*frames, *seconds) = (*frames + 1, *seconds + elapsed);
+        }
+        let changes = self.still.is_some_and(|(frames, seconds)| frames < Self::STILL.0 || seconds < Self::STILL.1);
+        let is = changes && stats.error_px > asked * Self::FINE && self.finer < Self::LONGEST_FINER;
         self.finer += if is { elapsed.min(Self::FINER_FRAME) } else { 0.0 };
         is
     }
@@ -1044,6 +1050,12 @@ mod tests {
         // The memory was short, and now the error falls from eight pixels to one.
         let falls = seconds(0.016, &|i| (8.0 * 0.98f32.powi(i)).max(1.0));
         assert!((1.2..1.5).contains(&falls), "{falls}");
+        // First it rises, stays there for as long as the renderer waits, and then it falls.
+        let rises = seconds(0.004, &|i| if i < 60 { 1.05f32.powi(i.min(30)) } else { (4.32 * 0.98f32.powi(i - 66)).clamp(1.0, 4.32) });
+        assert!((0.4..0.5).contains(&rises), "{rises}");
+        // One that has risen and stays there is waited for as long as it could still fall.
+        let stays = seconds(0.016, &|i| 1.05f32.powi(i.min(30)));
+        assert!((0.9..1.2).contains(&stays), "{stays}");
         // With few frames a second it is as many frames, and an error that falls for half a minute isn't waited for.
         let busy = seconds(0.2, &|i| (8.0 * 0.95f32.powi(i)).max(1.0));
         assert!((6.0..7.0).contains(&busy), "{busy}");
