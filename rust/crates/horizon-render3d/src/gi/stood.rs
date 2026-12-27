@@ -21,6 +21,9 @@ const BALLS_OF_A_FILE: usize = 4096;
 const RESTLESS: u32 = 120;
 /// Frames that it stands still before they look at it again.
 const REST: u32 = 30;
+/// A thing that never stands still goes somewhere as long as it gets a tenth of its radius away from where it was within so many frames.
+/// Otherwise it turns or shakes in its place.
+const GOES: (f32, u32) = (0.1, 60);
 /// How often in a row a thing may go far in one frame until the light beside it takes its turns again.
 const FAR: u32 = 8;
 
@@ -122,6 +125,9 @@ struct Mover {
     still: u32,
     /// Where it was when the probes last heard of it.
     told: Option<Ball>,
+    /// Where it was when it last got away from its place, and the frames since, see [`GOES`].
+    left: Vec3,
+    stays: u32,
 }
 
 /// All instances of a world, by their place in it.
@@ -156,6 +162,12 @@ impl Stood {
     /// drawn for that.
     pub fn comes_to_rest(&self) -> bool {
         self.movers.values().any(|mover| mover.moved > RESTLESS && mover.still > 0)
+    }
+
+    /// Where things are that the probes have left alone because they never stand still, and which of them go somewhere.
+    pub fn restless(&self) -> Vec<(Ball, bool)> {
+        let restless = self.movers.iter().filter(|(_, mover)| mover.moved > RESTLESS);
+        restless.filter_map(|(at, mover)| Some((self.things.get(*at)?.ball?, mover.stays < GOES.1))).collect()
     }
 
     /// Where things are that moved a moment ago or still do, and where the probes last heard of them.
@@ -237,7 +249,8 @@ impl Stood {
             let same = now.iter_mut().filter(|thing| thing.mesh == old.mesh);
             if let Some(thing) = same.min_by(|a, b| far(a).total_cmp(&far(b))) {
                 thing.restless = 1;
-                let restless = Mover { moved: RESTLESS + 1, still: 0, told: Some(old.ball()) };
+                let ball = old.ball();
+                let restless = Mover { moved: RESTLESS + 1, still: 0, told: Some(ball), left: ball.center, stays: GOES.1 };
                 self.movers.entry(thing.instance as usize).or_insert(restless).moved = RESTLESS + 1;
             }
         }
@@ -253,7 +266,7 @@ impl Stood {
         balls.extend(self.things.drain(count.min(self.things.len())..).filter_map(|thing| thing.ball));
         self.jumped.extend(&balls);
         balls.extend(self.movers.split_off(&count).into_values().filter_map(|mover| mover.told));
-        self.movers.values_mut().for_each(|mover| mover.still += 1);
+        self.movers.values_mut().for_each(|mover| (mover.still, mover.stays) = (mover.still + 1, mover.stays.saturating_add(1)));
         self.things.resize(count, Thing { ball: None, look: 0 });
         for at in if tells { &world.moved[..] } else { &whole[..] }.iter().flat_map(|range| range.start as usize..(range.end as usize).min(count)) {
             let now = Thing::of(&world.instances[at], world, shapes);
@@ -261,8 +274,13 @@ impl Stood {
             if before == now {
                 continue;
             }
-            let mover = self.movers.entry(at).or_insert(Mover { moved: 0, still: 0, told: before.ball });
+            let center = |thing: &Thing| thing.ball.map_or(Vec3::ZERO, |ball| ball.center);
+            let new = Mover { moved: 0, still: 0, told: before.ball, left: center(&before), stays: 0 };
+            let mover = self.movers.entry(at).or_insert(new);
             (mover.moved, mover.still) = (mover.moved + 1, 0);
+            if now.ball.is_some_and(|ball| ball.center.distance(mover.left) > ball.radius * GOES.0) {
+                (mover.left, mover.stays) = (center(&now), 0);
+            }
             let went_far = match (before.ball, now.ball) {
                 (Some(before), Some(now)) => before.center.distance(now.center) > before.radius.min(now.radius),
                 (before, now) => before.is_some() != now.is_some(),
@@ -489,6 +507,27 @@ mod tests {
         world.instances[1].world[0][3] = 40.0;
         world.moved = vec![1..2];
         assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes).len()), (vec![], 2));
+    }
+
+    #[test]
+    fn what_never_rests_says_where_it_is_and_whether_it_goes_somewhere() {
+        let (mut world, shapes, mut stood) = stage();
+        world.moved = vec![1..2];
+        let mut go = |x: f32| {
+            world.instances[1] = thing(x);
+            stood.changes(&world, &shapes, true);
+            stood.restless()
+        };
+        // The probes hear of it until then, and look for themselves.
+        let known = (0..RESTLESS).filter(|frame| !go(10.0 + *frame as f32 * 0.05).is_empty()).count();
+        assert_eq!(known, 0);
+        assert_eq!(go(20.0), [(ball(20.0), true)]);
+        // It shakes, and after a while it is clear that it won't go away.
+        let shakes = |frame: u32| 20.0 + 0.02 * (frame % 3) as f32;
+        let goes: Vec<bool> = (0..GOES.1 + 10).map(|frame| go(shakes(frame))[0].1).collect();
+        assert_eq!(goes.iter().filter(|goes| **goes).count() as u32, GOES.1 - 1);
+        assert!(!goes[goes.len() - 1]);
+        assert_eq!(go(25.0), [(ball(25.0), true)]);
     }
 
     #[test]

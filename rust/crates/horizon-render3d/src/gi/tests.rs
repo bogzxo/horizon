@@ -3335,18 +3335,24 @@ struct Shown {
     bright: usize,
 }
 
-/// A closed room in bright daylight, in which a bar begins to move to and fro as soon as the cover comes off. That is early, as on a slow
-/// computer, when only the first few probes have light. Gives every eighth frame after that.
-fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stage, Vec<Shown>) {
+/// A closed room in bright daylight with a bar near its far wall, and which of the things the bar is. Its probes stand at odd metres.
+fn room_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>) -> (Stage, usize) {
     let mut paper = noon();
-    let daylight = NOON * paper.sun.unwrap().0.y + 5_000.0 * PI;
     paper.lamps.extend(lamp);
     paper.blocks = walls(Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9), 0.6);
     paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
     paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(Vec3::new(-5.0, -0.5, -5.0), Vec3::new(5.0, 3.5, 5.0)) }];
     paper.blocks.push(block(Vec3::new(-2.2, 1.0, -3.2), Vec3::new(-1.8, 2.0, -2.8), WHITE));
-    let mut stage = paper.stage(rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
+    let stage = paper.stage(rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
     let bar = stage.world.instances.len() - 1;
+    (stage, bar)
+}
+
+/// A closed room in bright daylight, in which a bar begins to move to and fro as soon as the cover comes off. That is early, as on a slow
+/// computer, when only the first few probes have light. Gives every eighth frame after that.
+fn starts_with_a_bar(rig: &Rig, lamp: Option<(Vec3, Vec3)>, name: &str) -> (Stage, Vec<Shown>) {
+    let daylight = NOON * noon().sun.unwrap().0.y + 5_000.0 * PI;
+    let (mut stage, bar) = room_with_a_bar(rig, lamp);
     // As many as a game draws.
     stage.world.views[0].settings.light_probe_faces = 6;
     stage.world.views[0].covered = true;
@@ -3430,6 +3436,69 @@ fn a_closed_room_with_a_lamp_starts_in_its_color() {
         println!("{:6} {first:.2?} of {:.0} lux while probes have no light, {later:.2?} after that", rig.name, end.dot(LUMA));
         assert!(first.0 > 0.25 && first.1 < 1.2 && first.2 < 0.1, "{first:?}");
         assert!(later.0 > 0.8 && later.1 < 1.2 && later.2 < 0.02, "{later:?}");
+    });
+}
+
+/// A bar that never stands still shakes in the place of a probe while a lamp gets darker, so the probe is drawn from inside of the bar and
+/// switched off. The probes don't hear of such a bar, so nobody would ever look at that place again, and the wall beside it could have the light of
+/// those on the roof for good. The probe has to be back a few frames after the bar has gone, and some seconds later the room has to look as if
+/// the bar had never been there.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_probe_comes_back_when_the_thing_in_its_place_has_gone() {
+    Rig::each(module_path!(), "a_probe_comes_back_when_the_thing_in_its_place_has_gone", |rig| {
+        let lamp = (Vec3::new(1.5, 2.4, -1.0), Vec3::new(900.0, 420.0, 130.0));
+        let (mut stage, bar) = room_with_a_bar(&rig, Some(lamp));
+        stage.world.views[0].settings.light_probe_faces = 384;
+        bake(&rig, &mut stage);
+        let mut frames = 0;
+        let mut shake = |stage: &mut Stage, x: f32| {
+            frames += 1;
+            stage.world.instances[bar].world[0][3] = x + (frames % 3) as f32 * 0.01;
+            stage.world.moved = vec![bar as u32..bar as u32 + 1];
+            stage.world.epoch += 1;
+            run(&rig, stage, 1);
+        };
+        let probe = stage.passes.gi.field.as_ref().unwrap().grids[0].nearest(Vec3::new(-1.0, 1.5, -3.0)).unwrap() as usize;
+        let lit = |stage: &Stage| stage.passes.gi.work.as_ref().unwrap().give_light();
+        // Between two probes, until they hear of it no longer.
+        (0..140).for_each(|_| shake(&mut stage, -2.0));
+        while stage.passes.gi.probes_left() > 0 {
+            shake(&mut stage, -2.0);
+        }
+        let all = lit(&stage);
+        assert!(all[probe], "the probe has no light although nothing stands in its place");
+        stage.world.lights[0].color = stage.world.lights[0].color.map(|c| c * 0.4);
+        let mut inside = 0;
+        while inside < 400 && (inside < 20 || stage.passes.gi.probes_left() > 0) {
+            shake(&mut stage, -1.0);
+            inside += 1;
+        }
+        lux(&rig, &stage, "bar_inside");
+        assert!(!lit(&stage)[probe], "the bar didn't switch the probe off, so this tells nothing");
+        assert!(inside < 400, "a bar that shakes in the place of a probe keeps the probes busy");
+        let mut back = 0;
+        while back < 200 && !lit(&stage)[probe] {
+            shake(&mut stage, 2.0);
+            back += 1;
+        }
+        lux(&rig, &stage, "bar_gone");
+        // Four seconds.
+        (back..240).for_each(|_| shake(&mut stage, 2.0));
+        let (seen, others) = (lux(&rig, &stage, "bar_gone_later"), lit(&stage));
+        // The bar rests, and all of the light is found once more.
+        stage.world.moved.clear();
+        run(&rig, &mut stage, 40);
+        stage.world.lights[0].color = stage.world.lights[0].color.map(|c| c * 1.001);
+        run(&rig, &mut stage, 1);
+        bake(&rig, &mut stage);
+        let end = lux(&rig, &stage, "bar_gone_end");
+        let light: f32 = end.iter().map(|l| l.dot(LUMA)).sum();
+        let error = seen.iter().zip(&end).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
+        println!("{:6} off after {inside} frames, back after {back}, {:.2} % off the light in the end after four seconds", rig.name, error * 100.0);
+        assert!(back <= 40, "the probe was off for {back} frames after the bar had gone");
+        assert_eq!(others, all, "others are lit than before the bar came");
+        assert!(error < 0.03, "{:.2} % off the light in the end", error * 100.0);
     });
 }
 

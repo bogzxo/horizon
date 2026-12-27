@@ -135,6 +135,10 @@ const IN_DOUBT: f32 = 1.0e6;
 const _: () = assert!(60_000.0 < IN_ROOM && IN_ROOM + 60_000.0 < UNTOLD && UNTOLD + 60_000.0 < IN_DOUBT);
 /// Probes in a frame of which it is asked whether what they see of the places around them is still so, and those that say it.
 const DOUBTS: u32 = 64;
+/// Frames for which a probe with light waits at most until something has passed that stands where it is, and how many of those that
+/// were switched off by such a thing are looked at in a frame.
+const PASSES_IN: u32 = 180;
+const PASSED: usize = 64;
 const SAID: usize = 512;
 /// Probes beside something that changed that may be drawn on top of `light_probe_faces`, and the frames after which one more may.
 /// Something that moves all the time would have them drawn in every frame otherwise.
@@ -239,6 +243,9 @@ pub struct Around {
     far: Far,
 }
 
+/// How far a probe should stand from what is around it, as a part of the distance between two of them.
+const AIR: f32 = 0.2;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Verdict {
     Stays,
@@ -250,7 +257,7 @@ enum Verdict {
 /// Where a probe should stand that is `moved` from its place in a grid with this spacing.
 fn judge(around: &Around, moved: Vec3, spacing: f32, moves_left: bool) -> Verdict {
     let most = spacing * 0.45;
-    let air = spacing * 0.2;
+    let air = spacing * AIR;
     if around.backs > 0.25 {
         // Inside of something: out through the nearest of its walls, and a little away from it.
         let out = |air: f32| moved + Vec3::from(around.to_back) * (around.back + air);
@@ -356,6 +363,11 @@ struct Probe {
     /// Something beside it came, went or moved far in one frame, and it hasn't been drawn with light since. What moves a little in each
     /// frame is none of that, or the pixels around it would never take turns.
     jumped: bool,
+    /// Something that never stands still was where it is while it was drawn. If that has switched it off nobody says when the thing is
+    /// gone, so it looks for its place again as soon as it is free, see [`Work::let_pass`].
+    passed: bool,
+    /// Since which frame it waits until such a thing has passed.
+    put_off: Option<u32>,
 }
 
 /// The light that a probe without any was told, and the probe that told it.
@@ -397,6 +409,11 @@ impl Probe {
     fn look(&mut self) {
         (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
         (self.left, self.asked, self.outdated, self.answer, self.first) = (ROUNDS, false, false, None, false);
+        self.passed = false;
+    }
+    /// Whether it is off only because something that never stands still was in its place.
+    fn is_off_for_now(&self) -> bool {
+        self.passed && !self.counts && !self.looks
     }
     /// `far` is what is known of its sight, which it may have although it has no answer.
     fn progress(&self, far: Far) -> Progress {
@@ -414,6 +431,7 @@ impl Probe {
             self.doubts,
             self.holds,
             self.in_room,
+            self.is_off_for_now(),
         ];
         Progress {
             at: self.at.into(),
@@ -466,6 +484,8 @@ impl Probe {
             skips: false,
             first: false,
             jumped: false,
+            passed: is(12),
+            put_off: None,
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
@@ -672,6 +692,12 @@ pub struct Work {
     /// order of the steps. Some may have ended since. Without `is_listed` nobody knows which they are.
     open: Vec<[u32; 2]>,
     is_listed: bool,
+    /// The things that never stand still, where they are in this frame, and whether they go somewhere.
+    restless: Vec<(Ball, bool)>,
+    /// The probes that are off because of one of them. They wait here until their places are free.
+    passed: Vec<u32>,
+    /// The number of this frame.
+    frame: u32,
     /// The first group of probes has its light. The next one begins in the same frame.
     first_group: bool,
     /// The [`FIRST_FEW`] have their turn.
@@ -844,6 +870,9 @@ impl Work {
             ended: false,
             open: vec![],
             is_listed: false,
+            restless: vec![],
+            passed: vec![],
+            frame: 0,
             first_group: false,
             first_few: false,
             seen_rounds: 0,
@@ -904,6 +933,8 @@ impl Work {
             let steps = (grid.first..grid.first + grid.len()).map(|step| [step, grid.beside(step)]);
             self.open.extend(steps.filter(|[_, index]| !has_ended(&self.probes[*index as usize])));
         }
+        self.passed.clear();
+        self.passed.extend((0..).zip(&self.probes).filter(|(_, probe)| probe.is_off_for_now()).map(|(index, _)| index));
         self.is_listed = true;
     }
 
@@ -976,6 +1007,12 @@ impl Work {
         self.probes.iter().filter(|probe| probe.is_dark()).count() as u32
     }
 
+    /// Whether each probe has light and gives it, by their numbers.
+    #[cfg(test)]
+    pub fn give_light(&self) -> Vec<bool> {
+        self.probes.iter().map(|probe| probe.lit && probe.counts).collect()
+    }
+
     /// Has each probe with light drawn so many times more, until nothing of it is missing any more.
     #[cfg(test)]
     pub fn go_further(&mut self, rounds: u8) {
@@ -1043,6 +1080,7 @@ impl Work {
             self.ended = self.open.is_empty();
         }
         self.look_for_changes(passes, gpu, world);
+        self.let_pass(passes, frame);
         self.take_ahead(gpu, passes);
         self.on_top = (self.on_top + u32::from(frame.is_multiple_of(AHEAD_AGAIN))).min(AHEAD);
         let is_coming = self.take_files(passes, gpu, world);
@@ -1083,7 +1121,8 @@ impl Work {
         self.copies[copy].spans = self.current.is_some();
         let (mut usual, mut on_top) = (faces, self.faces_on_top(faces));
         while usual + on_top > 0 && self.faces < (ANSWERS as u32) * FACES {
-            let next = self.current.take().or_else(|| Some((self.choose_first(usual > 0, on_top > 0)?, 0)));
+            let grids = passes.gi.field.as_ref().map_or(&[][..], |field| &field.grids);
+            let next = self.current.take().or_else(|| Some((self.choose_first(grids, usual > 0, on_top > 0)?, 0)));
             let Some((index, face)) = next else { break };
             if self.probes[index as usize].first && on_top > 0 {
                 on_top -= 1;
@@ -1169,6 +1208,8 @@ impl Work {
             skips: false,
             first: false,
             jumped: false,
+            passed: false,
+            put_off: None,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
         for (index, _) in std::mem::take(&mut self.coming) {
@@ -1490,15 +1531,95 @@ impl Work {
 
     /// The next probe that has to be drawn. It stands beside the last one, because the pages of the sun's shadow are then
     /// mostly there already.
-    fn choose(&mut self) -> Option<u32> {
-        let (before, behind) = self.open.split_at(self.open.partition_point(|[step, _]| *step < self.next));
-        let is_next = |[_, index]: &&[u32; 2]| {
-            let probe = &self.probes[*index as usize];
-            probe.is_next(self.looking, self.begins()) && !probe.asked
-        };
-        let [step, index] = *behind.iter().chain(before).find(is_next)?;
-        self.next = (step + 1) % self.probes.len() as u32;
-        Some(index)
+    fn choose(&mut self, grids: &[Grid]) -> Option<u32> {
+        let (enough, first) = (self.begins(), self.open.partition_point(|[step, _]| *step < self.next));
+        for at in (first..self.open.len()).chain(0..first) {
+            let [step, index] = self.open[at];
+            let probe = &self.probes[index as usize];
+            if !probe.is_next(self.looking, enough) || probe.asked {
+                continue;
+            }
+            if self.waits_for_something(grids, index) {
+                // The round goes on without it, and the next one asks again.
+                self.probes[index as usize].skips = true;
+                continue;
+            }
+            self.next = (step + 1) % self.probes.len() as u32;
+            return Some(index);
+        }
+        None
+    }
+
+    /// Whether something that never stands still is where a probe is, and whether it goes somewhere.
+    fn who_stands_at(&self, grids: &[Grid], index: u32) -> Option<bool> {
+        if self.restless.is_empty() {
+            return None;
+        }
+        let probe = &self.probes[index as usize];
+        let grid = &grids[probe.grid as usize];
+        // One that is off begins to look at its place in the grid.
+        let place = grid.home(index) + if probe.is_off_for_now() { BESIDE } else { probe.at };
+        let air = grid.step.min_element() * AIR;
+        let here = self.restless.iter().filter(|(ball, _)| place.distance(ball.center) < ball.radius + air);
+        here.map(|(_, goes)| *goes).reduce(|a, b| a || b)
+    }
+
+    /// Whether a probe that would be drawn next lets something pass before. Drawn from inside of it, its light would be lost and it
+    /// would be switched off, and the places around it would have the light of others that stand behind the walls. What turns in one place
+    /// or doesn't go away is not waited for.
+    fn waits_for_something(&mut self, grids: &[Grid], index: u32) -> bool {
+        let (here, frame) = (self.who_stands_at(grids, index), self.frame);
+        let probe = &mut self.probes[index as usize];
+        probe.passed = here.is_some();
+        if here.is_none() {
+            probe.put_off = None;
+        }
+        here == Some(true) && probe.lit && probe.counts && !probe.looks && {
+            let since = *probe.put_off.get_or_insert(frame);
+            frame.wrapping_sub(since) < PASSES_IN
+        }
+    }
+
+    /// Nobody tells the probes of what never stands still, or they would never be done. So those that were switched off because it was
+    /// where they are look for their places again here, as soon as it is somewhere else.
+    fn let_pass(&mut self, passes: &Passes, frame: u32) {
+        let Some(field) = &passes.gi.field else { return };
+        (self.frame, self.restless) = (frame, self.stood.restless());
+        // Its faces may take several frames.
+        if let Some((index, _)) = self.current {
+            self.probes[index as usize].passed |= self.who_stands_at(&field.grids, index).is_some();
+        }
+        // While a scene loads nobody knows what stands where.
+        if self.calm < CALM {
+            return;
+        }
+        let ahead = self.ahead.len();
+        let mut any = false;
+        for index in self.passed.drain(..self.passed.len().min(PASSED)).collect::<Vec<_>>() {
+            let probe = &self.probes[index as usize];
+            if !probe.is_off_for_now() {
+                continue;
+            }
+            // What its volume had around it is still to be compared with what is there now, or the thing is still in its place.
+            if self.books[probe.grid as usize].before.is_some() || self.who_stands_at(&field.grids, index).is_some() {
+                self.passed.push(index);
+                continue;
+            }
+            let probe = &mut self.probes[index as usize];
+            (probe.at, probe.looks, probe.waited, probe.moves, probe.left) = (BESIDE, true, 0, MOVES, ROUNDS);
+            (probe.passed, any) = (false, true);
+            if !self.starting && PROBE_FIRST.on() && !probe.first {
+                probe.first = true;
+                self.ahead.push((0.0, index));
+            }
+        }
+        if self.ahead.len() > ahead {
+            self.sort_ahead();
+        }
+        if any {
+            (self.added, self.unsaved, self.spreads) = (0, 0, true);
+            self.reopen();
+        }
     }
 
     /// How many faces this frame may draw. While the light of a scene is found for the first time they go by the time that they take, if
@@ -1530,22 +1651,29 @@ impl Work {
     }
 
     /// The next probe that is drawn: the nearest to what changed as long as some are allowed `on_top`, and then by turns with the round.
-    fn choose_first(&mut self, usual: bool, on_top: bool) -> Option<u32> {
+    fn choose_first(&mut self, grids: &[Grid], usual: bool, on_top: bool) -> Option<u32> {
         while self.ahead.last().is_some_and(|(_, index)| !self.probes[*index as usize].first || self.probes[*index as usize].asked) {
             self.ahead.pop();
         }
         if !on_top && usual {
             self.by_turns += u32::from(!self.ahead.is_empty());
             if (self.ahead.is_empty() || self.by_turns.is_multiple_of(ROUND_TOO))
-                && let Some(index) = self.choose()
+                && let Some(index) = self.choose(grids)
             {
                 return Some(index);
             }
         }
-        let next = self.ahead.pop();
+        let mut next = None;
+        for at in (0..self.ahead.len()).rev() {
+            let probe = &self.probes[self.ahead[at].1 as usize];
+            if probe.first && !probe.asked && !self.waits_for_something(grids, self.ahead[at].1) {
+                next = Some(self.ahead.remove(at));
+                break;
+            }
+        }
         // Only its last face says that it was asked, and `take_ahead` wants to know then how near it is.
         self.ahead_asked.extend(next);
-        next.map(|(_, index)| index).or_else(|| if usual { self.choose() } else { None })
+        next.map(|(_, index)| index).or_else(|| if usual { self.choose(grids) } else { None })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1839,7 +1967,12 @@ impl Work {
                 (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
                 (probe.waited, probe.left) = (0, ROUNDS);
             }
-            Verdict::Off => (probe.looks, probe.left, probe.once) = (false, 0, true),
+            Verdict::Off => {
+                (probe.looks, probe.left, probe.once) = (false, 0, true);
+                if probe.passed {
+                    self.passed.push(index);
+                }
+            }
         }
         // While it looks around, its light is still the one from where it stood.
         if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
@@ -3146,6 +3279,8 @@ mod tests {
             skips: false,
             first: false,
             jumped: false,
+            passed: false,
+            put_off: None,
         };
         let again = |probe: &Probe| {
             format!("{:?}", Probe::at_progress(2, &probe.progress(probe.answer.map_or(UNKNOWN, |answer| answer.around.far))))
