@@ -158,7 +158,12 @@ mod tests {
         let call: Arc<Caller> = Arc::new(move |name, _, _| {
             let note = |word: &str| notes.lock().expect("a list").push(format!("{name} {word}"));
             note("begins");
-            std::thread::sleep(std::time::Duration::from_millis(if name == "edit_file" { 80 } else { 20 }));
+            // The change takes its time, and each of the other two waits until the other one runs as well.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(if name == "edit_file" { 0 } else { 20 });
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            while std::time::Instant::now() < until && notes.lock().expect("a list").iter().filter(|note| note.ends_with("begins")).count() < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             note("ends");
             Answer::text("done")
         });

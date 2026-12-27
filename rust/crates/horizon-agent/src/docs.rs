@@ -256,7 +256,7 @@ impl Docs {
             return self.contents();
         }
         // By line which of the words are in it or in the headings above it, and how many times a word stands in either.
-        let mut found: Vec<(Vec<bool>, usize, String)> = Vec::new();
+        let mut found: Vec<(Vec<bool>, usize, usize, String)> = Vec::new();
         let mut lines = 0;
         for (at, section) in self.sections.iter().enumerate() {
             let way = self.way(at);
@@ -269,29 +269,29 @@ impl Docs {
                 if there.contains(&true) {
                     let count = there.iter().chain(&titled).filter(|is| **is).count();
                     let has = there.iter().zip(&titled).map(|(here, above)| *here || *above).collect();
-                    found.push((has, count, format!("{way}: {}", short(line.trim_matches(['|', ' ']), 220))));
+                    found.push((has, count, at, format!("{way}: {}", short(line.trim_matches(['|', ' ']), 220))));
                 }
             }
         }
         let (mut all, mut some): (Vec<_>, Vec<_>) = found.into_iter().partition(|(has, ..)| !has.contains(&false));
         let mut out = Lines::new(limit);
         if !all.is_empty() {
-            all.sort_by_key(|(_, count, _)| std::cmp::Reverse(*count));
+            all.sort_by_key(|(_, count, ..)| std::cmp::Reverse(*count));
             for (.., line) in &all {
                 out.push(line);
             }
-            return out.finish("Use more words, or ask for a name.") + &self.nearest(&words);
+            return out.finish("Use more words, or ask for a name.") + &self.beside(all[0].2);
         }
         // A word that stands in few lines says more than one that is everywhere, such as `a`.
         let worth: Vec<f32> = (0..words.len()).map(|at| ((lines + 1) as f32 / (some.iter().filter(|(has, ..)| has[at]).count() + 1) as f32).ln()).collect();
         let value = |has: &[bool]| has.iter().zip(&worth).filter(|(has, _)| **has).map(|(_, worth)| worth).sum::<f32>();
-        some.sort_by(|(a, more, _), (b, less, _)| value(b).total_cmp(&value(a)).then(less.cmp(more)));
+        some.sort_by(|(a, more, ..), (b, less, ..)| value(b).total_cmp(&value(a)).then(less.cmp(more)));
         let nowhere: Vec<&str> = (0..words.len()).filter(|at| !some.iter().any(|(has, ..)| has[*at])).map(|at| words[at].as_str()).collect();
         let Some(best) = some.first().map(|(has, ..)| value(has)) else {
             return format!("None of these words is in the documentation: {}. Try others, or ask without words for what is in it.", words.join(", "));
         };
         out.note("No place has all of these words. The nearest, and what each of them lacks:");
-        for (has, _, line) in some.iter().take_while(|(has, ..)| value(has) >= best * 0.7).take(FEW) {
+        for (has, .., line) in some.iter().take_while(|(has, ..)| value(has) >= best * 0.7).take(FEW) {
             let lacks: Vec<&str> = (0..words.len()).filter(|at| !has[*at]).map(|at| words[at].as_str()).collect();
             out.push(&format!("{line} (without {})", lacks.join(", ")));
         }
@@ -301,7 +301,7 @@ impl Docs {
         out.finish("Use other words, or ask for a name.") + &self.nearest(&words)
     }
 
-    /// The section that has the most of `words`, so that nobody has to ask for it by its name afterwards.
+    /// The section that has the most of `words`.
     fn nearest(&self, words: &[String]) -> String {
         let has: Vec<Vec<bool>> = (0..self.sections.len()).map(|at| {
             let text = format!("{}\n{}", self.way(at), self.sections[at].text.join("\n")).to_lowercase();
@@ -312,10 +312,15 @@ impl Docs {
         let length = |at: usize| self.sections[at].text.iter().map(String::len).sum::<usize>();
         let filled = (0..has.len()).filter(|at| self.sections[*at].text.iter().any(|line| !line.trim().is_empty()));
         // Of two that have the same the shorter one is more about it.
-        let Some(best) = filled.max_by(|a, b| value(*a).total_cmp(&value(*b)).then(length(*b).cmp(&length(*a)))) else { return String::new() };
-        let whole = self.whole(best);
+        let best = filled.max_by(|a, b| value(*a).total_cmp(&value(*b)).then(length(*b).cmp(&length(*a))));
+        best.map_or_else(String::new, |best| self.beside(best))
+    }
+
+    /// A section below what a search has found, so that nobody has to ask for it by its name afterwards.
+    fn beside(&self, at: usize) -> String {
+        let whole = self.whole(at);
         let text = match whole.char_indices().nth(MOST_NEAREST) {
-            Some((end, _)) => format!("{}\n... Ask for `{}` to read all of it.", whole[..end].rsplit_once('\n').map_or(&whole[..end], |(lines, _)| lines), self.sections[best].title.replace('`', "")),
+            Some((end, _)) => format!("{}\n... Ask for `{}` to read all of it.", whole[..end].rsplit_once('\n').map_or(&whole[..end], |(lines, _)| lines), self.sections[at].title.replace('`', "")),
             None => whole,
         };
         format!("\n\nWhat has the most of it:\n{text}")

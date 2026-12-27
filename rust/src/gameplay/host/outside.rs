@@ -274,7 +274,7 @@ impl GameplayHost {
                 }
             }
         };
-        taken.map_err(in_the_line)?;
+        taken.map_err(|why| in_the_line(why, code.lines().count()))?;
         self.outside = true;
         if let Err(why) = self.run_test(TEST) {
             self.stop_outside(world);
@@ -334,13 +334,13 @@ impl GameplayHost {
     }
 }
 
-/// Calls the lines of what was sent by their own number, and not by that in the script around them.
-fn in_the_line(why: GameplayError) -> GameplayError {
+/// Calls the lines of what was sent by their own number, of which it has `lines`, and not by that in the script around them.
+fn in_the_line(why: GameplayError, lines: usize) -> GameplayError {
     let GameplayError::Compile(problems) = why else { return why };
     let own = |problem: &String| {
         let (line, said) = problem.strip_prefix(PATH)?.strip_prefix(':')?.split_once(": ")?;
-        // The last line of the script says what is missing at the end of the code.
-        Some(format!("line {}: {said}", (line.parse::<usize>().ok()? + 1).saturating_sub(FIRST).max(1)))
+        // The script goes on behind the code, and that is where something is missing that the code should end with.
+        Some(format!("line {}: {said}", (line.parse::<usize>().ok()? + 1).saturating_sub(FIRST).clamp(1, lines.max(1))))
     };
     let said: Vec<String> = problems.iter().map(|problem| own(problem).unwrap_or_else(|| problem.clone())).collect();
     GameplayError::Script(format!("this line of HIDL isn't right. {}", said.join("\n")))
