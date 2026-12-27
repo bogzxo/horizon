@@ -36,17 +36,29 @@ pub struct Latex {
 
 /// The formula that `text` begins with, if formulas are shown at all.
 pub(crate) fn shown_at(text: &str, before: Option<char>) -> Option<Found<'_>> {
-    if cfg!(feature = "formulas") && text.starts_with(['$', '\\']) { at(text, before) } else { None }
+    if cfg!(feature = "formulas") && text.starts_with(['$', '\\']) {
+        at(text, before)
+    } else {
+        None
+    }
 }
 
 /// A formula with lines for itself, if formulas are shown at all.
 pub(crate) fn shown_block(lines: &[&str]) -> Option<(String, usize)> {
-    if cfg!(feature = "formulas") { block(lines) } else { None }
+    if cfg!(feature = "formulas") {
+        block(lines)
+    } else {
+        None
+    }
 }
 
 /// How many lines are one because of a formula, if formulas are shown at all.
 pub(crate) fn shown_together(lines: &[&str]) -> usize {
-    if cfg!(feature = "formulas") { lines_together(lines) } else { lines.len().min(1) }
+    if cfg!(feature = "formulas") {
+        lines_together(lines)
+    } else {
+        lines.len().min(1)
+    }
 }
 
 /// The same names without the feature, where no formula exists.
@@ -68,9 +80,17 @@ mod left_out {
 
     impl Formula {
         pub fn new(_: &Font, latex: &str, _: bool, _: f32) -> Result<Arc<Self>, Mistake> {
-            Err(Mistake { text: format!("This program can't show the formula {latex}.") })
+            Err(Mistake {
+                text: format!("This program can't show the formula {latex}."),
+            })
         }
-        pub fn within(_: &Font, latex: &str, is_display: bool, px: f32, _: f32) -> Result<Arc<Self>, Mistake> {
+        pub fn within(
+            _: &Font,
+            latex: &str,
+            is_display: bool,
+            px: f32,
+            _: f32,
+        ) -> Result<Arc<Self>, Mistake> {
             Self::new(&Font::mono(), latex, is_display, px)
         }
         pub fn width(&self) -> f32 {

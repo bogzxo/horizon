@@ -21,15 +21,18 @@ use std::sync::Arc;
 
 use horizon_core::{Color, Rect};
 use ratex_font::FontId;
-use ratex_layout::{FallbackGlyphMetrics, LayoutOptions, layout_with_fallback_metrics, to_display_list, validate_layout};
+use ratex_layout::{
+    FallbackGlyphMetrics, LayoutOptions, layout_with_fallback_metrics, to_display_list,
+    validate_layout,
+};
 use ratex_types::{Color as RatexColor, DisplayItem, DisplayList, MathStyle, PathCommand};
 
 mod face;
 mod mistake;
 
 pub use face::Face;
-pub use mistake::Mistake;
 pub use horizon_core::{OutlineStep, Vec2};
+pub use mistake::Mistake;
 
 /// Longer sources aren't read. A page of formulas has a few thousand letters.
 const LONGEST_SOURCE: usize = 64 * 1024;
@@ -90,36 +93,67 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     /// A glyph of the fonts that come with this crate. `at` is the left end of its baseline, `size` its em.
-    Glyph { face: Face, letter: char, at: Vec2, size: f32 },
+    Glyph {
+        face: Face,
+        letter: char,
+        at: Vec2,
+        size: f32,
+    },
     /// A letter that those fonts lack. The caller draws it in the font whose size it gave.
     Letter { letter: char, at: Vec2, size: f32 },
     /// The bar of a fraction, a line of a table, a frame or the area behind something.
     Rect(Rect),
     /// A stretched arrow, brace or root.
-    Outline { steps: Box<[OutlineStep]>, stroke: Option<f32> },
+    Outline {
+        steps: Box<[OutlineStep]>,
+        stroke: Option<f32>,
+    },
 }
 
 /// Lays out `source`, which is the LaTeX without its dollars. `letters` tells the size of a letter that the fonts of
 /// formulas lack, such as a Chinese one in `\text{…}`, and `None` if the caller has none either.
-pub fn layout(source: &str, style: Style, letters: &dyn Fn(char) -> Option<LetterSize>) -> Result<Formula, Mistake> {
+pub fn layout(
+    source: &str,
+    style: Style,
+    letters: &dyn Fn(char) -> Option<LetterSize>,
+) -> Result<Formula, Mistake> {
     if source.len() > LONGEST_SOURCE {
-        return Err(Mistake::of_all(source, "This formula is too long to be laid out."));
+        return Err(Mistake::of_all(
+            source,
+            "This formula is too long to be laid out.",
+        ));
     }
     // A page shouldn't go down with a formula, whatever a fault in the library does with it.
-    catch_unwind(AssertUnwindSafe(|| laid_out(source, style, letters)))
-        .unwrap_or_else(|_| Err(Mistake::of_all(source, "This formula couldn't be laid out because of a fault in the program.")))
+    catch_unwind(AssertUnwindSafe(|| laid_out(source, style, letters))).unwrap_or_else(|_| {
+        Err(Mistake::of_all(
+            source,
+            "This formula couldn't be laid out because of a fault in the program.",
+        ))
+    })
 }
 
-fn laid_out(source: &str, style: Style, letters: &dyn Fn(char) -> Option<LetterSize>) -> Result<Formula, Mistake> {
-    let nodes = ratex_parser::parse(&without_labels(source))
-        .map_err(|error| mistake::explain(source, &error.message, error.loc.map(|loc| loc.start..loc.end)))?;
+fn laid_out(
+    source: &str,
+    style: Style,
+    letters: &dyn Fn(char) -> Option<LetterSize>,
+) -> Result<Formula, Mistake> {
+    let nodes = ratex_parser::parse(&without_labels(source)).map_err(|error| {
+        mistake::explain(
+            source,
+            &error.message,
+            error.loc.map(|loc| loc.start..loc.end),
+        )
+    })?;
     let unusual: BTreeSet<char> = source.chars().filter(|letter| !letter.is_ascii()).collect();
     let sizes: HashMap<char, FallbackGlyphMetrics> = unusual
         .into_iter()
         .filter_map(|letter| {
             let size = letters(letter)?;
-            let metrics =
-                FallbackGlyphMetrics { width: size.width.into(), height: size.ascent.into(), depth: size.descent.into() };
+            let metrics = FallbackGlyphMetrics {
+                width: size.width.into(),
+                height: size.ascent.into(),
+                depth: size.descent.into(),
+            };
             Some((letter, metrics))
         })
         .collect();
@@ -135,7 +169,10 @@ fn laid_out(source: &str, style: Style, letters: &dyn Fn(char) -> Option<LetterS
     let too_large = || Mistake::of_all(source, "This formula is too large to be laid out.");
     validate_layout(&tree).map_err(|_| too_large())?;
     let list = to_display_list(&tree);
-    if ![list.width, list.height, list.depth].iter().all(|size| size.is_finite() && size.abs() < 1e6) {
+    if ![list.width, list.height, list.depth]
+        .iter()
+        .all(|size| size.is_finite() && size.abs() < 1e6)
+    {
         return Err(too_large());
     }
     Ok(in_parts(&list, source, letters))
@@ -151,16 +188,28 @@ fn without_labels(source: &str) -> Cow<'_, str> {
             break;
         };
         // A line that ends right before a label is `\\label`.
-        let escaped = source[..start].bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
+        let escaped = source[..start]
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'\\')
+            .count()
+            % 2
+            == 1;
         if !escaped {
-            source.to_mut().replace_range(start..end, &" ".repeat(end - start));
+            source
+                .to_mut()
+                .replace_range(start..end, &" ".repeat(end - start));
         }
         from = end;
     }
     source
 }
 
-fn in_parts(list: &DisplayList, source: &str, letters: &dyn Fn(char) -> Option<LetterSize>) -> Formula {
+fn in_parts(
+    list: &DisplayList,
+    source: &str,
+    letters: &dyn Fn(char) -> Option<LetterSize>,
+) -> Formula {
     // The frame of `\boxed` is always black there, and it should have the color of the text. Whoever writes black
     // in the source gets it.
     let names_black = source.contains("black") || source.contains("#000");
@@ -173,7 +222,14 @@ fn in_parts(list: &DisplayList, source: &str, letters: &dyn Fn(char) -> Option<L
     let mut missing = BTreeSet::new();
     for item in &list.items {
         match item {
-            DisplayItem::GlyphPath { x, y, scale, font, char_code, color } => {
+            DisplayItem::GlyphPath {
+                x,
+                y,
+                scale,
+                font,
+                char_code,
+                color,
+            } => {
                 let letter = match FontId::parse(font) {
                     Some(font) => ratex_font::katex_ttf_glyph_char(font, *char_code),
                     None => char::from_u32(*char_code).unwrap_or(char::REPLACEMENT_CHARACTER),
@@ -183,19 +239,36 @@ fn in_parts(list: &DisplayList, source: &str, letters: &dyn Fn(char) -> Option<L
                 }
                 let (at, size) = (at(*x, *y), *scale as f32);
                 let shape = if let Some(face) = Face::with(font, letter) {
-                    Shape::Glyph { face, letter, at, size }
+                    Shape::Glyph {
+                        face,
+                        letter,
+                        at,
+                        size,
+                    }
                 } else {
                     if letters(letter).is_none() {
                         missing.insert(letter);
                     }
                     Shape::Letter { letter, at, size }
                 };
-                parts.push(Part { color: color_of(*color), shape });
+                parts.push(Part {
+                    color: color_of(*color),
+                    shape,
+                });
             }
-            DisplayItem::Line { x, y, width, thickness, color, dashed } => {
+            DisplayItem::Line {
+                x,
+                y,
+                width,
+                thickness,
+                color,
+                dashed,
+            } => {
                 let top = y - thickness / 2.;
                 let color = color_of(*color);
-                let mut line = |x: f64, width: f64| push_rect(&mut parts, at(x, top), width, *thickness, color);
+                let mut line = |x: f64, width: f64| {
+                    push_rect(&mut parts, at(x, top), width, *thickness, color)
+                };
                 let period = 8. * thickness;
                 if *dashed && period > 0. && width / period <= MOST_DASHES {
                     let count = (width / period).ceil() as u32;
@@ -207,20 +280,44 @@ fn in_parts(list: &DisplayList, source: &str, letters: &dyn Fn(char) -> Option<L
                     line(*x, *width);
                 }
             }
-            DisplayItem::Rect { x, y, width, height, color } => {
+            DisplayItem::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => {
                 push_rect(&mut parts, at(*x, *y), *width, *height, color_of(*color));
             }
-            DisplayItem::Path { x, y, commands, fill, color } => {
+            DisplayItem::Path {
+                x,
+                y,
+                commands,
+                fill,
+                color,
+            } => {
                 let color = color_of(*color);
                 let steps = steps(commands, |to_x, to_y| at(x + to_x, y + to_y));
                 if *fill {
                     // Each piece by itself, because an arrow is made of pieces that lie over each other and run
                     // around in different directions, which would cut holes into it.
                     for piece in pieces(&steps) {
-                        parts.push(Part { color, shape: Shape::Outline { steps: piece.into(), stroke: None } });
+                        parts.push(Part {
+                            color,
+                            shape: Shape::Outline {
+                                steps: piece.into(),
+                                stroke: None,
+                            },
+                        });
                     }
                 } else if steps.len() > 1 {
-                    parts.push(Part { color, shape: Shape::Outline { steps: steps.into(), stroke: Some(STROKE) } });
+                    parts.push(Part {
+                        color,
+                        shape: Shape::Outline {
+                            steps: steps.into(),
+                            stroke: Some(STROKE),
+                        },
+                    });
                 }
             }
         }
@@ -237,7 +334,10 @@ fn in_parts(list: &DisplayList, source: &str, letters: &dyn Fn(char) -> Option<L
 fn push_rect(parts: &mut Vec<Part>, at: Vec2, width: f64, height: f64, color: Option<Color>) {
     if width > 0. && height > 0. {
         let size = Vec2::new(width as f32, height as f32);
-        parts.push(Part { color, shape: Shape::Rect(Rect::from_min_size(at, size)) });
+        parts.push(Part {
+            color,
+            shape: Shape::Rect(Rect::from_min_size(at, size)),
+        });
     }
 }
 
@@ -247,10 +347,22 @@ fn steps(commands: &[PathCommand], at: impl Fn(f64, f64) -> Vec2) -> Vec<Outline
         .map(|command| match *command {
             PathCommand::MoveTo { x, y } => OutlineStep::Move(at(x, y)),
             PathCommand::LineTo { x, y } => OutlineStep::Line(at(x, y)),
-            PathCommand::QuadTo { x1, y1, x, y } => OutlineStep::Quad { control: at(x1, y1), to: at(x, y) },
-            PathCommand::CubicTo { x1, y1, x2, y2, x, y } => {
-                OutlineStep::Cubic { from_control: at(x1, y1), to_control: at(x2, y2), to: at(x, y) }
-            }
+            PathCommand::QuadTo { x1, y1, x, y } => OutlineStep::Quad {
+                control: at(x1, y1),
+                to: at(x, y),
+            },
+            PathCommand::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => OutlineStep::Cubic {
+                from_control: at(x1, y1),
+                to_control: at(x2, y2),
+                to: at(x, y),
+            },
             PathCommand::Close => OutlineStep::Close,
         })
         .collect()
@@ -263,7 +375,11 @@ fn pieces(steps: &[OutlineStep]) -> impl Iterator<Item = &[OutlineStep]> {
         if rest.is_empty() {
             return None;
         }
-        let end = rest.iter().skip(1).position(|step| matches!(step, OutlineStep::Move(_))).map_or(rest.len(), |at| at + 1);
+        let end = rest
+            .iter()
+            .skip(1)
+            .position(|step| matches!(step, OutlineStep::Move(_)))
+            .map_or(rest.len(), |at| at + 1);
         let (piece, others) = rest.split_at(end);
         rest = others;
         Some(piece)
@@ -284,7 +400,9 @@ mod tests {
             .parts
             .iter()
             .filter_map(|part| match part.shape {
-                Shape::Glyph { letter, at, size, .. } => Some((letter, at, size)),
+                Shape::Glyph {
+                    letter, at, size, ..
+                } => Some((letter, at, size)),
                 _ => None,
             })
             .collect()
@@ -305,7 +423,10 @@ mod tests {
         let formula = layout("x^2", Style::Inline, &none).unwrap();
         let glyphs = glyphs(&formula);
         assert_eq!(glyphs.len(), 2);
-        assert!(glyphs[1].1.y < -0.3 && glyphs[1].1.x > 0.5 && (glyphs[1].2 - 0.7).abs() < 0.001, "{glyphs:?}");
+        assert!(
+            glyphs[1].1.y < -0.3 && glyphs[1].1.x > 0.5 && (glyphs[1].2 - 0.7).abs() < 0.001,
+            "{glyphs:?}"
+        );
     }
 
     #[test]
@@ -318,7 +439,10 @@ mod tests {
                 _ => None,
             });
             let bar = bar.expect("a bar");
-            assert!(glyphs[0].1.y < bar.y && glyphs[1].1.y > bar.bottom(), "{glyphs:?} {bar:?}");
+            assert!(
+                glyphs[0].1.y < bar.y && glyphs[1].1.y > bar.bottom(),
+                "{glyphs:?} {bar:?}"
+            );
             assert!((bar.height - 0.04).abs() < 0.001);
             assert_eq!(glyphs[0].2 < 1., small);
             assert!(bar.y > -formula.ascent && bar.bottom() < formula.descent);
@@ -340,7 +464,13 @@ mod tests {
 
     #[test]
     fn a_letter_of_another_font_gets_the_room_it_needs() {
-        let size = |letter: char| (letter == '字').then_some(LetterSize { width: 1.25, ascent: 0.9, descent: 0.1 });
+        let size = |letter: char| {
+            (letter == '字').then_some(LetterSize {
+                width: 1.25,
+                ascent: 0.9,
+                descent: 0.1,
+            })
+        };
         let formula = layout(r"\text{字字д}x", Style::Inline, &size).unwrap();
         let letters: Vec<_> = formula
             .parts
@@ -359,22 +489,43 @@ mod tests {
     fn letters_with_marks_are_made_of_two() {
         let formula = layout(r"\text{Größe}", Style::Inline, &none).unwrap();
         assert!(formula.missing.is_empty(), "{:?}", formula.missing);
-        assert!(formula.parts.iter().all(|part| matches!(part.shape, Shape::Glyph { .. })));
+        assert!(
+            formula
+                .parts
+                .iter()
+                .all(|part| matches!(part.shape, Shape::Glyph { .. }))
+        );
     }
 
     #[test]
     fn a_label_does_not_show() {
         let with = layout(r"a = b \label{eq:first}", Style::Display, &none).unwrap();
-        assert_eq!(glyphs(&with), glyphs(&layout("a = b", Style::Display, &none).unwrap()));
+        assert_eq!(
+            glyphs(&with),
+            glyphs(&layout("a = b", Style::Display, &none).unwrap())
+        );
         assert_eq!(without_labels(r"a \\label{b}"), r"a \\label{b}");
-        assert_eq!(without_labels(r"\label{ä}x\label{b"), r"          x\label{b");
+        assert_eq!(
+            without_labels(r"\label{ä}x\label{b"),
+            r"          x\label{b"
+        );
         // The place of a mistake behind it is still right.
-        assert_eq!(layout(r"\label{ä}\foo", Style::Display, &none).unwrap_err().range, 10..14);
+        assert_eq!(
+            layout(r"\label{ä}\foo", Style::Display, &none)
+                .unwrap_err()
+                .range,
+            10..14
+        );
     }
 
     #[test]
     fn a_dashed_line_is_cut_in_pieces() {
-        let formula = layout(r"\begin{array}{c} a \\ \hdashline b \end{array}", Style::Display, &none).unwrap();
+        let formula = layout(
+            r"\begin{array}{c} a \\ \hdashline b \end{array}",
+            Style::Display,
+            &none,
+        )
+        .unwrap();
         let dashes: Vec<Rect> = formula
             .parts
             .iter()
@@ -390,14 +541,24 @@ mod tests {
     #[test]
     fn an_arrow_that_stretches_has_an_outline() {
         let formula = layout(r"\xrightarrow{\text{a long word}}", Style::Display, &none).unwrap();
-        let outlines = formula.parts.iter().filter(|part| matches!(part.shape, Shape::Outline { stroke: None, .. }));
+        let outlines = formula
+            .parts
+            .iter()
+            .filter(|part| matches!(part.shape, Shape::Outline { stroke: None, .. }));
         assert!(outlines.count() > 0, "{:?}", formula.parts);
     }
 
     #[test]
     fn every_piece_of_an_outline_begins_with_its_move() {
         let (a, b) = (Vec2::ZERO, Vec2::ONE);
-        let steps = [OutlineStep::Move(a), OutlineStep::Line(b), OutlineStep::Close, OutlineStep::Move(a), OutlineStep::Move(b), OutlineStep::Line(a)];
+        let steps = [
+            OutlineStep::Move(a),
+            OutlineStep::Line(b),
+            OutlineStep::Close,
+            OutlineStep::Move(a),
+            OutlineStep::Move(b),
+            OutlineStep::Line(a),
+        ];
         let pieces: Vec<_> = pieces(&steps).collect();
         assert_eq!(pieces, [&steps[..3], &steps[4..]]);
     }

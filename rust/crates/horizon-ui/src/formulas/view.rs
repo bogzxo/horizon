@@ -95,12 +95,22 @@ impl FormulaView {
 
     fn copy_place(area: Rect) -> Rect {
         let side = height::BUTTON;
-        Rect::new(area.right() - side - space::NEAR, area.y + space::NEAR, side, side)
+        Rect::new(
+            area.right() - side - space::NEAR,
+            area.y + space::NEAR,
+            side,
+            side,
+        )
     }
 
     fn refused(&self, font: &Font, mistake: &Mistake, area: Rect) -> Refused {
         let line_height = font.line_height(text::SIDE);
-        let icon = Rect::new(area.x + space::GAP, area.y + space::GAP, icon::USUAL, line_height);
+        let icon = Rect::new(
+            area.x + space::GAP,
+            area.y + space::GAP,
+            icon::USUAL,
+            line_height,
+        );
         let mut room = Rect::new(icon.right() + space::NEAR, icon.y, 0.0, line_height);
         room.width = (area.right() - space::GAP - room.x).max(1.0);
         let place = self.place.as_deref().map(|place| {
@@ -108,8 +118,16 @@ impl FormulaView {
             room.width = (room.width - wide - space::GAP).max(1.0);
             Rect::new(area.right() - space::GAP - wide, icon.y, wide, line_height)
         });
-        let wrapped = |wrap: TextWrap, width: f32| TextOptions { max_width: Some(width), wrap, ..TextOptions::default() };
-        let said = font.layout_shared(&mistake.text, text::SIDE, &wrapped(TextWrap::Word, room.width));
+        let wrapped = |wrap: TextWrap, width: f32| TextOptions {
+            max_width: Some(width),
+            wrap,
+            ..TextOptions::default()
+        };
+        let said = font.layout_shared(
+            &mistake.text,
+            text::SIDE,
+            &wrapped(TextWrap::Word, room.width),
+        );
         let under = room.y + said.size.y + space::TIGHT;
         let before = self.latex.len() - self.latex.trim_start().len();
         let latex = self.latex.trim();
@@ -134,7 +152,9 @@ impl FormulaView {
             Ok(_) => Self::copy_place(area).contains(point).then_some(Spot::Copy),
             Err(mistake) => {
                 let place = self.refused(font, &mistake, area).place;
-                place.is_some_and(|place| place.contains(point)).then_some(Spot::Place)
+                place
+                    .is_some_and(|place| place.contains(point))
+                    .then_some(Spot::Place)
             }
         };
         Some(spot.unwrap_or(Spot::Plate))
@@ -162,12 +182,20 @@ impl Widget for FormulaView {
         let width = if is_free { f32::MAX } else { available.x };
         match self.formula(font, width) {
             Ok(formula) => {
-                let wide = if is_free { formula.width() + space::GAP * 2.0 } else { width };
+                let wide = if is_free {
+                    formula.width() + space::GAP * 2.0
+                } else {
+                    width
+                };
                 let high = formula.ascent() + formula.descent() + space::GAP * 2.0;
                 Vec2::new(wide, high.max(height::BUTTON + space::NEAR * 2.0).ceil())
             }
             Err(mistake) => {
-                let wide = if is_free { crate::look::width::WORDS } else { width };
+                let wide = if is_free {
+                    crate::look::width::WORDS
+                } else {
+                    width
+                };
                 let refused = self.refused(font, &mistake, Rect::new(0.0, 0.0, wide, 0.0));
                 Vec2::new(wide, refused.height.ceil())
             }
@@ -187,29 +215,59 @@ impl Widget for FormulaView {
                 let high = formula.ascent() + formula.descent();
                 let left = area.x + ((area.width - formula.width()) * 0.5).max(space::GAP);
                 let at = Vec2::new(left, area.center().y - high * 0.5 + formula.ascent());
-                ctx.canvas.clipped(area, |canvas| formula.paint(canvas, at, t.ink(), density));
+                ctx.canvas
+                    .clipped(area, |canvas| formula.paint(canvas, at, t.ink(), density));
                 if is_over {
-                    let face = Face::icon(if self.is_copied { Icon::CHECK } else { Icon::COPY });
+                    let face = Face::icon(if self.is_copied {
+                        Icon::CHECK
+                    } else {
+                        Icon::COPY
+                    });
                     let state = self.state_of(Spot::Copy);
-                    parts::button(ctx.canvas, ctx.font, t, Self::copy_place(area), face, Variant::Secondary, state);
+                    parts::button(
+                        ctx.canvas,
+                        ctx.font,
+                        t,
+                        Self::copy_place(area),
+                        face,
+                        Variant::Secondary,
+                        state,
+                    );
                 }
             }
             Err(mistake) => {
                 let refused = self.refused(ctx.font, &mistake, area);
-                ctx.canvas.rounded_rect(area, round, t.wrong().with_alpha(0.12));
-                parts::sign(ctx.canvas, refused.icon, Icon::ERROR, icon::USUAL, t.wrong());
+                ctx.canvas
+                    .rounded_rect(area, round, t.wrong().with_alpha(0.12));
+                parts::sign(
+                    ctx.canvas,
+                    refused.icon,
+                    Icon::ERROR,
+                    icon::USUAL,
+                    t.wrong(),
+                );
                 let (said, at) = &refused.said;
-                ctx.canvas.draw_text(ctx.font, said, *at, text::SIDE, density, t.wrong());
+                ctx.canvas
+                    .draw_text(ctx.font, said, *at, text::SIDE, density, t.wrong());
                 if let (Some(area), Some(place)) = (refused.place, &self.place) {
                     parts::word(ctx.canvas, ctx.font, area, place, text::SIDE, t.link());
-                    let under = Rect::new(area.x, area.bottom() - line::THIN, area.width, line::THIN);
+                    let under =
+                        Rect::new(area.x, area.bottom() - line::THIN, area.width, line::THIN);
                     ctx.canvas.fill_rect(under, t.link());
                 }
                 let (source, at) = &refused.source;
-                ctx.canvas.draw_text(&Font::mono(), source, *at, text::SIDE, density, t.ink());
+                ctx.canvas
+                    .draw_text(&Font::mono(), source, *at, text::SIDE, density, t.ink());
                 for wrong in source.selection_rects(refused.wrong) {
                     let y = at.y + wrong.bottom() - 1.0;
-                    draw_squiggle(ctx.canvas, at.x + wrong.x, y, wrong.width, wrong.height, t.wrong());
+                    draw_squiggle(
+                        ctx.canvas,
+                        at.x + wrong.x,
+                        y,
+                        wrong.width,
+                        wrong.height,
+                        t.wrong(),
+                    );
                 }
             }
         }
@@ -268,7 +326,8 @@ impl Widget for FormulaView {
     }
 
     fn tooltip_at(&self, _bounds: Rect, _point: Vec2) -> Option<String> {
-        (self.over == Some(Spot::Copy)).then(|| if self.is_copied { "Copied" } else { COPY }.to_owned())
+        (self.over == Some(Spot::Copy))
+            .then(|| if self.is_copied { "Copied" } else { COPY }.to_owned())
     }
 
     fn context_menu_at(&self, _bounds: Rect, _point: Vec2) -> Vec<ContextMenuEntry> {
@@ -303,9 +362,18 @@ mod tests {
         let mistake = view.formula(&font, area.width).unwrap_err();
         let refused = view.refused(&font, &mistake, area);
         assert_eq!(&latex.trim()[refused.wrong.clone()], r"\foo");
-        assert_eq!(refused.source.0.selection_rects(refused.wrong.clone()).len(), 1);
+        assert_eq!(
+            refused
+                .source
+                .0
+                .selection_rects(refused.wrong.clone())
+                .len(),
+            1
+        );
         let place = refused.place.expect("the link");
-        assert!(place.right() <= area.right() && refused.said.1.x + refused.said.0.size.x < place.x);
+        assert!(
+            place.right() <= area.right() && refused.said.1.x + refused.said.0.size.x < place.x
+        );
         assert!(refused.source.1.y >= refused.icon.bottom());
         assert_eq!(view.spot_at(&font, area, place.center()), Some(Spot::Place));
         assert_eq!(view.spot_at(&font, area, area.center()), Some(Spot::Plate));
@@ -315,9 +383,15 @@ mod tests {
     #[test]
     fn a_long_mistake_wraps_in_a_narrow_place() {
         let font = Font::ui();
-        let view = FormulaView::new(r"a^{b}^{c} + d + e + f + g + h + i + j + k + l").with_place("line 2");
+        let view =
+            FormulaView::new(r"a^{b}^{c} + d + e + f + g + h + i + j + k + l").with_place("line 2");
         let high = |width: f32| view.measure(&font, Vec2::new(width, 0.0)).y;
-        assert!(high(160.0) > high(900.0) * 1.8, "{} {}", high(160.0), high(900.0));
+        assert!(
+            high(160.0) > high(900.0) * 1.8,
+            "{} {}",
+            high(160.0),
+            high(900.0)
+        );
         let _ = high(1.0);
     }
 }

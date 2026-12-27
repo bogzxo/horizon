@@ -107,7 +107,11 @@ impl Zoom {
             return self.scale;
         }
         let is_usual = |size: Vec2| size.is_finite() && size.min_element() > 0.0;
-        if is_usual(content) && is_usual(room) { (room / content).min_element().min(1.0) } else { 1.0 }
+        if is_usual(content) && is_usual(room) {
+            (room / content).min_element().min(1.0)
+        } else {
+            1.0
+        }
     }
 
     /// The zoom in whole percent.
@@ -209,11 +213,15 @@ impl Zoom {
             }
             InputEvent::SmartMagnify if is_over => self.switch(at, content, room.size()),
             InputEvent::Pointer(pointer) => match pointer.phase {
-                Phase::Down if matches!(pointer.button, MouseButton::Left | MouseButton::Middle) && is_over => {
+                Phase::Down
+                    if matches!(pointer.button, MouseButton::Left | MouseButton::Middle)
+                        && is_over =>
+                {
                     ctx.focus();
                     ctx.capture();
                     let is_second = self.last_down.take().is_some_and(|(time, place)| {
-                        event.time - time < DOUBLE_CLICK_SECONDS && place.distance(pointer.position) < DOUBLE_CLICK_REACH
+                        event.time - time < DOUBLE_CLICK_SECONDS
+                            && place.distance(pointer.position) < DOUBLE_CLICK_REACH
                     });
                     if is_second {
                         self.switch(at, content, room.size());
@@ -232,9 +240,9 @@ impl Zoom {
                 Phase::Up | Phase::Cancel if self.held.take().is_some() => ctx.release(),
                 _ => return false,
             },
-            InputEvent::Key { key, down: true, .. }
-                if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt =>
-            {
+            InputEvent::Key {
+                key, down: true, ..
+            } if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt => {
                 if !self.key(key, content, room.size()) {
                     return false;
                 }
@@ -254,7 +262,13 @@ impl Zoom {
 fn wheel_factor(scroll: &Scroll, room: Vec2) -> Option<f32> {
     let notches = scroll.pixels(room).y / NOTCH_POINTS;
     let is_turned = notches.abs() > f32::EPSILON;
-    is_turned.then(|| STEP.powf(if scroll.unit == ScrollUnit::Pixels { notches } else { notches.signum() }))
+    is_turned.then(|| {
+        STEP.powf(if scroll.unit == ScrollUnit::Pixels {
+            notches
+        } else {
+            notches.signum()
+        })
+    })
 }
 
 /// `bounds` with `padding` kept free along its edges, unless that leaves nothing.
@@ -267,7 +281,11 @@ pub fn room_in(bounds: Rect, padding: f32) -> Rect {
 /// The two colors of the squares behind an image that one can see through.
 #[must_use]
 pub fn check_colors(theme: &Theme) -> [Color; 2] {
-    let (light, dark) = if theme.is_dark() { (0.18, 0.13) } else { (0.9, 0.8) };
+    let (light, dark) = if theme.is_dark() {
+        (0.18, 0.13)
+    } else {
+        (0.9, 0.8)
+    };
     [light, dark].map(|gray| Color::rgb(gray, gray, gray))
 }
 
@@ -282,7 +300,8 @@ pub fn paint_checks(canvas: &mut Canvas, image: Rect, view: Rect, [light, dark]:
     for row in first.y..last.y {
         for column in (first.x..last.x).filter(|column| (row + column) % 2 != 0) {
             let corner = image.min() + Vec2::new(column as f32, row as f32) * CHECK;
-            if let Some(square) = Rect::from_min_size(corner, Vec2::splat(CHECK)).intersection(seen) {
+            if let Some(square) = Rect::from_min_size(corner, Vec2::splat(CHECK)).intersection(seen)
+            {
                 canvas.fill_rect(square, dark);
             }
         }
@@ -297,7 +316,10 @@ pub fn paint_grid(canvas: &mut Canvas, image: Rect, view: Rect, content: Vec2) {
     let ink = Color::BLACK.with_alpha(0.35);
     let scale = image.width / content.x.max(1.0);
     let first = ((seen.min() - image.min()) / scale).ceil().as_uvec2();
-    let last = ((seen.max() - image.min()) / scale).floor().min(content).as_uvec2();
+    let last = ((seen.max() - image.min()) / scale)
+        .floor()
+        .min(content)
+        .as_uvec2();
     for column in first.x..=last.x {
         let x = (image.x + column as f32 * scale).round();
         canvas.fill_rect(Rect::new(x, seen.y, line::THIN, seen.height), ink);
@@ -401,7 +423,9 @@ impl ImageView {
     /// Shows another image. The zoom and the turns stay, because it may be the same one after a change. [`Self::reset`]
     /// takes them back.
     pub fn set_image(&mut self, image: Option<Image>) {
-        self.pixel = self.pixel.filter(|&(x, y)| image.as_ref().is_some_and(|new| new.pixel(x, y).is_some()));
+        self.pixel = self
+            .pixel
+            .filter(|&(x, y)| image.as_ref().is_some_and(|new| new.pixel(x, y).is_some()));
         self.image = image;
         self.turn_to(self.turns);
     }
@@ -507,7 +531,10 @@ impl ImageView {
         }
         at += self.source.map_or(Vec2::ZERO, |source| source.min());
         let (mut wide, mut high) = (shown.width(), shown.height());
-        let (mut x, mut y) = ((at.x.max(0.0) as u32).min(wide - 1), (at.y.max(0.0) as u32).min(high - 1));
+        let (mut x, mut y) = (
+            (at.x.max(0.0) as u32).min(wide - 1),
+            (at.y.max(0.0) as u32).min(high - 1),
+        );
         for _ in 0..self.turns {
             (x, y) = (y, wide - 1 - x);
             (wide, high) = (high, wide);
@@ -522,15 +549,23 @@ impl ImageView {
             return Some(shown.clone());
         }
         let mut sharp = self.sharp.borrow_mut();
-        let is_of = |(of, revision, _): &(Image, u64, Image)| of.is_same(shown) && *revision == shown.revision();
+        let is_of = |(of, revision, _): &(Image, u64, Image)| {
+            of.is_same(shown) && *revision == shown.revision()
+        };
         if !sharp.as_ref().is_some_and(is_of) {
-            *sharp = Some((shown.clone(), shown.revision(), shown.with_filter(Filter::Nearest)));
+            *sharp = Some((
+                shown.clone(),
+                shown.revision(),
+                shown.with_filter(Filter::Nearest),
+            ));
         }
         sharp.as_ref().map(|(_, _, sharp)| sharp.clone())
     }
 
     fn paint_image(&self, canvas: &mut Canvas, image: &Image, target: Rect, tint: Color) {
-        let mut source = self.source.unwrap_or_else(|| Rect::from_min_size(Vec2::ZERO, image.size()));
+        let mut source = self
+            .source
+            .unwrap_or_else(|| Rect::from_min_size(Vec2::ZERO, image.size()));
         if self.mirrored {
             source = Rect::new(source.right(), source.y, -source.width, source.height);
         }
@@ -571,7 +606,11 @@ impl Widget for ImageView {
 
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
         let zoom = self.zoom.as_ref().filter(|_| self.image.is_some())?;
-        Some(if zoom.is_held() { Cursor::Grabbing } else { Cursor::Grab })
+        Some(if zoom.is_held() {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        })
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -586,29 +625,33 @@ impl Widget for ImageView {
         let content = self.content_size();
         let scale = target.width / content.x.max(1.0);
         let tint = disabled_color(self.tint, ctx.enabled);
-        ctx.canvas.clipped(bounds, |canvas| match self.drawn(scale) {
-            Some(image) => {
-                if self.has_checks {
-                    paint_checks(canvas, target, bounds, check_colors(theme));
-                }
-                self.paint_image(canvas, &image, target, tint);
-                if self.zoom.is_some() {
-                    canvas.stroke_rect(target, 0.0, line::THIN, theme.line());
-                    if self.has_grid && scale >= GRID_FROM {
-                        paint_grid(canvas, target, bounds, content);
+        ctx.canvas
+            .clipped(bounds, |canvas| match self.drawn(scale) {
+                Some(image) => {
+                    if self.has_checks {
+                        paint_checks(canvas, target, bounds, check_colors(theme));
+                    }
+                    self.paint_image(canvas, &image, target, tint);
+                    if self.zoom.is_some() {
+                        canvas.stroke_rect(target, 0.0, line::THIN, theme.line());
+                        if self.has_grid && scale >= GRID_FROM {
+                            paint_grid(canvas, target, bounds, content);
+                        }
                     }
                 }
-            }
-            // A cross says that an image is missing. A place to look at one closely is empty without it.
-            None if self.zoom.is_none() => {
-                let place = bounds.inset(Insets::all(4.0));
-                canvas.fill_rect(place, theme.filled());
-                canvas.line(place.min(), place.max(), line::THIN, theme.line());
-                let (from, to) = (Vec2::new(place.right(), place.y), Vec2::new(place.x, place.bottom()));
-                canvas.line(from, to, line::THIN, theme.line());
-            }
-            None => {}
-        });
+                // A cross says that an image is missing. A place to look at one closely is empty without it.
+                None if self.zoom.is_none() => {
+                    let place = bounds.inset(Insets::all(4.0));
+                    canvas.fill_rect(place, theme.filled());
+                    canvas.line(place.min(), place.max(), line::THIN, theme.line());
+                    let (from, to) = (
+                        Vec2::new(place.right(), place.y),
+                        Vec2::new(place.x, place.bottom()),
+                    );
+                    canvas.line(from, to, line::THIN, theme.line());
+                }
+                None => {}
+            });
         if let Some(border) = self.border {
             ctx.canvas.stroke_rect(bounds, 0.0, line::THIN, border);
         }
@@ -624,7 +667,9 @@ impl Widget for ImageView {
         };
         let is_done = zoom.event(ctx, event, content, room);
         if !is_done
-            && let InputEvent::Key { key, down: true, .. } = &event.event
+            && let InputEvent::Key {
+                key, down: true, ..
+            } = &event.event
             && ctx.focused
             && !event.modifiers.primary()
             && !event.modifiers.alt
@@ -659,7 +704,8 @@ mod tests {
 
     /// An image whose pixels say in red and green where they are.
     fn image(wide: u32, high: u32, filter: Filter) -> Image {
-        let pixels = (0..high).flat_map(|y| (0..wide).flat_map(move |x| [x as u8, y as u8, 7, 255]));
+        let pixels =
+            (0..high).flat_map(|y| (0..wide).flat_map(move |x| [x as u8, y as u8, 7, 255]));
         Image::from_rgba(wide, high, pixels.collect::<Vec<_>>(), filter).unwrap()
     }
 
@@ -672,7 +718,15 @@ mod tests {
     fn send(view: &mut ImageView, time: f64, mouse: Vec2, event: InputEvent) -> Vec<Action> {
         let bounds = Rect::from_min_size(Vec2::ZERO, ROOM);
         let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::ui());
-        view.event(&mut ctx, &Event { time, event, modifiers: Modifiers::default(), mouse });
+        view.event(
+            &mut ctx,
+            &Event {
+                time,
+                event,
+                modifiers: Modifiers::default(),
+                mouse,
+            },
+        );
         ctx.take_actions()
     }
 
@@ -686,7 +740,10 @@ mod tests {
         assert_eq!(zoom.scale(LARGE, ROOM), 0.25);
         assert_eq!(zoom.percent(LARGE, ROOM), 25);
         assert_eq!(zoom.scale(Vec2::splat(16.0), ROOM), 1.0);
-        assert_eq!(zoom.image_rect(LARGE, Rect::from_min_size(Vec2::ZERO, ROOM)), Rect::new(0.0, 75.0, 400.0, 150.0));
+        assert_eq!(
+            zoom.image_rect(LARGE, Rect::from_min_size(Vec2::ZERO, ROOM)),
+            Rect::new(0.0, 75.0, 400.0, 150.0)
+        );
         for odd in [Vec2::ZERO, Vec2::new(f32::NAN, 1.0), Vec2::new(-1.0, 4.0)] {
             assert_eq!(zoom.scale(odd, ROOM), 1.0);
         }
@@ -704,7 +761,11 @@ mod tests {
         let before = on_image(&zoom);
         for factor in [2.0, 1.25, 0.8, 3.0] {
             zoom.zoom_by(factor, at, LARGE, ROOM);
-            assert!(on_image(&zoom).abs_diff_eq(before, 0.002), "{} and {before}", on_image(&zoom));
+            assert!(
+                on_image(&zoom).abs_diff_eq(before, 0.002),
+                "{} and {before}",
+                on_image(&zoom)
+            );
         }
         zoom.zoom_by(1e6, at, LARGE, ROOM);
         assert_eq!(zoom.scale(LARGE, ROOM), MOST);
@@ -721,7 +782,10 @@ mod tests {
             let mut zoom = Zoom::new();
             zoom.move_by(Vec2::new(1e5, -1e5), content, ROOM);
             let left = zoom.image_rect(content, room).intersection(room).unwrap();
-            assert!((left.size() - Vec2::splat(seen)).abs().max_element() <= 1.0, "{left:?}");
+            assert!(
+                (left.size() - Vec2::splat(seen)).abs().max_element() <= 1.0,
+                "{left:?}"
+            );
         }
     }
 
@@ -733,14 +797,19 @@ mod tests {
             send(view, time, at, pointer(Phase::Down, at));
             send(view, time + 0.01, at, pointer(Phase::Up, at));
         };
-        let pixel = view.pixel_at(Rect::from_min_size(Vec2::ZERO, ROOM), at).unwrap();
+        let pixel = view
+            .pixel_at(Rect::from_min_size(Vec2::ZERO, ROOM), at)
+            .unwrap();
         click(&mut view, 1.0);
         assert!(view.zoom.unwrap().is_fitted());
         click(&mut view, 1.2);
         let bounds = Rect::from_min_size(Vec2::ZERO, ROOM);
         assert_eq!(view.percent(bounds), 100);
         let now = view.pixel_at(bounds, at).unwrap();
-        assert!(now.0.abs_diff(pixel.0) <= 4 && now.1.abs_diff(pixel.1) <= 4, "{now:?} and {pixel:?}");
+        assert!(
+            now.0.abs_diff(pixel.0) <= 4 && now.1.abs_diff(pixel.1) <= 4,
+            "{now:?} and {pixel:?}"
+        );
         // A third click soon after is the first of the next two.
         click(&mut view, 1.3);
         assert_eq!(view.percent(bounds), 100);
@@ -761,12 +830,22 @@ mod tests {
         let before = view.target_rect(bounds);
         send(&mut view, 1.0, at, pointer(Phase::Down, at));
         let to = at + Vec2::new(12.0, -7.0);
-        assert_eq!(send(&mut view, 1.1, to, pointer(Phase::Move, to)), [Action::Changed]);
+        assert_eq!(
+            send(&mut view, 1.1, to, pointer(Phase::Move, to)),
+            [Action::Changed]
+        );
         send(&mut view, 1.2, to, pointer(Phase::Up, to));
         assert!(send(&mut view, 1.3, at, pointer(Phase::Move, at)).is_empty());
-        assert_eq!(view.target_rect(bounds).min() - before.min(), Vec2::new(12.0, -7.0));
+        assert_eq!(
+            view.target_rect(bounds).min() - before.min(),
+            Vec2::new(12.0, -7.0)
+        );
 
-        let key = |key: Key| InputEvent::Key { key, down: true, repeat: false };
+        let key = |key: Key| InputEvent::Key {
+            key,
+            down: true,
+            repeat: false,
+        };
         send(&mut view, 2.0, at, key(Key::Number1));
         assert_eq!(view.percent(bounds), 100);
         send(&mut view, 2.0, at, key(Key::C));
@@ -779,17 +858,27 @@ mod tests {
     fn the_pixel_under_the_pointer_is_that_of_the_file_after_a_turn_too() {
         let mut view = view(40, 20);
         let bounds = Rect::from_min_size(Vec2::ZERO, ROOM);
-        view.with_view(bounds, |zoom, content, room| zoom.zoom_by(5.0, Vec2::ZERO, content, room));
+        view.with_view(bounds, |zoom, content, room| {
+            zoom.zoom_by(5.0, Vec2::ZERO, content, room)
+        });
         for turns in 0..5_u8 {
             assert_eq!(view.turns(), turns % 4);
             let target = view.target_rect(bounds);
-            for part in [Vec2::new(0.02, 0.03), Vec2::new(0.71, 0.43), Vec2::new(0.99, 0.98)] {
+            for part in [
+                Vec2::new(0.02, 0.03),
+                Vec2::new(0.71, 0.43),
+                Vec2::new(0.99, 0.98),
+            ] {
                 let at = target.min() + target.size() * part;
                 let (x, y) = view.pixel_at(bounds, at).unwrap();
                 // What is drawn there is the pixel that it says.
                 let shown = view.shown().unwrap();
                 let there = (part * shown.size()).as_uvec2();
-                assert_eq!(shown.pixel(there.x, there.y), Some([x as u8, y as u8, 7, 255]), "turned {turns} times");
+                assert_eq!(
+                    shown.pixel(there.x, there.y),
+                    Some([x as u8, y as u8, 7, 255]),
+                    "turned {turns} times"
+                );
             }
             view.turn();
         }
@@ -805,9 +894,18 @@ mod tests {
         let view = view(40, 20);
         assert_eq!(view.drawn(1.0).unwrap().filter(), Filter::Linear);
         let near = view.drawn(SHARP_FROM).unwrap();
-        assert_eq!((near.filter(), near.rgba()), (Filter::Nearest, view.image().unwrap().rgba()));
-        assert!(near.is_same(&view.drawn(20.0).unwrap()), "one copy is enough");
-        view.image().unwrap().update(0, 0, 1, 1, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(
+            (near.filter(), near.rgba()),
+            (Filter::Nearest, view.image().unwrap().rgba())
+        );
+        assert!(
+            near.is_same(&view.drawn(20.0).unwrap()),
+            "one copy is enough"
+        );
+        view.image()
+            .unwrap()
+            .update(0, 0, 1, 1, &[1, 2, 3, 4])
+            .unwrap();
         assert_eq!(view.drawn(20.0).unwrap().pixel(0, 0), Some([1, 2, 3, 4]));
     }
 }

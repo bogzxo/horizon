@@ -62,11 +62,21 @@ impl Formula {
     }
 
     /// The same, and smaller if it would be wider than `room`.
-    pub fn within(font: &Font, latex: &str, is_display: bool, px: f32, room: f32) -> Result<Arc<Self>, Mistake> {
+    pub fn within(
+        font: &Font,
+        latex: &str,
+        is_display: bool,
+        px: f32,
+        room: f32,
+    ) -> Result<Arc<Self>, Mistake> {
         let laid_out = laid_out(font, latex, is_display)?;
         let em = px * BESIDE_TEXT;
         let wide = laid_out.formula.width * em;
-        let share = if wide > room { (room / wide).max(SMALLEST) } else { 1.0 };
+        let share = if wide > room {
+            (room / wide).max(SMALLEST)
+        } else {
+            1.0
+        };
         Ok(laid_out.at(em * share))
     }
 
@@ -103,7 +113,10 @@ impl Formula {
     /// The glyphs with baselines that are whole pixels away from the one of the formula. The canvas puts every baseline on
     /// a pixel by itself, so without this an exponent would jump up and down by a pixel while the page scrolls.
     fn layouts(&self, density: f32) -> Layouts {
-        let mut last = self.on_pixels.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = self
+            .on_pixels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some((bits, layouts)) = &*last
             && *bits == density.to_bits()
         {
@@ -184,7 +197,13 @@ impl Memory {
             self.old = std::mem::take(&mut self.new);
             self.count = 0;
         }
-        if self.new.entry(key).or_default().insert(latex.into(), answer).is_none() {
+        if self
+            .new
+            .entry(key)
+            .or_default()
+            .insert(latex.into(), answer)
+            .is_none()
+        {
             self.count += 1;
         }
     }
@@ -192,7 +211,12 @@ impl Memory {
 
 fn laid_out(font: &Font, latex: &str, is_display: bool) -> Answer {
     static MEMORY: OnceLock<Mutex<Memory>> = OnceLock::new();
-    let memory = || MEMORY.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
+    let memory = || {
+        MEMORY
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
     let key = (font.id(), is_display);
     // Not one expression, or the lock would still be held while the formula is laid out.
     let known = memory().get(key, latex);
@@ -206,15 +230,24 @@ fn laid_out(font: &Font, latex: &str, is_display: bool) -> Answer {
 
 impl LaidOut {
     fn new(font: &Font, latex: &str, is_display: bool) -> Result<Self, Mistake> {
-        let high = font.ink_of('x', MEASURED).map_or(HEIGHT_OF_X, |x| -x.y / MEASURED);
+        let high = font
+            .ink_of('x', MEASURED)
+            .map_or(HEIGHT_OF_X, |x| -x.y / MEASURED);
         let letters = (HEIGHT_OF_X / high.max(0.1)).min(1.0);
-        let style = if is_display { Style::Display } else { Style::Inline };
+        let style = if is_display {
+            Style::Display
+        } else {
+            Style::Inline
+        };
         let formula = horizon_math::layout(latex, style, &|letter| size_of(font, letter, letters))?;
         let outlines: Vec<Box<[OutlineStep]>> = formula
             .parts
             .iter()
             .filter_map(|part| match &part.shape {
-                Shape::Outline { steps, stroke: None } => Some(steps.clone()),
+                Shape::Outline {
+                    steps,
+                    stroke: None,
+                } => Some(steps.clone()),
                 _ => None,
             })
             .collect();
@@ -246,17 +279,42 @@ impl LaidOut {
         let mut bars = Vec::new();
         let mut lines = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
-        let mut put = |source: Source, px: f32, color: Option<Color>, (font, index): (u16, u16), baseline: Vec2| {
-            let glyph = PositionedGlyph { index, cluster: 0, baseline, advance: 0.0, font, line: 0, rtl: false };
-            match groups.iter_mut().find(|group| group.source == source && group.px == px && group.color == color) {
+        let mut put = |source: Source,
+                       px: f32,
+                       color: Option<Color>,
+                       (font, index): (u16, u16),
+                       baseline: Vec2| {
+            let glyph = PositionedGlyph {
+                index,
+                cluster: 0,
+                baseline,
+                advance: 0.0,
+                font,
+                line: 0,
+                rtl: false,
+            };
+            match groups
+                .iter_mut()
+                .find(|group| group.source == source && group.px == px && group.color == color)
+            {
                 Some(group) => group.glyphs.push(glyph),
-                None => groups.push(Group { source, px, color, glyphs: vec![glyph] }),
+                None => groups.push(Group {
+                    source,
+                    px,
+                    color,
+                    glyphs: vec![glyph],
+                }),
             }
         };
         let mut outline = 0;
         for part in &self.formula.parts {
             match &part.shape {
-                Shape::Glyph { face, letter, at, size } => {
+                Shape::Glyph {
+                    face,
+                    letter,
+                    at,
+                    size,
+                } => {
                     if let Some(glyph) = font_of(*face).glyph_of(*letter) {
                         put(Source::Face(*face), size * em, part.color, glyph, *at * em);
                     }
@@ -266,7 +324,13 @@ impl LaidOut {
                     let mut bytes = [0; 4];
                     // Shaped, because a letter may only be in the emoji font of the system, which is found that way.
                     for glyph in &self.font.layout(letter.encode_utf8(&mut bytes), px).glyphs {
-                        put(Source::Text, px, part.color, (glyph.font, glyph.index), *at * em);
+                        put(
+                            Source::Text,
+                            px,
+                            part.color,
+                            (glyph.font, glyph.index),
+                            *at * em,
+                        );
                     }
                 }
                 Shape::Rect(rect) => bars.push((rect.scale(em), part.color)),
@@ -274,9 +338,16 @@ impl LaidOut {
                     put(Source::Outlines, em, part.color, (0, outline), Vec2::ZERO);
                     outline = outline.saturating_add(1);
                 }
-                Shape::Outline { steps, stroke: Some(width) } => {
+                Shape::Outline {
+                    steps,
+                    stroke: Some(width),
+                } => {
                     let points = points(steps).into_iter().map(|point| point * em).collect();
-                    lines.push(Line { points, width: (width * em).max(1.0), color: part.color });
+                    lines.push(Line {
+                        points,
+                        width: (width * em).max(1.0),
+                        color: part.color,
+                    });
                 }
             }
         }
@@ -286,8 +357,18 @@ impl LaidOut {
                 Source::Text => self.font.exact(),
                 Source::Outlines => self.outlines.clone()?,
             };
-            let layout = TextLayout { size, glyphs: group.glyphs, line_height: size.y, ..TextLayout::default() };
-            Some(Text { font, layout: Arc::new(layout), px: group.px, color: group.color })
+            let layout = TextLayout {
+                size,
+                glyphs: group.glyphs,
+                line_height: size.y,
+                ..TextLayout::default()
+            };
+            Some(Text {
+                font,
+                layout: Arc::new(layout),
+                px: group.px,
+                color: group.color,
+            })
         });
         Formula {
             size,
@@ -322,7 +403,9 @@ fn font_of(face: Face) -> &'static Font {
     static FONTS: OnceLock<Vec<OnceLock<Font>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| Face::all().map(|_| OnceLock::new()).collect());
     fonts[face as usize].get_or_init(|| {
-        Font::from_program(face.bytes()).expect("a font that comes with the program").exact()
+        Font::from_program(face.bytes())
+            .expect("a font that comes with the program")
+            .exact()
     })
 }
 
@@ -334,9 +417,15 @@ fn size_of(font: &Font, letter: char, share: f32) -> Option<LetterSize> {
     let mut bytes = [0; 4];
     let width = font.measure(letter.encode_utf8(&mut bytes), MEASURED).x;
     // An emoji is a picture without an outline, and takes about the height of a line.
-    let ink = font.ink_of(letter, MEASURED).unwrap_or(Rect::new(0.0, -0.8 * MEASURED, width, MEASURED));
+    let ink =
+        font.ink_of(letter, MEASURED)
+            .unwrap_or(Rect::new(0.0, -0.8 * MEASURED, width, MEASURED));
     let em = |length: f32| length / MEASURED * share;
-    Some(LetterSize { width: em(width), ascent: em(-ink.y).max(0.0), descent: em(ink.bottom()).max(0.0) })
+    Some(LetterSize {
+        width: em(width),
+        ascent: em(-ink.y).max(0.0),
+        descent: em(ink.bottom()).max(0.0),
+    })
 }
 
 /// An outline as a chain of points. Only strokes are drawn this way, and they are straight or parts of a circle.
@@ -345,14 +434,24 @@ fn points(steps: &[OutlineStep]) -> Vec<Vec2> {
     let mut points: Vec<Vec2> = Vec::with_capacity(steps.len());
     for step in steps {
         let from = points.last().copied().unwrap_or_default();
-        let mut curve = |on: &dyn Fn(f32) -> Vec2| points.extend((1..=PIECES).map(|at| on(at as f32 / PIECES as f32)));
+        let mut curve = |on: &dyn Fn(f32) -> Vec2| {
+            points.extend((1..=PIECES).map(|at| on(at as f32 / PIECES as f32)))
+        };
         match *step {
             OutlineStep::Move(to) | OutlineStep::Line(to) => points.push(to),
             OutlineStep::Quad { control, to } => {
                 curve(&|t| from.lerp(control, t).lerp(control.lerp(to, t), t));
             }
-            OutlineStep::Cubic { from_control, to_control, to } => curve(&|t| {
-                let (a, b, c) = (from.lerp(from_control, t), from_control.lerp(to_control, t), to_control.lerp(to, t));
+            OutlineStep::Cubic {
+                from_control,
+                to_control,
+                to,
+            } => curve(&|t| {
+                let (a, b, c) = (
+                    from.lerp(from_control, t),
+                    from_control.lerp(to_control, t),
+                    to_control.lerp(to, t),
+                );
                 a.lerp(b, t).lerp(b.lerp(c, t), t)
             }),
             OutlineStep::Close => points.extend(points.first().copied()),
@@ -376,7 +475,11 @@ mod tests {
         let x = formula("x");
         assert!(x.descent().abs() < 0.01 && x.width() > 5.0);
         let text = -Font::ui().ink_of('x', 14.0).unwrap().y;
-        assert!((x.ascent() - text).abs() < 0.7, "{} beside {text}", x.ascent());
+        assert!(
+            (x.ascent() - text).abs() < 0.7,
+            "{} beside {text}",
+            x.ascent()
+        );
         let fraction = formula(r"\frac{a}{b}");
         assert!(fraction.ascent() > x.ascent() && fraction.descent() > 3.0);
         assert_eq!(fraction.bars.len(), 1);
@@ -388,7 +491,10 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
         let other = Formula::new(&Font::ui(), "a^2 + b^2", false, 28.0).unwrap();
         assert!((other.width() - a.width() * 2.0).abs() < 0.01);
-        assert!(Arc::ptr_eq(&a, &formula("a^2 + b^2")), "another size doesn't push it out");
+        assert!(
+            Arc::ptr_eq(&a, &formula("a^2 + b^2")),
+            "another size doesn't push it out"
+        );
     }
 
     #[test]
@@ -397,7 +503,10 @@ mod tests {
         let mistake = || Err(horizon_math::layout("{", Style::Inline, &|_| None).unwrap_err());
         for at in 0..MOST_KEPT * 3 {
             memory.keep((0, false), &at.to_string(), mistake());
-            assert!(memory.get((0, false), "0").is_some(), "one that is asked for again and again stays");
+            assert!(
+                memory.get((0, false), "0").is_some(),
+                "one that is asked for again and again stays"
+            );
         }
         let kept = |kept: &Kept| kept.values().map(HashMap::len).sum::<usize>();
         assert!(kept(&memory.new) + kept(&memory.old) <= MOST_KEPT * 2);
@@ -410,14 +519,26 @@ mod tests {
         // Two sizes of the slanted letters, and one of the upright signs.
         assert_eq!(formula("x^a + y^b").texts.len(), 3);
         let red = formula(r"x + \textcolor{red}{x}");
-        assert_eq!(red.texts.iter().filter(|text| text.color == Some(Color::rgb(1.0, 0.0, 0.0))).count(), 1);
+        assert_eq!(
+            red.texts
+                .iter()
+                .filter(|text| text.color == Some(Color::rgb(1.0, 0.0, 0.0)))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn a_wide_brace_is_a_glyph_of_the_formula() {
         let brace = formula(r"\overbrace{a + b + c + d}^{n}");
-        let outlines = brace.texts.iter().find(|text| text.px == 14.0 * BESIDE_TEXT && text.font.ink_of('a', 1.0).is_none());
-        assert!(outlines.is_some_and(|text| !text.layout.glyphs.is_empty()), "{brace:?}");
+        let outlines = brace
+            .texts
+            .iter()
+            .find(|text| text.px == 14.0 * BESIDE_TEXT && text.font.ink_of('a', 1.0).is_none());
+        assert!(
+            outlines.is_some_and(|text| !text.layout.glyphs.is_empty()),
+            "{brace:?}"
+        );
     }
 
     #[test]
@@ -426,8 +547,16 @@ mod tests {
         assert!(word.width() > 10.0);
         let text = &word.texts[0];
         assert_eq!((word.texts.len(), text.layout.glyphs.len()), (1, 3));
-        assert!(text.px < 14.0 * BESIDE_TEXT && text.px > 11.0, "{}", text.px);
-        assert!(text.layout.glyphs.is_sorted_by(|a, b| a.baseline.x < b.baseline.x));
+        assert!(
+            text.px < 14.0 * BESIDE_TEXT && text.px > 11.0,
+            "{}",
+            text.px
+        );
+        assert!(
+            text.layout
+                .glyphs
+                .is_sorted_by(|a, b| a.baseline.x < b.baseline.x)
+        );
     }
 
     #[test]
@@ -444,10 +573,21 @@ mod tests {
 
     #[test]
     fn thin_bars_are_whole_pixels() {
-        for (thick, density, pixels) in [(0.3, 1.0, 1.0), (0.68, 1.0, 1.0), (0.68, 2.0, 1.0), (1.12, 2.0, 2.0), (3.0, 1.0, 3.0)] {
+        for (thick, density, pixels) in [
+            (0.3, 1.0, 1.0),
+            (0.68, 1.0, 1.0),
+            (0.68, 2.0, 1.0),
+            (1.12, 2.0, 2.0),
+            (3.0, 1.0, 3.0),
+        ] {
             let bar = on_whole_pixels(Rect::new(3.0, 7.3, 40.0, thick), density);
-            assert!((bar.height * density - pixels).abs() < 0.001, "{thick} at {density}: {bar:?}");
-            assert!((bar.center().y - (7.3 + thick * 0.5)).abs() < 0.501 / density && bar.width == 40.0);
+            assert!(
+                (bar.height * density - pixels).abs() < 0.001,
+                "{thick} at {density}: {bar:?}"
+            );
+            assert!(
+                (bar.center().y - (7.3 + thick * 0.5)).abs() < 0.501 / density && bar.width == 40.0
+            );
             assert!((bar.y * density).fract().abs() < 0.001, "{bar:?}");
             let upright = on_whole_pixels(Rect::new(7.3, 3.0, thick, 40.0), density);
             assert!((upright.width * density - pixels).abs() < 0.001 && upright.height == 40.0);
@@ -466,7 +606,10 @@ mod tests {
                     let pixels = glyph.baseline.y * density;
                     assert!((pixels - pixels.round()).abs() < 0.001);
                     assert!((glyph.baseline.y - exact.baseline.y).abs() * density < 0.501);
-                    assert_eq!((glyph.baseline.x, glyph.index), (exact.baseline.x, exact.index));
+                    assert_eq!(
+                        (glyph.baseline.x, glyph.index),
+                        (exact.baseline.x, exact.index)
+                    );
                 }
             }
             assert!(Arc::ptr_eq(&layouts, &formula.layouts(density)));
@@ -477,7 +620,11 @@ mod tests {
     fn a_formula_draws_all_its_parts() {
         let all = formula(r"\cancel{x} + \frac{1}{2}");
         assert!(!all.lines.is_empty() && !all.bars.is_empty() && !all.texts.is_empty());
-        let list = DrawList::record(|list| all.paint(list, Vec2::new(10.0, 20.0), Color::WHITE, 1.0));
-        assert_eq!(list.len(), all.lines.len() + all.bars.len() + all.texts.len());
+        let list =
+            DrawList::record(|list| all.paint(list, Vec2::new(10.0, 20.0), Color::WHITE, 1.0));
+        assert_eq!(
+            list.len(),
+            all.lines.len() + all.bars.len() + all.texts.len()
+        );
     }
 }
