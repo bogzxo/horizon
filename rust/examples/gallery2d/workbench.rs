@@ -1,7 +1,7 @@
 use super::{GalleryScene, Rng};
 use horizon::input::Phase;
 #[cfg(not(target_arch = "wasm32"))]
-use horizon::terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
+use horizon::terminal::host::TerminalProcessConfig;
 #[cfg(target_arch = "wasm32")]
 use horizon::terminal::program::{LineHost, LineProgram, LineWriter};
 use horizon::ui::terminal_widget::TerminalWidget;
@@ -931,17 +931,11 @@ impl Shell {
             } else {
                 std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
             };
-            term.set_shell_command("", &command);
-            match PtyTerminalProcess::spawn(TerminalProcessConfig {
+            term.spawn_process(TerminalProcessConfig {
                 command: command.clone(),
                 ..Default::default()
-            }) {
-                Ok(p) => {
-                    term.attach_process(p);
-                    command
-                }
-                Err(e) => format!("{command}: {e}"),
-            }
+            });
+            command
         };
         let id = ui.add(term);
         ui.set_focus(Some(id));
