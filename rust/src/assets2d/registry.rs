@@ -759,6 +759,14 @@ impl<T: Component> ComponentType<T> {
     }
 }
 
+/// The one of several components of a type that is meant.
+#[derive(Clone, Copy)]
+struct Only {
+    id: ComponentId,
+    /// Whether what isn't written goes back to the values from the start.
+    anew: bool,
+}
+
 trait Registered {
     fn full_name(&self) -> &str;
     fn category(&self) -> &str;
@@ -781,10 +789,12 @@ trait Registered {
         strict: bool,
         report: &mut SpawnReport,
     );
+    /// Without `only` it is the first of its type on the entity.
     fn update(
         &self,
         world: &mut World,
         id: EntityId,
+        only: Option<Only>,
         ctx: &mut SpawnContext<'_>,
         authored: &Props,
         entity: &str,
@@ -888,23 +898,25 @@ impl<T: Component> Registered for ComponentType<T> {
         &self,
         world: &mut World,
         id: EntityId,
+        only: Option<Only>,
         ctx: &mut SpawnContext<'_>,
         authored: &Props,
         entity: &str,
         strict: bool,
         report: &mut SpawnReport,
     ) -> bool {
-        let Some(cid) = world
-            .entity(id)
-            .and_then(|e| e.component_ids().find(|&cid| world.component::<T>(cid).is_some()))
-        else {
+        let first = || world.entity(id)?.component_ids().find(|&cid| world.component::<T>(cid).is_some());
+        let Some(cid) = only.map(|only| only.id).or_else(first) else {
             return false;
         };
         let Some(value) = world.component_mut::<T>(cid) else {
             return false;
         };
+        if only.is_some_and(|only| only.anew) {
+            *value = (self.make)();
+        }
         let enabled = self.apply_fields(value, ctx, authored, entity, strict, report);
-        if let Some(on) = enabled {
+        if let Some(on) = enabled.or(only.filter(|only| only.anew).map(|_| true)) {
             world.set_enabled(cid, on);
         }
         if let Some(attach) = &self.attach
@@ -1055,7 +1067,7 @@ impl<T: Component, U: Component> With<T, U> {
         report: &mut SpawnReport,
     ) {
         let others = self.others(authored);
-        if !others.is_empty() && !self.beside.update(world, owner, ctx, &others, entity, true, report) {
+        if !others.is_empty() && !self.beside.update(world, owner, None, ctx, &others, entity, true, report) {
             self.beside.add(world, owner, ctx, &others, entity, true, report);
         }
         Self::switch(world, owner);
@@ -1118,14 +1130,19 @@ impl<T: Component, U: Component> Registered for With<T, U> {
         &self,
         world: &mut World,
         id: EntityId,
+        only: Option<Only>,
         ctx: &mut SpawnContext<'_>,
         authored: &Props,
         entity: &str,
         strict: bool,
         report: &mut SpawnReport,
     ) -> bool {
+        // What stands beside it would keep its old values.
+        if only.is_some_and(|only| only.anew) {
+            return false;
+        }
         let own: Vec<_> = authored.iter().filter(|(name, _)| !self.beside.knows(name)).cloned().collect();
-        let is_there = self.main.update(world, id, ctx, &own, entity, strict, report);
+        let is_there = self.main.update(world, id, only, ctx, &own, entity, strict, report);
         if is_there {
             self.set_others(world, id, ctx, authored, entity, report);
         }
@@ -1276,14 +1293,20 @@ impl Registered for RawComponent {
         &self,
         world: &mut World,
         id: EntityId,
+        only: Option<Only>,
         _: &mut SpawnContext<'_>,
         authored: &Props,
         entity: &str,
         _: bool,
         report: &mut SpawnReport,
     ) -> bool {
-        let first = world.entity(id).and_then(|e| e.component_ids().find(|&cid| self.is(world, cid)));
-        let (Some(cid), Some(update)) = (first, &self.update) else { return false };
+        // Nobody knows what its fields are from the start.
+        if only.is_some_and(|only| only.anew) {
+            return false;
+        }
+        let first = || world.entity(id)?.component_ids().find(|&cid| self.is(world, cid));
+        let which = only.map_or_else(first, |only| Some(only.id).filter(|&cid| self.is(world, cid)));
+        let (Some(cid), Some(update)) = (which, &self.update) else { return false };
         for name in self.unknown(authored) {
             report.unknown_properties.push(format!("{entity}: {}.{name}", self.name));
         }
@@ -1599,7 +1622,7 @@ impl Registry {
         match self.component_index(type_name) {
             Ok(i) => {
                 let authored = &*self.flat(i, authored);
-                if !self.components[i].update(world, id, ctx, authored, &entity, true, report) {
+                if !self.components[i].update(world, id, None, ctx, authored, &entity, true, report) {
                     self.components[i].add(world, id, ctx, authored, &entity, true, report);
                 }
             }
@@ -1610,6 +1633,26 @@ impl Registry {
                 ambiguous(type_name, &names),
             )),
         }
+    }
+
+    /// Gives new values to this one component of an entity that may have several of its type, and leaves it where it is. With `anew` the
+    /// properties that aren't written have the values from the start again. `false` if it can't be done, and then nothing has changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_component(
+        &self,
+        world: &mut World,
+        component: ComponentId,
+        ctx: &mut SpawnContext<'_>,
+        type_name: &str,
+        authored: &Props,
+        anew: bool,
+        report: &mut SpawnReport,
+    ) -> bool {
+        let Ok(i) = self.component_index(type_name) else { return false };
+        let entity = world.entity(component.owner).map(|entity| entity.name.clone()).unwrap_or_default();
+        ctx.layers.clone_from(&self.layers);
+        let only = Some(Only { id: component, anew });
+        self.components[i].update(world, component.owner, only, ctx, &self.flat(i, authored), &entity, true, report)
     }
 
     /// Adds a component of `type_name` to `id`, `authored` properties applied. Problems go to
@@ -1919,6 +1962,35 @@ mod tests {
         set("turn", Value::Vector(vec![0.0, 180.0, 0.0])).unwrap();
         assert_eq!(registry.component_unchanged(&world, id, slot, 0, Part::Whole, &written), Some(false));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn, Vec3::new(0.0, 180.0, 0.0));
+    }
+
+    /// An editor changes the second of two lamps where it is, and a field that is taken out of the text has its first value again.
+    #[test]
+    fn one_of_several_components_gets_new_values() {
+        let mut registry = Registry::new();
+        let lamp = ComponentType::new("Test.Lamp", Lamp::default).vec3("Size", |l| l.size, |l, v| l.size = v);
+        registry.register(lamp.euler("Turn", |l| l.turn, |l, v| l.turn = v));
+        let mut world = World::new();
+        let id = world.spawn("lamps");
+        let lamps = [(); 2].map(|()| world.add(id, Lamp::default()).unwrap());
+        let value = |x: f32| Value::Vector(vec![x, 0.0, 0.0]);
+        let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
+        let mut change = |world: &mut World, lamp, fields: &[(String, Value)], anew| {
+            registry.update_component(world, lamp, &mut ctx, "Lamp", fields, anew, &mut report)
+        };
+        let all = [("size".to_owned(), value(2.0)), ("turn".to_owned(), value(45.0)), ("enabled".to_owned(), Value::Bool(false))];
+        assert!(change(&mut world, lamps[1], &all, false));
+        let of = |world: &World, lamp| world.component::<Lamp>(lamp).map(|lamp| (lamp.size.x, lamp.turn.x)).unwrap();
+        let first = of(&world, lamps[0]);
+        assert_eq!((of(&world, lamps[1]), world.is_enabled(lamps[1])), ((2.0, 45.0), Some(false)));
+        assert!(change(&mut world, lamps[1], &all[..1], false));
+        assert_eq!(of(&world, lamps[1]), (2.0, 45.0), "what isn't written stays");
+        assert!(change(&mut world, lamps[1], &all[..1], true));
+        assert_eq!((of(&world, lamps[1]), world.is_enabled(lamps[1])), ((2.0, first.1), Some(true)));
+        assert_eq!(of(&world, lamps[0]), first);
+        world.remove(lamps[1]);
+        assert!(!change(&mut world, lamps[1], &all, false), "it is gone");
+        assert!(report.is_clean(), "{report:?}");
     }
 
     /// `Enabled` belongs to every component without one of its own. A list that names it stays comparable.
