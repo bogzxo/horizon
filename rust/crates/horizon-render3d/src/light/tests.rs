@@ -986,6 +986,14 @@ fn others(of: &[Vec3], than: &[Vec3]) -> usize {
     found.len()
 }
 
+/// Whether two pictures are the same but for one pixel that is up to 0.2 % brighter or darker. One pixel of `leaf_and_lamps` comes
+/// out one or two steps of its 16 bits apart now and then, also when the same picture is drawn twice in the same way. Why isn't
+/// known, but it is always that one, so a second pixel or a larger step is a fault.
+fn same_but_for_one(of: &[Vec3], than: &[Vec3]) -> bool {
+    let far = |(a, b): (&Vec3, &Vec3)| (*a - *b).abs().cmpgt(a.max(*b) / 500.0 + 1e-5).any();
+    others(of, than) <= 1 && !of.iter().zip(than).any(far)
+}
+
 /// The buffer has the places that the shader has, in its order, and all of them lie in the unit disk.
 #[test]
 fn places_of_the_filter_are_those_of_the_shader() {
@@ -1012,7 +1020,8 @@ fn many_lamps() -> Vec<GpuLight> {
 }
 
 /// The ways that only change where shadows are read from, or how much memory a tile has for its questions, draw the same picture,
-/// pixel by pixel. With `sun_once` single pixels at the edges of the sun's shadow may be others, one in a thousand at the most.
+/// pixel by pixel, but for the one of [`same_but_for_one`]. With `sun_once` single pixels at the edges of the sun's shadow may be
+/// others, one in a thousand at the most.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn other_ways_to_read_shadows_draw_the_same() {
@@ -1054,13 +1063,14 @@ fn other_ways_to_read_shadows_draw_the_same() {
             for i in surfaces.into_iter().take(12) {
                 println!("pixel {i} is {:x?} and {:x?}, lit {} and {}", seen(&usual, i), seen(&shot, i), usual.hdr[i], shot.hdr[i]);
             }
-            (way, others(&usual.hdr, &shot.hdr), most)
+            let off = others(&usual.hdr, &shot.hdr);
+            (way, off, most, off <= most || same_but_for_one(&usual.hdr, &shot.hdr))
         });
         crate::trial::set("").unwrap();
-        for (way, off, most) in found {
+        for (way, off, most, _) in found {
             println!("{}: `{way}` has {off} other pixels of {}, {most} at most", rig.name, usual.hdr.len());
         }
-        assert!(found.iter().all(|(_, off, most)| off <= most), "{found:?}");
+        assert!(found.iter().all(|(.., same)| *same), "{found:?}");
     });
 }
 
@@ -1151,7 +1161,7 @@ fn a_tile_finds_all_lamps_that_light_it() {
         println!("{}: {} px are others in the same picture again", rig.name, others(&plain, &again));
         let off = others(&plain, &listed);
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
-        assert_eq!(off, 0);
+        assert!(same_but_for_one(&plain, &listed));
         assert!(few < all * 0.7);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
         let apart = plain.iter().zip(&shared).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>();

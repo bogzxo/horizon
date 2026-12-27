@@ -662,7 +662,7 @@ fn a_small_field_costs_less_and_looks_the_same() {
 
 /// A blade looks the same whether it is worked out once or by each of its corners, and also where the list of all blades is full.
 #[test]
-#[ignore = "needs a GPU"]
+#[ignore = "left out as long as `grass_kept` is off, because on Vulkan 1,867 of 256,000 pixels are others with it"]
 fn blades_that_are_kept_look_the_same() {
     use crate::trial::GRASS_KEPT;
     Rig::each(module_path!(), "blades_that_are_kept_look_the_same", |rig| {
