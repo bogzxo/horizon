@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::draw_list::Draw2D;
 use horizon_graphics::{Canvas, Font};
 use horizon_syntax::SyntaxSpan;
@@ -1176,6 +1176,108 @@ pub fn stretch(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, ink: Col
         area.height,
     );
     word(canvas, font, words, said, text::SMALL, t.ink());
+}
+
+/// How far somebody is in something that has steps: a bar for each of them, green once it is done.
+pub fn steps(canvas: &mut Canvas, t: &Theme, area: Rect, done: usize, of: usize) {
+    let count = of.max(1) as f32;
+    let wide = (area.width - space::TIGHT * (count - 1.0)) / count;
+    for at in 0..of {
+        let x = area.x + at as f32 * (wide + space::TIGHT);
+        let ink = if at < done { t.go() } else { t.edge() };
+        canvas.rounded_rect(
+            Rect::new(x, area.y, wide, area.height),
+            area.height * 0.5,
+            ink,
+        );
+    }
+}
+
+/// The light of an evening behind the lower edge of an empty page, such as a start screen. It is there to be felt and not to be
+/// seen, and text on it reads as it does without it.
+pub fn evening(canvas: &mut Canvas, t: &Theme, area: Rect) {
+    let size = Vec2::new(area.width, area.height);
+    let core = Rect::from_center_size(
+        area.min() + size * Vec2::new(0.26, 1.1),
+        size * Vec2::new(0.36, 0.08),
+    );
+    let strength = if t.is_dark() { 0.13 } else { 0.1 };
+    canvas.shadow(
+        core,
+        core.height * 0.5,
+        size.min_element() * 0.26,
+        t.danger.with_alpha(strength),
+    );
+}
+
+/// What stands at the end of an [`entry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind<'a> {
+    Nothing,
+    /// The keys that do the same.
+    Keys(&'a str),
+    /// How it is with it, such as up to date.
+    Says(&'a str),
+}
+
+/// One thing to do in a short list on open ground, as a start screen or the menu of a game has them: its icon, what it does,
+/// and at the end its keys or how it is with it. Under the pointer its ground reaches a little beyond `area`, so that the icons
+/// stand in line with what is above them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all of it is in every line of such a list"
+)]
+pub fn entry(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    (icon, ink): (Icon, Color),
+    name: &str,
+    behind: Behind<'_>,
+    state: State,
+) {
+    let glow = match state {
+        State::Over => 1.0,
+        State::Pressed => 2.0,
+        State::Rest | State::Off => 0.0,
+    };
+    row(
+        canvas,
+        t,
+        area.inset(Insets::symmetric(-space::INNER, 0.0)),
+        false,
+        glow,
+    );
+    let faded = if state == State::Off { OFF } else { 1.0 };
+    let side = icon::USUAL;
+    sign(
+        canvas,
+        Rect::new(area.x, area.y, side, area.height),
+        icon,
+        side,
+        ink.with_alpha(ink.a * faded),
+    );
+    let mut words = Rect::from_corners(Vec2::new(area.x + side + space::EDGE, area.y), area.max());
+    let end = match behind {
+        Behind::Nothing => words.right(),
+        Behind::Keys(said) => {
+            keys(canvas, font, t, words.right(), words.center().y, said).x - space::GAP
+        }
+        Behind::Says(said) => {
+            word_at_end(canvas, font, words, said, text::SIDE, t.quiet()) - space::GAP
+        }
+    };
+    words.width = (end - words.x).max(0.0);
+    let ink = t.ink();
+    word(
+        canvas,
+        font,
+        words,
+        name,
+        text::NAME,
+        ink.with_alpha(ink.a * faded),
+    );
 }
 
 /// Takes the corners off something that was drawn as a rectangle, with the color of what it lies on.

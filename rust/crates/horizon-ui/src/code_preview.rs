@@ -3,9 +3,9 @@
 use glam::Vec2;
 use horizon_core::{Insets, Rect};
 use horizon_graphics::draw_list::Draw2D;
-use horizon_graphics::{Font, TextOptions, TextWrap};
+use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key};
-use horizon_syntax::{Highlighter, Language, SyntaxSpan};
+use horizon_syntax::{Highlighter, Language, SyntaxKind, SyntaxSpan};
 
 use crate::look::{corner, line, space, text};
 use crate::{EventCtx, Paint, Theme, Widget};
@@ -364,5 +364,82 @@ impl Widget for CodePreview {
             }
             _ => {}
         }
+    }
+}
+
+/// How many letters a tab is as wide as in [`paint_shape`].
+const TAB: usize = 4;
+/// A bar and a letter of a line, as shares of the height of its row.
+const BAR: [f32; 2] = [0.56, 0.58];
+
+/// The words of a line of code as the first letter, how many letters they have, and what they are in the syntax.
+fn words_of(line: &str, spans: &[SyntaxSpan]) -> Vec<(usize, usize, SyntaxKind)> {
+    let mut words: Vec<(usize, usize, SyntaxKind)> = Vec::new();
+    let mut spans = spans.iter().peekable();
+    let mut at = 0;
+    for (byte, letter) in line.char_indices() {
+        while spans
+            .next_if(|span| span.start + span.length <= byte)
+            .is_some()
+        {}
+        if letter == '\t' {
+            at += TAB;
+            continue;
+        }
+        if !letter.is_whitespace() {
+            let kind = spans.peek().filter(|span| span.start <= byte);
+            let kind = kind.map_or(SyntaxKind::Name, |span| span.kind);
+            match words.last_mut() {
+                Some((from, count, of)) if *from + *count == at && *of == kind => *count += 1,
+                _ => words.push((at, 1, kind)),
+            }
+        }
+        at += 1;
+    }
+    words
+}
+
+/// The shape of a file that is too small to be read: each line of `lines` a row, and in it a bar for each word in the color of
+/// its syntax.
+pub fn paint_shape<'a>(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    area: Rect,
+    lines: impl IntoIterator<Item = (&'a str, &'a [SyntaxSpan])>,
+    row: f32,
+) {
+    let [high, letter] = BAR.map(|share| share * row);
+    for (at, (line, spans)) in lines.into_iter().enumerate() {
+        let y = area.y + at as f32 * row;
+        if y + high > area.bottom() {
+            return;
+        }
+        for (from, count, kind) in words_of(line, spans) {
+            let x = area.x + from as f32 * letter;
+            let end = (x + count as f32 * letter - 1.0).min(area.right());
+            if end <= x {
+                continue;
+            }
+            let ink = crate::rich_text::syntax_color(theme, kind).with_alpha(0.75);
+            canvas.rounded_rect(Rect::new(x, y, end - x, high), high * 0.4, ink);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_of_the_shape_is_as_long_as_it_is_in_the_file_and_has_the_color_of_its_syntax() {
+        let line = "\tlet größe = 12;";
+        let highlighted = Highlighter::new(Language::Rust).highlight(line);
+        let words = words_of(line, highlighted.line(0).unwrap_or_default());
+        assert_eq!(words[0], (4, 3, SyntaxKind::Keyword));
+        assert_eq!((words[1].0, words[1].1), (8, 5));
+        let number = words.iter().find(|word| word.2 == SyntaxKind::Number);
+        assert_eq!(number.map(|word| (word.0, word.1)), Some((16, 2)));
+        assert!(words_of("   ", &[]).is_empty());
+        assert_eq!(words_of("a b", &[]).len(), 2);
     }
 }

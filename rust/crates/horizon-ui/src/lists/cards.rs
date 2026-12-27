@@ -8,7 +8,8 @@ use horizon_input::{
 };
 
 use super::middle_cut;
-use crate::look::{Icon, card, corner, icon, line, parts, space, text};
+use crate::look::parts::{Face, Variant};
+use crate::look::{Icon, State, card, corner, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::theme::{Theme, Tone};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Widget};
@@ -167,6 +168,53 @@ impl CardFace<'_> {
         picture
     }
 
+    /// The card with its words on it, below a thumbnail that fills the rest, as a project or a template has one. `art` paints
+    /// the thumbnail, and `ground` is what the card lies on.
+    pub fn paint_captioned(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        t: &Theme,
+        place: Rect,
+        ground: Color,
+        art: impl FnOnce(&mut Canvas, Rect),
+    ) {
+        let radius = t.radius(corner::FLOAT);
+        let picture = Rect::new(
+            place.x,
+            place.y,
+            place.width,
+            (place.height - card::CAPTION).max(0.0),
+        );
+        canvas.rounded_rect(place, radius, t.card());
+        if !picture.is_empty() {
+            canvas.clipped(picture, |canvas| art(canvas, picture));
+        }
+        if self.is_over {
+            canvas.rounded_rect(place, radius, t.ink().with_alpha(0.05));
+        }
+        parts::round_off(canvas, place, radius, ground.with_alpha(1.0));
+        let line = font.line_height(text::NAME).ceil();
+        let top = picture.bottom() + ((card::CAPTION - line * 2.0) * 0.5).round();
+        let row = |at: f32| {
+            Rect::new(
+                place.x + space::EDGE,
+                top + at * line,
+                (place.width - space::EDGE * 2.0).max(0.0),
+                line,
+            )
+        };
+        let name = middle_cut(parts::bold(), self.name, text::NAME, row(0.0).width);
+        parts::word(canvas, parts::bold(), row(0.0), &name, text::NAME, t.ink());
+        parts::word(canvas, font, row(1.0), self.says, text::SIDE, t.quiet());
+        let (thick, ink) = if self.is_chosen {
+            (line::MARK, t.accent)
+        } else {
+            (line::THIN, t.faint_line())
+        };
+        canvas.stroke_rect(place, radius, thick, ink);
+    }
+
     /// The line around the thumbnail of a chosen card, over whatever is on it.
     pub fn paint_edge(&self, canvas: &mut Canvas, t: &Theme, picture: Rect) {
         if self.is_chosen {
@@ -242,19 +290,111 @@ impl CardFace<'_> {
     }
 }
 
-/// An image over all of a thumbnail, with what is too much of it left out on both sides. `ground` is what the card stands on.
-pub fn paint_cover(canvas: &mut Canvas, t: &Theme, picture: Rect, image: &Image, ground: Color) {
+/// A large card that is an image, with its name, a line and a button over the lower edge, such as the project or the saved game
+/// that goes on.
+#[derive(Clone, Copy, Debug)]
+pub struct Poster<'a> {
+    pub name: &'a str,
+    pub says: &'a str,
+    pub button: Face<'a>,
+    /// It is the one that Enter takes.
+    pub is_chosen: bool,
+    pub state: State,
+}
+
+impl Poster<'_> {
+    /// From here on its lower edge is so dark, or so light in a light theme, that words can be read over any image.
+    const VEIL: f32 = 0.8;
+
+    /// Where its button is in `place`.
+    #[must_use]
+    pub fn button(&self, font: &Font, place: Rect) -> Rect {
+        let size = Vec2::new(
+            parts::button_width(font, self.button, Variant::Primary) + space::NEAR * 2.0,
+            height::BUTTON + space::TIGHT,
+        );
+        Rect::from_min_size(
+            place.max() - Vec2::new(space::APART, space::STEP) - size,
+            size,
+        )
+    }
+
+    /// Where the name and the line below it stand in `place`.
+    fn words(&self, font: &Font, place: Rect) -> [Rect; 2] {
+        let button = self.button(font, place);
+        let left = place.x + space::APART;
+        let wide = (button.x - space::APART - left).max(0.0);
+        let says = font.line_height(text::NAME).ceil();
+        let name = parts::bold().line_height(text::PAGE).ceil();
+        let says = Rect::new(left, button.bottom() - says, wide, says);
+        [
+            Rect::new(left, says.y - space::HAIR - name, wide, name),
+            says,
+        ]
+    }
+
+    /// `art` paints the image, and `ground` is what the card lies on.
+    pub fn paint(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        t: &Theme,
+        place: Rect,
+        ground: Color,
+        art: impl FnOnce(&mut Canvas, Rect),
+    ) {
+        let radius = t.radius(corner::FLOAT);
+        canvas.rounded_rect(place, radius, t.card());
+        canvas.clipped(place, |canvas| art(canvas, place));
+        let [name, says] = self.words(font, place);
+        let veil = |share: f32| t.window().with_alpha(share);
+        let from = (name.y - space::APART * 3.0).max(place.y);
+        let upper = Rect::from_corners(Vec2::new(place.x, from), Vec2::new(place.right(), name.y));
+        let lower = Rect::from_corners(Vec2::new(place.x, name.y), place.max());
+        canvas.gradient(upper, 0.0, veil(0.0), veil(Self::VEIL), false);
+        canvas.gradient(lower, 0.0, veil(Self::VEIL), veil(0.94), false);
+        parts::round_off(canvas, place, radius, ground.with_alpha(1.0));
+        parts::word(canvas, parts::bold(), name, self.name, text::PAGE, t.ink());
+        parts::word(canvas, font, says, self.says, text::NAME, t.ink());
+        parts::button(
+            canvas,
+            font,
+            t,
+            self.button(font, place),
+            self.button,
+            Variant::Primary,
+            self.state,
+        );
+        let (thick, ink) = if self.is_chosen {
+            (line::MARK, t.accent)
+        } else {
+            (line::THIN, t.faint_line())
+        };
+        canvas.stroke_rect(place, radius, thick, ink);
+    }
+}
+
+/// An image over all of `area`, with what is too much of it left out on both sides.
+pub fn cover(canvas: &mut Canvas, area: Rect, image: &Image) {
     let size = image.size();
-    if picture.is_empty() || size.min_element() <= 0.0 {
+    if area.is_empty() || size.min_element() <= 0.0 {
         return;
     }
-    let shown = picture.size() * (size.x / picture.width).min(size.y / picture.height);
+    let shown = area.size() * (size.x / area.width).min(size.y / area.height);
     canvas.sprite(
         image,
         Rect::from_min_size((size - shown) * 0.5, shown),
-        picture,
+        area,
         Color::WHITE,
     );
+}
+
+/// An image that fills a thumbnail with round corners. `ground` is what the card stands on.
+pub fn paint_cover(canvas: &mut Canvas, t: &Theme, picture: Rect, image: &Image, ground: Color) {
+    if picture.is_empty() {
+        return;
+    }
+    cover(canvas, picture, image);
     parts::round_off(
         canvas,
         picture,
@@ -908,6 +1048,37 @@ mod tests {
         let list = CardLayout::new(0.0, 10, Vec2::new(500.0, 200.0), 27.0);
         assert!(list.is_list && list.overflow(10, 200.0) == 70.0);
         assert_eq!(list.first(54.0), 2);
+    }
+
+    #[test]
+    fn the_words_of_a_poster_can_be_read_over_any_image() {
+        use crate::theme::{READABLE_CONTRAST, composite, contrast_ratio};
+        let font = Font::ui();
+        let place = Rect::new(10.0, 20.0, 900.0, 390.0);
+        let poster = Poster {
+            name: "valley",
+            says: "Main.scene.hor is open, 3 changes on main, 2 hours ago",
+            button: Face::text("Go On").with_keys("Enter"),
+            is_chosen: true,
+            state: State::Rest,
+        };
+        let button = poster.button(&font, place);
+        for words in poster.words(&font, place) {
+            assert!(words.y > place.y && words.bottom() < place.bottom());
+            assert!(words.right() < button.x && words.width > 400.0);
+        }
+        assert!(button.right() < place.right() && button.bottom() < place.bottom());
+        for theme in [Theme::dark(), Theme::light()] {
+            for image in [Color::WHITE, Color::BLACK, Color::rgb(0.5, 0.5, 0.5)] {
+                let ground = composite(theme.window().with_alpha(Poster::VEIL), image);
+                let contrast = contrast_ratio(theme.ink(), ground);
+                assert!(contrast >= READABLE_CONTRAST, "{contrast} on {image:?}");
+            }
+        }
+        // A card that is too narrow for its words has none, and its button stays on it.
+        let narrow = Rect::new(0.0, 0.0, 160.0, 120.0);
+        assert!(poster.words(&font, narrow)[0].width < 40.0);
+        assert!(poster.button(&font, narrow).x > 0.0);
     }
 
     #[test]
