@@ -6471,14 +6471,18 @@ mod tests {
         // The next click is the button's again.
         let said = click(&mut ui, entry);
         assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
-        // A press beside the open list puts it away and does what it does.
+        // A press beside the open list only puts it away, it chooses nothing and presses nothing.
         click(&mut ui, on_list);
         let beside = Vec2::new(place.center().x, place.bottom() + 40.);
         assert!(popup(&ui).is_some() && ui.bounds(button).unwrap().contains(beside));
         let said = click(&mut ui, beside);
         assert!(popup(&ui).is_none(), "the list is still open");
-        assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
-        assert!(!said.iter().any(|(id, what)| *id == list && matches!(what, Action::Selected(_))), "{said:?}");
+        assert!(!said.iter().any(|(_, what)| matches!(what, Action::Pressed | Action::Selected(_))), "{said:?}");
+        // It doesn't stay open either when the keyboard goes elsewhere without a press.
+        click(&mut ui, on_list);
+        assert!(popup(&ui).is_some());
+        ui.set_focus(Some(button));
+        assert!(popup(&ui).is_none(), "the list is still open");
     }
 
     #[test]
