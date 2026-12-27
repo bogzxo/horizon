@@ -11,6 +11,8 @@ const BESIDE = 0.9;
 const OVER = 0.45;
 /// What is left of the light of something that is soaked. Water in its pores keeps light in, and blue comes back most.
 const SOAKED = vec3<f32>(0.52, 0.54, 0.57);
+/// Metres under water from which on the ground gets lighter again, and from which on it is as `water.wgsl` has it.
+const SUNK = vec2<f32>(0.05, 0.6);
 /// Metres to the eye from which on it gets less, and to which there is any. Fog has laid itself over the ground by then.
 const SHORE_SEEN = vec2<f32>(50.0, 140.0);
 
@@ -65,8 +67,10 @@ fn fs_shore(in: Boxed) -> @location(0) vec4<f32> {
     let eddies = textureSampleLevel(wave_tables, around_and_around, vec2<f32>(mix(a.gone, b.gone, part) * 0.6, aside) / 1.7, w.table, 0.0).y / max(w.highest, 1.0e-3);
     let reach = min((0.07 + 0.05 * fast + 0.12 * mix(a.white, b.white, part)) * (1.0 + 0.8 * clamp(eddies, -0.8, 0.8)), OVER);
     let wet = 1.0 - smoothstep(0.35 * reach, reach, max(above, 0.0) + 0.3 * beside);
+    // Deep down it is the water that takes the light, and the bed of a lake into which it flows goes on as that of the river.
+    let sunk = (1.0 - smoothstep(SUNK.x, SUNK.y, -above)) * mix(a.own, b.own, part);
     // Where it rains all the ground is wet, and has been made darker for that.
-    let share = wet * (1.0 - view.weather.wetness) * mix(a.shown, b.shown, part) * (1.0 - smoothstep(SHORE_SEEN.x, SHORE_SEEN.y, far));
+    let share = wet * sunk * (1.0 - view.weather.wetness) * mix(a.shown, b.shown, part) * (1.0 - smoothstep(SHORE_SEEN.x, SHORE_SEEN.y, far));
     if share <= 0.004 { discard; }
     return vec4<f32>(mix(vec3<f32>(1.0), SOAKED, share), 1.0);
 }
