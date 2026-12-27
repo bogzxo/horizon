@@ -205,7 +205,9 @@ impl Digger {
         if away < near.half {
             let part = away / near.half;
             let bottom = near.level - self.depth * near.deep * up;
-            let to = edge - (edge - bottom) * (1.0 - part * part);
+            // Along the bank the water is shallow, so that one sees the ground come up to it.
+            let shallow = 1.0 - part * part;
+            let to = edge - (edge - bottom) * shallow * shallow.sqrt();
             return Corner { away: part, to, share: 1.0, lift: lift * smooth((part - RIM) / (1.0 - RIM)) };
         }
         let part = (away - near.half) / (self.banks * flat).max(1.0e-6);
@@ -270,6 +272,8 @@ mod tests {
         let across: Vec<f32> = (0..12).map(|half| ground(&world, 3.0, half as f32 * 0.5)).collect();
         assert!(across.windows(2).all(|pair| pair[1] >= pair[0] - 1.0e-4), "it goes up to its bank: {across:?}");
         assert!((ground(&world, 0.0, 2.0) - 1.96).abs() < 0.01, "the bank holds the water");
+        let near = 1.9 - ground(&world, 0.0, 1.5);
+        assert!((0.05..0.25).contains(&near), "it is shallow at its bank, {near} m");
         assert_eq!(ground(&world, 0.0, 4.5), 2.0, "beyond the bank nothing changes");
 
         world.set_spatial(brook, at(20.0));
