@@ -302,6 +302,13 @@ pub struct View3D {
     pub outline: Option<[f32; 3]>,
 }
 
+impl View3D {
+    /// Whether it shows something else than in the frame before.
+    pub fn is_sudden(&self) -> bool {
+        crate::forecast::Forecast::is_sudden(self)
+    }
+}
+
 impl Default for View3D {
     fn default() -> Self {
         Self {

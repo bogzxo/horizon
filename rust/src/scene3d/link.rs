@@ -177,6 +177,11 @@ impl Link {
     pub(super) fn is_whole(&self) -> bool {
         self.whole.load(Ordering::Acquire) >= Self::WHOLE
     }
+    /// The picture counts as whole after so many more. By then the renderer has heard of what they lacked.
+    pub(super) fn looks_again(&self) {
+        const MORE: u32 = 4;
+        self.whole.fetch_min(Self::WHOLE - MORE, Ordering::AcqRel);
+    }
     /// Pages of geometry the renderer holds, and those the last picture lacked.
     pub(super) fn pages(&self) -> [u32; 2] {
         self.pages.each_ref().map(|pages| pages.load(Ordering::Acquire))
@@ -817,6 +822,11 @@ impl SceneRenderer3D {
         }
         self.receiver.drew(frame, || self.render.texture_layers());
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
+        // The first step of a game may put the camera somewhere else, and what is seen from there has yet to come.
+        let jumped = frame.views.iter().any(|view| view.covered && view.is_sudden());
+        if jumped {
+            (self.patience, self.dark) = (None, None);
+        }
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
         let [gives_up, gets_finer] = self.gives_up_pages(frame, brings);
@@ -824,7 +834,7 @@ impl SceneRenderer3D {
         // Pages that throw each other out in a full heap are read for ever.
         let lacks_pages = !gives_up && (pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
-        let lacks = brings || lacks_pages || gets_finer || self.render.is_making();
+        let lacks = brings || jumped || lacks_pages || gets_finer || self.render.is_making();
         let waits_for_light = self.waits_for_light(frame, lacks);
         frame.link.drew(lacks || waits_for_light);
         frame.link.lacks_only_light(!lacks && waits_for_light);

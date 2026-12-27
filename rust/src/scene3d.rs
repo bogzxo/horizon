@@ -77,6 +77,8 @@ pub struct StartWithRenderer3D {
     /// script asks for more.
     models: f32,
     share: f32,
+    /// After how many seconds the first step of the game was made, behind the cover.
+    pub(crate) begun: Option<f32>,
 }
 
 impl StartWithRenderer3D {
@@ -123,6 +125,13 @@ impl StartWithRenderer3D {
         }
         let longest = if drawn && works && left != (0, 0) { Self::LONGEST_AT_WORK } else { Self::LONGEST };
         !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= longest
+    }
+
+    /// The first step of the game was made. It may have put the camera somewhere else, so the wait for a whole picture has its time once
+    /// more.
+    pub(crate) fn begins(&mut self) {
+        self.begun = Some(self.held);
+        (self.stuck, self.unfinished, self.pages) = (0.0, 0.0, 0);
     }
 
     /// So many of the seconds that [`waits`](Self::waits) hears of next don't count for a picture that lacks something. All of them if

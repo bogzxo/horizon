@@ -504,6 +504,12 @@ impl Extractor3D {
         self.link.drew(true);
     }
 
+    /// Something may be in another place now. [`is_whole`](Self::is_whole) looks at some more pictures, and at all of them if the camera
+    /// has jumped.
+    pub(crate) fn looks_again(&self) {
+        self.link.looks_again();
+    }
+
     /// Whether the last picture lacked nothing but the light of its probes. A cover stays for that too, but not for longer than the
     /// renderer says.
     pub(crate) fn waits_for_light(&self) -> bool {

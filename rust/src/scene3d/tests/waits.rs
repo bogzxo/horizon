@@ -181,6 +181,65 @@ fn a_loading_screen_waits_for_a_slow_disk_but_not_for_a_full_memory() {
     assert!(damaged.goes_without && damaged.missing > 0 && damaged.seconds < 6.0);
 }
 
+/// Sixty stones in front of the place to which the first step puts the camera. In the file of the scene it looks the other way.
+struct Turns(Option<EntityId>);
+
+impl Scene for Turns {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, Vec3::new(0.0, 0.0, 53.0));
+        ctx.world.add(camera, Camera3D::default());
+        self.0 = Some(camera);
+        for i in 0..60 {
+            let id = place(ctx.world, Vec3::new((i % 10) as f32 * 2.2 - 9.9, (i / 10) as f32 * 2.2 - 5.5, 100.0));
+            ctx.world.add(id, Mesh3D { asset: AssetPath::new(&format!("stone{i}.glb")), ..Default::default() });
+        }
+    }
+    fn fixed_update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+        ctx.world.entity_mut(self.0.unwrap()).unwrap().transform3d_mut().unwrap().position = Vec3::new(0.0, 0.0, 113.0);
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+/// Many scripts only put their camera into its place with the first step. The loading screen was over by then, and the geometry of what is
+/// seen from there came before everybody's eyes.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_loading_screen_waits_for_what_the_first_step_of_the_game_shows() {
+    let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
+    let (mesh, asked) = (Arc::new(boulder()), Arc::new(OnceLock::new()));
+    let stone = move || ready(Arc::new(Stone { mesh: mesh.clone(), disk: Disk::Quick, asked: asked.clone() }));
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(Stones(vec![], Box::new(stone))))));
+    engine.resources.insert(StartWithRenderer3D::default());
+    let settings = Settings3D { geometry_heap_bytes: 1 << 30, threshold_px: ERROR, triangle_budget: 0, auto_exposure: false, ..Settings3D::default() };
+    engine.resources.insert(Pipeline3D { settings, ..Default::default() });
+    engine.resize([1280, 720], 1.0);
+    engine.start(Turns(None));
+    let mut renderer = SceneRenderer3D::on(&device);
+    let started = Instant::now();
+    // The pages that were there, how many were missing and the error, for the last frame before the first step and the first that is seen.
+    let (mut before, mut stats) = ([0; 2], Stats3D::default());
+    let seen = loop {
+        let frame = engine.tick(1.0 / 60.0).world3d.clone().unwrap();
+        let mut encoder = device.encoder("stones");
+        renderer.draw(&mut encoder, &frame);
+        device.submit(encoder);
+        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        frame.link.read_stats(&mut stats);
+        let pages = frame.link.pages();
+        if !frame.views[0].covered {
+            break pages;
+        } else if engine.total_time == 0.0 {
+            before = pages;
+        }
+        assert!(started.elapsed() < Duration::from_secs(50), "it still waits with {pages:?} pages there and missing");
+        std::thread::sleep(Duration::from_millis(4));
+    };
+    println!("{before:?} pages before the first step, {seen:?} once it is seen, with an error of {} pixels", stats.error_px);
+    assert!(before[0] * 2 < seen[0], "there is nothing to wait for after the first step, so this says nothing");
+    assert!(seen[0] > 300 && seen[1] == 0 && stats.error_px < ERROR * 1.55);
+}
+
 /// While much of a scene comes at once the memory can be short for a moment, and everything is drawn coarser. Afterwards nothing is missing at
 /// that level, but who saw the scene then would see plants made of cubes that shrink for a second or two.
 #[test]

@@ -1284,6 +1284,256 @@ fn one_frame_that_takes_ten_seconds_does_not_show_half_a_scene() {
     assert!(holds(&mut game, 0.1, true) && (0..25).all(|_| holds(&mut game, 1.5, true)), "the renderer has its own limit for the light");
 }
 
+/// A camera that its script puts into its place with the first step, as many scripts do, and that goes on from there.
+struct Walk {
+    camera: Option<EntityId>,
+    steps: Arc<Mutex<u32>>,
+}
+
+/// Where the camera is after so many steps. In the file of the scene it is somewhere else.
+fn walked(steps: u32) -> Vec3 {
+    if steps == 0 { Vec3::Z } else { Vec3::new(35.0 + steps as f32 * 0.01, 0.0, 1.0) }
+}
+
+impl Scene for Walk {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, walked(0));
+        ctx.world.add(camera, Camera3D::default());
+        self.camera = Some(camera);
+    }
+    fn fixed_update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+        let mut steps = self.steps.lock().unwrap();
+        *steps += 1;
+        ctx.world.entity_mut(self.camera.unwrap()).unwrap().transform3d_mut().unwrap().position = walked(*steps);
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+    fn interpolates(&self) -> bool {
+        true
+    }
+}
+
+/// The loading picture waited for what is seen from the place that the camera has in the file of the scene. The script put it somewhere
+/// else as soon as the cover was gone, and everybody saw how the plants there came.
+#[test]
+fn a_game_makes_its_first_step_behind_the_loading_picture() {
+    let start = |waits: bool| {
+        let steps = Arc::new(Mutex::new(0));
+        let mut engine = GameEngine::new(EngineConfig::default());
+        if waits {
+            engine.resources.insert(StartWithRenderer3D::default());
+        }
+        engine.resize([800, 600], 1.0);
+        engine.start(Walk { camera: None, steps: steps.clone() });
+        (engine, steps)
+    };
+    for frame in [1.0 / 144.0, 1.0 / 60.0, 0.0333] {
+        let ((mut engine, steps), mut renderer) = (start(true), FakeRenderer::default());
+        // Where the camera is in the next picture, whether that is covered, and whether the camera moved in it.
+        let mut picture = |engine: &mut GameEngine, lacks: bool| {
+            let world = engine.tick(frame).world3d.as_ref().unwrap();
+            renderer.draw(world);
+            world.link.drew(lacks);
+            let view = &world.views[0];
+            (view.camera.position, view.covered, view.is_sudden())
+        };
+        for _ in 0..20 {
+            assert_eq!(picture(&mut engine, true).0, walked(0));
+        }
+        let first = (0..20).map(|_| picture(&mut engine, false)).find(|(at, ..)| *at != walked(0));
+        assert_eq!(first, Some((walked(1), true, true)), "the camera is in its place, and nobody has seen it anywhere else");
+        // What is seen from there takes its time, and the game stands still for so long.
+        for _ in 0..100 {
+            assert_eq!(picture(&mut engine, true), (walked(1), true, false));
+        }
+        assert_eq!(*steps.lock().unwrap(), 1);
+        let left = (0..20).map(|_| picture(&mut engine, false)).position(|(_, covered, _)| !covered);
+        assert_eq!(left, Some(8), "it is seen after eight whole pictures");
+
+        // From here on it is as far in every frame as a game that waited for nothing.
+        let (mut other, others) = start(false);
+        other.tick(frame);
+        for i in 0..50 {
+            let at = |engine: &mut GameEngine| engine.tick(frame).world3d.as_ref().unwrap().views[0].camera.position;
+            let [seen, meant] = [at(&mut engine), at(&mut other)];
+            assert_eq!(*steps.lock().unwrap(), (*others.lock().unwrap()).max(1), "frame {i} of {frame} s");
+            assert!((engine.total_time - other.total_time).abs() < 1e-5);
+            // The other one slides to its place in the first steps.
+            assert!(seen.x >= walked(1).x && (i < 5 || seen.distance(meant) < 1e-3), "frame {i} of {frame} s: {seen} and {meant}");
+        }
+    }
+
+    // A game that starts with a menu that holds it stays held.
+    let ((mut engine, steps), mut renderer) = (start(true), FakeRenderer::default());
+    engine.scenes.paused = true;
+    for _ in 0..40 {
+        let world = engine.tick(1.0 / 60.0).world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(false);
+    }
+    assert!(*steps.lock().unwrap() == 0 && !engine.resources.contains::<StartWithRenderer3D>());
+}
+
+/// What begins in the first step mustn't be over when the cover goes.
+#[cfg(feature = "audio")]
+#[test]
+fn a_sound_of_the_first_step_is_heard_once_the_loading_picture_is_gone() {
+    use horizon_audio::{AudioBus, AudioMixer, Sound, SoundHandle};
+    use crate::input::{InputEvent, Key};
+    const RATE: u32 = 48_000;
+    /// The voices of a song that begins with the scene and of a word that is said in the first step, and whether a key was held and had
+    /// just gone down in each step.
+    #[derive(Default)]
+    struct Heard {
+        voices: Vec<SoundHandle>,
+        keys: Vec<[bool; 2]>,
+    }
+    struct Speaks(Arc<Mutex<Heard>>);
+    impl Speaks {
+        fn say(&self, ctx: &SceneContext<'_>, level: f32) {
+            let mixer = ctx.resources.get::<Arc<AudioMixer>>().unwrap();
+            let sound = Sound::from_levels(&vec![level; RATE as usize], RATE, "word").unwrap();
+            self.0.lock().unwrap().voices.push(mixer.play(Some(&sound), AudioBus::Effects, 1.0, 1.0, 0.0, level == 0.5));
+        }
+    }
+    impl Scene for Speaks {
+        fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+            let camera = place(ctx.world, Vec3::Z);
+            ctx.world.add(camera, Camera3D::default());
+            self.say(ctx, 0.5);
+        }
+        fn fixed_update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+            if self.0.lock().unwrap().keys.is_empty() {
+                self.say(ctx, 0.25);
+            }
+            self.0.lock().unwrap().keys.push([ctx.input.down(Key::Space), ctx.input.pressed(Key::Space)]);
+        }
+        fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+    }
+    let (mixer, heard) = (Arc::new(AudioMixer::new(RATE)), Arc::new(Mutex::new(Heard::default())));
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(mixer.clone());
+    engine.resources.insert(StartWithRenderer3D::default());
+    engine.resize([800, 600], 1.0);
+    engine.start(Speaks(heard.clone()));
+    engine.push_input(InputEvent::Focus(true));
+    let mut renderer = FakeRenderer::default();
+    let seconds = 1.0 / 60.0;
+    // One frame with somebody who hammers on the space bar, and the loudest sample of its sound.
+    let mut frame = |engine: &mut GameEngine, lacks: bool| {
+        for down in [false, true] {
+            engine.push_input(InputEvent::key(Key::Space, down));
+        }
+        let world = engine.tick(seconds).world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(lacks);
+        let covered = world.views[0].covered;
+        (covered, mixer.render_frames((RATE as f32 * seconds) as usize).into_iter().fold(0.0, f32::max))
+    };
+    // The song plays behind the cover as always.
+    while heard.lock().unwrap().keys.is_empty() {
+        let (covered, level) = frame(&mut engine, false);
+        assert!(covered && (level - 0.5).abs() < 0.01, "{level}");
+    }
+    // The first step was made with nothing pressed. Two seconds go by, twice as long as the word is.
+    let word = heard.lock().unwrap().voices[1];
+    for _ in 0..120 {
+        let (covered, level) = frame(&mut engine, true);
+        assert!(covered && (level - 0.5).abs() < 0.01, "{level}");
+    }
+    assert!(heard.lock().unwrap().keys == [[false; 2]] && mixer.position(word) == Some(0.0));
+    let level = (0..20).map(|_| frame(&mut engine, false)).find(|(covered, _)| !covered).unwrap().1;
+    assert!((level - 0.75).abs() < 0.01, "the word begins with the first frame that is seen, and it is {level}");
+    let said = mixer.position(word).unwrap();
+    assert!((said - f64::from(seconds)).abs() < 0.01, "{said} s of it have been heard");
+    (0..3).for_each(|_| _ = frame(&mut engine, false));
+    assert_eq!(heard.lock().unwrap().keys[1], [true; 2], "from then on the game hears the keys");
+}
+
+/// A cutscene that begins with the game, as its script says.
+#[cfg(feature = "scripting")]
+#[test]
+fn a_cutscene_of_the_first_step_begins_once_the_loading_picture_is_gone() {
+    use crate::assets2d::{Assets2D, SceneAssets};
+    use crate::content::{ContentStore, MemorySource};
+    use crate::gameplay::{GameplayHost, ScriptSource, TickInput};
+    use crate::input::{InputEvent, Key};
+    const SCRIPT: &str = r#"behaviour Opening {
+    var way: float = 0.0;
+    on ready { this.begin(); }
+    async func begin() { await cutscene.play(this.flight(), skip: jump, letterbox: true); }
+    async func flight() {
+        await scene.Far.camera.show(fade: 500ms);
+        await wait(2s);
+    }
+}"#;
+    const SCENE: &str = "scene 3d
+entity Script { Opening opening {} }
+entity Near { position: (0, 2, 10), Camera3D camera {} }
+entity Far { position: (40, 4, 0), Camera3D camera { active: false } }";
+    struct Plays(GameplayHost, SceneAssets);
+    impl Scene for Plays {
+        fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+            let spec = self.1.scene_spec("scenes/Main.scene.hor").unwrap();
+            ctx.world.resources.insert(self.1.clone());
+            assert!(spec.apply_with(ctx.world, self.0.registry(), Some(&self.1)).is_clean());
+        }
+        fn fixed_update(&mut self, ctx: &mut SceneContext<'_>, step: f32) {
+            let jump = Key::Space;
+            let input = TickInput::default().with("jump", 0.0, ctx.input.down(jump), ctx.input.pressed(jump));
+            self.0.step(ctx.world, step, &input).unwrap_or_else(|fault| panic!("{fault}"));
+        }
+        fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+        fn interpolates(&self) -> bool {
+            true
+        }
+    }
+    let start = |waits: bool| {
+        let files = [("scenes/Main.scene.hor".to_string(), SCENE.as_bytes().to_vec())];
+        let source = MemorySource::from_entries(files.into_iter().collect::<std::collections::BTreeMap<_, _>>()).unwrap();
+        let assets = SceneAssets::new(&Assets2D::new(Arc::new(ContentStore::new(Arc::new(source)))), "scenes/Main.scene.hor");
+        let host = GameplayHost::new(vec![ScriptSource::new("scripts/Opening.hor", SCRIPT)], Some(assets.clone()), vec![]).unwrap();
+        let mut engine = GameEngine::new(EngineConfig::default());
+        if waits {
+            engine.resources.insert(StartWithRenderer3D::default());
+        }
+        engine.resize([800, 600], 1.0);
+        engine.start(Plays(host, assets));
+        engine
+    };
+    // How far the bars have come in, and where the image is seen from.
+    let seen = |engine: &mut GameEngine| {
+        let at = engine.tick(1.0 / 60.0).world3d.as_ref().unwrap().views[0].camera.position;
+        let bars = engine.scenes.world().unwrap().resources.get::<horizon_camera::Letterbox>().map(|bars| bars.share);
+        (bars, at)
+    };
+    let (mut engine, mut renderer) = (start(true), FakeRenderer::default());
+    let mut covered = 0;
+    loop {
+        // Somebody who wants to be through with the loading picture skips nothing that they haven't seen.
+        for down in [false, true, false] {
+            engine.push_input(InputEvent::key(Key::Space, down));
+        }
+        let world = engine.tick(1.0 / 60.0).world3d.clone().unwrap();
+        renderer.draw(&world);
+        // For two seconds something is missing after the first step.
+        let stepped = engine.total_time > 0.0;
+        world.link.drew(stepped && covered < 140);
+        if !world.views[0].covered {
+            break;
+        }
+        covered += 1;
+        assert!(covered < 200);
+    }
+    assert!(covered > 140, "the cover was gone after {covered} frames, so this says nothing");
+    // The first frame that was seen is that of the first step. From there on it is as in a game that waited for nothing.
+    let mut other = start(false);
+    assert_eq!(engine.scenes.world().unwrap().resources.get::<horizon_camera::Letterbox>().map(|bars| bars.share), seen(&mut other).0);
+    for i in 0..60 {
+        let [(bars, at), (meant, there)] = [seen(&mut engine), seen(&mut other)];
+        assert!(bars.is_some() && bars == meant && at.distance(there) < 1e-3, "frame {i}: {bars:?} and {meant:?}, seen from {at} and {there}");
+    }
+}
+
 /// A floor with grass on it.
 struct Lawn;
 

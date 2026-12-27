@@ -1285,6 +1285,19 @@ impl SceneManager {
     }
 }
 
+/// The input of a step that is made behind a loading screen: the pointer is where it is, and nothing is pressed.
+fn without_presses(input: &InputState) -> InputState {
+    let mut nothing = input.clone();
+    nothing.push(InputEvent::Focus(false));
+    let pads: Vec<_> = nothing.gamepads.connected().map(|pad| pad.id).collect();
+    for id in pads {
+        nothing.push(InputEvent::GamepadState { id, state: Default::default() });
+    }
+    nothing.end_frame();
+    nothing.focused = input.focused;
+    nothing
+}
+
 // The engine alone keeps a registration alive. A worker that copied its
 // callback before detach cannot mark the next registration as pending.
 struct WorkWake {
@@ -1335,6 +1348,12 @@ pub struct GameEngine {
     stands_still: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
+    /// Seconds of the game that were made behind the cover of a scene and that no frame has shown yet.
+    ahead: f32,
+    /// Whether the first step of a scene was made behind its cover, and that is still there. And for how many seconds that was so.
+    unseen: bool,
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    unheard: f64,
     /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
     pub(crate) refresh: Option<f64>,
     even: crate::even::EvenPicture,
@@ -1435,6 +1454,10 @@ impl GameEngine {
             physics,
             stands_still: false,
             waited: false,
+            ahead: 0.,
+            unseen: false,
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            unheard: 0.,
             refresh: None,
             even: Default::default(),
             #[cfg(all(feature = "nanite", feature = "audio"))]
@@ -2189,7 +2212,8 @@ impl GameEngine {
         if let Some(pad) = &mut self.keyboard_pad {
             pad.update(&mut self.input);
         }
-        if let Some((strength, seconds)) = self.scenes.commands.rumble.take()
+        if !self.unseen
+            && let Some((strength, seconds)) = self.scenes.commands.rumble.take()
             && let Some(id) = self.input.gamepads.last_used().map(|pad| pad.id)
             && let Some(pad) = self.input.gamepads.by_id_mut(id)
         {
@@ -2365,10 +2389,19 @@ impl GameEngine {
         let single = std::mem::take(&mut self.scenes.single_step);
         #[cfg(feature = "nanite")]
         // Shaders and meshes take their time however long a film says that a frame is.
-        let waits = !single && self.waits_for_3d(real);
+        let [waits, begins] = if single { [false; 2] } else { self.waits_for_3d(real) };
         #[cfg(not(feature = "nanite"))]
-        let waits = false;
+        let [waits, begins] = [false; 2];
         self.waited = waits;
+        // The first step of a game that starts is made behind its cover. What begins in it is heard and seen once that is gone.
+        let single = single || begins;
+        #[cfg(feature = "nanite")]
+        self.keep_unseen(waits);
+        #[cfg(all(feature = "nanite", feature = "audio"))]
+        if self.unseen {
+            self.unheard += elapsed as f64;
+        }
+        let unseen = self.unseen;
         let paused = self.scenes.paused || waits || self.stands_still;
         if paused && !single && !self.stands_still {
             // Nothing runs, so nothing is to be covered. There may be a menu.
@@ -2382,12 +2415,21 @@ impl GameEngine {
             let delta = dt * self.time_scale.max(0.);
             if delta.is_finite() { delta } else { 0. }
         };
+        // Its time comes off the first frames that are seen, so the game is as far in each of them as it would be without it.
+        let ahead = if single || paused { 0. } else { self.ahead.min(scaled) };
+        self.ahead = if begins { scaled } else { self.ahead - ahead };
+        let paused = paused || ahead > 0. && ahead == scaled;
+        let scaled = scaled - ahead;
         self.total_time += scaled as f64;
         // A film counts every frame as the same time already, and a frame that was too long for the game is no even one.
         let refresh = self.refresh.filter(|_| dt == elapsed && self.capture.options().frame_time.is_none());
         self.last_later = self.even.next(elapsed as f64, refresh) * self.time_scale.max(0.) as f64;
         self.last_steps = 0;
         let updating = stages.stage(FrameStage::Update);
+        let pressed = begins.then(|| {
+            let nothing = without_presses(&self.input);
+            std::mem::replace(&mut self.input, nothing)
+        });
         if !paused || single {
             #[cfg(feature = "effects")]
             self.tick_services(scaled);
@@ -2476,6 +2518,12 @@ impl GameEngine {
                     }
                 }
             }
+            if begins {
+                // Nobody saw where anything was before it, so nothing comes from there.
+                for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates() && layer.scene.interpolates()) {
+                    layer.world.capture_transforms();
+                }
+            }
             if std::mem::take(&mut self.scenes.commands.hold) {
                 self.scenes.held.get_or_insert(self.scenes.paused);
                 self.scenes.paused = true;
@@ -2485,6 +2533,9 @@ impl GameEngine {
             if steps > 0 {
                 lap.record(&mut self.loops, Loop::Fixed);
             }
+        }
+        if let Some(pressed) = pressed {
+            self.input = pressed;
         }
         drop(updating);
         let drawing = stages.stage(FrameStage::Draw);
@@ -2511,7 +2562,8 @@ impl GameEngine {
         } else {
             self.physics.alpha_at(self.last_later)
         };
-        frame.dt = dt;
+        // The layouts that came with a step nobody has seen yet begin to move when it is seen.
+        frame.dt = if unseen { 0. } else { dt };
         frame.time = self.runtime;
         #[cfg(feature = "effects")]
         {
@@ -2675,15 +2727,16 @@ impl GameEngine {
     }
 
     /// Whether the game is held because its first 3D picture isn't there yet, see
-    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
+    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D). And whether it makes its first step in this frame all the same. Many
+    /// scripts only put the camera into its place then, and what is seen from there would come after the cover is gone.
     #[cfg(feature = "nanite")]
-    fn waits_for_3d(&mut self, elapsed: f32) -> bool {
+    fn waits_for_3d(&mut self, elapsed: f32) -> [bool; 2] {
         use crate::scene3d::StartWithRenderer3D;
         if !self.resources.contains::<StartWithRenderer3D>() {
-            return false;
+            return [false; 2];
         }
         let Some(i) = self.layer_in_3d() else {
-            return false;
+            return [false; 2];
         };
         let scene = &mut self.scenes.layers[i].scene3d;
         let work = scene.work_to_load();
@@ -2696,25 +2749,45 @@ impl GameEngine {
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         start.has_left(work);
+        if !waits && drawn && whole && start.begun.is_none() && !self.scenes.paused && !self.stands_still {
+            start.begins();
+            scene.looks_again();
+            return [true; 2];
+        }
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);
+            let begun = start.begun.map_or(String::new(), |after| format!(" Its first step was made after {after:.1} s."));
             if drawn && whole && goes_without {
                 crate::core::log_warning!(
-                    "The 3D scene was held for {held:.1} s and is shown without all of its geometry, because the rest can't come. The memory for geometry is full, or a file can't be read. The renderer lacks {missing} pages and holds {pages}.",
+                    "The 3D scene was held for {held:.1} s and is shown without all of its geometry, because the rest can't come. The memory for geometry is full, or a file can't be read. The renderer lacks {missing} pages and holds {pages}.{begun}",
                 );
             } else if drawn && whole {
-                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.");
+                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.{begun}");
             } else {
                 crate::core::log_warning!(
-                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded, and it lacks {missing} pages of geometry and holds {pages}.",
+                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded, and it lacks {missing} pages of geometry and holds {pages}.{begun}",
                     if drawn { "has drawn it" } else { "hasn't drawn it" },
                 );
             }
             self.resources.remove::<StartWithRenderer3D>();
             self.scenes.starts_with_3d = true;
         }
-        waits
+        [waits, false]
+    }
+
+    /// Keeps back what the first step of a scene began, for as long as its cover is still there. Its sounds wait at their beginning, and
+    /// those that played before go on.
+    #[cfg(feature = "nanite")]
+    fn keep_unseen(&mut self, waits: bool) {
+        let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
+        let unseen = waits && start.is_some_and(|start| start.begun.is_some());
+        if std::mem::replace(&mut self.unseen, unseen) != unseen {
+            #[cfg(feature = "audio")]
+            if let Some(mixer) = self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>() {
+                mixer.hold_new(unseen);
+            }
+        }
     }
 
     /// Going to another scene is mostly over before a bar would mean anything.
@@ -2784,8 +2857,9 @@ impl GameEngine {
             self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>(),
             layer.scene3d.ears(&layer.world, frame.interpolation),
         ) {
-            layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
-            layer.weather_sound.update(&layer.world, ears, mixer, self.runtime);
+            let now = self.runtime - self.unheard;
+            layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, now);
+            layer.weather_sound.update(&layer.world, ears, mixer, now);
             self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // They are read before the first tick too, or a game that is held until all is there would wait for ever.
