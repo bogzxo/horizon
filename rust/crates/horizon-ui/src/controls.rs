@@ -1161,6 +1161,8 @@ pub struct TextBox {
     tab_to: Option<Box<dyn Fn(i32) -> Option<crate::WidgetId>>>,
     /// How much of its right end belongs to what a [`NumericBox`] has there.
     room_at_end: f32,
+    /// Without a ground and a frame, for one in a line of something else.
+    is_bare: bool,
 }
 
 impl std::fmt::Debug for TextBox {
@@ -1215,6 +1217,7 @@ impl Clone for TextBox {
             read_only: self.read_only,
             tab_to: None,
             room_at_end: self.room_at_end,
+            is_bare: self.is_bare,
         }
     }
 }
@@ -1285,7 +1288,14 @@ impl TextBox {
             read_only: false,
             tab_to: None,
             room_at_end: 0.0,
+            is_bare: false,
         }
+    }
+    /// Only the text and the caret, for a line of something that has a ground of its own, such as the prompt of a console.
+    #[must_use]
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
     }
     /// Whether the text is only there to be read, selected and copied, nothing typed, pasted, cut
     /// or deleted (C# `ReadOnly`): a value somebody wants out of a properties panel (a path, a
@@ -2037,15 +2047,16 @@ impl Widget for TextBox {
             crate::skin::SurfaceState::Normal
         };
         let bounds = ctx.bounds;
-        let styled = crate::skin::semantic::paint_style(
-            ctx,
-            &self.style,
-            state,
-            bounds,
-            Color::WHITE,
-            Some(radius),
-            false,
-        );
+        let styled = self.is_bare
+            || crate::skin::semantic::paint_style(
+                ctx,
+                &self.style,
+                state,
+                bounds,
+                Color::WHITE,
+                Some(radius),
+                false,
+            );
         if !styled {
             let rest = State::over(ctx.hovered && !ctx.focused).unless_off(disabled);
             parts::field(ctx.canvas, ctx.theme, ctx.bounds, true, rest);

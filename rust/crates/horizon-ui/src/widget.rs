@@ -511,7 +511,9 @@ impl EventCtx {
         (result, consumed)
     }
 
-    pub(crate) fn take_actions(&mut self) -> Vec<Action> {
+    /// What a hosted child asked for so far, taken out of its context before [`absorb`](EventCtx::absorb), for a widget that
+    /// answers to some of it itself. What should go out of this widget is said again with [`emit`](EventCtx::emit).
+    pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }
 

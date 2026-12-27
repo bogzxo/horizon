@@ -1,21 +1,100 @@
-//! A list of single lines, each with an icon, a name and what is said of it at the right. Lines can open to others below them.
+//! A list of single lines, each with an icon, a name and what is said of it at the right. Lines can open to others below them,
+//! have a value that is changed where it stands, and icons that do something with them.
+
+mod paint;
 
 use std::ops::Range;
 
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_syntax::SyntaxKind;
 
-use crate::look::{Density, Face, Icon, State, Variant, height, icon, line, parts, space, text};
+use crate::controls::TextBox;
+use crate::look::{Density, Face, Icon, Variant, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
-use crate::rich_text::syntax_color;
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
-/// How much of the accent lies behind the marked part of a line of code.
-const MARKED: f32 = 0.28;
+/// The longest text that can be typed into a line.
+const LONGEST: usize = 4096;
+/// A name gives way to a value beside it down to this share of the room.
+const NAME_KEEPS: f32 = 0.4;
+
+/// What a line of a [`LineList`] holds, in the font of code at its right end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineValue {
+    /// What it was before, with an arrow to what it is.
+    pub before: String,
+    pub now: String,
+    /// `None` is the ink of the names.
+    pub tone: Option<Tone>,
+}
+
+impl LineValue {
+    pub fn new(now: impl Into<String>) -> Self {
+        Self {
+            now: now.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub const fn in_tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// All of it as one text.
+    fn said(&self) -> String {
+        if self.before.is_empty() {
+            self.now.clone()
+        } else {
+            format!("{}{}", self.led(), self.now)
+        }
+    }
+
+    /// What stands before the newest value.
+    fn led(&self) -> String {
+        if self.before.is_empty() {
+            String::new()
+        } else {
+            format!("{} \u{2192} ", self.before)
+        }
+    }
+}
+
+/// An icon that does something with its line. It is there while the pointer is on the line or the keyboard has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineTool {
+    pub icon: Icon,
+    pub tip: String,
+}
+
+impl LineTool {
+    pub fn new(icon: Icon, tip: impl Into<String>) -> Self {
+        Self {
+            icon,
+            tip: tip.into(),
+        }
+    }
+}
+
+/// The part of a line that is changed where it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinePart {
+    Name,
+    Value,
+}
+
+struct Typed {
+    at: usize,
+    part: LinePart,
+    field: TextBox,
+    /// Once it had the keyboard, it goes when the keyboard does.
+    had_keyboard: bool,
+}
 
 /// One line of a [`LineList`].
 #[derive(Clone, Debug, Default)]
@@ -36,6 +115,17 @@ pub struct ListLine {
     pub is_code: bool,
     /// The part of the name with the accent behind it, in bytes.
     pub marked: Range<usize>,
+    /// A point where the arrow would be, and whether it is filled or only a ring. A press on it, or the space bar, says
+    /// [`Action::Command`] with the number of the line, for one that is switched on and off.
+    pub point: Option<(Tone, bool)>,
+    /// Quiet, right behind the name. It is the first to give way.
+    pub note: String,
+    pub value: Option<LineValue>,
+    /// The name is quiet, such as the one of what is switched off.
+    pub is_quiet: bool,
+    /// The room of an arrow is kept without one, so that the name stands below the names of lines that open.
+    pub keeps_room: bool,
+    pub tools: Vec<LineTool>,
 }
 
 impl ListLine {
@@ -44,32 +134,25 @@ impl ListLine {
         place.x + space::INNER + self.depth as f32 * space::STEP
     }
 
-    /// Whether a press at `x` is on what opens it.
-    fn is_opened_at(&self, place: Rect, x: f32) -> bool {
-        self.opens.is_some() && (self.is_head || x < self.from(place) + icon::ARROW + space::TIGHT)
+    /// Whether something stands before the icon and the name, or its room is kept.
+    const fn has_room(&self) -> bool {
+        self.opens.is_some() || self.point.is_some() || self.keeps_room
     }
-}
 
-/// The part of a long line of code that fits into `room` with its marked part, and where that part is now.
-fn near(font: &Font, code: &str, marked: &Range<usize>, room: f32) -> (String, Range<usize>) {
-    let whole = || (code.to_owned(), marked.clone());
-    let wide = |text: &str| font.measure(text, text::SIDE).x;
-    let Some(until) = code.get(..marked.end) else {
-        return (code.to_owned(), 0..0);
-    };
-    if marked.is_empty() || wide(until) <= room {
-        return whole();
+    /// Whether a press at `x` is on what opens it, or on its point.
+    fn is_opened_at(&self, place: Rect, x: f32) -> bool {
+        let is_before = x < self.from(place) + icon::ARROW + space::TIGHT;
+        (self.opens.is_some() && self.is_head) || (is_before && self.is_switched())
     }
-    // Some of what is before it is kept, so that it can be read.
-    let kept = |&(at, _): &(usize, char)| wide(&code[at..marked.end]) <= room * 0.7;
-    let from = code.char_indices().find(kept).map_or(marked.start, |(at, _)| at.min(marked.start));
-    let more = "\u{2026}";
-    let moved = |at: usize| at - from + more.len();
-    (format!("{more}{}", &code[from..]), moved(marked.start)..moved(marked.end))
+
+    const fn is_switched(&self) -> bool {
+        self.opens.is_some() || self.point.is_some()
+    }
 }
 
 /// Lines to choose from, such as the names in a file or what was done last. [`Action::Selected`] has the number of the one
-/// that was pressed, and with the keyboard the arrow keys choose and Enter takes one.
+/// that was pressed, and with the keyboard the arrow keys choose and Enter takes one. [`Self::tool`] says which icon of a line
+/// was pressed, and what was typed into a line after [`Self::edit`] comes as [`Action::Submitted`].
 pub struct LineList {
     code: Font,
     lines: Vec<ListLine>,
@@ -84,6 +167,8 @@ pub struct LineList {
     /// Another line is chosen and comes into view with the next tick.
     follows: bool,
     high: f32,
+    typed: Option<Typed>,
+    typed_last: Option<usize>,
 }
 
 impl LineList {
@@ -100,7 +185,53 @@ impl LineList {
             scroll_ease: ScrollEase::new(),
             follows: false,
             high: Density::default().row() - line::THIN,
+            typed: None,
+            typed_last: None,
         }
+    }
+
+    /// The line and the number of the icon on it that an action of this list is about.
+    #[must_use]
+    pub fn tool(action: &Action) -> Option<(usize, usize)> {
+        let Action::Custom(said) = action else {
+            return None;
+        };
+        let (at, which) = said.split_once('.')?;
+        Some((at.parse().ok()?, which.parse().ok()?))
+    }
+
+    /// Lets somebody type over the name or the value of a line, which begins with `text` chosen. Enter says
+    /// [`Action::Submitted`], Escape and a press elsewhere leave it as it was.
+    pub fn edit(&mut self, at: usize, part: LinePart, text: &str, hint: &str) {
+        if at >= self.lines.len() {
+            return;
+        }
+        let mut field = TextBox::new(text);
+        field.placeholder = hint.to_owned();
+        field.set_max_length(LONGEST);
+        field.select(0, usize::MAX);
+        self.typed = Some(Typed {
+            at,
+            part,
+            field,
+            had_keyboard: false,
+        });
+        self.typed_last = Some(at);
+        self.chosen = Some(at);
+        self.follows = true;
+    }
+
+    pub fn end_edit(&mut self) {
+        self.typed = None;
+    }
+
+    pub const fn is_editing(&self) -> bool {
+        self.typed.is_some()
+    }
+
+    /// The line that somebody types into, or did last.
+    pub const fn edited(&self) -> Option<usize> {
+        self.typed_last
     }
 
     /// Gives the line under the pointer a button. A press on it is [`Action::Custom`] with the number of the line.
@@ -128,9 +259,35 @@ impl LineList {
         &self.lines
     }
 
+    /// Takes other lines. What is chosen and typed into stays where it is.
     pub fn set_lines(&mut self, lines: Vec<ListLine>) {
+        self.change_lines(lines, Some);
+    }
+
+    /// Takes other lines where `now` says at which place a line of before is, so that what is chosen and what is typed into
+    /// moves along with it. Typing ends where the line is gone.
+    pub fn change_lines(
+        &mut self,
+        lines: Vec<ListLine>,
+        mut now: impl FnMut(usize) -> Option<usize>,
+    ) {
+        let many = lines.len();
         self.lines = lines;
-        self.chosen = self.chosen.filter(|&at| at < self.lines.len());
+        let mut kept = |at: usize| now(at).filter(|&at| at < many);
+        self.chosen = self.chosen.and_then(&mut kept);
+        let typed = self.typed.take().and_then(|typed| {
+            let at = kept(typed.at)?;
+            Some(Typed { at, ..typed })
+        });
+        if let Some(typed) = &typed {
+            self.typed_last = Some(typed.at);
+        }
+        self.typed = typed;
+    }
+
+    /// Chooses a line without bringing it into view, for one that is chosen by itself.
+    pub fn mark(&mut self, at: Option<usize>) {
+        self.chosen = at.filter(|&at| at < self.lines.len());
     }
 
     pub fn choose(&mut self, at: Option<usize>) {
@@ -161,7 +318,8 @@ impl LineList {
         }));
     }
 
-    fn at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
+    /// The line at a place, for what a program shows about it.
+    pub fn at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
         let at = ((point.y - bounds.y + self.scroll_y) / self.high).floor();
         (bounds.contains(point) && at >= 0.0 && (at as usize) < self.lines.len())
             .then_some(at as usize)
@@ -192,104 +350,124 @@ impl LineList {
         ))
     }
 
-    fn paint_line(
-        &self,
-        canvas: &mut Canvas,
-        font: &Font,
-        t: &Theme,
-        bounds: Rect,
-        at: usize,
-        pointer: Option<Vec2>,
-    ) {
+    /// Where the icons of a line are, from the left.
+    fn tools(&self, place: Rect, at: usize) -> impl Iterator<Item = Rect> {
+        let many = self.lines[at].tools.len();
+        let side = height::CHIP;
+        let left = place.right() - line::MARK - many as f32 * side;
+        let y = place.center().y - side * 0.5;
+        (0..many).map(move |which| Rect::new(left + which as f32 * side, y, side, side))
+    }
+
+    fn tool_at(&self, bounds: Rect, point: Vec2) -> Option<(usize, usize)> {
+        let at = self.at(bounds, point)?;
+        let mut tools = self.tools(self.place(bounds, at), at);
+        tools
+            .position(|tool| tool.contains(point))
+            .map(|which| (at, which))
+    }
+
+    /// Whether the icons and the button of a line are there.
+    fn is_lit(&self, at: usize, over: Option<usize>, has_keyboard: bool) -> bool {
+        over == Some(at) || (has_keyboard && self.chosen == Some(at))
+    }
+
+    /// Where the text of a line begins behind its arrow, its point and its icon, and where it has to end.
+    fn words(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
         let line = &self.lines[at];
-        let place = self.place(bounds, at);
-        if line.is_head && at > 0 {
-            parts::rule(canvas, t, bounds.x, place.y, bounds.width);
-        }
-        let is_over = pointer.is_some_and(|point| self.at(bounds, point) == Some(at));
-        let is_chosen = self.chosen == Some(at);
-        parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
-        let ink = if is_chosen { t.chosen_ink() } else { t.ink() };
         let mut x = line.from(place);
-        if let Some(is_open) = line.opens {
-            let arrow = Rect::new(x, place.y, icon::ARROW, place.height);
-            parts::fold(canvas, t, arrow, is_open);
+        if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        if let Some((sign, kind)) = line.sign {
-            let ink = if kind == SyntaxKind::Name {
-                ink
-            } else {
-                syntax_color(t, kind)
-            };
-            parts::sign(
-                canvas,
-                Rect::new(x, place.y, icon::USUAL, place.height),
-                sign,
-                icon::USUAL,
-                ink,
-            );
+        if line.sign.is_some() {
             x += icon::USUAL + space::INNER;
         }
-        let mut room = Rect::new(
+        let mut end = place.right() - space::INNER;
+        if is_lit && !line.tools.is_empty() {
+            end = self
+                .tools(place, at)
+                .next()
+                .map_or(end, |first| first.x - space::TIGHT);
+        } else if is_lit && let Some(offer) = self.offer(place) {
+            end = offer.x - space::INNER;
+        }
+        Rect::new(x, place.y, (end - x).max(0.0), place.height)
+    }
+
+    /// How wide the name and the value of a line may be. The value gives way first, down to what the name leaves.
+    fn shares(&self, font: &Font, line: &ListLine, room: f32) -> [f32; 2] {
+        let name = font.measure(&line.name, text::NAME).x;
+        let Some(value) = &line.value else {
+            return [name.min(room), 0.0];
+        };
+        let value = self.code.measure(&value.said(), text::SIDE).x;
+        if name + space::GAP + value <= room {
+            return [name, value];
+        }
+        let name = name.min((room - space::GAP - value).max(room * NAME_KEEPS));
+        [name, (room - space::GAP - name).max(0.0)]
+    }
+
+    /// Where somebody types.
+    fn typed_place(&self, bounds: Rect) -> Option<Rect> {
+        let typed = self.typed.as_ref()?;
+        let place = self.place(bounds, typed.at);
+        let line = &self.lines[typed.at];
+        let words = self.words(place, typed.at, false);
+        let x = match typed.part {
+            LinePart::Name => words.x - space::NEAR,
+            LinePart::Value => {
+                let name = Font::ui().measure(&line.name, text::NAME).x;
+                words.x + name.min(words.width * NAME_KEEPS) + space::INNER
+            }
+        };
+        Some(Rect::new(
             x,
             place.y,
-            (place.right() - space::INNER - x).max(0.0),
+            (place.right() - x).max(0.0),
             place.height,
-        );
-        if let Some(offer) = self.offer(place).filter(|_| is_over) {
-            let state = State::over(pointer.is_some_and(|point| offer.contains(point)));
-            parts::button(
-                canvas,
-                font,
-                t,
-                offer,
-                Face::text(self.offers.as_deref().unwrap_or_default()),
-                Variant::Secondary,
-                state,
-            );
-            room.width = (offer.x - space::INNER - x).max(0.0);
-        } else {
-            let wide: f32 = line
-                .says
-                .iter()
-                .map(|(said, _)| font.measure(said, text::SIDE).x + space::TIGHT)
-                .sum();
-            // A name is worth more than what is said of it. Of a line of code there is mostly enough to see either way.
-            if line.is_code
-                || font.measure(&line.name, text::NAME).x + space::GAP + wide <= room.width
-            {
-                for (said, tone) in line.says.iter().rev() {
-                    let ink = if is_chosen {
-                        t.chosen_ink()
-                    } else {
-                        t.ink_of(*tone)
-                    };
-                    room.width = (parts::word_at_end(canvas, font, room, said, text::SIDE, ink)
-                        - space::TIGHT
-                        - x)
-                        .max(0.0);
-                }
+        ))
+    }
+
+    /// Gives the field in a line what happened. True when it took it.
+    fn type_into(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let Some(place) = self.typed_place(ctx.bounds) else {
+            return false;
+        };
+        let Some(typed) = &mut self.typed else {
+            return false;
+        };
+        let mut child = ctx.nested(place);
+        child.font = self.code.clone();
+        typed.field.event(&mut child, event);
+        let actions = child.take_actions();
+        let is_done = actions
+            .iter()
+            .any(|action| matches!(action, Action::Submitted(_)));
+        let is_taken = ctx.absorb(child);
+        for action in actions {
+            ctx.emit(action);
+        }
+        let leaves = match &event.event {
+            InputEvent::Key {
+                key: Key::Escape,
+                down: true,
+                ..
+            } => !is_taken,
+            InputEvent::Pointer(pointer) => {
+                pointer.phase == Phase::Down && !place.contains(pointer.position)
             }
+            _ => false,
+        };
+        if is_done || leaves {
+            self.typed = None;
+            ctx.redraw();
         }
-        if !line.is_code {
-            parts::word(canvas, font, room, &line.name, text::NAME, ink);
-            return;
+        if leaves && matches!(event.event, InputEvent::Key { .. }) {
+            ctx.consume();
+            return true;
         }
-        room.width = (room.width - space::TIGHT).max(0.0);
-        let (code, marked) = near(&self.code, &line.name, &line.marked, room.width);
-        if let (Some(before), Some(name)) = (code.get(..marked.start), code.get(marked)) {
-            let wide = |text: &str| self.code.measure(text, text::SIDE).x;
-            let from = room.x + wide(before);
-            let mark = Rect::new(
-                from,
-                place.y + space::TIGHT,
-                wide(name).min(room.right() - from).max(0.0),
-                place.height - space::TIGHT * 2.0,
-            );
-            canvas.fill_rect(mark, t.accent.with_alpha(MARKED));
-        }
-        parts::word(canvas, &self.code, room, &code, text::SIDE, ink);
+        is_taken
     }
 }
 
@@ -317,6 +495,16 @@ impl Widget for LineList {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         let most = self.max_scroll(ctx.bounds.height);
+        if let Some(place) = self.typed_place(ctx.bounds)
+            && let Some(typed) = &mut self.typed
+        {
+            ctx.forward(place, |child| typed.field.tick(child, dt));
+            typed.had_keyboard |= ctx.focused;
+            if typed.had_keyboard && !ctx.focused {
+                self.typed = None;
+                ctx.redraw();
+            }
+        }
         if std::mem::take(&mut self.follows)
             && let Some(at) = self.chosen
         {
@@ -355,7 +543,34 @@ impl Widget for LineList {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        if let Some(place) = self
+            .typed_place(bounds)
+            .filter(|place| place.contains(point))
+            && let Some(typed) = &self.typed
+        {
+            return typed.field.cursor(place, point);
+        }
         self.at(bounds, point).map(|_| Cursor::Pointer)
+    }
+
+    fn accepts_text(&self) -> bool {
+        self.is_editing()
+    }
+
+    /// What an icon does, or the whole of a name and a value that are cut.
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if let Some((at, which)) = self.tool_at(bounds, point) {
+            return Some(self.lines[at].tools[which].tip.clone());
+        }
+        let at = self.at(bounds, point)?;
+        let line = &self.lines[at];
+        let value = line.value.as_ref()?;
+        let font = Font::ui();
+        let room = self.words(self.place(bounds, at), at, true);
+        let [name, wide] = self.shares(&font, line, room.width);
+        let is_cut = name + 0.5 < font.measure(&line.name, text::NAME).x
+            || wide + 0.5 < self.code.measure(&value.said(), text::SIDE).x;
+        is_cut.then(|| format!("{}\n{}", line.name, value.said()))
     }
 
     fn accepts_scroll(&self) -> bool {
@@ -367,36 +582,14 @@ impl Widget for LineList {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        if self.lines.is_empty() {
-            let x = bounds.x + space::EDGE + icon::ARROW + space::NEAR + line::THIN;
-            let place = Rect::new(
-                x,
-                bounds.y,
-                (bounds.right() - space::EDGE - x).max(0.0),
-                self.high,
-            );
-            parts::word(
-                ctx.canvas,
-                ctx.font,
-                place,
-                &self.empty,
-                text::SIDE,
-                ctx.theme.quiet(),
-            );
-            return;
-        }
-        let first = (self.scroll_y / self.high).floor().max(0.0) as usize;
-        let last = (first + (bounds.height / self.high).ceil() as usize + 1).min(self.lines.len());
-        let (font, t, pointer) = (ctx.font, ctx.theme, self.pointer.filter(|_| ctx.hovered));
-        ctx.canvas.clipped(bounds, |canvas| {
-            for at in first..last {
-                self.paint_line(canvas, font, t, bounds, at, pointer);
-            }
-        });
+        self.paint_all(ctx);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        // A press elsewhere ends the typing and still does what it does.
+        if self.typed.is_some() && self.type_into(ctx, event) {
+            return;
+        }
         match &event.event {
             InputEvent::MouseMotion(point) => {
                 if self.pointer != Some(*point) {
@@ -426,7 +619,9 @@ impl Widget for LineList {
                 };
                 let place = self.place(ctx.bounds, at);
                 let offer = self.offer(place);
-                if self.lines[at].is_opened_at(place, pointer.position.x) {
+                if let Some((_, which)) = self.tool_at(ctx.bounds, pointer.position) {
+                    ctx.emit(Action::Custom(format!("{at}.{which}")));
+                } else if self.lines[at].is_opened_at(place, pointer.position.x) {
                     self.chosen = Some(at);
                     ctx.emit(Action::Command(at as u64));
                 } else if offer.is_some_and(|offer| offer.contains(pointer.position)) {
@@ -458,6 +653,17 @@ impl Widget for LineList {
                     } else {
                         Action::Selected(at)
                     });
+                    ctx.consume();
+                }
+            }
+            InputEvent::Key {
+                key: Key::Space,
+                down: true,
+                ..
+            } if ctx.focused => {
+                let chosen = self.chosen.filter(|&at| self.lines[at].is_switched());
+                if let Some(at) = chosen {
+                    ctx.emit(Action::Command(at as u64));
                     ctx.consume();
                 }
             }

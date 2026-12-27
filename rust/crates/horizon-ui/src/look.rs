@@ -119,6 +119,8 @@ pub mod control {
     pub const TRACK: f32 = 4.0;
     pub const KNOB: f32 = 7.0;
     pub const DOT: f32 = 2.0;
+    /// The point of a breakpoint, or of a value that has changed.
+    pub const POINT: f32 = 3.5;
     pub const SWATCH: f32 = 16.0;
 }
 
@@ -215,6 +217,23 @@ impl State {
 pub const OFF: f32 = 0.4;
 /// The same for the icon of something that is only for those who look for it.
 pub const FAINT: f32 = 0.6;
+
+/// What a drawing takes its color from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// What it means.
+    Tone(crate::theme::Tone),
+    /// The color it would have in code.
+    Code(horizon_syntax::SyntaxKind),
+    /// The kind of file or component it is about.
+    Kind(Family),
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self::Tone(crate::theme::Tone::Neutral)
+    }
+}
 
 /// What a file or a component is, for the color of its icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

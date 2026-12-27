@@ -8,10 +8,11 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::draw_list::Draw2D;
 use horizon_graphics::{Canvas, Font};
+use horizon_syntax::SyntaxSpan;
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
 use crate::containers::SplitAxis;
-use crate::rich_text::{TextTrimming, trim_text};
+use crate::rich_text::{TextTrimming, syntax_color, trim_text};
 use crate::settings::LineEdit;
 use crate::theme::{Elevation, Theme, towards};
 
@@ -43,7 +44,46 @@ pub fn word(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, i
     area.x + font.measure(&said, px).x
 }
 
-/// The same at the right. Answers with where it begins.
+/// A line of code at the left of `area` in the colors of its `spans`, cut where it doesn't fit. Answers with where it ends.
+pub fn code(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    code: &str,
+    spans: &[SyntaxSpan],
+    px: f32,
+) -> f32 {
+    let shown = fit(font, code, px, area.width);
+    // What stands behind the letters that were kept are the dots.
+    let kept = if shown == code {
+        code.len()
+    } else {
+        shown.trim_end_matches('\u{2026}').len()
+    };
+    let y = top(font, area, px);
+    let mut from = 0;
+    let mut write = |until: usize, ink: Color| {
+        let until = until.min(shown.len());
+        if let Some(part) = shown.get(from..until).filter(|part| !part.is_empty()) {
+            let x = area.x + font.measure(&shown[..from], px).x;
+            canvas.text(font, part, Vec2::new(x, y), px, ink);
+            from = until;
+        }
+    };
+    for span in spans {
+        let start = span.start.min(kept);
+        write(start, t.ink());
+        write(
+            (span.start + span.length).min(kept),
+            syntax_color(t, span.kind),
+        );
+    }
+    write(shown.len(), t.ink());
+    area.x + font.measure(&shown, px).x
+}
+
+/// A text at the right of `area`, cut where it doesn't fit. Answers with where it begins.
 pub fn word_at_end(
     canvas: &mut Canvas,
     font: &Font,

@@ -12,7 +12,7 @@ use horizon_layout::Style;
 use horizon_ui::choices::{Column, SortDirection, TabItem, TabStrip, Table};
 use horizon_ui::forms::{FormField, FormKind, FormPanel, FormValue};
 use horizon_ui::lists::{TabStripView, TableView};
-use horizon_ui::look::height;
+use horizon_ui::look::{height, text};
 use horizon_ui::{Action, Theme, Ui, Widget, WidgetId};
 
 const SCREEN: Rect = Rect::new(0.0, 0.0, 800.0, 600.0);
@@ -632,10 +632,15 @@ fn a_theme_with_bigger_text_grows_rows_headers_forms_and_tabs_once() {
     let mut tabs = TabStripView::new(strip(2));
     tabs.theme_changed(&theme);
     tabs.theme_changed(&theme);
-    assert!(near(tabs.strip.tab_height(), height::STRIP * 2.0));
+    // The font of the theme is 13 pixels high, and the words on a tab are usually a little larger than those in a table.
+    let grown = 13.0 * 2.0 / text::NAME;
+    assert!(near(tabs.strip.tab_height(), (height::STRIP * grown).round()));
     tabs.set_text_scale(2.0);
     assert!(
-        near(tabs.strip.tab_height(), height::STRIP * 4.0),
+        near(
+            tabs.strip.tab_height(),
+            (height::STRIP * grown * 2.0).round()
+        ),
         "set over the theme's, not instead of it"
     );
 }

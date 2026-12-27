@@ -124,6 +124,13 @@ impl CodeEditor {
         (content.as_mut() as &mut dyn std::any::Any).downcast_mut()
     }
 
+    /// The hosted widget, to read.
+    #[must_use]
+    pub fn room_content<T: Widget>(&self) -> Option<&T> {
+        let content = self.room.content.as_deref()?;
+        (content as &dyn std::any::Any).downcast_ref()
+    }
+
     /// Where the room is, not cut off at the editor's edges; `None` while it is folded away.
     #[must_use]
     pub fn room_bounds(&self, bounds: Rect, font: &Font) -> Option<Rect> {

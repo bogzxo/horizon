@@ -47,8 +47,21 @@ pub struct PeekPlace {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PeekPart {
     pub name: String,
+    /// How many there are, at the right of the name.
+    pub says: String,
     pub places: Vec<PeekPlace>,
     pub is_folded: bool,
+}
+
+impl PeekPart {
+    pub fn new(name: impl Into<String>, places: Vec<PeekPlace>) -> Self {
+        Self {
+            name: name.into(),
+            says: places.len().to_string(),
+            places,
+            is_folded: false,
+        }
+    }
 }
 
 /// What somebody wants of a place, by the number of its part and its own number there.
@@ -182,7 +195,7 @@ impl PeekView {
             self.rows.push((at, None));
             lines.push(ListLine {
                 name: part.name.clone(),
-                says: vec![(part.places.len().to_string(), Tone::Neutral)],
+                says: vec![(part.says.clone(), Tone::Neutral)],
                 opens: Some(!part.is_folded),
                 is_head: true,
                 ..ListLine::default()
@@ -221,6 +234,10 @@ impl PeekView {
     /// Whether the keyboard is in the code, and not in the list.
     pub const fn is_in_code(&self) -> bool {
         self.in_code
+    }
+
+    pub fn has_answers(&self) -> bool {
+        !self.answers.is_empty()
     }
 
     /// What was wanted since this was asked last.
@@ -578,15 +595,10 @@ mod tests {
                 says: says.to_owned(),
                 ..PeekPlace::default()
             };
-            let part = |name: &str, places| PeekPart {
-                name: name.to_owned(),
-                places,
-                is_folded: false,
-            };
             let mut peek = PeekView::new("take_turn", CodeEditor::new("func take_turn() {}\n"));
             peek.set_parts(vec![
-                part("Definition", vec![place("func take_turn()", "line 94")]),
-                part(
+                PeekPart::new("Definition", vec![place("func take_turn()", "line 94")]),
+                PeekPart::new(
                     "References",
                     vec![
                         place("this.take_turn();", "line 103"),

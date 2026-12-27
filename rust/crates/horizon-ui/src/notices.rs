@@ -5,7 +5,9 @@
 //!
 //! [`NoticeCard`] is one card, which a program places where it likes. [`NotificationFeed`] is a stack of them in a corner that come,
 //! go by themselves and can be pushed away, which a layout calls `compositor.notifications`.
+//! [`NoticeBar`] is one line over what it is about.
 
+mod bar;
 mod feed;
 
 use std::sync::LazyLock;
@@ -15,6 +17,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+pub use bar::NoticeBar;
 pub use feed::{NotificationCard, NotificationFeed};
 
 use crate::look::parts::{self, Face};
