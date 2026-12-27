@@ -71,6 +71,8 @@ const STEEP: f32 = 0.35;
 const FINE: f32 = 0.35;
 /// Points nearer to each other than this many metres are one.
 const APART: f32 = 0.01;
+/// The cuts of a line that goes straight up lie up to this many metres beside each other, as numbers far from 0 aren't exact.
+const UPRIGHT: f32 = 0.002;
 
 /// A line cut through from side to side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,7 +202,8 @@ impl Line {
             let before = if number == 0 && laid.closed { end - 1 } else { number.saturating_sub(1) };
             let after = if number == end && laid.closed { 1 } else { (number + 1).min(end) };
             // Where it goes straight up or down it goes on as before.
-            last = (flat(cuts[after].at) - flat(cuts[before].at)).try_normalize().unwrap_or(last);
+            let way = flat(cuts[after].at) - flat(cuts[before].at);
+            last = if way.length() > UPRIGHT { way.normalize() } else { last };
             cuts[number].along = last;
         }
         if let Some(first) = cuts.iter().map(|cut| cut.along).find(|along| *along != Vec2::ZERO) {
@@ -331,6 +334,10 @@ mod tests {
         let lift = Path3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], width: 0.0, ..Default::default() };
         let lift = Line::of(&lift, Affine3::IDENTITY).unwrap();
         assert!((lift.length() - 9.0).abs() < 1.0e-4 && lift.position_at(4.0).distance(Vec3::Y * 4.0) < 1.0e-4);
+        // Also far away, where its cuts don't lie exactly above each other.
+        let far = Path3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], ..Default::default() };
+        let far = Line::of(&far, Affine3::from_translation(Vec3::new(1_000.3, 0.0, -777.7))).unwrap();
+        assert!(far.cuts().iter().all(|cut| cut.along == Vec2::ZERO));
     }
 
     /// Whoever walks along it goes by the pointer to see that it is another one.

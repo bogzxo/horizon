@@ -523,7 +523,7 @@ mod tests {
         }
     }
 
-    /// Goes level, down 3.4 m in 2 m, and level again.
+    /// Goes level, down 3.4 m in 2 m and a bit further while it bends, and level again.
     fn cascade() -> (Path3D, River3D) {
         let points = [(0.0, 5.0), (10.0, 4.9), (12.0, 1.5), (40.0, 1.2)].map(|(x, y)| Vec3::new(x, y, 0.0)).to_vec();
         (Path3D { points, ..Default::default() }, River3D { speed: 1.5, ..Default::default() })
@@ -542,7 +542,7 @@ mod tests {
         assert!(steep.clone().count() == 0, "{:?}", steep.collect::<Vec<_>>());
         // A leaf goes down it with the water.
         let waters = waters(&world);
-        let mut leaf = Vec3::new(105.0, 0.0, -7.0);
+        let mut leaf = Vec3::new(105.0, 4.9, -7.0);
         let mut fastest = 0.0_f32;
         for _ in 0..600 {
             leaf.y = waters.surface(leaf).expect("it is on the river") - 0.01;
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(all.len(), 1, "{all:?}");
         let fall = all[0];
         assert!((109.0..110.5).contains(&fall.top.x) && (111.5..113.0).contains(&fall.foot.x), "{fall:?}");
-        assert!((3.0..3.5).contains(&(fall.top.y - fall.foot.y)) && fall.along.x > 0.99 && fall.speed > 5.0, "{fall:?}");
+        assert!((3.4..3.8).contains(&(fall.top.y - fall.foot.y)) && fall.along.x > 0.99 && fall.speed > 5.0, "{fall:?}");
         assert!(found(brook()).is_empty() && falls(&[]).is_empty());
         // Two with a pool between them, and none for a step that one hardly sees.
         let points = [(0.0, 9.0), (6.0, 9.0), (7.5, 6.0), (12.0, 5.9), (13.5, 3.0), (20.0, 2.9), (20.3, 2.7), (30.0, 2.6)];
