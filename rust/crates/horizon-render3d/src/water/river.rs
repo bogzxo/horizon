@@ -15,7 +15,7 @@ pub const ACROSS: u32 = 8;
 const MOST: usize = 1 << 16;
 /// Seconds after which a layer of ripples begins anew, see stream.wgsl.
 const PERIOD: f64 = 1.6;
-/// After so many seconds [`clock`] begins anew. Each of the times in `sheet_at` in flow.wgsl goes into it without a rest.
+/// After so many seconds [`clock`] begins anew. The patterns of a fall in flow.wgsl go into it without a rest.
 const ROUND: f64 = 64.0;
 /// The slowest that water counts as for the seconds that it has been on its way, in metres a second.
 const SLOWEST: f32 = 0.15;
@@ -196,6 +196,25 @@ mod tests {
         assert!(white[..10].iter().all(|white| *white < 0.01), "{white:?}");
         assert!((0.1..0.4).contains(&white[10]) && white[11] > 0.95 && white[13] > 0.2 && white[13] < 0.6 && white[25] < 0.01, "{white:?}");
         assert!(white[11..].windows(2).all(|pair| pair[1] <= pair[0]), "{white:?}");
+    }
+
+    /// The strands of a fall came back every 3.2 seconds, and in a film of five one saw it go round.
+    #[test]
+    fn a_fall_never_looks_the_same_again_before_the_clock_begins_anew() {
+        let shader = include_str!("flow.wgsl");
+        let turns = ["CURTAINS", "STRANDS", "THREADS"].map(|name| {
+            let (_, rest) = shader.split_once(&format!("const {name} = ")).expect(name);
+            let (round, turns) = rest.split(';').next().and_then(|time| time.split_once(" / ")).expect("a share of the clock");
+            assert_eq!(round.parse(), Ok(ROUND), "{name}");
+            turns.parse::<f64>().expect("a number")
+        });
+        assert!(turns.iter().all(|turns| turns.fract() == 0.0), "{turns:?}");
+        // No whole number of seconds or tenths is a whole number of turns for all of them.
+        let alike = (1..(ROUND * 10.0) as u32).find(|tenth| {
+            let off = |turns: &f64| (turns * f64::from(*tenth) / 10.0 / ROUND + 0.5).rem_euclid(1.0) - 0.5;
+            turns.iter().all(|turns| off(turns).abs() < 0.04)
+        });
+        assert_eq!(alike, None, "{turns:?}");
     }
 
     /// The pattern of a fall hangs on the second at which its water has come by, so it has to go along as fast as that.

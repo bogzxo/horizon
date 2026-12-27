@@ -70,17 +70,23 @@ fn strands_at(w: Water, r: Reach, metres: f32, seconds: f32, layer: u32, wide: f
     return textureSampleLevel(wave_tables, around_and_around, place, w.table + layer, log2(max(wide * POINTS / metres, 1.0)));
 }
 
+/// Seconds after which each of the patterns of a fall begins anew. They go into `ROUND` in river.rs without a rest, and share no shorter
+/// time than that. With 3.2, 1.6 and 0.64 the whole fall was the same again every 3.2 seconds, and one saw it go round.
+const CURTAINS = 64.0 / 17.0;
+const STRANDS = 64.0 / 37.0;
+const THREADS = 64.0 / 97.0;
+
 /// Water gets faster as it falls, which draws out what is in it and tears it into strands. The pattern goes by the second in which the
 /// water of a place began its way, so it falls along with the water and gets longer by itself where that gets faster.
 fn sheet_at(w: Water, r: Reach, wide: f32) -> Sheet {
     let high = max(w.highest, 1.0e-3);
-    // The lip parts the water always at the same places. The times go into `ROUND` in river.rs without a rest.
+    // The lip parts the water always at the same places.
     let lip = textureSampleLevel(wave_tables, around_and_around, vec2<f32>(r.aside / 2.9 + 0.13, r.gone / 11.0), w.table, 0.0).y;
-    let curtains = strands_at(w, r, 3.1, 3.2, 0u, wide).y;
-    let strands = strands_at(w, r, 1.1, 1.6, 0u, wide).y;
-    let threads = strands_at(w, r, 0.43, 0.64, 0u, wide).y;
+    let curtains = strands_at(w, r, 3.1, CURTAINS, 0u, wide).y;
+    let strands = strands_at(w, r, 1.1, STRANDS, 0u, wide).y;
+    let threads = strands_at(w, r, 0.43, THREADS, 0u, wide).y;
     let thick = 0.5 + (0.6 * lip + 0.5 * curtains + 0.5 * strands + 0.35 * threads) / high * (0.6 + 0.4 * r.white);
-    let leans = strands_at(w, r, 1.1, 1.6, 1u, wide).xy + 0.8 * strands_at(w, r, 0.43, 0.64, 1u, wide).xy;
+    let leans = strands_at(w, r, 1.1, STRANDS, 1u, wide).xy + 0.8 * strands_at(w, r, 0.43, THREADS, 1u, wide).xy;
     var s: Sheet;
     // Thin places let one see what is behind them.
     s.white = r.white * smoothstep(0.28, 0.74, thick + 0.1 * r.white);
