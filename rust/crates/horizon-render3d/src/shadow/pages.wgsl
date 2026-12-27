@@ -343,6 +343,8 @@ fn cost_of(slot: Slot, at: u32) -> u32 {
 const SPARE_RANK = RANKS - 1u;
 /// Of the lamp that comes first, behind what stands in for pages of the sun.
 const NEXT_RANK = 9u;
+/// Of pages that stand in for finer ones and only lack their movers.
+const BEHIND_RANK = 23u;
 /// Whether a page is for a lamp that has moved and whose turn has not come (`later` in local.rs). It doesn't move up while it
 /// waits, or the turns would mix and each of them take longer.
 fn comes_later(page: u32) -> bool {
@@ -353,7 +355,10 @@ fn comes_later(page: u32) -> bool {
 /// needs its movers, but in each frame it does it comes one step nearer, so everything has its turn.
 fn rank_of(slot: Slot) -> u32 {
     if view_of(slot.page - 1u) == SPARE { return SPARE_RANK; }
-    let soon = pages[slot.page - 1u] == 0u || only_movers(slot);
+    let shows = pages[slot.page - 1u] != 0u;
+    // What stands in for finer pages is read where a lamp gives little light. With only its movers to draw it comes after what gives more.
+    if shows && only_movers(slot) && priority_in(slot) < 10u { return BEHIND_RANK - min(BEHIND_RANK, slot.state >> 16u); }
+    let soon = !shows || only_movers(slot);
     let comes_first = soon && view_of(slot.page - 1u) - shadows.next_view < shadows.next_count;
     let rank = min(priority_in(slot) + select(6u, 0u, soon), select(SPARE_RANK - 1u, NEXT_RANK, comes_first));
     return rank - min(rank, slot.state >> 16u);
@@ -414,7 +419,10 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
         return;
     }
     let rank = rank_of(slot);
-    var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= budget;
+    // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
+    // what moves may take half as much again.
+    let most = budget + select(0u, budget / 2u, pages[page] != 0u && only_movers(slot));
+    var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
     // The spare table is filled evenly, whatever else there is to do.
     if rank == SPARE_RANK {
         late = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;

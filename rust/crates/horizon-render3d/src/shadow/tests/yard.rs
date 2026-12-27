@@ -94,6 +94,8 @@ struct Shape {
     out: Mat4,
 }
 pub struct Rays(Vec<Shape>);
+/// Metres up to which three rings around a point find every shadow of the yard.
+const FEW_ARE_ENOUGH: f32 = 0.5;
 
 impl Rays {
     pub fn new(world: &RenderWorld3D) -> Self {
@@ -188,11 +190,15 @@ impl Rays {
         // Along the surface, because a point beside it would be inside of something.
         let to_light = to_light.normalize();
         let along = |v: Vec3| v - to_light * normal.dot(v) / normal.dot(to_light);
+        // Rings around the point. Where the reach is metres, as for the coarsest levels of the sun, the shadow of something small
+        // fits between a few of them, even right beside the point.
+        const RINGS: [f32; 8] = [1.0, 0.6, 0.3, 0.8, 0.45, 0.15, 0.07, 0.03];
+        let (rings, ways) = if reach > FEW_ARE_ENOUGH { (8, 24) } else { (3, 8) };
         // On the surface, and above it, where a ray doesn't start inside of something thin that lies there.
-        let sure = (0..48).all(|i| {
-            let (sine, cosine) = (i as f32 * std::f32::consts::FRAC_PI_4 + 0.1).sin_cos();
-            let above = normal * if i < 24 { 0.0 } else { reach };
-            open(along(side * cosine + other * sine) * reach * [1.0, 0.6, 0.3][i / 8 % 3] + above) == lit
+        let sure = (0..2 * rings * ways).all(|i| {
+            let (sine, cosine) = (i as f32 * std::f32::consts::TAU / ways as f32 + 0.1).sin_cos();
+            let above = normal * if i < rings * ways { 0.0 } else { reach };
+            open(along(side * cosine + other * sine) * reach * RINGS[i / ways % rings] + above) == lit
         });
         let sure = sure && [0.3, 0.6, 1.0].iter().all(|part| open(normal * reach * part) == lit);
         sure.then_some(lit)

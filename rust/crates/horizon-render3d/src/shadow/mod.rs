@@ -1088,10 +1088,12 @@ impl Shadow {
         if forgotten || !sun {
             state.clip = SunClip::default();
         }
-        // It may come back at full light, and pages that wait would let it into closed rooms.
-        let comes = sun && state.clip.is_new();
+        let mut comes = false;
         if sun {
-            let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position);
+            let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position, crate::trial::WHOLE_SHADOWS.on());
+            // It may come back at full light, and pages that wait would let it into closed rooms. One that moves from morning to noon
+            // comes to another plane, and nobody should see that either.
+            comes = state.clip.is_anew();
             let turn = state.clip.turn();
             (shadows.spare_level, shadows.spare_left) = turn.map_or((u32::MAX, 1), |(level, left)| (level as u32, left));
             for (level, change) in changes.iter().enumerate() {
@@ -1142,7 +1144,9 @@ impl Shadow {
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
         sampled[6].light = kit.pool.hides_from();
-        sampled[7].light = (sun && state.clip.is_even()).into();
+        let drift = if sun { state.clip.drift() } else { 0.0 };
+        sampled[7].light = (sun && drift == 0.0).into();
+        sampled[8].light = drift.to_bits();
         state.geometry = geometry;
 
         let mut lights = 0;
@@ -1212,7 +1216,7 @@ impl Shadow {
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
         // The first picture has all of its shadows, and so has one that is taken once, for a light probe, and the first with
         // a sun.
-        let whole = forgotten || comes || ctx.view.cut || ctx.targets.capture;
+        let whole = forgotten || comes || ctx.view.cut || ctx.targets.capture || crate::trial::WHOLE_SHADOWS.on();
         let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
         let settings = &ctx.view.settings;
         let [so_far, left] = state.opens;
@@ -1234,7 +1238,7 @@ impl Shadow {
         // One pixel in 16, and in four frames each of those that are two apart.
         let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
         (shadows.mark_step, shadows.mark_at) =
-            if whole || self.thorough || self.follows && self.begun.is_empty() { (2, [0; 2]) } else { (4, turn) };
+            if whole || self.thorough || state.clip.is_quick() || self.follows && self.begun.is_empty() { (2, [0; 2]) } else { (4, turn) };
         state.near = if shadows.mark_step == 4 { near_groups(camera, ctx.targets.size, &self.begun) } else { [[0; 2]; 2] };
         shadows.near_at = state.near[0];
         shadows.moving_coarser = crate::trial::MOVING_COARSER.get();

@@ -14,6 +14,8 @@ What a game or a program has to change when it takes a new version of the engine
 ### Better
 
 - **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
+- **Shadows go along with a sun that moves.** Their edges move in every frame, also when a cutscene lets hours pass in seconds. Before, they stood still for a while and then jumped.
+- **A figure no longer flickers under many lamps.** What moves may take half as much again as `shadow_work_limit`, so a figure doesn't have its shadow of the frame before on its own back.
 
 ## Release 16, 27 December 2026
 

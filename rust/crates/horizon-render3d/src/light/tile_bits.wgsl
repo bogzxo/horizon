@@ -301,7 +301,7 @@ fn cs_tile_bits(
             own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
             if !sun_alone && TRIAL_SUN_TILES == 2u {
                 let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
-                look.can_be = sun_first(mine.position, sunny, sun, environment.sun_cos_radius, own_places[which]);
+                look.can_be = sun_first(mine.position, sunny, sun, environment.sun_cos_radius, own_places, which);
             } else {
                 look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
             }

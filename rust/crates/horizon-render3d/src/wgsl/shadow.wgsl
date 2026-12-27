@@ -20,6 +20,8 @@ const TRIAL_UNIFORM_VIEWS = 0u;
 // size is the same at every distance. `light` of level 2 is how far the drawn geometry may be off, like level 0.
 // `light` of level 3 is 0 while no plant sways. `light` of level 4 is one over the distance from which on that grows once more
 // with the distance, 0 for nowhere. With `light` of level 5 bits a page of the atlas is counted along its row.
+// `light` of level 7 is 1 when all levels are drawn for the sun of now, and `light` of level 8 is otherwise how far the shadow of something
+// a metre away has moved at most since they were drawn, in metres. It is 0 while the sun stands still.
 // `light` of level 6 is where the table says for each slot what hides behind its page, 0 for nowhere. See light/hidden.wgsl.
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
@@ -241,6 +243,27 @@ fn may_be_itself(gap: f32, facing: f32, push: vec4<f32>) -> bool {
 /// the point a little above its surface, `base` and `first` say where its pages are in the table, `push` is how far the wind has moved
 /// the plants there, and `facing` is how depth changes along the normal, in metres for each metre.
 struct SunMap { clip: vec3<f32>, base: u32, first: vec2<u32>, push: vec3<f32>, facing: f32 }
+/// 1 finds shadows of a sun that moves where they were when their level was drawn, 0 as they are in the map. `sun_drift` in trial.rs.
+const TRIAL_SUN_DRIFT = 1u;
+/// How high above a point the places of a search guess that what they look for is, in metres, while the sun moves. Under a low sun a
+/// tree far away throws its shadow here.
+const SUN_GUESSES = vec4<f32>(1.5, 5.0, 11.0, 21.0);
+/// The same as a way along the light that travels along `direction`.
+fn sun_guess(i: u32, direction: vec3<f32>) -> f32 { return SUN_GUESSES[i & 3u] / max(abs(direction.y), 0.12); }
+/// Whether some level was drawn for another sun than that of now.
+fn sun_moves() -> bool { return TRIAL_SUN_DRIFT != 0u && shadow_views[8].light != 0u; }
+/// While the sun moves, a level has the shadows of where the sun was some frames ago. An edge read from there would stand still and
+/// then jump. So whoever looks for what throws a shadow on a point goes to where its shadow was. `xyz` is the way there along the
+/// surface when what throws it is a metre away, along the light of now, and `w` how long that is. All 0 while the sun stands still.
+fn sun_shift(level: u32, normal: vec3<f32>, direction: vec3<f32>) -> vec4<f32> {
+    if !sun_moves() { return vec4<f32>(0.0); }
+    // Along the light that a level was drawn for nothing moves in it, so that is across both of its sides.
+    let m = shadow_views[level].view_proj;
+    var was = normalize(cross(vec3<f32>(m[0].x, m[1].x, m[2].x), vec3<f32>(m[0].y, m[1].y, m[2].y)));
+    was *= sign(dot(was, direction));
+    let shift = was * (min(dot(direction, normal), -0.15) / min(dot(was, normal), -0.15)) - direction;
+    return vec4<f32>(shift, length(shift));
+}
 /// Texels are up to two pixels large, and the offset is always the one for two: if it went with the level, edges would jump where the
 /// levels meet. `push` is what `sun_push` gives.
 fn sun_map(level: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> SunMap {
@@ -294,21 +317,33 @@ fn sun_gap(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) 
     }
     return 0.0;
 }
+/// The same for something `far` metres away, whose shadow was elsewhere when a level was drawn.
+fn sun_gap_there(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>, far: f32, direction: vec3<f32>) -> f32 {
+    for (var level = first; level < SUN_LEVELS; level++) {
+        let map = sun_map(level, position + sun_shift(level, normal, direction).xyz * far, normal, push);
+        let entry = sun_page(map, map.clip);
+        if entry != 0u { return sun_gap_at(map, map.clip, entry, push); }
+    }
+    return 0.0;
+}
 /// A filter around a point in a level of the sun. Its places lie in the plane of the receiver, and the view of the sun has no
-/// perspective, so each is the middle and a part of two ways, in clip space as well as in metres.
-struct SunFilter { level: u32, map: SunMap, clip_side: vec3<f32>, clip_up: vec3<f32>, side: vec3<f32>, up: vec3<f32> }
+/// perspective, so each is the middle and a part of two ways, in clip space as well as in metres. `shift` is what `sun_shift` gives, and
+/// `clip_shift` the same in clip space.
+struct SunFilter { level: u32, map: SunMap, clip_side: vec3<f32>, clip_up: vec3<f32>, clip_shift: vec3<f32>, side: vec3<f32>, up: vec3<f32>, shift: vec4<f32> }
 fn sun_filter(level: u32, position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, radius: f32, push: vec4<f32>) -> SunFilter {
     let side = shadow_spread(vec2<f32>(radius, 0.0), direction, normal);
     let up = shadow_spread(vec2<f32>(0.0, radius), direction, normal);
+    let shift = sun_shift(level, normal, direction);
     let m = shadow_views[level].view_proj;
-    return SunFilter(level, sun_map(level, position, normal, push), (m * vec4<f32>(side, 0.0)).xyz, (m * vec4<f32>(up, 0.0)).xyz, side, up);
+    return SunFilter(level, sun_map(level, position, normal, push), (m * vec4<f32>(side, 0.0)).xyz, (m * vec4<f32>(up, 0.0)).xyz,
+        (m * vec4<f32>(shift.xyz, 0.0)).xyz, side, up, shift);
 }
-/// `sun_gap` at a place of the unit disk.
-fn sun_filter_gap(around: SunFilter, tap: vec2<f32>, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> f32 {
-    let clip = around.map.clip + around.clip_side * tap.x + around.clip_up * tap.y;
+/// `sun_gap_there` at a place of the unit disk.
+fn sun_filter_gap(around: SunFilter, tap: vec2<f32>, far: f32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>, direction: vec3<f32>) -> f32 {
+    let clip = around.map.clip + around.clip_side * tap.x + around.clip_up * tap.y + around.clip_shift * far;
     let entry = sun_page(around.map, clip);
     if entry != 0u { return sun_gap_at(around.map, clip, entry, push); }
-    return sun_gap(around.level + 1u, position + around.side * tap.x + around.up * tap.y, normal, push);
+    return sun_gap_there(around.level + 1u, position + around.side * tap.x + around.up * tap.y, normal, push, far, direction);
 }
 /// Before anything casts a shadow the buffers hold a single 0, and that is what a place behind their end gives.
 fn has_sun_shadow() -> bool { return shadow_views[0].texel_m > 0.0; }
@@ -316,6 +351,36 @@ fn has_sun_shadow() -> bool { return shadow_views[0].texel_m > 0.0; }
 fn sun_filter_level(level: u32, radius: f32) -> u32 {
     let steps = ceil(log2(max(radius / (SHADOW_REACH * shadow_views[0].texel_m), 1.0)));
     return min(max(level, u32(steps)), SUN_LEVELS - 1u);
+}
+
+/// What a search has found while the sun moves: how far away the farthest and the nearest of it are, in metres.
+struct SunReach { far: f32, near: f32 }
+fn sun_reached(reach: SunReach, gap: f32) -> SunReach {
+    if gap <= 0.0 { return reach; }
+    return SunReach(max(reach.far, gap), select(min(reach.near, gap), gap, reach.far == 0.0));
+}
+/// `sun_filter_gap` for what a search has found. It looks where the shadow of the farthest was. Something else that it finds there had its
+/// shadow somewhere else, and where it finds nothing there may still be the nearest. Then it looks once more, unless both places are
+/// less than `slack` metres apart.
+fn sun_gap_now(around: SunFilter, tap: vec2<f32>, reach: SunReach, slack: f32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>, direction: vec3<f32>) -> f32 {
+    let gap = sun_filter_gap(around, tap, reach.far, position, normal, push, direction);
+    let other = select(reach.near, gap, gap > 0.0);
+    if abs(reach.far - other) * around.shift.w <= slack { return gap; }
+    return sun_filter_gap(around, tap, other, position, normal, push, direction);
+}
+/// How far off the shadow of a sun that moves may be: less than the offset from the surface already is, or a quarter of its edge.
+fn sun_slack(level: u32, radius: f32) -> f32 { return max(SHADOW_OFFSET * shadow_views[level].texel_m, 0.25 * radius); }
+/// `sun_lit` for a sun that moves, whose light travels along `direction` now.
+fn sun_lit_now(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> bool {
+    if !has_sun_shadow() || !sun_moves() { return sun_lit(position, normal); }
+    let level = sun_level(position);
+    let push = sun_push(level, position, 0.0);
+    let around = sun_filter(level, position, normal, direction, 0.0, push);
+    var reach = SunReach(0.0, 0.0);
+    for (var i = 0u; i < 3u; i++) {
+        reach = sun_reached(reach, sun_filter_gap(around, vec2<f32>(0.0), sun_guess(i, direction), position, normal, push, direction));
+    }
+    return reach.far == 0.0 || sun_gap_now(around, vec2<f32>(0.0), reach, sun_slack(level, 0.0), position, normal, push, direction) <= 0.0;
 }
 
 /// Whether the sun's centre reaches a point, with one read and no filter.
@@ -336,9 +401,20 @@ fn sun_shadow(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, cos_
     let push = sun_push(level, position, search);
     var gaps = 0.0;
     var blockers = 0.0;
-    for (var i = 0u; i < 8u; i++) {
-        let gap = sun_gap(coarse, position + shadow_spread(shadow_tap(i * 2u + 1u, noise), direction, normal) * search, normal, push);
-        if gap > 0.0 { gaps += gap; blockers += 1.0; }
+    var reach = SunReach(0.0, 0.0);
+    // Each has a loop of its own, so that a sun that stands still doesn't pay for one that moves.
+    if sun_moves() {
+        let around = sun_filter(coarse, position, normal, direction, search, push);
+        for (var i = 0u; i < 8u; i++) {
+            let gap = sun_filter_gap(around, shadow_tap(i * 2u + 1u, noise), sun_guess(i, direction), position, normal, push, direction);
+            if gap > 0.0 { gaps += gap; blockers += 1.0; }
+            reach = sun_reached(reach, gap);
+        }
+    } else {
+        for (var i = 0u; i < 8u; i++) {
+            let gap = sun_gap(coarse, position + shadow_spread(shadow_tap(i * 2u + 1u, noise), direction, normal) * search, normal, push);
+            if gap > 0.0 { gaps += gap; blockers += 1.0; }
+        }
     }
     // The coarse level may miss something thin close by, which the fine one has.
     let near = sun_gap(level, position, normal, push);
@@ -347,9 +423,17 @@ fn sun_shadow(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, cos_
     let radius = clamp(slope * gaps / max(blockers, 1.0) / axis, sharp, search);
     let filtered = sun_filter_level(level, radius);
     var lit = 0.0;
-    for (var i = 0u; i < 16u; i++) {
-        let at = position + shadow_spread(shadow_tap(i, noise), direction, normal) * radius;
-        lit += select(0.0, 1.0, sun_gap(filtered, at, normal, push) <= 0.0);
+    if sun_moves() {
+        reach = sun_reached(reach, near);
+        let around = sun_filter(filtered, position, normal, direction, radius, push);
+        let slack = sun_slack(filtered, radius);
+        for (var i = 0u; i < 16u; i++) {
+            lit += select(0.0, 1.0, sun_gap_now(around, shadow_tap(i, noise), reach, slack, position, normal, push, direction) <= 0.0);
+        }
+    } else {
+        for (var i = 0u; i < 16u; i++) {
+            lit += select(0.0, 1.0, sun_gap(filtered, position + shadow_spread(shadow_tap(i, noise), direction, normal) * radius, normal, push) <= 0.0);
+        }
     }
     return lit / 16.0;
 }
