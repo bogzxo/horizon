@@ -2,7 +2,7 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
-## Release 17
+## Release 17, 27 December 2026
 
 ### What a game has to change
 
@@ -25,8 +25,9 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### Better
 
+- **A scene with many lamps takes less frame time.** At 1080p on an RTX 3060 a street in the evening takes 10.6 ms in place of 16.9, and a restaurant 11.6 in place of 12.8. A meadow and a wood in the wind take the same as before.
 - **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
-- **What you see gets its light first, and frames stay short meanwhile.** At the first start of a scene with light probes the light is found in the time that a frame has left, not a fixed amount in every frame. It begins with the surfaces in view, so other rooms can take longer than before.
+- **What you see gets its light first, and frames stay short meanwhile.** The light probes take at most 4 ms a frame where the computer can do it, and each frame draws at least as many of their faces as in a scene whose light is finished. While a street with many lamps finds its light at its first start, it runs at 118 to 140 frames a second in place of 45 to 48. The light begins with the surfaces in view, so other rooms can take longer than before.
 - **A door that shuts keeps the daylight out.** Until now some of it stayed in the room, also at the next start. Something that moves close to a wall no longer lets daylight into a closed room either. Where something that never stands still has switched off a light probe, the probe comes back as soon as its place is free. Because light files made so far can hold such daylight, the light of every scene with probes is found once more at its first start with this release.
 - **A room seen from the street starts as dark as it is.** It no longer shines with the light of the sky for its first seconds.
 - **The loading screen of a very large scene ends sooner.** Where the memory for geometry is full, or a file can't be read, it used to wait ten seconds for what could never come. Now it ends about a second after nothing more can come, and the log says so. A slow disk is waited for as before. It also stays until the scene has become as fine as it gets, so plants are no longer seen as cubes that shrink.
@@ -42,8 +43,15 @@ What a game or a program has to change when it takes a new version of the engine
 ### Known faults
 
 - Where walls are only a few centimetres thick and the sun shines on them from outside, daylight can still show along the edges of a dark room, as in release 16.
+- While a large thing keeps moving in a closed room with light probes, daylight can show right beside it, as in release 16. It is gone when the thing is.
 - When a door or a shutter closes in a room with light probes, it can take more than 40 seconds until the room is as dark as it will be.
+- In a large scene the last tenth of the bounced light comes about 5 seconds later than in release 16, in the street after 36 to 40 seconds in place of 31 to 34. The finished light is the same, and a small room takes as long as before. On a computer that is busy with something else the light can come later too, because a frame draws fewer faces of the probes then than release 16 did. The loading screen waits 15 seconds for it at most.
+- The very first start of a 3D scene can take up to four seconds longer than in release 16, because the graphics driver has more shaders to compile. That comes once for each computer and version.
 - At the very first start of a 3D scene the window can still freeze for a few seconds at a time, longer when the computer is busy with something else.
+- A very large level can still take a minute and many gigabytes of memory to load.
+- In a browser a landscape with many plants loads slowly. A small valley with a river took between 23 and 27 seconds on an RTX 3060, about as long as with release 16, and then ran at 35 to 38 frames a second.
+- In a browser the terrain can have a hole below a river that a script adds or moves while the game runs, because a page can't make new ground. With `carves_terrain: false` it stays whole.
+- A figure that falls forwards doesn't catch itself with its arms, light crates don't move when a figure bumps into them, and one that sprints still doesn't trip over a kerb reliably, although the reference says so about `can_trip`.
 
 ## Release 16, 27 December 2026
 
