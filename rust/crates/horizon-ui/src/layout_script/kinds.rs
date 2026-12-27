@@ -12,9 +12,10 @@ use super::{
     to_bool, to_color, to_vec2,
 };
 use crate::design::DrawingPanel;
-use crate::display::{Badge, Graph, Icon, ImageView, Meter, Readout, SegmentBar, Sparkline};
+use crate::display::{Badge, Graph, Icon, Meter, Readout, SegmentBar, Sparkline};
 use crate::dock_widget::{DockChromeStyle, DockHost};
 use crate::editor::CodeEditor;
+use crate::image_view::ImageView;
 use crate::lists::TabStripView;
 use crate::panels::WindowPanel;
 use crate::theme::Tone;

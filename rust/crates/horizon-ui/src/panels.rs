@@ -1522,7 +1522,7 @@ impl Widget for TitleBar {
                 if let Some(image) = &self.icon_image {
                     let size = image.size();
                     let fitted =
-                        crate::display::ImageFit::Contain.fit_rect(size, area, Origin::Center);
+                        crate::image_view::ImageFit::Contain.fit_rect(size, area, Origin::Center);
                     ctx.canvas.image(image, fitted, tint);
                 } else {
                     // Not read from a file: it may be a sprite the skin has under that name.

@@ -57,6 +57,7 @@ mod empty_state;
 pub mod forms;
 pub mod formulas;
 pub mod fuzzy;
+pub mod image_view;
 pub mod keyboard;
 pub mod multibuffer;
 pub mod notices;
