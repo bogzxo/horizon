@@ -11,6 +11,10 @@ What a game or a program has to change when it takes a new version of the engine
 - **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
 - **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
 
+### Better
+
+- **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
+
 ## Release 16, 27 December 2026
 
 ### What a game has to change

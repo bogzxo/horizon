@@ -106,29 +106,21 @@ const HORIZON_BRIGHTNESS = 1.6;
 /// bright as the sky, so what little a share of the cover leaves of it would still be white.
 const SUN_DISC_EXTINCTION = 16.0;
 const SUN_CORONA_INTENSITY = 0.9;
-/// The layer of clouds in front of what the sky sends from this way. Each is bright where it is thin and where the sun gets at
-/// it, and dark below its middle. All of them together send what `sky_irradiance` says that the ground gets from a closed sky.
-fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
-    if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return behind + disc; }
+/// A cloud of this density in front of what the sky sends from this way, and in alpha how much of that it hides. It is bright where
+/// it is thin and where the sun gets at it, and dark below its middle. All of them together send what `sky_irradiance` says that
+/// the ground gets from a closed sky. `towards_sun` is the density a little nearer to the sun, and `bulges` how far it hangs down.
+fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen: CloudSeen, field: f32, mass_here: f32, towards_sun: f32, bulges: f32) -> vec4<f32> {
     // Water sends all colours back alike.
     let sent = sky_irradiance(sky_light, vec3<f32>(0.0, 1.0, 0.0)) / 3.14159265;
     let plain = mix(sent, dot(sent, vec3<f32>(0.2126, 0.7152, 0.0722)) * vec3<f32>(0.93, 1.0, 1.12), 0.7);
-    let seen = cloud_seen(vec3<f32>(0.0), direction);
-    let place = seen.place;
     let near = exp(-seen.far / CLOUD_HAZE);
-    let field = cloud_field(place, 6.0);
-    let mass_here = cloud_mass(place);
     let front = cloud_front(seen.ahead, field, mass_here);
     let cover = front.cover;
     let low = max(cloud_edge(cover), 0.27);
     // Heavy parts lie together. Nothing is as thick or as thin as it can be, or there would be flat patches.
     let mass = (mass_here - 0.5) * 0.9 * clamp(cover * 1.3 - 0.3, 0.0, 1.0);
     let thick = 0.5 + 0.5 * tanh(((field - low) / CLOUD_THICK + mass - 0.42) * 2.4);
-    let towards = to_sun.xz * (180.0 * view.clouds.per_metre / max(to_sun.y, 0.35));
-    let above = max(cloud_field(place + towards, 4.0) - low, 0.0) / CLOUD_THICK;
-    // What bulges down is darker on the side that is seen, and what lies behind it a little brighter.
-    let nearer = place - normalize(direction.xz + vec2<f32>(1.0e-5, 0.0)) * (seen.wide * 0.05 * view.clouds.per_metre);
-    let bulges = clamp((field - cloud_field(nearer, 4.0)) * 2.2, -0.5, 0.5);
+    let above = max(towards_sun - low, 0.0) / CLOUD_THICK;
     let across = max(dot(direction, to_sun), 0.0);
     let onward = max(1.0 - thick, 0.35 + 1.6 * pow(across, 8.0));
     let from_sun = sky_light.sun * view.clouds.gain * 0.15 * onward * exp(-3.2 * above);
@@ -141,11 +133,56 @@ fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
     let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, cloud_dense(field, cover), near);
     // Thin clouds are bright close to the sun, thick ones let nothing of it through.
-    let left = exp(-SUN_DISC_EXTINCTION * hides);
     let around = 0.3 * pow(across, 60.0) + pow(across, 900.0);
     let glow = sky_light.sun * view.clouds.gain * SUN_CORONA_INTENSITY * around * hides * exp(-3.0 * thick) * (1.0 - front.shelf);
     let open = mix(behind, sent * HORIZON_BRIGHTNESS, front.strip * (1.0 - 0.6 * view.clouds.heavy));
-    return mix(open, mix(plain * 0.8, own, near), hides) + disc * left + glow;
+    return vec4<f32>(mix(open, mix(plain * 0.8, own, near), hides) + glow, hides);
+}
+/// The layer of clouds in front of what the sky and the sun's disc send from this way.
+fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return behind + disc; }
+    let seen = cloud_seen(vec3<f32>(0.0), direction);
+    let place = seen.place;
+    let field = cloud_field(place, 6.0);
+    let towards = to_sun.xz * (180.0 * view.clouds.per_metre / max(to_sun.y, 0.35));
+    // What bulges down is darker on the side that is seen, and what lies behind it a little brighter.
+    let nearer = place - normalize(direction.xz + vec2<f32>(1.0e-5, 0.0)) * (seen.wide * 0.05 * view.clouds.per_metre);
+    let bulges = clamp((field - cloud_field(nearer, 4.0)) * 2.2, -0.5, 0.5);
+    let light = cloud_light(behind, direction, to_sun, seen, field, cloud_mass(place), cloud_field(place + towards, 4.0), bulges);
+    return light.rgb + disc * exp(-SUN_DISC_EXTINCTION * light.a);
+}
+
+/// How much of what is seen below the horizon has its haze, by the angle. The ground of a scene ends somewhere, and what the
+/// planet has behind that end is a bare plain that is much brighter than the sky above it. Without the haze a flat band with a
+/// hard edge stands there. The light of the sky knows nothing of it.
+const HAZE_BELOW = 0.35;              // radians, at which a third of it is left
+fn haze_below(direction: vec3<f32>) -> f32 {
+    let angle = asin(clamp(-direction.y, 0.0, 1.0)) / HAZE_BELOW;
+    return exp(-angle * angle);
+}
+/// How far below the horizon single clouds go on, in radians. Further down the haze has the colour of all of them, or each would
+/// hang from the horizon as a streak of light.
+const CLOUDS_BELOW = 0.03;
+/// Densities that stand for all that `cloud_field` has, and how often each is there. The mean light of the clouds isn't that of a
+/// mean cloud, as the thin ones have most of it. These five are at most 4% off.
+const CLOUD_DENSITIES = array<vec2<f32>, 5>(vec2<f32>(0.286, 0.1), vec2<f32>(0.393, 0.22), vec2<f32>(0.5, 0.36), vec2<f32>(0.607, 0.22), vec2<f32>(0.714, 0.1));
+/// What the sky sends from just above the horizon on the same side, and in alpha how much of the sun's disc is left behind it.
+fn haze_at_the_horizon(direction: vec3<f32>, to_sun: vec3<f32>) -> vec4<f32> {
+    let level = normalize(vec3<f32>(direction.x, 1.0e-3 * length(direction.xz), direction.z));
+    let behind = textureSampleLevel(sky_view_map, linear, sky_view_place(sky_light.altitude, level, to_sun), 0.0).rgb;
+    if view.clouds.cover <= 0.0 { return vec4<f32>(behind, 1.0); }
+    let seen = cloud_seen(vec3<f32>(0.0), level);
+    // Where the clouds are heavy and where they are light changes so slowly from side to side that nobody sees a streak in it.
+    let mass = cloud_mass(seen.place);
+    var all = vec4<f32>(0.0);
+    for (var i = 0u; i < 5u; i++) {
+        let some = CLOUD_DENSITIES[i];
+        all += some.y * cloud_light(behind, level, to_sun, seen, some.x, mass, some.x, 0.0);
+    }
+    let left = exp(-SUN_DISC_EXTINCTION * all.a);
+    let part = asin(clamp(-direction.y, 0.0, 1.0)) / CLOUDS_BELOW;
+    if part > 3.0 { return vec4<f32>(all.rgb, left); }
+    return vec4<f32>(mix(all.rgb, under_clouds(behind, vec3<f32>(0.0), level, to_sun), exp(-part * part)), left);
 }
 
 @fragment
@@ -170,6 +207,13 @@ fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         disc *= select(1.0, view.clouds.gain, view.clouds.cover > 0.0);
         light += stars(direction, pixel) * select(1.0, 0.0, any(disc > vec3<f32>(0.0)));
     }
-    light = under_clouds(light, disc, direction, to_sun) + bolt_light(at.xy, direction);
+    if direction.y < 0.0 {
+        // From a hill the edge of the planet lies a little below the level of the eye, and the haze closes that gap too.
+        let haze = haze_at_the_horizon(direction, to_sun);
+        light = mix(light, haze.rgb, haze_below(direction)) + disc * haze.a;
+    } else {
+        light = under_clouds(light, disc, direction, to_sun);
+    }
+    light += bolt_light(at.xy, direction);
     return vec4<f32>(min(light, vec3<f32>(SKY_BRIGHTEST)), 1.0);
 }

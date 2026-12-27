@@ -274,6 +274,71 @@ fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
     });
 }
 
+/// Where the ground of a scene ends, the sky below the horizon shows. It begins there with the haze of the sky above, so that no
+/// edge stands along the horizon, by day, in the evening, in fog and under clouds.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_sky_has_no_edge_at_the_horizon() {
+    Rig::each(module_path!(), "the_sky_has_no_edge_at_the_horizon", |rig| {
+        let camera = looking(Vec3::new(0.0, 12.0, 0.0), Vec3::new(0.0, 12.0, -10.0));
+        let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, bloom: false, ..Default::default() };
+        let view = View3D { extent: [320, 180], camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(&rig, view);
+        for (name, elevation, cover, fog) in
+            [("noon", 50.0, 0.0, 0.0), ("evening", 6.0, 0.0, 0.0), ("evening with fog", 6.0, 0.0, 0.002), ("overcast", 40.0, 0.95, 0.0)]
+        {
+            stage.world.environment = GpuEnvironment { fog_density: fog, fog_falloff: 0.1, fog_color: [1.0; 3], ..daylight(elevation) };
+            stage.world.clouds = Clouds { cover, ..Default::default() };
+            stage.settle(&rig);
+            let hdr = stage.shoot(&rig).hdr;
+            let row = |at: usize| {
+                let sum: Vec3 = hdr[at * 320..(at + 1) * 320].iter().copied().sum();
+                sum / 320.0
+            };
+            // The horizon is between the rows 89 and 90, and a row is a third of a degree.
+            let (above, below) = (row(88), row(91));
+            let jump = (below / above).to_array().map(|part| part.ln().abs()).into_iter().fold(0.0, f32::max);
+            println!("{} {name}: {above:.0} above the horizon, {below:.0} below it", rig.name);
+            assert!(jump < 0.15, "{name}: the sky jumps from {above} to {below}");
+        }
+    });
+}
+
+/// Single clouds end a little below the horizon. They don't hang down from it as streaks of light, and from a hill no line of clear
+/// sky lies between them and the haze.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn clouds_do_not_hang_below_the_horizon() {
+    Rig::each(module_path!(), "clouds_do_not_hang_below_the_horizon", |rig| {
+        let camera = looking(Vec3::new(0.0, 130.0, 0.0), Vec3::new(0.0, 130.0, -10.0));
+        let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, bloom: false, ..Default::default() };
+        let view = View3D { extent: [640, 360], camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(&rig, view);
+        for (elevation, cover) in [(50.0, 0.35), (50.0, 0.5), (8.0, 0.35)] {
+            stage.world.environment = daylight(elevation);
+            stage.world.clouds = Clouds { cover, ..Default::default() };
+            stage.settle(&rig);
+            let hdr = stage.shoot(&rig).hdr;
+            let light = |row: usize| hdr[row * 640..(row + 1) * 640].iter().map(|light| luminance(*light)).collect::<Vec<_>>();
+            // How far a pixel is from the middle of the two that are 24 pixels to its sides, for the brightness of the row. What the
+            // sun does to the sky changes slowly from side to side, and a cloud doesn't.
+            let streaks = |row: usize| {
+                let row = light(row);
+                let mean = row.iter().sum::<f32>() / 640.0;
+                (24..616).map(|x| (row[x] - 0.5 * (row[x - 24] + row[x + 24])).abs() / mean).fold(0.0, f32::max)
+            };
+            // The horizon is between the rows 179 and 180, and a row is a sixth of a degree.
+            let (above, below) = (streaks(174), streaks(210));
+            let means: Vec<f32> = (170..196).map(|row| light(row).iter().sum::<f32>() / 640.0).collect();
+            let line = means.windows(3).map(|of| (of[1] / (0.5 * (of[0] + of[2]))).ln().abs()).fold(0.0, f32::max);
+            println!("{} at {elevation} with {cover}: {above:.3} above the horizon, {below:.4} five degrees below it, a row {line:.4} from its neighbours", rig.name);
+            assert!(above > 0.05, "no clouds are there to be seen, {above}");
+            assert!(below < 0.01, "clouds hang down as streaks, {below}");
+            assert!(line < 0.04, "a line lies along the horizon, {line}");
+        }
+    });
+}
+
 /// The night has a moon and stars. The stars turn with the time, and when the moon takes over from the sun the sky doesn't jump.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
