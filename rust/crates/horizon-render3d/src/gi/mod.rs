@@ -7,6 +7,7 @@
 
 mod ease;
 mod grid;
+mod in_view;
 mod keep;
 mod pace;
 pub(crate) mod shares;
@@ -190,6 +191,14 @@ pub const PASSES: &[PassDesc] = &[
             uniform::<ease::GpuParts>(2, ShaderStages::FRAGMENT),
         ]],
     },
+    PassDesc {
+        entry: "cs_probes_in_view",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 1,
+        shader: &[COMMON, TYPES, VOLUMES, include_str!("in_view.wgsl")],
+        groups: &[&[uniform::<GpuView>(0, C), texture_depth(1, C), uniform::<GpuVolumes>(2, C), storage_mut(3, C)]],
+    },
 ];
 const LOOKUP: usize = 0;
 const LIGHT: usize = 1;
@@ -198,6 +207,7 @@ const PLACE: usize = 3;
 const EASE: usize = 5;
 const TURNS: usize = 6;
 const ADD: usize = 7;
+const IN_VIEW: usize = 8;
 
 /// Without all that is thought about probes that have no light yet. It does nothing once they have theirs, and yet it stands in the
 /// shader that every pixel goes through.
@@ -214,13 +224,14 @@ struct Asks {
     lookup: Stage,
     /// Only while pixels take turns.
     turns: Option<Stage>,
+    in_view: Stage,
 }
 
 impl Asks {
     fn new(gpu: &Gpu) -> Self {
         let turns = || crate::trial::SHARE.on().then(|| Stage::new(gpu, &PASSES[TURNS]));
-        let (lookup, turns) = join(|| Stage::new(gpu, &PASSES[LOOKUP]), turns);
-        Self { lookup, turns }
+        let ((lookup, in_view), turns) = join(|| join(|| Stage::new(gpu, &PASSES[LOOKUP]), || Stage::new(gpu, &PASSES[IN_VIEW])), turns);
+        Self { lookup, turns, in_view }
     }
 }
 
@@ -582,7 +593,7 @@ impl Gi {
             }
             return;
         };
-        let Some(Asks { lookup, turns: in_turns }) = self.asks.get(ctx.gpu, Asks::new) else { return };
+        let Some(Asks { lookup, turns: in_turns, in_view }) = self.asks.get(ctx.gpu, Asks::new) else { return };
         let sampler = self.sampler.get_or_insert_with(|| crate::sky::atmosphere::linear_sampler(ctx.gpu));
         let part = ctx.targets.part;
         // All parts of a face write into the same image, or whoever reads it would have to be told of another one each time.
@@ -680,6 +691,9 @@ impl Gi {
         }
         ctx.targets.indirect_now = view.turns.as_ref().map_or(0, |turns| turns.now);
         ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
+        if let Some(work) = self.work.as_mut().filter(|_| !ctx.targets.capture) {
+            work.in_view.record(ctx, in_view, view.volumes.binding());
+        }
         let settled = in_turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
             let layouts = stage.layouts.clone();
             self.settled.get(ctx.gpu, move |gpu| Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED))

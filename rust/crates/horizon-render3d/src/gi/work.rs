@@ -11,6 +11,7 @@ use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 
 use super::ease::ease;
 use super::grid::{Grid, Jumps, MOST_PROBES, MOST_VOLUMES, rows};
+use super::in_view::{InView, stand_apart};
 use super::keep::{self, Part, Progress, Saving};
 use super::pace::Pace;
 use super::shares::{Factors, Held, Parts};
@@ -61,6 +62,8 @@ const GROUP: u32 = 96;
 /// Probes that are drawn before all others, once and in a few frames. They say how bright it is around the camera, and until they do
 /// a closed room is as bright as if it had no roof, on a slow computer for many seconds.
 const FIRST_FEW: usize = 32;
+/// How long after its cover the frames of a scene may take longer than later, see [`Pace::fits`]. Nobody plays yet then.
+const EARLY: Duration = Duration::from_secs(3);
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
 /// With `near_first`, the rounds that the probes near the camera get at most on top of their own once nobody is dark. Each takes the
@@ -76,19 +79,6 @@ const HIDDEN: f32 = 16.0;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
 /// better than a closed room that shines. In the open the light of the sky stays, see `light_until_then` in gi.wgsl.
 const GUESS: f32 = 0.8;
-/// The part of the light outside that a room is thought to have which is only seen through its windows. A room with one window in its long
-/// wall has a quarter of it in the mean, and twice as much beside the window.
-const BEHIND_A_WINDOW: f32 = 0.35;
-/// Every so many frames with new light it is looked again which of the dark probes may stand in a room. With 20,000 probes it takes half a
-/// millisecond.
-const ROOMS_EVERY: u8 = 8;
-/// So many probes in the open have to be close to a dark one to say by how few of them see it that it stands in a room.
-const ENOUGH: u8 = 4;
-/// Whoever sees the sky in so much of the half above it stands in the open. Close to a high wall it is half, and beside a window of two
-/// metres a third.
-const IN_THE_OPEN: f32 = 0.45;
-/// A place that is seen by less than this part of those in the open around it stands in a room. Right behind a window it is up to two thirds.
-const IN_THE_STREET: f32 = 0.75;
 /// The light that arrives at the walls of a room beside what arrives at the probes in it. Those in the middle see more of the windows, and
 /// the corners get less.
 const AT_THE_WALLS: f32 = 0.8;
@@ -350,13 +340,6 @@ struct Probe {
     in_room: bool,
     /// The light of the nearest one that told it, and the least of those.
     hears: Heard,
-    outside: Outside,
-    /// It has said what it knows to those around it that are in the dark.
-    said: bool,
-    /// Nobody has told it anything. It is thought to be in a room because those around it are.
-    thought: bool,
-    /// It was in a room for somebody who only knew the street.
-    behind: bool,
     /// Something that it sees moved a moment ago or still does. The places behind it are seen by nobody, wherever it is by
     /// now, and without this they would be black.
     doubts: bool,
@@ -395,42 +378,6 @@ impl Heard {
             *self = other;
         }
     }
-}
-
-/// What the probes with light in the open that stand close to a dark one know of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Outside {
-    /// How many they are, and how many of them see it.
-    near: u8,
-    see: u8,
-    /// All of their light together.
-    light: f32,
-}
-
-impl Outside {
-    fn add(&mut self, sees: bool, light: f32) {
-        if self.near < u8::MAX {
-            (self.near, self.see, self.light) = (self.near + 1, self.see + u8::from(sees), self.light + light);
-        }
-    }
-    /// Whether it stands in a room, and the light that it is thought to have. A street is seen by nearly all of those in it, a place right
-    /// behind a window by half of them, and the rest of the room by hardly any. `None` as long as too few have been asked.
-    fn says(&self) -> Option<(bool, f32)> {
-        (self.near >= ENOUGH).then(|| (self.part() < IN_THE_STREET, self.light / f32::from(self.near) * self.comes_in()))
-    }
-    fn part(&self) -> f32 {
-        f32::from(self.see) / f32::from(self.near.max(1))
-    }
-    /// The part of the light outside that gets to it.
-    fn comes_in(&self) -> f32 {
-        let seen = ((self.part() - 0.25) / (IN_THE_STREET - 0.25)).clamp(0.0, 1.0);
-        BEHIND_A_WINDOW + (1.0 - BEHIND_A_WINDOW) * seen
-    }
-}
-
-/// Whether the probe `index` stands under the open sky, as far as somebody knows.
-fn is_in_the_open(far: &[Far], index: u32) -> bool {
-    far.get(index as usize).is_some_and(|far| Tiles::sky(far) >= IN_THE_OPEN)
 }
 
 /// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
@@ -510,25 +457,11 @@ impl Probe {
                 in_room: is(11),
                 apart: if from.guess < 0.0 { u32::MAX } else { TELLS },
             },
-            outside: Outside::default(),
-            said: false,
-            thought: false,
-            behind: false,
             doubts: is(9),
             skips: false,
             first: false,
             jumped: false,
         }
-    }
-    /// It has no light, and there is a new estimate. Says whether the views see another one than that. Whoever saw the light of the sky until
-    /// now goes on from there, which is no more than the `most` that there is around a camera.
-    fn is_thought(&mut self, guess: f32, in_room: bool, most: Option<f32>) -> bool {
-        let goes_on = self.told && self.in_room == in_room;
-        if !goes_on {
-            self.shows = if in_room { most.map_or(guess, |most| guess.max(most.min(60_000.0))) } else { guess };
-        }
-        (self.guess, self.told, self.in_room) = (guess, true, in_room);
-        !goes_on || self.shows != guess
     }
     /// Whether it gives all the light it can for now, or none for good.
     fn has_light(&self) -> bool {
@@ -780,8 +713,9 @@ pub struct Work {
     found: bool,
     /// The faces of this frame go by their time.
     paced: bool,
-    /// So many frames with new light until it is looked again which probes may stand in a room.
-    until_rooms: u8,
+    pub in_view: InView,
+    /// When somebody first saw the scene without a cover, as far as its faces go by their time.
+    shown: Option<Instant>,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
@@ -908,7 +842,8 @@ impl Work {
             saving: None,
             found: false,
             paced: false,
-            until_rooms: 0,
+            in_view: InView::default(),
+            shown: None,
         }
     }
 
@@ -1181,10 +1116,6 @@ impl Work {
             told: false,
             in_room: false,
             hears: Heard::NOTHING,
-            outside: Outside::default(),
-            said: false,
-            thought: false,
-            behind: false,
             doubts: false,
             skips: false,
             first: false,
@@ -1195,7 +1126,6 @@ impl Work {
             self.show(passes, gpu, index, 1.0);
         }
         self.going_over.clear();
-        self.until_rooms = 0;
         self.saw.clear();
         let old_field = passes.gi.field.take();
         let old_probes = std::mem::take(&mut self.probes);
@@ -1527,8 +1457,11 @@ impl Work {
     fn faces_now(&mut self, pace: &Pace, usual: u32) -> u32 {
         let begins = self.starting || self.holds;
         self.found = !begins && (self.found || self.left() == 0);
-        let fits = pace.fits(usual).filter(|_| !self.covered && !self.found);
+        let fits = pace.fits(usual, self.shown.is_none_or(|shown| shown.elapsed() < EARLY)).filter(|_| !self.covered && !self.found);
         self.paced = fits.is_some();
+        if self.paced {
+            self.shown.get_or_insert_with(Instant::now);
+        }
         match (begins, self.covered) {
             (true, true) => (usual as f32 * 4.0 * self.behind_a_cover) as u32,
             (true, false) => fits.unwrap_or(usual * 4),
@@ -1952,6 +1885,7 @@ impl Work {
             return;
         }
         let most = if self.near.extra > 0 { self.brightest() } else { Parts::default() };
+        let marks = self.in_view.of(field);
         let mut due = vec![];
         for (number, grid) in field.grids.iter().enumerate() {
             let to_world = grid.to_world();
@@ -1967,7 +1901,8 @@ impl Work {
                     unsettled: self.near.extra > 0 && is_unsettled(probe, &self.seen, &most),
                     holds: probe.holds,
                     covered: field.grids[..number].iter().any(|over| over.holds(place)),
-                    away: away_from(eye, ahead, place),
+                    // What the view shows comes first.
+                    away: away_from(eye, ahead, place) * if marks.is_none_or(|marks| marks.has(index)) { 1.0 } else { HIDDEN },
                 });
             }
         }
@@ -1981,27 +1916,36 @@ impl Work {
         }
     }
 
-    /// Lets the next group begin once the last one has light, the probes nearest to the camera first. Those in a volume that
-    /// another one covers there are asked last, because no surface takes any light from them.
+    /// Lets the next group begin once the last one has light: first the probes that light what the views show, see in_view.rs, and then
+    /// the nearest to the camera. Those in a volume that another one covers there are asked last, because no surface takes any light from
+    /// them.
     fn next_group(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D, faces: u32) {
+        if let Some(field) = passes.gi.field.as_ref().filter(|_| self.starting || self.near.small.is_some()) {
+            self.in_view.follow(gpu, field);
+        }
         let enough = self.begins();
         if !self.starting || self.probes.iter().any(|probe| !probe.waits && (probe.is_new() || probe.lit && probe.is_next(false, enough))) {
             return;
         }
         let begun = self.probes.iter().any(|probe| !probe.waits);
+        if !begun && passes.gi.field.as_ref().is_some_and(|field| !self.in_view.has_come(field)) {
+            return;
+        }
         // After a file that wasn't finished the next group is the first one that is chosen by this camera.
         let is_small = self.covered && self.more_inside && self.probes.iter().filter(|probe| probe.lit).count() < GROUP as usize;
         self.first_group |= begun && !std::mem::take(&mut self.first_few) && !std::mem::take(&mut self.elsewhere) && !is_small;
         self.think_of_the_rest(gpu, passes, world);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
         let (eye, ahead) = (view.camera.position, view.camera.rotation * Vec3::NEG_Z);
+        let marks = self.in_view.of(field);
+        // Those that go before all others. Without marks it is known in the second group who stands in the room of the camera.
+        let is_wanted = |probes: &[Probe], index: u32| marks.map_or_else(|| probes[index as usize].inside, |marks| marks.has(index));
         // The first few are those around the camera and every second one along each axis. They reach through a whole room then, and nobody in
         // it is far from one that has light, while as many side by side would only know the corner that the camera stands in.
-        let is_between = |cell: [u32; 3], at: Vec3| {
-            let beside = (Vec3::from(cell.map(|c| c as f32)) - at).abs().max_element() < 1.0;
-            !begun && !beside && cell.iter().any(|at| at % 2 == 1)
-        };
-        let mut waiting: Vec<(bool, f32, u32)> = vec![];
+        let is_beside = |cell: [u32; 3], at: Vec3| (Vec3::from(cell.map(|c| c as f32)) - at).abs().max_element() < 1.0;
+        let is_between = |cell: [u32; 3], at: Vec3| marks.is_none() && !begun && !is_beside(cell, at) && cell.iter().any(|at| at % 2 == 1);
+        // Whether another volume covers it, how soon it has its turn, how far it is, and its number.
+        let mut waiting: Vec<(bool, u8, f32, u32)> = vec![];
         for (number, grid) in field.grids.iter().enumerate() {
             let to_world = grid.to_world();
             let eye_at = to_world.inverse().transform_point3(eye);
@@ -2012,13 +1956,15 @@ impl Work {
                 let place = to_world.transform_point3(Vec3::from(grid.cell(index).map(|c| c as f32)));
                 let covered = field.grids[..number].iter().any(|over| over.holds(place));
                 let hidden = if self.probes[index as usize].inside { 1.0 } else { HIDDEN };
-                waiting.push((covered, away_from(eye, ahead, place) * hidden, index));
+                // The ones around the camera say how bright it is there.
+                let turn = if marks.is_none() || !begun && is_beside(grid.cell(index), eye_at) { 0 } else { 2 + u8::from(!is_wanted(&self.probes, index)) };
+                waiting.push((covered, turn, away_from(eye, ahead, place) * hidden, index));
             }
         }
         // The second round of those that began behind the cover, before anybody whom the camera can't see.
         let more_inside = !begun
-            || waiting.iter().any(|(.., index)| self.probes[*index as usize].inside)
-            || !self.probes.iter().any(|probe| probe.inside);
+            || waiting.iter().any(|(.., index)| is_wanted(&self.probes, *index))
+            || !(0..self.probes.len() as u32).any(|index| is_wanted(&self.probes, index));
         self.seen_rounds = 0;
         if self.covered && std::mem::replace(&mut self.more_inside, more_inside) && !more_inside {
             return;
@@ -2029,14 +1975,31 @@ impl Work {
         self.first_few = !begun;
         let group = if view.covered { (GROUP as f32 * 2.0 * self.behind_a_cover) as u32 } else { GROUP.max(faces * 4) } as usize;
         let group = if self.first_few { FIRST_FEW } else { group.max(FIRST_FEW) };
+        let order = |a: &(bool, u8, f32, u32), b: &(bool, u8, f32, u32)| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)).then(a.3.cmp(&b.3));
+        // As long as few have light they reach through all that is in view, the room behind a window too. Nobody else knows how bright it is.
+        if marks.is_some() && !self.first_group {
+            waiting.sort_unstable_by(order);
+            let cell_of = |index: u32| {
+                let number = usize::from(self.probes[index as usize].grid);
+                (number, IVec3::from(field.grids[number].cell(index).map(|c| c as i32)))
+            };
+            let from = waiting.partition_point(|(covered, turn, ..)| (*covered, *turn) < (false, 2));
+            let until = waiting.partition_point(|(covered, turn, ..)| (*covered, *turn) < (false, 3));
+            let begun = (0..self.probes.len() as u32).filter(|index| !self.probes[*index as usize].waits);
+            let begun: Vec<_> = begun.chain(waiting[..from].iter().map(|(.., index)| *index)).map(cell_of).collect();
+            let cells: Vec<_> = waiting[from..until].iter().map(|(.., index)| cell_of(*index)).collect();
+            for at in stand_apart(&cells, &begun, group.saturating_sub(from)) {
+                waiting[from + at].1 = 1;
+            }
+        }
         if waiting.len() > group {
-            waiting.select_nth_unstable_by(group, |a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+            waiting.select_nth_unstable_by(group, order);
             waiting.truncate(group);
         }
         // A small group is over sooner, but not by much if it is tiny.
-        let is_inside = |(.., index): &(bool, f32, u32)| self.probes[*index as usize].inside;
-        if waiting.iter().filter(|probe| is_inside(probe)).count() >= FIRST_FEW {
-            waiting.retain(is_inside);
+        let goes_first = |(.., index): &(bool, u8, f32, u32)| is_wanted(&self.probes, *index);
+        if waiting.iter().filter(|probe| goes_first(probe)).count() >= FIRST_FEW {
+            waiting.retain(goes_first);
         }
         for (.., index) in &waiting {
             self.probes[*index as usize].waits = false;
@@ -2119,7 +2082,6 @@ impl Work {
     fn tell(&mut self, passes: &Passes, world: &RenderWorld3D, drawn: &[u32]) {
         let Some(field) = &passes.gi.field else { return };
         let mut inside = vec![];
-        let mut said = vec![];
         let mut told: std::collections::BTreeMap<u32, Heard> = Default::default();
         let reaches = tells_to(drawn.len(), self.covered);
         for index in drawn.iter().copied().filter(|index| self.probes[*index as usize].lit) {
@@ -2137,99 +2099,24 @@ impl Work {
             let light = self.seen.factors.sum(&probe.light) + probe.misses;
             let in_room = Tiles::closed(far) >= CLOSED;
             let own_cell = IVec3::from(grid.cell(index).map(|c| c as i32));
-            let says = !probe.said && is_in_the_open(&self.far, index);
-            for beside in grid.near(index, TELLS).filter(is_dark) {
-                let sees = self.see_each_other(grid, index, beside);
-                if says {
-                    said.push((beside, sees, light));
-                }
-                if !sees {
-                    continue;
-                }
+            for beside in grid.near(index, TELLS).filter(is_dark).filter(|beside| self.see_each_other(grid, index, *beside)) {
                 let apart = (IVec3::from(grid.cell(beside).map(|c| c as i32)) - own_cell).abs().max_element() as u32;
                 let heard = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.before(drawn));
                 heard.hear(Heard { light, by: index, in_room, apart });
             }
         }
         inside.into_iter().for_each(|index| self.probes[index as usize].inside = true);
-        for index in drawn {
-            let probe = &mut self.probes[*index as usize];
-            probe.said |= probe.lit;
-        }
-        said.into_iter().for_each(|(index, sees, light)| self.probes[index as usize].outside.add(sees, light));
-        let most = self.most;
         told.retain(|index, heard| {
-            // Who tells it may stand in the street and see it through a window, or in the same room.
-            let is_beside = self.probes.get(heard.by as usize).is_some_and(|by| by.behind);
-            let is_outside = is_in_the_open(&self.far, heard.by);
             let probe = &mut self.probes[*index as usize];
-            let through = is_outside && probe.outside.says().is_some_and(|(in_room, _)| in_room);
-            let guess = guess_of(heard.light * if through { probe.outside.comes_in() } else { 1.0 });
-            let is_other = probe.is_thought(guess, heard.in_room || through, most);
-            (probe.hears, probe.thought, probe.behind) = (*heard, false, through || is_beside && !is_outside);
+            let guess = guess_of(heard.light);
+            // Whoever saw the light of the sky until now goes on from what is known instead of it.
+            let goes_on = probe.told && probe.in_room == heard.in_room;
+            probe.shows = if goes_on { probe.shows } else { guess };
+            let is_other = !goes_on || probe.shows != guess;
+            (probe.hears, probe.guess, probe.told, probe.in_room) = (*heard, guess, true, heard.in_room);
             is_other
         });
         self.going_over.extend(told.into_keys());
-        if drawn.is_empty() {
-            return;
-        }
-        self.until_rooms = match self.until_rooms.checked_sub(1) {
-            Some(left) => left,
-            None => {
-                let mut thought = vec![];
-                for grid in &field.grids {
-                    self.think_of_rooms(grid, &mut thought);
-                }
-                self.going_over.extend(thought);
-                ROOMS_EVERY - 1
-            }
-        };
-    }
-
-    /// Which of the probes that nobody has told anything may stand in a room. The light of the sky stays with them as long as nobody knows, and
-    /// a room that is seen from the street shone with it until its own probes had their turn. What is known of the nearest ones goes for
-    /// them too, with their light. Those that were found to be in a wall are in nobody's way, but nothing is known of them.
-    ///
-    /// The numbers of those that have another estimate now go into `thought`.
-    fn think_of_rooms(&mut self, grid: &Grid, thought: &mut Vec<u32>) {
-        let own = grid.first as usize..(grid.first + grid.len()) as usize;
-        let nobody_told = |probe: &Probe| probe.is_dark() && (!probe.told || probe.thought);
-        if !self.probes[own.clone()].iter().any(nobody_told) {
-            return;
-        }
-        // Whether it is a room seen from outside, and the light in it. From the room that the camera stands in nobody knows what is beside it,
-        // and the street before its windows must not become as dark as that.
-        let known = |probe: &Probe| {
-            if probe.is_dark() {
-                // Whoever is in the same room knows best. In a cellar that is not the bright hall above it.
-                let is_told = probe.told && !probe.thought && probe.hears.in_room && !is_in_the_open(&self.far, probe.hears.by);
-                return if is_told { Some((probe.behind, probe.hears.light)) } else { probe.outside.says() };
-            }
-            (probe.lit && probe.counts).then(|| (probe.behind, self.seen.factors.sum(&probe.light) + probe.misses))
-        };
-        let mut all: Vec<Option<(bool, f32)>> = self.probes[own.clone()].iter().map(known).collect();
-        spread_out(&mut all, grid.counts);
-        let most = self.most;
-        for (at, known) in all.into_iter().enumerate() {
-            let probe = &mut self.probes[own.start + at];
-            if !nobody_told(probe) {
-                continue;
-            }
-            let Some((true, light)) = known.filter(|(_, light)| light.is_finite()) else {
-                if probe.thought {
-                    // There is a street beside it after all.
-                    (probe.told, probe.in_room, probe.thought, probe.behind) = (false, false, false, false);
-                    (probe.guess, probe.shows) = (UNTOLD + self.rest.max(0.0), UNTOLD + self.rest.max(0.0));
-                    thought.push((own.start + at) as u32);
-                }
-                continue;
-            };
-            let guess = guess_of(light);
-            if probe.is_thought(guess, true, most) {
-                thought.push((own.start + at) as u32);
-            }
-            (probe.thought, probe.behind) = (true, true);
-        }
     }
 
     /// How bright it is around the cameras. A place without light has no more than that, or a closed room would keep the sky in it.
@@ -2657,24 +2544,6 @@ fn send_on(rows: &[Ahead], light: &mut [f32]) {
         for row in rows.iter().filter(|row| !row.sees.is_empty()) {
             let all: f32 = row.sees.iter().map(|beside| light[*beside as usize]).sum();
             light[row.index as usize] = row.own + (row.back * (all - row.saw) / row.sees.len() as f32).max(0.0);
-        }
-    }
-}
-
-/// Gives all that nothing is known of what is known of the nearest one, in steps along the axes of a grid with so many places.
-fn spread_out<T: Clone + std::marker::Copy>(known: &mut [Option<T>], [columns, rows, slices]: [u32; 3]) {
-    let mut next: std::collections::VecDeque<usize> = (0..known.len()).filter(|at| known[*at].is_some()).collect();
-    let steps = [(1, columns), (columns, rows), (columns * rows, slices)];
-    while let Some(at) = next.pop_front() {
-        for (step, count) in steps {
-            let along = at as u32 / step % count;
-            let sides = [(along > 0).then(|| at - step as usize), (along + 1 < count).then(|| at + step as usize)];
-            for beside in sides.into_iter().flatten() {
-                if known[beside].is_none() {
-                    known[beside] = known[at];
-                    next.push_back(beside);
-                }
-            }
         }
     }
 }
@@ -3122,34 +2991,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_known_goes_to_the_nearest() {
-        // Two rows of five and two slices. The first knows of a street, and the last of a room.
-        let mut known = vec![None; 20];
-        (known[0], known[19]) = (Some('s'), Some('r'));
-        spread_out(&mut known, [5, 2, 2]);
-        let words: String = known.into_iter().map(Option::unwrap).collect();
-        assert_eq!(words, "ssssrsssrrsssrrssrrr".to_string());
-        let mut nothing: Vec<Option<char>> = vec![None; 4];
-        spread_out(&mut nothing, [2, 2, 1]);
-        assert_eq!(nothing, [None; 4]);
-    }
-
-    #[test]
-    fn few_in_the_street_see_into_a_room() {
-        let mut outside = Outside::default();
-        (0..3).for_each(|_| outside.add(false, 900.0));
-        assert_eq!(outside.says(), None);
-        outside.add(true, 1_300.0);
-        assert_eq!(outside.says(), Some((true, 1_000.0 * BEHIND_A_WINDOW)));
-        // Right behind the window it is seen by more of them, and has more of their light.
-        (0..4).for_each(|_| outside.add(true, 1_000.0));
-        assert!(outside.says().is_some_and(|(in_room, light)| in_room && (600.0..1_000.0).contains(&light)), "{outside:?}");
-        // At a corner in the street a few don't see it.
-        (0..8).for_each(|_| outside.add(true, 1_000.0));
-        assert_eq!(outside.says(), Some((false, 1_000.0)));
-    }
-
-    #[test]
     fn only_light_that_changes_for_long_never_rests() {
         assert!(!never_rests(0, 100) && never_rests(0, 200) && never_rests(60, 260));
         // A lamp that was dimmed for a second and stays so.
@@ -3201,10 +3042,6 @@ mod tests {
             told: true,
             in_room: true,
             hears: Heard { light: 40.0 / (std::f32::consts::PI * GUESS), by: NOBODY, in_room: true, apart: TELLS },
-            outside: Outside::default(),
-            said: false,
-            thought: false,
-            behind: false,
             doubts: true,
             skips: false,
             first: false,

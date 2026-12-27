@@ -1486,8 +1486,8 @@ fn a_room_starts_as_itself_seen_from_outside() {
         let parts: [Part; 2] = [("the street", &is_outside), ("the room behind the window", &is_in_long_room)];
         for [street, room] in seen_at_its_start(&rig, &paper, camera, parts) {
             assert!(street[0] > 0.5 && street[1] < 1.6, "{street:?}");
-            // Few of the probes in the street see into the room, so it is thought to be darker than the street.
-            assert!(room[0] > 0.3 && room[1] < 2.0, "{room:?}");
+            // Nobody in the street knows how dark the room is, so it has the light of the sky until its own probes are lit.
+            assert!(room[0] > 0.3 && room[1] < 6.0, "{room:?}");
         }
     });
 }

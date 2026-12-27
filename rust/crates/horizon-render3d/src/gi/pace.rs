@@ -26,6 +26,8 @@ pub struct FrameTime {
 
 /// How much of the time between two images a frame may fill. The rest is for what isn't measured, such as the canvas on top.
 const FILLED: f32 = 0.85;
+/// How many times as much the faces may add to a frame in the first seconds of a scene.
+const EARLY: f32 = 1.6;
 /// Milliseconds a face as long as nobody has measured any.
 const FIRST: f32 = 2.0;
 
@@ -114,13 +116,13 @@ impl Pace {
     }
 
     /// The faces that fit into this frame, at least one, or `None` where they go by numbers. As long as the GPU says nothing about its
-    /// time there are no more than `usual`.
-    pub fn fits(&self, usual: u32) -> Option<u32> {
+    /// time there are no more than `usual`. In the first seconds of a scene, `early`, they may take [`EARLY`] times as long.
+    pub fn fits(&self, usual: u32, early: bool) -> Option<u32> {
         if !self.is_on() || usual == 0 {
             return None;
         }
         let busy = self.others.each_ref().map(|lately| lately.usual().unwrap_or(0.0));
-        let all = self.whole(busy[0].max(busy[1]));
+        let all = self.whole(busy[0].max(busy[1]), if early { EARLY } else { 1.0 });
         let fits = |at: usize| ((all - busy[at]) / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32;
         // Some devices have such marks and answer nothing but zeros.
         let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
@@ -136,18 +138,18 @@ impl Pace {
 
     /// Milliseconds that a frame takes with so many faces, and those that it may take.
     #[cfg(test)]
-    pub fn takes(&self, faces: u32) -> [f32; 2] {
+    pub fn takes(&self, faces: u32, early: bool) -> [f32; 2] {
         let [busy, face] = [&self.others, &self.faces].map(|both| both.each_ref().map(|lately| lately.usual().unwrap_or(0.0)));
         let whole = [0, 1].map(|at| busy[at] + face[at] * faces as f32);
-        [whole[0].max(whole[1]), self.whole(busy[0].max(busy[1]))]
+        [whole[0].max(whole[1]), self.whole(busy[0].max(busy[1]), if early { EARLY } else { 1.0 })]
     }
 
     /// Milliseconds that a frame may fill whose other work takes so many, until the refresh that it reaches anyway. Without a display that
     /// holds the program back, and with one so fast that waiting for its next refresh takes no longer, it is what the faces may add.
-    fn whole(&self, busy: f32) -> f32 {
+    fn whole(&self, busy: f32, longer: f32) -> f32 {
         let FrameTime { more_ms, refresh_ms, .. } = self.time;
         let filled = refresh_ms * FILLED;
-        if refresh_ms > more_ms { (busy / filled).ceil().max(1.0) * filled } else { busy + more_ms }
+        if refresh_ms > more_ms { (busy / filled).ceil().max(1.0) * filled } else { busy + more_ms * longer }
     }
 
     /// The probes have their turn. Gives back what the marks around their faces go into.
@@ -227,7 +229,7 @@ mod tests {
             let mut last = (0, 0.0);
             for _ in 0..frames {
                 pace.expect(FrameTime { more_ms: 3.5, refresh_ms, busy_ms: self.other[0] + pace.spent });
-                let faces = pace.fits(6).unwrap();
+                let faces = pace.fits(6, false).unwrap();
                 let took = self.face.map(|ms| ms * faces as f32);
                 pace.spent = took[0];
                 for at in 0..2 {
@@ -294,14 +296,14 @@ mod tests {
     #[test]
     fn nobody_who_counts_frames_is_held_back() {
         let mut pace = Pace::default();
-        assert_eq!(pace.fits(6), None);
+        assert_eq!(pace.fits(6, false), None);
         pace.expect(FrameTime { more_ms: 3.5, ..Default::default() });
         // Nothing is measured yet, and the scene is still loading at 0.
-        assert_eq!((pace.fits(6), pace.fits(0)), (Some(1), None));
+        assert_eq!((pace.fits(6, false), pace.fits(0, false)), (Some(1), None));
         // The GPU gives no times.
         pace.faces[0].note(0.1);
-        assert_eq!(pace.fits(6), Some(6));
+        assert_eq!(pace.fits(6, false), Some(6));
         pace.faces[1].note(0.0);
-        assert_eq!(pace.fits(6), Some(6));
+        assert_eq!(pace.fits(6, false), Some(6));
     }
 }

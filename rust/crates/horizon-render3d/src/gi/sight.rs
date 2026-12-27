@@ -87,16 +87,6 @@ impl Tiles {
         far.iter().filter(|far| **far != 255).count() as f32 / TILES as f32
     }
 
-    /// The part of the pieces above in which it sees the sky. In the open it is all of them, and beside a high wall half.
-    pub fn sky(far: &Far) -> f32 {
-        let is_above = |tile: usize| match tile / (SIDE * SIDE) {
-            2 => true,
-            3 => false,
-            _ => tile / SIDE % SIDE < SIDE / 2,
-        };
-        far.iter().enumerate().filter(|(tile, far)| is_above(*tile) && **far == 255).count() as f32 / (TILES / 2) as f32
-    }
-
     /// Whether a point is no farther than what the probe sees in the piece that it lies in.
     pub fn reach(far: &Far, from: Vec3, to: Vec3) -> bool {
         let to = to - from;
@@ -177,17 +167,6 @@ mod tests {
         assert!(Tiles::reach(&UNKNOWN, Vec3::ZERO, Vec3::ONE));
         assert_eq!(Tiles::closed(&UNKNOWN), 0.0);
         assert!((0.9..1.0).contains(&Tiles::closed(&far)), "{}", Tiles::closed(&far));
-        assert!((0.01..0.1).contains(&Tiles::sky(&far)), "{}", Tiles::sky(&far));
-        // In the open it sees the sky in all pieces above it and in none below, and beside a high wall in half of them.
-        let beside = |has_wall: bool| {
-            let mut far = [0; TILES];
-            for (tile, way) in pixels() {
-                let is_shut = way.y < 0.0 || has_wall && way.x > 0.0;
-                far[tile] = far[tile].max(if is_shut { code(1.0) } else { 255 });
-            }
-            Tiles::sky(&far)
-        };
-        assert_eq!([beside(false), beside(true)], [1.0, 0.5]);
     }
 
     #[test]
