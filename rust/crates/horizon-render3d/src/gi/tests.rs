@@ -1700,6 +1700,71 @@ fn sunlit_window_lights_a_room() {
     });
 }
 
+/// Two chairs of thin laths before a window that reaches down to the floor. Next to a lath the most open way isn't along its normal, and
+/// what a place there gets with `probe_open` has to be closer to the paper than without it, or the corners cost the furniture its light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn chairs_beside_a_window_match_path_tracer() {
+    Rig::each(module_path!(), "chairs_beside_a_window_match_path_tracer", |rig| {
+        let wood = Vec3::new(0.42, 0.31, 0.22);
+        let mut paper = noon();
+        let mut blocks = walls(Vec3::new(-2.5, 0.0, -3.0), Vec3::new(2.5, 2.7, 3.0), 0.2);
+        let front = blocks.pop().unwrap();
+        blocks.extend(pierced(front, [-1.4, 0.1], [1.4, 2.3]));
+        blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.2, 60.0), Vec3::splat(0.3)));
+        for at in [Vec3::new(-0.7, 0.0, 1.9), Vec3::new(0.5, 0.0, 1.2)] {
+            let mut part = |low: [f32; 3], high: [f32; 3]| blocks.push(block(at + Vec3::from(low), at + Vec3::from(high), wood));
+            part([0.0, 0.42, 0.0], [0.45, 0.46, 0.45]);
+            part([0.0, 0.9, 0.0], [0.45, 0.98, 0.03]);
+            for lath in 0..5 {
+                let x = 0.02 + lath as f32 * 0.0925;
+                part([x, 0.46, 0.0], [x + 0.04, 0.9, 0.02]);
+            }
+            for (x, z) in [(0.0, 0.0), (0.41, 0.0), (0.0, 0.41), (0.41, 0.41)] {
+                part([x, 0.0, z], [x + 0.04, 0.42, z + 0.04]);
+            }
+        }
+        paper.blocks = blocks;
+        paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.5), Vec3::new(3.0, 3.2, 3.5))];
+        let camera = looking(Vec3::new(-0.6, 1.35, -0.3), Vec3::new(0.1, 0.6, 1.8));
+        let mut errors = vec![];
+        for (number, way) in ["", "probe_open=1", "probe_open=2"].into_iter().enumerate() {
+            crate::trial::set(way).unwrap();
+            let mut stage = paper.stage(&rig, camera);
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let found = lux(&rig, &stage, &format!("chairs_{number}"));
+            let size = stage.targets.size;
+            let pixels = (1..size[1]).step_by(4).flat_map(|y| (1..size[0]).step_by(4).map(move |x| (y * size[0] + x) as usize));
+            let seen = pixels.filter_map(|pixel| paper.seen(&camera, size, pixel).map(|(_, n, b, p)| (b.color == wood, (pixel, p, n))));
+            let (chairs, room): (Vec<_>, Vec<_>) = seen.partition(|(is_wood, _)| *is_wood);
+            errors.push([chairs, room].map(|places| {
+                let places: Vec<_> = places.into_iter().map(|(_, place)| place).collect();
+                let (mut off, mut is, mut all) = (0.0, 0.0, 0.0);
+                for ((pixel, ..), expected) in places.iter().zip(on_paper(&paper, &places, 256)) {
+                    off += (found[*pixel] - expected).abs().dot(LUMA);
+                    is += found[*pixel].dot(LUMA);
+                    all += expected.dot(LUMA);
+                }
+                (off / all, is / all, places.len())
+            }));
+            let [chairs, room] = errors[number];
+            println!(
+                "{:6} {way:12} the chairs {:.1} % off with {:.3} of their light, {} places; the room {:.1} % off with {:.3} of its light, {} places",
+                rig.name,
+                chairs.0 * 100.0,
+                chairs.1,
+                chairs.2,
+                room.0 * 100.0,
+                room.1,
+                room.2
+            );
+        }
+        crate::trial::set("").unwrap();
+        assert!(errors[1..].iter().all(|error| error[0].0 < errors[0][0].0 + 0.01 && error[1].0 < errors[0][1].0 + 0.01), "{errors:?}");
+    });
+}
+
 /// The light on the places of a room between two corners when there is a pane in its window: the mean as a part of the paper's,
 /// and the largest such part.
 fn light_beside_pane(rig: &Rig, paper: &Paper, camera: Camera, pane: [Vec3; 2], name: &str, [low, high]: [Vec3; 2]) -> [f32; 2] {
