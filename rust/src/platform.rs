@@ -1415,10 +1415,15 @@ impl Presenter {
     }
 }
 
-/// Whether `HORIZON_WINDOW=background` asks for windows that open below the others and don't take the keyboard,
-/// for tests on a computer that somebody works at.
-fn in_the_background() -> bool {
-    std::env::var("HORIZON_WINDOW").is_ok_and(|how| how == "background")
+/// Where `HORIZON_WINDOW` wants the windows, which then don't take the keyboard, for tests on a computer that somebody works
+/// at. `background` opens them below the others. `front` keeps them above the others, because a display holds back no window
+/// that is covered, and the time between two frames then says nothing.
+pub(crate) fn test_level() -> Option<WindowLevel> {
+    match std::env::var("HORIZON_WINDOW").ok()?.as_str() {
+        "background" => Some(WindowLevel::AlwaysOnBottom),
+        "front" => Some(WindowLevel::AlwaysOnTop),
+        _ => None,
+    }
 }
 
 /// Whether the window is made hidden and shown with its first frame.
@@ -1497,12 +1502,8 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
         .with_resizable(cfg.resizable)
         .with_decorations(cfg.decorations)
         .with_visible(cfg.visible)
-        .with_active(cfg.visible && !in_the_background())
-        .with_window_level(if in_the_background() {
-            WindowLevel::AlwaysOnBottom
-        } else {
-            WindowLevel::Normal
-        })
+        .with_active(cfg.visible && test_level().is_none())
+        .with_window_level(test_level().unwrap_or_default())
         .with_fullscreen(cfg.fullscreen.then_some(Fullscreen::Borderless(None)));
     // On Windows DX12 DirectComposition (`DxgiFromVisual`), `WS_EX_NOREDIRECTIONBITMAP`
     // eliminates the GDI redirection bitmap so Win32 can never erase or flash white during
@@ -2686,7 +2687,7 @@ impl GameEngine {
         event_clock();
         let mut builder = EventLoop::<HostEvent>::with_user_event();
         #[cfg(target_os = "macos")]
-        if in_the_background() {
+        if test_level().is_some() {
             use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
             // A program comes to the front as it starts, whatever its windows ask for.
             builder

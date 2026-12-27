@@ -854,7 +854,9 @@ impl SecondaryWindow {
 
     pub fn focus(&self) {
         self.window.set_minimized(false);
-        self.window.focus_window();
+        if crate::platform::test_level().is_none() {
+            self.window.focus_window();
+        }
     }
 
     /// Lets the window's pipeline wake the host loop when asynchronous shader validation ends, with
@@ -1314,7 +1316,8 @@ impl SecondaryWindowRegistry {
             .with_resizable(request.resizable)
             .with_decorations(request.decorations)
             .with_visible(!request.start_hidden)
-            .with_active(!request.start_hidden)
+            .with_active(!request.start_hidden && crate::platform::test_level().is_none())
+            .with_window_level(crate::platform::test_level().unwrap_or_default())
             // Without a title bar it is maximised below, so that the way back is known.
             .with_maximized(request.maximized && request.decorations);
         if let Some([x, y]) = request.position {
