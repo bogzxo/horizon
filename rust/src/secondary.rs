@@ -27,6 +27,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 use thiserror::Error;
 use web_time::Instant;
 use winit::event::WindowEvent;
@@ -268,6 +270,8 @@ pub struct SecondaryWindowRequest {
     pub resizable: bool,
     pub decorations: bool,
     pub start_hidden: bool,
+    /// Whether the window has the keyboard as soon as it is there, as one does that somebody has just asked for.
+    pub takes_keyboard: bool,
     pub maximized: bool,
     pub vsync: bool,
     pub clear_color: Color,
@@ -275,6 +279,13 @@ pub struct SecondaryWindowRequest {
     pub physics_hz: u32,
     pub close_policy: ClosePolicy,
     pub presentation: Option<Presentation2D>,
+    /// Where a window like this one was the last time, see [`SecondaryWindow::bounds`]. This goes before `size`, `position` and
+    /// `maximized`. If that display is gone, the window comes up wholly on one that is there.
+    pub bounds: Option<SecondaryWindowBounds>,
+    /// Whether the 3D renderer of the program's own window moves into this one, with the meshes, textures and pipelines it has on
+    /// the graphics card, and back when this window closes. For a 3D view that is taken out of the window: nothing is loaded or
+    /// compiled again, and nothing is there twice.
+    pub takes_renderer_3d: bool,
 }
 
 impl Default for SecondaryWindowRequest {
@@ -288,6 +299,7 @@ impl Default for SecondaryWindowRequest {
             resizable: true,
             decorations: true,
             start_hidden: false,
+            takes_keyboard: true,
             maximized: false,
             vsync: true,
             clear_color: Color::rgba(0.05, 0.055, 0.065, 1.0),
@@ -295,6 +307,8 @@ impl Default for SecondaryWindowRequest {
             physics_hz: 60,
             close_policy: ClosePolicy::AutoClose,
             presentation: None,
+            bounds: None,
+            takes_renderer_3d: false,
         }
     }
 }
@@ -325,6 +339,16 @@ impl SecondaryWindowRequest {
 
     pub fn with_presentation(mut self, presentation: Presentation2D) -> Self {
         self.presentation = Some(presentation);
+        self
+    }
+
+    pub fn with_bounds(mut self, bounds: Option<SecondaryWindowBounds>) -> Self {
+        self.bounds = bounds.filter(|bounds| bounds.is_valid());
+        self
+    }
+
+    pub fn with_renderer_3d(mut self) -> Self {
+        self.takes_renderer_3d = true;
         self
     }
 }
@@ -797,6 +821,9 @@ pub struct SecondaryWindow {
     metrics: SecondaryWindowMetrics,
     /// Where the window was when it was last neither maximized nor minimized.
     normal: SecondaryWindowBounds,
+    /// The window has the 3D renderer of the program's own window, which gets it back.
+    has_host_renderer: bool,
+    turn: Turn,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1080,6 +1107,85 @@ pub struct SecondaryWindowRegistry {
     by_winit: HashMap<WindowId, usize>,
     pending_close_requests: Vec<SecondaryWindowId>,
     closed_ids: Vec<SecondaryWindowId>,
+    /// The 3D renderer on its way between the program's own window and one that takes it, see
+    /// [`SecondaryWindowRequest::takes_renderer_3d`].
+    renderer: Option<crate::platform::Renderer3D>,
+    /// The window that had the keyboard last, `None` for the program's own. It stays so while another program has it.
+    in_front: Option<SecondaryWindowId>,
+    turns: Turns,
+}
+
+/// A window's wish for a frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Turn {
+    /// Since when it waits for one, and how many frames the other side had drawn by then.
+    asked: Option<(Instant, u64)>,
+    /// It was asked to paint and has let the window in use go first.
+    is_put_off: bool,
+    /// It has drawn before the system asked it to paint, which may still come.
+    is_ahead: bool,
+}
+
+/// Who draws next. The system asks windows to paint in an order of its own, and one that always has a next frame ready can keep
+/// another waiting for many of them, or for as long as it goes on.
+///
+/// The program's own window goes first while somebody works in it. Apart from that nobody waits for more than one frame of the
+/// other side: a window whose turn has come draws at once, and not when the system gets to it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Turns {
+    host: Turn,
+    /// How many frames were drawn, by the program's own window and by the others.
+    drawn: [u64; 2],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Turn {
+    /// So long a window lets another one go first, which may never be asked to paint because it has just been covered.
+    const LONGEST: Duration = Duration::from_millis(50);
+
+    fn ask(&mut self, now: Instant, others: u64) {
+        self.asked.get_or_insert((now, others));
+        self.is_ahead = false;
+    }
+
+    /// Whether it draws now, without being asked to paint. `Err` is until when it waits.
+    fn is_due(&mut self, now: Instant, others: u64) -> Result<bool, Instant> {
+        let Some((since, seen)) = self.asked else { return Ok(false) };
+        let until = since + Self::LONGEST;
+        if others > seen || self.is_put_off && now >= until {
+            // Where it was put off the system has asked already.
+            *self = Self { is_ahead: !self.is_put_off, ..Self::default() };
+            return Ok(true);
+        }
+        if self.is_put_off { Err(until) } else { Ok(false) }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Turns {
+    /// The system asks one of the others to paint. Whether it draws.
+    fn other_paints(&mut self, turn: &mut Turn, is_the_host_in_front: bool, now: Instant) -> bool {
+        if std::mem::take(&mut turn.is_ahead) {
+            return false;
+        }
+        let (_, seen) = *turn.asked.get_or_insert((now, self.drawn[0]));
+        let does_the_host_wait = self.host.asked.is_some_and(|(since, _)| now < since + Turn::LONGEST);
+        turn.is_put_off = is_the_host_in_front && does_the_host_wait && self.drawn[0] == seen;
+        if !turn.is_put_off {
+            *turn = Turn::default();
+            self.drawn[1] += 1;
+        }
+        !turn.is_put_off
+    }
+
+    /// The same for each time round the loop.
+    fn is_other_due(&mut self, turn: &mut Turn, now: Instant) -> Result<bool, Instant> {
+        let is_due = turn.is_due(now, self.drawn[0])?;
+        self.drawn[1] += u64::from(is_due);
+        Ok(is_due)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1135,7 +1241,45 @@ impl SecondaryWindowRegistry {
             by_winit: HashMap::new(),
             pending_close_requests: Vec::new(),
             closed_ids: Vec::new(),
+            renderer: None,
+            in_front: None,
+            turns: Turns::default(),
         }
+    }
+
+    /// Whether the program's own window is the one that waits for its display. All windows are drawn on one thread, so only one
+    /// of them may, and that is the one somebody works in: another one would hold it up by a frame of its display each time.
+    pub(crate) fn leaves_the_host_waiting(&self) -> bool {
+        !self.windows.iter().any(|window| Some(window.id) == self.in_front && !window.minimized && !window.is_hidden())
+    }
+
+    /// The program's own window waits for a frame.
+    pub(crate) fn host_asks_for_frame(&mut self, now: Instant) {
+        self.turns.host.ask(now, self.turns.drawn[1]);
+    }
+
+    /// Whether the program's own window draws now without being asked to paint, as another one has just had its turn.
+    pub(crate) fn is_host_due(&mut self, now: Instant) -> bool {
+        let is_due = self.turns.host.is_due(now, self.turns.drawn[1]) == Ok(true);
+        self.turns.drawn[0] += u64::from(is_due);
+        is_due
+    }
+
+    /// The system asks the program's own window to paint. Whether it draws.
+    pub(crate) fn host_paints(&mut self) -> bool {
+        let is_ahead = std::mem::take(&mut self.turns.host).is_ahead;
+        self.turns.drawn[0] += u64::from(!is_ahead);
+        !is_ahead
+    }
+
+    /// Whether one of the windows has the keyboard. The program is in use then, and none of its windows is behind it.
+    pub(crate) fn has_keyboard(&self) -> bool {
+        self.windows.iter().any(|window| window.focused)
+    }
+
+    /// The renderer that a closed window had from the program's own one.
+    pub(crate) fn renderer_back(&mut self) -> Option<crate::platform::Renderer3D> {
+        self.renderer.take()
     }
 
     pub fn with_max_windows(mut self, max: usize) -> Self {
@@ -1315,8 +1459,9 @@ impl SecondaryWindowRegistry {
             ))
             .with_resizable(request.resizable)
             .with_decorations(request.decorations)
-            .with_visible(!request.start_hidden)
-            .with_active(!request.start_hidden && crate::platform::test_level().is_none())
+            // One that has to go to its place first is shown there.
+            .with_visible(!request.start_hidden && request.bounds.is_none())
+            .with_active(!request.start_hidden && request.takes_keyboard && crate::platform::test_level().is_none())
             .with_window_level(crate::platform::test_level().unwrap_or_default())
             // Without a title bar it is maximised below, so that the way back is known.
             .with_maximized(request.maximized && request.decorations);
@@ -1331,11 +1476,18 @@ impl SecondaryWindowRegistry {
         }
 
         let window = Arc::new(events.create_window(attrs)?);
-        if request.maximized && !request.decorations {
+        if let Some(bounds) = request.bounds {
+            let least = request.min_size.unwrap_or(crate::desktop::DEFAULT_MIN_WINDOW_SIZE);
+            crate::desktop::WindowBoundsTracker::new(least, false).restore_bounds(&window, bounds.into());
+            window.set_visible(!request.start_hidden);
+        } else if request.maximized && !request.decorations {
             crate::desktop::bounds::set_maximized(&window, true);
         }
         let mut presenter =
             Presenter::with_device(instance.clone(), gpu.clone(), window.clone(), request.vsync)?;
+        if let Some(renderer) = self.renderer.take_if(|_| request.takes_renderer_3d) {
+            presenter.take_renderer_3d(renderer);
+        }
         if let Some(signal) = &self.host_loss
             && self
                 .gpu
@@ -1405,7 +1557,9 @@ impl SecondaryWindowRegistry {
             last_tick: None,
             present_failures: 0,
             metrics: SecondaryWindowMetrics::default(),
-            normal: SecondaryWindowBounds::default(),
+            normal: request.bounds.unwrap_or_default(),
+            has_host_renderer: request.takes_renderer_3d,
+            turn: Turn::default(),
         };
         entry.refresh_metrics();
         entry.pacer.request_frame();
@@ -1472,6 +1626,10 @@ impl SecondaryWindowRegistry {
                 return true;
             }
             crate::platform::route_caption(&win.window, &mut win.engine, event);
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::Focused(true)) {
+                crate::ui::platform::PlatformDialogs::set_owner(Some(&win.window));
+            }
             minimized_before = win.minimized;
             router::route_window_event(
                 &win.window,
@@ -1487,6 +1645,7 @@ impl SecondaryWindowRegistry {
             )
         };
 
+        let is_the_host_in_front = self.leaves_the_host_waiting();
         let win = &mut self.windows[idx];
         if matches!(
             event,
@@ -1543,7 +1702,9 @@ impl SecondaryWindowRegistry {
                 }
             }
             router::RoutedEvent::RedrawRequested => {
-                win.draw_and_present();
+                if self.turns.other_paints(&mut win.turn, is_the_host_in_front, Instant::now()) {
+                    win.draw_and_present();
+                }
             }
             router::RoutedEvent::CloseRequested => {
                 win.close_requested = true;
@@ -1626,6 +1787,16 @@ impl SecondaryWindowRegistry {
         events: &ActiveEventLoop,
         queue: &SecondaryWindowQueue,
     ) -> Vec<Result<SecondaryWindowId, SecondaryError>> {
+        self.drain_queue_beside(events, queue, None)
+    }
+
+    /// The same beside the program's own window, whose 3D renderer a new window may take with it.
+    pub(crate) fn drain_queue_beside(
+        &mut self,
+        events: &ActiveEventLoop,
+        queue: &SecondaryWindowQueue,
+        mut host: Option<&mut Presenter>,
+    ) -> Vec<Result<SecondaryWindowId, SecondaryError>> {
         let local_pending = drain_local_commands(queue.queue_id);
         let pending: Vec<QueuedCommand> = queue
             .commands
@@ -1641,6 +1812,11 @@ impl SecondaryWindowRegistry {
                     request,
                     scene,
                 } => {
+                    if request.takes_renderer_3d {
+                        // The scene is made first: with it the view leaves the program's own window.
+                        // One on its way back from a window that has just closed is as good.
+                        self.renderer = host.as_mut().and_then(|host| host.give_renderer_3d()).or(self.renderer.take());
+                    }
                     let res = self.open_boxed(events, request, scene());
                     match &res {
                         Ok(id) => self.bind_opened_window(*id, queue, tag),
@@ -1853,10 +2029,28 @@ impl SecondaryWindowRegistry {
     }
 
     /// Drives per-window redraw scheduling and bounded teardown; returns the earliest timer deadline.
-    pub fn about_to_wait(&mut self, _events: &ActiveEventLoop) -> Option<Instant> {
+    pub fn about_to_wait(&mut self, events: &ActiveEventLoop) -> Option<Instant> {
+        self.about_to_wait_beside(events, false, false)
+    }
+
+    /// The same beside the program's own window, which may have the keyboard. `is_measured` takes the program for one in use.
+    pub(crate) fn about_to_wait_beside(
+        &mut self,
+        _events: &ActiveEventLoop,
+        host_has_keyboard: bool,
+        is_measured: bool,
+    ) -> Option<Instant> {
         self.cleanup_closed();
         let now = Instant::now();
         let mut earliest: Option<Instant> = None;
+        // Two windows of a program stand beside each other, often on two displays: the one without the keyboard is watched too.
+        let in_use = host_has_keyboard || is_measured || self.has_keyboard();
+        if host_has_keyboard {
+            self.in_front = None;
+        } else if let Some(window) = self.windows.iter().find(|window| window.focused) {
+            self.in_front = Some(window.id);
+        }
+        let host_is_beside = !self.leaves_the_host_waiting();
         for win in &mut self.windows {
             let hidden = win.closing
                 || win.awaiting_device
@@ -1865,6 +2059,19 @@ impl SecondaryWindowRegistry {
                 || win.is_hidden()
                 || win.presenter.size().contains(&0);
             win.pacer.sync_policy(&win.engine);
+            let is_in_front = host_is_beside && self.in_front == Some(win.id);
+            if !hidden {
+                win.presenter.wait_for_display(win.vsync && is_in_front);
+            }
+            win.pacer.set_beside(!is_in_front);
+            if hidden {
+                win.turn = Turn::default();
+            }
+            match self.turns.is_other_due(&mut win.turn, now) {
+                Ok(true) => win.draw_and_present(),
+                Ok(false) => {}
+                Err(until) => earliest = earliest.into_iter().chain([until]).min(),
+            }
             earliest = earliest
                 .into_iter()
                 .chain(
@@ -1872,9 +2079,10 @@ impl SecondaryWindowRegistry {
                         .color_deadline(&mut win.engine, &mut win.pacer, hidden),
                 )
                 .min();
-            let due = match win.pacer.schedule(now, win.focused, hidden) {
+            let due = match win.pacer.schedule(now, in_use, hidden) {
                 Wake::Idle => None,
                 Wake::Now => {
+                    win.turn.ask(now, self.turns.drawn[0]);
                     win.window.request_redraw();
                     None
                 }
@@ -1898,6 +2106,9 @@ impl SecondaryWindowRegistry {
         for mut win in self.windows.drain(..) {
             if win.closing {
                 win.detach_wake();
+                if win.has_host_renderer {
+                    self.renderer = win.presenter.give_renderer_3d();
+                }
                 let ui = win.take_ui();
                 win.engine.finish_scenes();
                 if let (Some(qid), Some(tag)) = (win.owner_queue, win.tag) {
@@ -2052,6 +2263,96 @@ impl SecondaryWindowRegistry {
 
     pub fn about_to_wait(&mut self, _events: &ActiveEventLoop) -> Option<Instant> {
         None
+    }
+}
+
+#[cfg(all(test, windows, feature = "nanite"))]
+mod window_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod turn_tests {
+    use super::*;
+
+    /// How the system may hand out the paints of two windows that both wait for one.
+    #[derive(Clone, Copy, Debug)]
+    enum Order {
+        HostFirst,
+        OtherFirst,
+        /// Never the other one while the program's own window waits.
+        OnlyHost,
+        /// Never the program's own window while the other one waits.
+        OnlyOther,
+    }
+
+    /// Who draws in a second where both windows ask for the next frame as soon as they have drawn one, such as somebody typing
+    /// beside a running game. `c` is the program's own window with the code, `e` the other one with the engine.
+    fn drawn(order: Order, is_the_host_in_front: bool) -> String {
+        let mut windows = SecondaryWindowRegistry::new();
+        let (mut turn, mut now, mut log) = (Turn::default(), Instant::now(), String::new());
+        for _ in 0..200 {
+            now += Duration::from_millis(5);
+            if windows.turns.is_other_due(&mut turn, now) == Ok(true) {
+                log.push('e');
+            }
+            if windows.is_host_due(now) {
+                log.push('c');
+            }
+            turn.ask(now, windows.turns.drawn[0]);
+            windows.host_asks_for_frame(now);
+            let paints = match order {
+                Order::HostFirst => "ce",
+                Order::OtherFirst => "ec",
+                Order::OnlyHost => "c",
+                Order::OnlyOther => "e",
+            };
+            for window in paints.chars() {
+                let draws = if window == 'c' {
+                    windows.host_paints()
+                } else {
+                    windows.turns.other_paints(&mut turn, is_the_host_in_front, now)
+                };
+                log.extend(draws.then_some(window));
+            }
+        }
+        log
+    }
+
+    /// The code comes first, then at most one frame of the engine, and the engine isn't left out twice in a row, however the system
+    /// orders the paints.
+    #[test]
+    fn two_windows_that_always_want_a_frame_draw_in_turn() {
+        for order in [Order::HostFirst, Order::OtherFirst, Order::OnlyHost] {
+            let log = drawn(order, true);
+            assert!(log.starts_with('c'), "{order:?}: {log}");
+            assert!(!log.contains("ee") && !log.contains("ccc"), "{order:?}: {log}");
+        }
+        // Somebody works in the engine: the code goes on as well.
+        for order in [Order::HostFirst, Order::OtherFirst, Order::OnlyOther] {
+            let log = drawn(order, false);
+            assert!(!log.contains("eee") && !log.contains("ccc"), "{order:?}: {log}");
+        }
+    }
+
+    #[test]
+    fn a_window_waits_for_one_that_is_never_asked_to_paint_but_not_for_ever() {
+        let (mut windows, mut turn, now) = (SecondaryWindowRegistry::new(), Turn::default(), Instant::now());
+        windows.host_asks_for_frame(now);
+        assert!(!windows.turns.other_paints(&mut turn, true, now));
+        assert_eq!(windows.turns.is_other_due(&mut turn, now + Turn::LONGEST / 2), Err(now + Turn::LONGEST));
+        assert_eq!(windows.turns.is_other_due(&mut turn, now + Turn::LONGEST), Ok(true));
+        assert_eq!(windows.turns.is_other_due(&mut turn, now + Turn::LONGEST), Ok(false));
+    }
+
+    /// A window that has drawn in its turn isn't drawn again for the paint that was asked for before.
+    #[test]
+    fn a_frame_that_came_early_is_drawn_once() {
+        let (mut windows, mut turn, now) = (SecondaryWindowRegistry::new(), Turn::default(), Instant::now());
+        turn.ask(now, 0);
+        assert!(windows.host_paints());
+        assert_eq!(windows.turns.is_other_due(&mut turn, now), Ok(true));
+        assert!(!windows.turns.other_paints(&mut turn, true, now), "the paint that was still to come");
+        assert!(windows.turns.other_paints(&mut turn, true, now), "a new one, of a window that was covered");
     }
 }
 

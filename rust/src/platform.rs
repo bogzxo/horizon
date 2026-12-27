@@ -741,6 +741,40 @@ impl Presenter {
             self.reconfigure();
         }
     }
+    /// Whether a frame of this window waits until its display has shown the one before. All windows are drawn on one thread, so
+    /// one that waits holds the others up. Those present with Immediate. With Mailbox they still held it up when it was measured
+    /// on Windows: a window on 165 Hz got 60 frames a second beside one on 60 Hz, and the other way round hardly any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wait_for_display(&mut self, waits: bool) {
+        if self.detached || waits == (self.config.present_mode == wgpu::PresentMode::AutoVsync) {
+            return;
+        }
+        self.config.present_mode = if waits { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        if self.configured {
+            self.reconfigure();
+        }
+    }
+    /// Lets go of the 3D renderer, for another window on the same device that takes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn give_renderer_3d(&mut self) -> Option<Renderer3D> {
+        #[cfg(feature = "nanite")]
+        {
+            let renderer = Renderer3D { device: self.gpu.device.clone(), scene: self.scene3d.take(), making: self.making3d.take() };
+            (renderer.scene.is_some() || renderer.making.is_some()).then_some(renderer)
+        }
+        #[cfg(not(feature = "nanite"))]
+        None
+    }
+    /// Takes the renderer another window had. Nothing changes with one of a device that is gone, or when this window has its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_renderer_3d(&mut self, renderer: Renderer3D) {
+        #[cfg(feature = "nanite")]
+        if renderer.device == self.gpu.device && self.scene3d.is_none() && self.making3d.is_none() {
+            (self.scene3d, self.making3d) = (renderer.scene, renderer.making);
+        }
+        #[cfg(not(feature = "nanite"))]
+        drop(renderer);
+    }
     /// The renderer of the 3D scene, once a frame had one: for its statistics and for picks.
     #[cfg(feature = "nanite")]
     pub fn render3d(&mut self) -> Option<&mut crate::render3d::Render3D> {
@@ -1415,6 +1449,17 @@ impl Presenter {
     }
 }
 
+/// The 3D renderer of a window, between that window and the one that takes it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Renderer3D {
+    #[cfg(feature = "nanite")]
+    device: wgpu::Device,
+    #[cfg(feature = "nanite")]
+    scene: Option<Box<crate::scene3d::SceneRenderer3D>>,
+    #[cfg(feature = "nanite")]
+    making: Option<crate::scene3d::Making3D>,
+}
+
 /// Where `HORIZON_WINDOW` wants the windows, which then don't take the keyboard, for tests on a computer that somebody works
 /// at. `background` opens them below the others. `front` keeps them above the others, because a display holds back no window
 /// that is covered, and the time between two frames then says nothing.
@@ -1812,6 +1857,14 @@ impl Demand {
     }
 }
 
+/// The most frames a second that a window draws while somebody works in another one of the program, on a display of `refresh`:
+/// the smallest whole part of it that isn't below 60, so that all frames are equally long. 82.5 on one of 165 Hz.
+#[cfg(not(target_arch = "wasm32"))]
+fn beside_hz(refresh: Option<f64>) -> f64 {
+    let refresh = refresh.filter(|hz| hz.is_finite() && *hz > 0.).unwrap_or(FALLBACK_REFRESH_HZ);
+    refresh / (refresh / 60.).floor().max(1.)
+}
+
 /// The display's refresh rate the window is on, for a monitor that does not say.
 /// C# `FramePacer` takes 120 when neither the display nor the configuration has one.
 const FALLBACK_REFRESH_HZ: f64 = 120.;
@@ -2068,6 +2121,9 @@ pub(crate) struct Pacer {
     held: u32,
     /// Until when a game keeps to the refresh rate itself.
     alone_until: Option<Instant>,
+    /// Somebody works in another window of the program. A game doesn't care, and a page has no second window.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    beside: bool,
 }
 impl Pacer {
     /// So many frames in a row that take less than half a refresh are no display catching up after a slow one.
@@ -2114,6 +2170,7 @@ impl Pacer {
             quick: 0,
             held: 0,
             alone_until: None,
+            beside: false,
         }
     }
     /// Before a frame of a game that waits for the display, or with `waits` false of one that doesn't. No display holds back a
@@ -2245,6 +2302,10 @@ impl Pacer {
         }
         self.demand
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_beside(&mut self, beside: bool) {
+        self.beside = beside;
+    }
     pub(crate) fn sync_policy(&mut self, engine: &GameEngine) {
         self.motion_active =
             self.mode == RunMode::Application && horizon_ui::motion::has_active_motion();
@@ -2320,9 +2381,12 @@ impl Pacer {
         let demand = self.settle(now, requested);
         // A lease keeps drawing while it lasts, a request draws the frames it asked for.
         if requested != Demand::Idle {
-            let rate = demand
-                .target_hz(self.refresh_hz.unwrap_or_default(), self.policy)
-                .clamp(0.001, 10000.);
+            let mut rate = demand.target_hz(self.refresh_hz.unwrap_or_default(), self.policy);
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.beside {
+                rate = rate.min(beside_hz(self.refresh_hz));
+            }
+            let rate = rate.clamp(0.001, 10000.);
             let period = Duration::from_secs_f64(1. / rate);
             if rate != self.last_rate {
                 // Keep the last admitted boundary when a policy changes mid-period.
@@ -2880,9 +2944,7 @@ impl<S: Scene> Host<S> {
                     StartupTrace::mark("scene started");
                 }
                 self.sync_audio_pause();
-                let _ = self
-                    .secondary
-                    .drain_queue(event_loop, &self.secondary_queue);
+                self.drain_secondary_queue(event_loop);
                 self.redraw();
             }
             // Without a scene to start the program was running already, and goes on as soon as there is a device.
@@ -2894,6 +2956,13 @@ impl<S: Scene> Host<S> {
             }
             Err(error) => self.fail(event_loop, error),
         }
+    }
+    /// Opens, moves and closes the secondary windows as the queue has it.
+    fn drain_secondary_queue(&mut self, events: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.secondary.drain_queue_beside(events, &self.secondary_queue, self.presenter.as_mut());
+        #[cfg(target_arch = "wasm32")]
+        let _ = self.secondary.drain_queue(events, &self.secondary_queue);
     }
     fn redraw(&self) {
         if let Some(w) = &self.window {
@@ -3127,6 +3196,11 @@ impl<S: Scene> Host<S> {
         }
         self.drain_desktop_commands();
         let p = self.presenter.as_mut().unwrap();
+        // Before this frame makes one of its own.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(renderer) = self.secondary.renderer_back() {
+            p.take_renderer_3d(renderer);
+        }
         #[cfg(feature = "nanite")]
         p.tell_time(self.pacer.held_every(now).filter(|_| waits), raw_elapsed);
         if self.next_device.trial.is_due(event_clock()) {
@@ -3546,6 +3620,11 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         if monitor_changed && let Some(p) = &mut self.presenter {
             p.display_changed();
         }
+        // Back from another window of the program, whose dialogs were its own.
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::Focused(true)) && !self.hidden_for_exit {
+            crate::ui::platform::PlatformDialogs::set_owner(Some(window));
+        }
         let scale = window.scale_factor() as f32;
         #[cfg(any(target_os = "macos", windows))]
         {
@@ -3574,6 +3653,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
                 return;
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.secondary.host_paints() {
+                    return;
+                }
                 self.draw(events);
                 return;
             }
@@ -3645,9 +3728,22 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             self.pacer.request_frame();
         }
         events.set_control_flow(ControlFlow::Wait);
-        let _ = self.secondary.drain_queue(events, &self.secondary_queue);
+        self.drain_secondary_queue(events);
         #[cfg(not(target_arch = "wasm32"))]
         self.secondary.sync_ui_locale(&self.engine.resources);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut due = {
+            // Windows that a measurement keeps in front count as used, though they leave the keyboard alone.
+            let is_measured = test_level() == Some(WindowLevel::AlwaysOnTop);
+            let due = self.secondary.about_to_wait_beside(events, self.focused, is_measured);
+            let is_in_front = self.secondary.leaves_the_host_waiting();
+            if let Some(p) = &mut self.presenter {
+                p.wait_for_display(self.engine.config.window.vsync && is_in_front);
+            }
+            self.pacer.set_beside(!is_in_front);
+            due
+        };
+        #[cfg(target_arch = "wasm32")]
         let mut due = self.secondary.about_to_wait(events);
         // The drop down's slide goes a step every time round the loop and says when the next is due,
         // and a window that stopped changing size stops resizing.
@@ -3702,7 +3798,16 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             // Also when that frame came to nothing, a window has to appear.
             self.show_first();
         }
-        let wake = self.pacer.schedule(now, self.focused, self.hidden());
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.secondary.is_host_due(now) {
+            self.draw(events);
+        }
+        // Somebody who types in one window of the program watches the others beside it.
+        #[cfg(not(target_arch = "wasm32"))]
+        let in_use = self.focused || self.secondary.has_keyboard() || test_level() == Some(WindowLevel::AlwaysOnTop);
+        #[cfg(target_arch = "wasm32")]
+        let in_use = self.focused;
+        let wake = self.pacer.schedule(now, in_use, self.hidden());
         match wake {
             Wake::Now | Wake::Poll
                 if self.pacer.mode() == RunMode::Game && !self.engine.config.window.visible =>
@@ -3712,7 +3817,11 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
                 return;
             }
             Wake::Idle => {}
-            Wake::Now => self.redraw(),
+            Wake::Now => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.secondary.host_asks_for_frame(now);
+                self.redraw()
+            }
             Wake::Poll => {
                 events.set_control_flow(ControlFlow::Poll);
                 self.redraw();
@@ -4479,6 +4588,23 @@ mod pacing_tests {
         p.note_input(later);
         assert_eq!(p.schedule(later, true, true), Wake::Idle);
         assert_eq!(p.schedule(later, true, false), Wake::Now);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_window_beside_the_one_in_use_draws_a_whole_part_of_the_refresh_rate() {
+        for (display, most) in [(60., 60.), (75., 75.), (120., 60.), (144., 72.), (165., 82.5), (240., 60.)] {
+            assert_eq!(beside_hz(Some(display)), most);
+        }
+        let t = Instant::now();
+        for (beside, rate) in [(true, 82.5), (false, 165.)] {
+            let mut p = Pacer::new(RunMode::Application);
+            p.set_refresh_hz(Some(165.));
+            p.set_beside(beside);
+            p.note_input(t);
+            assert_eq!(p.schedule(t, true, false), Wake::Now);
+            assert_eq!(p.schedule(t, true, false), Wake::At(t + Duration::from_secs_f64(1. / rate)));
+        }
     }
 
     #[test]

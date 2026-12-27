@@ -11,11 +11,13 @@ What a game or a program has to change when it takes a new version of the engine
 - **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
 - **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
 - **Culling can be looked at.** `pipeline3d.debug_view = culling` draws what isn't rendered as well, in a color and a line pattern for each reason: outside the view frustum, occluded, backfacing, or smaller than a pixel. With `HORIZON_COUNT_CULLING=on` a frame log gets a table `.culling.csv`, which says for each frame how many objects and clusters were tested, culled for which reason and drawn. `HORIZON_CULLING=off` and `HORIZON_FREEZE_CULLING=3` turn culling off, or freeze it at 3 seconds, for a comparison.
+- For programs in Rust, **a 3D view can move into a window of its own.** `SecondaryWindowRequest::with_renderer_3d` takes the renderer of the first window along, with its meshes, textures and pipelines, and brings it back when the window closes. `with_bounds` opens a window where it was the last time, or wholly on a display that is there if that one is gone.
 
 ### Better
 
 - **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
 - **Every `debug_view` shows what its name says.** Until now `lod`, `overdraw`, `normals`, `roughness_metallic` and `lighting` drew the same as `clusters`, and freezing culling did nothing.
+- For programs in Rust, **a second window doesn't slow the first one down.** The window that somebody works in waits for its display and draws first. The others draw without waiting, at most 60 to 119 frames a second, always a whole part of the rate of their display. Before, all of them waited, one after the other.
 
 ## Release 16, 27 December 2026
 
