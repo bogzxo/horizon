@@ -27,6 +27,8 @@ const SUN_SHADOWS = 4u;
 const ALL_SUN = (1u << SUN_BITS) - 1u;
 /// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
 const TRIAL_LEAF_BITS = 0u;
+/// The same for lamps, `leaf_lamps` there.
+const TRIAL_LEAF_LAMPS = 1u;
 /// Whether the places of a filter are projected together, `sun_once` in trial.rs.
 const TRIAL_SUN_ONCE = 0u;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
@@ -346,11 +348,15 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
     return lit;
 }
 
+/// Whether light comes through the surface of a pixel from its other side, as it does through a leaf.
+fn is_leaf(pixel: vec2<u32>) -> bool {
+    let params = textureLoad(gb_params, pixel, 0);
+    return (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0;
+}
+
 /// The way a pixel looks when it asks for the sun. What comes through a leaf arrives on its other side, and on the side that is
 /// seen the sun gives it nothing then, so nobody misses the bits of that one.
 fn sunny_side(pixel: vec2<u32>, normal: vec3<f32>) -> vec3<f32> {
     if TRIAL_LEAF_BITS == 0u || dot(normal, environment.sun_direction) <= 0.0 { return normal; }
-    let params = textureLoad(gb_params, pixel, 0);
-    let shines = (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0;
-    return select(normal, -normal, shines);
+    return select(normal, -normal, is_leaf(pixel));
 }
