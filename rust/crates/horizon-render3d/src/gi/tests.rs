@@ -2126,50 +2126,72 @@ fn light_from_a_file_follows_a_door() {
             }
             stage.world.moved.clear();
         };
-        let fresh = [0.0, 1.4].map(|aside| {
-            let mut stage = start(&mut paper, aside, None);
-            bake(&rig, &mut stage);
-            lux(&rig, &stage, &format!("door_fresh_{aside}"))
-        });
-        let mut bad = vec![];
-        for (what, before, after, frames, faces) in [
-            ("a door that was open is shut", 1.4, 0.0, 0, u32::MAX),
-            ("a door that was shut is open", 0.0, 1.4, 0, u32::MAX),
-            ("a door shuts while the program ends", 1.4, 0.0, 60, u32::MAX),
-            ("a door opens while the program ends", 0.0, 1.4, 60, u32::MAX),
-            ("a door shuts for long while the program ends", 1.4, 0.0, 200, u32::MAX),
-            ("a door that was open is shut, with half of the light", 1.4, 0.0, 0, 1_500),
-            ("a door that was shut is open, with half of the light", 0.0, 1.4, 0, 1_500),
-            ("a door shuts with half of the light while the program ends", 1.4, 0.0, 60, 1_500),
-        ] {
-            let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
-            let mut stage = start(&mut paper, before, Some(&files));
+        // The light of a room that is shut and of one that is open, with the files of both.
+        let kept = [0.0, 1.4].map(|aside| {
+            let files = std::sync::Arc::new(Files::default());
+            let store: std::sync::Arc<dyn crate::LightStore> = files.clone();
+            let mut stage = start(&mut paper, aside, Some(&store));
             stage.world.views[0].settings.light_probe_faces = 384;
-            let mut drawn = 0;
-            for _ in 0..5_000 {
-                run(&rig, &mut stage, 1);
-                drawn += stage.passes.gi.counts()[2];
-                if drawn >= faces || drawn > 0 && stage.passes.gi.probes_left() == 0 {
-                    break;
-                }
-            }
-            if frames > 0 {
-                // The program ends with the door a tenth ahead of its end.
-                slide(&mut stage, (after - before) * 0.9, frames);
-            }
+            bake(&rig, &mut stage);
+            let fresh = lux(&rig, &stage, &format!("door_fresh_{aside}"));
             super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
-            drop(stage);
+            assert!(!files.0.lock().unwrap().is_empty());
+            (fresh, files)
+        });
+        let copy_of = |files: &Files| -> std::sync::Arc<dyn crate::LightStore> {
+            std::sync::Arc::new(Files(std::sync::Mutex::new(files.0.lock().unwrap().clone())))
+        };
+        let mut bad = vec![];
+        for (what, before, after, frames, faces, ends) in [
+            ("a door that was open is shut", 1.4, 0.0, 0, u32::MAX, true),
+            ("a door that was shut is open", 0.0, 1.4, 0, u32::MAX, true),
+            ("a door shuts and nobody leaves", 1.4, 0.0, 60, u32::MAX, false),
+            ("a door shuts while the program ends", 1.4, 0.0, 60, u32::MAX, true),
+            ("a door opens while the program ends", 0.0, 1.4, 60, u32::MAX, true),
+            ("a door shuts for long while the program ends", 1.4, 0.0, 200, u32::MAX, true),
+            ("a door that was open is shut, with half of the light", 1.4, 0.0, 0, 1_500, true),
+            ("a door that was shut is open, with half of the light", 0.0, 1.4, 0, 1_500, true),
+            ("a door shuts with half of the light while the program ends", 1.4, 0.0, 60, 1_500, true),
+        ] {
+            let (_, with) = &kept[usize::from(before > 0.0)];
+            let files = if faces == u32::MAX { copy_of(with) } else { copy_of(&Files::default()) };
+            if faces < u32::MAX || frames > 0 {
+                let mut stage = start(&mut paper, before, Some(&files));
+                stage.world.views[0].settings.light_probe_faces = 384;
+                let mut drawn = 0;
+                for _ in 0..5_000 {
+                    run(&rig, &mut stage, 1);
+                    drawn += stage.passes.gi.counts()[2];
+                    if drawn >= faces || faces == u32::MAX && stage.passes.gi.probes_left() == 0 {
+                        break;
+                    }
+                }
+                if frames > 0 {
+                    // The program ends with the door a tenth ahead of its end.
+                    slide(&mut stage, (after - before) * if ends { 0.9 } else { 1.0 }, frames);
+                }
+                if !ends {
+                    bake(&rig, &mut stage);
+                }
+                super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
+            }
             let mut stage = start(&mut paper, after, Some(&files));
             stage.world.views[0].settings.light_probe_faces = 384;
             run(&rig, &mut stage, 60);
+            let first = stage.frame;
             bake(&rig, &mut stage);
-            let wanted = &fresh[usize::from(after > 0.0)];
+            let wanted = &kept[usize::from(after > 0.0)].0;
             let is = lux(&rig, &stage, &what.replace([' ', ','], "_"));
             let sum = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>();
             let mean = sum(wanted) / wanted.len() as f32;
             let off = is.iter().zip(wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / sum(wanted);
             let most = is.iter().zip(wanted).map(|(a, b)| a.dot(LUMA) / (b.dot(LUMA) + mean * 0.05)).fold(0.0, f32::max);
-            println!("{:6} {what}: {:.2} % off in the mean, a pixel at most {most:.2} times as bright, {drawn} faces before", rig.name, off * 100.0);
+            println!(
+                "{:6} {what}: {:.2} % off in the mean of {mean:.1} lux, a pixel at most {most:.2} times as bright, {} frames",
+                rig.name,
+                off * 100.0,
+                stage.frame - first
+            );
             if off > 0.02 || most > 1.25 {
                 bad.push(what);
             }

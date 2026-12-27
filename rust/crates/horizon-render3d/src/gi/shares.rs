@@ -29,6 +29,8 @@ const FULL_SKY: f32 = 1_000.0;
 const NOTHING: f32 = 1.0e-5;
 /// The same for lamps, in the unit of `Probe::light`.
 const NO_LAMP: f32 = 0.01;
+/// Lux that a round may still take away from a part. Two or three times as much is left over then, which nobody sees beside a candle.
+const LEFT_OVER: f32 = 0.05;
 /// A factor that changes by a larger part of itself in a frame is seen as a step where some pixels still have the light of before.
 const STEP: f32 = 0.005;
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -105,9 +107,15 @@ impl Held {
 
     /// Whether the light of a probe is still on its way, by its parts, how much they changed, and those of the brightest probe. Each
     /// is measured against its own kind. Beside the sun every lamp would seem to be settled, and at night it would be wrong.
+    ///
+    /// Light that gets less, as in a room whose door has shut, is measured against nothing but itself. What is left of the daylight would
+    /// be little beside the street and much beside the lamp in the room, and it would stay there for good.
     pub fn is_unsettled(self, environment: &GpuEnvironment, light: &Parts, change: &Parts, most: &Parts, small: [f32; 2]) -> bool {
         let least = least_change(environment);
-        self.all().any(|part| change[part] > (light[part] * small[0]).max(most[part] * small[1]).max(least[part]))
+        self.all().any(|part| {
+            let others = if change[part] < 0.0 { LEFT_OVER } else { (most[part] * small[1]).max(least[part]) };
+            change[part].abs() > (light[part] * small[0]).max(others)
+        })
     }
 }
 
@@ -263,6 +271,9 @@ mod tests {
         let unsettled = |light: Parts, change: Parts| Held::by(&noon).is_unsettled(&noon, &light, &change, &most, small);
         assert!(unsettled([20.0, 20_000.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]));
         assert!(!unsettled([20.0, 20_000.0, 0.0, 0.0], [0.1, 100.0, 0.5, 0.0]));
+        // Daylight that is left in a room whose door has shut goes on, until it is nothing beside a lamp.
+        assert!(unsettled([20.0, 6.0, 0.0, 0.0], [0.0, -2.5, 0.0, 0.0]) && !unsettled([20.0, 6.0, 0.0, 0.0], [0.0, 2.5, 0.0, 0.0]));
+        assert!(!unsettled([20.0, 0.1, 0.0, 0.0], [0.0, -0.04, 0.0, 0.0]) && !unsettled([20.0, 900.0, 0.0, 0.0], [0.0, -8.0, 0.0, 0.0]));
         // Nearly black everywhere.
         let dark = [0.001, 0.0, 0.0, 0.0];
         assert!(!Held::default().is_unsettled(&noon, &dark, &dark, &dark, small));

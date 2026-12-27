@@ -29,6 +29,8 @@ use crate::{KeptLight, LightProbeVolume, LightStore, RenderWorld3D};
 const ROUNDS: u8 = 4;
 /// Rounds after those for the probes whose light still changes.
 const MORE_ROUNDS: u32 = 24;
+/// The same for those whose light gets less. In a room with bright walls that has just been shut much of it is left after 24.
+const LAST_ROUNDS: u32 = 48;
 /// The change that is too small for another round, as a part of a probe's own light and of that of the brightest one.
 const SMALL: [f32; 2] = [0.01, 1.0e-4];
 /// Times a probe is moved before it is given up.
@@ -546,6 +548,11 @@ fn is_unsettled(probe: &Probe, seen: &Seen, most: &Parts) -> bool {
     probe.counts && seen.held.is_unsettled(&seen.environment, &probe.light, &probe.change, most, SMALL)
 }
 
+/// Whether a probe may have one more round after so many. Light that gets less may have more of them than light that gets more.
+fn goes_on(probe: &Probe, added: u32) -> bool {
+    added < if probe.change.iter().sum::<f32>() < 0.0 { LAST_ROUNDS } else { MORE_ROUNDS }
+}
+
 const FREE: u8 = 0;
 const MAPPING: u8 = 1;
 const READY: u8 = 2;
@@ -956,7 +963,7 @@ impl Work {
         let part = |probe: &Probe| if probe.looks { 0.0 } else { 1.0 - f32::from(probe.left) / f32::from(ROUNDS + 1) };
         let ended = self.probes.len() - self.open().count();
         let rounds = (ended as f32 + self.open().map(part).sum::<f32>()) / self.probes.len().max(1) as f32;
-        if self.left() == 0 { 1.0 } else { (rounds * 0.7 + 0.3 * self.added as f32 / MORE_ROUNDS as f32).min(0.99) }
+        if self.left() == 0 { 1.0 } else { (rounds * 0.7 + 0.3 * (self.added as f32 / MORE_ROUNDS as f32).min(1.0)).min(0.99) }
     }
 
     /// Whether all light that was found is on its way to its file.
@@ -990,7 +997,7 @@ impl Work {
             (places + u32::from(probe.left)).saturating_sub(probe.asked.into())
         };
         let known: u32 = self.open().map(each).sum();
-        let more = MORE_ROUNDS.saturating_sub(self.added) * self.probes.len() as u32;
+        let more = LAST_ROUNDS.saturating_sub(self.added) * self.probes.len() as u32;
         if self.left() > 0 { known + more } else { 0 }
     }
 
@@ -1776,7 +1783,7 @@ impl Work {
             book.stood |= self.probes[grid.first as usize..][..grid.len() as usize].iter().all(|probe| !probe.looks);
         }
         (self.next, self.looking) = (0, self.any_looks());
-        if self.spreads && !looking && self.added < MORE_ROUNDS {
+        if self.spreads && !looking && self.added < LAST_ROUNDS {
             let any = self.spread(&field.grids, &drawn);
             // Small rounds near the camera are many, and those that they add are drawn in the next one for all.
             self.added += u32::from(any && self.near.small.is_none());
@@ -1825,7 +1832,7 @@ impl Work {
                 probe.white = probe.color.max_element();
                 probe.misses = if probe.left > 0 { probe.misses * probe.white * AT_THE_WALLS } else { 0.0 };
                 let light = answer.around.light;
-                probe.change = std::array::from_fn(|part| (light[part] - probe.light[part]).abs());
+                probe.change = std::array::from_fn(|part| light[part] - probe.light[part]);
                 probe.light = light;
             }
             Verdict::Moves(to) => {
@@ -2394,11 +2401,11 @@ impl Work {
     /// When something moves only the probes that see it are drawn again. Where their light changes, those beside them see
     /// other light too, although they may not see the thing. Says whether any of those had nothing to do before.
     fn spread(&mut self, grids: &[Grid], drawn: &[u32]) -> bool {
-        let most = self.brightest();
+        let (most, added) = (self.brightest(), self.added);
         let mut any = false;
         for index in drawn.iter().copied() {
             let probe = &self.probes[index as usize];
-            if !is_unsettled(probe, &self.seen, &most) {
+            if !goes_on(probe, added) || !is_unsettled(probe, &self.seen, &most) {
                 continue;
             }
             let own = &grids[probe.grid as usize];
@@ -2423,13 +2430,13 @@ impl Work {
     /// Another round for the probes whose light still changes, once all have had theirs. In a white room that has just been
     /// shut a tenth of the light is left after four bounces.
     fn go_on(&mut self) {
-        if self.added >= MORE_ROUNDS || self.probes.iter().any(|probe| probe.looks || probe.left > 0) {
+        if self.added >= LAST_ROUNDS || self.probes.iter().any(|probe| probe.looks || probe.left > 0) {
             return;
         }
-        let most = self.brightest();
+        let (most, added) = (self.brightest(), self.added);
         let mut any = false;
         for probe in &mut self.probes {
-            if is_unsettled(probe, &self.seen, &most) {
+            if goes_on(probe, added) && is_unsettled(probe, &self.seen, &most) {
                 (probe.left, any) = (1, true);
             }
         }

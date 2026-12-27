@@ -24,7 +24,7 @@ use crate::resources::Gpu;
 use crate::{LightProbeVolume, LightStore, PageJobs};
 
 /// Goes up when the same scene gives other light than before, or the file has another layout.
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
 const LAMPS_MAGIC: [u8; 8] = *b"HLAMPS\0\0";
 
