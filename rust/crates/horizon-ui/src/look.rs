@@ -80,6 +80,8 @@ pub mod height {
     pub const CHIP: f32 = 22.0;
     pub const BADGE: f32 = 18.0;
     pub const STATUS: f32 = 26.0;
+    /// The head of a dialog that fills a window of its own, with its title and a search.
+    pub const DIALOG: f32 = 56.0;
     /// The foot of a dialog, with its buttons.
     pub const FOOT: f32 = 54.0;
     /// The place of an icon in the activity bar, which is a little wider than high.
@@ -94,6 +96,8 @@ pub mod width {
     pub const RAIL: f32 = 48.0;
     /// A field to type in: at least, and at most for what is in it.
     pub const FIELD: [f32; 2] = [120.0, 320.0];
+    /// The search in the head of a dialog: at least, and at most.
+    pub const SEARCH: [f32; 2] = [200.0, 360.0];
     /// The field of a number.
     pub const NUMBER: f32 = 96.0;
     /// A few sentences, so that no line of them is too long to read.

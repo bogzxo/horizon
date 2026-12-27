@@ -523,7 +523,6 @@ pub fn in_part(group: &str, part: &str) -> bool {
 pub struct SettingsTexts {
     pub title: String,
     pub search_placeholder: String,
-    pub search_placeholder_common: String,
     pub commonly_used: String,
     pub filter_common: String,
     pub reset_to_default: String,
@@ -540,8 +539,11 @@ pub struct SettingsTexts {
     pub filter: String,
     pub filter_tooltip: String,
     pub filter_modified: String,
-    pub chip_modified: String,
-    pub chip_all: String,
+    /// How many settings a section has, and how many of them aren't as they come.
+    pub section_one: String,
+    pub section_many: String,
+    pub differs_one: String,
+    pub differs_many: String,
     pub filter_id: String,
     pub filter_section: String,
     pub clear_tooltip: String,
@@ -580,8 +582,7 @@ impl Default for SettingsTexts {
         let s = |text: &str| text.to_owned();
         Self {
             title: s("Settings"),
-            search_placeholder: s("Search settings (@modified, @id:, @section:)"),
-            search_placeholder_common: s("Search settings (@common, @modified, @id:, @section:)"),
+            search_placeholder: s("Search the settings"),
             commonly_used: s("Commonly used"),
             filter_common: s("Commonly used settings"),
             reset_to_default: s(RESET_TO_DEFAULT),
@@ -598,8 +599,10 @@ impl Default for SettingsTexts {
             filter: s("Filter"),
             filter_tooltip: s("Filter settings"),
             filter_modified: s("Modified settings"),
-            chip_modified: s("Modified {count}"),
-            chip_all: s("All"),
+            section_one: s("{count} setting"),
+            section_many: s("{count} settings"),
+            differs_one: s("{count} of {total} differs from the default"),
+            differs_many: s("{count} of {total} differ from the default"),
             filter_id: s("Setting by ID"),
             filter_section: s("Settings in a section"),
             clear_tooltip: s("Clear the search"),
@@ -646,6 +649,15 @@ impl SettingsTexts {
     pub fn counted(one: &str, many: &str, count: usize, filled: &[(&str, &str)]) -> String {
         let text = Self::fill(if count == 1 { one } else { many }, filled);
         Self::fill(&text, &[("count", &count.to_string())])
+    }
+
+    /// What the head of a section says of its `total` settings, of which `changed` aren't as they come.
+    pub fn section(&self, changed: usize, total: usize) -> String {
+        if changed == 0 {
+            return Self::counted(&self.section_one, &self.section_many, total, &[]);
+        }
+        let filled = [("total", &*total.to_string())];
+        Self::counted(&self.differs_one, &self.differs_many, changed, &filled)
     }
 
     /// How many a search found, "3 settings found".

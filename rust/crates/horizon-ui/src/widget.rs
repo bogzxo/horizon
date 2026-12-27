@@ -517,7 +517,8 @@ impl EventCtx {
         std::mem::take(&mut self.actions)
     }
 
-    pub(crate) fn consumed(&self) -> bool {
+    /// Whether the event has been taken, so that nothing else gets it.
+    pub fn consumed(&self) -> bool {
         self.consumed
     }
 

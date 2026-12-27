@@ -1820,7 +1820,8 @@ impl TextBox {
         let target = 0;
         self.move_caret(target, self.mods.shift);
     }
-    fn move_end(&mut self) {
+    /// The caret stands behind the text, with nothing selected.
+    pub(crate) fn move_end(&mut self) {
         let target = self.len();
         self.move_caret(target, self.mods.shift);
     }

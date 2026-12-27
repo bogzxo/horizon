@@ -43,6 +43,7 @@ mod reference_windows;
 mod rich_text_contracts;
 mod script_screen_contracts;
 mod scripted_assets;
+mod settings_around;
 mod settings_localization;
 mod skin_pack;
 mod skin_pack_reference;

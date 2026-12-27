@@ -93,6 +93,50 @@ fn a_body_that_takes_all_the_room_stays_under_the_header() {
 }
 
 #[test]
+fn contents_with_a_head_of_their_own_fill_the_card_and_are_moved_by_it() {
+    let mut ui = Ui::new();
+    let mut windows = WindowStack::new();
+    let window = ui.add(
+        FloatingWindow::new("Settings")
+            .with_size(WindowSize::Medium)
+            .with_fixed_height(500.0)
+            .with_own_head()
+            .with_resizable(vec2(300.0, 200.0)),
+    );
+    let fill = Style {
+        anchor: Origin::TopLeft,
+        pivot: Some(Origin::TopLeft),
+        fill: Fill::Both,
+        ..Style::default()
+    };
+    ui.set_style(window, fill);
+    let body = ui.add_child(window, Greedy);
+    ui.set_style(body, fill);
+    windows.open(&mut ui, window);
+    settle(&mut ui, &mut windows);
+    let card = |ui: &Ui| ui.get::<FloatingWindow>(window).unwrap().card(SCREEN);
+    let was = card(&ui);
+    assert_eq!(ui.bounds(body), Some(was));
+
+    // The window has no cross there, so a press on that place is for the contents.
+    frame(&mut ui, &click(vec2(was.right() - 24.0, was.y + 22.0)));
+    settle(&mut ui, &mut windows);
+    assert_eq!(windows.top(&ui), Some(window));
+
+    let (from, to) = (was.min() + vec2(200.0, 20.0), was.min() + vec2(240.0, 50.0));
+    let at = |phase, place| [InputEvent::Pointer(Pointer::mouse(phase, place, MouseButton::Left))];
+    frame(&mut ui, &at(Phase::Down, from));
+    frame(&mut ui, &at(Phase::Move, to));
+    frame(&mut ui, &at(Phase::Up, to));
+    settle(&mut ui, &mut windows);
+    assert_eq!(card(&ui), was.translate(vec2(40.0, 30.0)));
+
+    frame(&mut ui, &[key(Key::Escape)]);
+    settle(&mut ui, &mut windows);
+    assert_eq!(windows.top(&ui), None);
+}
+
+#[test]
 fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
     let mut ui = Ui::new();
     let mut windows = WindowStack::new();

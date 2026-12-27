@@ -18,6 +18,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **`ArtPicker` shows `lists::Card`s** in place of `ArtEntry`. `set_entries`, `entries` and `filtered_indices` are `set_cards`, `cards` and `shown`, and `selected_entry` is `chosen`. The arrow keys choose as they go, said with `Action::Changed`.
 - **`TextBox::search(hint)`** is a field to search in, in place of `with_clear_on_escape`.
 - **`PtyTerminalProcess::spawn`, `TerminalWidget::spawn_process` and `LanguageServer::start` return at once** and give no `Result` any more, since a thread of their own starts the program. A terminal whose program can't be started says so on its screen, with `ACTION_TRANSPORT_ERROR`, and ends with `host::NOT_STARTED`. A language server says it with `failure()`.
+- `SettingsTexts` lost the words of the two filters above the list, which are gone. `differs_one`, `differs_many`, `section_one` and `section_many` are what the head of a section says.
 - The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
 
 ### New
@@ -50,6 +51,9 @@ What a game or a program has to change when it takes a new version of the engine
 - **The tabs of a `TabStrip` can look another way.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. `look::tabs` has one for files, one for words and the usual one. A `TabItem` can say that something in it isn't saved.
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
 - **A program for a terminal can be worked out on the thread that starts it.** `spawn_by` and `spawn_process_by` take a function in place of a `TerminalProcessConfig`, which may look for the program and write files.
+- **`settings::SettingsPage` can be a window of its own.** It has a head with whom the settings are for (`set_scopes`), a foot that says whether they are kept (`set_foot`, `say_in_foot`), and links below its sections. Each section says how many of its settings differ from the default. A row can have buttons and a mark behind its name, and `order_parts` says which part stands first.
+- **`shortcuts::ShortcutsPage`** shows which keys a program's commands have, where they count and whose they are. It finds a command by its keys, takes new ones as they are pressed, and asks before they are taken from another command. What is wanted comes out of `take_events`, and the program keeps it.
+- `FloatingWindow::with_own_head` leaves the whole card to its contents, for a page that has a head of its own.
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.

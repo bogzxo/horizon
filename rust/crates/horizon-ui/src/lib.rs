@@ -67,6 +67,7 @@ pub mod prelude;
 pub mod recalled;
 pub mod rich_text;
 pub mod settings;
+pub mod shortcuts;
 pub mod skin;
 pub mod snippets;
 pub mod time_graph;
