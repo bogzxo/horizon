@@ -583,7 +583,9 @@ mod tests {
         let depths = depths(cuts);
         let at = |x: f32| depths[cuts.iter().position(|cut| cut.at.x >= 100.0 + x).unwrap()];
         assert!(at(5.0) == 1.0 && at(20.0) == 1.0 && (0.4..0.9).contains(&at(11.5)), "{} {} {}", at(5.0), at(11.5), at(20.0));
-        assert!(depths.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.35), "{depths:?}");
+        // The rock under it never goes up again, and nowhere it has a step that the water hasn't.
+        let bed: Vec<f32> = cuts.iter().zip(&depths).map(|(cut, deep)| cut.at.y - deep).collect();
+        assert!(bed.windows(2).all(|pair| (-1.0e-3..0.75).contains(&(pair[0] - pair[1]))), "{bed:?}");
     }
 
     #[test]
