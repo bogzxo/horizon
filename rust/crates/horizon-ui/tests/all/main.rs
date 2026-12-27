@@ -5,6 +5,7 @@
 //! goes) belongs into a file beside this folder, which is a program of its own.
 
 mod button_icons;
+mod chat_list;
 mod chooser_interaction;
 mod column_selection;
 mod completion_popup;
