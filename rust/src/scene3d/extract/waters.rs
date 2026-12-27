@@ -65,7 +65,9 @@ impl Seen {
             let known = rivers.iter().position(|old| old.entity == basin.entity && old.river == *river).map(|at| rivers.swap_remove(at));
             let mut known = known.unwrap_or_else(|| Drawn::new(basin.entity, river));
             let water = flowing(world, basin, &known.cuts);
-            known.foam = water.as_ref().map_or(0.0, |water| water.foam);
+            // Water that falls as a smooth sheet throws up no more than that.
+            let calm = known.cuts.first().map_or(1.0, |cut| cut.turbulence.min(1.0));
+            known.foam = water.as_ref().map_or(0.0, |water| water.foam) * calm;
             self.out.extend(water);
             self.rivers.push(known);
         }

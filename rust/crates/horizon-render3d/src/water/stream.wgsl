@@ -19,7 +19,7 @@ fn vs_river(@builtin(vertex_index) index: u32, @builtin(instance_index) number: 
     let aside = bank * cut.half;
     var place = w.place + cut.middle + vec3<f32>(-cut.along.y * aside, 0.0, cut.along.x * aside);
     let rises = textureSampleLevel(wave_tables, around_and_around, standing_place(cut.gone, aside), w.table, 0.0).y / max(w.highest, 1.0e-3);
-    place.y += clamp(rises, -1.0, 1.0) * ROUGH * cut.white * (1.0 - bank * bank);
+    place.y += clamp(rises, -1.0, 1.0) * ROUGH * (1.0 + ROUGHER * (w.turbulence - 1.0)) * cut.white * (1.0 - bank * bank);
     var out: Drawn;
     out.at = view.view_proj * vec4<f32>(place, 1.0);
     out.mark = ((number << 13u) | piece) + 1u;

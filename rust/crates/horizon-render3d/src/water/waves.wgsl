@@ -20,7 +20,7 @@ struct Water {
     lengths: vec2<f32>, strengths: vec2<f32>,      // of the two layers of ripples: metres after which they repeat
     drifts: vec4<f32>,                   // how far each of them has gone, in its own lengths. Of a river see `turns` in river.rs
     table: u32, flags: u32, highest: f32, slope: f32,       // the layer, and what is usual for a slope in it
-    first: u32, cuts: u32, passed: f32, pad: u32,           // of a river its cuts in `river_cuts`, and the seconds since the last frame
+    first: u32, cuts: u32, passed: f32, turbulence: f32,    // of a river its cuts in `river_cuts`, the seconds since the last frame, and how wild it is
 }
 /// `below` is 1 more than the number of the water that the eye may be in, or 0, and `over` how high its surface at rest is over the eye.
 /// `rings_middle` is the middle of the square with the rings from the camera, and `rings_eye` where the camera is in their texture.

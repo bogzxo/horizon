@@ -131,7 +131,7 @@ struct GpuWater {
     first: u32,
     cuts: u32,
     passed: f32,
-    pad: u32,
+    turbulence: f32,
 }
 
 #[repr(C)]
@@ -400,6 +400,8 @@ fn gpu_river(water: &Water, river: &[Stretch], eye: Vec3, ripples: [f32; 2], fir
         first,
         cuts: river.len() as u32,
         passed: time[1] as f32,
+        // It is the same all along a river.
+        turbulence: river.first().map_or(1.0, |cut| cut.turbulence),
         ..gpu_water(water, eye, RIPPLES)
     }
 }
@@ -440,7 +442,7 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
         first: 0,
         cuts: 0,
         passed: 0.0,
-        pad: 0,
+        turbulence: 1.0,
     }
 }
 

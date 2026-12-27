@@ -657,7 +657,7 @@ fn stream(from: f32, cuts: usize, speed: f32, slope: impl Fn(f32) -> f32) -> Wat
         let slope = slope(x);
         fallen = (fallen + (-slope - 0.07).max(0.0)) * 0.8;
         level += if number > 0 { slope } else { 0.0 };
-        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0, fallen }
+        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0, fallen, turbulence: 1.0 }
     };
     let river: Vec<Stretch> = (0..cuts).map(cut).collect();
     let lowest = river[cuts - 1].middle.y;
@@ -721,6 +721,33 @@ fn a_river_flows_and_is_white_where_it_is_steep() {
         // Calm water under a sky that is grey all over looks the same everywhere, so it is the foam that is seen to move.
         assert!(moved > 500, "{}: it stands still", rig.name);
         assert!(steep > 1.5 * calm, "{}: no foam where it goes down", rig.name);
+    });
+}
+
+/// The wilder a river is the more of it is white. The sum of the usual one is printed, so that shaders in `HORIZON_TRIAL_SHADERS` can be
+/// compared with those of the program.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wild_river_is_white_and_a_smooth_one_is_not() {
+    Rig::each(module_path!(), "a_wild_river_is_white_and_a_smooth_one_is_not", |rig| {
+        let shots = [0.0, 1.0, 3.0].map(|turbulence| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 11.0, 6.0), Vec3::new(0.0, -0.5, 0.0)), 0.1, 3.0);
+            let mut water = stream(-6.0, 13, 1.2, |x| if x > 0.5 && x < 3.5 { -0.25 } else { -0.02 });
+            water.river = water.river.map(|river| river.iter().map(|cut| Stretch { turbulence, ..*cut }).collect());
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            stage.world.seconds = 5.0;
+            stage.frame = 63;
+            let (hdr, depth) = (stage.shoot(&rig).hdr, surface(&rig, &stage));
+            let mut all: Vec<_> = hdr.iter().zip(&depth).filter(|(_, depth)| **depth > 0.0).map(|(light, _)| light.y).collect();
+            let sum = all.iter().fold(0_u64, |sum, light| sum.wrapping_mul(31).wrapping_add(u64::from(light.to_bits())));
+            all.sort_by(f32::total_cmp);
+            let usual = all[all.len() / 4];
+            (all.iter().filter(|light| **light > 1.5 * usual).count() as f32 / all.len() as f32, sum)
+        });
+        let [(smooth, _), (usual, sum), (wild, _)] = shots;
+        println!("{}: {smooth:.3}, {usual:.3} and {wild:.3} of it are white, and the sum of the usual one is {sum:016x}", rig.name);
+        assert!(smooth < 0.01 && usual > smooth + 0.02 && wild > 1.3 * usual, "{}: {smooth} {usual} {wild}", rig.name);
     });
 }
 

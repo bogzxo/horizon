@@ -43,14 +43,17 @@ pub struct GpuCut {
 }
 
 /// How much of the water is white where it goes down so steeply, or so fast by itself. A meadow has brooks that go down 2 cm on a
-/// metre, and rapids begin at about 8. A fall begins clear at its top, and takes air in on its way down.
+/// metre, and rapids begin at about 8. A fall begins clear at its top, and takes air in on its way down. Wild water breaks as if it went
+/// down so much more, and as if it had so much more of the force that is in its speed.
 fn breaks(cut: &Stretch) -> f32 {
     let between = |value: f32, from: f32, to: f32| {
         let part = ((value - from) / (to - from)).clamp(0.0, 1.0);
         part * part * (3.0 - 2.0 * part)
     };
-    let has_air = 1.0 - (-cut.fallen / CLEAR_FALL).exp();
-    (between(-cut.slope, 0.07, 0.4) * has_air).max(0.8 * between(cut.runs().abs(), 1.6, 4.5) * has_air.max(1.0 - between(-cut.slope, 0.07, 0.4)))
+    let has_air = 1.0 - (-cut.fallen * cut.turbulence / CLEAR_FALL).exp();
+    let steep = between(-cut.slope * cut.turbulence, 0.07, 0.4);
+    let fast = between(cut.runs().abs() * cut.turbulence.sqrt(), 1.6, 4.5);
+    (steep * has_air).max(0.8 * fast * has_air.max(1.0 - steep))
 }
 
 /// What the shaders know of each cut. Foam goes with the water, so there is some behind each steep piece.
@@ -180,7 +183,7 @@ mod tests {
             level += slope(number);
             let own = if number == 0 { own[0] } else if number + 1 == cuts { own[1] } else { 1.0 };
             let middle = Vec3::new(number as f32, level, 0.0);
-            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0 }
+            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0, turbulence: 1.0 }
         };
         (0..cuts).map(cut).collect()
     }
@@ -196,6 +199,19 @@ mod tests {
         assert!(white[..10].iter().all(|white| *white < 0.01), "{white:?}");
         assert!((0.1..0.4).contains(&white[10]) && white[11] > 0.95 && white[13] > 0.2 && white[13] < 0.6 && white[25] < 0.01, "{white:?}");
         assert!(white[11..].windows(2).all(|pair| pair[1] <= pair[0]), "{white:?}");
+    }
+
+    #[test]
+    fn wild_water_breaks_sooner_and_a_smooth_sheet_never() {
+        let white = |turbulence: f32| {
+            let mut river = river(30, [1.0; 2], |number| if (10..14).contains(&number) { -0.18 } else { -0.03 });
+            river.iter_mut().for_each(|cut| (cut.turbulence, cut.fallen) = (turbulence, 0.3));
+            cuts_of(&river, Vec3::ZERO).map(|cut| cut.white).collect::<Vec<_>>()
+        };
+        let [smooth, usual, wild] = [0.0, 1.0, 3.0].map(white);
+        assert!(smooth.iter().all(|white| *white == 0.0), "{smooth:?}");
+        assert!(usual[5] < 0.01 && (0.05..0.4).contains(&usual[11]) && wild[11] > 0.9 && wild[5] > 0.0, "{usual:?} {wild:?}");
+        assert!(usual.iter().zip(&wild).all(|(usual, wild)| wild >= usual));
     }
 
     /// The strands of a fall came back every 3.2 seconds, and in a film of five one saw it go round.

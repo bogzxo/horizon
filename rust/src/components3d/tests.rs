@@ -422,6 +422,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         River3D {
             depth: 0.8,
             speed: 1.2,
+            turbulence: 2.5,
             rise: 0.4,
             visibility: 2.0,
             color: Color::rgba(0.1, 0.2, 0.3, 0.5),

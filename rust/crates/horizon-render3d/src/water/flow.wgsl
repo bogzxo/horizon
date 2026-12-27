@@ -13,6 +13,9 @@ fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {
     return textureSampleLevel(wave_tables, around_and_around, place / metres, w.table + 1u, log2(max(wide * POINTS / metres, 1.0)));
 }
 
+/// White water is torn already, so what makes a river wilder does less there.
+fn torn_by(w: Water) -> f32 { return min(w.turbulence, 1.4); }
+
 /// The river counterpart of `slope_at` in water.wgsl, without rings and rain.
 fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     var s: Slope;
@@ -21,7 +24,7 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
     // How steep ripples usually are. Still water has some from the air, and fast water many.
     let fast = abs(r.fast);
-    let steep = (0.025 + 0.05 * min(fast, 2.5) + 0.22 * r.white) / max(w.slope, 1.0e-4);
+    let steep = ((0.025 + 0.05 * min(fast, 2.5)) * w.turbulence + 0.22 * r.white * torn_by(w)) / max(w.slope, 1.0e-4);
     var by = vec2<f32>(0.0);
     var lost = 0.0;
     var evens = 0.0;
@@ -45,7 +48,7 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     s.foam /= max(w.slope, 1.0e-4) * sqrt(evens);
     // What the ground does to the surface stands still.
     let stands = table_at(w, standing_place(r.gone, r.aside) * w.metres, w.metres, wide * w.metres / 2.0);
-    let stiff = (0.045 * min(fast, 2.5) + 0.2 * r.white) / max(w.slope, 1.0e-4);
+    let stiff = (0.045 * min(fast, 2.5) * w.turbulence + 0.2 * r.white * torn_by(w)) / max(w.slope, 1.0e-4);
     by += stands.xy * stiff;
     s.spread = lost * steep * steep + max(stands.z - dot(stands.xy, stands.xy), 0.0) * stiff * stiff;
     s.bend += stands.w * stiff;
@@ -92,8 +95,8 @@ fn sheet_at(w: Water, r: Reach, wide: f32) -> Sheet {
     s.white = r.white * smoothstep(0.28, 0.74, thick + 0.1 * r.white);
     // Light gets lost between the strands, and comes back from where they are thick.
     s.tone = mix(0.42, 1.0, smoothstep(0.25, 1.05, thick));
-    s.by = vec2<f32>(0.2 * leans.y, 0.5 * leans.x) / max(w.slope, 1.0e-4);
-    s.whole = smoothstep(0.0, 0.35, r.rest + 0.3 * (thick - 0.5));
+    s.by = vec2<f32>(0.2 * leans.y, 0.5 * leans.x) * torn_by(w) / max(w.slope, 1.0e-4);
+    s.whole = smoothstep(0.0, 0.35, r.rest + 0.3 * torn_by(w) * (thick - 0.5));
     return s;
 }
 
@@ -105,18 +108,18 @@ fn eddies_at(w: Water, r: Reach, metres: f32, wide: f32) -> vec2<f32> {
 
 /// How much a river washes against its bank and against stones, from 0 to 1. A calm one does nowhere, and others here and there.
 fn washes_at(w: Water, r: Reach, wide: f32) -> f32 {
-    return mix(1.0, smoothstep(1.1, 2.2, abs(r.fast) + 0.9 * eddies_at(w, r, 4.3, wide).x), r.own);
+    return mix(1.0, smoothstep(1.1, 2.2, (abs(r.fast) + 0.9 * eddies_at(w, r, 4.3, wide).x) * w.turbulence), r.own);
 }
 
 /// How white the water is that comes from upstream, where it has met something that stands out of it. Four looks at the depth of
 /// the frame, which eddies move to and fro, so that the foam frays out. What isn't in view leaves none.
 fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     let fast = abs(r.fast);
-    if fast < 0.25 { return 0.0; }
+    if fast * w.turbulence < 0.25 { return 0.0; }
     let way = vec3<f32>(r.along.x, r.slope, r.along.y) * sign(r.fast);
     let aside = vec3<f32>(-r.along.y, 0.0, r.along.x);
     let step = 0.3 * clamp(fast, 0.5, 2.5);
-    let eddies = eddies_at(w, r, 1.3, wide);
+    let eddies = eddies_at(w, r, 1.3, wide) * torn_by(w);
     var most = 0.0;
     for (var i = 0u; i < 4u; i++) {
         // The first look goes a little the other way, where the water heaps up before the thing.
@@ -134,7 +137,7 @@ fn wake_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
         if distance(thing.xz, at.xz) > 0.3 + 0.1 * abs(far) || thing.y > at.y + 1.5 { continue; }
         most = max(most, 1.0 - max(far, 0.0) / (4.0 * step));
     }
-    return most * smoothstep(0.25, 1.2, fast);
+    return most * smoothstep(0.25, 1.2, fast * w.turbulence);
 }
 
 /// The most metres a second that foam is carried along with. Below a fall the water slows down so much within a few metres that a pattern

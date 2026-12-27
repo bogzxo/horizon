@@ -51,3 +51,5 @@ fn reach_of(w: Water, cut: u32, p: vec3<f32>) -> Reach {
 fn standing_place(gone: f32, aside: f32) -> vec2<f32> { return vec2<f32>(gone / 2.3, aside / 1.9) + 0.37; }
 /// Metres that foaming water rises over its level and sinks below it.
 const ROUGH = 0.09;
+/// How much higher that is where the water is wild, for each 1 of `turbulence` over that of a usual brook.
+const ROUGHER = 0.4;

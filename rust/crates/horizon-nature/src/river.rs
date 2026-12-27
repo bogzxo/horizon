@@ -18,6 +18,9 @@ pub struct River3D {
     pub depth: f32,
     /// Metres a second in the middle, where it is as wide as the `width` of the path. Where it is narrow it flows faster.
     pub speed: f32,
+    /// How wild its water is. 1 is a usual brook, 0 a smooth sheet without ripples, and 3 white water that breaks where it hardly
+    /// goes down.
+    pub turbulence: f32,
     /// Metres by which it is higher after minutes of the strongest rain.
     pub rise: f32,
     /// Metres one can see into it.
@@ -37,6 +40,7 @@ impl Default for River3D {
         Self {
             depth: 1.0,
             speed: 1.0,
+            turbulence: 1.0,
             rise: 0.0,
             visibility: 3.0,
             color: Color::rgba(0.19, 0.44, 0.41, 1.0),
@@ -59,6 +63,10 @@ impl Component for River3D {
     }
 }
 
+/// The most that the `turbulence` of a river counts for.
+pub const WILDEST: f32 = 3.0;
+/// How far wild water pushes what floats to the side, as a share of its speed for each 1 of `turbulence` over that of a usual brook.
+const SWAYS: f32 = 0.2;
 /// Metres along a river that ends in a lake over which it comes to rest, and over which its surface goes down to that of the lake.
 const RESTS: f32 = 3.0;
 const SINKS: f32 = 20.0;
@@ -309,6 +317,8 @@ pub struct Stretch {
     pub own: f32,
     /// Metres that the water has fallen and that are still in its speed.
     pub fallen: f32,
+    /// How wild it is, from 0 over 1 for a usual brook to [`WILDEST`].
+    pub turbulence: f32,
 }
 
 impl Stretch {
@@ -369,6 +379,7 @@ pub struct River {
     /// Metres down from the surface at rest.
     pub depth: f32,
     speed: f32,
+    turbulence: f32,
     /// Metres by which it is higher than at rest now.
     risen: f32,
     /// Whether it comes out of a lake, and whether it ends in one.
@@ -393,7 +404,8 @@ impl River {
         let course = known.or_else(|| Course::of(path, place).map(Arc::new))?;
         // Whole millimetres, so that what lies in it is woken by a few of them and not in every tick.
         let risen = (rise.max(0.0) * rained * 1_000.0).round() * 0.001;
-        Some(Self { course, depth, speed: water.speed, risen, mouths: [false; 2] })
+        let turbulence = if water.turbulence.is_finite() { water.turbulence.clamp(0.0, WILDEST) } else { 1.0 };
+        Some(Self { course, depth, speed: water.speed, turbulence, risen, mouths: [false; 2] })
     }
 
     /// Where it would have to meet a lake to flow into it, at its beginning and at its end.
@@ -419,7 +431,15 @@ impl River {
         // What it has fallen makes it faster along its surface, as it does a stone.
         let fast = if even > 0.0 { (even * even + 2.0 * PULL * spot.fallen).sqrt() } else { even };
         let speed = fast / Vec2::new(1.0, spot.along.y).length() * (1.0 - spot.across * spot.across) * self.before_mouths(spot.gone, RESTS);
-        (level, spot.along * speed)
+        let mut flow = spot.along * speed;
+        // Water wilder than usual goes from side to side on its way. The places where it turns stay where they are, as behind stones, so
+        // every machine has the same without telling the others.
+        let sways = SWAYS * (self.turbulence - 1.0).max(0.0) * speed;
+        if sways != 0.0 {
+            let turn = (spot.gone * 1.7 + 2.0 * (spot.gone * 0.43).sin()).sin();
+            flow += Vec3::new(-spot.along.z, 0.0, spot.along.x) * sways * turn;
+        }
+        (level, flow)
     }
 
     /// All of its cuts from the beginning to the end, as [`flows`](Self::flows) has them.
@@ -438,6 +458,7 @@ impl River {
                 gone: cut.gone,
                 own: self.before_mouths(cut.gone, RESTS),
                 fallen: spot.fallen,
+                turbulence: self.turbulence,
             }
         })
     }
@@ -527,6 +548,27 @@ mod tests {
             let found = course.at(cut.at).unwrap();
             let same = [(found.level, middle.level), (found.share, middle.share), (found.gone, middle.gone), (found.across, 0.0)];
             assert!(same.iter().all(|(a, b)| (a - b).abs() < 1.0e-2), "{found:?} {middle:?}");
+        }
+    }
+
+    /// Wild water pushes what floats from side to side, and is as high and as fast as before. A usual brook and a calm one flow straight.
+    #[test]
+    fn wild_water_sways_what_floats() {
+        let flows = |turbulence: f32| {
+            let (path, water) = brook();
+            let world = land((path, River3D { turbulence, ..water }));
+            let river = river(&world);
+            assert!(river.stretches().all(|cut| (0.0..=WILDEST).contains(&cut.turbulence)));
+            river.course.middles().map(|spot| (spot.along, river.flows(&spot))).collect::<Vec<_>>()
+        };
+        let usual = flows(1.0);
+        assert!(usual == flows(0.0) && usual == flows(f32::NAN) && flows(3.0) == flows(80.0));
+        let aside = |all: &[(Vec3, (f32, Vec3))]| all.iter().map(|(along, (_, flow))| along.x * flow.z - along.z * flow.x).collect::<Vec<_>>();
+        let (straight, sways) = (aside(&usual), aside(&flows(3.0)));
+        assert!(straight.iter().all(|metres| metres.abs() < 1.0e-5), "{straight:?}");
+        assert!(sways.iter().any(|metres| *metres > 0.2) && sways.iter().any(|metres| *metres < -0.2), "{sways:?}");
+        for ((along, (level, flow)), (_, (wild_level, wild))) in usual.iter().zip(flows(3.0)) {
+            assert!(*level == wild_level && (flow.dot(*along) - wild.dot(*along)).abs() < 1.0e-4);
         }
     }
 
