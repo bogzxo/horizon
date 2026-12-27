@@ -134,6 +134,14 @@ impl Pace {
         self.faces.each_ref().map(Lately::usual)
     }
 
+    /// Milliseconds that a frame takes with so many faces, and those that it may take.
+    #[cfg(test)]
+    pub fn takes(&self, faces: u32) -> [f32; 2] {
+        let [busy, face] = [&self.others, &self.faces].map(|both| both.each_ref().map(|lately| lately.usual().unwrap_or(0.0)));
+        let whole = [0, 1].map(|at| busy[at] + face[at] * faces as f32);
+        [whole[0].max(whole[1]), self.whole(busy[0].max(busy[1]))]
+    }
+
     /// Milliseconds that a frame may fill whose other work takes so many, until the refresh that it reaches anyway. Without a display that
     /// holds the program back, and with one so fast that waiting for its next refresh takes no longer, it is what the faces may add.
     fn whole(&self, busy: f32) -> f32 {

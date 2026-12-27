@@ -2263,39 +2263,55 @@ mod tests {
         #[test]
         #[ignore = "needs a GPU"]
         fn the_light_of_a_new_scene_is_found_in_the_time_there_is() {
-            let mut rig = Rig::new(1);
-            rig.world.environment.gi_mode = crate::GiMode::Probes as u32;
-            rig.world.light_probes = vec![crate::LightProbeVolume {
-                entity: 1,
-                position: Vec3::Y,
-                rotation: glam::Quat::IDENTITY,
-                half_extent: Vec3::splat(2.0),
-                spacing: 1.0,
-                blend: 0.25,
-                priority: 0,
-            }];
-            let (mut frames, mut most, mut over) = (0, 0, 0);
-            for frame in 0..5_000 {
-                rig.render.expect_time(crate::FrameTime { more_ms: 3.5, ..Default::default() });
-                let costs = rig.render.scene.as_ref().map(|(_, passes)| passes.gi.pace.costs());
-                rig.world.epoch += 1;
-                rig.draw();
-                let stats = rig.render.stats();
-                if frame > 0 && stats.light_probe_faces > 0 {
-                    let slowest = costs.unwrap().into_iter().flatten().fold(0.0, f32::max);
-                    over += u32::from(stats.light_probe_faces > 1 && stats.light_probe_faces as f32 * slowest > 3.6);
-                    (frames, most) = (frames + 1, most.max(stats.light_probe_faces));
+            // Without a display that holds the program back, and with one of 60 images a second.
+            let [without, with] = [0.0, 1e3 / 60.0].map(|refresh_ms| {
+                let mut rig = Rig::new(1);
+                rig.world.environment.gi_mode = crate::GiMode::Probes as u32;
+                rig.world.light_probes = vec![crate::LightProbeVolume {
+                    entity: 1,
+                    position: Vec3::Y,
+                    rotation: glam::Quat::IDENTITY,
+                    half_extent: Vec3::splat(2.0),
+                    spacing: 1.0,
+                    blend: 0.25,
+                    priority: 0,
+                }];
+                let (mut frames, mut faces, mut over, mut missed, mut busy_ms) = (0, 0, 0, 0, 0.0);
+                for frame in 0..5_000 {
+                    rig.render.expect_time(crate::FrameTime { more_ms: 3.5, refresh_ms, busy_ms });
+                    rig.world.epoch += 1;
+                    let since = std::time::Instant::now();
+                    let mut encoder = rig.device.device.create_command_encoder(&Default::default());
+                    rig.render.prepare(&rig.world);
+                    rig.render.encode(&mut encoder, &rig.world, &mut rig.layers);
+                    rig.device.queue.submit([encoder.finish()]);
+                    busy_ms = since.elapsed().as_secs_f32() * 1e3;
+                    rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    let waited_ms = since.elapsed().as_secs_f32() * 1e3 - busy_ms;
+                    let stats = rig.render.stats();
+                    if frame > 0 && stats.light_probe_faces > 0 {
+                        let (_, passes) = rig.render.scene.as_ref().unwrap();
+                        let [takes, may] = passes.gi.pace.takes(stats.light_probe_faces);
+                        // What a face takes was measured once more since it was decided how many there are.
+                        over += u32::from(stats.light_probe_faces > 1 && takes > may * 1.2);
+                        missed += u32::from(refresh_ms > 0.0 && busy_ms.max(waited_ms) > refresh_ms);
+                        (frames, faces) = (frames + 1, faces + stats.light_probe_faces);
+                    }
+                    if frame > 60 && stats.light_probes > 0 && stats.light_probes_left == 0 {
+                        break;
+                    }
                 }
-                if frame > 60 && stats.light_probes > 0 && stats.light_probes_left == 0 {
-                    break;
-                }
-            }
-            let (_, passes) = rig.render.scene.as_ref().unwrap();
-            let costs = passes.gi.pace.costs();
-            println!("{frames} frames with at most {most} faces, {over} of them over their time, {costs:?} ms a face");
-            assert_eq!((rig.render.stats().light_probes_left, over), (0, 0));
-            assert!(frames > 0 && costs[0].is_some());
-            assert!(costs[1].is_some_and(|ms| ms > 0.0) || !rig.render.gpu.caps.timestamps, "the GPU never told what a face takes");
+                let (_, passes) = rig.render.scene.as_ref().unwrap();
+                let costs = passes.gi.pace.costs();
+                println!("refresh {refresh_ms:.1} ms, {faces} faces in {frames} frames, {over} over their time, {missed} too late, {costs:?} ms a face");
+                assert_eq!(rig.render.stats().light_probes_left, 0);
+                assert!(frames > 0 && costs[0].is_some());
+                assert!(costs[1].is_some_and(|ms| ms > 0.0) || !rig.render.gpu.caps.timestamps, "the GPU never told what a face takes");
+                // Others work on this computer too while the tests run.
+                assert!((over + missed) * 20 <= frames, "{over} and {missed} of {frames}");
+                f64::from(faces) / f64::from(frames)
+            });
+            assert!(with > without * 1.5, "{with} faces a frame with a display of 60 images a second, {without} without");
         }
 
         #[test]
