@@ -1456,7 +1456,7 @@ fn a_sound_of_the_first_step_is_heard_once_the_loading_picture_is_gone() {
 fn a_cutscene_of_the_first_step_begins_once_the_loading_picture_is_gone() {
     use crate::assets2d::{Assets2D, SceneAssets};
     use crate::content::{ContentStore, MemorySource};
-    use crate::gameplay::{GameplayHost, ScriptSource, TickInput};
+    use crate::gameplay::{GameplayHost, ScriptProject, ScriptSource, TickInput};
     use crate::input::{InputEvent, Key};
     const SCRIPT: &str = r#"behaviour Opening {
     var way: float = 0.0;
@@ -1482,6 +1482,7 @@ entity Far { position: (40, 4, 0), Camera3D camera { active: false } }";
             let jump = Key::Space;
             let input = TickInput::default().with("jump", 0.0, ctx.input.down(jump), ctx.input.pressed(jump));
             self.0.step(ctx.world, step, &input).unwrap_or_else(|fault| panic!("{fault}"));
+            assert_eq!(self.0.take_output(), "");
         }
         fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
         fn interpolates(&self) -> bool {
@@ -1492,7 +1493,8 @@ entity Far { position: (40, 4, 0), Camera3D camera { active: false } }";
         let files = [("scenes/Main.scene.hor".to_string(), SCENE.as_bytes().to_vec())];
         let source = MemorySource::from_entries(files.into_iter().collect::<std::collections::BTreeMap<_, _>>()).unwrap();
         let assets = SceneAssets::new(&Assets2D::new(Arc::new(ContentStore::new(Arc::new(source)))), "scenes/Main.scene.hor");
-        let host = GameplayHost::new(vec![ScriptSource::new("scripts/Opening.hor", SCRIPT)], Some(assets.clone()), vec![]).unwrap();
+        let scripts = vec![ScriptSource::new("scripts/Opening.hor", SCRIPT)];
+        let host = GameplayHost::for_project(ScriptProject { scripts, is_3d: true, ..Default::default() }, Some(assets.clone())).unwrap();
         let mut engine = GameEngine::new(EngineConfig::default());
         if waits {
             engine.resources.insert(StartWithRenderer3D::default());
