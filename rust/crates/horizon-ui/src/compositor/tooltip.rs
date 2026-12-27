@@ -495,7 +495,7 @@ impl UiCompositor {
         area.y += RISE * scale * (1.0 - eased);
         let fade = |c: Color| c.with_alpha(c.a * eased);
 
-        let radius = (6.0 * scale).min(area.height * 0.3);
+        let radius = (theme.radius(crate::look::corner::BUTTON) * scale).min(area.height * 0.3);
         // A skin that has a `tooltip` style paints it, the ramp and its edges, in place of the box of the theme
         let styled = self.module(shown.key.0).is_some_and(|m| {
             let styles = match (m.ui.skin(), m.ui.skin_renderer()) {
