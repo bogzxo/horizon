@@ -2308,10 +2308,11 @@ mod tests {
             }
         }
 
-        /// The host says how much time there is, and the faces tell what they take, on the GPU too.
+        /// The host says how much time there is, and the faces tell what they take, on the GPU too. It only says something about a
+        /// computer that does nothing else meanwhile. The tests of `gi::pace` see with fixed times that the number of faces is right.
         #[test]
-        #[ignore = "needs a GPU"]
-        fn the_light_of_a_new_scene_is_found_in_the_time_there_is() {
+        #[ignore = "needs a GPU, and measures"]
+        fn time_of_the_first_light_of_a_scene() {
             // Without a display that holds the program back, and with one of 60 images a second.
             let [without, with] = [0.0, 1e3 / 60.0].map(|refresh_ms| {
                 let mut rig = Rig::new(1);
@@ -2326,10 +2327,14 @@ mod tests {
                     priority: 0,
                 }];
                 let (mut frames, mut faces, mut over, mut missed, mut busy_ms) = (0, 0, 0, 0, 0.0);
+                // Of the first round, in which the time alone decides. Later there are never more than four times the usual faces, and a
+                // fast GPU draws those with any display.
+                let mut at_first = (0, 0);
                 let mut first = None;
                 for frame in 0..5_000 {
                     rig.render.expect_time(crate::FrameTime { more_ms: 3.5, refresh_ms, busy_ms });
                     rig.world.epoch += 1;
+                    let begins = rig.render.is_dark();
                     let since = std::time::Instant::now();
                     let mut encoder = rig.device.device.create_command_encoder(&Default::default());
                     rig.render.prepare(&rig.world);
@@ -2344,10 +2349,13 @@ mod tests {
                         // In its first seconds a scene may take longer.
                         let early = first.get_or_insert(since).elapsed().as_secs_f32() < 3.0;
                         let [takes, may] = passes.gi.pace.takes(stats.light_probe_faces, early);
-                        // What a face takes was measured once more since it was decided how many there are.
-                        over += u32::from(stats.light_probe_faces > 1 && takes > may * 1.2);
+                        // What a face takes was measured once more since it was decided how many there are. The usual six are always drawn.
+                        over += u32::from(stats.light_probe_faces > 6 && takes > may * 1.2);
                         missed += u32::from(refresh_ms > 0.0 && busy_ms.max(waited_ms) > refresh_ms);
                         (frames, faces) = (frames + 1, faces + stats.light_probe_faces);
+                        if begins {
+                            at_first = (at_first.0 + 1, at_first.1 + stats.light_probe_faces);
+                        }
                     }
                     if frame > 60 && stats.light_probes > 0 && stats.light_probes_left == 0 {
                         break;
@@ -2355,13 +2363,13 @@ mod tests {
                 }
                 let (_, passes) = rig.render.scene.as_ref().unwrap();
                 let costs = passes.gi.pace.costs();
-                println!("refresh {refresh_ms:.1} ms, {faces} faces in {frames} frames, {over} over their time, {missed} too late, {costs:?} ms a face");
+                println!("refresh {refresh_ms:.1} ms, {faces} faces in {frames} frames, {over} over their time, {missed} too late, {costs:?} ms a face, {at_first:?} frames and faces of the first round");
                 assert_eq!(rig.render.stats().light_probes_left, 0);
-                assert!(frames > 0 && costs[0].is_some());
+                assert!(at_first.0 > 0 && costs[0].is_some());
                 assert!(costs[1].is_some_and(|ms| ms > 0.0) || !rig.render.gpu.caps.timestamps, "the GPU never told what a face takes");
                 // Others work on this computer too while the tests run, so what a frame really took is only written down.
                 assert!(over * 20 <= frames, "{over} of {frames}");
-                f64::from(faces) / f64::from(frames)
+                f64::from(at_first.1) / f64::from(at_first.0)
             });
             assert!(with > without * 1.5, "{with} faces a frame with a display of 60 images a second, {without} without");
         }

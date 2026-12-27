@@ -64,7 +64,8 @@ impl Show {
         let first = draw(&mut engine, &mut host);
 
         let mut windows = SecondaryWindowRegistry::new();
-        windows.set_device(host.gpu.clone());
+        // As a program does it: a surface belongs to the instance that the device is of, and Vulkan refuses it on any other.
+        windows.set_graphics(host.instance.clone(), host.gpu.clone());
         let queue = SecondaryWindowQueue::new();
         // On a display that is gone.
         let gone = SecondaryWindowBounds { x: -30_000, y: 9_000, width: 900, height: 600, maximized: false };
