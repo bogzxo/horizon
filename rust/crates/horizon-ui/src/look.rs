@@ -129,6 +129,8 @@ pub mod card {
     pub const WIDTH: f32 = 136.0;
     pub const PICTURE: f32 = 92.0;
     pub const WORDS: f32 = 40.0;
+    /// The height of the words of a card that has them on it.
+    pub const CAPTION: f32 = 62.0;
     /// How much of the height of its thumbnail the icon of a file fills that has no thumbnail of its own.
     pub const SIGN: f32 = 0.5;
 }

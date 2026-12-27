@@ -15,7 +15,7 @@ use std::rc::Rc;
 mod cards;
 mod cells;
 mod lines;
-pub use cards::{Card, CardFace, CardGrid, CardLayout, paint_cover};
+pub use cards::{Card, CardFace, CardGrid, CardLayout, Poster, cover, paint_cover};
 pub use cells::CellEdit;
 pub use lines::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
 use cells::Cells;
