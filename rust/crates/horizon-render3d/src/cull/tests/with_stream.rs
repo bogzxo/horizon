@@ -256,3 +256,130 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
         }
     }
 }
+
+/// Somebody paints a plant near by when others of its kind far away have been there for long, with the little that they need. In a frame with
+/// both the shader may ask for a page on behalf of the far one, which can wait. The near one is no tower of cubes in any frame, and it
+/// comes as soon as its pages are there.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_plant_painted_near_by_is_no_tower_of_cubes() {
+    let bush = crate::raster::software::tests::bush();
+    let settings = Settings3D { threshold_px: 1.0, lod_distance: 0.0, ..Default::default() };
+    let ahead = View3D { extent: [1920, 1080], settings, ..view(camera(Vec3::ZERO, 0.0, 0.0)) };
+    let at = |i: usize, away: f32| instance(0, Vec3::new(i as f32 - 16.0, 0.0, away), Quat::IDENTITY, Vec3::ONE);
+    for Device { name, gpu } in no_features() {
+        let disk = Arc::new(Disk { after: 6, state: Default::default() });
+        let far = (0..32).map(|i| at(i, -400.0)).collect();
+        let mut rig = Rig::streaming(Device { name, gpu }, std::slice::from_ref(&bush), far, 256, disk.clone());
+        rig.adjust = Some(|uniform| uniform.flags |= VIEW_NO_OCCLUSION);
+        rig.hardware = HardwareRaster::MeshShaders;
+        let mut far = 0;
+        for _ in 0..60 {
+            disk.next_frame();
+            rig.draw(0, ahead.clone());
+            far = rig.visible().iter().map(|seen| seen.instance).collect::<BTreeSet<_>>().len();
+            if far == 32 && !rig.stream.as_ref().unwrap().0.is_waiting() {
+                break;
+            }
+        }
+        assert_eq!(far, 32, "those far away are there");
+        // Each second one stands near by from now on.
+        (0..32).step_by(2).for_each(|i| rig.world.instances[i] = at(i, -6.0));
+        let (mut first, mut near) = (None, 0);
+        for frame in 0..60 {
+            disk.next_frame();
+            let uniform = rig.draw(0, ahead.clone());
+            let seen = rig.visible();
+            let worst = coarsest(&rig, &bush, &uniform);
+            assert!(worst < 20.0, "{}: something is {worst} times too coarse in frame {frame}", rig.name);
+            let seen: BTreeSet<u32> = seen.iter().map(|seen| seen.instance).collect();
+            let count = |side: u32| seen.iter().filter(|i| **i % 2 == side).count();
+            assert_eq!(count(1), 16, "those far away stay in frame {frame}");
+            near = count(0);
+            if near > 0 {
+                first.get_or_insert(frame);
+            }
+            if near > 8 && rig.counters()[C_REQUESTS as usize] == 0 {
+                break;
+            }
+        }
+        println!("{}: near by from frame {first:?} on, {near} of them", rig.name);
+        assert!(first.is_some_and(|first| first >= 6) && near > 8, "{first:?}, {near}");
+    }
+}
+
+/// How much coarser than allowed the coarsest thing is that the shader draws of a mesh, with cubes counted four times.
+fn coarsest(rig: &Rig, mesh: &NaniteMesh, uniform: &GpuView) -> f32 {
+    let worst = rig.visible().into_iter().map(|seen| {
+        let cluster = mesh.clusters[(seen.cluster - rig.meshes[0].gpu.cluster_base) as usize];
+        let placed = &rig.world.instances[seen.instance as usize];
+        let center = Vec3::from_slice(&cluster.lod_sphere[..3]);
+        let away = (local_point(placed, uniform.camera_pos.into()) - center).length() - cluster.lod_sphere[3];
+        let loose = if cluster.layout_bits & CLUSTER_BRICKS != 0 { 4.0 } else { 1.0 };
+        loose * cluster.self_error * uniform.lod_scale / away.max(uniform.near)
+    });
+    worst.fold(0.0, f32::max)
+}
+
+/// The coarsest level of a plant is of cubes an eighth as large as it is. A plant that comes into the scene shows none of them near by.
+/// It is seen when its level is good enough where it stands, and its instances come one after the other. That is so too if it was there
+/// for a long time before anybody looked, as the kinds of a biome are that somebody has chosen and not painted yet.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_new_plant_is_seen_once_it_is_good_enough_where_it_stands() {
+    let bush = crate::raster::software::tests::bush();
+    // With a fourth of the pixels to each side and a fourth of the error it takes the same levels, and each image is read much sooner.
+    // Far away a plant would be smaller than a pixel then.
+    let ahead = |parts: u32| {
+        let settings = Settings3D { threshold_px: 1.0 / parts as f32, lod_distance: 0.0, ..Default::default() };
+        View3D { extent: [1920 / parts, 1080 / parts], settings, ..view(camera(Vec3::ZERO, 0.0, 0.0)) }
+    };
+    let at = |i: u16, away: f32| instance(0, Vec3::new(f32::from(i) - 32.0, 0.0, away), Quat::IDENTITY, Vec3::ONE);
+    let row = |away: f32| (0..64).map(|i| at(i, away)).collect::<Vec<_>>();
+    for Device { name, gpu } in no_features() {
+        // A disk that takes its time, and nothing hidden behind something else.
+        for (away, what) in [(-6.0, "near by"), (-400.0, "far away"), (-6.0, "behind the camera")] {
+            let disk = Arc::new(Disk { after: 6, state: Default::default() });
+            let gpu = Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default() };
+            let device = Device { name: name.clone(), gpu };
+            let mut rig = Rig::streaming(device, std::slice::from_ref(&bush), row(away), 256, disk.clone());
+            rig.adjust = Some(|uniform| uniform.flags |= VIEW_NO_OCCLUSION);
+            rig.hardware = HardwareRaster::MeshShaders;
+            let ahead = ahead(if what == "far away" { 1 } else { 4 });
+            if what == "behind the camera" {
+                let away = View3D { camera: camera(Vec3::ZERO, 180.0, 0.0), ..ahead.clone() };
+                for frame in 0..200 {
+                    disk.next_frame();
+                    rig.draw(0, away.clone());
+                    assert!(rig.visible().is_empty(), "nobody looks at them in frame {frame}");
+                }
+                assert!(!rig.stream.as_ref().unwrap().0.is_waiting(), "nobody waits for what isn't seen");
+            }
+            let (mut first, mut counts) = (None, vec![]);
+            for frame in 0..200 {
+                disk.next_frame();
+                let uniform = rig.draw(0, ahead.clone());
+                let seen: BTreeSet<u32> = rig.visible().iter().map(|seen| seen.instance).collect();
+                if !seen.is_empty() {
+                    first.get_or_insert(frame);
+                    let coarse = coarsest(&rig, &bush, &uniform);
+                    assert!(coarse < 10.0, "{}, {what}: something is {coarse} times too coarse in frame {frame}", rig.name);
+                }
+                counts.push(seen.len());
+                if first.is_some() && !rig.stream.as_ref().unwrap().0.is_waiting() {
+                    break;
+                }
+            }
+            println!("{}, {what}: seen from frame {first:?} on, then {counts:?}", rig.name);
+            assert!(counts.is_sorted(), "none of them goes again");
+            assert!(!rig.stream.as_ref().unwrap().0.is_waiting(), "{what}: they never come");
+            let last = *counts.last().unwrap();
+            match what {
+                "far away" => assert!(first.is_some_and(|first| first < 12) && last > 32, "{first:?}, {last}"),
+                // The disk alone takes six frames, and nobody waits for the longest time there is.
+                _ => assert!(first.is_some_and(|first| (6..60).contains(&first)) && last > 8, "{first:?}, {last}"),
+            }
+            assert!(counts.iter().any(|count| (1..last).contains(count)), "{what}: all of them at once");
+        }
+    }
+}

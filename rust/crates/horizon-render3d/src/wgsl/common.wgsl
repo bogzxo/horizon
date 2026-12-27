@@ -70,6 +70,7 @@ const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u; const CLUSTER_NEAR_FADES = 32768u;      // of layout_bits
 const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh
+const MESH_COMING_SHIFT = 26u;        // of the flags of a mesh, see `is_coming`
 const CLUSTER_ONE_SLOT = 16384u; const PLACE_SHIFT = 26u;                                  // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
@@ -94,6 +95,8 @@ fn lane(four: vec4<u32>, index: u32) -> u32 {
     return select(select(four.x, four.y, odd), select(four.z, four.w, odd), (index & 2u) != 0u);
 }
 fn to_world(m: mat3x4<f32>, p: vec3<f32>) -> vec3<f32> { return vec4<f32>(p, 1.0) * m; }
+/// Whether an instance of a new plant isn't drawn yet, from the flags of its mesh. Neighbours in the list come at different times.
+fn is_coming(instance: u32, flags: u32) -> bool { return ((instance * 0x9e3779b1u) >> 27u) < (flags >> MESH_COMING_SHIFT); }
 fn to_world_extent(m: mat3x4<f32>, e: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(abs(m[0].xyz), e), dot(abs(m[1].xyz), e), dot(abs(m[2].xyz), e));
 }
