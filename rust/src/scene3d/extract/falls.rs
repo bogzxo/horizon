@@ -147,10 +147,12 @@ pub(super) struct Falls {
 impl Falls {
     /// `falls` are those of all rivers, each with the entity of its river, its number there and how much foam that has.
     pub fn look<'a>(&mut self, falls: impl Iterator<Item = (EntityId, usize, f32, &'a Fall)>, eye: Option<Vec3>, time: f64, cut: bool, out: &mut Vec<Emitter>) {
-        let step = time - self.time;
+        let mut step = time - self.time;
         self.time = time;
         if cut || !(0.0..=1.0).contains(&step) {
             self.flows.clear();
+            // Nobody saw the seconds in between, and what fell in them would come out all at once.
+            step = 0.0;
         }
         let away = |fall: &Fall| eye.map_or(0.0, |eye| (eye - fall.foot).length());
         let mut near: Vec<_> = falls.filter(|(_, _, foam, _)| *foam > 0.0).map(|(river, number, foam, fall)| (away(fall), (river, number), foam, fall)).collect();
@@ -167,7 +169,7 @@ impl Falls {
                 self.flows.len() - 1
             });
             let flow = &mut self.flows[at];
-            flow.since += step.max(0.0);
+            flow.since += step;
             for (number, kind) in KINDS.into_iter().enumerate() {
                 let [all, none] = kind.seen();
                 let share = ((none - away) / (none - all)).clamp(0.0, 1.0);
@@ -176,7 +178,7 @@ impl Falls {
                 if rate <= 0.0 {
                     continue;
                 }
-                flow.born[number] += f64::from(rate) * step.max(0.0);
+                flow.born[number] += f64::from(rate) * step;
                 let most = thrown.rate * thrown.lifetime * (1.0 + thrown.lifetime_spread);
                 out.push(Emitter {
                     id: flow.id + number as u64,
