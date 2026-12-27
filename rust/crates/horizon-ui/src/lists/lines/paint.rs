@@ -7,13 +7,17 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_syntax::SyntaxKind;
 
-use super::{LineList, ListLine};
-use crate::look::{Face, State, Variant, control, icon, line, parts, space, text};
-use crate::rich_text::syntax_color;
+use super::{LineList, LineSign, ListLine};
+use crate::look::{
+    Face, Ink, State, Variant, control, corner, height, icon, line, parts, space, text,
+};
+use crate::theme::{READABLE_CONTRAST, composite, ensure_contrast};
 use crate::{Paint, Theme, Widget};
 
 /// How much of the accent lies behind the marked part of a line of code.
 const MARKED: f32 = 0.28;
+/// How much of its color lies behind a label.
+const LABEL: f32 = 0.2;
 
 /// The part of a long line of code that fits into `room` with its marked part, and where that part is now.
 fn near(font: &Font, code: &str, marked: &Range<usize>, room: f32) -> (String, Range<usize>) {
@@ -71,8 +75,6 @@ impl LineList {
             );
             return;
         }
-        let first = (self.scroll_y / self.high).floor().max(0.0) as usize;
-        let last = (first + (bounds.height / self.high).ceil() as usize + 1).min(self.lines.len());
         let pointer = self.pointer.filter(|_| ctx.hovered);
         let drawn = Drawn {
             font: ctx.font,
@@ -83,8 +85,8 @@ impl LineList {
             has_keyboard: ctx.focus_visible(),
         };
         ctx.canvas.clipped(bounds, |canvas| {
-            for at in first..last {
-                self.paint_line(canvas, &drawn, at);
+            for (at, place) in self.in_sight(bounds) {
+                self.paint_line(canvas, &drawn, at, place);
             }
         });
         let Some(place) = self.typed_place(bounds) else {
@@ -101,12 +103,12 @@ impl LineList {
         });
     }
 
-    fn paint_line(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, at: usize) {
+    fn paint_line(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, at: usize, place: Rect) {
         let (font, t) = (drawn.font, drawn.t);
         let line = &self.lines[at];
-        let place = self.place(drawn.bounds, at);
         if line.is_head && at > 0 {
-            parts::rule(canvas, t, drawn.bounds.x, place.y, drawn.bounds.width);
+            let y = place.y - (self.gap(at) * 0.5).round();
+            parts::rule(canvas, t, drawn.bounds.x, y, drawn.bounds.width);
         }
         let is_over = drawn.over == Some(at);
         let is_chosen = self.chosen == Some(at);
@@ -132,16 +134,23 @@ impl LineList {
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        if let Some((sign, kind)) = line.sign {
-            let ink = if kind == SyntaxKind::Name {
-                ink
-            } else {
-                syntax_color(t, kind)
-            };
-            let area = Rect::new(x, place.y, icon::USUAL, place.height);
-            parts::sign(canvas, area, sign, icon::USUAL, ink);
+        let area = Rect::new(x, place.y, icon::USUAL, place.height);
+        match line.sign {
+            Some(LineSign::Icon(sign, by)) => {
+                let ink = if by == Ink::Code(SyntaxKind::Name) {
+                    ink
+                } else {
+                    t.ink_by(by)
+                };
+                parts::sign(canvas, area, sign, icon::USUAL, ink);
+            }
+            Some(LineSign::File(kind)) => {
+                kind.paint(canvas, area, icon::USUAL, kind.color(t));
+            }
+            None => {}
         }
         let is_lit = self.is_lit(at, drawn.over, drawn.has_keyboard);
+        self.paint_labels(canvas, drawn, at, self.behind_sign(place, at, is_lit));
         let mut room = self.words(place, at, is_lit);
         if is_lit {
             self.paint_what_it_does(canvas, drawn, place, at);
@@ -163,6 +172,29 @@ impl LineList {
             }
             let end = parts::word(canvas, font, room, &line.name, text::NAME, ink);
             Self::paint_note(canvas, drawn, line, room, end);
+        }
+    }
+
+    fn paint_labels(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, at: usize, room: Rect) {
+        let t = drawn.t;
+        let mut x = room.x;
+        for ((said, by), wide) in self.lines[at]
+            .labels
+            .iter()
+            .zip(self.labels(at, room.width))
+        {
+            let color = t.ink_by(*by).with_alpha(1.0);
+            let area = Rect::new(
+                x,
+                (room.center().y - height::BADGE * 0.5).round(),
+                wide,
+                height::BADGE,
+            );
+            let ground = color.with_alpha(LABEL);
+            canvas.rounded_rect(area, t.radius(corner::FIELD), ground);
+            let ink = ensure_contrast(color, composite(ground, t.panel()), READABLE_CONTRAST);
+            parts::word_in_middle(canvas, drawn.font, area, said, text::SMALL, ink);
+            x += wide + space::NEAR;
         }
     }
 

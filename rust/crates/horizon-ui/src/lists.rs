@@ -17,7 +17,7 @@ mod cells;
 mod lines;
 pub use cards::{Card, CardFace, CardGrid, CardLayout, paint_cover};
 pub use cells::CellEdit;
-pub use lines::{LineList, LinePart, LineTool, LineValue, ListLine};
+pub use lines::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
 use cells::Cells;
 
 const ROW_H: f32 = 24.0;

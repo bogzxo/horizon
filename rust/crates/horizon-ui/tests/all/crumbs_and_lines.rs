@@ -2,12 +2,12 @@
 
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::Canvas;
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Breadcrumbs;
-use horizon_ui::lists::{LineList, LinePart, LineTool, LineValue, ListLine};
-use horizon_ui::look::Icon;
+use horizon_ui::lists::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
+use horizon_ui::look::{Family, Icon, Ink, files};
 use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Ui, Widget, WidgetId};
 
@@ -279,4 +279,140 @@ fn a_value_is_typed_where_it_stands() {
     );
     list.set_lines(Vec::new());
     assert!(!list.is_editing(), "its line is gone");
+}
+
+/// A line such as one of a branch, with the names that are at its commit.
+fn labelled(name: &str) -> ListLine {
+    let label = |said: &str| (said.to_owned(), Ink::Kind(Family::Script));
+    ListLine {
+        name: name.into(),
+        labels: vec![label("main"), label("origin/main"), label("release-0.1")],
+        ..ListLine::default()
+    }
+}
+
+/// How many plain areas are drawn, without the letters.
+fn grounds(list: &LineList, bounds: Rect) -> usize {
+    let mut canvas = Canvas::new();
+    let theme = horizon_ui::Theme::default();
+    let font = Font::ui();
+    list.paint(&mut horizon_ui::Paint {
+        canvas: &mut canvas,
+        font: &font,
+        theme: &theme,
+        bounds,
+        viewport: bounds,
+        scale: 1.0,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        enabled: true,
+    });
+    let is_plain = |line: &&String| {
+        line.starts_with("quads Quad ") && line.contains("uv: [0.0, 0.0, 0.0, 0.0]")
+    };
+    Canvas::render_snapshots([&canvas])[0]
+        .iter()
+        .filter(is_plain)
+        .count()
+}
+
+#[test]
+fn the_labels_of_a_line_give_way_to_its_name() {
+    let mut list = LineList::new("");
+    list.set_lines(vec![labelled("A gate opens with a sound")]);
+    let mut plain = LineList::new("");
+    plain.set_lines(lines(1));
+    let drawn = |wide: f32| {
+        let bounds = Rect::new(0.0, 0.0, wide, 100.0);
+        grounds(&list, bounds) - grounds(&plain, bounds)
+    };
+    let many = [600.0, 260.0, 190.0, 90.0].map(drawn);
+    assert_eq!(many, [3, 2, 1, 0]);
+}
+
+#[test]
+fn the_heads_of_a_panel_stand_apart() {
+    let head = || ListLine {
+        is_head: true,
+        opens: Some(true),
+        ..ListLine::default()
+    };
+    let mut all = vec![head()];
+    all.extend(lines(2));
+    all.push(head());
+    all.extend(lines(1));
+    let mut list = LineList::new("").with_heads_apart();
+    list.set_lines(all);
+    let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
+    let places: Vec<Rect> = list.in_sight(bounds).map(|(_, place)| place).collect();
+    assert_eq!(places.len(), 5);
+    let high = places[0].height;
+    let gaps: Vec<f32> = places
+        .windows(2)
+        .map(|pair| pair[1].y - pair[0].bottom())
+        .collect();
+    assert_eq!((gaps[0], gaps[1], gaps[3]), (0.0, 0.0, 0.0));
+    assert!(gaps[2] > high * 0.4, "{gaps:?}");
+    // The room between them is nobody's.
+    let between = Vec2::new(40.0, places[3].y - 2.0);
+    assert_eq!(list.at(bounds, between), None);
+    for (at, place) in places.iter().enumerate() {
+        assert_eq!(list.at(bounds, place.center()), Some(at));
+    }
+    assert_eq!(list.whole(), places[4].bottom() + 6.0);
+}
+
+#[test]
+fn only_the_lines_in_sight_are_gone_through() {
+    let mut list = LineList::new("");
+    list.set_lines(lines(1000));
+    list.choose(Some(500));
+    let mut shown = Shown::new(list, 300.0, 100.0);
+    shown.said();
+    let list: &LineList = shown.ui.get(shown.id).unwrap();
+    let bounds = Rect::new(0.0, 0.0, 300.0, 100.0);
+    let seen: Vec<usize> = list.in_sight(bounds).map(|(at, _)| at).collect();
+    assert!(seen.contains(&500) && seen.len() < 8, "{seen:?}");
+    assert!(
+        list.in_sight(bounds)
+            .all(|(_, place)| place.bottom() > 0.0 && place.y < 100.0)
+    );
+}
+
+#[test]
+fn home_and_end_go_to_the_ends_of_a_list() {
+    let mut list = LineList::new("");
+    list.set_lines(lines(40));
+    let mut shown = Shown::new(list, 300.0, 100.0);
+    shown.ui.set_focus(Some(shown.id));
+    shown.key(Key::End);
+    assert_eq!(shown.key(Key::Enter), [Action::Selected(39)]);
+    shown.key(Key::Home);
+    assert_eq!(shown.key(Key::Enter), [Action::Selected(0)]);
+}
+
+/// The name begins where it does with an icon of any other kind, and further in where something is drawn before it.
+#[test]
+fn a_line_can_have_the_sign_of_a_file_and_room_before_it() {
+    let kind = files::kind_of(std::path::Path::new("Gate.hor")).0;
+    let line = |sign, inset| ListLine {
+        name: "Gate.hor".into(),
+        sign: Some(sign),
+        inset,
+        value: Some(LineValue::new("a value that is much too long for its line")),
+        ..ListLine::default()
+    };
+    let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let is_cut_at = |sign, inset| {
+        let mut list = LineList::new("");
+        list.set_lines(vec![line(sign, inset)]);
+        assert_eq!(list.in_sight(bounds).count(), 1);
+        list.tooltip_at(bounds, Vec2::new(100.0, 10.0)).is_some()
+    };
+    assert!(is_cut_at(LineSign::File(kind), 0.0));
+    assert!(is_cut_at(
+        LineSign::Icon(Icon::FILE, Ink::Tone(Tone::Neutral)),
+        40.0
+    ));
 }

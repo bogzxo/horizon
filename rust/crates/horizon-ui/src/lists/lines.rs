@@ -9,10 +9,10 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_syntax::SyntaxKind;
 
 use crate::controls::TextBox;
-use crate::look::{Density, Face, Icon, Variant, height, icon, line, parts, space, text};
+use crate::look::files::Kind;
+use crate::look::{Density, Face, Icon, Ink, Variant, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
@@ -21,6 +21,19 @@ use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 const LONGEST: usize = 4096;
 /// A name gives way to a value beside it down to this share of the room.
 const NAME_KEEPS: f32 = 0.4;
+/// The free room above the head of a part that stands apart, with a line in its middle.
+const APART: f32 = space::INNER * 2.0;
+/// The name of a line gets at least this much before it has labels.
+const LABELS_LEAVE: f32 = 72.0;
+
+/// What stands before the name of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineSign {
+    /// An icon in a color. `Ink::Code(SyntaxKind::Name)` is the ink of the name.
+    Icon(Icon, Ink),
+    /// The icon of a file, in the color of what it is.
+    File(Kind),
+}
 
 /// What a line of a [`LineList`] holds, in the font of code at its right end.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,13 +112,17 @@ struct Typed {
 /// One line of a [`LineList`].
 #[derive(Clone, Debug, Default)]
 pub struct ListLine {
-    /// An icon, in the color that the kind has in code. [`SyntaxKind::Name`] is the ink of the name.
-    pub sign: Option<(Icon, SyntaxKind)>,
+    pub sign: Option<LineSign>,
+    /// Short names on a ground of their own before the name, such as the branches that are at a commit. The last ones are left
+    /// out where the name would get no room.
+    pub labels: Vec<(String, Ink)>,
     pub name: String,
     /// At the right, as it is read. Left out where there is no room for it beside the name.
     pub says: Vec<(String, Tone)>,
     /// How far in it stands.
     pub depth: usize,
+    /// A room at its left that stays free, for what is drawn there over the list. [`LineList::in_sight`] has the places.
+    pub inset: f32,
     /// Whether it opens to the lines below it, and whether it is open. Its arrow, or Left and Right on the keyboard, say
     /// [`Action::Command`] with its number, and whoever owns the list changes the lines.
     pub opens: Option<bool>,
@@ -131,7 +148,7 @@ pub struct ListLine {
 impl ListLine {
     /// Where its text begins without the arrow and the icon.
     fn from(&self, place: Rect) -> f32 {
-        place.x + space::INNER + self.depth as f32 * space::STEP
+        place.x + space::INNER + self.inset + self.depth as f32 * space::STEP
     }
 
     /// Whether something stands before the icon and the name, or its room is kept.
@@ -167,6 +184,10 @@ pub struct LineList {
     /// Another line is chosen and comes into view with the next tick.
     follows: bool,
     high: f32,
+    /// How far down each line begins, and where the last one ends.
+    tops: Vec<f32>,
+    /// Whether the heads stand apart from what is above them.
+    is_airy: bool,
     typed: Option<Typed>,
     typed_last: Option<usize>,
 }
@@ -185,6 +206,8 @@ impl LineList {
             scroll_ease: ScrollEase::new(),
             follows: false,
             high: Density::default().row() - line::THIN,
+            tops: vec![0.0],
+            is_airy: false,
             typed: None,
             typed_last: None,
         }
@@ -241,6 +264,19 @@ impl LineList {
         self
     }
 
+    /// Gives the heads some room above them, for the parts of a whole panel.
+    #[must_use]
+    pub fn with_heads_apart(mut self) -> Self {
+        self.is_airy = true;
+        self.lay();
+        self
+    }
+
+    /// What it says without a line.
+    pub fn set_empty(&mut self, empty: impl Into<String>) {
+        self.empty = empty.into();
+    }
+
     /// The font of lines that are code.
     pub fn set_code_font(&mut self, font: Font) {
         self.code = font;
@@ -248,7 +284,29 @@ impl LineList {
 
     /// How high it is with all its lines.
     pub fn whole(&self) -> f32 {
-        self.lines.len().max(1) as f32 * self.high + space::NEAR
+        self.tops.last().map_or(0.0, |&end| end.max(self.high)) + space::NEAR
+    }
+
+    /// The room above a line that isn't its own.
+    fn gap(&self, at: usize) -> f32 {
+        if self.is_airy && at > 0 && self.lines[at].is_head {
+            APART
+        } else {
+            0.0
+        }
+    }
+
+    /// Works out where the lines are.
+    fn lay(&mut self) {
+        let mut end = 0.0;
+        let mut tops = Vec::with_capacity(self.lines.len() + 1);
+        for at in 0..self.lines.len() {
+            end += self.gap(at);
+            tops.push(end);
+            end += self.high;
+        }
+        tops.push(end);
+        self.tops = tops;
     }
 
     fn max_scroll(&self, view: f32) -> f32 {
@@ -273,6 +331,7 @@ impl LineList {
     ) {
         let many = lines.len();
         self.lines = lines;
+        self.lay();
         let mut kept = |at: usize| now(at).filter(|&at| at < many);
         self.chosen = self.chosen.and_then(&mut kept);
         let typed = self.typed.take().and_then(|typed| {
@@ -320,19 +379,34 @@ impl LineList {
 
     /// The line at a place, for what a program shows about it.
     pub fn at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
-        let at = ((point.y - bounds.y + self.scroll_y) / self.high).floor();
-        (bounds.contains(point) && at >= 0.0 && (at as usize) < self.lines.len())
-            .then_some(at as usize)
+        let y = point.y - bounds.y + self.scroll_y;
+        let at = self
+            .tops
+            .partition_point(|&top| top <= y)
+            .checked_sub(1)
+            .filter(|&at| at < self.lines.len())?;
+        (bounds.contains(point) && y < self.tops[at] + self.high).then_some(at)
     }
 
-    fn place(&self, bounds: Rect, at: usize) -> Rect {
-        let y = (bounds.y + at as f32 * self.high - self.scroll_y).round();
+    /// Where a line is, for what opens beside it.
+    pub fn place(&self, bounds: Rect, at: usize) -> Rect {
+        let top = self.tops.get(at).copied().unwrap_or_default();
         Rect::new(
             bounds.x + space::NEAR,
-            y,
+            (bounds.y + top - self.scroll_y).round(),
             (bounds.width - space::NEAR * 2.0).max(0.0),
             self.high,
         )
+    }
+
+    /// The lines in sight, and where each of them is.
+    pub fn in_sight(&self, bounds: Rect) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        let lowest = self.scroll_y + bounds.height;
+        let first = self
+            .tops
+            .partition_point(|&top| top + self.high <= self.scroll_y);
+        let after = self.tops.partition_point(|&top| top < lowest);
+        (first..after.min(self.lines.len())).map(move |at| (at, self.place(bounds, at)))
     }
 
     /// Where the button of a line is.
@@ -372,8 +446,29 @@ impl LineList {
         over == Some(at) || (has_keyboard && self.chosen == Some(at))
     }
 
-    /// Where the text of a line begins behind its arrow, its point and its icon, and where it has to end.
+    /// The labels of a line that have room, from `x` on, each with its width.
+    fn labels(&self, at: usize, room: f32) -> impl Iterator<Item = f32> {
+        let font = Font::ui();
+        let mut left = room - LABELS_LEAVE;
+        self.lines[at].labels.iter().map_while(move |(said, _)| {
+            let wide = font.measure(said, text::SMALL).x + space::NEAR * 2.0;
+            left -= wide + space::NEAR;
+            (left >= 0.0).then_some(wide)
+        })
+    }
+
+    /// Where the text of a line begins behind its arrow, its point, its icon and its labels, and where it has to end.
     fn words(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
+        let room = self.behind_sign(place, at, is_lit);
+        let labels: f32 = self
+            .labels(at, room.width)
+            .map(|wide| wide + space::NEAR)
+            .sum();
+        Rect::new(room.x + labels, room.y, room.width - labels, room.height)
+    }
+
+    /// The same with the labels in it.
+    fn behind_sign(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
         let line = &self.lines[at];
         let mut x = line.from(place);
         if line.has_room() {
@@ -474,6 +569,7 @@ impl LineList {
 impl Widget for LineList {
     fn theme_changed(&mut self, theme: &Theme) {
         self.high = theme.rows().list;
+        self.lay();
     }
 
     fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
@@ -508,7 +604,7 @@ impl Widget for LineList {
         if std::mem::take(&mut self.follows)
             && let Some(at) = self.chosen
         {
-            let top = at as f32 * self.high;
+            let top = self.tops[at];
             let lowest = (top + self.high - ctx.bounds.height).max(0.0);
             let shown = self.scroll_y.clamp(lowest.min(top), top);
             if shown != self.scroll_y {
@@ -639,6 +735,19 @@ impl Widget for LineList {
                 ..
             } if ctx.focused => {
                 self.step(*key == Key::Down);
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Key {
+                key: key @ (Key::Home | Key::End),
+                down: true,
+                ..
+            } if ctx.focused && !self.lines.is_empty() => {
+                self.choose(Some(if *key == Key::Home {
+                    0
+                } else {
+                    self.lines.len() - 1
+                }));
                 ctx.consume();
                 ctx.redraw();
             }
