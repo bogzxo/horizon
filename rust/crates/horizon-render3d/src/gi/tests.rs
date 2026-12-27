@@ -2123,13 +2123,16 @@ impl DoorRoom {
         stage
     }
 
+    /// The door moves with as few faces a frame as a game has, or the test would take a minute for it.
     fn slide(&self, rig: &Rig, stage: &mut Stage, way: f32, frames: usize) {
+        let usual = std::mem::replace(&mut stage.world.views[0].settings.light_probe_faces, 24);
         for _ in 0..frames {
             stage.world.instances[self.door].world[0][3] += way / frames as f32;
             stage.world.moved = vec![self.door as u32..self.door as u32 + 1];
             run(rig, stage, 1);
         }
         stage.world.moved.clear();
+        stage.world.views[0].settings.light_probe_faces = usual;
     }
 }
 
@@ -2155,7 +2158,7 @@ struct DoorMoves {
     /// Where it is when the first game begins and where it is in the end.
     from: f32,
     to: f32,
-    /// Frames in which it goes there, or 0 if somebody moves it between two starts.
+    /// Frames in which it goes there, or 0 if somebody moves it between two starts. The probes leave alone what moves for more than 120.
     frames: usize,
     /// Faces after which it moves, all of them if there is nothing here.
     after: Option<u32>,
@@ -2265,7 +2268,7 @@ fn a_door_that_opens_while_the_program_ends_lets_the_day_in() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_door_that_shuts_slowly_while_the_program_ends_keeps_the_day_out() {
-    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 200, after: None, ends: true };
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 130, after: None, ends: true };
     light_follows_a_door("a_door_that_shuts_slowly_while_the_program_ends_keeps_the_day_out", moves);
 }
 
