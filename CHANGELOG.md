@@ -55,8 +55,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 - **No flat band under the horizon.** Where the ground of a scene ends, the sky below the horizon goes on in the color of the haze, the height fog runs out upwards over some five degrees, and clouds no longer hang below the horizon. Light and reflections stay as they were.
 - **What you see gets its light first, and frames stay short meanwhile.** At the first start of a scene with light probes the light is found in the time that a frame has left, not a fixed amount in every frame. It begins with the surfaces in view, so other rooms can take longer than before.
-- **A door that shuts keeps the daylight out.** Until now some of it stayed in the room, also at the next start. Something that moves close to a wall no longer lets daylight into a closed room either. Because light files made so far can hold such daylight, the light of every scene with probes is found once more at its first start with this release.
-- **No bright line in the corner of thin walls.** Where a dark room had walls of a few centimetres and the sun shone on them from outside, its daylight came through along the edges.
+- **A door that shuts keeps the daylight out.** Until now some of it stayed in the room, also at the next start. Something that moves close to a wall no longer lets daylight into a closed room either. Where something that never stands still has switched off a light probe, the probe comes back as soon as its place is free. Because light files made so far can hold such daylight, the light of every scene with probes is found once more at its first start with this release.
 - **A room seen from the street starts as dark as it is.** It no longer shines with the light of the sky for its first seconds.
 - **The loading screen of a very large scene ends sooner.** Where the memory for geometry is full, or a file can't be read, it used to wait ten seconds for what could never come. Now it ends about a second after nothing more can come, and the log says so. A slow disk is waited for as before. It also stays until the scene has become as fine as it gets, so plants are no longer seen as cubes that shrink.
 - **A scene that a script sets up is whole when the loading screen goes.** Many scripts put the camera into its place in the first step of the game. That step is now made behind the loading screen, which waits for what is seen from there. Sounds, cutscenes and layouts that begin in it start when the screen is gone, and no keys are read in it.
@@ -64,8 +63,15 @@ What a game or a program has to change when it takes a new version of the engine
 - **Leaves with lamps behind them take less frame time.** The light that comes through a leaf takes its shadow from what the pixels around it share, as all other light of lamps does. A street with trees gains most in the evening.
 - **Every `debug_view` shows what its name says.** Until now `lod`, `overdraw`, `normals`, `roughness_metallic` and `lighting` drew the same as `clusters`, and freezing culling did nothing.
 - For programs in Rust, **a second window doesn't slow the first one down.** The window that somebody works in waits for its display and draws first. The others draw without waiting, at most 60 to 119 frames a second, always a whole part of the rate of their display. Before, all of them waited, one after the other.
+- **The first plant or lamp in a running scene doesn't stop it.** Shaders for the shadows are compiled beside the window now, and until they are there a slower one draws the same. Until now a scene that got its first plant could stand still for some ten seconds after an update of the engine or of the graphics driver.
 - **Shadows go along with a sun that moves.** Their edges move in every frame, also when a cutscene lets hours pass in seconds. Before, they stood still for a while and then jumped.
 - **A figure no longer flickers under many lamps.** What moves may take half as much again as `shadow_work_limit`, so a figure doesn't have its shadow of the frame before on its own back.
+
+### Known faults
+
+- Where walls are only a few centimetres thick and the sun shines on them from outside, daylight can still show along the edges of a dark room, as in release 16.
+- When a door or a shutter closes in a room with light probes, it can take more than 40 seconds until the room is as dark as it will be.
+- At the very first start of a 3D scene the window can still freeze for a few seconds at a time, longer when the computer is busy with something else.
 
 ## Release 16, 27 December 2026
 

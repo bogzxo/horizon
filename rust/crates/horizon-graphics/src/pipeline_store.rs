@@ -36,10 +36,18 @@ static FOLDER: OnceLock<fn() -> Option<PathBuf>> = OnceLock::new();
 /// Those of the devices there are. A device can't be asked for something of ours.
 static OPEN: Mutex<Vec<Weak<Kept>>> = Mutex::new(Vec::new());
 static COMPILED: AtomicU32 = AtomicU32::new(0);
+thread_local! {
+    static COMPILED_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// How many pipelines this program has compiled so far, on all devices, for somebody who waits for them.
 pub fn compiled() -> u32 {
     COMPILED.load(Ordering::Relaxed)
+}
+
+/// How many of them this thread has compiled itself. The one that draws has to wait for each.
+pub fn compiled_here() -> u32 {
+    COMPILED_HERE.get()
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -115,6 +123,7 @@ impl Making {
 impl Drop for Making {
     fn drop(&mut self) {
         COMPILED.fetch_add(1, Ordering::Relaxed);
+        COMPILED_HERE.set(COMPILED_HERE.get().wrapping_add(1));
         if let Some(kept) = &self.0 {
             let mut work = locked(&kept.work);
             work.running -= 1;

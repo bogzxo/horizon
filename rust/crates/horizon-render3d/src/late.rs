@@ -26,6 +26,11 @@ impl<T> Default for Late<T> {
 }
 
 impl<T> Late<T> {
+    /// One that nobody makes ahead, and that holds up no frame if there is a `window` that goes on meanwhile.
+    pub fn beside(window: bool) -> Self {
+        Self { beside: window, ..Self::default() }
+    }
+
     /// Ahead of the first frame, on a thread that may take its time. What isn't `needed` yet doesn't hold up the frame
     /// that needs it later.
     pub fn prepare(&mut self, needed: bool, new: impl FnOnce() -> T) {
