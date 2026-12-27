@@ -20,6 +20,7 @@ use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, PlantSway};
 use crate::rig3d::RigFile;
+use crate::terrain::{Area, Part};
 
 /// Its place in the project of the finished game, beside the cooked files.
 pub const PACKED_INDEX: &str = "packed.json";
@@ -44,7 +45,46 @@ pub struct PackedIndex {
     #[serde(default)]
     ground: BTreeMap<CookId, PackedMesh>,
     #[serde(default)]
+    ground_like: Vec<(GroundLike, CookId)>,
+    #[serde(default)]
     terrains: BTreeMap<AssetPath, Vec<[i32; 2]>>,
+}
+
+/// A piece of a terrain without the last bits of its heights. Another processor may work out the bed of a river a little differently, and a
+/// browser can't cook the piece that it doesn't find.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct GroundLike {
+    min: [i32; 2],
+    max: [i32; 2],
+    cell: f32,
+    /// The mean of all heights, and three more in which each counts by how far it lies along x, along z, and along both.
+    means: [f32; 4],
+}
+
+impl GroundLike {
+    /// Metres by which the means of the same piece may differ. A river that has moved by some centimetres makes more of a difference.
+    const APART: f32 = 1.0e-4;
+
+    fn of(part: &Part) -> Self {
+        let (Area { min, max }, heights) = (part.area(), part.numbers());
+        // They have one corner more on each side.
+        let wide = (part.area().size().x + 2) as usize;
+        let far = |at: usize, all: usize| at as f64 / all.saturating_sub(1).max(1) as f64;
+        let mut means = [0.0; 4];
+        for (z, row) in heights.chunks(wide).enumerate() {
+            for (x, height) in row.iter().enumerate() {
+                let (along_x, along_z) = (far(x, wide), far(z, heights.len() / wide));
+                let shares = [1.0, along_x, along_z, along_x * along_z];
+                means.iter_mut().zip(shares).for_each(|(mean, share)| *mean += f64::from(*height) * share / heights.len() as f64);
+            }
+        }
+        Self { min: min.to_array(), max: max.to_array(), cell: part.cell(), means: means.map(|mean| mean as f32) }
+    }
+
+    fn is_like(&self, other: &Self) -> bool {
+        (self.min, self.max, self.cell) == (other.min, other.max, other.cell)
+            && self.means.iter().zip(other.means).all(|(mean, other)| (mean - other).abs() < Self::APART)
+    }
 }
 
 /// The finished light of a volume of light probes.
@@ -183,7 +223,12 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
             MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
-            MeshSource::Terrain(part) => _ = self.ground.insert(part_key(part), mesh),
+            MeshSource::Terrain(part) => {
+                let key = part_key(part);
+                if self.ground.insert(key, mesh).is_none() {
+                    self.ground_like.push((GroundLike::of(part), key));
+                }
+            }
         }
     }
 
@@ -236,7 +281,13 @@ impl PackedIndex {
             MeshSource::Pieces(pieces) => {
                 return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
-            MeshSource::Terrain(part) => return self.ground.get(&part_key(part)),
+            MeshSource::Terrain(part) => {
+                return self.ground.get(&part_key(part)).or_else(|| {
+                    let like = GroundLike::of(part);
+                    let (_, key) = self.ground_like.iter().find(|(other, _)| other.is_like(&like))?;
+                    self.ground.get(key)
+                });
+            }
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
         let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
