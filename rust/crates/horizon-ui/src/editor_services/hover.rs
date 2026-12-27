@@ -57,7 +57,7 @@ impl EditorServices {
             keys: &hover.keys,
             source: &hover.source,
         };
-        self.hover_card.set(self.paint_card(ctx, anchor, line_h, container, code_top, parts));
+        self.hover_card.set(self.paint_over_line(ctx, anchor, line_h, container, code_top, parts));
     }
 
     /// What is wrong with the caret's line, when its message has no room after the text.
@@ -72,11 +72,11 @@ impl EditorServices {
     ) {
         let problem = Problem::new(diag.severity, &diag.message, "");
         let parts = Parts { problem: Some(&problem), ..Parts::default() };
-        self.paint_card(ctx, anchor, line_h, container, code_top, parts);
+        self.paint_over_line(ctx, anchor, line_h, container, code_top, parts);
     }
 
     /// Paints a card and returns where it is, and where its button is.
-    fn paint_card(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect, code_top: f32, parts: Parts<'_>) -> (Rect, Rect) {
+    fn paint_over_line(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect, code_top: f32, parts: Parts<'_>) -> (Rect, Rect) {
         // The font of the editor is the one of the code, what is said about it is in the other.
         let (mono, theme, small) = (ctx.font, ctx.theme, Font::ui());
         let most = (WIDEST.min(container.width - 16.0) - 2.0 * PAD.x).max(160.0);
