@@ -2,13 +2,14 @@
 //! `HORIZON_GPU_TEST=1 cargo test -p horizon --features nanite --lib scene3d::tests::waits -- --ignored`.
 
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::gpu::boulder;
 use super::*;
 use crate::assets3d::CookTicket;
 use crate::graphics::GraphicsDevice;
+use crate::render3d::Stats3D;
 use crate::render3d::nanite::{Coarsest, NaniteMesh, PageSource, PlantSway};
 use crate::scene3d::link::SceneRenderer3D;
 use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D};
@@ -17,7 +18,8 @@ use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D};
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Disk {
     Quick,
-    /// It has to start turning, and takes longer for its first pages than a loading screen waits for what can't come.
+    /// It has to start turning. Three seconds long it brings nothing, much longer than a loading screen waits for what can't come, and then
+    /// everything.
     Slow,
     /// Only the coarsest level of a stone can be read.
     Damaged,
@@ -27,15 +29,21 @@ enum Disk {
 struct Stone {
     mesh: Arc<NaniteMesh>,
     disk: Disk,
-    reads: Arc<AtomicU32>,
+    /// When the first page was asked for.
+    asked: Arc<OnceLock<Instant>>,
 }
+
+/// Seconds until the slow disk turns.
+const TURNS_AFTER: f32 = 3.0;
 
 impl PageSource for Stone {
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()> {
         match self.disk {
             Disk::Quick => {}
-            Disk::Slow if self.reads.fetch_add(1, Ordering::Relaxed) < 4 => std::thread::sleep(Duration::from_millis(1_800)),
-            Disk::Slow => {}
+            Disk::Slow => {
+                let turns = *self.asked.get_or_init(Instant::now) + Duration::from_secs_f32(TURNS_AFTER);
+                std::thread::sleep(turns.saturating_duration_since(Instant::now()));
+            }
             Disk::Damaged => return Err(io::ErrorKind::InvalidData.into()),
         }
         self.mesh.read_page(page, into)
@@ -95,27 +103,37 @@ struct Shown {
     goes_without: bool,
     /// Seconds from the first frame with as many pages as there were in the end.
     after_the_last: f32,
+    /// Pixels of error, and the most that there were behind the cover.
+    error: f32,
+    most_error: f32,
 }
 
-/// Sixty stones side by side, all of them in view, with an error so small that they need nearly all of their pages.
-fn show(device: &GraphicsDevice, mesh: &Arc<NaniteMesh>, room: u64, disk: Disk) -> Shown {
-    let reads = Arc::new(AtomicU32::new(0));
+/// The error that the stones are asked for with.
+const ERROR: f32 = 0.04;
+
+/// Sixty stones side by side, all of them in view, with an error so small that they need nearly all of their pages. With `few_stay` all but
+/// six go once the memory has been too small for so long that everything is drawn much coarser.
+fn show(device: &GraphicsDevice, mesh: &Arc<NaniteMesh>, room: u64, disk: Disk, mut few_stay: bool) -> Shown {
+    let asked = Arc::new(OnceLock::new());
     let mesh = mesh.clone();
-    let stone = move || ready(Arc::new(Stone { mesh: mesh.clone(), disk, reads: reads.clone() }));
+    let stone = move || ready(Arc::new(Stone { mesh: mesh.clone(), disk, asked: asked.clone() }));
     let library = Meshes3D::shared(Arc::new(Mutex::new(Stones(vec![], Box::new(stone)))));
     let mut stage = Stage::new();
     stage.extractor.set_library(Some(&library));
     stage.move_to(stage.camera, Vec3::new(0.0, 0.0, 13.0));
+    let mut stones = vec![];
     for i in 0..60 {
         let id = stage.mesh(Vec3::new((i % 10) as f32 * 2.2 - 9.9, (i / 10) as f32 * 2.2 - 5.5, 0.0));
         stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new(&format!("stone{i}.glb"));
+        stones.push(id);
     }
     stage.extractor.cover(true);
-    let settings = Settings3D { geometry_heap_bytes: room, threshold_px: 0.25, triangle_budget: 0, auto_exposure: false, ..Settings3D::default() };
+    let settings = Settings3D { geometry_heap_bytes: room, threshold_px: ERROR, triangle_budget: 0, auto_exposure: false, ..Settings3D::default() };
     let view = ViewRequest3D { extent: [1280, 720], settings, ..Default::default() };
     let mut renderer = SceneRenderer3D::on(device);
     let started = Instant::now();
     let mut most = (0, started);
+    let (mut stats, mut most_error) = (Stats3D::default(), 0.0f32);
     loop {
         let frame = stage.extractor.extract(&stage.world, 1.0, &[view.clone()]);
         let mut encoder = device.encoder("stones");
@@ -126,11 +144,17 @@ fn show(device: &GraphicsDevice, mesh: &Arc<NaniteMesh>, room: u64, disk: Disk) 
         if resident > most.0 {
             most = (resident, Instant::now());
         }
-        if stage.extractor.is_whole() {
+        stage.extractor.read_stats(&mut stats);
+        most_error = most_error.max(stats.error_px);
+        if few_stay && stats.error_px > ERROR * 3.0 {
+            stones.drain(6..).for_each(|id| _ = stage.world.destroy(id));
+            few_stay = false;
+        } else if !few_stay && stage.extractor.is_whole() {
             let [seconds, after_the_last] = [started, most.1].map(|since| since.elapsed().as_secs_f32());
-            return Shown { seconds, resident, missing, goes_without: stage.extractor.goes_without_pages(), after_the_last };
+            let goes_without = stage.extractor.goes_without_pages();
+            return Shown { seconds, resident, missing, goes_without, after_the_last, error: stats.error_px, most_error };
         }
-        assert!(started.elapsed() < Duration::from_secs(30), "{disk:?} with {room} bytes: it still waits with {resident} pages there and {missing} missing");
+        assert!(started.elapsed() < Duration::from_secs(50), "{disk:?} with {room} bytes: it still waits with {resident} pages there and {missing} missing");
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -141,18 +165,30 @@ fn a_loading_screen_waits_for_a_slow_disk_but_not_for_a_full_memory() {
     let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
     let mesh = Arc::new(boulder());
     let [plenty, slow, full, damaged] = [(1 << 30, Disk::Quick), (1 << 30, Disk::Slow), (1, Disk::Quick), (1 << 30, Disk::Damaged)].map(|(room, disk)| {
-        let shown = show(&device, &mesh, room, disk);
+        let shown = show(&device, &mesh, room, disk, false);
         println!("{disk:?} disk, room for {room} bytes: {shown:?}");
         shown
     });
     // Everything is there, and it is the same whatever the disk.
     assert!(plenty.missing == 0 && !plenty.goes_without && plenty.after_the_last < 1.0);
     assert!(plenty.resident > 300, "too few pages for the rest to say anything");
-    assert!(slow.missing == 0 && !slow.goes_without && slow.seconds > 1.8, "nobody sees half a scene");
+    assert!(slow.missing == 0 && !slow.goes_without && slow.seconds > TURNS_AFTER, "nobody sees half a scene");
     assert!(slow.resident * 100 >= plenty.resident * 99, "nobody sees half a scene");
-    // The memory holds a part of it. It is full, and then it takes a second or two.
-    assert!(full.goes_without && full.resident * 2 < plenty.resident && full.resident > 100);
-    assert!(full.after_the_last < 4.0, "nothing more could come for {} seconds", full.after_the_last);
+    // The memory holds a part of it. Once it is full the stones get as coarse as it needs, and that takes some seconds.
+    assert!(full.resident * 2 < plenty.resident && full.resident > 100 && full.error > plenty.error * 1.5);
+    assert!(full.after_the_last < 6.0, "nothing more could come for {} seconds", full.after_the_last);
     // The stones are there at their coarsest level.
     assert!(damaged.goes_without && damaged.missing > 0 && damaged.seconds < 6.0);
+}
+
+/// While much of a scene comes at once the memory can be short for a moment, and everything is drawn coarser. Afterwards nothing is missing at
+/// that level, but who saw the scene then would see plants made of cubes that shrink for a second or two.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_loading_screen_stays_until_the_scene_is_as_fine_as_it_gets() {
+    let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
+    let shown = show(&device, &Arc::new(boulder()), 1, Disk::Quick, true);
+    println!("{shown:?}");
+    assert!(shown.most_error > ERROR * 3.0 && shown.missing == 0);
+    assert!(shown.error < ERROR * 1.55, "it is seen with an error of {} pixels in place of {ERROR}", shown.error);
 }

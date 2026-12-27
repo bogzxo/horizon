@@ -344,6 +344,10 @@ struct Patience {
     most: u32,
     /// Seconds in which none of those that were missing could come.
     stuck: f32,
+    /// The error of the last frame in pixels, for how many seconds it is still taken to fall, and how long the cover has stayed for that.
+    error: f32,
+    falls: f32,
+    finer: f32,
 }
 
 impl Patience {
@@ -364,6 +368,26 @@ impl Patience {
             self.stuck = if stats.pages_stuck { self.stuck + elapsed } else { (self.stuck - elapsed).max(0.0) };
         }
         self.stuck >= Self::LONGEST
+    }
+
+    /// Seconds that a cover stays at most for a finer level, and what a frame counts of them. On a busy computer that is 60 frames.
+    const LONGEST_FINER: f32 = 3.0;
+    const FINER_FRAME: f32 = 0.05;
+    /// Seconds without a smaller error after which it stays as it is.
+    const FALLS: f32 = 0.25;
+    /// How many times the error that the settings ask for nobody sees any more.
+    const FINE: f32 = 1.5;
+
+    /// Whether the scene is about to get finer by itself. While much of it comes at once everything is drawn coarser for a while, for the
+    /// memory or the lists of the renderer. Then nothing is missing at that level, and plants would be seen as cubes that shrink. A scene
+    /// that stays coarser, because its triangle budget or the memory asks for it, isn't waited for. `asked` is the error of the settings.
+    fn gets_finer(&mut self, stats: &Stats3D, asked: f32, elapsed: f32) -> bool {
+        let falls = stats.error_px < self.error * 0.9995;
+        self.falls = if falls { Self::FALLS } else { (self.falls - elapsed.min(Self::FRAME)).max(0.0) };
+        self.error = stats.error_px;
+        let is = self.falls > 0.0 && stats.error_px > asked * Self::FINE && self.finer < Self::LONGEST_FINER;
+        self.finer += if is { elapsed.min(Self::FINER_FRAME) } else { 0.0 };
+        is
     }
 }
 
@@ -795,12 +819,12 @@ impl SceneRenderer3D {
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
-        let gives_up = self.gives_up_pages(frame, brings);
+        let [gives_up, gets_finer] = self.gives_up_pages(frame, brings);
         frame.link.without.store(gives_up, Ordering::Release);
         // Pages that throw each other out in a full heap are read for ever.
         let lacks_pages = !gives_up && (pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
-        let lacks = brings || lacks_pages || self.render.is_making();
+        let lacks = brings || lacks_pages || gets_finer || self.render.is_making();
         let waits_for_light = self.waits_for_light(frame, lacks);
         frame.link.drew(lacks || waits_for_light);
         frame.link.lacks_only_light(!lacks && waits_for_light);
@@ -809,14 +833,19 @@ impl SceneRenderer3D {
         }
     }
 
-    /// Whether a loading screen no longer waits for the geometry that is missing, see [`Patience`].
-    fn gives_up_pages(&mut self, frame: &WorldFrame3D, brings: bool) -> bool {
+    /// Whether a loading screen no longer waits for the geometry that is missing, and whether it waits for a finer level of what is there,
+    /// see [`Patience`].
+    fn gives_up_pages(&mut self, frame: &WorldFrame3D, brings: bool) -> [bool; 2] {
         if brings || !frame.views.iter().any(|view| view.covered) {
             self.patience = None;
-            return false;
+            return [false; 2];
         }
         let (last, patience) = self.patience.get_or_insert_with(|| (Stopwatch::start(), Patience::default()));
-        patience.is_over(self.render.stats(), last.lap())
+        let (stats, elapsed) = (self.render.stats(), last.lap());
+        let gives_up = patience.is_over(stats, elapsed);
+        let asked = frame.views.iter().map(|view| view.settings.threshold_px).fold(0.0, f32::max);
+        // In a memory that is too small the error goes up and down with what is missing.
+        [gives_up, patience.gets_finer(stats, asked, elapsed) && !(gives_up && stats.pages_missing > 0)]
     }
 
     /// Whether the cover of a scene stays because the light probes have no light yet. What they would light has only an estimate
@@ -990,6 +1019,26 @@ mod tests {
         assert!((0..5).all(|_| !busy.is_over(&pages([100, 5], true), 10.0)));
         // A scene that has everything has nothing to give up.
         assert_eq!(frames(&mut Patience::default(), pages([100, 0], false)), None);
+    }
+
+    #[test]
+    fn a_loading_screen_waits_until_the_scene_gets_no_finer() {
+        let error = |error_px: f32| Stats3D { error_px, ..Default::default() };
+        // How long it waits for a scene whose error goes this way.
+        let seconds = |frame: f32, way: &dyn Fn(i32) -> f32| {
+            let mut patience = Patience::default();
+            (0..2_000).filter(|i| patience.gets_finer(&error(way(*i)), 1.0, frame)).count() as f32 * frame
+        };
+        // One that always is as fine as it should be, or as its budget lets it be, doesn't wait at all.
+        assert_eq!([seconds(0.016, &|_| 1.0), seconds(0.016, &|_| 3.7)], [0.0; 2]);
+        // The memory was short, and now the error falls from eight pixels to one.
+        let falls = seconds(0.016, &|i| (8.0 * 0.98f32.powi(i)).max(1.0));
+        assert!((1.2..1.5).contains(&falls), "{falls}");
+        // With few frames a second it is as many frames, and an error that falls for half a minute isn't waited for.
+        let busy = seconds(0.2, &|i| (8.0 * 0.95f32.powi(i)).max(1.0));
+        assert!((6.0..7.0).contains(&busy), "{busy}");
+        let slow = seconds(0.016, &|i| 8.0 * 0.999f32.powi(i));
+        assert!((2.9..3.1).contains(&slow), "{slow}");
     }
 
     #[test]
