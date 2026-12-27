@@ -57,10 +57,16 @@ What a game or a program has to change when it takes a new version of the engine
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.
+- **Git Bash loses a letter less often after its terminal got another size.** It lost the first key after that nearly every time in our tests, so that `true` ran as `rue`. A `TerminalWidget` now gives it one to lose at its prompt, as soon as it knows from `set_shell_command` that it is such a shell. It still happens now and then.
+- **Ctrl+click in a text leads to a definition or an address also right after another click there.** Within 0.4 s it was taken for a double click, which chose the word.
 - **One scroll bar everywhere,** only a thumb that gets stronger under the pointer: lists, trees, text, the editor, the terminal and what a layout scrolls.
 - Trees, tables, forms, docked panels, floating windows and the keyboard on the screen take their colors, corners and icons from the same table as the buttons. A tree shows the names of Horizon's own icons as well.
 - `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.
 - `assets3d::flatten` puts the parts of an imported model together into one mesh, as the cook does it, for a tool that wants to show a model without cooking it.
+
+### Known faults
+
+- Git Bash can still lose the first key after its terminal got another size, at its prompt and in a program such as vim that runs in it. It happens in a console of Windows without Horizon too.
 
 ## Release 17
 

@@ -80,6 +80,8 @@ struct BarCache {
 pub(super) struct Features {
     quoting: Quoting,
     quoting_chosen: bool,
+    /// See [`transport::loses_a_letter`](super::transport::loses_a_letter).
+    loses_a_letter: bool,
     drag: Option<usize>,
 
     ligatures: bool,
@@ -111,6 +113,7 @@ impl Default for Features {
         Self {
             quoting: dropped::quoting_of("", ""),
             quoting_chosen: false,
+            loses_a_letter: false,
             drag: None,
             ligatures: true,
             split_at_cursor: true,
@@ -221,9 +224,14 @@ impl TerminalWidget {
     /// Tells the pane which shell it has by the profile that started it, an id (`wsl-ubuntu`, `cmd`) and the command.
     /// What the dropped paths are quoted for, unless [`set_shell_quoting`](Self::set_shell_quoting) said otherwise.
     pub fn set_shell_command(&mut self, id: &str, command: &str) {
+        self.features.loses_a_letter = super::transport::loses_a_letter(command);
         if !self.features.quoting_chosen {
             self.features.quoting = dropped::quoting_of(id, command);
         }
+    }
+
+    pub(super) const fn loses_a_letter(&self) -> bool {
+        self.features.loses_a_letter
     }
 
     /// Files dropped on the pane: their paths typed at the shell's prompt quoted the way it quotes, each followed by a
