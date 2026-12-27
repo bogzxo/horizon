@@ -6,7 +6,7 @@ use crate::theme::TextRole;
 use crate::{Action, Appearance, EventCtx, Paint, Widget};
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::Font;
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1220,6 +1220,37 @@ const TAB_EDGE_SPEED: f32 = 600.0;
 const TAB_EDGE_STEP: f32 = 48.0;
 const TAB_EDGE_PERIOD: f32 = 0.25;
 
+/// How the tabs of a strip look that a program draws itself. The strip keeps the rest: where they are, which one is pressed,
+/// closed or dragged, and how far they are scrolled along.
+#[derive(Clone, Copy, Debug)]
+pub struct TabFace {
+    pub height: f32,
+    /// How far a tab is from the next one.
+    pub gap: f32,
+    /// How wide a tab is with all it says. Its area isn't known yet and empty.
+    pub width: fn(&Font, &TabShown<'_>) -> f32,
+    /// Where in its area a tab is closed.
+    pub close: fn(Rect) -> Rect,
+    pub paint: fn(&mut Canvas, &Font, &crate::Theme, &TabShown<'_>),
+}
+
+/// A tab as it is now, for a [`TabFace`].
+#[derive(Clone, Copy, Debug)]
+pub struct TabShown<'a> {
+    pub area: Rect,
+    pub label: &'a str,
+    /// What the program wrote into the tab as its icon.
+    pub icon: &'a str,
+    pub is_active: bool,
+    pub is_closable: bool,
+    pub is_disabled: bool,
+    pub is_slanted: bool,
+    pub is_unsaved: bool,
+    pub is_hovered: bool,
+    /// The pointer is where it is closed.
+    pub is_close_hovered: bool,
+}
+
 /// How wide a tab is: its title, the padding and the room for its x, no narrower than `TAB_MIN_W` and no wider than
 /// `max` when that is positive. A limit never goes under what the padding and the x need.
 fn vec2_of(x: f32, y: f32) -> Vec2 {
@@ -1284,8 +1315,43 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
         std::mem::take(&mut self.drag.events)
     }
 
-    /// How tall a tab is: the default, grown or shrunk with the text scale.
+    /// A tab as it is now, for the face.
+    fn shown(&self, index: usize, area: Rect) -> TabShown<'_> {
+        let tab = &self.tabs()[index];
+        TabShown {
+            area,
+            label: &tab.label,
+            icon: &tab.icon,
+            is_active: self.active() == Some(index),
+            is_closable: tab.closable,
+            is_disabled: tab.disabled,
+            is_slanted: tab.slanted,
+            is_unsaved: tab.unsaved,
+            is_hovered: self.hovered == Some(index),
+            is_close_hovered: self.hovered_close == Some(index),
+        }
+    }
+
+    fn width_of(&self, font: &Font, index: usize) -> f32 {
+        let most = self.max_tab_width();
+        match self.face {
+            Some(face) => {
+                let wide = (face.width)(font, &self.shown(index, Rect::ZERO));
+                if most > 0.0 { wide.min(most) } else { wide }
+            }
+            None => tab_item_width(font, &self.tabs()[index], self.text_factor(), most),
+        }
+    }
+
+    fn gap(&self) -> f32 {
+        self.face.map_or(TAB_GAP, |face| face.gap)
+    }
+
+    /// How tall a tab is: the default, grown or shrunk with the text scale, or what the face says.
     pub fn tab_height(&self) -> f32 {
+        if let Some(face) = self.face {
+            return face.height;
+        }
         (TAB_H * self.text_factor()).round().max(1.0)
     }
 
@@ -1407,14 +1473,11 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
 
     /// The tab rectangles scrolled along, and the most the strip can scroll. Measures each title once.
     fn tab_layout(&self, bounds: Rect, font: &Font) -> (Vec<Rect>, f32) {
-        let scale = self.text_factor();
-        let max = self.max_tab_width();
+        let gap = self.gap();
         let avail_w = (bounds.width - self.trailing_inset()).max(0.0);
         let height = bounds.height.min(self.tab_height());
-        let widths: Vec<f32> = self
-            .tabs()
-            .iter()
-            .map(|t| tab_item_width(font, t, scale, max))
+        let widths: Vec<f32> = (0..self.len())
+            .map(|index| self.width_of(font, index))
             .map(|w| {
                 if self.hide_clipped_tabs() && avail_w > 0.0 {
                     w.min(avail_w)
@@ -1423,13 +1486,13 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
                 }
             })
             .collect();
-        let content = widths.iter().sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
+        let content = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
         let max_scroll = (content - avail_w).max(0.0);
         let mut x = bounds.x - self.scroll_x().clamp(0.0, max_scroll);
         let mut out = Vec::with_capacity(widths.len());
         for w in widths {
             out.push(Rect::new(x, bounds.y, w, height));
-            x += w + TAB_GAP;
+            x += w + gap;
         }
         (out, max_scroll)
     }
@@ -1508,7 +1571,11 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
         }
     }
 
-    fn close_rect(tab: Rect, scale: f32) -> Rect {
+    fn close_rect(&self, tab: Rect) -> Rect {
+        if let Some(face) = self.face {
+            return (face.close)(tab);
+        }
+        let scale = self.text_factor();
         let side = TAB_CLOSE_BOX * scale;
         Rect::new(
             tab.right() - (TAB_CLOSE_MARGIN * scale + side),
@@ -1530,12 +1597,9 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
     }
 
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let scale = self.text_factor();
-        let max = self.max_tab_width();
-        let width = self
-            .tabs()
-            .iter()
-            .map(|t| tab_item_width(font, t, scale, max) + TAB_GAP)
+        let gap = self.gap();
+        let width = (0..self.len())
+            .map(|index| self.width_of(font, index) + gap)
             .sum::<f32>()
             .max(100.0);
         Vec2::new(width, self.tab_height())
@@ -1556,6 +1620,17 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
             (b.width - self.trailing_inset()).max(0.0),
             b.height,
         );
+        if let Some(face) = self.face {
+            ctx.canvas.clipped(clip, |canvas| {
+                for (i, r) in rects.iter().enumerate() {
+                    let r = self.drag.display(i, *r);
+                    if r.right() >= clip.x && r.x <= clip.right() && !self.hidden_at_edge(i, r, clip) {
+                        (face.paint)(canvas, font, theme, &self.shown(i, r));
+                    }
+                }
+            });
+            return;
+        }
         ctx.canvas.clipped(clip, |canvas| {
             for (i, tab) in self.tabs().iter().enumerate() {
                 let Some(r) = rects.get(i).copied() else {
@@ -1623,7 +1698,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     c.text(slanted.as_ref().unwrap_or(font), &shown, Vec2::new(x, ty), size, label_color);
                 });
                 if tab.closable {
-                    let cr = Self::close_rect(r, scale);
+                    let cr = self.close_rect(r);
                     if self.hovered_close == Some(i) {
                         canvas.rounded_rect(cr, 4.0 * scale, theme.text.with_alpha(0.10));
                     }
@@ -1686,10 +1761,15 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if !ctx.hovered && self.hovered_close.take().is_some() {
-            ctx.redraw();
+        if !ctx.hovered {
+            let was_over = self.hovered.take().is_some();
+            if self.hovered_close.take().is_some() || was_over {
+                ctx.redraw();
+            }
         }
-        self.glide_indicator(ctx, dt);
+        if self.face.is_none() {
+            self.glide_indicator(ctx, dt);
+        }
         self.drag.tick(ctx, dt);
         let bounds = ctx.bounds;
         self.scroll_room = self.max_scroll(&ctx.font, bounds);
@@ -1725,17 +1805,16 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
             && matches!(p.phase, Phase::Move | Phase::Down)
             && !self.drag.active()
         {
-            let scale = self.text_factor();
             let rects = self.tab_rects(ctx.bounds, &ctx.font);
-            let over = self.tabs().iter().enumerate().position(|(i, tab)| {
-                tab.closable
-                    && rects.get(i).is_some_and(|r| {
-                        !self.hidden_at_edge(i, *r, ctx.bounds)
-                            && point_in(Self::close_rect(*r, scale), p.position)
-                    })
+            let over = rects.iter().enumerate().position(|(i, r)| {
+                point_in(*r, p.position) && !self.hidden_at_edge(i, *r, ctx.bounds)
             });
-            if over != self.hovered_close {
-                self.hovered_close = over;
+            let closes = over.filter(|&i| {
+                self.tabs()[i].closable && point_in(self.close_rect(rects[i]), p.position)
+            });
+            let has_changed = closes != self.hovered_close || (self.face.is_some() && over != self.hovered);
+            (self.hovered, self.hovered_close) = (over, closes);
+            if has_changed {
                 ctx.redraw();
             }
         }
@@ -1748,7 +1827,6 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     return;
                 }
                 ctx.focus();
-                let scale = self.text_factor();
                 let rects = self.tab_rects(ctx.bounds, &ctx.font);
                 for (i, tab) in self.tabs().iter().enumerate() {
                     let Some(r) = rects.get(i).copied() else {
@@ -1757,7 +1835,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     if !point_in(r, p.position) || self.hidden_at_edge(i, r, ctx.bounds) {
                         continue;
                     }
-                    if tab.closable && point_in(Self::close_rect(r, scale), p.position) {
+                    if tab.closable && point_in(self.close_rect(r), p.position) {
                         if self.close_tab(i).is_some() {
                             ctx.emit(Action::Changed);
                             ctx.consume();

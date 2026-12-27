@@ -949,6 +949,8 @@ pub struct TitleBar {
     pub height: f32,
     /// The colour of the strip, or the theme's surface.
     pub color: Option<Color>,
+    /// Whether a hairline runs along its lower edge.
+    pub hairline: bool,
     /// Whether the active document has unsaved changes (an accent dot after the title).
     pub document_modified: bool,
     /// Room left empty at the left end (a native frame's controls).
@@ -1008,6 +1010,7 @@ impl TitleBar {
             window_buttons: true,
             height: 32.0,
             color: None,
+            hairline: true,
             document_modified: false,
             leading_inset: 0.0,
             content_width: 0.0,
@@ -1506,10 +1509,12 @@ impl Widget for TitleBar {
         let theme = *ctx.theme;
         ctx.canvas
             .fill_rect(bounds, self.color.unwrap_or(theme.surface));
-        ctx.canvas.fill_rect(
-            Rect::new(bounds.x, bounds.bottom() - 1.0, bounds.width, 1.0),
-            theme.border,
-        );
+        if self.hairline {
+            ctx.canvas.fill_rect(
+                Rect::new(bounds.x, bounds.bottom() - 1.0, bounds.width, 1.0),
+                theme.border,
+            );
+        }
 
         if self.has_icon() {
             let room = Rect::new(
