@@ -154,7 +154,7 @@ fn a_long_line_is_broken_and_the_file_in_it_can_be_pressed() {
     // The two lines below it are at the end.
     let rows = shown.view().rows() as usize;
     shown.view().follow();
-    shown.key(Key::ShiftLeft);
+    shown.push(0.1, InputEvent::moved(Vec2::new(-5.0, -5.0)));
     let [gone, address] = [rows - 2, rows - 1].map(|row| shown.at(row, 6));
     assert!(press(&mut shown, gone).is_empty(), "that file isn't there");
     assert_eq!(press(&mut shown, address), [Action::Selected(2)]);

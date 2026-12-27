@@ -66,7 +66,7 @@ pub fn code(
     let mut write = |until: usize, ink: Color| {
         let until = until.min(shown.len());
         if let Some(part) = shown.get(from..until).filter(|part| !part.is_empty()) {
-            let x = area.x + font.measure(&shown[..from], px).x;
+            let x = area.x + font.offset_of(&shown, from, px);
             canvas.text(font, part, Vec2::new(x, y), px, ink);
             from = until;
         }

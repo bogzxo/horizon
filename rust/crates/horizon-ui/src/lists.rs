@@ -2187,6 +2187,12 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
                 ctx.consume();
                 ctx.redraw();
             }
+            // Somebody pressed beside it or went on with Tab.
+            InputEvent::Focus(false) if self.is_open() => {
+                self.close();
+                ctx.emit(Action::Changed);
+                ctx.redraw();
+            }
             InputEvent::Scroll(s)
                 if self.is_open() && (ctx.hovered || point_in(popup, event.mouse)) =>
             {

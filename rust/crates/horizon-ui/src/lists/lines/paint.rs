@@ -317,13 +317,17 @@ impl LineList {
     ) {
         room.width = (room.width - space::TIGHT).max(0.0);
         let (code, marked) = near(&self.code, &line.name, &line.marked, room.width);
-        if let (Some(before), Some(name)) = (code.get(..marked.start), code.get(marked)) {
-            let wide = |text: &str| self.code.measure(text, text::SIDE).x;
-            let from = room.x + wide(before);
+        if code
+            .get(marked.clone())
+            .is_some_and(|name| !name.is_empty())
+        {
+            // A measured text ends before its last spaces, so both ends are places in the whole line.
+            let [from, to] = [marked.start, marked.end]
+                .map(|at| room.x + self.code.offset_of(&code, at, text::SIDE));
             let mark = Rect::new(
                 from,
                 room.y + space::TIGHT,
-                wide(name).min(room.right() - from).max(0.0),
+                (to.min(room.right()) - from).max(0.0),
                 room.height - space::TIGHT * 2.0,
             );
             canvas.fill_rect(mark, t.accent.with_alpha(MARKED));

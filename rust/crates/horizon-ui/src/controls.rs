@@ -16,7 +16,7 @@ mod toolbar;
 
 pub use breadcrumbs::{Breadcrumbs, Crumb, crumbs, paint_crumbs};
 pub use button::{Button, Shape};
-pub use toolbar::{Tool, Toolbar};
+pub use toolbar::{Tool, ToolShape, Toolbar};
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
@@ -1552,12 +1552,9 @@ impl TextBox {
         if let Some(cross) = self.cross(bounds) {
             right = right.min(cross.x);
         }
-        Rect::new(
-            left,
-            bounds.y + space::NEAR,
-            (right - left).max(0.0),
-            (bounds.height - space::NEAR * 2.0).max(0.0),
-        )
+        // One without a box of its own may be as low as a line of text.
+        let above = if self.is_bare { 0.0 } else { space::NEAR };
+        Rect::new(left, bounds.y + above, (right - left).max(0.0), (bounds.height - above * 2.0).max(0.0))
     }
     /// Make the text bigger or smaller by a factor of the default size (1.0). Zero, or anything that is not a
     /// positive number, is the default (C# `TextScale` zero is the skin's).

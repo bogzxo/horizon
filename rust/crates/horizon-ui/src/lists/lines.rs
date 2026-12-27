@@ -660,10 +660,14 @@ impl Widget for LineList {
         }
         let at = self.at(bounds, point)?;
         let line = &self.lines[at];
-        let value = line.value.as_ref()?;
         let font = Font::ui();
         let room = self.words(self.place(bounds, at), at, true);
         let [name, wide] = self.shares(&font, line, room.width);
+        let Some(value) = &line.value else {
+            // Code shows the part that counts, and the file has the rest of it.
+            let is_cut = !line.is_code && name + 0.5 < font.measure(&line.name, text::NAME).x;
+            return is_cut.then(|| line.name.clone());
+        };
         let is_cut = name + 0.5 < font.measure(&line.name, text::NAME).x
             || wide + 0.5 < self.code.measure(&value.said(), text::SIDE).x;
         is_cut.then(|| format!("{}\n{}", line.name, value.said()))
