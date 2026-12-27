@@ -5045,7 +5045,8 @@ impl CodeEditor {
 
                         let dt_click = event.time - self.last_click_time;
                         let moved = (p.position - self.last_click_pos).length();
-                        if (0.0..0.4).contains(&dt_click) && moved < 6.0 {
+                        // A click that leads somewhere does so also right after another one, it chooses no word.
+                        if (0.0..0.4).contains(&dt_click) && moved < 6.0 && !leads {
                             self.click_count = (self.click_count % 3) + 1;
                         } else {
                             self.click_count = 1;
