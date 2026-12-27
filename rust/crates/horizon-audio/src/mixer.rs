@@ -144,6 +144,8 @@ struct Notes {
     reverb: Option<Reverb>,
     reverb_rate: u32,
     spent: Vec<Spent>,
+    /// See [`AudioMixer::hold_new`].
+    holds_new: bool,
 }
 
 /// Mixes playing sounds and streams into interleaved stereo `f32` output.
@@ -179,6 +181,7 @@ impl AudioMixer {
                 reverb: None,
                 reverb_rate: 0,
                 spent: Vec::with_capacity(SPENT),
+                holds_new: false,
             }),
             voices: Mutex::new(Voices::new(sample_rate)),
             switches: Switches::new(sample_rate),
@@ -395,6 +398,18 @@ impl AudioMixer {
     /// [`is_bus_paused`](Self::is_bus_paused)).
     pub fn is_paused(&self, handle: SoundHandle) -> bool {
         self.notes().slot(handle).is_some_and(|slot| slot.is.paused)
+    }
+
+    /// With `true` every sound and stream that starts from now on waits at its beginning, and whatever plays already goes on. With
+    /// `false` those that waited are heard. For a game that begins behind a loading screen, see
+    /// [`is_paused`](Self::is_paused) for a sound that somebody holds.
+    pub fn hold_new(&self, on: bool) {
+        let mut notes = self.notes();
+        notes.holds_new = on;
+        for slot in notes.slots.iter_mut().filter(|slot| !on && slot.id != 0 && slot.is.waits) {
+            slot.is.waits = false;
+            slot.wants.settings = true;
+        }
     }
 
     /// Makes a sound play on (or stop) looping. A stream that has already read to its end does not start again.
@@ -841,6 +856,7 @@ impl Notes {
 
     fn begin(&mut self, at: usize, mut slot: Slot) -> SoundHandle {
         slot.started = self.started;
+        slot.is.waits = self.holds_new;
         slot.wants.settings = true;
         self.started = self.started.wrapping_add(1);
         let handle = SoundHandle { slot: at as u32, id: slot.id };
@@ -1053,6 +1069,26 @@ mod note_tests {
         assert!(mixer.render_frames(480).iter().all(|level| (level - 0.25).abs() < 0.001));
         assert!(!mixer.is_playing(next), "it has come to its end");
         assert!(mixer.render_frames(480).iter().all(|level| *level == 0.0));
+    }
+
+    #[test]
+    fn new_sounds_wait_at_their_beginning_until_they_are_let_go() {
+        let mixer = AudioMixer::new(48_000);
+        let hum = looping(&mixer);
+        mixer.hold_new(true);
+        let new = mixer.play(Some(&tone(0.25, 4_800)), AudioBus::Effects, 1.0, 1.0, 0.0, false);
+        let held = mixer.play(Some(&tone(0.125, 4_800)), AudioBus::Effects, 1.0, 1.0, 0.0, false);
+        mixer.pause(held);
+        // Much longer than they last. What plays already goes on.
+        assert!(mixer.render_frames(48_000).iter().all(|level| (level - 0.5).abs() < 0.001));
+        assert!(mixer.position(new) == Some(0.0) && !mixer.is_paused(new));
+        mixer.hold_new(false);
+        assert!(mixer.render_frames(480).iter().all(|level| (level - 0.75).abs() < 0.001));
+        // Who was paused as well stays so.
+        assert!(mixer.is_paused(held) && mixer.position(held) == Some(0.0));
+        mixer.stop(hum, 0.0);
+        mixer.render_frames(4_800);
+        assert!(!mixer.is_playing(new) && mixer.is_playing(held));
     }
 
     #[test]

@@ -49,7 +49,7 @@ impl Switches {
     }
 
     pub fn is_held(&self, voice: &Settings) -> bool {
-        voice.paused || self.bus_paused[voice.bus.index()].load(Ordering::Relaxed)
+        voice.paused || voice.waits || self.bus_paused[voice.bus.index()].load(Ordering::Relaxed)
     }
 
     pub fn store_peaks(&self, peaks: [f32; 4]) {
@@ -69,6 +69,8 @@ pub(crate) struct Settings {
     pub looping: bool,
     /// Held where it is: nothing is mixed, and the position, the fade and a stream stay as they were.
     pub paused: bool,
+    /// The same for a sound that began while new ones were held, until they are let go.
+    pub waits: bool,
     pub space: VoiceSpace,
 }
 
