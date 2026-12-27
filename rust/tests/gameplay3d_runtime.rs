@@ -3066,7 +3066,7 @@ fn a_script_asks_for_every_component_of_a_kind_and_for_a_tag_of_several() {
 
 /// Where a team begins.
 @marker(icon: person, color: 0x5AA9E6, shape: figure) @needs(each: team)
-component SpawnPoint { team: Team = red, tint: color = 0xF2A33A, @range(0, 10) wait: int = 2 }
+component SpawnPoint { team: Team = red, tint: color = 0xF2A33A, wait: int in 0 to 10 = 2 }
 component Unused { }
 
 behaviour Probe {
