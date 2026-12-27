@@ -1195,11 +1195,11 @@ fn def_for(lang: Language) -> LanguageDef {
 }
 
 fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '$'
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 fn is_line_start(line: &str, index: usize) -> bool {
@@ -3676,6 +3676,20 @@ mod tests {
         );
         let h = Highlighter::for_extension("wgsl").unwrap();
         assert_eq!(h.language().name(), "WGSL");
+    }
+
+    #[test]
+    fn a_name_with_letters_beyond_ascii_is_one_word() {
+        let line = "let größe = 数 + é1;";
+        for language in [Language::Rust, Language::CSharp, Language::JavaScript] {
+            let found = Highlighter::new(language).highlight(line);
+            for name in ["größe", "数", "é1"] {
+                let at = line.find(name).unwrap();
+                let whole = found.lines[0].iter().any(|span| (span.start, span.length) == (at, name.len()));
+                assert!(whole, "{language:?} {name}: {:?}", found.lines[0]);
+            }
+        }
+        assert_eq!(word_range_at(line, 5), Some((4, 11)));
     }
 
     #[test]
