@@ -62,7 +62,7 @@ impl Order {
     fn prepare(&self, sources: &[ScriptSource]) -> Result<Prepared, GameplayError> {
         let texts = timed("texts", || transform_sources(sources, &self.rules))?;
         let modules: Vec<Module<'_>> = texts.iter().map(|(path, source)| Module { path, source }).collect();
-        let resolution = timed("resolve", || hidl_compiler::resolve_with_effects(&modules, &host_names(self.rules.is_3d)));
+        let resolution = timed("resolve", || hidl_compiler::resolve_with_effects(&modules, &host_names(self.rules.is_3d, self.rules.may_connect)));
         if !resolution.errors.is_empty() {
             return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
         }
