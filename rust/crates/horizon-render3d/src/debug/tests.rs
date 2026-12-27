@@ -118,7 +118,7 @@ fn every_view_shows_something_of_its_own() {
         assert!(image(DebugView::RoughnessMetallic).iter().filter(|[r, ..]| *r == 0).count() > 100_000);
         let gold = image(DebugView::RoughnessMetallic).iter().filter(|[_, _, metallic]| *metallic > 1000).count();
         assert!(gold > 1_000, "{}: {gold} pixels of metal", rig.name);
-        // Stone that is painted darker looks darker, and the light on it is the same. The rock and the column are a tenth of the image.
+        // Stone that is painted darker looks darker, and the light on it is the same. The rock and the column are three percent of the image.
         for material in shown.world.materials.iter_mut().filter(|material| material.shader_class == 0 && material.metallic == 0.0) {
             material.base_color[..3].iter_mut().for_each(|color| *color *= 0.3);
         }
@@ -129,7 +129,7 @@ fn every_view_shows_something_of_its_own() {
             apart(image(view), &shown.picture(&rig))
         });
         println!("{}: with darker stone the image is {lit:?} apart, and the lighting {lighting:?}", rig.name);
-        assert!(lit[1] > 5.0 && lighting[1] < 1.0, "{}: {lit:?} and {lighting:?}", rig.name);
+        assert!(lit[1] > 2.5 && lit[0] > 1.0 && lighting[1] < 0.5 && lighting[0] < 0.1, "{}: {lit:?} and {lighting:?}", rig.name);
     });
 }
 
