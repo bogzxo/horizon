@@ -39,6 +39,12 @@ What a game or a program has to change when it takes a new version of the engine
 - **Shadows go along with a sun that moves.** Their edges move in every frame, also when a cutscene lets hours pass in seconds. Before, they stood still for a while and then jumped.
 - **A figure no longer flickers under many lamps.** What moves may take half as much again as `shadow_work_limit`, so a figure doesn't have its shadow of the frame before on its own back.
 
+### Known faults
+
+- In a narrow corner against a thin wall, such as the back of a shelf, light that doesn't belong there can still show, now as a mottled pattern in place of the smooth strip of release 16.
+- When a door or a shutter closes in a room with light probes, it can take more than 40 seconds until the room is as dark as it will be.
+- At the very first start of a 3D scene the window can still freeze for a few seconds at a time, longer when the computer is busy with something else.
+
 ## Release 16, 27 December 2026
 
 ### What a game has to change
