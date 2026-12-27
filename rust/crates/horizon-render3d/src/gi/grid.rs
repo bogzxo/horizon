@@ -46,7 +46,7 @@ pub struct GpuVolumes {
     count: u32,
     /// Columns and rows of the image with the light.
     pub tiles: [u32; 2],
-    /// While some probes have no light yet, 1 for a view and 2 for a face of a probe.
+    /// While some probes have no light yet, 1 for a view and 2 for a face of a probe. After that 0 for a view and 3 for a face.
     pub guesses: u32,
     /// Lux from everywhere but the sky where no volume is. What the probes find is multiplied with `gi_intensity` later, and
     /// this comes along, so it is divided by it.

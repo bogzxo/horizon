@@ -11,7 +11,7 @@ struct JumpBox { low: vec3<f32>, high: vec3<f32> }
 struct ProbeVolumes {                 // 48 + 16 * 144 + 8 * 32 bytes, uniform. The first one that has a point wins
     count: u32, columns: u32, rows: u32,             // tiles of `probe_light`
     // 0 once all probes have light. Before that 1 for a view that sees what is guessed, and 2 for the faces of probes, which
-    // take no light from guesses.
+    // take no light from guesses. Those have 3 later.
     guesses: u32,
     // Lux that stand for what surfaces send back wherever no volume is. Inside of them the probes know it.
     ambient: vec3<f32>,

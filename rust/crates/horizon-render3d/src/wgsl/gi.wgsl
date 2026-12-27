@@ -100,7 +100,7 @@ fn probe_lux_now(index: u32, normal: vec3<f32>, is: f32, outside: vec4<f32>) -> 
 
 /// Whether some probes of a cell have no light yet. Nobody knows what those see.
 fn is_dark_in(v: ProbeVolume, cell: vec3<f32>) -> bool {
-    if !SOME_DARK || probe_volumes.guesses == 0u { return false; }
+    if !SOME_DARK || probe_volumes.guesses % 3u == 0u { return false; }
     for (var i = 0u; i < 8u; i++) {
         let c = vec3<u32>(cell) + (vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
         if probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)].w < 0.0 { return true; }
@@ -380,7 +380,12 @@ fn sight_close_by(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f3
 ///
 /// One in doubt may stand on the roof, and in the end nobody but those there is in doubt. So where anybody sees what lies close by, the
 /// light is that of those who do, in doubt or not. What moves seldom hides all of it.
+///
+/// The faces of probes get nothing from them. A probe is drawn again until its light rests, and the daylight that got in beside a door that
+/// had just shut was still there when it did. Nobody was in doubt any more then, so nobody looked again. What they don't get here they get
+/// in the next round, when it is known who sees the place.
 fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Counted {
+    if probe_volumes.guesses >= 2u { return Counted(vec4<f32>(0.0), 0.0); }
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);

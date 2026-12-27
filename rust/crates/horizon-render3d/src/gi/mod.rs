@@ -657,7 +657,10 @@ impl Gi {
         let environment = ctx.environment();
         volumes.ambient = ctx.seen_environment().ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
-        volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
+        volumes.guesses = match (ctx.targets.capture, field.guesses) {
+            (false, guesses) => guesses.into(),
+            (true, guesses) => if guesses { 2 } else { 3 },
+        };
         volumes.most = field.most;
         volumes.tint = grid::tint_of(field.tint);
         volumes.tell(&field.jumps, ctx.view.camera.position);

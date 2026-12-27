@@ -2090,114 +2090,204 @@ fn a_little_light_is_kept_when_a_program_ends() {
     });
 }
 
-/// Somebody closes or opens a door and leaves the program, sometimes while the door still turns. The next start goes on from the file and
-/// has to find the light that it would find without one, whatever the door has done since.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn light_from_a_file_follows_a_door() {
-    Rig::each(module_path!(), "light_from_a_file_follows_a_door", |rig| {
-        let (low, high) = (Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5));
+/// A small room with a lamp, and a door that slides aside for the noon outside.
+struct DoorRoom {
+    paper: Paper,
+    door: usize,
+    shut: f32,
+}
+
+impl DoorRoom {
+    /// How far to the side the door is when it is open. At 0 the room is shut.
+    const OPEN: f32 = 1.4;
+
+    fn new() -> Self {
+        let (low, high) = (Vec3::new(-1.6, 0.0, -1.5), Vec3::new(1.6, 2.4, 1.5));
         let mut paper = noon();
-        let mut blocks = walls(low, high, 0.25);
-        let front = blocks.pop().unwrap();
-        blocks.extend(pierced(front, [-0.5, 0.0], [0.5, 2.1]));
-        blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.25, 60.0), WHITE));
-        blocks.push(block(Vec3::new(-0.5, 0.0, 2.6), Vec3::new(0.5, 2.1, 2.7), WHITE));
-        paper.lamps = vec![(Vec3::new(-2.0, 2.3, -1.5), Vec3::new(120.0, 90.0, 50.0))];
-        paper.volumes = vec![volume(low - 0.5, high + Vec3::new(0.5, 0.7, 0.5))];
-        let camera = looking(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0));
-        paper.blocks = blocks;
+        paper.blocks = walls(low, high, 0.25);
+        let front = paper.blocks.pop().unwrap();
+        paper.blocks.extend(pierced(front, [-0.5, 0.0], [0.5, 2.1]));
+        paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.25, 60.0), WHITE));
+        paper.blocks.push(block(Vec3::new(-0.5, 0.0, 1.6), Vec3::new(0.5, 2.1, 1.7), WHITE));
+        paper.lamps = vec![(Vec3::new(-1.0, 2.0, -0.9), Vec3::new(120.0, 90.0, 50.0))];
+        // Few probes, as each of them is drawn some 25 times until a white room is dark.
+        paper.volumes = vec![LightProbeVolume { spacing: 1.4, ..volume(low - 0.5, high + Vec3::new(0.5, 0.7, 0.5)) }];
         let door = paper.blocks.len() - 1;
-        let shut = paper.blocks[door].center.x;
-        // How far to the side the door is, 0 for a room that is shut.
-        let start = |paper: &mut Paper, aside: f32, files: Option<&std::sync::Arc<dyn crate::LightStore>>| {
-            paper.blocks[door].center.x = shut + aside;
-            let mut stage = paper.stage(&rig, camera);
-            if let Some(files) = files {
-                keep_in(&mut stage, files);
-            }
-            stage
-        };
-        let slide = |stage: &mut Stage, way: f32, frames: usize| {
-            for _ in 0..frames {
-                stage.world.instances[door].world[0][3] += way / frames as f32;
-                stage.world.moved = vec![door as u32..door as u32 + 1];
-                run(&rig, stage, 1);
-            }
-            stage.world.moved.clear();
-        };
-        // The light of a room that is shut and of one that is open, with the files of both.
-        let kept = [0.0, 1.4].map(|aside| {
-            let files = std::sync::Arc::new(Files::default());
-            let store: std::sync::Arc<dyn crate::LightStore> = files.clone();
-            let mut stage = start(&mut paper, aside, Some(&store));
-            stage.world.views[0].settings.light_probe_faces = 384;
-            bake(&rig, &mut stage);
-            let fresh = lux(&rig, &stage, &format!("door_fresh_{aside}"));
-            super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
-            assert!(!files.0.lock().unwrap().is_empty());
-            (fresh, files)
-        });
-        let copy_of = |files: &Files| -> std::sync::Arc<dyn crate::LightStore> {
-            std::sync::Arc::new(Files(std::sync::Mutex::new(files.0.lock().unwrap().clone())))
-        };
-        let mut bad = vec![];
-        for (what, before, after, frames, faces, ends) in [
-            ("a door that was open is shut", 1.4, 0.0, 0, u32::MAX, true),
-            ("a door that was shut is open", 0.0, 1.4, 0, u32::MAX, true),
-            ("a door shuts and nobody leaves", 1.4, 0.0, 60, u32::MAX, false),
-            ("a door shuts while the program ends", 1.4, 0.0, 60, u32::MAX, true),
-            ("a door opens while the program ends", 0.0, 1.4, 60, u32::MAX, true),
-            ("a door shuts for long while the program ends", 1.4, 0.0, 200, u32::MAX, true),
-            ("a door that was open is shut, with half of the light", 1.4, 0.0, 0, 1_500, true),
-            ("a door that was shut is open, with half of the light", 0.0, 1.4, 0, 1_500, true),
-            ("a door shuts with half of the light while the program ends", 1.4, 0.0, 60, 1_500, true),
-        ] {
-            let (_, with) = &kept[usize::from(before > 0.0)];
-            let files = if faces == u32::MAX { copy_of(with) } else { copy_of(&Files::default()) };
-            if faces < u32::MAX || frames > 0 {
-                let mut stage = start(&mut paper, before, Some(&files));
-                stage.world.views[0].settings.light_probe_faces = 384;
+        Self { shut: paper.blocks[door].center.x, door, paper }
+    }
+
+    fn start(&mut self, rig: &Rig, aside: f32, files: &std::sync::Arc<dyn crate::LightStore>) -> Stage {
+        self.paper.blocks[self.door].center.x = self.shut + aside;
+        let mut stage = self.paper.stage(rig, looking(Vec3::new(1.2, 1.6, 1.1), Vec3::new(-1.2, 0.5, -1.2)));
+        keep_in(&mut stage, files);
+        stage
+    }
+
+    fn slide(&self, rig: &Rig, stage: &mut Stage, way: f32, frames: usize) {
+        for _ in 0..frames {
+            stage.world.instances[self.door].world[0][3] += way / frames as f32;
+            stage.world.moved = vec![self.door as u32..self.door as u32 + 1];
+            run(rig, stage, 1);
+        }
+        stage.world.moved.clear();
+    }
+}
+
+fn mean_of(lux: &[Vec3]) -> f32 {
+    lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32
+}
+
+/// The daylight in a room as a part of the light of its lamp. With other shares no probe is drawn, so the same light is looked at twice.
+fn daylight_beside_the_lamp(rig: &Rig, stage: &mut Stage, name: &str) -> f32 {
+    let all = mean_of(&lux(rig, stage, name));
+    let usual = std::mem::replace(&mut stage.world.shares, LightShares { sun: [0.0; 3], sky: [0.0; 3], lamps: 1.0 });
+    run(rig, stage, 2);
+    let lamp = mean_of(&lux(rig, stage, &format!("{name}_lamp")));
+    stage.world.shares = usual;
+    run(rig, stage, 2);
+    assert_eq!(stage.passes.gi.probes_left(), 0, "a cloud has probes drawn");
+    println!("{:6} {name}: {all:.2} lux in the mean, {lamp:.2} of them from the lamp", rig.name);
+    all / lamp - 1.0
+}
+
+/// What happens to the door, and when.
+struct DoorMoves {
+    /// Where it is when the first game begins and where it is in the end.
+    from: f32,
+    to: f32,
+    /// Frames in which it goes there, or 0 if somebody moves it between two starts.
+    frames: usize,
+    /// Faces after which it moves, all of them if there is nothing here.
+    after: Option<u32>,
+    /// Whether the program ends with the door a tenth ahead of its end.
+    ends: bool,
+}
+
+/// Somebody closes or opens a door and may leave the program, sometimes while the door still turns. The next start goes on from the file and
+/// has to find the light that it would find without one, whatever the door has done since.
+fn light_follows_a_door(name: &str, DoorMoves { from, to, frames, after, ends }: DoorMoves) {
+    Rig::each(module_path!(), name, |rig| {
+        let mut room = DoorRoom::new();
+        let new_files = || -> std::sync::Arc<dyn crate::LightStore> { std::sync::Arc::new(Files::default()) };
+        let files = new_files();
+        let mut stage = room.start(&rig, from, &files);
+        match after {
+            None => bake(&rig, &mut stage),
+            Some(faces) => {
                 let mut drawn = 0;
-                for _ in 0..5_000 {
+                while drawn < faces {
                     run(&rig, &mut stage, 1);
                     drawn += stage.passes.gi.counts()[2];
-                    if drawn >= faces || faces == u32::MAX && stage.passes.gi.probes_left() == 0 {
-                        break;
-                    }
                 }
-                if frames > 0 {
-                    // The program ends with the door a tenth ahead of its end.
-                    slide(&mut stage, (after - before) * if ends { 0.9 } else { 1.0 }, frames);
-                }
-                if !ends {
-                    bake(&rig, &mut stage);
-                }
-                super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
-            }
-            let mut stage = start(&mut paper, after, Some(&files));
-            stage.world.views[0].settings.light_probe_faces = 384;
-            run(&rig, &mut stage, 60);
-            let first = stage.frame;
-            bake(&rig, &mut stage);
-            let wanted = &kept[usize::from(after > 0.0)].0;
-            let is = lux(&rig, &stage, &what.replace([' ', ','], "_"));
-            let sum = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>();
-            let mean = sum(wanted) / wanted.len() as f32;
-            let off = is.iter().zip(wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / sum(wanted);
-            let most = is.iter().zip(wanted).map(|(a, b)| a.dot(LUMA) / (b.dot(LUMA) + mean * 0.05)).fold(0.0, f32::max);
-            println!(
-                "{:6} {what}: {:.2} % off in the mean of {mean:.1} lux, a pixel at most {most:.2} times as bright, {} frames",
-                rig.name,
-                off * 100.0,
-                stage.frame - first
-            );
-            if off > 0.02 || most > 1.25 {
-                bad.push(what);
             }
         }
-        assert!(bad.is_empty(), "{bad:?}");
+        if frames > 0 {
+            room.slide(&rig, &mut stage, (to - from) * if ends { 0.9 } else { 1.0 }, frames);
+        }
+        if !ends {
+            bake(&rig, &mut stage);
+        }
+        super::save_now(&mut stage.passes, &rig.gpu, &stage.world);
+        let check = |stage: &mut Stage, when: &str, wanted: &Option<Vec<Vec3>>| {
+            let name = format!("{name}_{when}");
+            let Some(wanted) = wanted else {
+                let left = daylight_beside_the_lamp(&rig, stage, &name);
+                assert!(left.abs() < 0.02, "{when}: {:.2} % of the lamp's light is daylight behind a shut door", left * 100.0);
+                return;
+            };
+            let is = lux(&rig, stage, &name);
+            let mean = mean_of(wanted);
+            let off = is.iter().zip(wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / wanted.len() as f32 / mean;
+            let most = is.iter().zip(wanted).map(|(a, b)| a.dot(LUMA) / (b.dot(LUMA) + mean * 0.05)).fold(0.0, f32::max);
+            println!("{:6} {name}: {:.2} % off in the mean of {mean:.1} lux, a pixel at most {most:.2} times as bright", rig.name, off * 100.0);
+            assert!(off < 0.02 && most < 1.25, "{when}: {off} {most}");
+        };
+        // Behind a shut door all daylight is too much. For an open one the light has to be found once more, without any file.
+        let wanted = (to > 0.0).then(|| {
+            let mut fresh = room.start(&rig, to, &new_files());
+            bake(&rig, &mut fresh);
+            lux(&rig, &fresh, &format!("{name}_fresh"))
+        });
+        if !ends {
+            check(&mut stage, "in the same game", &wanted);
+        }
+        let mut next = room.start(&rig, to, &files);
+        run(&rig, &mut next, 60);
+        bake(&rig, &mut next);
+        check(&mut next, "at the next start", &wanted);
     });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_shut_between_two_starts_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 0, after: None, ends: true };
+    light_follows_a_door("a_door_shut_between_two_starts_keeps_the_day_out", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_opened_between_two_starts_lets_the_day_in() {
+    let moves = DoorMoves { from: 0.0, to: DoorRoom::OPEN, frames: 0, after: None, ends: true };
+    light_follows_a_door("a_door_opened_between_two_starts_lets_the_day_in", moves);
+}
+
+/// Probes that may see the door are in doubt until it has rested for a while. Those in the room took the light of the ones on the roof then,
+/// and nobody looked at them again after that.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_shuts_in_a_game_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 60, after: None, ends: false };
+    light_follows_a_door("a_door_that_shuts_in_a_game_keeps_the_day_out", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_opens_in_a_game_lets_the_day_in() {
+    let moves = DoorMoves { from: 0.0, to: DoorRoom::OPEN, frames: 60, after: None, ends: false };
+    light_follows_a_door("a_door_that_opens_in_a_game_lets_the_day_in", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_shuts_while_the_program_ends_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 60, after: None, ends: true };
+    light_follows_a_door("a_door_that_shuts_while_the_program_ends_keeps_the_day_out", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_opens_while_the_program_ends_lets_the_day_in() {
+    let moves = DoorMoves { from: 0.0, to: DoorRoom::OPEN, frames: 60, after: None, ends: true };
+    light_follows_a_door("a_door_that_opens_while_the_program_ends_lets_the_day_in", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_shuts_slowly_while_the_program_ends_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 200, after: None, ends: true };
+    light_follows_a_door("a_door_that_shuts_slowly_while_the_program_ends_keeps_the_day_out", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_shut_between_two_starts_with_half_of_the_light_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 0, after: Some(600), ends: true };
+    light_follows_a_door("a_door_shut_between_two_starts_with_half_of_the_light_keeps_the_day_out", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_opened_between_two_starts_with_half_of_the_light_lets_the_day_in() {
+    let moves = DoorMoves { from: 0.0, to: DoorRoom::OPEN, frames: 0, after: Some(600), ends: true };
+    light_follows_a_door("a_door_opened_between_two_starts_with_half_of_the_light_lets_the_day_in", moves);
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_door_that_shuts_with_half_of_the_light_keeps_the_day_out() {
+    let moves = DoorMoves { from: DoorRoom::OPEN, to: 0.0, frames: 60, after: Some(600), ends: true };
+    light_follows_a_door("a_door_that_shuts_with_half_of_the_light_keeps_the_day_out", moves);
 }
 
 /// Probes are drawn with submissions of their own, also beside a frame that the GPU refuses and whose shadows are then missing. What they
