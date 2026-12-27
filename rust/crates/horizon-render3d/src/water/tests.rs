@@ -847,6 +847,40 @@ fn a_fall_is_torn_into_strands() {
     });
 }
 
+/// White water spreads the light of the sun, so a fall has no black gaps between its bumps when the sun stands beside it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fall_is_lit_evenly_by_a_sun_beside_it() {
+    Rig::each(module_path!(), "a_fall_is_lit_evenly_by_a_sun_beside_it", |rig| {
+        let mut stage = stage(&rig, looking(Vec3::new(8.0, -1.5, 0.0), Vec3::new(2.0, -2.5, 0.0)), 0.05, 7.0);
+        stage.world.waters.push(stream(-6.0, 12, 1.5, |x| if x > 0.5 && x < 3.5 { -1.5 } else { 0.0 }));
+        // Nearly along the sheet, so its bumps turn towards the sun and away from it.
+        stage.world.environment.sun_direction = Vec3::new(0.2, -0.5, -0.84).normalize().to_array();
+        stage.settle(&rig);
+        stage.world.seconds = 5.0;
+        let [dark, lit] = [0.0, 5.0].map(|sun| {
+            stage.world.environment.sun_color = [sun; 3];
+            stage.settle(&rig);
+            stage.frame = 63;
+            stage.shoot(&rig).hdr
+        });
+        let depth = surface(&rig, &stage);
+        let there = |pixel: usize| place(&stage, pixel, depth[pixel].max(1.0e-9));
+        let on_it = |pixel: &usize| depth[*pixel] > 0.0 && (1.4..2.8).contains(&there(*pixel).x) && there(*pixel).z.abs() < 1.4;
+        // What is white, by the light that is the same from everywhere.
+        let mut all: Vec<_> = (0..depth.len()).filter(on_it).collect();
+        all.sort_by(|a, b| dark[*b].y.total_cmp(&dark[*a].y));
+        all.truncate(all.len() / 3);
+        let mut sun: Vec<_> = all.iter().map(|pixel| (lit[*pixel].y - dark[*pixel].y) / dark[*pixel].y).collect();
+        sun.sort_by(f32::total_cmp);
+        let [least, middle, most] = [10, 50, 90].map(|share| sun[sun.len() * share / 100]);
+        println!("{}: {} white pixels, the sun adds {least:.3}, {middle:.3} and {most:.3} of the light from everywhere", rig.name, sun.len());
+        assert!(sun.len() > 700, "{}: too little to see", rig.name);
+        // It is 3.2 times as much. When only the front of a bump got light it was 14 times.
+        assert!(most < 5.0 * least, "{}: blotches", rig.name);
+    });
+}
+
 /// The ground right beside a river is darker, and some way off it is as it was. Rain makes all of it dark by itself.
 #[test]
 #[ignore = "needs a GPU"]

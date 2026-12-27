@@ -665,8 +665,11 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var light = seen * through + (1.0 - passes) * fog.rgb + (sent * through + mirrored * mirrors * (1.0 - foam * 0.5) + lit.diffuse / PI * from_above) * (1.0 - fog.a);
     light += pane_direct(point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
     if RIVERS && reach.fall > 0.0 {
-        let behind_it = max(dot(n, environment.sun_direction), 0.0) / max(-environment.sun_direction.y, 0.1);
-        light += lit.diffuse / PI * from_sun * (behind_it * GOES_THROUGH * reach.fall * (1.0 - fog.a));
+        // The sun goes on inside white water, so what stands edge-on to it is lit too, and some comes out behind. `pane_direct` has what
+        // meets the front of a smooth wall already. With that alone a fall with the sun beside it was white and grey in blotches.
+        let faces_sun = -dot(n, environment.sun_direction);
+        let spread = 0.25 * ((1.0 + faces_sun) * (1.0 + faces_sun) + GOES_THROUGH * (1.0 - faces_sun) * (1.0 - faces_sun)) - max(faces_sun, 0.0);
+        light += lit.diffuse / PI * from_sun * (spread / max(-environment.sun_direction.y, 0.1) * reach.fall * (1.0 - fog.a));
     }
     if is_inside { light = through_water(w, pixel, light, far); }
     if RIVERS && cut != NO_CUT && reach.shown < 1.0 { light = mix(textureLoad(behind, pixel, 0).rgb, light, smoothstep(0.0, 1.0, reach.shown)); }
