@@ -2775,6 +2775,12 @@ impl GameEngine {
         }
         let desktop = DesktopServices::new(self.desktop.clone(), Some(wake.clone()));
         desktop.attach_to_engine(&mut self);
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        let mut secondary = SecondaryWindowRegistry::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            secondary.icon = desktop.icon.clone();
+        }
         let mobile = crate::mobile::MobileServices::new(Default::default());
         mobile.attach_to_engine(&mut self);
         self.resources.insert(wake);
@@ -2799,7 +2805,7 @@ impl GameEngine {
             suspended: false,
             audio_paused: false,
             captures: Vec::new(),
-            secondary: SecondaryWindowRegistry::new(),
+            secondary,
             secondary_queue,
             clipboard: Clipboard::new(),
             desktop,

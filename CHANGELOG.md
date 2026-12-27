@@ -2,6 +2,12 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 18
+
+### New
+
+- For programs in Rust, **a window icon can have a drawing for each size.** `WindowIconSource::Ico` takes a Windows icon file, and each window shows the drawing that fits the scale of its display. Second windows have the icon of the first one. `WindowIconSource::load` is told the width in pixels.
+
 ## Release 17
 
 ### What a game has to change

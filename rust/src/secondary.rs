@@ -1103,6 +1103,8 @@ pub struct SecondaryWindowRegistry {
     instance: Option<wgpu::Instance>,
     gpu: Option<GraphicsDevice>,
     pub(crate) host_loss: Option<Arc<Mutex<Option<String>>>>,
+    /// That of the program's own window.
+    pub(crate) icon: crate::desktop::SharedIcon,
     windows: Vec<SecondaryWindow>,
     by_winit: HashMap<WindowId, usize>,
     pending_close_requests: Vec<SecondaryWindowId>,
@@ -1237,6 +1239,7 @@ impl SecondaryWindowRegistry {
             instance: None,
             gpu: None,
             host_loss: None,
+            icon: crate::desktop::SharedIcon::default(),
             windows: Vec::new(),
             by_winit: HashMap::new(),
             pending_close_requests: Vec::new(),
@@ -1475,7 +1478,8 @@ impl SecondaryWindowRegistry {
             attrs = attrs.with_max_inner_size(LogicalSize::new(xw.max(1), xh.max(1)));
         }
 
-        let window = Arc::new(events.create_window(attrs)?);
+        let window = Arc::new(events.create_window(self.icon.dress(attrs).0)?);
+        self.icon.fit(&window);
         if let Some(bounds) = request.bounds {
             let least = request.min_size.unwrap_or(crate::desktop::DEFAULT_MIN_WINDOW_SIZE);
             crate::desktop::WindowBoundsTracker::new(least, false).restore_bounds(&window, bounds.into());
@@ -1654,6 +1658,9 @@ impl SecondaryWindowRegistry {
                 | WindowEvent::ScaleFactorChanged { .. }
         ) {
             win.presenter.display_changed();
+        }
+        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+            self.icon.fit(&win.window);
         }
         match outcome {
             router::RoutedEvent::Ignored => {}
