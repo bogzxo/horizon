@@ -1183,6 +1183,22 @@ mod tests {
         assert!(!grow(&mut world), "nothing has changed");
     }
 
+    /// A game whose collision shapes are still being prepared draws frames before anything has physics.
+    #[test]
+    fn a_field_without_physics_waits_for_its_ground() {
+        for grows_on in [PlantGround3D::default(), PlantGround3D::Base] {
+            let mut world = World::new();
+            let id = field(&mut world, PlantField3D { size: Vec3::new(16.0, 4.0, 16.0), grows_on, ..PlantField3D::default() });
+            world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), ..PlantKind3D::default() });
+            assert!(world.resources.get::<Physics3D>().is_none());
+            grow(&mut world);
+            grow(&mut world);
+            block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+            settle(&mut world);
+            assert_eq!(at(&world, id, 0.0, 0.0).0, 0.0, "{grows_on:?}");
+        }
+    }
+
     /// A brush that works out the cells itself gets the same as one that paints a spot in each of them.
     #[test]
     fn cells_are_set_as_a_spot_in_each_of_them_does_it() {
