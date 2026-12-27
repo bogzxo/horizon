@@ -58,6 +58,7 @@ use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
+use crate::look::parts;
 use crate::scratch::{Digits, Scratch};
 use crate::{Cursor, EventCtx, Paint, Widget};
 
@@ -3438,8 +3439,8 @@ impl Widget for CodeEditor {
         let telling = self
             .services
             .starts_to_tell(self.doc.version(), self.doc.caret().line);
-        ctx.canvas
-            .fill_rect(whole, self.background.unwrap_or(theme.window()));
+        let paper = self.background.unwrap_or(theme.window());
+        ctx.canvas.fill_rect(whole, paper);
         if let Some(ref img) = self.background_image
             && self.background_opacity > 0.001
         {
@@ -3466,9 +3467,6 @@ impl Widget for CodeEditor {
         }
         if !self.in_a_field {
             ctx.canvas.stroke_rect(whole, 0.0, 1.0, theme.line());
-        }
-        if bounds.y > whole.y {
-            ctx.canvas.fill_rect(Rect::new(whole.x, whole.y, gutter_w, bounds.y - whole.y), theme.panel());
         }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
@@ -3515,10 +3513,6 @@ impl Widget for CodeEditor {
         let mut new_lens_hits: Vec<LensHitRect> = Vec::new();
 
         ctx.canvas.clipped(bounds, |canvas| {
-            // Full-height gutter background fill so short files never stop half-way down.
-            if gutter_w > 0.0 {
-                canvas.fill_rect(Rect::new(bounds.x, bounds.y, gutter_w, bounds.height), theme.panel());
-            }
             paint_rulers(
                 canvas,
                 &self.rulers,
@@ -3534,8 +3528,6 @@ impl Widget for CodeEditor {
                 let di = first_row + idx;
                 let y = bounds.y - scroll.y + di as f32 * row_h;
                 let line = vrow.line;
-
-                canvas.fill_rect(Rect::new(bounds.x, y, gutter_w, row_h), theme.panel());
 
                 if vrow.block.is_some() {
                     continue;
@@ -3587,7 +3579,7 @@ impl Widget for CodeEditor {
                 let told = self.problem_text && error_line != Some(line + 1);
                 if line == caret.line && !self.in_a_field && (!has_error_diag || told) {
                     canvas.fill_rect(
-                        Rect::new(origin_x, y, text_viewport.width, row_h),
+                        Rect::new(bounds.x, y, gutter_w + text_viewport.width, row_h),
                         theme.ink().with_alpha(0.035),
                     );
                 }
@@ -4272,12 +4264,13 @@ impl Widget for CodeEditor {
         if let Some(rows) = vrows.get(top_rows..) {
             let headers = self.sticky_above(rows.iter().map(|row| row.line));
             ctx.canvas.clipped(bounds, |c| {
+                let band = Rect::new(bounds.x, bounds.y, text_clip_right - bounds.x, headers.len() as f32 * row_h);
+                if !headers.is_empty() {
+                    c.fill_rect(band, paper.with_alpha(1.0));
+                    parts::rule(c, theme, band.x, band.bottom(), band.width);
+                }
                 for (i, line) in headers.into_iter().enumerate() {
                     let y = bounds.y + i as f32 * row_h;
-                    c.fill_rect(
-                        Rect::new(bounds.x, y, text_clip_right - bounds.x, row_h),
-                        theme.panel(),
-                    );
                     if self.line_numbers {
                         // Below the numbers of the other lines.
                         let digits = Digits::of(line + 1);

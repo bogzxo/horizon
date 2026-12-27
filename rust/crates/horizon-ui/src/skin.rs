@@ -1,12 +1,14 @@
 pub mod renderer;
 
 mod applier;
+mod flat;
 mod metrics;
 pub mod palette;
 pub mod semantic;
 pub mod surfaces;
 
 pub use applier::Skin;
+pub use flat::FLAT;
 pub use metrics::SkinMetrics;
 pub use palette::Palette;
 pub use renderer::{ResolvedRegion, SkinRenderer, SkinSprite, SkinState, SkinnedSurface};

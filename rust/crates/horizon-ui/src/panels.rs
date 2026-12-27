@@ -2052,7 +2052,7 @@ impl StatusBar {
         if self.text_scale > 0.0 {
             TEXT_PX * self.text_scale
         } else {
-            TEXT_PX * 0.95 * self.skin_text
+            text::SIDE * self.skin_text
         }
     }
 
@@ -2140,7 +2140,7 @@ impl StatusBar {
 impl Widget for StatusBar {
     fn theme_changed(&mut self, theme: &Theme) {
         // Worked out from the base each time, never from what it was, so it cannot compound.
-        self.skin_text = theme.text_ratio(TEXT_PX * 0.95, crate::theme::TextRole::Caption);
+        self.skin_text = theme.text_ratio(text::SMALL, crate::theme::TextRole::Caption);
     }
 
     fn tooltip(&self) -> Option<&str> {
