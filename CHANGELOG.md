@@ -31,6 +31,7 @@ What a game or a program has to change when it takes a new version of the engine
 ### Known faults
 
 - At the very first start of a scene a room that is seen from the street through its window can be up to three and a half times too bright for 4 to 8 seconds.
+- At the very first start of a scene with light probes, frames take longer for some seconds after the loading screen, until its light has been found. From the second start on they don't.
 - In a closed dark room with light probes a little daylight can show for a few seconds where something moves close to a wall.
 - In a closed room with thin walls a bright line can still show below the ceiling when it is bright outside.
 - Where a river falls down a step its water is flat and white.
