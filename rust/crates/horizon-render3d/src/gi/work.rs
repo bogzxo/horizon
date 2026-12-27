@@ -74,6 +74,14 @@ const HIDDEN: f32 = 16.0;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
 /// better than a closed room that shines. In the open the light of the sky stays, see `light_until_then` in gi.wgsl.
 const GUESS: f32 = 0.8;
+/// The part of the light outside that a room is thought to have which is only seen through its windows. A room with one window in its long
+/// wall has a quarter of it in the mean, and twice as much beside the window.
+const BEHIND_A_WINDOW: f32 = 0.35;
+/// Every so many frames with new light it is looked again which of the dark probes may stand in a room. With 20,000 probes it takes half a
+/// millisecond.
+const ROOMS_EVERY: u8 = 8;
+/// So many probes in the open have to be close to a dark one to say by how few of them see it that it stands in a room.
+const ENOUGH: u8 = 4;
 /// The light that arrives at the walls of a room beside what arrives at the probes in it. Those in the middle see more of the windows, and
 /// the corners get less.
 const AT_THE_WALLS: f32 = 0.8;
@@ -335,6 +343,13 @@ struct Probe {
     in_room: bool,
     /// The light of the nearest one that told it, and the least of those.
     hears: Heard,
+    outside: Outside,
+    /// It has said what it knows to those around it that are in the dark.
+    said: bool,
+    /// Nobody has told it anything. It is thought to be in a room because those around it are.
+    thought: bool,
+    /// It was in a room for somebody who only knew the street.
+    behind: bool,
     /// Something that it sees moved a moment ago or still does. The places behind it are seen by nobody, wherever it is by
     /// now, and without this they would be black.
     doubts: bool,
@@ -372,6 +387,29 @@ impl Heard {
         if (other.apart, other.light) < (self.apart, self.light) {
             *self = other;
         }
+    }
+}
+
+/// What the probes with light in the open that stand close to a dark one know of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Outside {
+    /// How many they are, and how many of them see it.
+    near: u8,
+    see: u8,
+    /// All of their light together.
+    light: f32,
+}
+
+impl Outside {
+    fn add(&mut self, sees: bool, light: f32) {
+        if self.near < u8::MAX {
+            (self.near, self.see, self.light) = (self.near + 1, self.see + u8::from(sees), self.light + light);
+        }
+    }
+    /// Whether it stands in a room, and how much light there is outside. A street is seen by most of those in it, and a room through its
+    /// window by hardly any. `None` as long as too few have been asked.
+    fn says(&self) -> Option<(bool, f32)> {
+        (self.near >= ENOUGH).then(|| (u32::from(self.see) * 4 < u32::from(self.near), self.light / f32::from(self.near)))
     }
 }
 
@@ -452,11 +490,25 @@ impl Probe {
                 in_room: is(11),
                 apart: if from.guess < 0.0 { u32::MAX } else { TELLS },
             },
+            outside: Outside::default(),
+            said: false,
+            thought: false,
+            behind: false,
             doubts: is(9),
             skips: false,
             first: false,
             jumped: false,
         }
+    }
+    /// It has no light, and there is a new estimate. Says whether the views see another one than that. Whoever saw the light of the sky until
+    /// now goes on from there, which is no more than the `most` that there is around a camera.
+    fn is_thought(&mut self, guess: f32, in_room: bool, most: Option<f32>) -> bool {
+        let goes_on = self.told && self.in_room == in_room;
+        if !goes_on {
+            self.shows = if in_room { most.map_or(guess, |most| guess.max(most.min(60_000.0))) } else { guess };
+        }
+        (self.guess, self.told, self.in_room) = (guess, true, in_room);
+        !goes_on || self.shows != guess
     }
     /// Whether it gives all the light it can for now, or none for good.
     fn has_light(&self) -> bool {
@@ -703,6 +755,8 @@ pub struct Work {
     found: bool,
     /// The faces of this frame go by their time.
     paced: bool,
+    /// So many frames with new light until it is looked again which probes may stand in a room.
+    until_rooms: u8,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
@@ -829,6 +883,7 @@ impl Work {
             saving: None,
             found: false,
             paced: false,
+            until_rooms: 0,
         }
     }
 
@@ -1101,6 +1156,10 @@ impl Work {
             told: false,
             in_room: false,
             hears: Heard::NOTHING,
+            outside: Outside::default(),
+            said: false,
+            thought: false,
+            behind: false,
             doubts: false,
             skips: false,
             first: false,
@@ -1111,6 +1170,7 @@ impl Work {
             self.show(passes, gpu, index, 1.0);
         }
         self.going_over.clear();
+        self.until_rooms = 0;
         self.saw.clear();
         let old_field = passes.gi.field.take();
         let old_probes = std::mem::take(&mut self.probes);
@@ -2034,6 +2094,7 @@ impl Work {
     fn tell(&mut self, passes: &Passes, world: &RenderWorld3D, drawn: &[u32]) {
         let Some(field) = &passes.gi.field else { return };
         let mut inside = vec![];
+        let mut said = vec![];
         let mut told: std::collections::BTreeMap<u32, Heard> = Default::default();
         let reaches = tells_to(drawn.len(), self.covered);
         for index in drawn.iter().copied().filter(|index| self.probes[*index as usize].lit) {
@@ -2051,24 +2112,97 @@ impl Work {
             let light = self.seen.factors.sum(&probe.light) + probe.misses;
             let in_room = Tiles::closed(far) >= CLOSED;
             let own_cell = IVec3::from(grid.cell(index).map(|c| c as i32));
-            for beside in grid.near(index, TELLS).filter(is_dark).filter(|beside| self.see_each_other(grid, index, *beside)) {
+            let says = !probe.said && !in_room;
+            for beside in grid.near(index, TELLS).filter(is_dark) {
+                let sees = self.see_each_other(grid, index, beside);
+                if says {
+                    said.push((beside, sees, light));
+                }
+                if !sees {
+                    continue;
+                }
                 let apart = (IVec3::from(grid.cell(beside).map(|c| c as i32)) - own_cell).abs().max_element() as u32;
                 let heard = told.entry(beside).or_insert_with(|| self.probes[beside as usize].hears.before(drawn));
                 heard.hear(Heard { light, by: index, in_room, apart });
             }
         }
         inside.into_iter().for_each(|index| self.probes[index as usize].inside = true);
+        for index in drawn {
+            let probe = &mut self.probes[*index as usize];
+            probe.said |= probe.lit;
+        }
+        said.into_iter().for_each(|(index, sees, light)| self.probes[index as usize].outside.add(sees, light));
+        let most = self.most;
         told.retain(|index, heard| {
             let probe = &mut self.probes[*index as usize];
-            let guess = guess_of(heard.light);
-            // Whoever saw the light of the sky until now goes on from what is known instead of it.
-            let goes_on = probe.told && probe.in_room == heard.in_room;
-            probe.shows = if goes_on { probe.shows } else { guess };
-            let is_other = !goes_on || probe.shows != guess;
-            (probe.hears, probe.guess, probe.told, probe.in_room) = (*heard, guess, true, heard.in_room);
+            // One in the street sees it through a window.
+            let through = !heard.in_room && probe.outside.says().is_some_and(|(in_room, _)| in_room);
+            let guess = guess_of(heard.light * if through { BEHIND_A_WINDOW } else { 1.0 });
+            let is_other = probe.is_thought(guess, heard.in_room || through, most);
+            (probe.hears, probe.thought, probe.behind) = (*heard, false, probe.behind || through);
             is_other
         });
         self.going_over.extend(told.into_keys());
+        if drawn.is_empty() {
+            return;
+        }
+        self.until_rooms = match self.until_rooms.checked_sub(1) {
+            Some(left) => left,
+            None => {
+                let mut thought = vec![];
+                for grid in &field.grids {
+                    self.think_of_rooms(grid, &mut thought);
+                }
+                self.going_over.extend(thought);
+                ROOMS_EVERY - 1
+            }
+        };
+    }
+
+    /// Which of the probes that nobody has told anything may stand in a room. The light of the sky stays with them as long as nobody knows, and
+    /// a room that is seen from the street shone with it until its own probes had their turn. What is known of the nearest ones goes for
+    /// them too, with their light. Those that were found to be in a wall are in nobody's way, but nothing is known of them.
+    ///
+    /// The numbers of those that have another estimate now go into `thought`.
+    fn think_of_rooms(&mut self, grid: &Grid, thought: &mut Vec<u32>) {
+        let own = grid.first as usize..(grid.first + grid.len()) as usize;
+        let nobody_told = |probe: &Probe| probe.is_dark() && (!probe.told || probe.thought);
+        if !self.probes[own.clone()].iter().any(nobody_told) {
+            return;
+        }
+        // Whether it is a room seen from outside, and the light in it. From the room that the camera stands in nobody knows what is beside it,
+        // and the street before its windows must not become as dark as that.
+        let known = |probe: &Probe| {
+            if probe.is_dark() {
+                let outside = || probe.outside.says().map(|(in_room, light)| (in_room, light * if in_room { BEHIND_A_WINDOW } else { 1.0 }));
+                let told = probe.told && !probe.thought && probe.hears.in_room;
+                return if told { Some((probe.behind, probe.hears.light)) } else { outside() };
+            }
+            (probe.lit && probe.counts).then(|| (probe.behind, self.seen.factors.sum(&probe.light) + probe.misses))
+        };
+        let mut all: Vec<Option<(bool, f32)>> = self.probes[own.clone()].iter().map(known).collect();
+        spread_out(&mut all, grid.counts);
+        let most = self.most;
+        for (at, known) in all.into_iter().enumerate() {
+            let probe = &mut self.probes[own.start + at];
+            if !nobody_told(probe) {
+                continue;
+            }
+            let Some((true, light)) = known.filter(|(_, light)| light.is_finite()) else {
+                if probe.thought {
+                    // There is a street beside it after all.
+                    (probe.told, probe.in_room, probe.thought, probe.behind) = (false, false, false, false);
+                    (probe.guess, probe.shows) = (UNTOLD + self.rest.max(0.0), UNTOLD + self.rest.max(0.0));
+                    thought.push((own.start + at) as u32);
+                }
+                continue;
+            };
+            let guess = guess_of(light);
+            if probe.is_thought(guess, true, most) {
+                thought.push((own.start + at) as u32);
+            }
+            (probe.thought, probe.behind) = (true, true);
+        }
     }
 
     /// How bright it is around the cameras. A place without light has no more than that, or a closed room would keep the sky in it.
@@ -2496,6 +2630,24 @@ fn send_on(rows: &[Ahead], light: &mut [f32]) {
         for row in rows.iter().filter(|row| !row.sees.is_empty()) {
             let all: f32 = row.sees.iter().map(|beside| light[*beside as usize]).sum();
             light[row.index as usize] = row.own + (row.back * (all - row.saw) / row.sees.len() as f32).max(0.0);
+        }
+    }
+}
+
+/// Gives all that nothing is known of what is known of the nearest one, in steps along the axes of a grid with so many places.
+fn spread_out<T: Clone + std::marker::Copy>(known: &mut [Option<T>], [columns, rows, slices]: [u32; 3]) {
+    let mut next: std::collections::VecDeque<usize> = (0..known.len()).filter(|at| known[*at].is_some()).collect();
+    let steps = [(1, columns), (columns, rows), (columns * rows, slices)];
+    while let Some(at) = next.pop_front() {
+        for (step, count) in steps {
+            let along = at as u32 / step % count;
+            let sides = [(along > 0).then(|| at - step as usize), (along + 1 < count).then(|| at + step as usize)];
+            for beside in sides.into_iter().flatten() {
+                if known[beside].is_none() {
+                    known[beside] = known[at];
+                    next.push_back(beside);
+                }
+            }
         }
     }
 }
@@ -2943,6 +3095,31 @@ mod tests {
     }
 
     #[test]
+    fn what_is_known_goes_to_the_nearest() {
+        // Two rows of five and two slices. The first knows of a street, and the last of a room.
+        let mut known = vec![None; 20];
+        (known[0], known[19]) = (Some('s'), Some('r'));
+        spread_out(&mut known, [5, 2, 2]);
+        let words: String = known.into_iter().map(Option::unwrap).collect();
+        assert_eq!(words, "ssssrsssrrsssrrssrrr".to_string());
+        let mut nothing: Vec<Option<char>> = vec![None; 4];
+        spread_out(&mut nothing, [2, 2, 1]);
+        assert_eq!(nothing, [None; 4]);
+    }
+
+    #[test]
+    fn few_in_the_street_see_into_a_room() {
+        let mut outside = Outside::default();
+        (0..3).for_each(|_| outside.add(false, 900.0));
+        assert_eq!(outside.says(), None);
+        outside.add(true, 1_300.0);
+        // One of four may be a corner in the street.
+        assert_eq!(outside.says(), Some((false, 1_000.0)));
+        outside.add(false, 1_000.0);
+        assert_eq!(outside.says(), Some((true, 1_000.0)));
+    }
+
+    #[test]
     fn only_light_that_changes_for_long_never_rests() {
         assert!(!never_rests(0, 100) && never_rests(0, 200) && never_rests(60, 260));
         // A lamp that was dimmed for a second and stays so.
@@ -2994,6 +3171,10 @@ mod tests {
             told: true,
             in_room: true,
             hears: Heard { light: 40.0 / (std::f32::consts::PI * GUESS), by: NOBODY, in_room: true, apart: TELLS },
+            outside: Outside::default(),
+            said: false,
+            thought: false,
+            behind: false,
             doubts: true,
             skips: false,
             first: false,
