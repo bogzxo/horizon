@@ -10,6 +10,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::TextBox;
 use crate::look::files::Kind;
 use crate::look::{Density, Face, Icon, Ink, Variant, height, icon, line, parts, space, text};
@@ -146,6 +147,25 @@ pub struct ListLine {
 }
 
 impl ListLine {
+    fn access_node(&self, place: Rect, is_tree: bool) -> AccessNode {
+        let role = match (is_tree, self.is_head) {
+            (true, _) => Role::TreeItem,
+            (false, true) => Role::Heading,
+            _ => Role::ListBoxOption,
+        };
+        let labels = self.labels.iter().map(|(label, _)| label.as_str());
+        let says = self.says.iter().map(|(says, _)| says.as_str());
+        let rest: Vec<_> = labels.chain([self.note.as_str()]).chain(says).filter(|words| !words.is_empty()).collect();
+        let value = self.value.as_ref().map_or("", |value| &value.now);
+        let mut node = AccessNode::new(role, &*self.name, place)
+            .with_value(value)
+            .describing(rest.join(", "))
+            .expanded(self.opens)
+            .at_level(self.depth);
+        node.is_checked = self.point.map(|(_, is_on)| is_on);
+        node
+    }
+
     /// Where its text begins without the arrow and the icon.
     fn from(&self, place: Rect) -> f32 {
         place.x + space::INNER + self.inset + self.depth as f32 * space::STEP
@@ -567,6 +587,22 @@ impl LineList {
 }
 
 impl Widget for LineList {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let is_tree = self.lines.iter().any(|line| line.opens.is_some() || line.depth > 0);
+        let role = if is_tree { Role::Tree } else { Role::ListBox };
+        let lines = self.in_sight(bounds).map(|(at, place)| {
+            let line = &self.lines[at];
+            let tools = self.tools(place, at).zip(&line.tools);
+            let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
+            line.access_node(place, is_tree)
+                .selected(self.chosen == Some(at))
+                .placed(at, self.lines.len())
+                .with_children(tools)
+        });
+        let name = if self.lines.is_empty() { &*self.empty } else { "" };
+        Some(AccessNode::new(role, name, bounds).with_children(lines))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.high = theme.rows().list;
         self.lay();

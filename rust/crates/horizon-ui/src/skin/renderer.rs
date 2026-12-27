@@ -1153,6 +1153,9 @@ impl<W: crate::Widget> SkinnedSurface<W> {
 }
 
 impl<W: crate::Widget> crate::Widget for SkinnedSurface<W> {
+    fn access_node(&self, bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        self.inner.access_node(bounds)
+    }
     fn theme_changed(&mut self, theme: &crate::Theme) {
         self.inner.theme_changed(theme)
     }

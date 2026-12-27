@@ -23,6 +23,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### New
 
+- **Controls say what they are, as data.** `Ui::access_tree` gives the role, the name and the value of each control that can be seen, for tests now and for screen readers later. A widget of your own says it with `Widget::access_node`, and `Ui::set_access_name` names one that can't know what it is called.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.
