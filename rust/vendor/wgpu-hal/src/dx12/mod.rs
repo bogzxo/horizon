@@ -671,8 +671,6 @@ impl PassState {
 // be reset for reused encoders in `begin_encoding`.
 pub struct CommandEncoder {
     allocator: Direct3D12::ID3D12CommandAllocator,
-    /// Horizon: something was recorded since `allocator` was made, so it is one of [`crate::made::HOLDING`].
-    holds: bool,
     device: Direct3D12::ID3D12Device,
     shared: Arc<DeviceShared>,
     mem_allocator: Allocator,

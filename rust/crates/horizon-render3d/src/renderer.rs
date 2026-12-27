@@ -134,7 +134,6 @@ impl Render3D {
     fn try_out(&mut self) {
         crate::trial::look();
         horizon_graphics::made::keep_uploads(crate::trial::KEEP_UPLOADS.get() as u32);
-        horizon_graphics::made::keep_commands(crate::trial::KEEP_COMMANDS.get() as u32);
         let now = crate::trial::shaders();
         if std::mem::replace(&mut self.trial, now) != now
             && let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut())
