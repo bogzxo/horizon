@@ -295,6 +295,14 @@ impl Render3D {
         }
     }
 
+    /// What the host of a window knows about the time of its frames, ahead of each of them. The light of a scene that is new is then
+    /// found as fast as that allows, and without it by a fixed number of faces a frame.
+    pub fn expect_time(&mut self, time: crate::FrameTime) {
+        if let Some((_, passes)) = &mut self.scene {
+            passes.gi.pace.expect(time);
+        }
+    }
+
     /// The GPU refused what the last [`encode`](Self::encode) recorded. Whoever submits it says so, as nobody else can know.
     pub fn frame_was_refused(&mut self) {
         if let Some((_, passes)) = &mut self.scene {
@@ -330,6 +338,7 @@ impl Render3D {
         passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         crate::probe::draw_boxes(passes, &self.gpu, scene, world, self.frame);
+        passes.gi.pace.frame_begins(encoder);
         let stats = &mut self.stats;
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
         self.stats.light_probes_left += passes.probe.left();
@@ -424,6 +433,7 @@ impl Render3D {
         if let Some(timing) = &mut self.timing {
             timing.end(encoder);
         }
+        passes.gi.pace.frame_ends(encoder);
         self.picks.end(encoder);
         self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
@@ -2247,6 +2257,44 @@ mod tests {
                 assert_eq!((rig.render.is_making(), probes(&rig) > 0), (false, some));
                 rig.world.light_probes = volumes;
             }
+        }
+
+        /// The host says how much time there is, and the faces tell what they take, on the GPU too.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn the_light_of_a_new_scene_is_found_in_the_time_there_is() {
+            let mut rig = Rig::new(1);
+            rig.world.light_probes = vec![crate::LightProbeVolume {
+                entity: 1,
+                position: Vec3::Y,
+                rotation: glam::Quat::IDENTITY,
+                half_extent: Vec3::splat(2.0),
+                spacing: 1.0,
+                blend: 0.25,
+                priority: 0,
+            }];
+            let (mut frames, mut most, mut over) = (0, 0, 0);
+            for frame in 0..5_000 {
+                rig.render.expect_time(crate::FrameTime { more_ms: 3.5, ..Default::default() });
+                let costs = rig.render.scene.as_ref().map(|(_, passes)| passes.gi.pace.costs());
+                rig.world.epoch += 1;
+                rig.draw();
+                let stats = rig.render.stats();
+                if frame > 0 && stats.light_probe_faces > 0 {
+                    let slowest = costs.unwrap().into_iter().flatten().fold(0.0, f32::max);
+                    over += u32::from(stats.light_probe_faces > 1 && stats.light_probe_faces as f32 * slowest > 3.6);
+                    (frames, most) = (frames + 1, most.max(stats.light_probe_faces));
+                }
+                if frame > 60 && stats.light_probes > 0 && stats.light_probes_left == 0 {
+                    break;
+                }
+            }
+            let (_, passes) = rig.render.scene.as_ref().unwrap();
+            let costs = passes.gi.pace.costs();
+            println!("{frames} frames with at most {most} faces, {over} of them over their time, {costs:?} ms a face");
+            assert_eq!((rig.render.stats().light_probes_left, over), (0, 0));
+            assert!(frames > 0 && costs[0].is_some());
+            assert!(costs[1].is_some_and(|ms| ms > 0.0) || !rig.render.gpu.caps.timestamps, "the GPU never told what a face takes");
         }
 
         #[test]

@@ -68,6 +68,7 @@ pub mod weather;
 pub mod wind;
 
 pub use api::*;
+pub use gi::FrameTime;
 pub use look::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableError, TableShare, mix_kelvin};
 pub use weather::Weather3D;
 #[cfg(target_arch = "wasm32")]

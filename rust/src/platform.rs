@@ -341,6 +341,10 @@ impl SurfaceRecovery {
     }
 }
 
+/// Milliseconds that finding the light of a new scene may add to a frame. Nobody should see more than 4 of them.
+#[cfg(feature = "nanite")]
+const LIGHT_MS: f32 = 3.5;
+
 /// A window surface and the 2D pipeline that presents a [`Frame`] onto it.
 pub struct Presenter {
     hdr_override: Option<String>,
@@ -380,6 +384,12 @@ pub struct Presenter {
     /// Whether the last frame came to the display.
     #[cfg(feature = "nanite")]
     showed: bool,
+    /// What the next scene is told about the time of its frame, see [`Presenter::tell_time`].
+    #[cfg(feature = "nanite")]
+    frame_time: crate::render3d::FrameTime,
+    /// How long the display kept the program waiting since somebody asked.
+    #[cfg(feature = "nanite")]
+    waited: Duration,
     /// What the device refused since it is there, and the frames in a row it did so in.
     errors: Arc<ReportedErrors>,
     refused_frames: RefusedFrames,
@@ -655,6 +665,10 @@ impl Presenter {
             making3d: None,
             #[cfg(feature = "nanite")]
             showed: false,
+            #[cfg(feature = "nanite")]
+            frame_time: Default::default(),
+            #[cfg(feature = "nanite")]
+            waited: Duration::ZERO,
             errors: Default::default(),
             refused_frames: Default::default(),
         };
@@ -1143,14 +1157,20 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         if ahead {
             let _submitting = stage(FrameStage::Submit);
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors);
         }
         // Waiting for the display to give a frame back is the program waiting, not working.
         let acquiring = stage(FrameStage::Present);
+        #[cfg(feature = "nanite")]
+        let since = Instant::now();
         let acquired = self
             .surface
             .as_ref()
             .map(|surface| surface.get_current_texture());
+        #[cfg(feature = "nanite")]
+        {
+            self.waited += since.elapsed();
+        }
         drop(acquiring);
         let (texture, suboptimal) = if let Some(acquired) = acquired {
             let (surface_frame, suboptimal) = match acquired {
@@ -1266,7 +1286,7 @@ impl Presenter {
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
         #[cfg(feature = "nanite")]
         if !ahead {
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, &self.errors);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors);
         }
         #[cfg(feature = "nanite")]
         if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
@@ -1314,9 +1334,12 @@ impl Presenter {
                 window.pre_present_notify();
             }
             let _presenting = stage(FrameStage::Present);
+            #[cfg(feature = "nanite")]
+            let since = Instant::now();
             self.gpu.queue.present(texture);
             #[cfg(feature = "nanite")]
             {
+                self.waited += since.elapsed();
                 self.showed = true;
             }
         }
@@ -1326,6 +1349,20 @@ impl Presenter {
         self.readbacks.poll(&self.gpu);
         Ok(true)
     }
+    /// How much time a frame has. The light of a scene that is new is found in what is left of it. `refresh` are the seconds between
+    /// two images of a display that holds the program back, and `last` those of the last frame.
+    #[cfg(feature = "nanite")]
+    fn tell_time(&mut self, refresh: Option<f64>, last: f32) {
+        let waited = std::mem::take(&mut self.waited).as_secs_f32();
+        // A browser gives a page no times that are exact enough.
+        if !cfg!(target_arch = "wasm32") {
+            self.frame_time = crate::render3d::FrameTime {
+                more_ms: LIGHT_MS,
+                refresh_ms: refresh.map_or(0., |seconds| seconds as f32 * 1e3),
+                busy_ms: (last - waited).max(0.) * 1e3,
+            };
+        }
+    }
     /// Records and submits the 3D scene. That has to come before the canvas, which shows its picture.
     #[cfg(feature = "nanite")]
     fn draw_scene(
@@ -1333,6 +1370,7 @@ impl Presenter {
         renderer: &mut Option<Box<crate::scene3d::SceneRenderer3D>>,
         making: &mut Option<crate::scene3d::Making3D>,
         frame: &Frame,
+        time: crate::render3d::FrameTime,
         errors: &ReportedErrors,
     ) {
         let Some(world) = &frame.world3d else {
@@ -1345,6 +1383,7 @@ impl Presenter {
             *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making).map(Box::new);
         }
         let Some(scene) = renderer else { return };
+        scene.render_mut().expect_time(time);
         let before = errors.count();
         let mut encoder = gpu.encoder("Horizon 3D");
         {
@@ -3087,6 +3126,8 @@ impl<S: Scene> Host<S> {
         }
         self.drain_desktop_commands();
         let p = self.presenter.as_mut().unwrap();
+        #[cfg(feature = "nanite")]
+        p.tell_time(self.pacer.held_every(now).filter(|_| waits), raw_elapsed);
         if self.next_device.trial.is_due(event_clock()) {
             crate::core::log_warning!("HORIZON_LOSE_DEVICE destroys the graphics device");
             p.gpu.device.destroy();

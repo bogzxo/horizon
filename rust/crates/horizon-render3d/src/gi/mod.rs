@@ -8,6 +8,7 @@
 mod ease;
 mod grid;
 mod keep;
+mod pace;
 pub(crate) mod shares;
 mod sight;
 mod stood;
@@ -23,6 +24,8 @@ use horizon_graphics::own_shader;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
+pub use self::pace::FrameTime;
+use self::pace::Pace;
 pub use self::work::{draw_probes, save_now};
 use self::ease::{Behind, Easing};
 use self::grid::{GpuVolumes, Grid, Jumps};
@@ -390,6 +393,8 @@ pub struct Gi {
     begins: u32,
     /// The world has been seen without light from probes, as a lower quality shows it.
     seen_without: bool,
+    /// What the faces of the probes cost here. Another scene goes on with it.
+    pub pace: Pace,
 }
 
 /// Frames after which a scene has begun, whatever its probes do. A view may leave them without light for good.
@@ -443,6 +448,7 @@ impl Gi {
             whole: false,
             begins: LONGEST_BEGIN,
             seen_without: false,
+            pace: Pace::default(),
         }
     }
 

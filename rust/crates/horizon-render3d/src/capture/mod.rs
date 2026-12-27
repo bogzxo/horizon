@@ -15,6 +15,7 @@ use crate::at_once::join;
 use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
 use crate::gi::shares::{self, Held, PARTS};
 use crate::glass::panes::{self, Panes, no_depth};
+use crate::parts::mark;
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
@@ -225,6 +226,8 @@ pub struct Capture {
     skies: Option<Skies>,
     /// With the generations of the scene, the targets and the sky, and whether there are panes.
     groups: Option<([u64; 4], [wgpu::BindGroup; 3])>,
+    /// Gets a mark ahead of the next face, which is the first of a frame, and one behind each submission. Then the first one is there.
+    pub marks: Option<(wgpu::QuerySet, bool)>,
 }
 
 impl Capture {
@@ -251,6 +254,7 @@ impl Capture {
             no_panes: no_depth(gpu),
             skies: None,
             groups: None,
+            marks: None,
         }
     }
 
@@ -304,6 +308,11 @@ impl Capture {
         let label = Some("cube faces");
         let new = || gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
         let mut encoder = self.encoder.take().unwrap_or_else(new);
+        if let Some((queries, began)) = &mut self.marks
+            && !std::mem::replace(began, true)
+        {
+            mark(&mut encoder, queries, 0);
+        }
         self.lights.clear();
         self.lights.extend(scene.lamps.of(lamps).map(|light| GpuLight {
             position: (Vec3::from(light.position) - place).into(),
@@ -403,7 +412,10 @@ impl Capture {
 
     /// Hands the faces to the card. What was written to the queue until now is there before the first of them.
     pub fn submit(&mut self, gpu: &Gpu) {
-        let Some(encoder) = self.encoder.take() else { return };
+        let Some(mut encoder) = self.encoder.take() else { return };
+        if let Some((queries, true)) = &self.marks {
+            mark(&mut encoder, queries, 1);
+        }
         let _slow = SlowRender::scope("faces of light probes", "submit");
         if let Some(belt) = &mut self.targets.belt {
             belt.finish_and_recall_on_submit(&encoder);

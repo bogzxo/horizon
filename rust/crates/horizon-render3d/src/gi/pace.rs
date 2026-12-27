@@ -1,0 +1,300 @@
+//! How many faces of light probes fit into a frame while the light of a scene is found, by the time that they take.
+//!
+//! A fixed number of them is too much for one computer and too little for another. Here the processor's time and the GPU's are
+//! measured, each by itself since they work beside each other, and the slower of the two decides. Without a display that holds the
+//! program back the faces may add [`FrameTime::more_ms`] to a frame. With one they take what is left until the next refresh, where they
+//! cost nothing that anybody sees, and no more than that, because a frame that misses a refresh is shown for twice as long.
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use crate::parts::mark;
+use crate::renderer::Late;
+use crate::resources::Gpu;
+
+/// What the host of a window knows about the time of its frames, for work that can be spread over them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameTime {
+    /// Milliseconds that such work may add to a frame. With 0 it goes by fixed numbers, as in a tool that counts frames.
+    pub more_ms: f32,
+    /// Milliseconds between two images of the display that the program waits for, and 0 if it waits for none.
+    pub refresh_ms: f32,
+    /// Milliseconds that the processor worked for the last frame, without what it waited.
+    pub busy_ms: f32,
+}
+
+/// How much of the time between two images a frame may fill. The rest is for what isn't measured, such as the canvas on top.
+const FILLED: f32 = 0.85;
+/// Milliseconds a face as long as nobody has measured any.
+const FIRST: f32 = 2.0;
+
+/// The last few times of something.
+#[derive(Default)]
+struct Lately {
+    times: [f32; 8],
+    known: usize,
+}
+
+impl Lately {
+    fn note(&mut self, ms: f32) {
+        if ms.is_finite() {
+            self.times[self.known % self.times.len()] = ms.max(0.0);
+            // Goes on in the upper half, so it never says again that only some are known.
+            self.known = if self.known + 1 == self.times.len() * 2 { self.times.len() } else { self.known + 1 };
+        }
+    }
+
+    /// The longest but one. A single slow frame has other reasons, and two of them say that it takes longer now.
+    fn usual(&self) -> Option<f32> {
+        let known = &self.times[..self.known.min(self.times.len())];
+        let longest = |most: [f32; 2], ms: &f32| if *ms > most[0] { [*ms, most[0]] } else { [most[0], most[1].max(*ms)] };
+        match known {
+            [] => None,
+            [only] => Some(*only),
+            _ => Some(known.iter().fold([0.0; 2], longest)[1]),
+        }
+    }
+}
+
+/// Four marks in a frame, around its faces and around everything that comes after them.
+struct Marks {
+    queries: wgpu::QuerySet,
+    times: wgpu::Buffer,
+    /// With the number of faces.
+    copies: Vec<(Late, u32)>,
+    recording: Option<usize>,
+}
+
+impl Marks {
+    const COUNT: u32 = 4;
+    const BYTES: u64 = Self::COUNT as u64 * 8;
+
+    fn new(gpu: &Gpu) -> Self {
+        let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("pace of the probes"),
+            ty: wgpu::QueryType::Timestamp,
+            count: Self::COUNT,
+        });
+        let times = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pace of the probes"),
+            size: Self::BYTES.next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT),
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Self { queries, times, copies: vec![], recording: None }
+    }
+}
+
+#[derive(Default)]
+pub struct Pace {
+    time: FrameTime,
+    /// Milliseconds a face, on the processor and on the GPU.
+    faces: [Lately; 2],
+    /// Milliseconds of everything else in a frame.
+    others: [Lately; 2],
+    began: Option<Instant>,
+    /// Of the processor for the probes of the last frame.
+    spent: f32,
+    marks: Option<Marks>,
+}
+
+impl Pace {
+    /// Comes ahead of each frame of a program that has a window.
+    pub fn expect(&mut self, time: FrameTime) {
+        self.time = time;
+        if time.busy_ms > 0.0 {
+            self.others[0].note(time.busy_ms - self.spent);
+        }
+        self.spent = 0.0;
+    }
+
+    fn is_on(&self) -> bool {
+        self.time.more_ms > 0.0
+    }
+
+    /// The faces that fit into this frame, at least one, or `None` where they go by numbers. As long as the GPU says nothing about its
+    /// time there are no more than `usual`.
+    pub fn fits(&self, usual: u32) -> Option<u32> {
+        if !self.is_on() || usual == 0 {
+            return None;
+        }
+        let fits = |at: usize| {
+            let busy = self.others[at].usual().unwrap_or(0.0);
+            (self.room(busy) / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32
+        };
+        // Some devices have such marks and answer nothing but zeros.
+        let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
+        let most = if is_known { fits(1) } else { usual };
+        Some(fits(0).min(most).max(1))
+    }
+
+    /// Milliseconds a face, on the processor and on the GPU.
+    #[cfg(test)]
+    pub fn costs(&self) -> [Option<f32>; 2] {
+        self.faces.each_ref().map(Lately::usual)
+    }
+
+    /// Milliseconds that are left beside so many of other work.
+    fn room(&self, busy: f32) -> f32 {
+        let FrameTime { more_ms, refresh_ms, .. } = self.time;
+        // Waiting for another refresh of such a display is less than what the faces may take anyway.
+        if refresh_ms <= more_ms {
+            return more_ms;
+        }
+        let filled = refresh_ms * FILLED;
+        (busy / filled).ceil().max(1.0) * filled - busy
+    }
+
+    /// The probes have their turn. Gives back what the marks around their faces go into.
+    pub fn begin(&mut self, gpu: &Gpu) -> Option<wgpu::QuerySet> {
+        if !self.is_on() {
+            self.marks = None;
+            return None;
+        }
+        self.began = Some(Instant::now());
+        if !gpu.caps.timestamps {
+            return None;
+        }
+        let marks = self.marks.get_or_insert_with(|| Marks::new(gpu));
+        let ms = gpu.queue.get_timestamp_period() / 1e6;
+        for (late, faces) in &marks.copies {
+            late.map();
+            late.take(|bytes| {
+                let ticks: &[u64] = bytemuck::cast_slice(bytes);
+                let between = |from: usize| ticks[from + 1].saturating_sub(ticks[from]) as f32 * ms;
+                self.faces[1].note(between(0) / *faces as f32);
+                self.others[1].note(between(2));
+            });
+        }
+        marks.recording = marks.copies.iter().position(|(late, _)| late.state() == Late::FREE);
+        if marks.recording.is_none() && marks.copies.len() < 4 {
+            marks.copies.push((Late::new(gpu, "pace of the probes read-back", Marks::BYTES), 0));
+            marks.recording = Some(marks.copies.len() - 1);
+        }
+        marks.recording.map(|_| marks.queries.clone())
+    }
+
+    /// So many faces are handed over.
+    pub fn end(&mut self, faces: u32) {
+        self.spent = self.began.take().map_or(0.0, |began| began.elapsed().as_secs_f32() * 1e3);
+        if faces > 0 && self.is_on() {
+            self.faces[0].note(self.spent / faces as f32);
+        }
+        if let Some(marks) = &mut self.marks {
+            marks.recording = marks.recording.filter(|_| faces > 0);
+            if let Some(at) = marks.recording {
+                marks.copies[at].1 = faces;
+            }
+        }
+    }
+
+    /// Everything but the faces is recorded into `encoder` from here on.
+    pub fn frame_begins(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(marks) = self.marks.as_ref().filter(|marks| marks.recording.is_some()) {
+            mark(encoder, &marks.queries, 2);
+        }
+    }
+
+    pub fn frame_ends(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(marks) = &mut self.marks else { return };
+        let Some(at) = marks.recording.take() else { return };
+        mark(encoder, &marks.queries, 3);
+        encoder.resolve_query_set(&marks.queries, 0..Marks::COUNT, &marks.times, 0);
+        let (late, _) = &marks.copies[at];
+        encoder.copy_buffer_to_buffer(&marks.times, 0, &late.buffer, 0, Marks::BYTES);
+        late.state.store(Late::RECORDED, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A computer that takes so many milliseconds for a face and for everything else, on the processor and on the GPU.
+    struct Computer {
+        face: [f32; 2],
+        other: [f32; 2],
+    }
+
+    impl Computer {
+        /// Draws frames as the renderer does, and returns the faces of the last one and what it took longer than without them.
+        fn draw(&self, pace: &mut Pace, frames: u32, refresh_ms: f32) -> (u32, f32) {
+            let mut last = (0, 0.0);
+            for _ in 0..frames {
+                pace.expect(FrameTime { more_ms: 3.5, refresh_ms, busy_ms: self.other[0] + pace.spent });
+                let faces = pace.fits(6).unwrap();
+                let took = self.face.map(|ms| ms * faces as f32);
+                pace.spent = took[0];
+                for at in 0..2 {
+                    pace.faces[at].note(took[at] / faces as f32);
+                }
+                pace.others[1].note(self.other[1]);
+                let whole = |faces: [f32; 2]| (self.other[0] + faces[0]).max(self.other[1] + faces[1]);
+                last = (faces, whole(took) - whole([0.0; 2]));
+            }
+            last
+        }
+    }
+
+    #[test]
+    fn faces_take_no_longer_than_they_may() {
+        for (face, other, expected) in [
+            ([0.65, 0.45], [2.0, 4.4], 5),
+            ([0.2, 0.05], [2.0, 4.4], 17),
+            ([0.3, 1.0], [2.0, 9.0], 3),
+            // Slower than that can't be helped, or the light would never be found.
+            ([9.0, 3.0], [8.0, 20.0], 1),
+        ] {
+            let mut pace = Pace::default();
+            let (faces, longer) = Computer { face, other }.draw(&mut pace, 20, 0.0);
+            assert_eq!(faces, expected, "{face:?}");
+            assert!(longer <= 3.5 || faces == 1, "{face:?} {longer}");
+        }
+    }
+
+    #[test]
+    fn with_a_display_they_fill_the_time_until_its_next_image() {
+        let fast = Computer { face: [0.65, 0.45], other: [2.0, 4.4] };
+        // Between two images of 60 a second there is room for more, and with 144 a second for less than may be added elsewhere.
+        for (hz, expected) in [(60.0, 18), (144.0, 3)] {
+            let mut pace = Pace::default();
+            let refresh_ms = 1e3 / hz;
+            let (faces, _) = fast.draw(&mut pace, 20, refresh_ms);
+            assert_eq!(faces, expected, "{hz}");
+            assert!(faces as f32 * 0.65 + 2.0 <= refresh_ms && faces as f32 * 0.45 + 4.4 <= refresh_ms);
+        }
+        // A frame that takes longer than one image waits for the second one anyway.
+        let slow = Computer { face: [0.65, 0.45], other: [5.0, 20.0] };
+        let (faces, _) = slow.draw(&mut Pace::default(), 20, 1e3 / 60.0);
+        assert_eq!(faces, 18);
+    }
+
+    #[test]
+    fn one_slow_frame_changes_nothing_and_two_do() {
+        let mut lately = Lately::default();
+        assert_eq!(lately.usual(), None);
+        (0..20).for_each(|_| lately.note(0.5));
+        lately.note(9.0);
+        assert_eq!(lately.usual(), Some(0.5));
+        lately.note(3.0);
+        assert_eq!(lately.usual(), Some(3.0));
+        (0..8).for_each(|_| lately.note(0.4));
+        assert_eq!(lately.usual(), Some(0.4));
+        lately.note(f32::NAN);
+        assert_eq!(lately.usual(), Some(0.4));
+    }
+
+    #[test]
+    fn nobody_who_counts_frames_is_held_back() {
+        let mut pace = Pace::default();
+        assert_eq!(pace.fits(6), None);
+        pace.expect(FrameTime { more_ms: 3.5, ..Default::default() });
+        // Nothing is measured yet, and the scene is still loading at 0.
+        assert_eq!((pace.fits(6), pace.fits(0)), (Some(1), None));
+        // The GPU gives no times.
+        pace.faces[0].note(0.1);
+        assert_eq!(pace.fits(6), Some(6));
+        pace.faces[1].note(0.0);
+        assert_eq!(pace.fits(6), Some(6));
+    }
+}

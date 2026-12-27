@@ -12,6 +12,7 @@ use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 use super::ease::ease;
 use super::grid::{Grid, Jumps, MOST_PROBES, MOST_VOLUMES, rows};
 use super::keep::{self, Part, Progress, Saving};
+use super::pace::Pace;
 use super::shares::{Factors, Held, Parts};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
@@ -698,6 +699,10 @@ pub struct Work {
     /// The list of the lamps that the light in the files was found with is still on its way.
     lamps_come: bool,
     saving: Option<Saving>,
+    /// The light has been finished since the volumes came. From then on it only follows what changes.
+    found: bool,
+    /// The faces of this frame go by their time.
+    paced: bool,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
@@ -729,7 +734,9 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     passes.gi.waits = false;
     let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu, tools));
     work.capture.let_go(scene);
+    work.capture.marks = passes.gi.pace.begin(gpu).map(|queries| (queries, false));
     work.draw(passes, gpu, scene, world, frame);
+    passes.gi.pace.end(work.faces);
     ease(&mut passes.gi, gpu, work.seen.factors);
     passes.gi.begins = passes.gi.begins.saturating_sub(1).min(if work.has_first_light() { COMES_IN as u32 } else { u32::MAX });
     passes.gi.work = Some(work);
@@ -820,6 +827,8 @@ impl Work {
             look: false,
             lamps_come: false,
             saving: None,
+            found: false,
+            paced: false,
         }
     }
 
@@ -979,11 +988,7 @@ impl Work {
 
         // Behind a cover there are fewer where the frames take long, or the window wouldn't answer. A slow program that is seen doesn't get
         // more of them than any other. When the GPU has other work too they are what makes it slow, and it would only have fewer frames.
-        let faces = match (self.starting || self.holds, self.covered) {
-            (false, _) => faces,
-            (true, false) => faces * 4,
-            (true, true) => (faces as f32 * 4.0 * self.behind_a_cover) as u32,
-        };
+        let faces = self.faces_now(&passes.gi.pace, faces);
         (self.faces, self.rests) = (0, faces == 0 || !crate::capture::has_room(world, 0));
         // A mesh that isn't there yet would let the sky in.
         if passes.stream.is_waiting() || self.rests || self.calm < CALM {
@@ -1432,11 +1437,26 @@ impl Work {
         Some(index)
     }
 
+    /// How many faces this frame may draw. While the light of a scene is found for the first time they go by the time that they take, if
+    /// somebody has said how much there is. Later there are as many as the settings say, or light that changes would be late.
+    fn faces_now(&mut self, pace: &Pace, usual: u32) -> u32 {
+        let begins = self.starting || self.holds;
+        self.found = !begins && (self.found || self.left() == 0);
+        let fits = pace.fits(usual).filter(|_| !self.covered && !self.found);
+        self.paced = fits.is_some();
+        match (begins, self.covered) {
+            (true, true) => (usual as f32 * 4.0 * self.behind_a_cover) as u32,
+            (true, false) => fits.unwrap_or(usual * 4),
+            (false, _) => fits.map_or(usual, |fits| fits.min(usual * 4)),
+        }
+    }
+
     /// How many faces may be drawn on top of the usual ones, for those beside something that changed. What is uncovered should be right
     /// after half a second, so a program with few frames a second draws more of them in each. There are never more than [`AHEAD`] in a
     /// row, so frames that are slow because of them don't stay so.
     fn faces_on_top(&self, usual: u32) -> u32 {
-        if self.ahead.is_empty() && !self.current.is_some_and(|(index, _)| self.probes[index as usize].first) {
+        // More than fit would be one slow frame after the other. They have their turn among the usual ones.
+        if self.paced || self.ahead.is_empty() && !self.current.is_some_and(|(index, _)| self.probes[index as usize].first) {
             return 0;
         }
         (usual * PROBE_FIRST.get().max(1.0) as u32 * self.slow - usual).min(self.on_top * FACES)
