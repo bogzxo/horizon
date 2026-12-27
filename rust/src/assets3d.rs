@@ -60,6 +60,8 @@ mod texture_set;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
+#[cfg(not(target_arch = "wasm32"))]
+pub use flatten::flatten;
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
