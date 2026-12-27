@@ -1,21 +1,26 @@
 //! Each view shows something of its own, a frozen view keeps what it has culled, and culling takes nothing out of the image.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::light::tests::looking;
 use crate::raster::hardware::rig::Rig;
 use crate::same_picture::{FRAMES, Shown, apart, room};
-use crate::{CullingCounts, DebugView, RenderWorld3D};
+use crate::view::view_projection;
+use crate::{CullingCounts, DebugView, RenderWorld3D, View3D};
 
 const BEHIND: u32 = 40;
 const BELOW: u32 = 30;
+
+/// Where a ball under the floor is.
+fn below(number: u32) -> Vec3 {
+    Vec3::new((number % 8) as f32 * 0.5 - 1.75, -4.0, -3.0 - (number / 8) as f32 * 0.3)
+}
 
 /// The room of same_picture.rs with balls behind the camera and others under the floor, which nobody sees.
 fn crowded(rig: &Rig) -> RenderWorld3D {
     let mut world = room(rig, true, true);
     for i in 0..BEHIND + BELOW {
-        let (column, row) = ((i % 8) as f32 - 3.5, (i / 8) as f32);
-        let at = if i < BEHIND { Vec3::new(column * 1.5, 1.0, 14.0 + row * 1.5) } else { Vec3::new(column * 0.5, -4.0, -3.0 - row * 0.3) };
+        let at = if i < BEHIND { Vec3::new((i % 8) as f32 * 1.5 - 5.25, 1.0, 14.0 + (i / 8) as f32 * 1.5) } else { below(i - BEHIND) };
         let mut ball = world.instances[0];
         (ball.world, ball.max_scale) = crate::view::instance_rows(at, Quat::IDENTITY, Vec3::splat(0.3));
         (ball.prev_world, ball.entity) = (ball.world, 1000 + i);
@@ -43,6 +48,26 @@ fn draw_all(shown: &mut Shown, rig: &Rig) {
     shown.draw(rig, FRAMES);
 }
 
+/// With `HORIZON_PICTURES` set to a folder, an image goes there.
+fn save(name: &str, rig: &Rig, [width, height]: [u32; 2], image: &[[i32; 3]]) {
+    let Ok(folder) = std::env::var("HORIZON_PICTURES") else { return };
+    let mut file = format!("P6 {width} {height} 255\n").into_bytes();
+    file.extend(image.iter().flatten().map(|value| (value >> 2) as u8));
+    std::fs::write(format!("{folder}/{name}_{}.ppm", rig.name), file).unwrap();
+}
+
+/// How many pixels around a place in the world aren't the same in both images, and of how many.
+fn changed_around(view: &View3D, place: Vec3, images: [&[[i32; 3]]; 2]) -> (usize, usize) {
+    const AROUND: i32 = 6;
+    let size = Vec2::from(view.extent.map(|v| v as f32));
+    let on_screen = view_projection(&view.camera, size.x / size.y, Vec2::ZERO).project_point3(place - view.camera.position);
+    let middle = ((on_screen.truncate() * Vec2::new(0.5, -0.5) + 0.5) * size).as_ivec2();
+    let pixels = (-AROUND..=AROUND).flat_map(|y| (-AROUND..=AROUND).map(move |x| middle + glam::IVec2::new(x, y)));
+    let inside = pixels.filter(|at| at.cmpge(glam::IVec2::ZERO).all() && at.cmplt(size.as_ivec2()).all());
+    let changed: Vec<_> = inside.map(|at| (at.y * view.extent[0] as i32 + at.x) as usize).map(|at| apart(&images[0][at..=at], &images[1][at..=at])[0] > 20.0).collect();
+    (changed.iter().filter(|changed| **changed).count(), changed.len())
+}
+
 /// The colors in the shaders are those that the legend names.
 #[test]
 fn the_legend_has_the_colors_of_the_shaders() {
@@ -65,15 +90,17 @@ fn every_view_shows_something_of_its_own() {
         let images = DebugView::ALL.map(|view| {
             shown.world.views[0].debug = view;
             draw_all(&mut shown, &rig);
-            shown.picture(&rig)
+            let image = shown.picture(&rig);
+            save(&format!("{view:?}"), &rig, shown.world.views[0].extent, &image);
+            image
         });
         let mut alike = vec![];
         for (at, view) in DebugView::ALL.into_iter().enumerate() {
             for (before, other) in DebugView::ALL.into_iter().enumerate().take(at) {
                 let [mean, share] = apart(&images[at], &images[before]);
                 println!("{} {view:?} and {other:?}: {mean:.2} of 255 apart, {share:.1} % of the pixels", rig.name);
-                // Most of the image is as always while one looks at what was culled.
-                let least = if [view, other] == [DebugView::Culling, DebugView::Lit] { 0.5 } else { 20.0 };
+                // What was culled behind something shows through it in thin lines, and the rest of the image is as always.
+                let least = if [view, other] == [DebugView::Culling, DebugView::Lit] { 0.1 } else { 20.0 };
                 if share < least {
                     alike.push(format!("{view:?} and {other:?}: {share} %"));
                 }
@@ -82,6 +109,10 @@ fn every_view_shows_something_of_its_own() {
         assert!(alike.is_empty(), "{}: {alike:?}", rig.name);
         // The floor looks up, and nothing in the room is more than what it is made of.
         let image = |view| &images[DebugView::ALL.iter().position(|other| *other == view).unwrap()];
+        // Every ball under the floor shows through it.
+        let shows: Vec<_> = (0..BELOW).map(|i| changed_around(&shown.world.views[0], below(i), [image(DebugView::Lit), image(DebugView::Culling)])).collect();
+        println!("{}: of the pixels around each ball under the floor {shows:?} show it", rig.name);
+        assert!(shows.iter().all(|(changed, of)| *of > 0 && changed * 20 > *of), "{}: {shows:?}", rig.name);
         let up = image(DebugView::Normals).iter().filter(|[r, g, b]| (r - 512).abs() < 12 && *g > 1000 && (b - 512).abs() < 12).count();
         assert!(up > 10_000, "{}: {up} pixels look up", rig.name);
         assert!(image(DebugView::RoughnessMetallic).iter().filter(|[r, ..]| *r == 0).count() > 100_000);
