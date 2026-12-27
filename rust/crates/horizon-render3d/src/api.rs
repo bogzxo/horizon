@@ -393,7 +393,8 @@ pub struct Settings3D {
     /// frames, the least important ones longest. The first frame and one after a cut have no limit.
     pub shadow_page_limit: u32,
     /// The work a view may put into pages of the shadow atlas in one frame, 0 for no limit. It counts pairs of a cluster of
-    /// triangles and a page it is drawn into, and goes by what each page cost the last time. The rest waits as above.
+    /// triangles and a page it is drawn into, and goes by what each page cost the last time. The rest waits as above. Pages that only lack what moves in them may take
+    /// half as much again, because a figure with its old shadow on itself flickers.
     pub shadow_work_limit: u32,
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,

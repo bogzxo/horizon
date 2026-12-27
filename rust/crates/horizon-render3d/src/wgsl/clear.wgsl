@@ -9,7 +9,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
         var light = answer_now(p.lit, -environment.sun_direction, spread) * sky_light.sun;
         if max(light.r, max(light.g, light.b)) > least {
             if (environment.flags & SUN_SHADOWS) != 0u {
-                light *= select(0.0, 1.0, sun_lit(p.position, p.lit.normal));
+                light *= select(0.0, 1.0, sun_lit_now(p.position, p.lit.normal, environment.sun_direction));
             }
             sum += light * sun_past_clouds(p.position, -environment.sun_direction);
         }

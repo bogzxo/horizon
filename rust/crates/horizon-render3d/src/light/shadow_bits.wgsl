@@ -204,15 +204,15 @@ fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, 
 
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
 /// can get. `is_dark` when the sun's centre doesn't reach the pixel itself, `is_turned` when its surface seems to face away from
-/// the sun and `normal` is another than its own.
-struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool }
+/// the sun and `normal` is another than its own. `reach` is only for a sun that moves.
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool, reach: SunReach }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false, SunReach(0.0, 0.0)); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -222,31 +222,38 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let search_level = sun_filter_level(level, search);
     let push = sun_push(level, position, search);
     let middle = max(sun_gap(level, position, normal, push), 0.0);
+    var reach = SunReach(0.0, 0.0);
     var gaps = middle;
     var found = select(0u, 1u, middle > 0.0);
-    var around: SunFilter;
-    if TRIAL_SUN_ONCE != 0u { around = sun_filter(search_level, position, normal, direction, search, push); }
-    for (var i = 0u; i < SUN_BITS; i++) {
-        var gap = 0.0;
-        if TRIAL_SUN_ONCE != 0u {
-            gap = max(sun_filter_gap(around, taps[i], position, normal, push), 0.0);
-        } else {
-            gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+    // Each has a loop of its own, so that a sun that stands still doesn't pay for one that moves.
+    if TRIAL_SUN_ONCE != 0u || sun_moves() {
+        let around = sun_filter(search_level, position, normal, direction, search, push);
+        reach = sun_reached(reach, middle);
+        for (var i = 0u; i < SUN_BITS; i++) {
+            let gap = max(sun_filter_gap(around, taps[i], sun_guess(i, direction), position, normal, push, direction), 0.0);
+            gaps += gap;
+            found += select(0u, 1u, gap > 0.0);
+            reach = sun_reached(reach, gap);
         }
-        gaps += gap;
-        found += select(0u, 1u, gap > 0.0);
+    } else {
+        for (var i = 0u; i < SUN_BITS; i++) {
+            let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+            gaps += gap;
+            found += select(0u, 1u, gap > 0.0);
+        }
     }
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
     let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
-    return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05);
+    return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05, reach);
 }
 
 /// Which answers a pixel can get after two reads, at its middle and at one place of the search. The 64 pixels of a tile look at all 64
 /// places of `SUN_TILE` once, so where all of them say the same nobody has to look any further.
-fn sun_first(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, place: vec2<f32>) -> u32 {
+fn sun_first(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>, which: u32) -> u32 {
+    var place = places;
     if !has_sun_shadow() { return SUN_OPEN; }
     let normal = shadow_facing(shading, direction);
     let level = sun_level(position);
@@ -255,7 +262,14 @@ fn sun_first(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_
     let search = max(slope * 50.0, sharp);
     let push = sun_push(level, position, search);
     let middle = sun_gap(level, position, normal, push);
-    let beside = sun_gap(sun_filter_level(level, search), position + shadow_spread(place, direction, normal) * search, normal, push);
+    let search_level = sun_filter_level(level, search);
+    let at = position + shadow_spread(place[which], direction, normal) * search;
+    var beside = 0.0;
+    if sun_moves() {
+        beside = sun_gap_there(search_level, at, normal, push, sun_guess(which, direction), direction);
+    } else {
+        beside = sun_gap(search_level, at, normal, push);
+    }
     if middle <= 0.0 && beside <= 0.0 { return SUN_OPEN; }
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
     // The same as `dark` in `sun_look`.
@@ -323,29 +337,34 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
     let edge_level = sun_filter_level(look.level, look.radius);
-    var around: SunFilter;
-    if TRIAL_SUN_ONCE != 0u { around = sun_filter(edge_level, position, look.normal, direction, look.radius, look.push); }
     var lit = 0u;
-    for (var i = 0u; i < SUN_BITS; i++) {
-        var gap = 0.0;
-        if TRIAL_SUN_ONCE != 0u {
-            gap = sun_filter_gap(around, taps[i], position, look.normal, look.push);
-        } else {
-            gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
+    // Two loops, as in `sun_look`.
+    if TRIAL_SUN_ONCE != 0u || sun_moves() {
+        let around = sun_filter(edge_level, position, look.normal, direction, look.radius, look.push);
+        let slack = sun_slack(edge_level, look.radius);
+        for (var i = 0u; i < SUN_BITS; i++) {
+            let gap = sun_gap_now(around, taps[i], look.reach, slack, position, look.normal, look.push, direction);
+            if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
         }
-        if gap > 0.0 { continue; }
-        if TRIAL_BEHIND_WALLS != 0u && look.is_dark {
-            let away = shadow_spread(taps[i], direction, look.normal) * look.radius;
-            // A surface that seems to face away from the sun asks for it because of normal maps. Its places lie in a plane that the
-            // light only grazes, up to seven widths of the filter towards the sun, which far away is more than a metre. A wall that
-            // really faces away had places in front of its other side, and the narrow end of a floor beside it counted their light as
-            // its own. So such a place has to be lit without its way towards the sun too.
-            if look.is_turned && gap + max(-dot(away, direction), 0.0) > 0.0 { continue; }
-            if is_behind(pixel, position, look.normal, away) { continue; }
+    } else {
+        for (var i = 0u; i < SUN_BITS; i++) {
+            let gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
+            if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
         }
-        lit |= 1u << i;
     }
     return lit;
+}
+/// Whether a place of the filter gives a pixel light, when what is nearest to the sun there is `gap` metres in front of it.
+fn sun_reaches(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, place: vec2<f32>, gap: f32) -> bool {
+    if gap > 0.0 { return false; }
+    if TRIAL_BEHIND_WALLS == 0u || !look.is_dark { return true; }
+    let away = shadow_spread(place, direction, look.normal) * look.radius;
+    // A surface that seems to face away from the sun asks for it because of normal maps. Its places lie in a plane that the
+    // light only grazes, up to seven widths of the filter towards the sun, which far away is more than a metre. A wall that
+    // really faces away had places in front of its other side, and the narrow end of a floor beside it counted their light as
+    // its own. So such a place has to be lit without its way towards the sun too.
+    if look.is_turned && gap + max(-dot(away, direction), 0.0) > 0.0 { return false; }
+    return !is_behind(pixel, position, look.normal, away);
 }
 
 /// Whether light comes through the surface of a pixel from its other side, as it does through a leaf.
