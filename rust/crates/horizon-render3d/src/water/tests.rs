@@ -431,7 +431,8 @@ fn foam_lies_over_shallow_ground_and_not_on_a_post() {
         }
         println!("{}: foam adds {on_post:.3} at most on the post, {over_ground:.3} at least over 5 mm and {behind:.3} at most behind them, {counts:?} pixels", rig.name);
         assert!(counts.iter().all(|count| *count > 30), "{}: too little to see, {counts:?}", rig.name);
-        assert!(over_ground > 0.2, "{}: no foam over shallow ground", rig.name);
+        // It adds 0.14. It was 0.215 while `FOAM_WHITE` was 0.7, which is brighter than foam is.
+        assert!(over_ground > 0.12, "{}: no foam over shallow ground", rig.name);
         assert!(on_post < 0.02, "{}: the post is white", rig.name);
         assert!(behind < 0.02, "{}: foam over deep water", rig.name);
     });
