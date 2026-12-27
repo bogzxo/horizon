@@ -1,6 +1,7 @@
 //! Numbers that can be held: `Alt` and a drag across a number in the text rolls it. The whole drag is one
-//! undo step, `@range(min, max)` on the line (or the one above) stops it at sensible values, and the host
-//! hears of the newest value at most [`SCRUB_PUBLISHES_PER_SECOND`] times a second, to reload a running game.
+//! undo step, a range behind the type, as in `speed: float in 0 to 9 = 4.5`, stops it at its ends, and the
+//! host hears of the newest value at most [`SCRUB_PUBLISHES_PER_SECOND`] times a second, to reload a running
+//! game.
 
 use super::*;
 
@@ -112,18 +113,27 @@ pub(super) fn number_at(line: &str, column: usize) -> Option<Literal> {
     None
 }
 
-/// The bounds of `@range(min, max)` in `text`.
-pub(super) fn range_annotation(text: &str) -> Option<(f64, f64)> {
-    let at = text.rfind("@range(")?;
-    let inside = &text[at + "@range(".len()..];
-    let inside = &inside[..inside.find(')')?];
-    let mut bounds = inside.split(',').map(|part| {
-        part.trim()
-            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-            .parse::<f64>()
-    });
-    let (min, max) = (bounds.next()?.ok()?, bounds.next()?.ok()?);
-    (min <= max).then_some((min, max))
+/// The bounds of a value that a range stands in front of, as in `n: int in 1 to 5 = `. An end that is left out
+/// or no plain number stops nothing. `1..5` ends before 5, so its last value is one `step` below.
+pub(super) fn range_in_front(text: &str, step: f64) -> Option<(f64, f64)> {
+    let text = text.trim_end().strip_suffix('=')?;
+    let ends = &text[text.rfind(" in ")? + " in ".len()..];
+    if ends.contains(['=', ',', ';', ':']) {
+        return None;
+    }
+    let number = |end: &str| {
+        let end = end.trim();
+        end.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<f64>().ok()
+    };
+    let (first, last) = match ends.split_once(" to ") {
+        Some((first, last)) => (number(first), number(last)),
+        None => {
+            let (first, last) = ends.split_once("..")?;
+            (number(first), number(last).map(|last| last - step))
+        }
+    };
+    let (first, last) = (first.unwrap_or(f64::MIN), last.unwrap_or(f64::MAX));
+    (first <= last).then_some((first, last))
 }
 
 fn format_number(value: f64, decimals: usize) -> String {
@@ -157,17 +167,8 @@ impl CodeEditor {
         let Some(literal) = number_at(line, position.column) else {
             return false;
         };
-        let range = range_annotation(&line[..literal.start])
-            .or_else(|| {
-                let above = position.line.checked_sub(1)?;
-                let above = self.doc.line_at(above);
-                above
-                    .trim_start()
-                    .starts_with('@')
-                    .then(|| range_annotation(above))
-                    .flatten()
-            })
-            .unwrap_or((f64::MIN, f64::MAX));
+        let step = 10f64.powi(-(literal.decimals as i32));
+        let range = range_in_front(&line[..literal.start], step).unwrap_or((f64::MIN, f64::MAX));
         self.scrub.drag = Some(Drag {
             line: position.line,
             length: literal.end - literal.start,
@@ -369,7 +370,7 @@ mod tests {
 
     #[test]
     fn finds_numbers_with_signs_and_units() {
-        let line = "jump_speed = -340.5px; let v2 = x - 7; @range(0, 900) let c = 0xff00aa";
+        let line = "jump_speed = -340.5px; let v2 = x - 7; let c = 0xff00aa";
         let jump = number_at(line, line.find("340").unwrap()).unwrap();
         assert_eq!(&line[jump.start..jump.end], "-340.5");
         assert_eq!(jump.value, -340.5);
@@ -380,7 +381,22 @@ mod tests {
         assert_eq!(&line[seven.start..seven.end], "7", "a subtraction is not a sign");
         assert_eq!(number_at(line, line.find("v2").unwrap() + 1), None);
         assert_eq!(number_at(line, line.find("ff00").unwrap()), None);
-        assert_eq!(range_annotation(line), Some((0.0, 900.0)));
+    }
+
+    #[test]
+    fn a_range_behind_the_type_holds_the_number() {
+        let range = |line: &str| range_in_front(line, 1.0);
+        let all = (f64::MIN, f64::MAX);
+        assert_eq!(range("    let speed: int in 0 to 900 = "), Some((0.0, 900.0)));
+        assert_eq!(range("time: float in -1.5s to 2s ="), Some((-1.5, 2.0)));
+        assert_eq!(range("part: int in 0..10 = "), Some((0.0, 9.0)), "`..` ends before its last number");
+        assert_eq!(range("money: int in 0.. = "), Some((0.0, all.1)));
+        assert_eq!(range("health: int in 0 to max = "), Some((0.0, all.1)), "an end that isn't known here stops nothing");
+        // What has a range is another value of the line, or the number is one of its ends.
+        assert_eq!(range("func f(a: int in 0 to 5 = 3, b: int = "), None);
+        assert_eq!(range("a: int in 0 to "), None);
+        assert_eq!(range("let is_in = x in 0 to 5; let far = "), None);
+        assert_eq!(range("a: int = "), None);
     }
 
     #[test]
