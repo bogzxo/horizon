@@ -15,7 +15,7 @@ use glam::{Affine3A, Mat3, Quat, Vec3};
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, turn_of};
 use serde::{Deserialize, Serialize};
 
-use crate::body::{Body, FINGERS, Role, SIDES, Side, is_below};
+use crate::body::{Body, FINGERS, Role, SIDES, Side, is_below, says_end};
 use crate::thin::{thin_places, thin_turns};
 use crate::{Motion, MotionError, same_side};
 
