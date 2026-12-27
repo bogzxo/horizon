@@ -2,8 +2,9 @@
 //!
 //! A fixed number of them is too much for one computer and too little for another. Here the processor's time and the GPU's are
 //! measured, each by itself since they work beside each other, and the slower of the two decides. Without a display that holds the
-//! program back the faces may add [`FrameTime::more_ms`] to a frame. With one they take what is left until the next refresh, where they
-//! cost nothing that anybody sees, and no more than that, because a frame that misses a refresh is shown for twice as long.
+//! program back the faces may add [`FrameTime::more_ms`] to a frame, and the one of both that would wait for the other may fill that time
+//! too. With one they take what is left until the next refresh, where they cost nothing that anybody sees, and no more than that, because a
+//! frame that misses a refresh is shown for twice as long.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -120,10 +121,7 @@ impl Pace {
         }
         let busy = self.others.each_ref().map(|lately| lately.usual().unwrap_or(0.0));
         let all = self.whole(busy[0].max(busy[1]));
-        let fits = |at: usize| {
-            let room = all.map_or(self.time.more_ms, |all| all - busy[at]);
-            (room / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32
-        };
+        let fits = |at: usize| ((all - busy[at]) / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32;
         // Some devices have such marks and answer nothing but zeros.
         let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
         let most = if is_known { fits(1) } else { usual };
@@ -136,12 +134,12 @@ impl Pace {
         self.faces.each_ref().map(Lately::usual)
     }
 
-    /// Milliseconds that a frame may fill whose other work takes so many, until the refresh that it reaches anyway. `None` without a display
-    /// that holds the program back, and for one so fast that waiting for its next refresh takes no longer than what the faces may add.
-    fn whole(&self, busy: f32) -> Option<f32> {
+    /// Milliseconds that a frame may fill whose other work takes so many, until the refresh that it reaches anyway. Without a display that
+    /// holds the program back, and with one so fast that waiting for its next refresh takes no longer, it is what the faces may add.
+    fn whole(&self, busy: f32) -> f32 {
         let FrameTime { more_ms, refresh_ms, .. } = self.time;
         let filled = refresh_ms * FILLED;
-        (refresh_ms > more_ms).then(|| (busy / filled).ceil().max(1.0) * filled)
+        if refresh_ms > more_ms { (busy / filled).ceil().max(1.0) * filled } else { busy + more_ms }
     }
 
     /// The probes have their turn. Gives back what the marks around their faces go into.
@@ -238,8 +236,10 @@ mod tests {
     #[test]
     fn faces_take_no_longer_than_they_may() {
         for (face, other, expected) in [
-            ([0.65, 0.45], [2.0, 4.4], 5),
-            ([0.2, 0.05], [2.0, 4.4], 17),
+            // The processor waits 2.4 ms for the GPU, and has them for the faces as well.
+            ([0.65, 0.45], [2.0, 4.4], 7),
+            ([1.2, 0.45], [2.0, 4.4], 4),
+            ([0.2, 0.05], [2.0, 4.4], 29),
             ([0.3, 1.0], [2.0, 9.0], 3),
             // Slower than that can't be helped, or the light would never be found.
             ([9.0, 3.0], [8.0, 20.0], 1),
