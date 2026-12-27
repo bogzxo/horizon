@@ -294,6 +294,6 @@ impl Stroke {
 }
 
 /// To a millimetre, and never to a zero with a minus, which would be another file.
-fn round(height: f32) -> f32 {
+pub(crate) fn round(height: f32) -> f32 {
     ((f64::from(height) * 1000.0).round() / 1000.0) as f32 + 0.0
 }

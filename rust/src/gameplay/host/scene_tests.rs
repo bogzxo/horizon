@@ -40,6 +40,12 @@ pub(super) struct SceneTest {
     unheard: Vec<String>,
 }
 
+impl SceneTest {
+    pub(super) fn entity(&self) -> Option<EntityId> {
+        self.entity
+    }
+}
+
 impl GameplayHost {
     /// Runs the test `name` in the scene that begins next.
     pub fn run_test(&mut self, name: &str) -> Result<(), GameplayError> {

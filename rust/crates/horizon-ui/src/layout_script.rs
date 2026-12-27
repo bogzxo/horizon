@@ -1271,6 +1271,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 "style",
                 "text_scale",
                 "max_length",
+                "secret",
                 "button",
                 "button_side",
                 "button_width",
@@ -1285,6 +1286,9 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         ));
         if let Some(length) = prop_f32(props, "max_length")? {
             textbox.set_max_length(length.max(0.0) as usize);
+        }
+        if let Some(secret) = prop_value(props, "secret") {
+            textbox.set_secret(to_bool(secret, "secret")?);
         }
         if let Some(placeholder) = prop_text(props, "placeholder")? {
             textbox.placeholder = placeholder;

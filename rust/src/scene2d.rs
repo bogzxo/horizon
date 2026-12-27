@@ -4,7 +4,7 @@ use std::time::Duration;
 use glam::{Affine2, Vec2};
 use horizon_camera::{ActiveCamera2D, Camera2D, CameraFade2D, Letterbox};
 use horizon_core::{Color, Rect};
-use horizon_scene::{ComponentId, HeldFrame, World};
+use horizon_scene::{ComponentId, EntityId, HeldFrame, World};
 #[cfg(feature = "effects")]
 use horizon_scene::Holders;
 
@@ -376,7 +376,38 @@ macro_rules! ctx {
     };
 }
 
+/// Where an entity is in `view`, as its scene is seen now. `None` for one that is out of sight.
+pub fn screen_place(world: &World, entity: EntityId, view: Rect) -> Option<Vec2> {
+    #[cfg(feature = "nanite")]
+    {
+        use crate::components3d::{Camera3D, SeenView3D};
+        let is_on = |id: &EntityId| world.get::<Camera3D>(*id).is_some_and(|camera| camera.active) && world.hierarchy_enabled(*id);
+        if let Some(seen) = world.iter().map(|(id, _)| id).find(is_on).and_then(|id| SeenView3D::of(world, id, 1.0)) {
+            let camera = seen.as_drawn();
+            let place: glam::Vec3 = world.world_matrix(entity)?.translation.into();
+            let from_eye = camera.rotation.inverse() * (place - camera.position);
+            let (up, shrinks) = match camera.projection {
+                crate::render3d::Projection3D::Perspective { fov } => ((fov.to_radians() * 0.5).tan(), true),
+                crate::render3d::Projection3D::Orthographic { height } => (height * 0.5, false),
+            };
+            let far = if shrinks { -from_eye.z } else { 1.0 };
+            if far <= 0.0 || up <= 0.0 {
+                return None;
+            }
+            let at = Vec2::new(from_eye.x, -from_eye.y) / (far * up) * view.height * 0.5 + view.center();
+            return view.contains(at).then_some(at);
+        }
+    }
+    let camera = ActiveCamera2D::shown(world).map_or_else(|| Camera2D::new(view.size()), |active| active.camera);
+    let at = camera.world_to_screen(world.world_position(entity)?, view);
+    view.contains(at).then_some(at)
+}
+
 impl<A: Scene2DApp> Scene for Scene2D<A> {
+    fn part_of_a_layout(&self, viewport: Rect, says: &str) -> Option<Rect> {
+        self.canvas_layers.part(viewport, says)
+    }
+
     fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
         // Components queue what they draw and the world flushes it in camera order.
         crate::components2d::enable_sorting(ctx.world);

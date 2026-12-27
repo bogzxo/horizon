@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use horizon_scene::ComponentId;
-use horizon_ui::layout_script::{Design, LayoutView};
+use horizon_core::Rect;
+use horizon_hidl::Value;
+use horizon_ui::layout_script::{Design, LayoutView, TreePart};
 use horizon_ui::skin::AssetResolver;
 
 use crate::ui::{Keys, Ui};
@@ -90,11 +92,31 @@ impl CanvasLayers {
         }
     }
 
+    /// Where the part is that has the name `says` or shows this text, in the highest layout that has one.
+    pub(super) fn part(&self, viewport: Rect, says: &str) -> Option<Rect> {
+        self.0.iter().rev().find_map(|layer| {
+            let view = layer.view.as_ref()?;
+            let shows = || {
+                let at = shows(&view.tree().root, says)?.at;
+                view.places().iter().find(|(place, _)| *place == at).map(|(_, widget)| *widget)
+            };
+            let bounds = layer.ui.bounds(view.get(says).or_else(shows)?)?;
+            let scale = layer.design.map_or(1.0, |design| design.on(viewport).0);
+            Some(Rect::new(bounds.x * scale, bounds.y * scale, bounds.width * scale, bounds.height * scale))
+        })
+    }
+
     pub(super) fn cancel_capture(&mut self) {
         for layer in &mut self.0 {
             layer.ui.cancel_capture();
         }
     }
+}
+
+/// The part that shows this text.
+fn shows<'a>(part: &'a TreePart, text: &str) -> Option<&'a TreePart> {
+    let is_it = ["text", "label", "title"].iter().any(|name| matches!(part.property(name), Some(Value::String(shown)) if shown.trim() == text));
+    if is_it { Some(part) } else { part.children.iter().find_map(|child| shows(child, text)) }
 }
 
 /// The files of the project, for the images of a layout.

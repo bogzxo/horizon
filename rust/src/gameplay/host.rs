@@ -74,6 +74,8 @@ pub(super) use scenes::Wishes;
 use scenes::{Asked, scenes_of};
 mod drawings;
 mod scene_tests;
+pub use causes::{Again, Change, Place, Stood, Write};
+pub use outside::{Answered, Question};
 pub use scene_tests::TestEnd;
 use scene_tests::SceneTest;
 mod reloads;
@@ -102,6 +104,9 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
+mod outside;
+/// Why a value is what it is, and how a script came to fail.
+mod causes;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
@@ -761,6 +766,8 @@ pub struct GameplayHost {
     /// Who has a script, so that a tick needn't look for new ones in the whole world.
     scripted: Holders<ScriptBinding>,
     fault: Option<ScriptFault>,
+    /// The last one, also when it was repaired, see `causes.rs`.
+    crash: Option<Box<causes::Crash>>,
     goes_on: bool,
     ring: Ring,
     pub(crate) recording: bool,
@@ -826,6 +833,9 @@ pub struct GameplayHost {
     states: States,
     /// The test that runs in the scene.
     test: Option<SceneTest>,
+    /// While a line from outside runs, the scripts without it, and the value that it had, see `outside.rs`.
+    outside: Option<Vec<ScriptSource>>,
+    outside_said: Option<String>,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1571,6 +1581,7 @@ impl GameplayHost {
             state: State::default(),
             scripted: Holders::default(),
             fault: None,
+            crash: None,
             goes_on: false,
             ring: Ring::default(),
             recording: false,
@@ -1613,6 +1624,8 @@ impl GameplayHost {
             reloads,
             states: States::default(),
             test: None,
+            outside: None,
+            outside_said: None,
             #[cfg(feature = "nanite")]
             space,
         })
@@ -2096,6 +2109,7 @@ impl GameplayHost {
     /// What the scripts printed since the last call. Only the newest 64 KiB are kept until then.
     pub fn take_output(&mut self) -> String {
         self.collect_output();
+        self.hear_outside();
         std::mem::take(&mut self.output)
     }
 

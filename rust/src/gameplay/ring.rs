@@ -643,7 +643,7 @@ impl GameplayHost {
             return self.restore_whole(world, &whole);
         }
         let ran = self.unheard(world, |host, world| {
-            host.play_ticks(world, tick, tick, &mut |_, _| ())?;
+            host.play_ticks(world, tick, tick, &mut |_, _, _| ())?;
             let asked = host.take_sounds();
             host.land(world)?;
             host.check_from(world, tick)?;
@@ -670,7 +670,7 @@ impl GameplayHost {
         world: &mut World,
         from: u64,
         to: u64,
-        seen: &mut dyn FnMut(u64, &World),
+        seen: &mut dyn FnMut(&Self, u64, &World),
     ) -> Result<(), GameplayError> {
         let missing = || GameplayError::Snapshot(format!("nothing leads to tick {from}"));
         let first = self.ring().last_whole(from).ok_or_else(missing)?.tick;
@@ -683,7 +683,7 @@ impl GameplayHost {
                 self.play_layer(world, tick)?;
             }
             if tick >= from {
-                seen(tick, world);
+                seen(self, tick, world);
             }
         }
         Ok(())

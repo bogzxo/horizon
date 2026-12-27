@@ -58,8 +58,12 @@ mod early;
 pub use early::prepare_graphics;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod render;
+#[cfg(all(feature = "tools", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+mod unseen;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use render::{RenderJob, Rendered};
+#[cfg(all(feature = "tools", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+pub use unseen::{Unseen, UnseenFrame, UnseenTimes, UnseenTrial};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use early::prepare_3d;
 mod gpu_probe;

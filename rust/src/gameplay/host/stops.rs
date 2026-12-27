@@ -10,6 +10,7 @@ use super::*;
 use crate::scene2d::EditedByHand;
 use hidl_debug::dap::Guest;
 use serde_json::{Value as Json, json};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why a part of a tick did not finish.
 #[derive(Debug)]
@@ -105,7 +106,7 @@ pub(super) struct Stops {
     /// Whether the tick is in its part after the world's step.
     pub in_frame: bool,
     /// The scripts run for a question about the history, where nothing stops.
-    quiet: bool,
+    pub(super) quiet: bool,
     /// Scripts saved while one was stopped.
     edits: Vec<ScriptSource>,
     /// Messages for debuggers that are not the guest's any more.
@@ -119,6 +120,10 @@ pub(super) struct Stops {
     again: bool,
     /// The scripts have their symbols only for a fault, not because the debugger looks at lines.
     for_fault: bool,
+    /// Somebody looks at each instruction, see `causes.rs`. It is told how many had run when a call begins.
+    pub(super) watched: Option<Arc<AtomicU64>>,
+    /// The lengths of the frames between the last tick and this one.
+    pub(super) frames: Vec<f32>,
 }
 impl Stops {
     /// The machine for calls no debugger looks at.
@@ -149,7 +154,7 @@ impl Stops {
     }
     /// Whether every call has to be made on its own, because a script may stop at any line.
     pub fn looks_at_lines(&mut self, vm: &mut Vm) -> bool {
-        self.guest.as_mut().is_some_and(|guest| self.quiet || !guest.looks_at_faults(vm))
+        self.watched.is_some() || self.guest.as_mut().is_some_and(|guest| self.quiet || !guest.looks_at_faults(vm))
     }
     fn answer(&mut self, request: &Json, refused: Option<&str>) {
         let mut answer = json!({
@@ -326,6 +331,9 @@ impl GameplayHost {
         run: impl FnOnce(&mut Vm) -> Result<Value, Trap>,
     ) -> Result<Value, Halt> {
         self.run_as(owner);
+        if let Some(began) = &self.stops.watched {
+            began.store(self.vm.steps(), Ordering::Relaxed);
+        }
         let result = match &mut self.stops.guest {
             Some(guest) if !self.stops.quiet => guest.call(&mut self.vm, run),
             Some(guest) => {
@@ -380,6 +388,7 @@ impl GameplayHost {
                 Ok(())
             }
             Err(Halt::Fault(fault)) => {
+                self.note_crash(&fault);
                 self.fault = Some(fault.clone());
                 self.give_up_tick();
                 self.vm.abandon();
@@ -600,6 +609,8 @@ impl GameplayHost {
 
     /// Where a tick begins, so that it can run once more. What an editor changed since the last one belongs to that.
     pub(super) fn note_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+        self.stops.frames.clear();
+        self.stops.frames.extend(world.passes().into_iter().flat_map(|passes| &passes.updates));
         if !self.is_quiet() && let Err(why) = self.run_newest(world) {
             self.say(format!("the scripts that were saved last can't go on from here, so the older ones do: {why}"));
         }
@@ -707,7 +718,7 @@ impl GameplayHost {
     }
 
     /// Gives the scripts that run their debug symbols or takes them away. Returns the program there was.
-    fn with_symbols(&mut self, symbols: bool) -> Result<Arc<Program>, GameplayError> {
+    pub(super) fn with_symbols(&mut self, symbols: bool) -> Result<Arc<Program>, GameplayError> {
         let before = self.vm.shared_program().clone();
         let files = before.mir().files.values();
         let modules: Vec<Module<'_>> =

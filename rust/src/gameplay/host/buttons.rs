@@ -82,6 +82,11 @@ impl Rebound {
         install(vm).map_err(|error| GameplayError::Script(format!("input: {error:?}")))?;
         Ok((Self { own, kept: kept.buttons, known: None }, problem))
     }
+
+    /// Whether the project or the engine has an action of this name.
+    pub fn knows(&self, action: &str) -> bool {
+        self.own.contains_key(action)
+    }
 }
 
 fn install(vm: &mut Vm) -> Result<(), Error> {
