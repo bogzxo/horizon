@@ -15,8 +15,10 @@
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
 //! - **Platform and tooling**: [`platform`] (the system's appearance and native or browser dialogs) and [`tooling`]
 //!   (language servers and debuggers behind the editor).
+//! - **For screen readers and tests**: [`accessibility`] (what each control is, is called and holds).
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
+pub mod accessibility;
 pub mod choices;
 pub mod code_preview;
 pub mod commands;

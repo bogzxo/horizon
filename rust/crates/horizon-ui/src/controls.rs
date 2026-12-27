@@ -4,6 +4,7 @@ use horizon_graphics::{Canvas, Font, WrapArea};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
 use crate::look::{Face, Icon, OFF, State, Variant, control, corner, height, icon, ink_on, line, parts, space, text, width};
 use crate::theme::{TextRole, Theme, Tone};
@@ -1946,6 +1947,19 @@ impl TextBox {
     }
 }
 impl Widget for TextBox {
+    /// Its name is what it says while it is empty. A form gives it a better one.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let role = match (self.secret, self.searches) {
+            (true, _) => Role::PasswordInput,
+            (_, true) => Role::SearchInput,
+            _ => Role::TextInput,
+        };
+        // Nobody else in the room has to hear a password.
+        let value = if self.secret { "" } else { self.text.as_str() };
+        let node = AccessNode::new(role, &*self.placeholder, bounds).with_value(value).disabled(!self.enabled);
+        Some(if self.read_only { node.describing("read-only") } else { node })
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.body_px = theme.text_size(BASE_TEXT_PX, TextRole::Body);
     }
