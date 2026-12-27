@@ -254,7 +254,7 @@ fn is_elsewhere(a: &Basin, b: &Basin) -> bool {
 /// How high a water stands, without waves. For a river it is how far it has risen.
 fn level(basin: &Basin) -> f32 {
     let Some(river) = &basin.river else { return basin.middle.y };
-    let middle = crate::nature::Spot { level: 0.0, along: Vec3::ZERO, across: 0.0, share: 1.0, gone: river.course.length() * 0.5 };
+    let middle = crate::nature::Spot { level: 0.0, along: Vec3::ZERO, across: 0.0, share: 1.0, gone: river.course.length() * 0.5, fallen: 0.0 };
     river.flows(&middle).0
 }
 
@@ -276,7 +276,7 @@ fn flood(basin: &Basin, wade_depth: f32, (low, high): (Vec3, Vec3), into: &mut V
             let [one, other] = [&piece[0], &piece[1]].map(|cut| [-1.0, 1.0].map(|side| flat(cut.at) + cut.along.perp() * cut.half * side));
             let rest = (piece[0].at.y + piece[1].at.y) * 0.5;
             let gone = (piece[0].gone + piece[1].gone) * 0.5;
-            let spot = crate::nature::Spot { level: rest, along: Vec3::ZERO, across: 0.0, share: 1.0, gone };
+            let spot = crate::nature::Spot { level: rest, along: Vec3::ZERO, across: 0.0, share: 1.0, gone, fallen: 0.0 };
             add(vec![one[0], one[1], other[1], other[0]], rest - river.depth, river.flows(&spot).0);
         }
         return;

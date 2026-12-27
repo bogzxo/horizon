@@ -15,7 +15,7 @@ use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
-use crate::components3d::{Terrain3D, TerrainLayer3D, Material3D};
+use crate::components3d::{GroundPart3D, Terrain3D, TerrainLayer3D, Material3D};
 use crate::core::Color;
 use crate::nature::SurfaceType;
 use crate::render3d::material::PrototypePreset;
@@ -395,9 +395,12 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             from.surface_map().and_then(|source| textures.source(source, Data)),
             None,
         ];
-        made(with_maps(to, maps, 1.0, textures, uses), Some(from.surface))
+        let is_coming = maps[0].is_some_and(|map| textures.is_coming(map));
+        let dressed = made(with_maps(to, maps, 1.0, textures, uses), Some(from.surface));
+        // Without its colors it would lie there white, like snow. Until they come one sees the ground below it.
+        Some(dressed).filter(|_| !is_coming || from.paint == GroundPart3D::Base)
     };
-    ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().map(&mut layer))));
+    ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().and_then(&mut layer))));
     ground
 }
 

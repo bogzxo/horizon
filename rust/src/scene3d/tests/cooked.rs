@@ -318,6 +318,44 @@ fn painted_ground_shows_at_once_and_goes_over_to_its_file() {
     });
 }
 
+/// A layer whose colors are still on their way isn't there yet, or it would be white until they come. One whose file is missing shows its
+/// plain color as soon as that is known.
+#[test]
+fn a_layer_of_the_ground_is_never_white_while_its_colors_are_on_their_way() {
+    use crate::components3d::{GroundPart3D, Terrain3D, TerrainLayer3D};
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.add(floor, Terrain3D { size: glam::Vec2::splat(10.0), ..Default::default() });
+    stage.world.add(floor, TerrainLayer3D::default());
+    let mut renderer = FakeRenderer::default();
+    // For the green and the blue layer the map of its colors, or nothing if the ground doesn't have the layer. Nothing at all before there is
+    // a floor.
+    let look = |stage: &mut Stage, renderer: &mut FakeRenderer| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let instance = frame.instances[0];
+        let material = |place: u32| frame.materials[place as usize];
+        let ground = (instance.flags & INSTANCE_VISIBLE != 0).then(|| material(frame.instance_materials[instance.material_base as usize]))?;
+        let layer = |place: f32| (place >= 0.0).then(|| material(place as u32).base_color_map);
+        Some([layer(ground.reserved[2]), layer(ground.reserved[3])])
+    };
+    until("the floor", || look(&mut stage, &mut renderer) == Some([None, None]) && !stage.extractor.is_loading());
+    let layer = |paint, map: &str| TerrainLayer3D { paint, base_color_map: AssetPath::new(map), ..Default::default() };
+    stage.world.add(floor, layer(GroundPart3D::Green, "other.png"));
+    stage.world.add(floor, layer(GroundPart3D::Blue, "nobody_has_it.png"));
+    let mut waited = 0;
+    until("both layers", || {
+        let Some([green, blue]) = look(&mut stage, &mut renderer) else { return false };
+        assert_ne!(green, Some(0), "it is white in frame {waited}");
+        waited += 1;
+        green.is_some() && blue == Some(0)
+    });
+    assert!(waited > 1, "the texture was there at once, so nothing was tested");
+}
+
 /// Somebody begins a new mask, and its file comes only when the scene is saved.
 #[test]
 fn a_mask_that_is_painted_is_not_missed_before_it_is_saved() {
@@ -538,6 +576,34 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
     let ways = [seen_at(0.0), seen_at(1000.0), seen_at(0.0)];
     assert!(ways.iter().all(|way| way.1 == other.1), "{first:?}, {other:?}, {ways:?}");
     assert_eq!(ways[0].0, first.0);
+}
+
+/// A terrain can have its field and the plants beside its layers. The blades have the color of the ground there, also once the
+/// models of the plants are ready, which come after it.
+#[test]
+fn blades_do_not_take_the_color_of_the_plants_beside_them() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let ground = place(&mut stage.world, Vec3::new(0.0, -0.5, 0.0));
+    let block = PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), material: "slate".into(), ..Default::default() };
+    stage.world.add(ground, block);
+    stage.world.add(ground, PlantField3D { size: Vec3::new(20.0, 4.0, 20.0), ..Default::default() });
+    let kind = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, draw_distance: 40.0, ..Default::default() };
+    stage.world.add(ground, kind);
+    let mut renderer = FakeRenderer::default();
+    let mut frame = stage.frame();
+    until("the plants", || {
+        Plants3D::find_ground(&mut stage.world);
+        let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
+        frame = stage.frame();
+        renderer.draw(&frame);
+        !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
+    });
+    let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_WHOLE != 0);
+    assert!(plants.count() > 100);
+    let below: Vec<_> = frame.grass[0].earths.iter().map(|earth| frame.materials[earth.material as usize].base_color).collect();
+    assert_eq!(below, [block_material("slate").base_color]);
 }
 
 /// Kinds of plants are one component and many instances. Fewer stand there in a lower quality, none where the camera is far away, and

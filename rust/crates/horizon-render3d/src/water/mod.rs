@@ -6,7 +6,7 @@
 //! of this, no pipeline and no texture.
 //!
 //! A river isn't level, so it has a mesh of its own along its cuts. It leaves a mark in each pixel that says which piece of it is
-//! seen, and the same pass lights it then.
+//! seen, and the same pass lights it then. The ground that it washes over gets darker before that.
 
 mod rings;
 mod river;
@@ -131,7 +131,7 @@ struct GpuWater {
     first: u32,
     cuts: u32,
     passed: f32,
-    pad: u32,
+    turbulence: f32,
 }
 
 #[repr(C)]
@@ -144,7 +144,8 @@ struct GpuWaters {
     rings_middle: [f32; 2],
     rings_eye: [f32; 2],
     has_rivers: u32,
-    pad: [u32; 3],
+    clock: f32,
+    pad: [u32; 2],
     all: [GpuWater; MOST_WATERS],
 }
 
@@ -161,6 +162,7 @@ struct GpuRing {
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
+const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
 const ARRAY: TextureViewDimension = TextureViewDimension::D2Array;
 const WAVES: &str = include_str!("waves.wgsl");
@@ -174,6 +176,7 @@ const RINGS: &str = include_str!("rings.wgsl");
 const RIVER: &str = include_str!("river.wgsl");
 const STREAM: &str = include_str!("stream.wgsl");
 const FLOW: &str = include_str!("flow.wgsl");
+const SHORE: &str = include_str!("shore.wgsl");
 const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 const fn written(binding: u32, format: TextureFormat, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
@@ -189,6 +192,9 @@ const LIGHT_STAGE: usize = 3;
 const BACK_STAGE: usize = 4;
 const RINGS_STAGE: usize = 5;
 const RIVER_STAGE: usize = 6;
+const SHORE_STAGE: usize = 7;
+/// Corners that the box around a piece of a river and its banks takes.
+const BOX: u32 = 36;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -298,6 +304,21 @@ pub const PASSES: &[PassDesc] = &[
             storage(34, V),
         ]],
     },
+    PassDesc {
+        entry: "vs_shore",
+        also: &["fs_shore"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: &[COMMON, WAVES, RIVER, SHORE],
+        groups: &[&[
+            uniform::<GpuView>(0, VF),
+            texture_depth(4, ShaderStages::FRAGMENT),
+            uniform::<GpuWaters>(27, VF),
+            texture_smooth(28, VF, ARRAY),
+            filtering(29, VF),
+            storage(34, VF),
+        ]],
+    },
 ];
 
 /// From the world into the axes of a water, as `into_water` does it.
@@ -379,6 +400,8 @@ fn gpu_river(water: &Water, river: &[Stretch], eye: Vec3, ripples: [f32; 2], fir
         first,
         cuts: river.len() as u32,
         passed: time[1] as f32,
+        // It is the same all along a river.
+        turbulence: river.first().map_or(1.0, |cut| cut.turbulence),
         ..gpu_water(water, eye, RIPPLES)
     }
 }
@@ -419,7 +442,7 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
         first: 0,
         cuts: 0,
         passed: 0.0,
-        pad: 0,
+        turbulence: 1.0,
     }
 }
 
@@ -428,10 +451,11 @@ struct Kit {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     draw: wgpu::RenderPipeline,
     river: wgpu::RenderPipeline,
+    shore: wgpu::RenderPipeline,
     rivers: Rivers,
     /// How high the ripples of rivers are, and how steep.
     ripples: [f32; 2],
-    /// By stage. The draws have none.
+    /// By stage. The draws have none, and neither has the light, see [`Lights`].
     compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
     sampler: wgpu::Sampler,
     repeating: wgpu::Sampler,
@@ -499,8 +523,31 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let compute = |stage: usize| (stage != DRAW_STAGE && stage != RIVER_STAGE).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
-        let (compute, ((draw, river), brdf)) = join(|| array_at_once(compute), || join(|| join(draw, river), || brdf_table(gpu)));
+        let shore = || {
+            let pass = &PASSES[SHORE_STAGE];
+            let module = our_module(&gpu.device, pass.module());
+            // What it writes is how much of the light there is left.
+            let less = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add };
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[SHORE_STAGE])),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(pass.also[0]),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState { color: less, alpha: less }), write_mask: wgpu::ColorWrites::COLOR })],
+                }),
+                multiview_mask: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            })
+        };
+        let compute = |stage: usize| (![DRAW_STAGE, RIVER_STAGE, SHORE_STAGE, LIGHT_STAGE].contains(&stage)).then(|| compute_pipeline(gpu, stage, &layouts[stage], &[]));
+        let draws = || join(draw, || join(river, shore));
+        let (compute, ((draw, (river, shore)), brdf)) = join(|| array_at_once(compute), || join(draws, || brdf_table(gpu)));
         let tiles_head = storage_buffer(gpu, "head of the tiles with water", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
         let repeating = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -521,7 +568,7 @@ impl Kit {
         let rings = [TextureUsages::COPY_DST, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC]
             .map(|usage| make_texture(gpu, "rings on the water", [CELLS; 2], [1; 2], HDR_FORMAT, usage));
         let steps = [(); 2].map(|_| Input::of::<GpuStep>(gpu));
-        Self { rings, steps, draw, river, rivers, ripples, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
+        Self { rings, steps, draw, river, shore, rivers, ripples, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
     }
 
     /// The steps of the rings in this frame.
@@ -640,6 +687,14 @@ impl Kit {
                 (29, Sampler(&self.repeating)),
                 (34, self.rivers.buffer.as_entire_binding()),
             ]),
+            shore: group(SHORE_STAGE, 0, &[
+                uniform(),
+                (4, TextureView(&targets.depth.view)),
+                (27, waters.binding()),
+                (28, TextureView(&tables)),
+                (29, Sampler(&self.repeating)),
+                (34, self.rivers.buffer.as_entire_binding()),
+            ]),
             find: group(FIND_STAGE, 0, &[
                 (0, TextureView(&depth)),
                 (1, TextureView(&targets.depth.view)),
@@ -707,6 +762,7 @@ struct ViewState {
     inputs: Input,
     draw: wgpu::BindGroup,
     river: wgpu::BindGroup,
+    shore: wgpu::BindGroup,
     find: wgpu::BindGroup,
     around: Option<Around>,
     /// By `frame & 1`, as the fog is in another volume each frame.
@@ -756,11 +812,56 @@ impl Tables {
     }
 }
 
+/// The pass with the light in the ways that a scene may need it. A scene mostly has one of them all the time, so only that is made.
+#[derive(Default)]
+struct Lights([[Late<wgpu::ComputePipeline>; 2]; 2]);
+
+/// What a scene has that this pass has to know of. Whoever has none of it pays nothing for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Needs {
+    /// Any water of the world is a river.
+    rivers: bool,
+    /// There are plants that sway and throw shadows.
+    plants: bool,
+}
+
+impl Needs {
+    fn of(world: &RenderWorld3D, plants: bool) -> Self {
+        Self { rivers: world.waters.iter().any(|water| water.river.is_some()), plants }
+    }
+
+    fn pipeline(self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
+        let mut constants = vec![("RIVERS", f64::from(u8::from(self.rivers)))];
+        constants.extend(WITH_PLANTS.iter().filter(|_| self.plants));
+        compute_pipeline(gpu, LIGHT_STAGE, layouts, &constants)
+    }
+}
+
+impl Lights {
+    fn of(&mut self, needs: Needs) -> &mut Late<wgpu::ComputePipeline> {
+        &mut self.0[usize::from(needs.rivers)][usize::from(needs.plants)]
+    }
+
+    fn is_making(&self) -> bool {
+        self.0.iter().flatten().any(Late::is_making)
+    }
+
+    /// The one for these needs, or until it is there one that can do without the shadows of plants. A river never comes with one that
+    /// doesn't know any, as it would lie there like a lake.
+    fn ready(&mut self, gpu: &Gpu, needs: Needs, layouts: &[wgpu::BindGroupLayout]) -> Option<&wgpu::ComputePipeline> {
+        let layouts = layouts.to_vec();
+        self.of(needs).get(gpu, move |gpu: &Gpu| needs.pipeline(gpu, &layouts));
+        let with_rivers = [Needs { rivers: true, ..needs }, Needs { rivers: true, plants: false }];
+        let others = [Needs { plants: false, ..needs }].into_iter().chain(with_rivers);
+        let found = std::iter::once(needs).chain(others).find(|other| self.0[usize::from(other.rivers)][usize::from(other.plants)].made().is_some())?;
+        self.0[usize::from(found.rivers)][usize::from(found.plants)].made()
+    }
+}
+
 #[derive(Default)]
 pub struct Lakes {
     kit: Late<Kit>,
-    /// The pass with the light, with the shadows of plants that sway.
-    swaying: Late<wgpu::ComputePipeline>,
+    lights: Lights,
     views: Vec<Option<ViewState>>,
     tables: Tables,
     /// How often a view got new textures.
@@ -779,10 +880,14 @@ impl Lakes {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let water = always || !world.waters.is_empty();
         let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
-        let Self { kit, swaying, .. } = self;
-        let layouts = || PASSES[LIGHT_STAGE].bind_group_layouts(&gpu.device);
-        let plants = || swaying.prepare(water && sways, || compute_pipeline(gpu, LIGHT_STAGE, &layouts(), WITH_PLANTS));
-        join(plants, || kit.prepare(water, || Kit::new(gpu)));
+        let Self { kit, lights, .. } = self;
+        let rivers = always || Needs::of(world, sways).rivers;
+        let new = |plants: bool| Needs { rivers, plants }.pipeline(gpu, &PASSES[LIGHT_STAGE].bind_group_layouts(&gpu.device));
+        // The others come when a scene needs them, and know from here on that a window goes on meanwhile.
+        lights.0.iter_mut().flatten().for_each(|light| light.prepare(false, || unreachable!()));
+        let [plain, swaying] = &mut lights.0[usize::from(rivers)];
+        let light = || join(|| plain.prepare(water && (always || !sways), || new(false)), || swaying.prepare(water && sways, || new(true)));
+        join(light, || kit.prepare(water, || Kit::new(gpu)));
     }
 
     /// Makes the pipelines again from new shaders.
@@ -796,7 +901,7 @@ impl Lakes {
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making() || self.swaying.is_making()
+        self.kit.is_making() || self.lights.is_making()
     }
 
     /// The depth of the surface of a view after [`Self::surface`], and a number that is another one when the texture is.
@@ -875,6 +980,7 @@ impl Lakes {
             rings_middle: seen.middle,
             rings_eye: seen.eye,
             has_rivers: u32::from(shown.iter().any(|water| water.river.is_some())),
+            clock: river::clock(ctx.world.seconds),
             ..Zeroable::zeroed()
         };
         let mut list = vec![];
@@ -888,7 +994,7 @@ impl Lakes {
                 let first = kit.rivers.first(river);
                 all.all[number] = gpu_river(water, river, camera.position, kit.ripples, first.unwrap_or(0), [ctx.world.seconds, passed]);
                 if first.is_some() {
-                    streams.push((number as u32, (river.len() as u32 - 1) * ACROSS * 6));
+                    streams.push((number as u32, river.len() as u32 - 1));
                 }
                 continue;
             }
@@ -937,8 +1043,25 @@ impl Lakes {
             });
             pass.set_pipeline(&kit.river);
             pass.set_bind_group(0, &state.river, &[]);
-            for (number, corners) in streams {
-                pass.draw(0..corners, number..number + 1);
+            for &(number, pieces) in &streams {
+                pass.draw(0..pieces * ACROSS * 6, number..number + 1);
+            }
+        }
+        if !streams.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wet ground at rivers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ctx.targets.hdr.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&kit.shore);
+            pass.set_bind_group(0, &state.shore, &[]);
+            for (number, pieces) in streams {
+                pass.draw(0..pieces * BOX, number..number + 1);
             }
         }
         if let Some(around) = &state.around {
@@ -975,15 +1098,11 @@ impl Lakes {
     pub fn light(&mut self, ctx: &mut FrameContext<'_>) {
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         let Some(state) = self.views.get(ctx.view_index).and_then(Option::as_ref) else { return };
-        let mut light = kit.compute[LIGHT_STAGE].as_ref();
-        if ctx.scene.finds_plants {
-            let layouts = kit.layouts[LIGHT_STAGE].clone();
-            // Until it is there plants throw no shadow on water.
-            let new = move |gpu: &Gpu| compute_pipeline(gpu, LIGHT_STAGE, &layouts, WITH_PLANTS);
-            light = self.swaying.get(ctx.gpu, new).map(|made| &*made).or(light);
-        }
+        let needs = Needs::of(ctx.world, ctx.scene.finds_plants);
+        // In the first frames of a scene there is none yet, and its water isn't seen.
+        let Some(light) = self.lights.ready(ctx.gpu, needs, &kit.layouts[LIGHT_STAGE]) else { return };
         let pass = ctx.encoder.compute("water");
-        light.into_iter().for_each(|light| pass.set_pipeline(light));
+        pass.set_pipeline(light);
         pass.set_bind_group(0, &state.light[(ctx.frame & 1) as usize], &[]);
         for (number, group) in (1..).zip(&state.light_rest) {
             pass.set_bind_group(number, group, &[]);

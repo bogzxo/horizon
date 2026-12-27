@@ -4,11 +4,21 @@ What a game or a program has to change when it takes a new version of the engine
 
 ## Release 17
 
+### What a game has to change
+
+- **A river digs its bed into the terrain below it.** `River3D` has `carves_terrain`, which is on at first, and `bank_width` for the metres over which the land goes down to the water. The files of the terrain keep their heights, and the bed goes along when the river is moved. For a river in a bed that was made by hand, set `carves_terrain: false`.
+
 ### New
 
+- **Waterfalls look like falling water.** Where a river goes down steeply its water gets faster, tears into strands that fall along with it, and lets one see the rock behind. Drops, spray and mist come up at its foot by themselves.
+- **The ground beside a river is wet** where the water washes over it, and more so beside a fast one.
 - **A meadow isn't the same everywhere.** With `patch_size` a `PlantField3D` has patches of tall green grass and shorter, drier grass between them. `patch_height` and `patch_color` say how much.
 - **Plants stand in groups.** `patch_size` of a `PlantKind3D` is how far one group is from the next, and `patch_cover` how much of the ground lies in them.
 - **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
+- **New plants aren't seen as cubes.** A model of a plant that comes into the scene first loads the level of detail that it needs where it stands, and then its plants come up within a quarter of a second. Before, each of them stood there as a few large cubes until its pages had come.
+- **A painted layer of a terrain is never white.** While its colors are still being loaded for the first time, the ground shows the layer below it.
+- **A river can be calm or wild.** `turbulence` of a `River3D` is 1 for a usual brook, as before. At 0 the water is a smooth sheet, and at 3 it has high ripples and breaks where it hardly goes down. What floats sways in wild water. It can change while a game runs.
+- **A tool can paint plants while somebody looks on.** `Plants3D::paint` shows them before the scene has the text, and only what lies under the brush grows anew. `PlantPaint::set` and `PlantPaint::mow` change many cells at a time.
 - **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
 - **Culling can be looked at.** `pipeline3d.debug_view = culling` draws what isn't rendered as well, in a color and a line pattern for each reason: outside the view frustum, occluded, backfacing, or smaller than a pixel. With `HORIZON_COUNT_CULLING=on` a frame log gets a table `.culling.csv`, which says for each frame how many objects and clusters were tested, culled for which reason and drawn. `HORIZON_CULLING=off` and `HORIZON_FREEZE_CULLING=3` turn culling off, or freeze it at 3 seconds, for a comparison.
 - For programs in Rust, **a 3D view can move into a window of its own.** `SecondaryWindowRequest::with_renderer_3d` takes the renderer of the first window along, with its meshes, textures and pipelines, and brings it back when the window closes. `with_bounds` opens a window where it was the last time, or wholly on a display that is there if that one is gone.

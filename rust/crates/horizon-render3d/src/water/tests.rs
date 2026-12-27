@@ -431,7 +431,8 @@ fn foam_lies_over_shallow_ground_and_not_on_a_post() {
         }
         println!("{}: foam adds {on_post:.3} at most on the post, {over_ground:.3} at least over 5 mm and {behind:.3} at most behind them, {counts:?} pixels", rig.name);
         assert!(counts.iter().all(|count| *count > 30), "{}: too little to see, {counts:?}", rig.name);
-        assert!(over_ground > 0.2, "{}: no foam over shallow ground", rig.name);
+        // It adds 0.14. It was 0.215 while `FOAM_WHITE` was 0.7, which is brighter than foam is.
+        assert!(over_ground > 0.12, "{}: no foam over shallow ground", rig.name);
         assert!(on_post < 0.02, "{}: the post is white", rig.name);
         assert!(behind < 0.02, "{}: foam over deep water", rig.name);
     });
@@ -651,12 +652,13 @@ fn smoke_before_the_water_lies_over_it() {
 
 /// A cut every metre along x from `from` on, 4 m wide, which goes down by `slope` at each.
 fn stream(from: f32, cuts: usize, speed: f32, slope: impl Fn(f32) -> f32) -> Water {
-    let mut level = 0.0;
+    let (mut level, mut fallen) = (0.0, 0.0_f32);
     let cut = |number: usize| {
         let x = from + number as f32;
         let slope = slope(x);
+        fallen = (fallen + (-slope - 0.07).max(0.0)) * 0.8;
         level += if number > 0 { slope } else { 0.0 };
-        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0 }
+        Stretch { middle: Vec3::new(x, level, 0.0), half: 2.0, along: Vec2::X, speed, slope, gone: number as f32, own: 1.0, fallen, turbulence: 1.0 }
     };
     let river: Vec<Stretch> = (0..cuts).map(cut).collect();
     let lowest = river[cuts - 1].middle.y;
@@ -723,6 +725,33 @@ fn a_river_flows_and_is_white_where_it_is_steep() {
     });
 }
 
+/// The wilder a river is the more of it is white. The sum of the usual one is printed, so that shaders in `HORIZON_TRIAL_SHADERS` can be
+/// compared with those of the program.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wild_river_is_white_and_a_smooth_one_is_not() {
+    Rig::each(module_path!(), "a_wild_river_is_white_and_a_smooth_one_is_not", |rig| {
+        let shots = [0.0, 1.0, 3.0].map(|turbulence| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 11.0, 6.0), Vec3::new(0.0, -0.5, 0.0)), 0.1, 3.0);
+            let mut water = stream(-6.0, 13, 1.2, |x| if x > 0.5 && x < 3.5 { -0.25 } else { -0.02 });
+            water.river = water.river.map(|river| river.iter().map(|cut| Stretch { turbulence, ..*cut }).collect());
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            stage.world.seconds = 5.0;
+            stage.frame = 63;
+            let (hdr, depth) = (stage.shoot(&rig).hdr, surface(&rig, &stage));
+            let mut all: Vec<_> = hdr.iter().zip(&depth).filter(|(_, depth)| **depth > 0.0).map(|(light, _)| light.y).collect();
+            let sum = all.iter().fold(0_u64, |sum, light| sum.wrapping_mul(31).wrapping_add(u64::from(light.to_bits())));
+            all.sort_by(f32::total_cmp);
+            let usual = all[all.len() / 4];
+            (all.iter().filter(|light| **light > 1.5 * usual).count() as f32 / all.len() as f32, sum)
+        });
+        let [(smooth, _), (usual, sum), (wild, _)] = shots;
+        println!("{}: {smooth:.3}, {usual:.3} and {wild:.3} of it are white, and the sum of the usual one is {sum:016x}", rig.name);
+        assert!(smooth < 0.01 && usual > smooth + 0.02 && wild > 1.3 * usual, "{}: {smooth} {usual} {wild}", rig.name);
+    });
+}
+
 /// Over ground that lies just below, as at a bank, fast water is white here and there, and calm water isn't.
 #[test]
 #[ignore = "needs a GPU"]
@@ -780,5 +809,114 @@ fn a_river_ends_in_a_lake_without_an_edge() {
         println!("{}: {end:.4} off at its end, {start:.4} where it flows", rig.name);
         assert!(end < 0.03, "{}: an edge at the end of the river", rig.name);
         assert!(start > 0.03, "{}: the river isn't there", rig.name);
+    });
+}
+
+/// The water of a fall is torn into strands, which are longer along its way than across, and it is no brighter than foam can be.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fall_is_torn_into_strands() {
+    Rig::each(module_path!(), "a_fall_is_torn_into_strands", |rig| {
+        let mut stage = stage(&rig, looking(Vec3::new(8.0, -1.5, 0.0), Vec3::new(2.0, -2.5, 0.0)), 0.05, 7.0);
+        stage.world.waters.push(stream(-6.0, 12, 1.5, |x| if x > 0.5 && x < 3.5 { -1.5 } else { 0.0 }));
+        stage.settle(&rig);
+        let mut at = |seconds: f64| {
+            stage.world.seconds = seconds;
+            stage.frame = 63;
+            stage.shoot(&rig).hdr
+        };
+        let [first, again, later] = [at(5.0), at(5.0), at(5.2)];
+        let depth = surface(&rig, &stage);
+        let on_it = |pixel: usize| {
+            let there = place(&stage, pixel, depth[pixel].max(1.0e-9));
+            depth[pixel] > 0.0 && (1.4..2.8).contains(&there.x) && there.z.abs() < 1.4
+        };
+        let wide = SIZE[0] as usize;
+        let all: Vec<_> = (0..depth.len() - wide).filter(|pixel| on_it(*pixel) && on_it(pixel + 1) && on_it(pixel + wide)).collect();
+        let mean = |of: &dyn Fn(usize) -> f32| all.iter().map(|pixel| of(*pixel)).sum::<f32>() / all.len() as f32;
+        let light = mean(&|pixel| first[pixel].y);
+        let across = mean(&|pixel| (first[pixel].y - first[pixel + 1].y).abs());
+        let along = mean(&|pixel| (first[pixel].y - first[pixel + wide].y).abs());
+        let moved = mean(&|pixel| (first[pixel].y - later[pixel].y).abs());
+        println!("{}: {} pixels, light {light:.3}, changes by {across:.4} across, {along:.4} along and {moved:.4} in 0.2 s", rig.name, all.len());
+        assert!(all.len() > 2_000, "{}: too little to see", rig.name);
+        assert!(first == again, "{}: the same moment looks different", rig.name);
+        assert!((0.15..0.6).contains(&light), "{}: it is as bright as paint or not white at all", rig.name);
+        assert!(across > 1.4 * along, "{}: no strands", rig.name);
+        assert!(moved > along, "{}: it stands still", rig.name);
+    });
+}
+
+/// White water spreads the light of the sun, so a fall has no black gaps between its bumps when the sun stands beside it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fall_is_lit_evenly_by_a_sun_beside_it() {
+    Rig::each(module_path!(), "a_fall_is_lit_evenly_by_a_sun_beside_it", |rig| {
+        let mut stage = stage(&rig, looking(Vec3::new(8.0, -1.5, 0.0), Vec3::new(2.0, -2.5, 0.0)), 0.05, 7.0);
+        stage.world.waters.push(stream(-6.0, 12, 1.5, |x| if x > 0.5 && x < 3.5 { -1.5 } else { 0.0 }));
+        // Nearly along the sheet, so its bumps turn towards the sun and away from it.
+        stage.world.environment.sun_direction = Vec3::new(0.2, -0.5, -0.84).normalize().to_array();
+        stage.settle(&rig);
+        stage.world.seconds = 5.0;
+        let [dark, lit] = [0.0, 5.0].map(|sun| {
+            stage.world.environment.sun_color = [sun; 3];
+            stage.settle(&rig);
+            stage.frame = 63;
+            stage.shoot(&rig).hdr
+        });
+        let depth = surface(&rig, &stage);
+        let there = |pixel: usize| place(&stage, pixel, depth[pixel].max(1.0e-9));
+        let on_it = |pixel: &usize| depth[*pixel] > 0.0 && (1.4..2.8).contains(&there(*pixel).x) && there(*pixel).z.abs() < 1.4;
+        // What is white, by the light that is the same from everywhere.
+        let mut all: Vec<_> = (0..depth.len()).filter(on_it).collect();
+        all.sort_by(|a, b| dark[*b].y.total_cmp(&dark[*a].y));
+        all.truncate(all.len() / 3);
+        let mut sun: Vec<_> = all.iter().map(|pixel| (lit[*pixel].y - dark[*pixel].y) / dark[*pixel].y).collect();
+        sun.sort_by(f32::total_cmp);
+        let [least, middle, most] = [10, 50, 90].map(|share| sun[sun.len() * share / 100]);
+        println!("{}: {} white pixels, the sun adds {least:.3}, {middle:.3} and {most:.3} of the light from everywhere", rig.name, sun.len());
+        assert!(sun.len() > 700, "{}: too little to see", rig.name);
+        // It is 3.2 times as much. When only the front of a bump got light it was 14 times.
+        assert!(most < 5.0 * least, "{}: blotches", rig.name);
+    });
+}
+
+/// The ground right beside a river is darker, and some way off it is as it was. Rain makes all of it dark by itself.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_ground_beside_a_river_is_wet() {
+    Rig::each(module_path!(), "the_ground_beside_a_river_is_wet", |rig| {
+        let shoot = |river: bool, wetness: f32| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 8.0, 5.0), Vec3::ZERO), 0.5, 0.05);
+            stage.world.weather = (wetness > 0.0).then(|| Weather3D { wetness, ..Default::default() });
+            let mut waters = vec![stream(-5.0, 11, 1.0, |_| 0.0)];
+            if !river {
+                // One that nobody sees.
+                waters[0].position.y = -50.0;
+                let deep = |cut: &Stretch| Stretch { middle: cut.middle - Vec3::Y * 50.0, ..*cut };
+                waters[0].river = waters[0].river.take().map(|river| river.iter().map(deep).collect());
+            }
+            stage.world.waters = waters;
+            stage.settle(&rig);
+            let hdr = stage.shoot(&rig).hdr;
+            // What the ground at each pixel is, as a plane.
+            let eye = Vec3::new(0.0, 8.0, 5.0);
+            let ground = |pixel: usize| {
+                let way = place(&stage, pixel, 0.01) - eye;
+                eye - way * ((eye.y + 0.05) / way.y)
+            };
+            let light = |from: f32, to: f32| {
+                let there = |pixel: &usize| ground(*pixel).x.abs() < 4.0 && (from..to).contains(&ground(*pixel).z.abs());
+                let all: Vec<_> = (0..hdr.len()).filter(there).map(|pixel| hdr[pixel].y).collect();
+                assert!(all.len() > 60, "{}: {} pixels from {from} to {to}", rig.name, all.len());
+                all.iter().sum::<f32>() / all.len() as f32
+            };
+            [light(2.06, 2.14), light(3.2, 4.0)]
+        };
+        let [dry, wet, rain] = [shoot(false, 0.0), shoot(true, 0.0), shoot(true, 1.0)];
+        println!("{}: {dry:?} without a river, {wet:?} with it, {rain:?} in the rain", rig.name);
+        assert!(wet[0] < 0.8 * dry[0], "{}: the bank is dry", rig.name);
+        assert!((wet[1] / dry[1] - 1.0).abs() < 0.02, "{}: the meadow is wet", rig.name);
+        assert!((rain[0] / rain[1] - 1.0).abs() < 0.05, "{}: wet twice", rig.name);
     });
 }

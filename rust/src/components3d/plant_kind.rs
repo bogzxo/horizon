@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use glam::Quat;
+use glam::{IVec2, Quat};
 
-use super::plant_field::Grown;
+use super::plant_field::{Area, Grid, Grown, Painted, Painting, Texts, read_ahead};
 use super::*;
 use crate::render3d::grass::MOST_AMOUNT;
 use crate::render3d::trial::PLANT_REACH;
@@ -123,11 +123,25 @@ pub struct Block {
     pub places: std::ops::Range<usize>,
     /// How many of them have a `need` in each [`PART`](Self::PART) from 0 on.
     pub(crate) needs: [u16; Block::PARTS],
+    /// The blocks stand in the order of this number, which is that of the piece of the field.
+    pub(crate) key: u64,
 }
 
 impl Block {
     pub(crate) const PART: f32 = 0.25;
     pub(crate) const PARTS: usize = (MOST_AMOUNT / Self::PART) as usize;
+
+    /// One with these plants, which come after `from` others.
+    fn of(key: u64, from: usize, plants: &[Placed]) -> Self {
+        let feet = || plants.iter().map(|placed| placed.at);
+        let mut needs = [0u16; Block::PARTS];
+        for placed in plants {
+            let part = &mut needs[((placed.need / Block::PART) as usize).min(Block::PARTS - 1)];
+            *part = part.saturating_add(1);
+        }
+        let (low, high) = (feet().fold(Vec3::MAX, Vec3::min), feet().fold(Vec3::MIN, Vec3::max));
+        Self { low, high, places: from..from + plants.len(), needs, key }
+    }
 }
 
 /// The plants of one component as they have grown.
@@ -137,7 +151,62 @@ pub(super) struct Crop {
     seed: u32,
     /// Of the ground they stand on.
     land: u32,
+    pub(super) painted: Painted,
+    lattice: Option<Lattice>,
+    /// The place in the lattice of each of `sown`.
+    cells: Vec<IVec2>,
     pub sown: Arc<Sown>,
+}
+
+/// The places of a field where one of a kind can stand. They are counted from the middle, so they stay where they are when the field gets
+/// larger.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lattice {
+    /// Of the field, as x and z of the world.
+    middle: Vec2,
+    spacing: f32,
+    /// Places to each side of the middle.
+    half: IVec2,
+    /// Places along a side of a block.
+    block: i32,
+}
+
+/// Metres to each side by which the edge of what is painted is blurred for each plant. The cells of the paint would be seen otherwise.
+const BLUR: f32 = 0.2;
+
+impl Lattice {
+    /// `None` for a kind of which none can grow.
+    fn new(grid: &Grid, look: &PlantKind3D) -> Option<Self> {
+        let whole = grid.whole();
+        let middle = Vec2::new(grid.corner.x, grid.corner.z) + whole * 0.5;
+        // Not a number is none of these.
+        if look.asset.as_str().is_empty() || !(look.weight > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
+            return None;
+        }
+        let spacing = look.spacing.max(0.05).max((whole.x * whole.y / MOST_PLACES).sqrt());
+        // About as many plants in each, however few there are.
+        let block = (BLOCK / look.weight.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
+        Some(Self { middle, spacing, half: (whole * 0.5 / spacing).ceil().as_ivec2(), block })
+    }
+
+    /// The places from and up to where something else may stand after a change of the paint or of the ground in `area`.
+    fn within(&self, area: Area) -> [IVec2; 2] {
+        // No plant stands farther beside its place than the next one is.
+        let from = ((area.low - BLUR) / self.spacing).floor().max(-self.half.as_vec2());
+        let to = ((area.high + BLUR) / self.spacing).floor() + 1.0;
+        let from = from.min(self.half.as_vec2()).as_ivec2();
+        [from, to.clamp(from.as_vec2(), self.half.as_vec2()).as_ivec2()]
+    }
+
+    /// The block with a place.
+    fn block(&self, cell: IVec2) -> IVec2 {
+        (cell + self.half) / self.block
+    }
+
+    /// By which the places are sorted: that of the block, and that in it.
+    fn key(&self, cell: IVec2) -> (u64, u64) {
+        (along(self.block(cell).to_array()), along((cell + self.half).to_array()))
+    }
 }
 
 /// So many places are looked at in a field for one kind of plant, and no more. With more of them they are further apart.
@@ -149,81 +218,169 @@ const BLOCK: f32 = 12.0;
 const LEAST_BLOCK: f32 = 6.0;
 
 impl Grown {
-    /// Lets the kinds of plants beside a field grow on its ground. Whether any of them looks different now.
-    pub(super) fn plant(&mut self, kinds: &[(ComponentId, &PlantKind3D)]) -> bool {
+    /// Lets the kinds of plants beside a field grow on its ground. Whether any of them looks different now. `painting` is what somebody
+    /// paints just now.
+    pub(super) fn plant(&mut self, kinds: &[(ComponentId, &PlantKind3D)], painting: &Painting, read: &mut Texts) -> bool {
         let before = self.crops.len();
         self.crops.retain(|crop| kinds.iter().any(|(id, _)| *id == crop.id));
         let mut changed = before != self.crops.len();
-        if self.shown.is_none() {
+        if self.shown.is_none() || !self.knows_layers() {
             return changed;
         }
+        let is_unread = |(id, look): &&(ComponentId, &PlantKind3D)| {
+            let known = self.crops.iter().find(|crop| crop.id == *id);
+            !painting.contains_key(id) && !known.is_some_and(|crop| crop.painted.is(&look.painted, None))
+        };
+        read_ahead(kinds.iter().filter(is_unread).map(|(_, look)| &look.painted), read);
+        let mut others = Vec::new();
         for (index, (id, look)) in kinds.iter().enumerate() {
             // Two kinds with the same model don't stand in the same places.
             let twins = kinds[..index].iter().filter(|(_, other)| other.asset == look.asset).count() as u32;
             let seed = seed_of(look.asset.as_str(), twins);
+            let held = painting.get(id);
             let old = self.crops.iter().position(|crop| crop.id == *id);
             if old.is_some_and(|old| {
                 let old = &self.crops[old];
-                old.look == **look && old.seed == seed && old.land == self.land
+                old.seed == seed && old.land == self.land && old.painted.is(&look.painted, held) && old.look == **look
             }) {
                 continue;
             }
-            let mut sown = Arc::new(self.places_of(look, seed));
-            // The same list says that nothing has changed.
-            match old.map(|old| &self.crops[old].sown) {
-                Some(before) if *before == sown => sown = before.clone(),
-                _ => changed = true,
+            let mut crop = match old {
+                Some(old) => self.crops.swap_remove(old),
+                None => {
+                    changed = true;
+                    let (painted, cells, sown) = (Painted::default(), Vec::new(), Arc::default());
+                    Crop { id: *id, look: (*look).clone(), seed, land: self.land, painted, lattice: None, cells, sown }
+                }
+            };
+            let painted = crop.painted.follow(&look.painted, held, read);
+            crop.look.painted.clone_from(&look.painted);
+            let lattice = Lattice::new(&self.grid, look);
+            let part = if crop.lattice.is_none() || crop.lattice != lattice || crop.seed != seed || crop.look != **look {
+                let is_wider = |lattice: &Lattice| lattice.spacing > look.spacing.max(0.05) * 1.001;
+                if let Some(lattice) = lattice.filter(|lattice| crop.lattice != Some(*lattice) && is_wider(lattice)) {
+                    let whole = self.grid.whole();
+                    crate::core::log_warning!(
+                        "A field of {:.0} by {:.0} m has room for {} only every {:.2} m, and not every {:.2} m. A smaller field leaves it as it is written.",
+                        whole.x,
+                        whole.y,
+                        look.asset.as_str(),
+                        lattice.spacing,
+                        look.spacing
+                    );
+                }
+                Some(Area::ALL)
+            } else {
+                painted.into_iter().chain(self.changed_since(crop.land)).reduce(Area::with)
+            };
+            if part == Some(Area::ALL) {
+                crop.look = (*look).clone();
             }
-            let crop = Crop { id: *id, look: (*look).clone(), seed, land: self.land, sown };
-            match old {
-                Some(old) => self.crops[old] = crop,
-                None => self.crops.push(crop),
+            (crop.seed, crop.land) = (seed, self.land);
+            if lattice.is_none() && !crop.sown.places.is_empty() {
+                (crop.sown, crop.cells) = (Arc::default(), Vec::new());
+                changed = true;
             }
+            crop.lattice = lattice;
+            others.push((crop, part, false));
         }
+        // Each kind only looks at the ground, so several can grow at a time.
+        let is_much = others.iter().filter(|(_, part, _)| part.is_some()).count() > 1;
+        crate::threads::on_each(&mut others, is_much, |(crop, part, is_other)| {
+            if let (Some(lattice), Some(part)) = (crop.lattice, *part) {
+                *is_other = self.sow(crop, lattice, part);
+            }
+        });
+        changed |= others.iter().any(|(.., is_other)| *is_other);
+        self.crops.extend(others.into_iter().map(|(crop, ..)| crop));
         changed
     }
 
-    /// Where the plants of a kind stand, those that are close to each other mostly one after the other.
-    fn places_of(&self, look: &PlantKind3D, seed: u32) -> Sown {
-        let grid = &self.grid;
-        let whole = Vec2::new((grid.size[0] - 1) as f32, (grid.size[1] - 1) as f32) * grid.spacing;
-        let corner = Vec2::new(grid.corner.x, grid.corner.z);
-        let middle = corner + whole * 0.5;
-        // Not a number is none of these.
-        if look.asset.as_str().is_empty() || !(look.weight > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
-            return Sown::default();
+    /// Lets the plants of a kind grow anew in a part of the field, and leaves the others where they stand. The result is the same as if all
+    /// of them had grown now. Those that are close to each other are mostly one after the other. Whether it is another list than before.
+    fn sow(&self, crop: &mut Crop, lattice: Lattice, part: Area) -> bool {
+        let [from, to] = lattice.within(part);
+        if from.x >= to.x || from.y >= to.y {
+            return false;
         }
-        let spacing = look.spacing.max(0.05).max((whole.x * whole.y / MOST_PLACES).sqrt());
-        if spacing > look.spacing.max(0.05) * 1.001 {
-            crate::core::log_warning!(
-                "A field of {:.0} by {:.0} m has room for {} only every {spacing:.2} m, and not every {:.2} m. A smaller field leaves it as it is written.",
-                whole.x,
-                whole.y,
-                look.asset.as_str(),
-                look.spacing
-            );
+        let new = self.places_of(crop, &lattice, [from, to]);
+        // In another lattice they are counted in another way, but then none of them stay.
+        let some_stay = part != Area::ALL;
+        let before = std::mem::take(&mut crop.sown);
+        let old_cells = std::mem::take(&mut crop.cells);
+        let [first, last] = [from, to - 1].map(|cell| lattice.block(cell));
+        let is_far = |cell: IVec2| lattice.block(cell).cmplt(first).any() || lattice.block(cell).cmpgt(last).any();
+        let is_inside = |cell: IVec2| cell.cmpge(from).all() && cell.cmplt(to).all();
+        let mut now = Sown { places: Vec::with_capacity(before.places.len() + new.len()), ..Sown::default() };
+        let mut cells = Vec::with_capacity(old_cells.len() + new.len());
+        let mut is_other = false;
+        let mut old = before.blocks.iter().peekable();
+        let mut new = new.chunk_by(|a, b| a.key.0 == b.key.0).peekable();
+        while let Some(key) = old.peek().map(|block| block.key).into_iter().chain(new.peek().map(|group| group[0].key.0)).min() {
+            let old = old.next_if(|block| block.key == key);
+            let new = new.next_if(|group| group[0].key.0 == key).unwrap_or(&[]);
+            let start = now.places.len();
+            let stood = old.map_or(0..0, |block| block.places.clone());
+            if let Some(block) = old
+                && some_stay
+                && is_far(old_cells[stood.start])
+            {
+                now.places.extend_from_slice(&before.places[stood.clone()]);
+                cells.extend_from_slice(&old_cells[stood.clone()]);
+                now.blocks.push(Block { places: start..now.places.len(), ..block.clone() });
+                continue;
+            }
+            let stay = stood.clone().filter(|at| some_stay && !is_inside(old_cells[*at]));
+            let stay = stay.map(|at| (lattice.key(old_cells[at]).1, old_cells[at], before.places[at]));
+            let mut here: Vec<_> = stay.chain(new.iter().map(|new| (new.key.1, new.cell, new.placed))).collect();
+            here.sort_unstable_by_key(|(key, ..)| *key);
+            cells.extend(here.iter().map(|(_, cell, _)| *cell));
+            now.places.extend(here.iter().map(|(.., placed)| *placed));
+            let here = &now.places[start..];
+            is_other |= *here != before.places[stood];
+            if !here.is_empty() {
+                now.blocks.push(Block::of(key, start, here));
+            }
         }
-        // About as many plants in each, however few there are.
-        let block = (BLOCK / look.weight.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
-        let paint = PlantPaint::read(&look.painted).unwrap_or_default();
+        // The same list says that nothing has changed.
+        if !is_other {
+            (crop.sown, crop.cells) = (before, cells);
+            return false;
+        }
+        if !now.blocks.is_empty() {
+            let corners = (Vec3::MAX, Vec3::MIN);
+            (now.low, now.high) = now.blocks.iter().fold(corners, |(low, high), block| (low.min(block.low), high.max(block.high)));
+        }
+        (crop.sown, crop.cells) = (Arc::new(now), cells);
+        true
+    }
+
+    /// The plants of a kind in a part of the lattice, block after block.
+    fn places_of(&self, crop: &Crop, lattice: &Lattice, [from, to]: [IVec2; 2]) -> Vec<New> {
+        let (look, seed, paint) = (&crop.look, crop.seed, crop.painted.paint());
         let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
         let most = look.slope_min.clamp(0.0, 90.0).to_radians().cos() + 1e-4;
         let groups = Groups::new(look, seed);
-        // They are counted from the middle, so they stay where they are when the field gets larger.
-        let half = (whole * 0.5 / spacing).ceil().as_ivec2();
+        let (mut from, mut to) = (from, to);
+        // Most of a land is bare, and to look for what is painted is far less work than to try each place. For the part below a brush it isn't.
+        if look.density <= 0.0 && (to - from).element_product() as usize * 16 > paint.len() {
+            let Some(area) = paint.grows_in() else { return Vec::new() };
+            let [low, high] = lattice.within(area);
+            (from, to) = (from.max(low), to.min(high));
+        }
         let mut found = Vec::new();
-        for z in -half.y..half.y {
-            for x in -half.x..half.x {
+        for z in from.y..to.y {
+            for x in from.x..to.x {
                 let [a, b, c, d] = chances(x, z, seed);
-                let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * spacing;
-                // The cells of the paint would be seen otherwise.
-                let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 0.4).unwrap_or(look.density);
+                let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * lattice.spacing;
+                let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 2.0 * BLUR).unwrap_or(look.density);
                 let much = there.clamp(0.0, 1.0) * look.weight.min(1.0) * groups.at(from_middle);
                 let [chance, turn, lean, way] = chances(x, z, seed ^ 0x5bd1_e995);
                 if chance >= much * MOST_AMOUNT {
                     continue;
                 }
-                let Some((height, up, layer)) = self.stand(middle + from_middle) else { continue };
+                let place = lattice.middle + from_middle;
+                let Some((height, up, layer)) = self.stand(place) else { continue };
                 if up < least || up > most || chance >= much * layer * MOST_AMOUNT {
                     continue;
                 }
@@ -235,38 +392,19 @@ impl Grown {
                 let scale = look.scale * (1.0 + look.scale_spread.clamp(0.0, 0.95) * (size * 2.0 - 1.0));
                 let to = Vec2::from_angle(way * std::f32::consts::TAU);
                 let leans = Quat::from_axis_angle(Vec3::new(to.x, 0.0, to.y), look.random_tilt.to_radians() * lean.sqrt());
-                let place = middle + from_middle;
-                found.push((
-                    (along([(x + half.x) / block, (z + half.y) / block]), along([x + half.x, z + half.y])),
-                    Placed {
-                        at: Vec3::new(place.x, height + look.ground_offset, place.y),
-                        rotation: leans * Quat::from_rotation_y(turn * std::f32::consts::TAU),
-                        scale,
-                        need: if look.scales_with_quality { need } else { 0.0 },
-                        own,
-                    },
-                ));
+                let placed = Placed {
+                    at: Vec3::new(place.x, height + look.ground_offset, place.y),
+                    rotation: leans * Quat::from_rotation_y(turn * std::f32::consts::TAU),
+                    scale,
+                    need: if look.scales_with_quality { need } else { 0.0 },
+                    own,
+                };
+                let cell = IVec2::new(x, z);
+                found.push(New { key: lattice.key(cell), cell, placed });
             }
         }
-        found.sort_unstable_by_key(|(key, _)| *key);
-        let mut blocks: Vec<Block> = Vec::new();
-        for group in found.chunk_by(|a, b| a.0.0 == b.0.0) {
-            let from = blocks.last().map_or(0, |last| last.places.end);
-            let feet = || group.iter().map(|(_, placed)| placed.at);
-            let mut needs = [0u16; Block::PARTS];
-            for (_, placed) in group {
-                let part = &mut needs[((placed.need / Block::PART) as usize).min(Block::PARTS - 1)];
-                *part = part.saturating_add(1);
-            }
-            blocks.push(Block {
-                low: feet().fold(Vec3::MAX, Vec3::min),
-                high: feet().fold(Vec3::MIN, Vec3::max),
-                places: from..from + group.len(),
-                needs,
-            });
-        }
-        let (low, high) = blocks.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), block| (low.min(block.low), high.max(block.high)));
-        Sown { places: found.into_iter().map(|(_, placed)| placed).collect(), blocks, low, high }
+        found.sort_unstable_by_key(|new| new.key);
+        found
     }
 
     /// The height of the ground at a place, how much it points up there, and how much of its layer lies there. `None` where a place
@@ -308,6 +446,13 @@ impl Grown {
         let layer = if self.shares.is_empty() { 1.0 } else { mixed(corners.map(|index| self.shares[index])) };
         Some((mixed(heights), up, layer))
     }
+}
+
+/// A plant that has just grown, and its place in the lattice.
+struct New {
+    key: (u64, u64),
+    cell: IVec2,
+    placed: Placed,
 }
 
 /// Where the plants of a kind stand together, see `PlantKind3D::patch_size`.

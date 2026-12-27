@@ -235,7 +235,7 @@ impl Extractor3D {
     /// How many poses were made ahead and used, or nothing where the computer has too few cores for it.
     #[cfg(test)]
     pub(crate) fn poses_made_ahead(&self) -> Option<usize> {
-        pool().map(|_| self.bones.taken)
+        crate::threads::pool().map(|_| self.bones.taken)
     }
 
     pub(super) fn drop_run(&mut self, run: Run) {
@@ -243,24 +243,11 @@ impl Extractor3D {
     }
 }
 
-/// Threads for poses, half of those the computer has and no more than four, so that sound and loading keep theirs. The
-/// thread that asks waits meanwhile.
-#[cfg(not(target_arch = "wasm32"))]
-fn pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let start = || {
-        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get() / 2).min(4);
-        let builder = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("Poses {at}"));
-        (threads > 1).then(|| builder.build().ok()).flatten()
-    };
-    POOL.get_or_init(start).as_ref()
-}
-
 /// Without threads nothing is made here, and each figure is posed when it is visited.
 #[cfg(not(target_arch = "wasm32"))]
 fn make_at_once(asked: &[(&Animator3D, Arc<Rig>)], into: &mut [Places], hands: &mut [Poses], alpha: f32) {
     use rayon::prelude::*;
-    let Some(pool) = pool() else { return };
+    let Some(pool) = crate::threads::pool() else { return };
     let make = |((asked, into), poses): ((&[(&Animator3D, Arc<Rig>)], &mut [Places]), &mut Poses)| {
         for ((animator, rig), places) in asked.iter().zip(into) {
             places.make(Mover::Animator(animator), rig, alpha, poses);

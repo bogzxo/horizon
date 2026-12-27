@@ -201,6 +201,10 @@ layout! {
 pub const CLUSTER_SWAYS: u32 = 1024;
 pub const SWAY_SHIFT: u32 = 16;
 pub const ROOM_SHIFT: u32 = 21;
+/// From this bit on `GpuMesh::flags` says how many of [`MESH_COMING`] of its instances aren't drawn yet, though they ask for the
+/// pages that they need where they stand. 0 for a mesh that is there.
+pub const MESH_COMING_SHIFT: u32 = 26;
+pub const MESH_COMING: u32 = 32;
 /// Bit 11 of `GpuClusterHeader::layout_bits`: the third attribute word of a vertex is its colour.
 pub const CLUSTER_COLORS: u32 = 1 << 11;
 /// Bit 12 of `GpuClusterHeader::layout_bits`: the last two attribute words of a vertex are the four bones it goes with and

@@ -5,6 +5,9 @@
 //! the level stays. So a mesh appears whole or not at all, and a slow disk makes it coarser than it should
 //! be, but never leaves a hole.
 //!
+//! A plant is another matter. Its coarsest level is a few cubes as large as an eighth of it, made to be seen from far away, and before
+//! the camera it would be nothing but cubes. So a new one asks for its pages first and is drawn when it has them, see [`Coming`].
+//!
 //! That level is a kilobyte for most meshes, so many of them share a page of the heap, see [`shared`]. The
 //! page of the file it was cut out of is one like any other then, and is read when something finer is
 //! wanted. Only a level that is spread over several pages keeps those in the heap as they are.
@@ -63,6 +66,13 @@ const AT_HAND: u32 = 4;
 const WHOLE: u32 = 32;
 const PATIENCE: u32 = 60;
 
+/// Frames that a new plant waits at most for the pages it needs, from the first one on in which somebody sees its place.
+const PLANT_PATIENCE: u32 = 120;
+/// How many times coarser than it should be something may still be when it comes. Cubes count four times, see `urgency` in cull.wgsl.
+const GOOD_ENOUGH: f32 = 8.0;
+/// Of [`MESH_COMING`] instances so many more are there in each frame, so all of them within a quarter of a second.
+const SPROUTS: u32 = 2;
+
 /// Pages that go to the GPU in one frame, 4 MiB, and 16 MiB while something covers the picture.
 const UPLOADS: usize = 32;
 const UPLOADS_COVERED: usize = 128;
@@ -93,6 +103,24 @@ struct Mesh {
     /// would else fall back to its coarsest level in the middle of the picture, and so would its shadows.
     whole: Range<u32>,
     since: u32,
+}
+
+impl Mesh {
+    /// The virtual numbers of its pages and of its coarsest level.
+    fn numbers(&self) -> Range<u32> {
+        self.pages.start..self.pages.end + u32::from(matches!(self.coarsest, Coarsest::Shared { .. }))
+    }
+
+    /// Whether it is a plant that turns into cubes far away, and its first page is of those.
+    fn begins_with_cubes(&self) -> bool {
+        self.asset.clusters().iter().find(|cluster| is_root(cluster)).is_some_and(|root| root.layout_bits & CLUSTER_BRICKS != 0)
+    }
+
+    /// What the shaders know of it while so many of [`MESH_COMING`] instances aren't drawn.
+    fn record(&self, left: u32) -> GpuMesh {
+        let record = gpu_mesh(self.asset.header(), self.headers.start, self.nodes.start);
+        GpuMesh { flags: record.flags | left << MESH_COMING_SHIFT, ..record }
+    }
 }
 
 /// What has to be in the heap before a mesh is drawn, and stays there as long as the mesh.
@@ -126,9 +154,24 @@ struct Entry {
     next: Option<u32>,
 }
 
+/// A plant whose instances ask for pages, but aren't all drawn yet.
+struct Coming {
+    id: u32,
+    /// The frame from which on its instances could ask.
+    since: u32,
+    /// The first one in which a camera, a shadow or a light probe had one in view. That may take as long as it likes: a biome that was
+    /// chosen has kinds that stand nowhere yet.
+    seen: Option<u32>,
+    /// Whether what it had in the last report was good enough for that place.
+    is_good: bool,
+    /// How many of [`MESH_COMING`] instances still aren't drawn.
+    left: u32,
+}
+
 pub struct Stream {
     meshes: Vec<Option<Mesh>>,
     entries: HashMap<u32, Entry>,
+    coming: Vec<Coming>,
     /// Meshes that wait for their coarsest level.
     pending: Vec<u32>,
     /// Meshes of the scene before, by [`address`]. They have no handle until this scene names them too.
@@ -175,6 +218,7 @@ impl Stream {
         Self {
             meshes: vec![],
             entries: HashMap::new(),
+            coming: vec![],
             pending: vec![],
             left: HashMap::new(),
             left_for: 0,
@@ -266,6 +310,7 @@ impl Stream {
         for id in std::mem::take(&mut self.pending) {
             self.unregister(gpu, scene, id);
         }
+        self.coming.clear();
         let entries = std::mem::take(&mut self.entries);
         // A mesh without a record draws nothing.
         let end = entries.keys().max().map_or(0, |last| *last as usize + 1);
@@ -540,6 +585,7 @@ impl Stream {
 
     fn unregister(&mut self, gpu: &Gpu, scene: &SceneResources, id: u32) {
         let Some(mesh) = self.meshes[id as usize].take() else { return };
+        self.coming.retain(|coming| coming.id != id);
         self.pinned -= mesh.coarsest.words();
         let (reader, table) = (&mut self.reader, &mut self.table);
         if let Some(residency) = &mut self.residency {
@@ -585,7 +631,9 @@ impl Stream {
     /// Takes in what earlier frames had to say.
     fn read_reports(&mut self, gpu: &Gpu) {
         let Some(residency) = &mut self.residency else { return };
-        let (requests, counters, stats) = (&mut self.requests, &mut self.counters, &mut self.stats);
+        let (requests, counters, stats, coming) = (&mut self.requests, &mut self.counters, &mut self.stats, &mut self.coming);
+        let numbers = |id: u32| self.meshes[id as usize].as_ref().map_or(0..0, Mesh::numbers);
+        let (mut has_stamps, mut has_all) = (false, true);
         requests.clear();
         self.readback.take(gpu, |report| {
             if counters.len() <= report.view {
@@ -595,11 +643,24 @@ impl Stream {
             for (page, stamp) in (0..).zip(report.stamps) {
                 residency.stamp(page, *stamp);
             }
+            has_stamps |= !report.stamps.is_empty();
+            for new in coming.iter_mut().filter(|new| new.seen.is_none()) {
+                let numbers = numbers(new.id);
+                let stamps = report.stamps.get(numbers.start as usize..numbers.end as usize).unwrap_or_default();
+                new.seen = stamps.iter().copied().filter(|stamp| *stamp >= new.since).min();
+            }
+            has_all &= report.counters[C_REQUESTS as usize] <= REQUEST_CAP;
             let asked = report.counters[C_REQUESTS as usize].min(REQUEST_CAP) as usize;
             requests.extend_from_slice(&report.requests[..asked]);
             stats.pages_missing =
                 report.requests[..asked].iter().filter(|[page, _]| *page < REQUEST_AHEAD && !residency.is_resident(*page)).count() as u32;
         });
+        for new in coming.iter_mut().filter(|new| new.seen.is_some() && !new.is_good && has_stamps && has_all) {
+            let numbers = numbers(new.id);
+            let lacks = |page: &u32| numbers.contains(page) && !residency.is_resident(*page);
+            let worst = requests.iter().filter(|[page, _]| lacks(page)).map(|[_, much]| f32::from_bits(*much)).fold(0.0, f32::max);
+            new.is_good = worst < GOOD_ENOUGH;
+        }
         requests.append(&mut self.wanted);
         let next = self.pending.iter().filter_map(|id| self.meshes[*id as usize].as_ref()).flat_map(|mesh| mesh.whole.clone());
         requests.extend(next.map(|page| [page, f32::MAX.to_bits()]));
@@ -686,9 +747,12 @@ impl Stream {
                 at += 1;
                 continue;
             }
-            let record = gpu_mesh(mesh.asset.header(), mesh.headers.start, mesh.nodes.start);
-            write_items(ctx.gpu, &ctx.scene.meshes, mesh.handle, &[record]);
             let entry = self.entries.entry(mesh.handle).or_default();
+            let left = if entry.shown.is_none() && mesh.begins_with_cubes() { MESH_COMING } else { 0 };
+            if left > 0 {
+                self.coming.push(Coming { id, since: ctx.frame, seen: None, is_good: false, left });
+            }
+            write_items(ctx.gpu, &ctx.scene.meshes, mesh.handle, &[mesh.record(left)]);
             entry.next = None;
             self.loaded = self.loaded.wrapping_add(1);
             let replaced = entry.shown.replace(id);
@@ -697,6 +761,17 @@ impl Stream {
                 self.unregister(ctx.gpu, ctx.scene, replaced);
             }
         }
+        let (meshes, loaded, covered) = (&self.meshes, &mut self.loaded, self.uploads > UPLOADS);
+        self.coming.retain_mut(|new| {
+            let Some(mesh) = &meshes[new.id as usize] else { return false };
+            if !new.is_good && new.seen.is_none_or(|seen| ctx.frame.wrapping_sub(seen) < PLANT_PATIENCE) {
+                return true;
+            }
+            new.left = if covered { 0 } else { new.left.saturating_sub(SPROUTS) };
+            write_items(ctx.gpu, &ctx.scene.meshes, mesh.handle, &[mesh.record(new.left)]);
+            *loaded = loaded.wrapping_add(1);
+            new.left > 0
+        });
         self.table.write(ctx.gpu, &ctx.scene.page_table);
     }
 
@@ -725,9 +800,9 @@ impl Stream {
         self.levels
     }
 
-    /// A mesh is on its way that isn't drawn yet.
+    /// A mesh is on its way that isn't drawn yet, or not all of its instances are though somebody sees where they stand.
     pub fn is_waiting(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || self.coming.iter().any(|new| new.seen.is_some())
     }
 
     /// Changes with every mesh that comes to be drawn, or takes the place of another one.

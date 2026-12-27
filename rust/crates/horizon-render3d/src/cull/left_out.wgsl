@@ -48,6 +48,8 @@ fn cs_left_out_args() {
 fn cs_left_out(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= min(atomicLoad(&counters[C_CLUSTERS]), CLUSTER_CAP) { return; }
     let item = cluster_queue[id.x];
+    // Nobody culled a new plant that isn't seen yet, and with this bit its number is none of a cluster.
+    if (item.index & COMES) != 0u { return; }
     let c = headers[item.index];
     if !is_the_level(c, item.instance) { return; }
     let why = why_left_out(c, item.instance);

@@ -444,6 +444,7 @@ impl CookService {
                 is_new |= heights.bring(&folder, &file);
             }
         }
+        is_new |= heights.dig(world);
         *world.resources.get_or_default() = heights;
         if is_new {
             world.note_given();

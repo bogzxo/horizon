@@ -66,8 +66,13 @@ pub(crate) struct Lines(RefCell<HashMap<EntityId, Arc<Line>>>);
 pub(crate) const MOST_CUTS: usize = 4_096;
 /// It is nowhere narrower than this share of `width`, or the water of a river would shoot.
 pub(crate) const NARROWEST: f32 = 0.05;
+/// Metres up or down on each along the ground from which on a line is steep, and the most metres between two cuts there.
+const STEEP: f32 = 0.35;
+const FINE: f32 = 0.35;
 /// Points nearer to each other than this many metres are one.
 const APART: f32 = 0.01;
+/// The cuts of a line that goes straight up lie up to this many metres beside each other, as numbers far from 0 aren't exact.
+const UPRIGHT: f32 = 0.002;
 
 /// A line cut through from side to side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,20 +173,25 @@ impl Line {
         let point = |number: usize| points[number % many];
         let straight: f32 = (0..ends).map(|number| point(number).0.distance(point(number + 1).0)).sum();
         // A bend of a brook is as round as one of a river.
-        let step = (full * 0.25).clamp(0.25, 1.0).max(straight * 1.5 / (MOST_CUTS - many.min(MOST_CUTS / 2)) as f32);
+        let least = straight * 1.5 / (MOST_CUTS - many.min(MOST_CUTS / 2)) as f32;
+        let usual = (full * 0.25).clamp(0.25, 1.0);
         let mut cuts = vec![Cut { at: points[0].0, along: Vec2::ZERO, half: points[0].1, gone: 0.0 }];
         for number in 0..ends {
             let ((from, wide), (to, next)) = (point(number), point(number + 1));
             // Beyond the ends of an open line it goes straight on.
             let before = if number > 0 || laid.closed { point(number + many - 1).0 } else { from * 2.0 - to };
             let after = if number + 1 < ends || laid.closed { point(number + 2).0 } else { to * 2.0 - from };
+            // One sees the bend at the top of a fall.
+            let is_steep = (to.y - from.y).abs() > STEEP * Vec2::new(to.x - from.x, to.z - from.z).length();
+            let step = if is_steep { usual.min(FINE) } else { usual }.max(least);
             let pieces = (from.distance(to) / step).ceil().max(1.0) as usize;
             for piece in 1..=pieces {
                 let part = piece as f32 / pieces as f32;
                 let mut at = if piece == pieces { to } else { curve([before, from, to, after], part) };
-                // It would swing past them, and water doesn't flow up.
-                at.y = at.y.clamp(from.y.min(to.y), from.y.max(to.y));
-                let gone = cuts[cuts.len() - 1].gone + cuts[cuts.len() - 1].at.distance(at);
+                // It would swing past them and come back, and water doesn't flow up.
+                let last = cuts[cuts.len() - 1];
+                at.y = at.y.clamp(last.at.y.min(to.y), last.at.y.max(to.y));
+                let gone = last.gone + last.at.distance(at);
                 let half = wide + (next - wide) * part * part * (3.0 - 2.0 * part);
                 cuts.push(Cut { at, along: Vec2::ZERO, half, gone });
             }
@@ -193,7 +203,8 @@ impl Line {
             let before = if number == 0 && laid.closed { end - 1 } else { number.saturating_sub(1) };
             let after = if number == end && laid.closed { 1 } else { (number + 1).min(end) };
             // Where it goes straight up or down it goes on as before.
-            last = (flat(cuts[after].at) - flat(cuts[before].at)).try_normalize().unwrap_or(last);
+            let way = flat(cuts[after].at) - flat(cuts[before].at);
+            last = if way.length() > UPRIGHT { way.normalize() } else { last };
             cuts[number].along = last;
         }
         if let Some(first) = cuts.iter().map(|cut| cut.along).find(|along| *along != Vec2::ZERO) {
@@ -324,6 +335,10 @@ mod tests {
         let lift = Path3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], width: 0.0, ..Default::default() };
         let lift = Line::of(&lift, Affine3::IDENTITY).unwrap();
         assert!((lift.length() - 9.0).abs() < 1.0e-4 && lift.position_at(4.0).distance(Vec3::Y * 4.0) < 1.0e-4);
+        // Also far away, where its cuts don't lie exactly above each other.
+        let far = Path3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], ..Default::default() };
+        let far = Line::of(&far, Affine3::from_translation(Vec3::new(1_000.3, 0.0, -777.7))).unwrap();
+        assert!(far.cuts().iter().all(|cut| cut.along == Vec2::ZERO));
     }
 
     /// Whoever walks along it goes by the pointer to see that it is another one.

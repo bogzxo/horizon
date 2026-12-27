@@ -303,6 +303,10 @@ fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
 }
 
+/// Of the number of a cluster in the lists: what it belongs to only asks for its pages and isn't seen yet, see `is_coming`. The lists of
+/// clusters have it from here, as cs_cluster_cull has no room for the table of meshes.
+const COMES = 0x80000000u;
+
 struct Child { kind: u32, instance: u32, child: u32, count: u32 }
 /// Judges one of the eight children of a node.
 fn look_at(item: GpuWorkItem, number: u32) -> Child {
@@ -311,7 +315,9 @@ fn look_at(item: GpuWorkItem, number: u32) -> Child {
     let kind = judge_child(node, item.instance);
     if kind == DROP || kind < CLUSTERS_NOW { return Child(kind, item.instance, node.child, 1u); }
     // A leaf holds bits 0..26 first cluster of the group, bits 26..31 cluster count - 1.
-    return Child(kind, item.instance, meshes[mesh].cluster_base + (node.child & 0x3ffffffu), ((node.child >> 26u) & 31u) + 1u);
+    let first = meshes[mesh].cluster_base + (node.child & 0x3ffffffu);
+    let comes = select(0u, COMES, is_coming(item.instance, meshes[mesh].flags));
+    return Child(kind, item.instance, first | comes, ((node.child >> 26u) & 31u) + 1u);
 }
 /// Puts what every invocation of a workgroup has found into the lists.
 fn hand_out(found: Child, local: u32) {
@@ -444,6 +450,10 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
     let looks = select(0.25, 1.0, view.detail.y != 0.0);
     return bitcast<u32>(error * too_much(sphere, instance) * loose * looks);
 }
+/// The urgency from which on a camera sees nothing in place of cubes that are this much too large. A plant that somebody paints near by
+/// after others of its kind far away would be a tower of them until its pages are there. Between this and `GOOD_ENOUGH` in stream/mod.rs
+/// cubes stand in for what is missing, so a plant that is already there doesn't go when the camera comes a little closer.
+const TOWERS = 16.0;
 
 /// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
 /// what is missing now goes first, and half of the list is kept for it.
@@ -468,8 +478,9 @@ fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
     if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, errors_of(c).x, c.parent_sphere, instance)); }
 }
 
-/// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
-fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
+/// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`. One that only `comes` asks for
+/// what it needs and isn't seen before that is there.
+fn judge_cluster(c: GpuClusterHeader, instance: u32, comes: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
     let scale = instances[instance].max_scale;
@@ -489,16 +500,21 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         let error = errors_of(c).y * stretch_of(instance) / (1.0 + fade());
         shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
     }
+    var is_tower = false;
     if c.child_page != NONE && refined.y && !shares {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
+        // One of its kind asks for the page, and that may be one far away. So each decides for itself whether it is seen until then.
+        let urgent = urgency(c, errors_of(c).y, c.lod_sphere, instance);
+        is_tower = (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgency(c, errors_of(c).y, c.lod_sphere, instance)); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgent); }
         }
     }
     if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
+    if comes || is_tower { return DROP; }
 
     let flags = instances[instance].flags;
     let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
@@ -530,7 +546,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         let count = min(atomicLoad(&counters[C_CLUSTERS + params.pass_index]), CLUSTER_CAP);
         var first = Asked(count, NONE, NONE, false, false);
         if id.x < count {
-            let cluster = cluster_queue[params.pass_index * CLUSTER_CAP + id.x].index;
+            let cluster = cluster_queue[params.pass_index * CLUSTER_CAP + id.x].index & ~COMES;
             first.page = headers[cluster].page;
             first.child_page = headers[cluster].child_page;
             first.page_resident = resident(first.page);
@@ -545,10 +561,12 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     var of_cubes = false;
     if id.x < known.count {
         item = enter(cluster_queue[params.pass_index * CLUSTER_CAP + id.x]);
+        let comes = (item.index & COMES) != 0u;
+        item.index &= ~COMES;
         let c = headers[item.index];
         triangles = (c.counts >> 8u) & 255u;
         of_cubes = (c.layout_bits & CLUSTER_BRICKS) != 0u;
-        kind = judge_cluster(c, item.instance);
+        kind = judge_cluster(c, item.instance, comes);
     }
     var place = 0u;
     var shown = 0u;

@@ -15,8 +15,10 @@ fn caster(index: u32) -> Caster {
     if (flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) != INSTANCE_VISIBLE { return nothing; }
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return nothing; }
     let world = instances[index].world;
+    // A new plant asks for its pages here too, and its shadow is there when it is.
+    let comes = select(0u, 0x80000000u, is_coming(index, meshes[mesh].flags));
     // The cluster base tells a mesh that arrived again from the one before.
-    var key = vec2<u32>(mix_in(mesh, flags, 0x9e3779b1u), mix_in(mesh, meshes[mesh].cluster_base, 0x85ebca77u));
+    var key = vec2<u32>(mix_in(mesh, flags | comes, 0x9e3779b1u), mix_in(mesh, meshes[mesh].cluster_base, 0x85ebca77u));
     for (var row = 0u; row < 3u; row++) {
         for (var column = 0u; column < 4u; column++) {
             let bits = bitcast<u32>(world[row][column]);

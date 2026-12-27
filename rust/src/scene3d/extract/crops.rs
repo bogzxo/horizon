@@ -330,14 +330,27 @@ impl Extractor3D {
         let reach = room.reach(kind, 0.0);
         let now = Shown { sown: sown.clone(), amount, reach: [reach, room.reach(kind, MOST_AMOUNT)] };
         let same = !crop.is_stale && crop.shown.as_ref() == Some(&now);
+        // The blocks with other plants than before. While somebody paints that is one of a hundred.
+        let mut others = vec![];
         if !same {
             // A block goes on in the places it has, so what stands where it stood isn't new to anybody.
-            while crop.at.len() > sown.blocks.len() {
-                let groups = crop.at.pop().unwrap_or_default();
+            let before = crop.shown.as_ref().map(|shown| shown.sown.clone()).unwrap_or_default();
+            let mut old = before.blocks.iter().zip(std::mem::take(&mut crop.at)).peekable();
+            let only_sown = !crop.is_stale && crop.shown.as_ref().is_some_and(|shown| (shown.amount, shown.reach) == (now.amount, now.reach));
+            for block in &sown.blocks {
+                while let Some((_, groups)) = old.next_if(|(old, _)| old.key < block.key) {
+                    crop.there -= usize::from(!groups.is_empty());
+                    self.give_back(groups);
+                }
+                let known = old.next_if(|(old, _)| old.key == block.key);
+                let stands = |old: &Block| before.places[old.places.clone()] == sown.places[block.places.clone()];
+                others.push(!only_sown || !known.as_ref().is_some_and(|(old, _)| stands(old)));
+                crop.at.push(known.map(|(_, groups)| groups).unwrap_or_default());
+            }
+            for (_, groups) in old {
                 crop.there -= usize::from(!groups.is_empty());
                 self.give_back(groups);
             }
-            crop.at.resize_with(sown.blocks.len(), Vec::new);
         }
         if !same || crop.is_new {
             self.sights[at] = self.sight_of_crop(at, sown, kind);
@@ -356,7 +369,7 @@ impl Extractor3D {
                         self.give_back(std::mem::take(groups));
                         crop.there -= 1;
                     }
-                } else if !same || !is_there {
+                } else if !is_there || others.get(number).is_some_and(|is_other| *is_other) {
                     let wanted = groups_of(sown, block, amount);
                     if groups.len() > wanted {
                         let left = groups.split_off(wanted);
@@ -505,7 +518,7 @@ mod tests {
         let each = (on_a_metre * 25.0 / 8.0) as u16;
         let corner = |x: i32, z: i32| Vec3::new(x as f32 * 5.0, 0.0, z as f32 * 5.0);
         let needs = std::array::from_fn(|part| if part < 8 { each } else { 0 });
-        let of = |x: i32, z: i32| Block { low: corner(x, z), high: corner(x + 1, z + 1), places: 0..0, needs };
+        let of = |x: i32, z: i32| Block { low: corner(x, z), high: corner(x + 1, z + 1), places: 0..0, needs, key: 0 };
         (-20..20).flat_map(|z| (-20..20).map(move |x| of(x, z))).collect()
     }
 
@@ -555,7 +568,7 @@ mod tests {
         let blocks: Vec<Block> = (0..16)
             .flat_map(|field| {
                 let aside = Vec3::X * 200.0 * field as f32;
-                blocks.iter().map(move |block| Block { low: block.low + aside, high: block.high + aside, places: 0..0, needs: block.needs })
+                blocks.iter().map(move |block| Block { low: block.low + aside, high: block.high + aside, places: 0..0, ..block.clone() })
             })
             .collect();
         let around = seen_from(&blocks, Vec3::ZERO);

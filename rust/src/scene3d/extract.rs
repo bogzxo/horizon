@@ -51,6 +51,7 @@ use visits::{Passed, Visits, is_listed, put};
 mod bones;
 mod breaking;
 mod crops;
+mod falls;
 mod flash;
 mod particles;
 mod places;
@@ -365,6 +366,7 @@ pub struct Extractor3D {
     soft_flashes: bool,
     waters: waters::Seen,
     splashes: splashes::Splashes,
+    falls: falls::Falls,
     tracks: tracks::Tracks,
     roofs: Roofs,
     terrains: terrains::Terrains,
@@ -678,6 +680,7 @@ impl Extractor3D {
             let _slow = SlowRender::scope("3D scene", "take in meshes");
             self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
+        let slow = SlowRender::scope("3D scene", "take in textures");
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
         }
@@ -691,6 +694,8 @@ impl Extractor3D {
         if let Some(names) = self.textures.names() {
             self.link.name_maps(names);
         }
+        drop(slow);
+        let slow = SlowRender::scope("3D scene", "look at what has changed");
         let mut environment = GpuEnvironment::default();
         let mut look = None;
         let changes = world.changes_since(&mut self.visits.seen);
@@ -741,13 +746,17 @@ impl Extractor3D {
             self.list(&walk, id, entity, &mut environment, &mut look);
         }
         self.visits.listed = listed;
+        drop(slow);
         environment.probe_count = self.probes.len() as u32;
         if let Some((look, hours)) = look.and_then(|look| Some((look, look.time_of_day?))) {
             shine(hours, look, &mut environment);
         }
 
         let own = self.own_camera(world, interpolation);
-        self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
+        {
+            let _slow = SlowRender::scope("3D scene", "put plants where they grow");
+            self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
+        }
 
         self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 
@@ -769,6 +778,7 @@ impl Extractor3D {
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        self.falls.look(self.waters.falls(), camera, self.time, cut, &mut self.flows.out);
         self.dust.fly(world, self.time, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
@@ -787,6 +797,7 @@ impl Extractor3D {
         }
         let loading = self.is_loading();
         let gloom = weather.as_ref().map_or(0.0, |weather| gloom(weather.clouds, weather.rain));
+        let _slow = SlowRender::scope("3D scene", "write down the frame");
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -984,7 +995,15 @@ impl Extractor3D {
     /// The material of an entity's ground. One that has only the collider may have a child that is seen.
     fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
         let of = |id: EntityId| {
-            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_deref()?;
+            // The plants of a field may stand on the entity that has the ground, and are none.
+            let mut at = *self.heads.get(id.index())?;
+            let slot = loop {
+                let slot = self.slots.get(at as usize)?.as_deref()?;
+                if slot.crop.is_none() {
+                    break slot;
+                }
+                at = slot.next;
+            };
             let run = slot.materials.filter(|_| slot.component.owner == id)?;
             let material = self.materials.earth(run, part)?;
             let gives = if self.materials.is_real_ground(run, material) { gives::COLOR } else { gives::NOTHING };

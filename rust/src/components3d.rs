@@ -30,6 +30,7 @@ use crate::scene::{Component, Context, EntityId, World};
 mod anatomy;
 mod animator;
 mod attachment;
+mod beds;
 mod breaking;
 mod camera;
 pub(crate) mod day;

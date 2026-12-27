@@ -253,7 +253,7 @@ memory-stats = "1.2"
 # Reads the sheets of cooked textures row by row, which image can't.
 png = "0.18"
 pollster = "1"
-# Works out the poses of many figures at the same time.
+# Works out the poses of many figures and the plants of a field at the same time.
 rayon = "1.12"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]

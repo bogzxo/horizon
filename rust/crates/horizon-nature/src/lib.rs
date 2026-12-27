@@ -24,7 +24,7 @@ pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
 pub use kinds::{Breaks, Facts, SurfaceType, RisesFrom};
 pub use lightning::{Ground, Lightning, PIECES as BOLT_PIECES, Piece as BoltPiece, SOUND, Strike};
 pub use path::{Cut, Line, Path3D};
-pub use river::{Course, River, River3D, Spot, Stretch};
+pub use river::{Course, Fall, River, River3D, Spot, Stretch, WILDEST, depths, falls};
 pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters, leave_alone};
 pub use waves::{MOST_FOLDED, POINTS, WaveTable};
 pub use weather::{Change, ChangeState, NoWeather, Outside, Weather, WeatherNow, change, strike, weather_owner};
