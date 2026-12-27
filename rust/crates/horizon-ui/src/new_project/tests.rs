@@ -4,6 +4,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton};
 
 use super::*;
+use crate::accessibility::Role;
 
 const USUAL: Rect = Rect::new(0.0, 0.0, 1140.0, 600.0);
 const LEAST: Rect = Rect::new(0.0, 0.0, 720.0, 420.0);
@@ -348,4 +349,20 @@ fn it_is_quick() {
     }
     let each = begin.elapsed() / 100;
     assert!(each.as_micros() < 4000, "{each:?} for a frame, without optimization");
+}
+
+#[test]
+fn both_pages_say_what_is_on_them() {
+    let mut form = ProjectForm::new(languages(), 0);
+    form.begin("yard", "D:/projects");
+    let node = form.access_node(USUAL).expect("the languages");
+    assert!(node.nameless().is_empty(), "{node:?}");
+    let rust = node.find(Role::ListBoxOption, "Rust").expect("a language");
+    assert_eq!((rust.value.as_str(), rust.place), ("1.2", Some((3, 5))));
+    assert!(form.open_at("rs", Some("web")));
+    let node = form.access_node(USUAL).expect("the types");
+    assert!(node.nameless().is_empty(), "{node:?}");
+    assert!(node.find(Role::ListBoxOption, "Web Service").expect("a type").is_selected);
+    assert_eq!(node.find(Role::TextInput, "Name").expect("a field").value, "yard");
+    assert!(!node.find(Role::Button, "Download and Create").expect("what it does").is_disabled);
 }

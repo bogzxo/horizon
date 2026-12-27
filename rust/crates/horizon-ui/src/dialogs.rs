@@ -10,6 +10,7 @@ use horizon_input::{
 
 use horizon_tween::UISpring;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{self, crumbs, paint_crumbs};
 use crate::look::{Face, Icon, OFF, State, Variant, corner, files, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
@@ -1773,6 +1774,24 @@ fn default_dialog_focus(choices: &[DialogChoice]) -> usize {
 }
 
 impl Widget for Dialog {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        if !self.open {
+            return None;
+        }
+        let font = Font::ui();
+        let container = self.effective_container(bounds, Rect::ZERO);
+        let usual = default_dialog_focus(&self.choices);
+        let answers = self.choices.iter().zip(self.button_rects(&font, container)).enumerate().map(|(at, (choice, place))| {
+            AccessNode::new(Role::Button, &*choice.label, place)
+                .with_keys(if at == usual { ENTER } else { "" })
+                .disabled(!choice.enabled)
+        });
+        // Without a heading the text itself is what it is called.
+        let (name, says) = if self.heading.is_empty() { (&self.message, "") } else { (&self.heading, &*self.message) };
+        let node = AccessNode::new(Role::AlertDialog, &**name, self.card_rect(&font, container));
+        Some(node.with_value(&*self.code).describing(says).with_children(answers))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.heading_base = theme.text_size(text::HEAD, TextRole::Heading);
         self.body_base = theme.text_size(text::NAME, TextRole::Body);

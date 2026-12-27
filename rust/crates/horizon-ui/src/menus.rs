@@ -1,7 +1,9 @@
+mod access;
 mod context;
 
 pub use context::{ContextMenu, InnerMenu, MenuAnswer, MenuEntries};
 
+use crate::accessibility::AccessNode;
 use crate::commands::{
     Choice, ChooserSearchResults, ChooserState, MenuBarController, MenuBarModel, MenuItemModel,
     MenuKey, MenuKeyResult, MenuModel, MenuPlacement, Rect as UiRect, ShortcutRegistry,
@@ -1321,6 +1323,10 @@ impl Default for MenuBar {
 }
 
 impl Widget for MenuBar {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.bar_node(bounds))
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         if self.popup_font.id() == font.id() {
             return false;

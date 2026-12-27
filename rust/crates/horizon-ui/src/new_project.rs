@@ -2,6 +2,7 @@
 //!
 //! The form knows no language and touches no disk. The program gives it what there is ([`ProjectLanguage`]), says how it is with
 //! the folder ([`ProjectForm::set_place`]) and makes the project when the form asks for it ([`ProjectFormEvent::Create`]).
+mod access;
 mod draw;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use horizon_core::Rect;
 use horizon_graphics::Image;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, Pointer, ScrollUnit};
 
+use crate::accessibility::AccessNode;
 use crate::controls::TextBox;
 use crate::fuzzy::fuzzy_score;
 use crate::motion::Glide;
@@ -814,6 +816,10 @@ impl ProjectForm {
 }
 
 impl Widget for ProjectForm {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.node(bounds))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         for field in [&mut self.search, &mut self.name, &mut self.folder].into_iter().chain(self.lines.values_mut()) {
             field.theme_changed(theme);

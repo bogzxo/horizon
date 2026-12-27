@@ -15,6 +15,7 @@ use super::said::resolved;
 use super::search::{self, Query};
 use super::source::SettingsSource;
 use super::state::{SettingsState, Snapshot};
+use crate::accessibility::AccessNode;
 use crate::commands::KeyStroke;
 use crate::motion::Glide;
 use crate::look::{Density, control, corner, height, line, space, text, width};
@@ -2861,6 +2862,10 @@ impl SettingsPage {
 }
 
 impl Widget for SettingsPage {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.node(bounds))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.use_theme(theme);
     }

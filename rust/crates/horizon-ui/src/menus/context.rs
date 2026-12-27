@@ -4,6 +4,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 
 use super::MenuBar;
+use crate::accessibility::AccessNode;
 use crate::commands::{MenuItemModel, MenuModel};
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
@@ -57,6 +58,10 @@ impl ContextMenu {
 }
 
 impl Widget for ContextMenu {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        self.bar.menu_node(bounds, "Context menu")
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         self.bar.prepare_measure(font)
     }

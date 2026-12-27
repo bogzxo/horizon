@@ -82,12 +82,16 @@ impl ProjectForm {
         parts::button_width(font, face, variant).max(72.0)
     }
 
-    fn create_face(&self) -> Face<'static> {
+    pub(super) fn create_says(&self) -> &'static str {
         let loads = self.chosen_type().is_some_and(|one| one.download.is_some());
-        Face::text(if loads { "Download and Create" } else { "Create and Open" }).with_keys("Enter")
+        if loads { "Download and Create" } else { "Create and Open" }
     }
 
-    fn cancel_says(&self) -> &'static str {
+    fn create_face(&self) -> Face<'static> {
+        Face::text(self.create_says()).with_keys("Enter")
+    }
+
+    pub(super) fn cancel_says(&self) -> &'static str {
         if self.progress.is_some() { "Stop" } else { "Cancel" }
     }
 
@@ -263,7 +267,7 @@ impl ProjectForm {
         }
     }
 
-    fn instead_says(&self) -> Option<String> {
+    pub(super) fn instead_says(&self) -> Option<String> {
         let folder = self.place.instead.as_ref()?;
         let name = std::path::Path::new(folder).file_name()?.to_string_lossy();
         Some(format!("Use {name}"))

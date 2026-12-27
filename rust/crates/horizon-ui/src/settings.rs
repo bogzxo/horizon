@@ -8,6 +8,7 @@
 //!   (`SettingsSections`, `PreferenceFile`), `MemorySource` over nothing but the program.
 //! - `SettingsPage` is the widget: add sources, put it in a `Ui`, read its `SettingsEvent`s with `take_events`.
 //! - `SettingsWindow` sizes the page for the screen it opens on.
+mod access;
 mod around;
 pub mod draw;
 pub mod edit;
