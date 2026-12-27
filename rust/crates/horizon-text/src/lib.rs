@@ -3,12 +3,14 @@
 //! Ports core editor document behavior from Horizon.UI `UITextDocument`.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod carets;
 mod continuing;
 mod finding;
+mod hidden;
 mod lines;
 mod tags;
 mod typing;
@@ -217,6 +219,8 @@ pub struct TextDocument {
     line_ending: LineEnding,
     find_error: Option<String>,
     folds: Vec<FoldRange>,
+    /// In the order of the text, with a shown line between two of them.
+    hidden: Vec<Range<usize>>,
     last_edit: Option<EditRange>,
     // Per-document structural changes for independent excerpt consumers. No source text is retained.
     line_changes: std::collections::VecDeque<(u64, usize, isize)>,
@@ -482,6 +486,7 @@ impl TextDocument {
             line_ending: LineEnding::Lf,
             find_error: None,
             folds: Vec::new(),
+            hidden: Vec::new(),
             last_edit: None,
             line_changes: Default::default(),
             changed_lines: std::collections::VecDeque::new(),
@@ -534,6 +539,7 @@ impl TextDocument {
         self.last_kind = EditKind::Other;
         self.find_error = None;
         self.folds.clear();
+        self.hidden.clear();
         self.last_edit = None;
         self.line_changes.clear();
         self.changed_lines.clear();
@@ -566,6 +572,7 @@ impl TextDocument {
         self.record_range(0, old_count, new_count);
         self.lines = new_lines;
         self.folds.clear();
+        self.hidden.clear();
         // What was selected is gone. Kept, a selection would lie over other text, up to all of it, and the next letter
         // typed would take its place.
         self.caret = self.clamp(self.caret);
@@ -749,6 +756,7 @@ impl TextDocument {
             self.extra_carets.clone()
         };
         self.move_to(caret, false);
+        let anchor = self.near(anchor, self.caret.line);
         self.anchor = self.snap_grapheme(anchor, anchor > self.caret);
         if !self.batching {
             self.extra_carets = saved_extras;
@@ -766,6 +774,10 @@ impl TextDocument {
             || self.clamp(edit.start) != edit.start
             || self.clamp(edit.end) != edit.end
         {
+            return;
+        }
+        if self.hides_between(edit.start.line, edit.end.line) {
+            self.apply_edits(std::slice::from_ref(edit));
             return;
         }
         self.record(EditKind::Other);
@@ -865,17 +877,16 @@ impl TextDocument {
         true
     }
     fn prepare_edits(&self, edits: &[TextEdit]) -> Option<Vec<TextEdit>> {
-        let mut sorted: Vec<TextEdit> = edits
-            .iter()
-            .map(|e| {
-                let (text, _) = normalize_line_endings(&e.text);
-                TextEdit {
-                    start: e.start,
-                    end: e.end,
-                    text,
-                }
-            })
-            .collect();
+        let mut sorted: Vec<TextEdit> = Vec::with_capacity(edits.len());
+        for e in edits {
+            let (text, _) = normalize_line_endings(&e.text);
+            let edit = TextEdit {
+                start: e.start,
+                end: e.end,
+                text,
+            };
+            self.beside_hidden(edit, &mut sorted)?;
+        }
         sorted.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
         for (i, edit) in sorted.iter().enumerate() {
             if self.clamp(edit.start) != edit.start
@@ -990,6 +1001,7 @@ impl TextDocument {
     /// Makes this text the one of `other`, of which it was a copy at `version`. Carets, selections and folds stay
     /// with the text they were at. Nothing is kept to undo it. `other` has the history.
     pub fn follow(&mut self, other: &Self, version: u64) {
+        let hidden = std::mem::take(&mut self.hidden);
         let most = self.lines.len().min(other.lines.len());
         let known = other
             .changed_since(version)
@@ -1043,9 +1055,12 @@ impl TextDocument {
         }
         self.undo.clear();
         self.redo.clear();
+        if !hidden.is_empty() {
+            self.set_hidden_lines(other.hidden.iter().cloned());
+        }
     }
-    /// Exchanges what belongs to a view of the text and not to the text: carets, selections and folds. For two
-    /// documents with the same text.
+    /// Exchanges what belongs to a view of the text and not to the text: carets, selections, folds and which lines are
+    /// hidden. For two documents with the same text.
     pub fn swap_view(&mut self, other: &mut Self) {
         use std::mem::swap;
         swap(&mut self.caret, &mut other.caret);
@@ -1053,6 +1068,7 @@ impl TextDocument {
         swap(&mut self.preferred_column, &mut other.preferred_column);
         swap(&mut self.extra_carets, &mut other.extra_carets);
         swap(&mut self.folds, &mut other.folds);
+        swap(&mut self.hidden, &mut other.hidden);
         for document in [self, other] {
             document.box_made = None;
             document.last_kind = EditKind::Other;
@@ -1096,6 +1112,7 @@ impl TextDocument {
         self.note_lines(start_line, old_count, new_count);
     }
     fn note_lines(&mut self, start_line: usize, old_count: usize, new_count: usize) {
+        self.shift_hidden(start_line, old_count, new_count);
         self.record_line_change(
             self.version.wrapping_add(1),
             (start_line + old_count.min(new_count)).saturating_sub(1),
@@ -1215,6 +1232,7 @@ impl TextDocument {
         caret: TextPosition,
         anchor: TextPosition,
     ) -> (TextPosition, TextPosition) {
+        let (caret, anchor) = self.in_one_stretch(caret, anchor);
         (
             self.snap_grapheme(caret, caret > anchor),
             self.snap_grapheme(anchor, anchor > caret),
@@ -1367,6 +1385,11 @@ impl TextDocument {
         if !self.batching {
             self.extra_carets.clear();
         }
+        let position = if selecting {
+            self.near(position, self.anchor.line)
+        } else {
+            self.shown(position, position >= self.caret)
+        };
         self.caret = self.snap_grapheme(position, false);
         if !selecting {
             self.anchor = self.caret;
@@ -1382,9 +1405,15 @@ impl TextDocument {
         self.preferred_column = self.grapheme_column(self.caret);
         self.last_kind = EditKind::Other;
     }
+    /// Selects all of the text, or the shown lines around the caret while others are hidden.
     pub fn select_all(&mut self) {
-        let end = self.end_position();
-        self.select(TextPosition::default(), end);
+        let lines = self.stretch_of(self.caret.line);
+        if let Some(last) = lines.end.checked_sub(1).filter(|last| *last >= lines.start) {
+            self.select(
+                TextPosition::new(lines.start, 0),
+                TextPosition::new(last, self.lines[last].len()),
+            );
+        }
     }
     pub fn collapse_carets(&mut self) {
         self.extra_carets.clear();
@@ -1416,20 +1445,21 @@ impl TextDocument {
             self.extra_carets.clear();
         }
         let keep = self.preferred_column;
-        let line_i = self.caret.line as i64 + by as i64;
-        let to = if line_i < 0 {
-            TextPosition::default()
-        } else if (line_i as usize) >= self.lines.len() {
-            self.end_position()
-        } else {
-            let line = line_i as usize;
-            TextPosition::new(line, self.offset_of_grapheme_column(line, keep))
+        let line = self.shown_line(self.caret.line, by);
+        let to = match line {
+            Some(line) => TextPosition::new(line, self.offset_of_grapheme_column(line, keep)),
+            None if by < 0 => self.shown(TextPosition::default(), true),
+            None => self.shown(self.end_position(), false),
         };
-        self.caret = to;
+        self.caret = if selecting {
+            self.near(to, self.anchor.line)
+        } else {
+            to
+        };
         if !selecting {
             self.anchor = self.caret;
         }
-        self.preferred_column = if line_i < 0 || (line_i as usize) >= self.lines.len() {
+        self.preferred_column = if line.is_none() {
             self.grapheme_column(self.caret)
         } else {
             keep
@@ -1721,6 +1751,9 @@ impl TextDocument {
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
         let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
+        for delta in step.deltas.iter().rev() {
+            self.shift_hidden(delta.start_line, delta.new_count, delta.old_lines.len());
+        }
         let redo = Snapshot {
             step_id: step.step_id,
             deltas: inverse_deltas,
@@ -1758,6 +1791,9 @@ impl TextDocument {
         let mut inverse_deltas = Vec::with_capacity(step.deltas.len());
         let (range, after) =
             Self::apply_deltas_reverse(&mut self.lines, &step.deltas, Some(&mut inverse_deltas));
+        for delta in step.deltas.iter().rev() {
+            self.shift_hidden(delta.start_line, delta.new_count, delta.old_lines.len());
+        }
         let undo = Snapshot {
             step_id: step.step_id,
             deltas: inverse_deltas,
@@ -1807,6 +1843,9 @@ impl TextDocument {
         if start > end {
             std::mem::swap(&mut start, &mut end);
         }
+        if self.hides_between(start.line, end.line) {
+            return;
+        }
         if start.line == end.line {
             self.note_splice(start, end, start);
             self.record_single_line(start.line);
@@ -1823,7 +1862,7 @@ impl TextDocument {
     fn insert_raw(&mut self, at: TextPosition, text: &str) -> TextPosition {
         let at = self.clamp(at);
         let (normalized, _) = normalize_line_endings(text);
-        if normalized.is_empty() {
+        if normalized.is_empty() || self.is_line_hidden(at.line) {
             return at;
         }
         let parts: Vec<&str> = normalized.split('\n').collect();
@@ -2069,7 +2108,7 @@ impl TextDocument {
             self.backspace_at_every();
             return;
         }
-        if self.has_nothing_to_delete(self.step(self.caret, -1)) {
+        if self.has_nothing_to_delete(self.beside_caret(-1)) {
             return;
         }
         self.record(EditKind::Deleting);
@@ -2104,7 +2143,7 @@ impl TextDocument {
                 self.caret = TextPosition::new(self.caret.line, to);
                 self.anchor = self.caret;
             } else {
-                let from = self.step(self.caret, -1);
+                let from = self.beside_caret(-1);
                 self.delete_raw(from, self.caret);
                 self.caret = from;
                 self.anchor = from;
@@ -2120,12 +2159,12 @@ impl TextDocument {
             self.delete_at_every();
             return;
         }
-        if self.has_nothing_to_delete(self.step(self.caret, 1)) {
+        if self.has_nothing_to_delete(self.beside_caret(1)) {
             return;
         }
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
-            let to = self.step(self.caret, 1);
+            let to = self.beside_caret(1);
             self.delete_raw(self.caret, to);
         }
         self.anchor = self.caret;
@@ -2157,6 +2196,7 @@ impl TextDocument {
         self.delete_word_to(self.word_end_from(self.caret));
     }
     fn delete_word_to(&mut self, target: TextPosition) {
+        let target = self.near(target, self.caret.line);
         if self.has_nothing_to_delete(target) {
             return;
         }
@@ -2184,7 +2224,7 @@ impl TextDocument {
         }
         let line = self.caret.line;
         let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
-        let target = if edge == self.caret { self.step(self.caret, if forward { 1 } else { -1 }) } else { edge };
+        let target = if edge == self.caret { self.beside_caret(if forward { 1 } else { -1 }) } else { edge };
         if self.has_nothing_to_delete(target) {
             return;
         }
@@ -2204,7 +2244,7 @@ impl TextDocument {
         let to = if self.caret.column < line_len {
             TextPosition::new(self.caret.line, line_len)
         } else {
-            self.step(self.caret, 1)
+            self.beside_caret(1)
         };
         let killed = self.text_between(self.caret, to);
         if !killed.is_empty() {
@@ -2584,12 +2624,13 @@ impl TextDocument {
         let edits: Vec<TextEdit> = runs
             .iter()
             .map(|&(first, last)| {
-                let (start, end) = if last + 1 < self.lines.len() {
+                let room = self.stretch_of(first);
+                let (start, end) = if last + 1 < room.end {
                     (TextPosition::new(first, 0), TextPosition::new(last + 1, 0))
-                } else if first > 0 {
+                } else if first > room.start {
                     (end(first - 1), end(last))
                 } else {
-                    (TextPosition::new(0, 0), end(last))
+                    (TextPosition::new(first, 0), end(last))
                 };
                 TextEdit {
                     start,
@@ -2601,7 +2642,7 @@ impl TextDocument {
         let (column, one) = (self.caret.column, runs.len() == 1);
         if self.apply_edits(&edits) && one {
             self.extra_carets.clear();
-            let line = runs[0].0.min(self.lines.len() - 1);
+            let line = runs[0].0.min(self.stretch_of(self.caret.line).end - 1);
             let at = self.clamp(TextPosition::new(line, column.min(self.lines[line].len())));
             self.move_to(at, false);
         }
@@ -2613,7 +2654,7 @@ impl TextDocument {
         let mut edits: Vec<TextEdit> = Vec::new();
         let mut next_free = 0;
         for (first, last) in self.caret_lines() {
-            let last = last.max(first + 1).min(self.lines.len() - 1);
+            let last = last.max(first + 1).min(self.stretch_of(first).end.saturating_sub(1));
             if first >= last || first < next_free {
                 continue;
             }
@@ -2651,7 +2692,8 @@ impl TextDocument {
         }
         self.extra_carets.clear();
         let (start, end, _) = self.selected_line_range();
-        if (dir < 0 && start == 0) || (dir > 0 && end + 1 >= self.lines.len()) {
+        let room = self.stretch_of(start);
+        if (dir < 0 && start <= room.start) || (dir > 0 && end + 1 >= room.end) {
             return;
         }
         self.record(EditKind::Other);
@@ -3231,7 +3273,7 @@ impl TextDocument {
     }
 
     pub fn add_caret(&mut self, at: TextPosition) {
-        let at = self.snap_grapheme(at, false);
+        let at = self.shown(self.snap_grapheme(at, false), true);
         if let Some(idx) = self
             .extra_carets
             .iter()
@@ -3266,11 +3308,9 @@ impl TextDocument {
                 edge = s.caret;
             }
         }
-        let target_line = edge.line as isize + direction as isize;
-        if target_line < 0 || (target_line as usize) >= self.lines.len() {
+        let Some(line) = self.shown_line(edge.line, direction) else {
             return;
-        }
-        let line = target_line as usize;
+        };
         self.extra_carets
             .push(TextSelection::new(self.caret, self.anchor));
         let col = self.offset_of_grapheme_column(line, self.preferred_column);
@@ -3311,6 +3351,9 @@ impl TextDocument {
         }
         for step in 0..=self.lines.len() {
             let line_idx = (search_from.line + step) % self.lines.len();
+            if self.is_line_hidden(line_idx) {
+                continue;
+            }
             let line = &self.lines[line_idx];
             let mut from_col = if step == 0 {
                 search_from.column.min(line.len())
@@ -3366,7 +3409,8 @@ impl TextDocument {
         };
 
         let mut found: Vec<(TextSelection, bool)> = Vec::new();
-        for (line_idx, text) in self.lines.iter().enumerate() {
+        for line_idx in self.stretches().into_iter().flatten() {
+            let text = &self.lines[line_idx];
             let mut at = 0usize;
             while let Some(rel) = text[at..].find(&query) {
                 let start_col = at + rel;
@@ -3445,7 +3489,7 @@ impl TextDocument {
         let from = BoxCorner { line: from.line.min(last), ..from };
         let to = BoxCorner { line: to.line.min(last), ..to };
         let left = from.column.min(to.column);
-        let lines = from.line.min(to.line)..=from.line.max(to.line);
+        let lines = (from.line.min(to.line)..=from.line.max(to.line)).filter(|line| !self.is_line_hidden(*line));
         let reach = |line: &usize| left == 0 || columns_of(&self.lines[*line], tab_size) >= left;
         let mut all: Vec<_> = lines.clone().filter(reach).collect();
         if all.is_empty() {

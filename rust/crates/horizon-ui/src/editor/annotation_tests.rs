@@ -132,6 +132,36 @@ fn block_height_rounding_and_owner_replacement() {
 }
 
 #[test]
+fn hidden_lines_have_no_rows_and_keep_the_space_between() {
+    for wrap in [false, true] {
+        let mut ed = CodeEditor::new("# %%\none\n\n# %%\n# words\n\n# %%\ntwo\n");
+        ed.word_wrap = wrap;
+        let f = Font::mono();
+        let h = ed.effective_line_height(&f);
+        ed.set_hidden_lines(&[0..1, 2..7, 8..9]);
+        assert_eq!(ed.total_visual_rows(view(), &f), 2);
+        let room = |line, rows| BlankRows { line, above: false, rows };
+        ed.set_blank_rows("page", &[room(0, 1), room(2, 3), room(8, 2)]);
+        assert_eq!(ed.total_visual_rows(view(), &f), 8);
+        assert_eq!(ed.block_row_count(&f), 6);
+        paint(&ed, view());
+        let shown = ed.blank_rows_shown("page");
+        let places: Vec<_> = shown.iter().map(|(_, place)| ((place.y - view().y) / h, place.height / h)).collect();
+        assert_eq!(places, [(0., 1.), (2., 3.), (6., 2.)], "wrap {wrap}");
+        assert_eq!(ed.doc.caret(), pos(1, 0));
+        ed.move_visual_rows(view(), &f, 1, false);
+        assert_eq!(ed.doc.caret(), pos(7, 0));
+        ed.move_visual_rows(view(), &f, 1, false);
+        assert_eq!(ed.doc.caret(), pos(7, 0));
+        assert_eq!(ed.caret_screen_pos(view(), &f).unwrap().y, view().y + 6. * h);
+        ed.move_visual_rows(view(), &f, -1, false);
+        assert_eq!(ed.doc.caret(), pos(1, 0));
+        ed.set_hidden_lines(&[]);
+        assert_eq!(ed.total_visual_rows(view(), &f), 15);
+    }
+}
+
+#[test]
 fn gaps_do_not_capture_selection_caret_or_ime() {
     let mut ed = CodeEditor::new("abc\ndef");
     let f = Font::mono();

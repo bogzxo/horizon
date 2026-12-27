@@ -2000,11 +2000,15 @@ impl CodeEditor {
     }
 
     fn has_above_lens(&self, line: usize) -> bool {
-        self.lines_under_lenses.binary_search(&line).is_ok()
+        self.lines_under_lenses.binary_search(&line).is_ok() && !self.doc.is_line_hidden(line)
     }
 
+    /// The line that has the next rows. Lines the document hides are taken together, as if they were one without a row of
+    /// its own. The space between the lines that belongs to one of them is still there.
     fn next_visible_line_after(&self, line: usize) -> usize {
-        if let Some(end) = self.fold_end_at(line) {
+        if let Some(run) = self.doc.hidden_run(line) {
+            run.end
+        } else if let Some(end) = self.fold_end_at(line) {
             end + 1
         } else {
             line + 1
@@ -2012,7 +2016,7 @@ impl CodeEditor {
     }
 
     fn is_line_folded_hidden(&self, line: usize) -> bool {
-        self.folded.iter().any(|(s, e)| line > *s && line <= *e)
+        self.doc.is_line_hidden(line) || self.folded.iter().any(|(s, e)| line > *s && line <= *e)
     }
 
     fn preedit_cursor(&self) -> usize {
@@ -2197,6 +2201,7 @@ impl CodeEditor {
 
     pub fn prediction_rows(&self, line: usize) -> usize {
         if self.fold_end_at(line).is_some()
+            || self.doc.is_line_hidden(line)
             || !self.services.completions().is_empty()
             || self.prediction_marked()
             || self.prediction_edits().is_none()
@@ -2210,7 +2215,9 @@ impl CodeEditor {
     }
     fn rows_for_visible_line(&self, line: usize, wrap_counts: &[usize], h: f32) -> usize {
         let above = usize::from(self.has_above_lens(line));
-        let body = if self.word_wrap {
+        let body = if self.doc.is_line_hidden(line) {
+            0
+        } else if self.word_wrap {
             wrap_counts.get(line).copied().unwrap_or(1)
         } else {
             1
@@ -2370,7 +2377,9 @@ impl CodeEditor {
                 local_row += 1;
             }
             let lt = self.doc.line_at(line);
-            if self.word_wrap {
+            if self.doc.is_line_hidden(line) {
+                // Only the space between the lines.
+            } else if self.word_wrap {
                 let slices = self.wrap_slice_ranges(font, line, wrap_w);
                 let total_s = slices.len();
                 for (si, (s, e, ime)) in slices.into_iter().enumerate() {
@@ -2974,6 +2983,7 @@ impl CodeEditor {
         lines.clear();
         if !self.word_wrap
             && self.folded.is_empty()
+            && self.doc.hidden_lines().is_empty()
             && self.lenses.is_empty()
             && self.prediction.is_none()
             && self.block_spaces().is_empty()
@@ -2985,10 +2995,12 @@ impl CodeEditor {
         let mut line = 0;
         let mut row = 0;
         while line < lines.len() {
-            lines[line] = row
-                + self.block_counts(line, h).0
-                + self.predicted_above(line)
-                + usize::from(self.has_above_lens(line));
+            if !self.doc.is_line_hidden(line) {
+                lines[line] = row
+                    + self.block_counts(line, h).0
+                    + self.predicted_above(line)
+                    + usize::from(self.has_above_lens(line));
+            }
             row += self.rows_for_visible_line(line, &cache.wrap_counts, h);
             line = self.next_visible_line_after(line);
         }
@@ -4329,6 +4341,7 @@ impl Widget for CodeEditor {
                 for &f in &self.folded {
                     f.hash(&mut h);
                 }
+                self.doc.hidden_lines().hash(&mut h);
                 self.lenses.len().hash(&mut h);
                 self.prediction.is_some().hash(&mut h);
                 self.block_spaces().len().hash(&mut h);
