@@ -13,11 +13,11 @@ use crate::{GiMode, GpuLayer, GpuLayers, InlineJobs, Render3D, RenderWorld3D};
 
 const SIZE: [u32; 2] = [640, 360];
 /// The antialiasing counts up to 40 frames.
-const FRAMES: u32 = 48;
+pub const FRAMES: u32 = 48;
 
 /// A stone room with metal, varnish, a rock, a leaf and two panes, one of them rough, under a sun, a fog and more lamps than a tile
 /// has pixels to ask for each. `glass` and `leaf` say whether those are there.
-fn room(rig: &Rig, leaf: bool, glass: bool) -> RenderWorld3D {
+pub fn room(rig: &Rig, leaf: bool, glass: bool) -> RenderWorld3D {
     let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
     let mut stage = Stage::new(rig, gi_view(SIZE, eye, GiMode::Off));
     set_scene(&mut stage);
@@ -69,20 +69,20 @@ fn room(rig: &Rig, leaf: bool, glass: bool) -> RenderWorld3D {
 }
 
 /// The renderer of a game with its picture.
-struct Shown {
-    render: Render3D,
+pub struct Shown {
+    pub render: Render3D,
     layers: GpuLayers,
-    world: RenderWorld3D,
+    pub world: RenderWorld3D,
 }
 
 impl Shown {
-    fn new(rig: &Rig, world: RenderWorld3D) -> Self {
+    pub fn new(rig: &Rig, world: RenderWorld3D) -> Self {
         let mut render = Render3D::new(&rig.device, rig.gpu.caps, Arc::new(InlineJobs));
         render.make(&world, true);
         Self { render, layers: GpuLayers::default(), world }
     }
 
-    fn draw(&mut self, rig: &Rig, frames: u32) {
+    pub fn draw(&mut self, rig: &Rig, frames: u32) {
         for _ in 0..frames {
             self.world.epoch += 1;
             let mut encoder = rig.device.encoder("a room");
@@ -95,7 +95,7 @@ impl Shown {
     }
 
     /// What it shows once all of it is there. After a few frames a page of a mesh may still be on its way.
-    fn picture(&self, rig: &Rig) -> Vec<[i32; 3]> {
+    pub fn picture(&self, rig: &Rig) -> Vec<[i32; 3]> {
         assert_eq!(self.render.stats().pages_missing, 0);
         let view = self.layers.get(GpuLayer(0)).unwrap();
         let texels = rig.read(rig.device.encoder("read back"), &[(view.texture(), wgpu::TextureAspect::All, 1)]).remove(0);
@@ -104,7 +104,7 @@ impl Shown {
 }
 
 /// The mean difference in steps of 255, and the per cent of pixels with more than 2 of them.
-fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
+pub fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
     let steps = || a.iter().zip(b).map(|(a, b)| (0..3).map(|at| (a[at] - b[at]).abs()).max().unwrap() as f32 * 255.0 / 1023.0);
     [steps().sum::<f32>() / a.len() as f32, steps().filter(|step| *step > 2.0).count() as f32 * 100.0 / a.len() as f32]
 }

@@ -95,7 +95,7 @@ pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     buffer(gpu, label, bytes, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
 }
 
-fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+pub(crate) fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     use wgpu::BufferUsages as U;
     buffer(gpu, label, bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC)
 }
@@ -105,6 +105,8 @@ fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
 pub struct ShadowNews {
     /// A bit for each page that the last run has drawn, `M_DRAWN` of shadow/store.wgsl. None before there are pages.
     pub drawn: Option<wgpu::Buffer>,
+    /// The counters of the culling run for the pages, as cull.wgsl numbers them, if this frame had one.
+    pub counters: Option<wgpu::Buffer>,
     /// The frame it is from.
     pub frame: u32,
     /// Goes up by one with a run whose bits say all that is new, and by two where they don't. A frame in which no page has anything to
@@ -328,6 +330,30 @@ impl Target {
     }
 }
 
+/// What meshes are culled for while [`View3D::freeze_culling`](crate::View3D::freeze_culling) is on.
+pub struct Frozen {
+    /// The view of the last frame before it, and the buffer that culling reads it from.
+    pub view: GpuView,
+    pub uniform: wgpu::Buffer,
+    /// What that frame hid. The HZB of the view goes on, because fog and ambient occlusion read it too.
+    pub hzb: Target,
+}
+
+impl Frozen {
+    /// Copies the HZB that the last frame left, so it has to be recorded before anything of this frame.
+    pub fn new(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, last: &GpuView, left: &Target) -> Self {
+        let texture = &left.texture;
+        let (size, mips) = ([texture.width(), texture.height()], texture.mip_level_count());
+        let hzb = Target::new(gpu, "HZB of a frozen view", size, mips, HZB_FORMAT, wgpu::TextureUsages::COPY_DST);
+        for mip_level in 0..mips {
+            let level = |of| wgpu::TexelCopyTextureInfo { mip_level, ..of };
+            let extent = wgpu::Extent3d { width: (size[0] >> mip_level).max(1), height: (size[1] >> mip_level).max(1), depth_or_array_layers: 1 };
+            encoder.copy_texture_to_texture(level(texture.as_image_copy()), level(hzb.texture.as_image_copy()), extent);
+        }
+        Self { view: view::frozen(last), uniform: uniform_buffer(gpu, "frozen view", size_of::<GpuView>() as u64), hzb }
+    }
+}
+
 /// What one view keeps from frame to frame. It is made anew when the size changes, and then its
 /// `generation` differs from every earlier one.
 pub struct ViewResources {
@@ -343,6 +369,7 @@ pub struct ViewResources {
     pub reaching: Target,
     pub depth: Target,
     pub hzb: Target,
+    pub frozen: Option<Box<Frozen>>,
     /// A layer of one texture with `gb_params`. Once a pixel is lit, both hold what the first two layers of glass are made of.
     pub gb_color: Target,
     pub gb_normal: Target,
@@ -426,6 +453,7 @@ impl ViewResources {
             reaching: target("lights that reach a pixel", VISIBILITY_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             depth: target("depth", DEPTH_FORMAT, U::RENDER_ATTACHMENT),
             hzb: Target::new(gpu, "HZB", hzb_size, hzb_mips, HZB_FORMAT, U::STORAGE_BINDING),
+            frozen: None,
             gb_color,
             gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, surface),
             gb_params,

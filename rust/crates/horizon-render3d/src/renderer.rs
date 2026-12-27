@@ -20,14 +20,13 @@ use wgpu::ShaderStages;
 
 use crate::budget::Budget;
 use crate::closing::Closing;
-use crate::debug::Debug;
 use crate::forecast::Forecast;
 use crate::frame::{self, Commands, FRAME, FrameContext, Passes, Step};
 use crate::parts::{self, Parts, mark};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
 use crate::resources::{
-    Capacity, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer,
+    Capacity, Frozen, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer,
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::shadow::MAX_INSTANCES;
@@ -44,6 +43,8 @@ struct ViewState {
     /// Frames since it was made.
     age: u32,
     budget: Budget,
+    /// What the last frame was drawn with, for culling to stay with.
+    last: Box<GpuView>,
 }
 
 /// What a tool that compares pictures keeps the same from frame to frame.
@@ -360,9 +361,11 @@ impl Render3D {
                 let resources = ViewResources::new(&self.gpu, size, self.generations);
                 let first = self.firsts.iter().position(|(number, _)| *number == view_index);
                 let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
-                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget };
+                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget, last: Box::new(GpuView::zeroed()) };
                 if view_index < self.views.len() {
                     std::mem::swap(&mut made.budget, &mut self.views[view_index].budget);
+                    // It says itself how large its image was.
+                    made.resources.frozen = self.views[view_index].resources.frozen.take();
                     self.views[view_index] = made;
                 } else {
                     self.views.push(made);
@@ -375,7 +378,19 @@ impl Render3D {
             coarser.settings.threshold_px *= self.pressure.coarser() * state.budget.coarser;
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
-            let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
+            let Choice { hardware, software, mut sw_max_px } = passes.raster.software.choose(&view.settings, size);
+            // The first frame of a view leaves nothing that culling could stay with, so then it is held from the second one on.
+            let (was_frozen, has_last) = (state.resources.frozen.is_some(), state.age > 0);
+            if view.freeze_culling && !was_frozen && has_last {
+                state.resources.frozen = Some(Box::new(Frozen::new(&self.gpu, encoder, &state.last, &state.resources.hzb)));
+                state.resources.changed();
+            } else if !view.freeze_culling && was_frozen {
+                state.resources.frozen = None;
+                state.resources.changed();
+            }
+            if state.resources.frozen.is_some() {
+                sw_max_px = view::only_bricks(sw_max_px);
+            }
             let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
             let jitter = self.held.jitter.unwrap_or(jitter);
             let inputs = ViewInputs {
@@ -398,6 +413,11 @@ impl Render3D {
             uniform.weather = weather;
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
+            if let Some(frozen) = &targets.frozen {
+                self.gpu.queue.write_buffer(&frozen.uniform, 0, bytemuck::bytes_of(&view::frozen_now(&frozen.view, &uniform)));
+            }
+            // With the planes of the camera, so that culling by the view can be turned off and on while it is held.
+            *state.last = GpuView { planes: view::planes(&view.camera, size), ..uniform };
             self.uploads.lights_of(encoder, scene, view_index);
             let bvh_levels = passes.stream.bvh_levels();
             let mut ctx = FrameContext {
@@ -422,9 +442,10 @@ impl Render3D {
                 Some(timing) => timing.record(passes, &mut ctx, &mut before),
                 None => frame::record(passes, &mut ctx, &mut before),
             }
-            if view.debug != DebugView::Lit && !Debug::draws(view.debug) {
+            if view.debug == DebugView::Clusters {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
             }
+            passes.debug.frustum(&mut ctx);
             let picture = passes.debug.outline(&mut ctx);
             self.picks.record(&mut ctx);
             layers.set(view.layer, picture);
@@ -439,6 +460,7 @@ impl Render3D {
         self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
+        self.stats.left_out = passes.cull.left_out().and_then(|left_out| left_out.counted());
         self.closing.submit(&self.gpu, encoder);
     }
 
@@ -520,6 +542,26 @@ impl Render3D {
     /// [`RenderWorld3D::texture_layers`].
     pub fn texture_layers(&self) -> [u32; crate::TEXTURE_ARRAYS] {
         self.scene.as_ref().map(|(_, passes)| passes.material.map_layers()).unwrap_or_default()
+    }
+
+    /// The clusters that the last view of the last frame has drawn, as instance and cluster, in order. Waits for the GPU.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn drawn_clusters(&self) -> Vec<[u32; 2]> {
+        let scene = &self.scene.as_ref().expect("a frame was drawn").0;
+        let read = |buffer: &wgpu::Buffer| -> Vec<u32> {
+            let copy = Late::new(&self.gpu, "read back for a test", buffer.size());
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(buffer, 0, &copy.buffer, 0, buffer.size());
+            self.gpu.queue.submit([encoder.finish()]);
+            copy.state.store(Late::RECORDED, Ordering::Release);
+            copy.map();
+            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            copy.take(bytemuck::pod_collect_to_vec).unwrap().unwrap()
+        };
+        let count = read(&scene.counters)[C_VISIBLE as usize] as usize;
+        let mut drawn: Vec<[u32; 2]> = read(&scene.visible_clusters).chunks_exact(2).take(count).map(|pair| [pair[0], pair[1]]).collect();
+        drawn.sort_unstable();
+        drawn
     }
 
     /// Two or three frames old. Never waits for the GPU.
@@ -1466,8 +1508,7 @@ impl PickSlot {
     }
 }
 
-/// Draws a colour of its own for every cluster over the layer, in any [`DebugView`] but `Lit`, until slot 4D
-/// fills `debug.wgsl`.
+/// Draws a color of its own for every cluster over the layer, for [`DebugView::Clusters`].
 struct Painter {
     pipeline: wgpu::RenderPipeline,
     layouts: Vec<wgpu::BindGroupLayout>,

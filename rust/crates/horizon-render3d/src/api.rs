@@ -291,7 +291,12 @@ pub struct View3D {
     pub covered: bool,
     pub settings: Settings3D,
     pub debug: DebugView,
+    /// Meshes are culled for the camera of the frame before this was turned on, and with what that one hid, while the image goes on
+    /// with `camera`. Grass, water and particles aren't held, they belong to `camera` as always.
     pub freeze_culling: bool,
+    /// Finds out how much culling leaves out of this view and why, for [`Stats3D::left_out`]. It costs a walk through the whole scene,
+    /// so it is off in a game. [`DebugView::Culling`] does it too.
+    pub count_culling: bool,
     /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
     /// their `user` word.
     pub outline: Option<[f32; 3]>,
@@ -310,6 +315,7 @@ impl Default for View3D {
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
+            count_culling: false,
             outline: None,
         }
     }
@@ -398,6 +404,9 @@ pub struct Settings3D {
     /// `None` takes what the device does best.
     pub hardware_raster: Option<HardwareRaster>,
     pub software_raster: Option<SoftwareRaster>,
+    /// Meshes outside of the view are left out. Off is for looking at what that saves, and in a large scene the lists get full.
+    pub view_culling: bool,
+    /// Meshes hidden behind others are left out.
     pub occlusion_culling: bool,
     pub gtao: bool,
     pub taa: bool,
@@ -461,6 +470,7 @@ impl Default for Settings3D {
             texture_budget_bytes: 512 << 20,
             hardware_raster: None,
             software_raster: None,
+            view_culling: true,
             occlusion_culling: true,
             gtao: true,
             taa: true,
@@ -555,19 +565,27 @@ impl Settings3D {
 pub enum DebugView {
     #[default]
     Lit,
+    /// Each cluster in a color of its own.
     Clusters,
+    /// The image as it is, and over it what culling has left out, in a color and a pattern for each reason.
+    Culling,
+    /// The edges of the triangles.
     Triangles,
+    /// The level of detail of each cluster.
     Lod,
+    /// How many triangles lie on a pixel.
     Overdraw,
     Normals,
     RoughnessMetallic,
+    /// All light on surfaces of the same grey.
     Lighting,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Lit,
         Self::Clusters,
+        Self::Culling,
         Self::Triangles,
         Self::Lod,
         Self::Overdraw,
@@ -581,6 +599,7 @@ impl DebugView {
         match self {
             Self::Lit => "lit",
             Self::Clusters => "clusters",
+            Self::Culling => "culling",
             Self::Triangles => "triangles",
             Self::Lod => "lod",
             Self::Overdraw => "overdraw",
@@ -592,6 +611,85 @@ impl DebugView {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|view| view.name() == name)
     }
+
+    /// Whether the image is lit as that of a game, with something laid over it or other surfaces in it. The others are drawn from the
+    /// surfaces alone, without the steps that need several frames.
+    pub fn is_lit(self) -> bool {
+        matches!(self, Self::Lit | Self::Culling | Self::Lighting)
+    }
+
+    /// What the colors of a view mean, in sRGB from 0 to 1, for whoever shows it to write beside it. Empty where they mean nothing
+    /// that can be listed.
+    pub fn legend(self) -> &'static [([f32; 3], &'static str)] {
+        match self {
+            Self::Lit | Self::Clusters | Self::Triangles | Self::Lighting => &[],
+            Self::Culling => &[
+                ([0.90, 0.62, 0.00], "Outside the view frustum (rising lines)"),
+                ([0.34, 0.71, 0.91], "Occluded, hidden behind something (falling lines)"),
+                ([0.80, 0.47, 0.65], "Backfacing, turned away (level lines)"),
+                ([0.94, 0.89, 0.26], "Smaller than a pixel (squares)"),
+            ],
+            Self::Lod => &[
+                ([0.99, 0.91, 0.14], "LOD 0, the mesh as it was made"),
+                ([0.63, 0.85, 0.22], "LOD 1"),
+                ([0.29, 0.76, 0.43], "LOD 2"),
+                ([0.12, 0.63, 0.53], "LOD 3"),
+                ([0.15, 0.50, 0.56], "LOD 4"),
+                ([0.21, 0.36, 0.55], "LOD 5"),
+                ([0.27, 0.20, 0.49], "LOD 6"),
+                ([0.40, 0.06, 0.45], "LOD 7 and coarser"),
+            ],
+            Self::Overdraw => &[
+                ([0.26, 0.04, 0.41], "1 triangle on the pixel"),
+                ([0.58, 0.15, 0.40], "2 triangles"),
+                ([0.87, 0.32, 0.23], "4 triangles"),
+                ([0.99, 0.65, 0.04], "8 triangles"),
+                ([0.99, 1.00, 0.64], "16 triangles or more"),
+            ],
+            Self::Normals => &[([1.0, 0.5, 0.5], "+X"), ([0.5, 1.0, 0.5], "+Y, up"), ([0.5, 0.5, 1.0], "+Z")],
+            Self::RoughnessMetallic => &[
+                ([0.0, 0.0, 0.0], "Smooth, no metal"),
+                ([0.0, 1.0, 0.0], "Rough"),
+                ([0.0, 0.0, 1.0], "Smooth metal"),
+                ([0.0, 1.0, 1.0], "Rough metal"),
+            ],
+        }
+    }
+}
+
+/// What became of the objects or the clusters of a view, by the first reason that culling found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CullingCounts {
+    pub drawn: u32,
+    pub outside: u32,
+    pub occluded: u32,
+    /// Turned away from the camera. Only clusters.
+    pub backfacing: u32,
+    /// Only clusters, and none with TAA, whose jitter reaches them.
+    pub too_small: u32,
+}
+
+impl CullingCounts {
+    pub fn tested(&self) -> u32 {
+        self.drawn + self.outside + self.occluded + self.backfacing + self.too_small
+    }
+}
+
+/// Everything that is there of a view, by what became of it. Of clusters, those of the level of detail that the view asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Culled3D {
+    pub objects: CullingCounts,
+    pub clusters: CullingCounts,
+    pub shadows: ShadowCulling,
+}
+
+/// What culling did for the pages of the shadow maps that were drawn in a frame, all of them together. Nothing in a frame that draws
+/// none, because the pages stay while nothing in them moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowCulling {
+    pub objects_drawn: u32,
+    pub clusters_tested: u32,
+    pub clusters_drawn: u32,
 }
 
 /// Of a frame two or three frames ago.
@@ -620,6 +718,8 @@ pub struct Stats3D {
     pub overflow: u32,
     pub hardware: HardwareRaster,
     pub software: SoftwareRaster,
+    /// Of the first view, while it has [`View3D::count_culling`] or shows [`DebugView::Culling`].
+    pub left_out: Option<Culled3D>,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
     /// What some of the steps consist of, such as `lighting: drawing`. It is in `gpu_ms` as well, so it isn't to be added to that.
@@ -641,6 +741,12 @@ pub struct Stats3D {
 }
 
 impl Stats3D {
+    /// Milliseconds of the GPU that culling for the camera takes, with the depth pyramid that it reads. Zero without timestamps.
+    pub fn culling_ms(&self) -> f32 {
+        let is_culling = |name: &str| ["reset arguments", "instance cull", "node cull", "cluster cull", "args after", "hzb"].iter().any(|start| name.starts_with(start));
+        self.gpu_ms.iter().filter(|(name, _)| is_culling(name)).map(|(_, ms)| ms).sum()
+    }
+
     /// What culling counted, with a name for each.
     pub fn culled(&self) -> [(&'static str, u32); 8] {
         [
@@ -675,6 +781,7 @@ impl Default for Stats3D {
             overflow: 0,
             hardware: HardwareRaster::VertexPulling,
             software: SoftwareRaster::Off,
+            left_out: None,
             gpu_ms: vec![],
             gpu_parts: vec![],
             light_counts: vec![],

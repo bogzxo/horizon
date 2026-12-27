@@ -438,7 +438,10 @@ impl Passes {
             Shade => self.material.shade(ctx),
             Motion => self.material.motion(ctx),
             Grass => self.grass.record(ctx),
-            Gtao => self.post.gtao(ctx),
+            Gtao => {
+                self.debug.surfaces(ctx);
+                self.post.gtao(ctx);
+            }
             Gi => self.gi.record(ctx),
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
@@ -480,7 +483,10 @@ impl Passes {
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
             ToneMap => self.post.tone_map(ctx),
-            Debug => self.debug.record(ctx),
+            Debug => {
+                self.cull.ask_why(ctx);
+                self.debug.record(ctx, self.cull.left_out());
+            }
             ReadBack => self.stream.read_back(ctx),
         }
     }
@@ -511,6 +517,7 @@ pub fn record(
 pub fn pass_table() -> Vec<&'static PassDesc> {
     [
         cull::PASSES,
+        cull::left_out::PASSES,
         raster::hardware::PASSES,
         raster::mesh::PASSES,
         raster::vertex::PASSES,

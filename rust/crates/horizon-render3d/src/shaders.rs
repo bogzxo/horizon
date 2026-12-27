@@ -67,8 +67,6 @@ pub const TONE_MAP: &str = include_str!("wgsl/tone_map.wgsl");
 pub const VOLUMES: &str = include_str!("wgsl/volumes.wgsl");
 pub const KEPT: &str = include_str!("wgsl/kept.wgsl");
 pub const GI: &str = include_str!("wgsl/gi.wgsl");
-pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
-pub const PROBE: &str = include_str!("wgsl/probe.wgsl");
 pub const REFLECT: &str = include_str!("wgsl/reflect.wgsl");
 /// Goes after `LIGHTING`.
 pub const CLEAR: &str = include_str!("wgsl/clear.wgsl");

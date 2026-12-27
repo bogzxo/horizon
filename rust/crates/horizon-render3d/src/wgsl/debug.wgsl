@@ -73,3 +73,24 @@ fn fs_wire(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let line = clamp(1.4 - edge, 0.0, 1.0) * mix(0.35, 0.9, clamp(area / 60.0, 0.0, 1.0));
     return vec4<f32>(mix(shade, vec3<f32>(0.62, 0.82, 1.0), line), 1.0);
 }
+
+/// How much coarser than the mesh itself each cluster is. The colors are those of `DebugView::legend`.
+@fragment
+fn fs_lod(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let seen = textureLoad(visibility, vec2<u32>(at.xy), 0).xy;
+    if seen.x == 0u { return vec4<f32>(0.11, 0.12, 0.14, 1.0); }
+    let item = visible_clusters[seen.x - 1u];
+    let data = cluster_data(item.cluster);
+    let t = triangle(item.cluster, data, seen.y);
+    let world = instances[item.instance].world;
+    let a = to_world(world, position(item.cluster, data, t.vertices.x));
+    let b = to_world(world, position(item.cluster, data, t.vertices.y));
+    let c = to_world(world, position(item.cluster, data, t.vertices.z));
+    let across = cross(b - a, c - a);
+    let up = abs(dot(across, normalize(vec3<f32>(0.4, 0.8, 0.45)))) / max(length(across), 1.0e-20);
+    var colors = array<vec3<f32>, 8>(
+        vec3<f32>(0.99, 0.91, 0.14), vec3<f32>(0.63, 0.85, 0.22), vec3<f32>(0.29, 0.76, 0.43), vec3<f32>(0.12, 0.63, 0.53),
+        vec3<f32>(0.15, 0.50, 0.56), vec3<f32>(0.21, 0.36, 0.55), vec3<f32>(0.27, 0.20, 0.49), vec3<f32>(0.40, 0.06, 0.45));
+    let level = min((headers[item.cluster].counts >> 16u) & 255u, 7u);
+    return vec4<f32>(colors[level] * (0.7 + 0.3 * up), 1.0);
+}

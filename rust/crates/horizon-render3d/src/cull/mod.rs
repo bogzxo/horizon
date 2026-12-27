@@ -18,14 +18,16 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use crate::at_once::at_once;
 use crate::capture::{both_sides, view_slots};
+use crate::cull::left_out::LeftOut;
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{ARGS, COMMON, CULL, DETAIL, HZB};
 use crate::view::{JITTER_FRAMES, is_jittered};
-use crate::{HardwareRaster, View3D};
+use crate::{DebugView, HardwareRaster, View3D};
 
+pub mod left_out;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
@@ -152,12 +154,17 @@ struct Stage {
 
 impl Stage {
     fn new(gpu: &Gpu, pass: &PassDesc, module: &wgpu::ShaderModule) -> Self {
+        Self::of(gpu, pass, pass.entry, module)
+    }
+
+    /// For a pass that has several entry points.
+    fn of(gpu: &Gpu, pass: &PassDesc, entry: &str, module: &wgpu::ShaderModule) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
         let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(pass.entry),
+            label: Some(entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module,
-            entry_point: Some(pass.entry),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
@@ -224,6 +231,8 @@ pub struct Cull {
     stages: Vec<Stage>,
     /// `cs_cluster_cull` for the faces of a cube.
     both_sides: Late<Stage>,
+    /// Made when somebody first wants to see what isn't drawn.
+    left_out: Late<Box<LeftOut>>,
     /// Every [`GpuCullParams`] a frame needs, `stride` bytes apart. Written once.
     params: wgpu::Buffer,
     /// The same for each argument step, first for vertex pulling and then for mesh shaders.
@@ -323,6 +332,7 @@ impl Cull {
         Self {
             stages,
             both_sides: Late::default(),
+            left_out: Late::default(),
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
             args_params: parameters(gpu, "argument steps", stride, &steps),
             still_params: parameters(gpu, "steps of a still camera", stride, &still),
@@ -401,8 +411,8 @@ impl Cull {
                 gpu,
                 0,
                 &[
-                    (0, targets.uniform.as_entire_binding()),
-                    (1, BindingResource::TextureView(&targets.hzb.view)),
+                    (0, targets.frozen.as_ref().map_or(&targets.uniform, |frozen| &frozen.uniform).as_entire_binding()),
+                    (1, BindingResource::TextureView(&targets.frozen.as_ref().map_or(&targets.hzb, |frozen| &frozen.hzb).view)),
                     (2, one::<GpuCullParams>(&self.params)),
                 ],
             ),
@@ -502,6 +512,7 @@ impl Cull {
     /// The pipeline for the faces of a cube, ahead of the first of them if the scene begins with some.
     pub fn make_captures(&mut self, gpu: &Gpu, needed: bool) {
         self.both_sides.prepare(needed, || for_faces(gpu));
+        self.left_out.prepare(false, || Box::new(LeftOut::new(gpu)));
     }
 
     /// Whether the faces of a cube can be drawn. If not, what they need is made beside the picture.
@@ -510,7 +521,29 @@ impl Cull {
     }
 
     pub fn is_making(&self) -> bool {
-        self.both_sides.is_making()
+        self.both_sides.is_making() || self.left_out.is_making()
+    }
+
+    /// Finds out what this view leaves out, if somebody wants to see it or to know how much it is.
+    pub fn ask_why(&mut self, ctx: &mut FrameContext<'_>) {
+        if ctx.targets.capture {
+            return;
+        }
+        if ctx.view.debug != DebugView::Culling && !ctx.view.count_culling {
+            if let (0, Some(left_out)) = (ctx.view_index, self.left_out.made_mut()) {
+                left_out.forget();
+            }
+            return;
+        }
+        self.refresh(ctx);
+        let Some(left_out) = self.left_out.get(ctx.gpu, |gpu| Box::new(LeftOut::new(gpu))) else { return };
+        let view = self.views[ctx.view_index].as_ref().expect("refresh has made them");
+        left_out.record(ctx, &view.view, self.stride);
+    }
+
+    /// The lists of the last view that [`ask_why`](Self::ask_why) was called for.
+    pub fn left_out(&self) -> Option<&LeftOut> {
+        self.left_out.made().map(|left_out| &**left_out)
     }
 
     pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {

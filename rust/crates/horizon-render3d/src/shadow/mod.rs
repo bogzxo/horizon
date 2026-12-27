@@ -885,6 +885,7 @@ impl Shadow {
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
         }
         ctx.scene.shadow_news.tell(ctx.frame, self.resting, everything);
+        ctx.scene.shadow_news.counters = self.kit.as_ref().filter(|_| !self.resting).map(|kit| kit.pool.counters.clone());
         if self.resting {
             self.rest(ctx);
             return;

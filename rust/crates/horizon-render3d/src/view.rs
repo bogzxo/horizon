@@ -4,7 +4,7 @@ use bytemuck::Zeroable;
 use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO, VIEW_TRAVEL_SHIFT};
 
-use crate::{Camera, DebugView, Projection3D, View3D};
+use crate::{Camera, Projection3D, View3D};
 
 /// How far an orthographic view reaches. A perspective one has no end.
 pub const ORTHO_FAR: f32 = 10_000.0;
@@ -34,7 +34,7 @@ pub const JITTER_FRAMES: u32 = 8;
 
 /// Only TAA makes a still image of the jitter, and what the views for debugging draw doesn't go through it.
 pub fn is_jittered(view: &View3D) -> bool {
-    view.settings.taa && view.debug == DebugView::Lit
+    view.settings.taa && view.debug.is_lit()
 }
 
 /// The size of the HZB's base level and its number of levels: half the screen, rounded up to a power of
@@ -100,6 +100,47 @@ pub fn planes(camera: &Camera, [width, height]: [u32; 2]) -> [[f32; 4]; 5] {
     [left, right, bottom, top, (Vec3::NEG_Z, -camera.near)].map(turn)
 }
 
+/// Planes that have everything inside.
+const NO_PLANES: [[f32; 4]; 5] = [[0.0, 0.0, 0.0, 1.0]; 5];
+
+/// A view for culling to stay with, from the last one that was drawn. What an instance does in it is asked of the same picture
+/// in both passes, so it was where it is.
+///
+/// A cluster that was small for the camera then may be as large as the screen for the one that looks at it now, which the
+/// compute rasteriser can't draw. So only bricks go there, which nothing else can draw.
+pub fn frozen(last: &GpuView) -> GpuView {
+    let [x, y, ..] = last.jitter;
+    GpuView {
+        prev_view_proj: last.view_proj,
+        prev_camera_pos: last.camera_pos,
+        jitter: [x, y, x, y],
+        flags: last.flags & ((1 << VIEW_TRAVEL_SHIFT) - 1) | VIEW_HZB_VALID,
+        sw_max_px: only_bricks(last.sw_max_px),
+        ..*last
+    }
+}
+
+/// `GpuView::sw_max_px` with which the compute rasteriser gets bricks and nothing else.
+pub fn only_bricks(sw_max_px: f32) -> f32 {
+    sw_max_px.min(1.0e-6)
+}
+
+/// The view that culling goes by in a frame `now` while it is `frozen`: what it asks of the scene is of this frame.
+pub fn frozen_now(frozen: &GpuView, now: &GpuView) -> GpuView {
+    GpuView {
+        planes: if now.planes == NO_PLANES { NO_PLANES } else { frozen.planes },
+        flags: frozen.flags & !VIEW_NO_OCCLUSION | now.flags & VIEW_NO_OCCLUSION,
+        detail: [frozen.detail[0], now.detail[1], now.detail[2], now.detail[3]],
+        frame: now.frame,
+        instance_count: now.instance_count,
+        page_capacity: now.page_capacity,
+        wind: now.wind,
+        wind_before: now.wind_before,
+        glow: now.glow,
+        ..*frozen
+    }
+}
+
 /// What the error of cubes counts beside that of triangles, see detail.wgsl. `error_px` is what a view allows, `most` how large cubes
 /// may be in pixels and `least` how large they may always be, both 0 for no such wish. `most` goes first. The shaders
 /// have a lower limit.
@@ -150,7 +191,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         near: view.camera.near,
         prev_camera_pos: previous.position.into(),
         lod_scale: lod_scale(&view.camera, inputs.size[1], view.settings.threshold_px),
-        planes: planes(&view.camera, inputs.size),
+        planes: if view.settings.view_culling { planes(&view.camera, inputs.size) } else { NO_PLANES },
         viewport: [width, height, 1.0 / width, 1.0 / height],
         jitter: [inputs.jitter.x, inputs.jitter.y, inputs.previous_jitter.x, inputs.previous_jitter.y],
         hzb_size,

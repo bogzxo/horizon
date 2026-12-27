@@ -1,0 +1,185 @@
+//! Each view shows something of its own, a frozen view keeps what it has culled, and culling takes nothing out of the image.
+
+use glam::{Quat, Vec3};
+
+use crate::light::tests::looking;
+use crate::raster::hardware::rig::Rig;
+use crate::same_picture::{FRAMES, Shown, apart, room};
+use crate::{CullingCounts, DebugView, RenderWorld3D};
+
+const BEHIND: u32 = 40;
+const BELOW: u32 = 30;
+
+/// The room of same_picture.rs with balls behind the camera and others under the floor, which nobody sees.
+fn crowded(rig: &Rig) -> RenderWorld3D {
+    let mut world = room(rig, true, true);
+    for i in 0..BEHIND + BELOW {
+        let (column, row) = ((i % 8) as f32 - 3.5, (i / 8) as f32);
+        let at = if i < BEHIND { Vec3::new(column * 1.5, 1.0, 14.0 + row * 1.5) } else { Vec3::new(column * 0.5, -4.0, -3.0 - row * 0.3) };
+        let mut ball = world.instances[0];
+        (ball.world, ball.max_scale) = crate::view::instance_rows(at, Quat::IDENTITY, Vec3::splat(0.3));
+        (ball.prev_world, ball.entity) = (ball.world, 1000 + i);
+        world.instances.push(ball);
+    }
+    world
+}
+
+/// The colors in the shaders are those that the legend names.
+#[test]
+fn the_legend_has_the_colors_of_the_shaders() {
+    let sources = [include_str!("../wgsl/debug.wgsl"), include_str!("views.wgsl"), include_str!("listed.wgsl")].concat();
+    for view in [DebugView::Culling, DebugView::Lod, DebugView::Overdraw] {
+        for ([r, g, b], words) in view.legend() {
+            let color = format!("vec3<f32>({r:.2}, {g:.2}, {b:.2})");
+            assert!(sources.contains(&color), "{view:?} has no {color} for \"{words}\"");
+        }
+    }
+}
+
+/// An entry of a menu that draws what another one draws would lie about what it shows.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn every_view_shows_something_of_its_own() {
+    Rig::each(module_path!(), "every_view_shows_something_of_its_own", |rig| {
+        let mut shown = Shown::new(&rig, crowded(&rig));
+        shown.draw(&rig, FRAMES);
+        let images = DebugView::ALL.map(|view| {
+            shown.world.views[0].debug = view;
+            shown.draw(&rig, FRAMES);
+            shown.picture(&rig)
+        });
+        let mut alike = vec![];
+        for (at, view) in DebugView::ALL.into_iter().enumerate() {
+            for (before, other) in DebugView::ALL.into_iter().enumerate().take(at) {
+                let [mean, share] = apart(&images[at], &images[before]);
+                println!("{} {view:?} and {other:?}: {mean:.2} of 255 apart, {share:.1} % of the pixels", rig.name);
+                // Most of the image is as always while one looks at what was culled.
+                let least = if [view, other] == [DebugView::Culling, DebugView::Lit] { 0.5 } else { 20.0 };
+                if share < least {
+                    alike.push(format!("{view:?} and {other:?}: {share} %"));
+                }
+            }
+        }
+        assert!(alike.is_empty(), "{}: {alike:?}", rig.name);
+        // The floor looks up, and nothing in the room is more than what it is made of.
+        let image = |view| &images[DebugView::ALL.iter().position(|other| *other == view).unwrap()];
+        let up = image(DebugView::Normals).iter().filter(|[r, g, b]| (r - 512).abs() < 12 && *g > 1000 && (b - 512).abs() < 12).count();
+        assert!(up > 10_000, "{}: {up} pixels look up", rig.name);
+        assert!(image(DebugView::RoughnessMetallic).iter().filter(|[r, ..]| *r == 0).count() > 100_000);
+        let gold = image(DebugView::RoughnessMetallic).iter().filter(|[_, _, metallic]| *metallic > 1000).count();
+        assert!(gold > 1_000, "{}: {gold} pixels of metal", rig.name);
+        // Light has the color of the lamps, but the lacquer of the ball isn't red any more.
+        let red = |view| image(view).iter().filter(|[r, g, b]| *r > 3 * g.max(b) && *r > 100).count();
+        println!("{}: {} red pixels, and {} with the lighting only", rig.name, red(DebugView::Lit), red(DebugView::Lighting));
+        assert!(red(DebugView::Lighting) * 2 < red(DebugView::Lit));
+    });
+}
+
+/// What is drawn while culling is frozen is what was drawn before, wherever the camera goes, and not after it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_frozen_view_keeps_its_clusters_while_the_camera_moves() {
+    Rig::each(module_path!(), "a_frozen_view_keeps_its_clusters_while_the_camera_moves", |rig| {
+        let mut shown = Shown::new(&rig, crowded(&rig));
+        shown.draw(&rig, FRAMES);
+        let (before, open) = (shown.picture(&rig), shown.render.drawn_clusters());
+        shown.world.views[0].freeze_culling = true;
+        shown.draw(&rig, FRAMES);
+        let (held, image) = (shown.render.drawn_clusters(), shown.picture(&rig));
+        println!("{}: {} clusters, {} once it is frozen", rig.name, open.len(), held.len());
+        assert!(held.len() * 10 > open.len() * 9 && held.len() * 10 < open.len() * 11, "it goes by the same view");
+        // From where it was frozen only the edges of the view are new, which lie on those of the image.
+        let [width, height] = shown.world.views[0].extent.map(|v| v as usize);
+        let inside = |image: &[[i32; 3]]| -> Vec<[i32; 3]> {
+            (4..height - 4).flat_map(|y| image[y * width + 4..(y + 1) * width - 4].to_vec()).collect()
+        };
+        let [mean, share] = apart(&inside(&before), &inside(&image));
+        println!("{}: {mean:.3} of 255 apart, {share:.2} % of the pixels", rig.name);
+        assert!(share < 0.5, "{}: freezing changes what one sees by {share} % of the pixels", rig.name);
+
+        for (eye, at) in [
+            (Vec3::new(4.0, 3.0, 5.0), Vec3::new(0.0, 1.0, -2.0)),
+            (Vec3::new(0.0, 9.0, 18.0), Vec3::new(0.0, 0.0, 0.0)),
+            (Vec3::new(0.0, 2.0, 9.0), Vec3::new(0.0, 1.0, 20.0)),
+            (Vec3::new(1.0, 2.4, -1.0), Vec3::new(1.0, 1.0, -8.0)),
+        ] {
+            shown.world.views[0].camera = looking(eye, at);
+            for frame in 0..3 {
+                shown.draw(&rig, 1);
+                assert_eq!(shown.render.drawn_clusters(), held, "{} from {eye}, frame {frame}", rig.name);
+                shown.world.views[0].previous = shown.world.views[0].camera;
+            }
+            assert!(apart(&image, &shown.picture(&rig))[1] > 10.0, "{}: the image goes on with the camera", rig.name);
+        }
+        shown.world.views[0].freeze_culling = false;
+        shown.draw(&rig, 3);
+        assert_ne!(shown.render.drawn_clusters(), held);
+    });
+}
+
+/// The counts know everything that is there and why it isn't drawn, and nobody counts when nobody asks.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn culling_counts_what_it_leaves_out() {
+    Rig::each(module_path!(), "culling_counts_what_it_leaves_out", |rig| {
+        let mut shown = Shown::new(&rig, crowded(&rig));
+        shown.draw(&rig, FRAMES);
+        assert_eq!(shown.render.stats().left_out, None);
+        shown.world.views[0].count_culling = true;
+        shown.draw(&rig, FRAMES);
+        let left_out = shown.render.stats().left_out.expect("it was asked for");
+        println!("{}: {left_out:?}", rig.name);
+        let objects = left_out.objects;
+        assert_eq!(objects.tested() as usize, shown.world.instances.len());
+        assert!((BEHIND..BEHIND + 5).contains(&objects.outside), "those behind the camera: {objects:?}");
+        assert!(objects.occluded >= BELOW, "those under the floor: {objects:?}");
+        assert_eq!((objects.backfacing, objects.too_small), (0, 0));
+        let drawn = shown.render.drawn_clusters().len() as u32;
+        let CullingCounts { backfacing, occluded, outside, .. } = left_out.clusters;
+        assert!(left_out.clusters.drawn.abs_diff(drawn) * 10 <= drawn, "{drawn} are drawn, and {} should be", left_out.clusters.drawn);
+        assert!(backfacing > 0 && occluded > 0 && outside > 0);
+
+        shown.world.views[0].count_culling = false;
+        shown.draw(&rig, 1);
+        assert_eq!(shown.render.stats().left_out, None);
+    });
+}
+
+/// With each way of culling turned off, a camera that walks and turns sees what it always sees.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn culling_takes_nothing_out_of_the_image() {
+    const STEPS: u32 = 24;
+    Rig::each(module_path!(), "culling_takes_nothing_out_of_the_image", |rig| {
+        let film = |culls: [bool; 2]| {
+            let mut shown = Shown::new(&rig, crowded(&rig));
+            let settings = &mut shown.world.views[0].settings;
+            (settings.view_culling, settings.occlusion_culling) = (culls[0], culls[1]);
+            shown.draw(&rig, FRAMES);
+            let mut images = vec![];
+            for step in 1..=STEPS {
+                let part = step as f32 / STEPS as f32;
+                let view = &mut shown.world.views[0];
+                view.previous = view.camera;
+                view.camera = looking(Vec3::new(1.0 - 3.0 * part, 2.4, 6.5 - 4.0 * part), Vec3::new(4.0 * part, 1.0, -2.0));
+                shown.draw(&rig, 1);
+                if step % 4 == 0 {
+                    images.push(shown.picture(&rig));
+                }
+            }
+            (images, shown.render.drawn_clusters().len())
+        };
+        let (usual, drawn) = film([true; 2]);
+        let (again, _) = film([true; 2]);
+        for culls in [[false, true], [true, false], [false, false]] {
+            let (images, all) = film(culls);
+            println!("{} {culls:?}: {all} clusters for {drawn}", rig.name);
+            assert!(all > drawn, "{}: without {culls:?} more is drawn", rig.name);
+            for (at, image) in images.iter().enumerate() {
+                let [noise, found] = [&again[at], image].map(|other| apart(&usual[at], other));
+                println!("{} {culls:?}, image {at}: {found:?}, and {noise:?} between two of the same", rig.name);
+                assert!(found[0] <= noise[0] + 0.02 && found[1] <= noise[1] + 0.05, "{} {culls:?}, image {at}: {found:?}", rig.name);
+            }
+        }
+    });
+}

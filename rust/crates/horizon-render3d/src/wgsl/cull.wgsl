@@ -170,6 +170,16 @@ const DROP = 0xffffffffu;
 /// Set by `capture::both_sides`, for a point that may stand inside something. It sees no figures: they move all the time, and
 /// what it sees is kept.
 const BOTH_SIDES = false;
+/// Set by `cull::left_out`, which goes through the scene once more to see what was left out and why. Nothing is left out there but
+/// other levels of detail, and `left_out.wgsl` takes the place of `cs_cluster_cull`.
+const LEFT_OUT = false;
+
+/// Why something isn't drawn, in the order of `CullingCounts`.
+const WHY_DRAWN = 0u; const WHY_OUTSIDE = 1u; const WHY_HIDDEN = 2u; const WHY_AWAY = 3u; const WHY_SMALL = 4u;
+/// Counters of `left_out.wgsl`: one for each of these, of instances and of clusters.
+const C_WHY_INSTANCES = 48u; const C_WHY_CLUSTERS = 53u;
+/// The first pass has nothing to compare with but the last frame, and the second one asks again. This asks the finished depth.
+fn is_behind(now: WorldBox) -> bool { return occluded(steady(project_box(now, view.view_proj), view.jitter.xy)); }
 
 // Reading. For DX12, naga turns atomicLoad() on a buffer into an atomic "or" with 0, so invocations that read
 // the same word wait for each other too. One of them therefore reads what all of a workgroup want to know.
@@ -229,6 +239,10 @@ fn judge_instance(instance: u32) -> u32 {
     if steps_aside(instance) { return DROP; }
     let room = room_of(instance, meshes[mesh].bounds_center, meshes[mesh].half_extent, meshes[mesh].flags);
     let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
+    if LEFT_OUT {
+        atomicAdd(&counters[C_WHY_INSTANCES + select(WHY_OUTSIDE, select(WHY_DRAWN, WHY_HIDDEN, is_behind(box)), in_frustum(box))], 1u);
+        return SEEN;
+    }
     if !in_frustum(box) { return DROP; }
     if !is_occluded(instance, room.center, room.extent, box) { return SEEN; }
     return select(DROP, LATER, params.pass_index == 0u);
@@ -279,6 +293,7 @@ fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
                    instances[instance].max_scale, error_scale(instance), falloff(instance)) {
         return DROP;
     }
+    if LEFT_OUT { return select(CLUSTERS_NOW, NODES_NOW, (node.child >> 31u) == 0u); }
     let room = room_of(instance, node.center, node.half_extent, meshes[instances[instance].mesh].flags);
     let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
@@ -394,6 +409,22 @@ fn faces_away(c: GpuClusterHeader, world: mat3x4<f32>, scale: f32) -> bool {
     return dot(center, normalize(cone.xyz)) >= (cone.w + 1e-4) * reach + c.cull_radius + moved;
 }
 
+fn is_masked(c: GpuClusterHeader, instance: u32) -> bool {
+    return ((c.layout_bits >> 8u) & 1u) != 0u || (instances[instance].flags & INSTANCE_FORCE_MASKED) != 0u;
+}
+/// Whether all that a cluster shows are backs which nobody draws. `room` is where its triangles may be.
+fn shows_its_back(c: GpuClusterHeader, instance: u32, room: Room) -> bool {
+    let is_stiff = instances[instance].pose == 0u && all(room.extent == c.half_extent);
+    return !is_masked(c, instance) && !BOTH_SIDES && (instances[instance].flags & INSTANCE_NO_CONE) == 0u && is_stiff
+        && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, instances[instance].world, instances[instance].max_scale);
+}
+/// No pixel centre inside the rectangle: nothing this cluster has can be sampled. The jitter moves the centres all over their
+/// pixels within a few frames, and then one of them does meet it.
+fn meets_no_pixel(screen: ScreenBox) -> bool {
+    return !screen.crosses_near && all(view.jitter.xy == vec2<f32>(0.0))
+        && any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5));
+}
+
 /// How much larger than other clusters those of leaves without holes may be for the compute rasteriser, and the most
 /// its numbers allow, which is `software::MAX_CLUSTER_PX`.
 const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
@@ -471,19 +502,15 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
 
     let flags = instances[instance].flags;
     let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
-    let is_stiff = instances[instance].pose == 0u && all(room.extent == c.half_extent);
     let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
-    let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && is_stiff && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if shows_its_back(c, instance, room) { return DROP; }
 
+    let masked = is_masked(c, instance);
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
+    if meets_no_pixel(screen) { return DROP; }
     if !screen.crosses_near {
-        // No pixel centre inside the rectangle: nothing this cluster has can be sampled. The jitter moves the centres
-        // all over their pixels within a few frames, and then one of them does meet it.
-        if all(view.jitter.xy == vec2<f32>(0.0)) &&
-            any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
         let size = screen.hi - screen.lo;
         // Leaves that show both sides and have no holes don't need a pixel shader. The hardware has one for all of the
         // masked bin, so for them the compute rasteriser pays up to a larger size.
