@@ -1172,7 +1172,7 @@ mod tests {
             // The program goes on for half a minute if nobody ends it. How long Windows needs to end one depends on what
             // else it has to do.
             assert!(took < Duration::from_secs(15), "{took:?}");
-            assert!(server.child.lock().unwrap().is_none());
+            assert!(server.shared.child().is_none());
             assert!(!server.is_running());
             // A second time there is nothing left to wait for
             let again = Instant::now();

@@ -68,6 +68,9 @@ pub struct Hello {
     pub version: String,
     /// The tools that can be called there, by name.
     pub tools: Vec<String>,
+    /// What whoever works there should know before they begin.
+    #[serde(default)]
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,7 +328,7 @@ mod tests {
 
     impl Answers for Echo {
         fn hello(&self, _ticket: Option<&str>, folder: &Path) -> Hello {
-            Hello { open: folder == self.0, game: true, version: "1".to_owned(), tools: vec!["echo".to_owned()] }
+            Hello { open: folder == self.0, game: true, version: "1".to_owned(), tools: vec!["echo".to_owned()], about: String::new() }
         }
 
         fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer {

@@ -1,6 +1,7 @@
 //! The files of a project as text: which there are, what stands in them and what they declare.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
@@ -214,6 +215,65 @@ pub fn numbered(text: &str, from: usize, lines: usize) -> String {
     out.trim_end_matches('\n').to_owned()
 }
 
+/// How many lines a text file has, none for one that is too large or isn't text.
+fn lines_of(path: &Path) -> Option<usize> {
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MOST_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; 1_024];
+    let begin = file.read(&mut bytes).ok()?;
+    bytes.truncate(begin);
+    if bytes.contains(&0) {
+        return None;
+    }
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).count())
+}
+
+/// What somebody should know of a project before they ask for anything: its files with how many lines they have, or only how
+/// many of a kind lie in each folder where there are more than `most` characters have room for.
+#[must_use]
+pub fn overview(root: &Path, most: usize) -> String {
+    let files = below(root);
+    // A name is put into a sentence of ours, so it is no more than a name.
+    let plain = |path: &Path| -> String {
+        path.components().map(|part| part.as_os_str().to_string_lossy().chars().filter(|it| !it.is_control()).take(80).collect::<String>()).collect::<Vec<_>>().join("/")
+    };
+    let kind_of = |path: &Path| path.extension().map_or_else(|| "without an ending".to_owned(), |it| plain(Path::new(it)).to_ascii_lowercase());
+    // By folder: the files by name, and how many of each kind.
+    type Folder = (Vec<String>, BTreeMap<String, usize>);
+    let write = |by_name: bool, depth: usize| -> String {
+        let mut folders: BTreeMap<String, Folder> = BTreeMap::new();
+        for path in &files {
+            let own = path.strip_prefix(root).unwrap_or(path);
+            let parent: PathBuf = own.parent().unwrap_or(Path::new("")).components().take(depth).collect();
+            let (names, kinds) = folders.entry(plain(&parent)).or_default();
+            match own.file_name().zip(by_name.then(|| lines_of(path)).flatten()) {
+                Some((name, lines)) => names.push(format!("{} {lines}", plain(Path::new(name)))),
+                None => *kinds.entry(kind_of(own)).or_default() += 1,
+            }
+        }
+        let line = |(folder, (mut names, kinds)): (String, Folder)| {
+            names.extend(kinds.into_iter().map(|(kind, count)| if kind.contains(' ') { format!("{count} {kind}") } else { format!("{count} .{kind}") }));
+            format!("{}: {}", if folder.is_empty() { "." } else { &folder }, names.join(", "))
+        };
+        folders.into_iter().map(line).collect::<Vec<_>>().join("\n")
+    };
+    if files.is_empty() {
+        return "The project has no files yet.".to_owned();
+    }
+    if files.len() <= 300 {
+        let whole = write(true, usize::MAX);
+        if whole.len() <= most {
+            return format!("The files of this project, by folder, those with text with their number of lines:\n{whole}");
+        }
+    }
+    let shorter = [usize::MAX, 3, 2, 1, 0].into_iter().map(|depth| write(false, depth)).find(|it| it.len() <= most);
+    let shorter = shorter.unwrap_or_else(|| format!("{} files", files.len()));
+    format!("How many files of which kind this project has, by folder. outline shows what is in them:\n{shorter}")
+}
+
 /// What is in a folder, folders first.
 pub fn listed(folder: &Path, shown: &str) -> String {
     let mut found: Vec<(bool, String)> = Vec::new();
@@ -238,6 +298,31 @@ pub fn listed(folder: &Path, shown: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overview_has_the_files_with_their_lines_or_how_many_there_are() {
+        let here = tempfile::tempdir().expect("a folder");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = here.path().join(name);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+            std::fs::write(path, bytes).expect("written");
+        };
+        assert_eq!(overview(here.path(), 1_000), "The project has no files yet.");
+        write("project.hor", b"project {\n    name: \"A\",\n}\n");
+        write("scripts/Gate.hor", b"namespace A;\r\n\r\nbehaviour Gate {}\r\n");
+        write("scripts/deep/Door.hor", b"one line");
+        write("images/a.png", b"\x89PNG\0\0");
+        write("images/b.png", b"\x89PNG\0\0");
+        let whole = overview(here.path(), 1_000);
+        let (_, lines) = whole.split_once('\n').expect("what it is, then the files");
+        assert_eq!(lines, ".: project.hor 3\nimages: 2 .png\nscripts: Gate.hor 3\nscripts/deep: Door.hor 1");
+        let (_, short) = {
+            let short = overview(here.path(), 60);
+            short.split_once('\n').map(|(a, b)| (a.to_owned(), b.to_owned())).expect("what it is, then the folders")
+        };
+        assert_eq!(short, ".: 1 .hor\nimages: 2 .png\nscripts: 2 .hor");
+        assert!(overview(here.path(), 3).ends_with("5 files"));
+    }
 
     #[test]
     fn made_and_ignored_files_are_no_part_of_the_project() {
