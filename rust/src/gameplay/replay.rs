@@ -7,7 +7,7 @@
 
 use glam::Vec2;
 use hidl_compiler::gameplay::Lifecycle;
-use hidl_runtime::vm::LineCount;
+use hidl_runtime::vm::{LineCount, Reach};
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, Transform3D, World};
 
@@ -270,7 +270,7 @@ impl GameplayHost {
         done
     }
 
-    /// Does `run` without anybody hearing of it: nothing is recorded, saved, printed or played, no debugger stops in it, and
+    /// Does `run` without anybody hearing of it: nothing is recorded, saved, printed, played or sent, no debugger stops in it, and
     /// no controller shakes. What was asked for before stays asked for.
     pub(super) fn unheard<T>(&mut self, world: &mut World, run: impl FnOnce(&mut Self, &mut World) -> T) -> T {
         let output = self.take_output();
@@ -289,7 +289,9 @@ impl GameplayHost {
         // Each line was counted when it ran the first time.
         let counts = self.vm_mut().hold_counters();
         let recording = std::mem::replace(&mut self.recording, false);
+        let reach = self.vm_mut().set_reach(Reach::Machine);
         let done = self.quietly(|host| run(host, world));
+        self.vm_mut().set_reach(reach);
         self.recording = recording;
         self.vm_mut().go_on_counting(counts);
         world.take_passes();
