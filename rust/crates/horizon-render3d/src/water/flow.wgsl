@@ -154,6 +154,7 @@ fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     var patches = 0.0;
     var holes = 0.0;
     var evens = 0.0;
+    var bubbles = 0.0;
     for (var i = 0u; i < 2u; i++) {
         let at = fract(w.drifts.x + 0.5 * f32(i));
         let share = 1.0 - abs(2.0 * at - 1.0);
@@ -161,6 +162,7 @@ fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
         let with_it = vec2<f32>((r.gone - carried * (at - 0.5) * PERIOD) * 0.8, r.aside);
         patches += foam_at(w, with_it, 2.7, jump, wide) * share;
         holes += (foam_at(w, turned(with_it, TURN_1), 1.15, jump.yx, wide) + 0.6 * foam_at(w, turned(with_it, TURN_2), 0.41, jump, wide)) * share;
+        bubbles += foam_at(w, turned(with_it, TURN_1), 0.17, jump, wide) * share;
         evens += share * share;
     }
     let even = 1.0 / sqrt(evens);
@@ -173,7 +175,12 @@ fn white_at(w: Water, r: Reach, p: vec3<f32>, wide: f32) -> f32 {
     // 1 on the threads of a net and 0 in the middle of its holes, or 1 in the middle of a fleck. Each value comes about as often as another.
     let thread = 1.0 - tanh(abs(holes) * even * 2.1);
     let fleck = 0.5 + 0.5 * tanh(holes * even * 2.2);
-    let torn = smoothstep(-0.13, 0.13, mix(thread, fleck, 0.7 * few) - (1.0 - covered)) * smoothstep(0.02, 0.12, covered);
+    // Foam is thickest inside and thins out to a film of bubbles at its rim, where the smallest pattern tears it once more. Dense foam
+    // has no rim, and stays whole.
+    let inside = mix(thread, fleck, 0.7 * few) - (1.0 - covered);
+    let rim = inside + 0.3 * clamp(bubbles * even, -1.0, 1.0) * (1.0 - smoothstep(0.15, 0.7, abs(inside)));
+    let whole = covered * covered;
+    let torn = smoothstep(mix(-0.1, -0.4, whole), mix(0.5, 0.14, whole), rim) * smoothstep(0.02, 0.12, covered);
     // From afar one sees no holes, but how much there is.
     return mix(torn, covered * covered, smoothstep(0.08, 0.4, wide));
 }
