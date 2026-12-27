@@ -2325,7 +2325,12 @@ fn the_lit_image_has_the_shadows() {
         let scene = Rays::new(&world);
         let dark_sun = GpuEnvironment { sun_color: [0.0; 3], ..world.environment };
         // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_tile_bits`.
-        for (light, around) in [(NONE, 0), (0, 0), (1, 0), (2, 0), (0, 31)] {
+        let each = [(NONE, 0), (0, 0), (1, 0), (2, 0), (0, 31)];
+        // First what the pages say alone, which has to be right everywhere. With GTAO a lamp is also dark outside of the cone that is open
+        // at a pixel, `cone_shadow` in trial.rs. That is one cone for all that is around, and under the edge of the table light that comes
+        // in flat from the side lies outside of it.
+        for (gtao, (light, around)) in [false, true].into_iter().flat_map(|gtao| each.map(|one| (gtao, one))) {
+            stage.world.views[0].settings.gtao = gtao;
             let lamp = world.lights.get(light as usize);
             let tiny = lamp.map(|l| GpuLight { color: [0.0; 3], range: 0.05, ..*l });
             stage.world.lights = tiny.into_iter().cycle().take(around).collect();
@@ -2335,7 +2340,8 @@ fn the_lit_image_has_the_shadows() {
             stage.settle(&rig);
             let shot = stage.shoot(&rig);
             let mut random = Random(31);
-            let (mut counts, mut wrong) = ([0; 2], 0);
+            // Those that should be dark, and those that should be lit.
+            let (mut counts, mut wrong) = ([0; 2], [0; 2]);
             // Until there are enough of both.
             for _ in 0..400_000 {
                 let pixel = [1918.0, 1078.0].map(|side| 1 + (random.unit() * side) as u32);
@@ -2362,16 +2368,17 @@ fn the_lit_image_has_the_shadows() {
                 let arrives = shot.hdr[(pixel[1] * 1920 + pixel[0]) as usize].max_element();
                 // At the end of a lamp's range very little arrives, and in a shadow nothing at all.
                 if (arrives > 0.0) != lit {
-                    wrong += 1;
-                    if wrong < 6 {
+                    wrong[usize::from(lit)] += 1;
+                    if wrong[usize::from(lit)] < 6 {
                         println!("    {pixel:?} {position:?} should be lit: {lit}, and has {arrives} cd/m²");
                     }
                 }
             }
-            let which = format!("{}, light {light:x} with {around} around it", rig.name);
-            println!("{which}: {} dark and {} lit pixels, {wrong} wrong", counts[0], counts[1]);
+            let which = format!("{}, light {light:x} with {around} around it{}", rig.name, if gtao { " and GTAO" } else { "" });
+            println!("{which}: {} dark and {} lit pixels, {wrong:?} wrong", counts[0], counts[1]);
             assert!(counts[0] >= 1_000 && counts[1] >= 1_000, "{counts:?}");
-            assert_eq!(wrong, 0, "{which}");
+            assert_eq!(wrong[0], 0, "{which}: light where there should be none");
+            assert!(wrong[1] <= if gtao { 5 } else { 0 }, "{which}: {wrong:?}");
         }
 
         // All of it at once, for people to look at.
