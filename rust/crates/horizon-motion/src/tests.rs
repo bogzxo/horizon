@@ -6,8 +6,8 @@ use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, tur
 
 use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
 use crate::{
-    ByHand, Carry, Doubt, MappedBy, Mapping, MappingState, Motion, MotionError, Way, at_rest, carry_over, hang_together, known_by_place,
-    mirrored, read,
+    ByHand, Came, Carry, Doubt, MappedBy, Mapping, MappingState, Motion, MotionError, Way, at_rest, carry_over, hang_together,
+    known_by_place, mirrored, moved_bones, read,
 };
 
 /// Numbers that look like chance and are the same in every run.
@@ -1490,6 +1490,46 @@ fn a_face_with_other_axes_and_of_another_size_moves_the_same() {
     other.rig.joints[lid].name = "Other".into();
     let carried = carry_over(&from, &body, &clip, &other, &own, &Carry::default()).unwrap();
     assert!(!carried.tracks.iter().any(|(joint, _)| *joint as usize == lid));
+}
+
+#[test]
+fn bones_that_do_not_come_along_are_named() {
+    let from = motion(with_a_face(person(USUAL, unreal), "head", USUAL));
+    let body = Body::of(&from.rig);
+    let mut clip = a_face_moves(&from.rig);
+    let to = motion(with_a_face(person(USUAL, mixamo), &mixamo(Role::Head), USUAL));
+    let own = Body::of(&to.rig);
+    // Three of the face, and what carries the person.
+    assert_eq!(moved_bones(&from, &body, &clip, &to, &own), Came { along: 4, left: vec![] });
+    assert_eq!(moved_bones(&from, &body, &clip, &to, &own).says(4), None);
+    // Without a face the same clip loses it, and says so. Keys of the pose at rest count for nothing.
+    let bare = motion(person(USUAL, mixamo));
+    let hand = body.get(Role::Hand(Side::Left)).unwrap();
+    let still = Keys { between: Between::Linear, times: vec![0.0, 1.0], values: vec![from.rig.joints[hand].rest.rotation; 2] };
+    clip.tracks.push((hand as u32, Track::Rotation(still)));
+    let came = moved_bones(&from, &body, &clip, &bare, &Body::of(&bare.rig));
+    assert_eq!(came.says(4).unwrap(), "1 of 4 moved bones came along, without Lid, Jaw and Lip");
+    assert_eq!(came.says(1).unwrap(), "1 of 4 moved bones came along, without Lid and 2 more");
+    // Nor does the end of a bone count that the clip holds still in another pose, but one that moves does.
+    let mut ends = motion(person(USUAL, unreal));
+    let head = body.get(Role::Head).unwrap() as u32;
+    let mut end = Joint { name: "head_leaf".into(), parent: Some(head), ..ends.rig.joints[head as usize].clone() };
+    end.rest.rotation = Quat::IDENTITY;
+    ends.rig.joints.push(end);
+    ends.stance.push(*ends.stance.last().unwrap());
+    let ends_of = |turns: [f32; 2]| {
+        let values = turns.map(Quat::from_rotation_x).to_vec();
+        let keys = Keys { between: Between::Linear, times: vec![0.0, 1.0], values };
+        let clip = Clip { tracks: vec![(ends.rig.joints.len() as u32 - 1, Track::Rotation(keys))], ..clip.clone() };
+        moved_bones(&ends, &Body::of(&ends.rig), &clip, &bare, &Body::of(&bare.rig)).left
+    };
+    assert_eq!(ends_of([0.1, 0.1]), Vec::<String>::new());
+    assert_eq!(ends_of([0.1, 0.3]), ["head_leaf"]);
+    // A whole body comes along, although the backs have another number of joints.
+    let from = motion(person(Build { spine: 5, ..USUAL }, unreal));
+    let body = Body::of(&from.rig);
+    let clip = self::clip(&from.rig, &body, 1.0, |time| Vec3::Y * 0.1 * time, swings);
+    assert_eq!(moved_bones(&from, &body, &clip, &bare, &Body::of(&bare.rig)).left, Vec::<String>::new());
 }
 
 /// Reads real files: `HORIZON_CLIPS` is a folder with any number of them, and `HORIZON_FIGURE` the figure they are for.

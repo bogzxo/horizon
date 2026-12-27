@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 
 use horizon_hidl::Value;
-use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over};
+use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over, moved_bones};
 
 use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
@@ -257,10 +257,12 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
         let made = motion.as_ref().map_err(Clone::clone).and_then(|(motion, body)| {
             let from = motion.rig.clips.iter().find(|from| clip.from.is_empty() || from.name == clip.from);
             let from = from.ok_or_else(|| format!("{} has no clip {}", clip.file, clip.from))?;
-            carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())
+            let made = carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())?;
+            Ok((made, moved_bones(motion, body, from, &to, &own).says(usize::MAX)))
         });
         match made {
-            Ok(mut made) => {
+            Ok((mut made, lost)) => {
+                model.warnings.extend(lost.map(|lost| format!("The clip {} from {}: {lost}.", clip.name, clip.file)));
                 made.name.clone_from(&clip.name);
                 // One of the list counts for more than one of the model.
                 model.clips.retain(|own| own.name != made.name);

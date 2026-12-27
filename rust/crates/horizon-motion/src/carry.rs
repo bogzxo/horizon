@@ -326,29 +326,12 @@ impl Others<'_> {
     /// an eye is shut for less than a frame of that.
     fn tracks(&self, clip: &Clip, part: [f32; 2]) -> Vec<(u32, Track)> {
         let mut tracks = vec![];
-        for (joint, theirs) in self.pairs() {
+        for (joint, theirs) in beside_the_body(&self.from.rig, self.body, self.to, self.own) {
             for (_, track) in clip.tracks.iter().filter(|(moved, _)| *moved as usize == theirs) {
                 tracks.extend(self.carried(track, joint, theirs, part).map(|track| (joint as u32, track)));
             }
         }
         tracks
-    }
-
-    /// Those that both have, first the figure's own.
-    fn pairs(&self) -> Vec<(usize, usize)> {
-        let (ours, theirs) = (&self.to.joints, &self.from.rig.joints);
-        let first = |joints: &[Joint], name: &str| joints.iter().position(|joint| joint.name == name);
-        // Not what the body hangs on or what is between two parts of it. That would move the body once more.
-        let is_beside = |joints: &[Joint], body: &Body, joint: usize| {
-            let parts = || body.joints.values().map(|part| *part as usize);
-            parts().any(|part| part != joint && is_below(joints, joint, part)) && !parts().any(|part| is_below(joints, part, joint))
-        };
-        let named = ours.iter().enumerate().filter(|(at, joint)| !joint.name.is_empty() && first(ours, &joint.name) == Some(*at));
-        named
-            .filter(|(at, _)| is_beside(ours, self.own, *at))
-            .filter_map(|(at, joint)| Some((at, first(theirs, &joint.name)?)))
-            .filter(|(_, at)| is_beside(theirs, self.body, *at))
-            .collect()
     }
 
     /// `None` for one that never leaves the pose at rest.
@@ -434,6 +417,106 @@ impl Others<'_> {
         };
         Some(made)
     }
+}
+
+/// The bones that hang on the body and are no part of it, and that both have by the same name. First that of the figure.
+fn beside_the_body(from: &Rig, body: &Body, to: &Rig, own: &Body) -> Vec<(usize, usize)> {
+    let first = |rig: &Rig, name: &str| rig.joints.iter().position(|joint| joint.name == name);
+    // Not what the body hangs on or what is between two parts of it. That would move the body once more.
+    let is_beside = |rig: &Rig, body: &Body, joint: usize| {
+        let parts = || body.joints.values().map(|part| *part as usize);
+        parts().any(|part| part != joint && is_below(&rig.joints, joint, part)) && !parts().any(|part| is_below(&rig.joints, part, joint))
+    };
+    let named = to.joints.iter().enumerate().filter(|(at, joint)| !joint.name.is_empty() && first(to, &joint.name) == Some(*at));
+    named
+        .filter(|(at, _)| is_beside(to, own, *at))
+        .filter_map(|(at, joint)| Some((at, first(from, &joint.name)?)))
+        .filter(|(_, at)| is_beside(from, body, *at))
+        .collect()
+}
+
+/// Which of the bones that a clip moves come along when it is carried over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Came {
+    pub along: usize,
+    /// The names of those that the figure has nothing for.
+    pub left: Vec<String>,
+}
+
+impl Came {
+    /// `24 of 31 moved bones came along, without Lid.L and Lid.R`. `None` if nothing is lost. After `most` names the others are
+    /// counted.
+    pub fn says(&self, most: usize) -> Option<String> {
+        let mut names: Vec<String> = self.left.iter().take(most).cloned().collect();
+        let more = self.left.len() - names.len();
+        if more > 0 {
+            names.push(format!("{more} more"));
+        }
+        let last = names.pop()?;
+        let names = if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) };
+        Some(format!("{} of {} moved bones came along, without {names}", self.along, self.along + self.left.len()))
+    }
+}
+
+/// Tells what [`carry_over`] takes from the clip. A bone that only has keys of its pose at rest isn't moved: programs write such
+/// keys for every bone there is. Nor does it count where a bone has its end, such as `head_leaf`: nothing hangs on that.
+pub fn moved_bones(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Body) -> Came {
+    let joints = &from.rig.joints;
+    let beside: Vec<usize> = beside_the_body(&from.rig, body, &to.rig, own).into_iter().map(|(_, theirs)| theirs).collect();
+    let hips = body.get(Role::Hips);
+    let comes = |joint: usize| {
+        let mut roles = body.joints.iter().filter(|(_, at)| **at as usize == joint).map(|(role, _)| *role);
+        // The back and the neck of the figure bend as those of the file, however many joints both have. What carries the hips is
+        // in their way over the ground.
+        roles.any(|role| match role {
+            Role::Spine(_) => !own.chain(Role::Spine).is_empty(),
+            Role::Neck(_) => !own.chain(Role::Neck).is_empty(),
+            role => own.get(role).is_some(),
+        }) || beside.contains(&joint)
+            || hips.is_some_and(|hips| hips != joint && is_below(joints, hips, joint))
+    };
+    let mut came = Came::default();
+    for (number, joint) in joints.iter().enumerate() {
+        let mut tracks = clip.tracks.iter().filter(|(moved, _)| *moved as usize == number).map(|(_, track)| track);
+        if !tracks.any(|track| leaves(track, &joint.rest)) || is_an_end(joints, clip, number) {
+            continue;
+        }
+        if comes(number) { came.along += 1 } else { came.left.push(joint.name.clone()) }
+    }
+    came
+}
+
+/// The values of the keys. A curved one has a slope before and behind each.
+fn values<T: Copy>(keys: &Keys<T>) -> impl Iterator<Item = T> + '_ {
+    let (first, each) = if keys.between == Between::Cubic { (1, 3) } else { (0, 1) };
+    keys.values.iter().skip(first).step_by(each).copied()
+}
+
+/// Whether a key of the track is anything else than this pose.
+fn leaves(track: &Track, pose: &Placement) -> bool {
+    let differs = |a: Vec3, b: Vec3| a.distance(b) > b.length() * 0.001 + 1.0e-6;
+    match track {
+        Track::Rotation(keys) => values(keys).any(|turn| turn.normalize().angle_between(pose.rotation) > NEAR_TURN),
+        Track::Translation(keys) => values(keys).any(|place| differs(place, pose.translation)),
+        Track::Scale(keys) => values(keys).any(|size| differs(size, pose.scale)),
+    }
+}
+
+/// Whether the joint only says where the one above it ends. Programs whose bones have no length write such joints, and the clip
+/// holds them still.
+fn is_an_end(joints: &[Joint], clip: &Clip, number: usize) -> bool {
+    let is_still = |track: &Track| {
+        let mut first = joints[number].rest;
+        match track {
+            Track::Rotation(keys) => first.rotation = values(keys).next().unwrap_or(first.rotation).normalize(),
+            Track::Translation(keys) => first.translation = values(keys).next().unwrap_or(first.translation),
+            Track::Scale(keys) => first.scale = values(keys).next().unwrap_or(first.scale),
+        }
+        !leaves(track, &first)
+    };
+    says_end(&joints[number].name)
+        && !joints.iter().any(|joint| joint.parent.is_some_and(|parent| parent as usize == number))
+        && clip.tracks.iter().filter(|(moved, _)| *moved as usize == number).all(|(_, track)| is_still(track))
 }
 
 /// Where each joint of the figure gets its turns from.

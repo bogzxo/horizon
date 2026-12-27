@@ -21,7 +21,7 @@ mod place;
 mod thin;
 
 pub use body::{Body, Finger, Role, Side};
-pub use carry::{Carry, Way, carry_over};
+pub use carry::{Came, Carry, Way, carry_over, moved_bones};
 pub use mapping::{ByHand, Doubt, MappedBy, Mapping, MappingState, mirrored};
 pub use place::{hang_together, known_by_place};
 
