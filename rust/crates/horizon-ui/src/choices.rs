@@ -1719,6 +1719,8 @@ pub struct TabItem<T = String> {
     pub disabled: bool,
     /// The title is in italics, as that of a tab which the next file takes over.
     pub slanted: bool,
+    /// What is in it isn't saved yet. Only a [`TabFace`](crate::lists::TabFace) shows it.
+    pub unsaved: bool,
 }
 
 impl<T> TabItem<T> {
@@ -1730,7 +1732,13 @@ impl<T> TabItem<T> {
             closable: true,
             disabled: false,
             slanted: false,
+            unsaved: false,
         }
+    }
+
+    pub fn with_unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
+        self
     }
 
     pub fn with_slanted(mut self, slanted: bool) -> Self {
@@ -1789,6 +1797,10 @@ pub struct TabStrip<T = String> {
     pub(crate) scroll_room: f32,
     /// The tab whose close box the pointer is over, lit while it is.
     pub(crate) hovered_close: Option<usize>,
+    /// The tab the pointer is over, for a face that shows more of it then.
+    pub(crate) hovered: Option<usize>,
+    /// How a tab looks, for a program that draws them itself.
+    pub(crate) face: Option<crate::lists::TabFace>,
     /// Extra space reserved at the trailing (right) edge for toolbar controls so tabs never slide under them.
     trailing_inset: f32,
     /// Where the active tab's indicator is, in the row's own coordinates (apart from its scroll): the left end and
@@ -1858,6 +1870,8 @@ impl<T> Default for TabStrip<T> {
             revealed: (None, 0, 0.0),
             scroll_room: 0.0,
             hovered_close: None,
+            hovered: None,
+            face: None,
             trailing_inset: 0.0,
             indicator: None,
         }
@@ -1881,6 +1895,8 @@ impl<T> TabStrip<T> {
             revealed: (None, 0, 0.0),
             scroll_room: 0.0,
             hovered_close: None,
+            hovered: None,
+            face: None,
             trailing_inset: 0.0,
             indicator: None,
         }
@@ -1940,6 +1956,11 @@ impl<T> TabStrip<T> {
         } else {
             1.0
         };
+    }
+
+    /// Lets the program draw the tabs.
+    pub fn set_face(&mut self, face: crate::lists::TabFace) {
+        self.face = Some(face);
     }
 
     pub fn trailing_inset(&self) -> f32 {

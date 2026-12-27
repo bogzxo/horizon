@@ -310,13 +310,39 @@ pub struct SignatureHelp {
     /// The ending of the files the label is written like, for its colours.
     pub language: String,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HoverInfo {
     pub range: Option<TextRange>,
     pub contents: String,
     /// The label of a button under the text, empty for none. A press on it is taken once with
     /// [`EditorServices::take_hover_action`].
     pub action: String,
+    /// What is wrong there, over the rest.
+    pub problem: Option<Problem>,
+    /// Keys and what each does there, at the foot, such as `F12` and `definition`.
+    pub keys: Vec<(String, String)>,
+    /// Who says so, at the end of the foot.
+    pub source: String,
+}
+/// What is wrong at a place, as a card says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub severity: DiagnosticSeverity,
+    pub title: String,
+    /// The rest of it, quieter. Empty for none.
+    pub says: String,
+}
+impl Problem {
+    /// The first line of a message is its title, and what follows goes under it with the code.
+    pub fn new(severity: DiagnosticSeverity, message: &str, code: &str) -> Self {
+        let (title, rest) = message.trim().split_once('\n').unwrap_or((message.trim(), ""));
+        let says = match (rest.trim(), code.trim()) {
+            (rest, "") => rest.to_owned(),
+            ("", code) => code.to_owned(),
+            (rest, code) => format!("{rest} · {code}"),
+        };
+        Self { severity, title: title.trim_end().to_owned(), says }
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct CodeActionItem {
@@ -1723,6 +1749,32 @@ fn wrap_text_with_font(
     }
     out
 }
+
+const KEYS: f32 = 12.0;
+const SMALL: f32 = 13.0;
+
+/// How wide a key on its plate is with what it does beside it, and the plate alone.
+fn width_of_key(font: &Font, keys: &str, does: &str) -> (f32, f32) {
+    let plate = font.measure(keys, KEYS).x + 12.0;
+    (plate + 6.0 + font.measure(does, SMALL).x, plate)
+}
+
+/// Draws the keys of a foot from `x` on, and leaves out what has no room before `end`.
+fn paint_keys<'a>(c: &mut Canvas, theme: &crate::Theme, foot: Rect, mut x: f32, end: f32, keys: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let font = Font::ui();
+    let y = |px: f32| foot.y + (foot.height - font.line_height(px)) * 0.5;
+    for (keys, does) in keys {
+        let (wide, plate) = width_of_key(&font, keys, does);
+        if keys.is_empty() || does.is_empty() || x + wide + BETWEEN_KEYS > end {
+            continue;
+        }
+        c.rounded_rect(Rect::new(x, foot.center().y - 9.0, plate, 18.0), 4.0, theme.sunken());
+        c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.muted);
+        c.text(&font, does, Vec2::new(x + plate + 6.0, y(SMALL)), SMALL, theme.muted);
+        x += wide + BETWEEN_KEYS;
+    }
+}
+const BETWEEN_KEYS: f32 = 16.0;
 
 fn severity_color(sev: DiagnosticSeverity) -> Color {
     match sev {

@@ -455,7 +455,7 @@ impl Extractor3D {
 
     /// How much work the meshes are that aren't there yet, and all meshes of the scene. A large model counts for many small ones,
     /// and one that is cooked for as much as is left of it.
-    pub(crate) fn work_to_load(&mut self) -> [f32; 2] {
+    pub fn work_to_load(&mut self) -> [f32; 2] {
         self.meshes.work()
     }
 

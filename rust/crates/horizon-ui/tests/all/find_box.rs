@@ -143,8 +143,10 @@ fn what_is_found_out_of_sight_comes_to_the_middle() {
     bench.typed("line 200");
     let font = bench.ui.font.clone();
     let height = bench.editor().effective_line_height(&font);
+    // The middle of what the find bar leaves for the text.
     let middle = |bench: &mut Bench, line: f32| {
-        (line + 0.5) * height - bench.editor().scroll_pixels() - SCREEN.height / 2.0
+        let view = bench.editor().text_bounds(SCREEN).height;
+        (line + 0.5) * height - bench.editor().scroll_pixels() - view / 2.0
     };
     assert!(middle(&mut bench, 200.0).abs() < height);
     // The next one is close by, and the view stays where it is.
@@ -152,4 +154,70 @@ fn what_is_found_out_of_sight_comes_to_the_middle() {
     bench.key(Key::A, primary());
     bench.typed("line 203");
     assert_eq!(bench.editor().scroll_pixels(), before);
+}
+
+/// Where the first lines are on the screen, from the top of the editor.
+fn top_of(bench: &mut Bench, line: usize) -> f32 {
+    bench.frame();
+    let mut canvas = horizon_graphics::Canvas::new();
+    bench.ui.draw(&mut canvas, 1.0);
+    let place = horizon_text::TextPosition::new(line, 0);
+    bench.editor().place_of(place).expect("in view").y
+}
+
+#[test]
+fn no_text_lies_under_the_bar() {
+    let mut bench = Bench::new();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    bench.editor().close_find();
+    bench.editor().document_mut().set_text(text);
+    bench.editor().document_mut().move_to(Default::default(), false);
+    let closed = top_of(&mut bench, 0);
+    bench.editor().open_find(false);
+    let room = bench.editor().text_bounds(SCREEN).y - SCREEN.y;
+    assert!(room > 40.0);
+    // The first lines move down for the bar and back up without it.
+    assert_eq!(top_of(&mut bench, 0), closed + room);
+    bench.editor().close_find();
+    assert_eq!(top_of(&mut bench, 0), closed);
+
+    // Further down nothing moves, what is read stays under the eyes.
+    bench.editor().set_scroll_pixels(2000.0);
+    let line = 115;
+    let before = top_of(&mut bench, line);
+    bench.editor().open_find(false);
+    assert_eq!(top_of(&mut bench, line), before);
+    bench.editor().close_find();
+    assert_eq!(top_of(&mut bench, line), before);
+
+    // A line with the caret that would go under the bar comes out below it.
+    let first = (0..400).find(|line| bench.editor().place_of(horizon_text::TextPosition::new(*line, 0)).is_some()).expect("a line");
+    bench.editor().document_mut().move_to(horizon_text::TextPosition::new(first + 1, 0), false);
+    bench.editor().open_find(false);
+    assert!(top_of(&mut bench, first + 1) >= room);
+}
+
+#[test]
+fn a_press_beside_the_bar_leaves_the_caret() {
+    let mut bench = Bench::new();
+    top_of(&mut bench, 0);
+    let caret = bench.editor().document().caret();
+    for phase in [horizon_input::Phase::Down, horizon_input::Phase::Up] {
+        let press = horizon_input::Pointer::mouse(phase, glam::Vec2::new(120.0, 20.0), horizon_input::MouseButton::Left);
+        bench.input.push(InputEvent::Pointer(press));
+        bench.frame();
+    }
+    assert_eq!(bench.editor().document().caret(), caret);
+    assert!(bench.editor().is_find_focused());
+}
+
+#[test]
+fn what_is_selected_is_looked_for_and_the_lower_box_gets_the_keyboard() {
+    let mut bench = Bench::new();
+    bench.editor().close_find();
+    let at = |column| horizon_text::TextPosition::new(0, column);
+    bench.editor().document_mut().select(at(4), at(7));
+    bench.editor().open_find(true);
+    bench.typed("2");
+    assert_eq!(bench.texts(), ("two".to_owned(), "2".to_owned()));
 }
