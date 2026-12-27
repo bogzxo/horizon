@@ -3232,6 +3232,9 @@ impl<S: Scene> Host<S> {
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
             self.frame_log.note_passes(&stats.gpu_ms);
+            if let Some(left_out) = &stats.left_out {
+                self.frame_log.note_culling(left_out, stats.culling_ms());
+            }
         }
         let words = self.frame_log.note(happened);
         if slow > 0. {

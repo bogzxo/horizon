@@ -186,7 +186,11 @@ pub struct Pipeline3D {
     /// Single values that the player has set beside it.
     pub by_hand: ByHand3D,
     pub debug: DebugView,
+    /// Meshes stay culled for the camera of the frame before, while the image goes on with that of the scene.
     pub freeze_culling: bool,
+    /// Counts what culling leaves out and why, see [`Stats3D::left_out`](crate::render3d::Stats3D::left_out). A frame then takes a
+    /// little longer.
+    pub count_culling: bool,
     /// Lightning swells and fades softly instead of flashing. Quick flashes can harm people with epilepsy, so a game should let the
     /// player choose it. It is soft too when a script says so with `pipeline3d.soft_flashes`.
     pub soft_flashes: bool,

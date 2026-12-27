@@ -315,7 +315,7 @@ pub struct SceneRenderer3D {
     /// After how many of them the picture is what it will stay.
     settled: u32,
     /// How the views of the last frame were drawn, and the line round what is marked in them.
-    looks: Vec<([u32; 2], Settings3D, DebugView)>,
+    looks: Vec<([u32; 2], Settings3D, DebugView, [bool; 2])>,
     lines: Vec<Option<[f32; 3]>>,
     shine: Shine,
     wind: Option<Wind>,
@@ -706,7 +706,7 @@ impl SceneRenderer3D {
             || self.shine.changes(frame)
             // What sways is somewhere else at every moment.
             || self.wind.replace(frame.wind).is_some_and(|before| before != frame.wind && (before.blows() || frame.wind.blows()));
-        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
+        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, [view.freeze_culling, view.count_culling]);
         let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {
             self.looks.clear();
@@ -727,10 +727,10 @@ impl SceneRenderer3D {
         } else {
             self.quiet = self.quiet.saturating_add(1);
         }
-        let needs = |view: &View3D| match (view.debug, view.settings.auto_exposure, view.settings.taa) {
+        let needs = |view: &View3D| match (view.debug.is_lit(), view.settings.auto_exposure, view.settings.taa) {
             // Nothing says when the exposure has arrived, so it gets all the time there is.
-            (DebugView::Lit, true, _) => u32::MAX,
-            (DebugView::Lit, false, true) => SMOOTH,
+            (true, true, _) => u32::MAX,
+            (true, false, true) => SMOOTH,
             _ => QUIET,
         };
         self.settled = frame.views.iter().map(needs).max().unwrap_or(QUIET);

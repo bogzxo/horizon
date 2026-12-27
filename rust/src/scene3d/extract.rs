@@ -130,6 +130,7 @@ pub struct ViewRequest3D {
     pub detail: Option<Detail3D>,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    pub count_culling: bool,
     /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
     pub outline: Option<[f32; 3]>,
 }
@@ -148,6 +149,7 @@ impl Default for ViewRequest3D {
             detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
+            count_culling: false,
             outline: None,
         }
     }
@@ -851,6 +853,7 @@ impl Extractor3D {
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
+                    count_culling: request.count_culling,
                     outline: request.outline.filter(|_| !self.marked.is_empty()),
                 });
             }

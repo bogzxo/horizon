@@ -19,6 +19,10 @@
 //! | `HORIZON_TIME_STEPS=on`          |                                 | GPU times there and per pass in `.passes.csv` |
 //! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
 //! | `HORIZON_FILM_SOUND=f.wav`       |                                 | what is heard during the pictures of a film   |
+//! | `HORIZON_DEBUG_VIEW=culling`     |                                 | what 3D scenes show, as in HIDL               |
+//! | `HORIZON_COUNT_CULLING=on`       |                                 | counts what is culled, in `.culling.csv`      |
+//! | `HORIZON_CULLING=off`            |                                 | no culling, or `frustum` or `occlusion` alone |
+//! | `HORIZON_FREEZE_CULLING=3`       |                                 | culls as at 3 seconds from then on            |
 //!
 //! `--shot` with no `HORIZON_SCREENSHOT` leaves the program once its last
 //! picture is written, as a picture taken unattended is the whole run. The
@@ -202,10 +206,21 @@ pub struct CaptureOptions {
     pub frame_log: Option<PathBuf>,
     /// Has the steps of a 3D scene timed on the card. Each then ends before the next one starts, so a frame takes longer.
     pub time_steps: bool,
+    /// Counts in every frame what culling leaves out of the view and why, for the table beside `frame_log`. A frame takes longer with
+    /// it.
+    pub count_culling: bool,
+    /// What every 3D scene shows in place of the lit image, by the names that `pipeline3d.debug_view` takes.
+    pub debug_view: Option<String>,
+    /// Whether frustum culling and occlusion culling are off, to see that an image is the same without them.
+    pub without_culling: [bool; 2],
+    /// From which second of a scene on culling stays with the camera that it has then.
+    pub freeze_culling: Option<f64>,
 }
 impl CaptureOptions {
     /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC`,
-    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_TIME_STEPS`, `HORIZON_WINDOW_SIZE`,
+    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_TIME_STEPS`, `HORIZON_COUNT_CULLING`,
+    /// `HORIZON_DEBUG_VIEW`, `HORIZON_CULLING` (`off`, or `frustum` or `occlusion` for one alone),
+    /// `HORIZON_FREEZE_CULLING`, `HORIZON_WINDOW_SIZE`,
     /// `HORIZON_FRAME_TIME` and `HORIZON_FILM_SOUND`. Nothing is read in a browser.
     pub fn from_env() -> Self {
         let var = |name: &str| {
@@ -225,6 +240,15 @@ impl CaptureOptions {
             window_size: var("HORIZON_WINDOW_SIZE").and_then(|v| parse_size(&v)),
             frame_log: var("HORIZON_FRAME_LOG").map(PathBuf::from),
             time_steps: var("HORIZON_TIME_STEPS").and_then(|v| parse_switch(&v)).unwrap_or(false),
+            count_culling: var("HORIZON_COUNT_CULLING").and_then(|v| parse_switch(&v)).unwrap_or(false),
+            debug_view: var("HORIZON_DEBUG_VIEW"),
+            without_culling: match var("HORIZON_CULLING").as_deref() {
+                Some("off") => [true; 2],
+                Some("frustum") => [false, true],
+                Some("occlusion") => [true, false],
+                _ => [false; 2],
+            },
+            freeze_culling: var("HORIZON_FREEZE_CULLING").and_then(|v| positive(&v)),
         }
     }
     /// Takes the options a command line carries over the ones already set:

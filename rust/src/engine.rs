@@ -2753,18 +2753,24 @@ impl GameEngine {
         layer.scene3d.set_time(layer.time);
         layer.scene3d.set_soft_flashes(soft_flashes);
         layer.scene3d.set_frame_time(self.capture.options().frame_time.map(|seconds| seconds as f32));
+        let asked = self.capture.options();
+        let named = asked.debug_view.as_deref().and_then(crate::render3d::DebugView::from_name);
+        let mut settings = pipeline.settings;
+        settings.view_culling &= !asked.without_culling[0];
+        settings.occlusion_culling &= !asked.without_culling[1];
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
             camera: None,
-            settings: pipeline.settings,
+            settings,
             quality,
             by_hand: pipeline.by_hand,
             for_card,
             mesh_room,
             detail: None,
-            debug,
-            freeze_culling: pipeline.freeze_culling,
+            debug: named.unwrap_or(debug),
+            freeze_culling: pipeline.freeze_culling || asked.freeze_culling.is_some_and(|from| layer.time >= from),
+            count_culling: pipeline.count_culling || asked.count_culling,
             outline: None,
         };
         frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));

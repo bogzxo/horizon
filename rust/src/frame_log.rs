@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::core::diagnostics::{FrameHook, FrameReport, FrameStage};
 use crate::graphics::made::{self, Made};
 use crate::graphics::pipeline_store::compiled;
+#[cfg(feature = "nanite")]
+use crate::render3d::{Culled3D, CullingCounts, ShadowCulling};
 
 /// What the host knows of a frame besides its times.
 #[derive(Clone, Copy, Debug, Default)]
@@ -41,6 +43,8 @@ pub(crate) struct FrameLog {
     watches: bool,
     rows: Arc<Rows>,
     passes: Vec<(usize, Vec<(&'static str, f32)>)>,
+    #[cfg(feature = "nanite")]
+    culling: Vec<(usize, Culled3D, f32)>,
 }
 
 #[derive(Default)]
@@ -55,7 +59,7 @@ impl FrameHook for Rows {
 
 impl FrameLog {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default(), passes: vec![] }
+        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default(), passes: vec![], #[cfg(feature = "nanite")] culling: vec![] }
     }
 
     /// The other half of it, for the profiler, if there is a table to write.
@@ -96,6 +100,15 @@ impl FrameLog {
         }
     }
 
+    /// What culling left out two or three frames ago, and what it took of the GPU, 0 when nobody measures that.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn note_culling(&mut self, left_out: &Culled3D, gpu_ms: f32) {
+        if self.path.is_some() {
+            let frame = self.rows.0.lock().unwrap_or_else(PoisonError::into_inner).1.len();
+            self.culling.push((frame, *left_out, gpu_ms));
+        }
+    }
+
     /// Writes the table. Called when the window goes, because a program may end without coming back from its loop.
     pub(crate) fn write(&mut self) {
         let Some(path) = self.path.take() else { return };
@@ -103,6 +116,14 @@ impl FrameLog {
         match std::fs::write(&path, table(&rows)) {
             Ok(()) => crate::core::log_info!("{} frames are in {}.", rows.len(), path.display()),
             Err(why) => crate::core::log_warning!("The frames can't be written to {}: {why}.", path.display()),
+        }
+        #[cfg(feature = "nanite")]
+        if !self.culling.is_empty() {
+            let path = path.with_extension("culling.csv");
+            match std::fs::write(&path, table_of_culling(&std::mem::take(&mut self.culling))) {
+                Ok(()) => crate::core::log_info!("What culling left out is in {}.", path.display()),
+                Err(why) => crate::core::log_warning!("What culling left out can't be written to {}: {why}.", path.display()),
+            }
         }
         let passes = std::mem::take(&mut self.passes);
         if passes.is_empty() {
@@ -197,9 +218,42 @@ fn table_of_passes(frames: &[(usize, Vec<(&'static str, f32)>)]) -> String {
     text
 }
 
+/// A line for each frame in which it was counted.
+#[cfg(feature = "nanite")]
+fn table_of_culling(frames: &[(usize, Culled3D, f32)]) -> String {
+    let mut text = String::from("frame");
+    for of in ["objects", "clusters"] {
+        for what in ["tested", "drawn", "outside", "occluded", "backfacing", "too_small"] {
+            let _ = write!(text, ",{of}_{what}");
+        }
+    }
+    text.push_str(",shadow_objects_drawn,shadow_clusters_tested,shadow_clusters_drawn,gpu_ms\n");
+    for (frame, left_out, gpu_ms) in frames {
+        let _ = write!(text, "{frame}");
+        for counts in [&left_out.objects, &left_out.clusters] {
+            let CullingCounts { drawn, outside, occluded, backfacing, too_small } = counts;
+            let _ = write!(text, ",{},{drawn},{outside},{occluded},{backfacing},{too_small}", counts.tested());
+        }
+        let ShadowCulling { objects_drawn, clusters_tested, clusters_drawn } = left_out.shadows;
+        let _ = writeln!(text, ",{objects_drawn},{clusters_tested},{clusters_drawn},{gpu_ms:.3}");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "nanite")]
+    #[test]
+    fn culling_has_a_table_with_every_reason() {
+        let counts = |of: u32| CullingCounts { drawn: of, outside: 2, occluded: 3, backfacing: 4, too_small: 5 };
+        let shadows = ShadowCulling { objects_drawn: 6, clusters_tested: 9, clusters_drawn: 8 };
+        let text = table_of_culling(&[(7, Culled3D { objects: counts(1), clusters: counts(10), shadows }, 0.25)]);
+        let (names, line) = text.trim_end().split_once('\n').unwrap();
+        assert_eq!(line, "7,15,1,2,3,4,5,24,10,2,3,4,5,6,9,8,0.250");
+        assert_eq!(names.split(',').count(), line.split(',').count());
+    }
 
     #[test]
     fn a_pass_that_only_some_frames_have_keeps_its_column() {
