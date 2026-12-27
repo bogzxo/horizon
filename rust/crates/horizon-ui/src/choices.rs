@@ -984,6 +984,22 @@ impl<T> Table<T> {
         &mut self.columns
     }
 
+    /// Gives the table other columns. It stays sorted by the column it was sorted by, if there still is one at that place.
+    pub fn set_columns(&mut self, columns: Vec<Column>) {
+        self.columns = columns;
+        self.sort = self.sort.filter(|sort| sort.column < self.columns.len());
+        for (index, column) in self.columns.iter_mut().enumerate() {
+            column.sort_direction = match self.sort {
+                Some(sort) if sort.column == index => sort.direction,
+                _ => SortDirection::None,
+            };
+        }
+        if self.sort.is_none() {
+            self.clear_sort();
+        }
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+    }
+
     pub fn column(&self, index: usize) -> Option<&Column> {
         self.columns.get(index)
     }

@@ -5,11 +5,13 @@ use std::fmt;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_docking::{
-    DockDropTarget, DockDropZone, DockExternalZone, DockHit, DockPane, DockSide, DockWorkspace,
+    DockDropTarget, DockDropZone, DockExternalZone, DockHit, DockPane, DockSide,
+    DockSplitOrientation, DockWorkspace,
 };
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, InputState, Key, Modifiers, MouseButton, Phase};
 
+use crate::containers::SplitAxis;
 use crate::look::parts::{self, Variant};
 use crate::look::{Density, Icon, State, corner, height, icon, line, space, text};
 use crate::theme::Elevation;
@@ -47,6 +49,13 @@ struct DockChromeMetrics {
     style: DockChromeStyle,
     card_inset: f32,
     radius: f32,
+}
+
+fn split_axis(orientation: DockSplitOrientation) -> SplitAxis {
+    match orientation {
+        DockSplitOrientation::Horizontal => SplitAxis::Horizontal,
+        DockSplitOrientation::Vertical => SplitAxis::Vertical,
+    }
 }
 
 fn inset_rect(rect: Rect, inset: f32) -> Rect {
@@ -1376,14 +1385,7 @@ impl Widget for DockHost {
         // 2. Splitters.
         for splitter in inner.workspace.arranged_splitters() {
             if splitter.hit_rect.contains(point) {
-                return Some(match splitter.orientation {
-                    horizon_docking::DockSplitOrientation::Horizontal => {
-                        crate::Cursor::ResizeHorizontal
-                    }
-                    horizon_docking::DockSplitOrientation::Vertical => {
-                        crate::Cursor::ResizeVertical
-                    }
-                });
+                return Some(split_axis(splitter.orientation).cursor());
             }
         }
         // 3. Docked group header buttons.
@@ -1684,28 +1686,18 @@ impl Widget for DockHost {
             }
         }
 
-        // Splitters: slim 1px hairline at rest (with 8px hit_rect), 2px accent when hovered/dragged.
+        // The lines between the panes.
         let dragging_idx = inner.workspace.dragging_splitter_index();
         for (idx, splitter) in inner.workspace.arranged_splitters().iter().enumerate() {
             let active = dragging_idx == Some(idx);
             let hovered = dragging_idx.is_none() && inner.hovered_splitter == Some(idx);
-            let (thickness, color) = if active || hovered {
-                (2.0, ctx.theme.accent)
-            } else {
-                (1.0, ctx.theme.line())
-            };
-            let vr = splitter.visual_rect;
-            let line = match splitter.orientation {
-                horizon_docking::DockSplitOrientation::Horizontal => {
-                    let x = (vr.center().x - thickness * 0.5).round();
-                    Rect::new(x, vr.y, thickness, vr.height)
-                }
-                horizon_docking::DockSplitOrientation::Vertical => {
-                    let y = (vr.center().y - thickness * 0.5).round();
-                    Rect::new(vr.x, y, vr.width, thickness)
-                }
-            };
-            ctx.canvas.fill_rect(line, color);
+            parts::split_line(
+                ctx.canvas,
+                ctx.theme,
+                splitter.visual_rect,
+                split_axis(splitter.orientation),
+                active || hovered,
+            );
         }
 
         // Floating windows

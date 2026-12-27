@@ -10,8 +10,10 @@ use crate::theme::{TextRole, Theme, Tone};
 use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
 
 mod button;
+mod toolbar;
 
 pub use button::{Button, Shape};
+pub use toolbar::{Tool, Toolbar};
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
