@@ -1243,6 +1243,53 @@ fn the_higher_layer_of_ground_wins() {
     });
 }
 
+/// A layer lies on steep ground of the base by itself, half of it where it begins, and not on what is painted with another one.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn rock_comes_out_where_the_ground_is_steep() {
+    Rig::each(module_path!(), "rock_comes_out_where_the_ground_is_steep", |mut rig| {
+        let mask = map_handle(512, MapKind::Data, 0);
+        give(&mut rig, vec![(mask, painted(512, |_, _, _| [255, 0, 0, 255]))]);
+        let steep = [30.0f32, 40.0].map(|degrees| degrees.to_radians().cos());
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut green = |degrees: f32, path: bool, steep: [f32; 2]| {
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            let mut scene = Scene::new(&[shape]);
+            let layer = |color: [f32; 4]| GpuMaterial { base_color: color, roughness: 1.0, uv_scale: [1.0; 2], flags: MATERIAL_TRIPLANAR, ..Default::default() };
+            scene.materials = vec![
+                GpuMaterial {
+                    base_color_map: if path { mask.into() } else { 0 },
+                    uv_scale: [0.01; 2],
+                    shader_class: CLASS_GROUND,
+                    reserved: [1.0, 2.0, 3.0, -1.0],
+                    ..Default::default()
+                },
+                layer([0.0, 0.0, 1.0, 1.0]),
+                layer([1.0, 0.0, 0.0, 1.0]),
+                GpuMaterial { clearcoat: steep[0], clearcoat_roughness: steep[1], ..layer([0.0, 1.0, 0.0, 1.0]) },
+            ];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, Quat::from_rotation_z(degrees.to_radians()) * down, Vec3::new(20.0, 20.0, 1.0));
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(2.0, [64; 2]);
+            view.camera.rotation = down;
+            let image = shade(&mut rig, &mut loaded, &view);
+            let pixel = image.at(32, 32);
+            assert_eq!(image.class[pixel], CLASS_GROUND, "{}", rig.name);
+            image.color[pixel].truncate()
+        };
+        for (degrees, rock) in [(0.0, 0.0), (28.0, 0.0), (35.0, 0.5), (42.0, 1.0), (60.0, 1.0)] {
+            let found = green(degrees, false, steep);
+            println!("{degrees} degrees, {found}");
+            assert!((found.y - rock).abs() < if rock == 0.5 { 0.2 } else { 0.01 } && found.x < 0.01, "{degrees}: {found}");
+        }
+        assert!(green(60.0, true, steep).x > 0.99, "a path goes over the rock");
+        assert!(green(60.0, false, [0.0; 2]).z > 0.99, "a layer without a rule only lies where it is painted");
+    });
+}
+
 /// One repeat of a picture is the same as the next, unless the layer changes its colour or moves its pictures about.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

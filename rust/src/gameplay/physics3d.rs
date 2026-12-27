@@ -22,7 +22,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Breakable3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted},
+    components3d::{Animator3D, Breakable3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted, up_at},
     assets2d::SceneSpec,
     hidl::Value as Doc,
     nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
@@ -179,9 +179,14 @@ impl Shared {
         }
         let painted = || {
             let (_, ground) = self.asked.iter().find(|(id, _)| *id == entity)?;
-            ground.made_of(&self.masks, place)
+            ground.made_of(&self.masks, place, self.up_at(ground, entity, place))
         };
         kind(made_of_painted(world, entity, painted))
+    }
+
+    /// How steep a ground is at a place, if its layers go by that.
+    fn up_at(&self, ground: &GroundAsked, entity: EntityId, place: Vec3) -> Option<f32> {
+        if ground.asks_for_slope() { up_at(&self.physics, entity, place) } else { None }
     }
 
     fn hit(&self, heap: &mut Heap, hit: Option<Hit3D>) -> Result<Value, Error> {
@@ -364,11 +369,12 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         ask(|hands| {
             let place = vector(heap, args, 1)?;
             let Some(Value::Int(key)) = args.first() else { return Ok(Value::Null) };
-            let Some((_, ground)) = hands.asked.iter().find(|(id, _)| entity_key(*id) == *key as u64) else {
+            let Some((entity, ground)) = hands.asked.iter().find(|(id, _)| entity_key(*id) == *key as u64) else {
                 return Ok(Value::Null);
             };
-            let Some((name, paint, weight)) = ground.under(&hands.masks, place) else { return Ok(Value::Null) };
-            let made_of = ground.made_of(&hands.masks, place).unwrap_or_default();
+            let up = hands.up_at(ground, *entity, place);
+            let Some((name, paint, weight)) = ground.under(&hands.masks, place, up) else { return Ok(Value::Null) };
+            let made_of = ground.made_of(&hands.masks, place, up).unwrap_or_default();
             let made = (|| {
                 let object = heap.alloc_object()?;
                 heap.set_field(object, "surface", kind(made_of))?;

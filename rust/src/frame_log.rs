@@ -40,6 +40,7 @@ pub(crate) struct FrameLog {
     compiled: u32,
     watches: bool,
     rows: Arc<Rows>,
+    passes: Vec<(usize, Vec<(&'static str, f32)>)>,
 }
 
 #[derive(Default)]
@@ -54,7 +55,7 @@ impl FrameHook for Rows {
 
 impl FrameLog {
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default() }
+        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default(), passes: vec![] }
     }
 
     /// The other half of it, for the profiler, if there is a table to write.
@@ -86,6 +87,15 @@ impl FrameLog {
         words(&happened)
     }
 
+    /// Takes in the GPU time of each pass, for a table of its own.
+    #[cfg_attr(not(feature = "nanite"), allow(dead_code))]
+    pub(crate) fn note_passes(&mut self, passes: &[(&'static str, f32)]) {
+        if self.path.is_some() && !passes.is_empty() {
+            let frame = self.rows.0.lock().unwrap_or_else(PoisonError::into_inner).1.len();
+            self.passes.push((frame, passes.to_vec()));
+        }
+    }
+
     /// Writes the table. Called when the window goes, because a program may end without coming back from its loop.
     pub(crate) fn write(&mut self) {
         let Some(path) = self.path.take() else { return };
@@ -93,6 +103,15 @@ impl FrameLog {
         match std::fs::write(&path, table(&rows)) {
             Ok(()) => crate::core::log_info!("{} frames are in {}.", rows.len(), path.display()),
             Err(why) => crate::core::log_warning!("The frames can't be written to {}: {why}.", path.display()),
+        }
+        let passes = std::mem::take(&mut self.passes);
+        if passes.is_empty() {
+            return;
+        }
+        let path = path.with_extension("passes.csv");
+        match std::fs::write(&path, table_of_passes(&passes)) {
+            Ok(()) => crate::core::log_info!("The GPU time of each pass is in {}.", path.display()),
+            Err(why) => crate::core::log_warning!("The passes can't be written to {}: {why}.", path.display()),
         }
     }
 }
@@ -153,9 +172,40 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
     text
 }
 
+/// A line for each frame and a column for each pass that any of them had.
+fn table_of_passes(frames: &[(usize, Vec<(&'static str, f32)>)]) -> String {
+    let mut names: Vec<&str> = vec![];
+    for (name, _) in frames.iter().flat_map(|(_, passes)| passes) {
+        if !names.contains(name) {
+            names.push(name);
+        }
+    }
+    let mut text = String::from("frame");
+    for name in &names {
+        let _ = write!(text, ",{}", name.replace(',', " "));
+    }
+    text.push('\n');
+    for (frame, passes) in frames {
+        let _ = write!(text, "{frame}");
+        for name in &names {
+            // `sum` of nothing is -0.0.
+            let taken = passes.iter().filter(|(of, _)| of == name).fold(0.0f32, |all, (_, ms)| all + ms);
+            let _ = write!(text, ",{taken:.3}");
+        }
+        text.push('\n');
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_that_only_some_frames_have_keeps_its_column() {
+        let text = table_of_passes(&[(4, vec![("sky", 0.5)]), (5, vec![("grass", 1.0), ("sky", 0.25), ("grass", 0.5)])]);
+        assert_eq!(text, "frame,sky,grass\n4,0.500,0.000\n5,0.250,1.500\n");
+    }
 
     #[test]
     fn each_line_has_as_many_numbers_as_the_first_has_names() {

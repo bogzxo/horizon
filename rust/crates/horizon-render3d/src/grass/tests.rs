@@ -504,6 +504,43 @@ fn how_light_grass_is() {
     });
 }
 
+/// A meadow with patches is as light as one without on the whole. Some places of a few metres are greener and others yellower, and
+/// from one place to the next there is no line, also not where the last blades are.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_meadow_has_patches() {
+    Rig::each(module_path!(), "a_meadow_has_patches", |rig| {
+        let (mut stage, material) = plain(&rig, looking(Vec3::new(0.0, 60.0, 0.0), Vec3::new(0.0, 0.0, -0.1)), earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.environment = day(50.0, 0.0);
+        stage.settle(&rig);
+        let field = GrassField { earths: Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]), reach: 90.0, ..meadow(400, Some([0.0, 0.3])) };
+        // The mean colours of squares of 40 pixels, which are about 4 m.
+        const WIDE: usize = 40;
+        let mut squares = |field: GrassField| {
+            stage.world.grass = vec![field];
+            let shot = stage.shoot(&rig);
+            let of = |x: usize, y: usize| {
+                let rows = (y * WIDE..(y + 1) * WIDE).flat_map(|y| (x * WIDE..(x + 1) * WIDE).map(move |x| y * SIZE[0] as usize + x));
+                rows.map(|i| shot.hdr[i]).sum::<Vec3>() / (WIDE * WIDE) as f32
+            };
+            (0..SIZE[1] as usize / WIDE).flat_map(|y| (0..SIZE[0] as usize / WIDE).map(move |x| (x, y))).map(|(x, y)| of(x, y)).collect::<Vec<Vec3>>()
+        };
+        let plain = squares(field.clone());
+        let patchy = squares(GrassField { patch_size: 12.0, patch_height: 0.6, patch_color: 0.8, ..field });
+        let mean = |all: &[Vec3]| all.iter().sum::<Vec3>() / all.len() as f32;
+        // Red to green, which is what makes a meadow yellow.
+        let hues = |all: &[Vec3]| {
+            let mut hues: Vec<f32> = all.iter().map(|c| c.x / c.y).collect();
+            hues.sort_by(f32::total_cmp);
+            hues[hues.len() * 9 / 10] - hues[hues.len() / 10]
+        };
+        let (light, before, after) = (mean(&patchy) / mean(&plain), hues(&plain), hues(&patchy));
+        println!("{}: {light:.3} of the light, the hue differs by {after:.3} in place of {before:.3}", rig.name);
+        assert!((light - 1.0).abs().max_element() < 0.12, "{}: {light}", rig.name);
+        assert!(after > 0.12 && after > 3.0 * before, "{}: {after} and {before}", rig.name);
+    });
+}
+
 /// Grass on plain blocks and on grey ground is green and not like straw. On other ground it has the colour of that, and everywhere
 /// if somebody wants it.
 #[test]

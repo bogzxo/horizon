@@ -16,6 +16,7 @@ use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
 use crate::graphics::{Filter, Image};
 use crate::nature::SurfaceType;
+use crate::physics3d::{self, Physics3D};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 
@@ -100,6 +101,10 @@ pub struct TerrainLayer3D {
     /// Whether the pictures are moved about in patches, so that nobody sees them repeat. Not for what lies in rows, such as
     /// cobbles or planks.
     pub scatter: bool,
+    /// It also lies on ground of the base that is steeper than this, in degrees, without anybody painting it there. 0 for only
+    /// where it is painted.
+    #[serde(default)]
+    pub slope_min: f32,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -122,6 +127,7 @@ impl Default for TerrainLayer3D {
             height: 1.0,
             variation: 1.0,
             scatter: true,
+            slope_min: 0.0,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -131,10 +137,37 @@ impl Default for TerrainLayer3D {
 }
 
 impl TerrainLayer3D {
+    /// How much the normal of the ground points up where this layer begins by itself and where it lies whole. Both are 0 if it
+    /// only lies where it is painted.
+    pub(crate) fn steep(&self) -> [f32; 2] {
+        if self.paint == GroundPart3D::Base || !(self.slope_min > 0.0) {
+            return [0.0; 2];
+        }
+        [-SLOPE_EDGE, SLOPE_EDGE].map(|more| (self.slope_min + more).clamp(0.0, 89.0).to_radians().cos())
+    }
+
     /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
     }
+}
+
+/// Degrees to both sides of `slope_min` in which a layer comes in, so grass runs out in tufts over the rock.
+const SLOPE_EDGE: f32 = 5.0;
+
+/// What of the base goes to the layers that lie on steep ground by themselves. `steep_ground` in ground.wgsl does the same.
+fn on_slope(mut shares: [f32; 4], steep: &[[f32; 2]; 4], up: Option<f32>) -> [f32; 4] {
+    let Some(up) = up else { return shares };
+    for at in 1..4 {
+        let [from, whole] = steep[at];
+        if from > 0.0 {
+            let part = ((from - up) / (from - whole).max(1e-4)).clamp(0.0, 1.0);
+            let taken = shares[0] * part * part * (3.0 - 2.0 * part);
+            shares[0] -= taken;
+            shares[at] += taken;
+        }
+    }
+    shares
 }
 
 /// Where a mask lies in the world, seen from above.
@@ -179,6 +212,7 @@ pub(crate) struct GroundStamp {
     frame: GroundFrame,
     size: Vec2,
     there: [bool; 4],
+    steep: [[f32; 2]; 4],
     version: MaskVersion,
 }
 
@@ -214,6 +248,7 @@ pub(crate) struct GroundReader<'w> {
 pub(crate) struct GroundAsked {
     lies: Lies,
     there: [bool; 4],
+    steep: [[f32; 2]; 4],
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
     /// What the layers say they are made of.
@@ -246,6 +281,20 @@ fn shares_of_vertices(mesh: &CollisionMesh, place: Vec3) -> Option<[f32; 4]> {
     let sum = painted.element_sum();
     let [r, g, b] = (painted / sum.max(1.0)).to_array();
     best.0.is_finite().then_some([(1.0 - sum).max(0.0), r, g, b])
+}
+
+/// How much the normal of an entity's collider points up at a place on it. `None` where no ray from above meets it.
+pub(crate) fn up_at(physics: &Physics3D, entity: EntityId, place: Vec3) -> Option<f32> {
+    let mut filter = physics3d::Filter::default();
+    // Whoever stands there is in the way, and maybe what they carry.
+    for _ in 0..3 {
+        let hit = physics.raycast(place + Vec3::Y * 0.2, Vec3::NEG_Y, 0.5, filter)?;
+        if hit.entity == entity {
+            return (hit.normal != Vec3::ZERO).then_some(hit.normal.y);
+        }
+        filter.exclude = Some(hit.entity);
+    }
+    None
 }
 
 /// The place of a triangle that is nearest to `p`, as the shares of its corners.
@@ -281,23 +330,28 @@ fn only_there(mut shares: [f32; 4], there: &[bool; 4]) -> [f32; 4] {
 impl GroundAsked {
     /// The name of the layer that there is most of at `place` in the world, where it lies and how much of it there is.
     /// `None` until the mask is read.
-    pub fn under(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(&str, &'static str, f32)> {
-        let (most, share) = self.most(masks, place)?;
+    pub fn under(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<(&str, &'static str, f32)> {
+        let (most, share) = self.most(masks, place, up)?;
         Some((&self.names[most], ["base", "red", "green", "blue"][most], share))
     }
 
     /// What that layer is made of, by itself or by its name.
     #[cfg(feature = "scripting")]
-    pub fn made_of(&self, masks: &GroundMasks3D, place: Vec3) -> Option<SurfaceType> {
-        let (most, _) = self.most(masks, place)?;
+    pub fn made_of(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<SurfaceType> {
+        let (most, _) = self.most(masks, place, up)?;
         self.made_of[most].known().or_else(|| SurfaceType::of_name(&self.names[most]))
     }
 
-    fn most(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(usize, f32)> {
+    /// Whether some layer lies on steep ground by itself, so that the answer depends on how steep it is.
+    pub fn asks_for_slope(&self) -> bool {
+        self.steep.iter().any(|steep| steep[0] > 0.0)
+    }
+
+    fn most(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<(usize, f32)> {
         let shares = match &self.lies {
-            Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place)?,
+            Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place, up)?,
             Lies::Vertices(mesh, into) => {
-                only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there)
+                on_slope(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.steep, up)
             }
         };
         let there = (0..4).filter(|&at| at == 0 || self.there[at]);
@@ -307,9 +361,9 @@ impl GroundAsked {
 }
 
 impl GroundReader<'_> {
-    /// See [`Terrain3D::shares`].
-    pub fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
-        let GroundStamp { frame, size, there, version } = &self.stamp;
+    /// See [`Terrain3D::shares`]. `up` is the height of the ground's normal there. Without it only what is painted counts.
+    pub fn shares(&self, place: Vec3, up: Option<f32>) -> Option<[f32; 4]> {
+        let GroundStamp { frame, size, there, steep, version } = &self.stamp;
         let shares = match (self.mask, version) {
             (_, MaskVersion::BaseOnly) => [1.0, 0.0, 0.0, 0.0],
             (mask, _) => {
@@ -317,7 +371,7 @@ impl GroundReader<'_> {
                 mask.at(frame.place(place) / *size * mask.metres())
             }
         };
-        Some(only_there(shares, there))
+        Some(on_slope(only_there(shares, there), steep, up))
     }
 }
 
@@ -356,12 +410,21 @@ impl Terrain3D {
     /// `Terrain3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
+        let layers = Self::layer_ids(world, entity)?;
+        let steep = Self::steep(world, &layers);
+        let asks = steep.iter().any(|steep| steep[0] > 0.0);
+        let up = world.resources.get::<Physics3D>().filter(|_| asks).and_then(|physics| up_at(physics, entity, place));
         if let Some(reader) = Self::reader(world, entity) {
-            return reader.shares(place);
+            return reader.shares(place, up);
         }
         let (mesh, into) = Self::vertices(world, entity)?;
-        let there = Self::layer_ids(world, entity)?.map(|layer| layer.is_some());
-        Some(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there))
+        let there = layers.map(|layer| layer.is_some());
+        Some(on_slope(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there), &steep, up))
+    }
+
+    /// See [`TerrainLayer3D::steep`], of base, red, green and blue.
+    fn steep(world: &World, layers: &[Option<ComponentId>; 4]) -> [[f32; 2]; 4] {
+        layers.map(|layer| layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or([0.0; 2], TerrainLayer3D::steep))
     }
 
     /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
@@ -377,10 +440,12 @@ impl Terrain3D {
             Some(masks) => masks.version_of(&ground.mask),
             None => MaskVersion::Unread,
         };
+        let layers = Self::layer_ids(world, entity)?;
         let stamp = GroundStamp {
             frame: ground.frame(&world.world_matrix(entity)?),
             size: ground.size.abs().max(Vec2::splat(1e-3)),
-            there: Self::layer_ids(world, entity)?.map(|layer| layer.is_some()),
+            there: layers.map(|layer| layer.is_some()),
+            steep: Self::steep(world, &layers),
             version,
         };
         Some(GroundReader { mask, stamp })
@@ -446,7 +511,7 @@ impl Terrain3D {
         let made_of = layers.map(|layer| {
             layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
         });
-        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), names, made_of })
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), steep: Self::steep(world, &layers), names, made_of })
     }
 
     /// The components of [`layers`](Self::layers).
@@ -953,6 +1018,45 @@ mod tests {
     }
 
     #[test]
+    fn rock_lies_where_the_ground_is_steep_and_what_is_painted_stays() {
+        let mut world = World::new();
+        let tilted = |world: &mut World, x: f32, degrees: f32| {
+            let id = world.spawn("Hill");
+            let turn = glam::Quat::from_rotation_z(degrees.to_radians());
+            let place = crate::scene::Transform3D { position: Vec3::X * x, rotation: turn, ..Default::default() };
+            world.set_spatial(id, crate::scene::Spatial::D3(place));
+            world.add(id, crate::components3d::PrototypeBlock3D { size: Vec3::new(10.0, 1.0, 10.0), ..Default::default() });
+            world.add(id, Terrain3D { size: Vec2::splat(10.0), ..Default::default() });
+            world.add(id, TerrainLayer3D::default());
+            world.add(id, TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() });
+            id
+        };
+        let hills = [0.0, 25.0, 35.0, 45.0].map(|degrees: f32| (degrees, tilted(&mut world, degrees * 2.0, degrees)));
+        crate::components3d::Plants3D::find_ground(&mut world);
+        for (degrees, hill) in hills {
+            let top = Vec3::new(degrees * 2.0, 0.5 / degrees.to_radians().cos(), 0.0);
+            let shares = Terrain3D::shares(&world, hill, top).unwrap();
+            let rock = match degrees as u32 {
+                0 | 25 => 0.0,
+                // The edge is even in the cosine, which `ground.wgsl` has at hand, and that is a little less than half here.
+                35 => {
+                    let [begins, whole, up] = [30f32, 40.0, 35.0].map(|degrees| degrees.to_radians().cos());
+                    let part = (begins - up) / (begins - whole);
+                    part * part * (3.0 - 2.0 * part)
+                }
+                _ => 1.0,
+            };
+            assert!((shares[2] - rock).abs() < 0.01 && (shares.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{degrees}: {shares:?}");
+        }
+        assert_eq!(Terrain3D::under(&world, hills[3].1, Vec3::new(90.0, 0.5 / 45f32.to_radians().cos(), 0.0)).unwrap().part, GroundPart3D::Green);
+        let steep = TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() }.steep();
+        let all = |shares, up| on_slope(shares, &[[0.0; 2], [0.0; 2], steep, [0.0; 2]], up);
+        assert_eq!(all([0.0, 1.0, 0.0, 0.0], Some(0.5)), [0.0, 1.0, 0.0, 0.0], "a path goes over the rock");
+        assert_eq!(all([1.0, 0.0, 0.0, 0.0], None), [1.0, 0.0, 0.0, 0.0], "nobody knows how steep it is");
+        assert_eq!(TerrainLayer3D { slope_min: 35.0, ..Default::default() }.steep(), [0.0; 2], "the base lies everywhere anyway");
+    }
+
+    #[test]
     fn a_foot_finds_the_layer_it_stands_on() {
         let path = AssetPath::new("paint/mask.png");
         let mut world = World::new();
@@ -1016,7 +1120,7 @@ mod tests {
         // There is no blue layer.
         near(12.0, [0.5, 0.0, 0.5, 0.0]);
         let asked = Terrain3D::asked(&world, floor).unwrap();
-        let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0)).unwrap();
+        let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0), None).unwrap();
         assert!(paint == "red" && (share - 0.9).abs() < 0.01, "{paint} {share}");
         // Cooked anew without colours it knows nothing any more.
         crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: [].into(), ..mesh });

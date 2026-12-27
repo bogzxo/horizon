@@ -12,16 +12,20 @@ What a game or a program has to change when it takes a new version of the engine
 
 - **Waterfalls look like falling water.** Where a river goes down steeply its water gets faster, tears into strands that fall along with it, and lets one see the rock behind. Drops, spray and mist come up at its foot by themselves.
 - **The ground beside a river is wet** where the water washes over it, and more so beside a fast one.
+- **A meadow isn't the same everywhere.** With `patch_size` a `PlantField3D` has patches of tall green grass and shorter, drier grass between them. `patch_height` and `patch_color` say how much.
+- **Plants stand in groups.** `patch_size` of a `PlantKind3D` is how far one group is from the next, and `patch_cover` how much of the ground lies in them.
+- **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
+- **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
 
-## Release 16
+## Release 16, 27 December 2026
 
 ### What a game has to change
 
 - **The fields of `Environment3D` stand in groups,** `fog: { density: 0.02 }` in place of `fog_density: 0.02`, and the component `Weather` has become its groups `wind` and `weather`. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has a table with all of them.
-- For programs in Rust: `Environment3D` has a struct for each group, such as `EnvironmentFog3D`. `Weather` of the engine stays beside it, and a scene file writes both as one component.
-- **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
-
 - **Clouds and rain make the colors duller and cooler.** `grading.storm_response` says how much, 0.5 at first. With 0 a scene looks as before.
+- **A `River3D` shows its own water.** A model of the water that a scene has in the same place is taken out.
+- **Snapshots and recordings of a running game** from older builds can't be read. Scene files are not affected by that.
+- For programs in Rust: `Environment3D` has a struct for each group, such as `EnvironmentFog3D`. `Weather` of the engine stays beside it, and a scene file writes both as one component.
 
 ### New
 
@@ -29,7 +33,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Presets of the environment** are files such as `environments/storm.environment.hor`. `environment.blend_to(environments.storm, 20s)` goes over to one, also in the middle of another blend.
 - **`EnvironmentVolume3D`** gives one place the fog, the exposure, the bloom and the color grading of a preset. Each view gets what is around its own camera. With several views at once, the density of the fog is that of the first.
 - **Sculpted terrain:** a `Terrain3D` with `heights` is a surface of its own, drawn in pieces and collided with, and needs no mesh beside it. The heights are files with one square of 128 m each, and a file that changes while the game runs changes the terrain.
-- **Rivers are drawn.** `River3D` shows its water along its `Path3D` from bank to bank, with ripples that go along with the current, foam where it is steep, and a soft end in a lake. A model of the water that lies in the same place isn't needed any more.
+- **Rivers are drawn.** `River3D` shows its water along its `Path3D` from bank to bank, with ripples that go along with the current, foam where it is steep, and a soft end in a lake.
 - **Frames without a window:** `horizon-player --render <folder> --size 3840x2160 --fps 30 --frames 300` draws a game into PNG files and writes its sound beside them. A scene that begins and a camera that cuts wait until models, textures, shadows and light probes are there. If something never arrives, the film goes on and says how many frames lack something.
 
 ### Better
@@ -42,7 +46,14 @@ What a game or a program has to change when it takes a new version of the engine
 ### Known faults
 
 - At the very first start of a scene a room that is seen from the street through its window can be up to three and a half times too bright for 4 to 8 seconds.
+- At the very first start of a scene with light probes, frames take longer for some seconds after the loading screen, until its light has been found. From the second start on they don't.
 - In a closed dark room with light probes a little daylight can show for a few seconds where something moves close to a wall.
+- In a closed room with thin walls a bright line can still show below the ceiling when it is bright outside.
+- Where a river falls down a step its water is flat and white.
+- At the very first start of a 3D scene the window can still freeze for a few seconds at a time, longer when the computer is busy with something else.
+- A very large level can still take a minute and many gigabytes of memory to load.
+- In a browser a landscape with many plants loads slowly. A small valley with a river took 24 seconds, and 48 while the computer was busy with something else.
+- A figure that falls forwards doesn't catch itself with its arms, light crates don't move when a figure bumps into them, and one that sprints still doesn't trip over a kerb reliably, although the reference says so about `can_trip`.
 
 ## Release 15, 26 December 2026
 

@@ -331,7 +331,7 @@ fn ground_layer() -> ComponentType<TerrainLayer3D> {
     });
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
-    let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation; bool: scatter;);
+    let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation; angle: slope_min; bool: scatter;);
     let layer = made_of(layer, |c| c.surface, |c, v| c.surface = v);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
@@ -341,7 +341,8 @@ fn ground_layer() -> ComponentType<TerrainLayer3D> {
 fn plant_field() -> ComponentType<PlantField3D> {
     let field = fields!(component::<PlantField3D>("Rendering", "PlantField3D", "Rendering");
         vec3: size;
-        float: spacing, density, blades, leaf_share, blade_height, blade_width, full_density_distance, draw_distance, ground_color;
+        float: spacing, density, blades, leaf_share, blade_height, blade_width, full_density_distance, draw_distance, ground_color,
+            patch_size, patch_height, patch_color;
         angle: slope_limit;
         color: root_color, tip_color;
     );
@@ -356,8 +357,8 @@ fn plant_kind() -> ComponentType<PlantKind3D> {
     let kind = texts!(component::<PlantKind3D>("Rendering", "PlantKind3D", "Rendering"); Asset: asset = AssetPath::new);
     let kind = choice!(kind, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     let kind = fields!(kind;
-        float: density, spacing, weight, scale, scale_spread, ground_offset, draw_distance;
-        angle: slope_limit, random_tilt;
+        float: density, spacing, weight, scale, scale_spread, ground_offset, draw_distance, patch_size, patch_cover;
+        angle: slope_limit, slope_min, random_tilt;
         bool: cast_shadows, scales_with_quality;
     );
     texts!(kind; Text: painted = str::to_owned)

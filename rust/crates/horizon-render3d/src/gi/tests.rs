@@ -3113,7 +3113,8 @@ fn each_volume_keeps_its_own_light() {
                 let [_, left, drawn, _] = stage.passes.gi.counts();
                 (faces, most) = (faces + drawn, most.max(left));
                 if stage.passes.gi.probes_left() == 0 {
-                    run(&rig, stage, 10);
+                    // The light of the last ones comes in over 20 frames, and their places say how far it is.
+                    run(&rig, stage, 30);
                     return (faces, most);
                 }
             }
@@ -3218,8 +3219,8 @@ fn each_volume_keeps_its_own_light() {
     });
 }
 
-/// Two rooms with lamps far apart, in one volume. With `near_first` the one around the camera has all of its light much sooner once each
-/// probe has some, and in the end both ways have found the same light.
+/// Two rooms with lamps far apart, in one volume. With `near_first` the one around the camera has all of its light sooner once each probe
+/// has some, and in the end both ways have found the same light.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_near_the_camera_is_finished_first() {
@@ -3267,7 +3268,8 @@ fn light_near_the_camera_is_finished_first() {
         let [apart, most] = pictures_apart(&ways[1].1, &ways[0].1);
         println!("{:6} {:.2} % apart in the mean, {:.2} % for 99 of 100 pixels", rig.name, apart * 100.0, most * 100.0);
         assert!(apart < 0.01 && most < 0.05, "{apart} {most}");
-        assert!(ways[1].0 < ways[0].0 / 2, "{} and {} frames", ways[1].0, ways[0].0);
+        // In release 15 it took 480 frames, and 1,424 without. Everything is finished after 584 now, so the two are closer together.
+        assert!(ways[1].0 < ways[0].0 && ways[1].0 <= 480, "{} and {} frames", ways[1].0, ways[0].0);
     });
 }
 

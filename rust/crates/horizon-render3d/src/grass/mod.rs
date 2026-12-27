@@ -299,6 +299,11 @@ pub struct GrassField {
     pub root: [f32; 3],
     pub tip: [f32; 3],
     pub own: [f32; 2],
+    /// Metres from one patch of the meadow to the next, 0 for the same grass everywhere. Then how much shorter the grass between
+    /// them is and how much drier, from 0 to 1.
+    pub patch_size: f32,
+    pub patch_height: f32,
+    pub patch_color: f32,
 }
 
 impl Default for GrassField {
@@ -321,6 +326,9 @@ impl Default for GrassField {
             root: [0.03, 0.055, 0.014],
             tip: [0.1, 0.17, 0.035],
             own: [1.0; 2],
+            patch_size: 0.0,
+            patch_height: 0.5,
+            patch_color: 0.5,
         }
     }
 }
@@ -602,6 +610,8 @@ struct GpuField {
     made: [f32; 4],
     /// From where distances count to the camera, see [`eye_of`], and how much of a meadow stays behind the last blade.
     eye: [f32; 4],
+    /// Patches to a metre, and how much shorter and drier the grass is between them.
+    patches: [f32; 4],
 }
 
 impl GpuField {
@@ -639,6 +649,12 @@ impl GpuField {
                 0.0,
             ],
             eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
+            patches: [
+                if field.patch_size > 0.0 { 1.0 / field.patch_size.max(0.5) } else { 0.0 },
+                field.patch_height.clamp(0.0, 0.95),
+                field.patch_color.clamp(0.0, 1.0),
+                0.0,
+            ],
         }
     }
 }

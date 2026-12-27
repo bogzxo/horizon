@@ -62,6 +62,13 @@ pub struct PlantField3D {
     /// How much of the ground's colour goes up to the tips, from 0 to 1. The colours that somebody has chosen are left alone. With
     /// another number than from the start, blocks and plain colours give theirs too.
     pub ground_color: f32,
+    /// Metres from one patch of the meadow to the next. In them the grass is tall and green, and between them shorter and drier.
+    /// 0 for a field that is the same everywhere.
+    pub patch_size: f32,
+    /// How much shorter the grass between the patches is, from 0 to 1.
+    pub patch_height: f32,
+    /// How much the colour changes from one patch to the next, from 0 to 1.
+    pub patch_color: f32,
     /// What was painted in the view. It is not meant to be written by hand.
     pub painted: String,
 }
@@ -84,6 +91,9 @@ impl Default for PlantField3D {
             root_color: Color { r: 48.0 / 255.0, g: 66.0 / 255.0, b: 31.0 / 255.0, a: 1.0 },
             tip_color: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
             ground_color: 0.7,
+            patch_size: 0.0,
+            patch_height: 0.5,
+            patch_color: 0.5,
             painted: String::new(),
         }
     }
@@ -760,7 +770,7 @@ impl Grown {
             let reader = known.map(|known| &readers[known].1);
             // Ground without layers is known as a whole, and one whose mask nobody has read isn't yet.
             let shares = match reader {
-                Some(Some(reader)) => reader.shares(self.grid.place(index)),
+                Some(Some(reader)) => reader.shares(self.grid.place(index), Some(self.ground[index][1]).filter(|up| !up.is_nan())),
                 _ => None,
             };
             let most = |shares: [f32; 4]| (0..4).max_by(|a, b| shares[*a].total_cmp(&shares[*b])).unwrap_or(0);
@@ -842,6 +852,9 @@ impl Grown {
             tip_color: look.tip_color,
             ground_color: look.ground_color,
             painted: look.painted.clone(),
+            patch_size: look.patch_size,
+            patch_height: look.patch_height,
+            patch_color: look.patch_color,
             ..self.look.clone()
         };
         let old = self.shown.take().filter(|old| same_ground == *look && uneven.is_none_or(|part| self.fits(part, old)));
@@ -888,6 +901,9 @@ impl Grown {
             root: colour(look.root_color),
             tip: colour(look.tip_color),
             own,
+            patch_size: if look.patch_size.is_finite() { look.patch_size.max(0.0) } else { 0.0 },
+            patch_height: look.patch_height,
+            patch_color: look.patch_color,
         });
         self.look = look.clone();
         true
@@ -1149,6 +1165,48 @@ mod tests {
     }
 
     #[test]
+    fn flowers_stand_in_groups_and_stones_only_on_a_slope() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(130.0, 1.0, 130.0), Vec3::ZERO);
+        let id = field(&mut world, PlantField3D { size: Vec3::new(120.0, 10.0, 120.0), ..PlantField3D::default() });
+        let even = PlantKind3D { asset: AssetPath::new("poppy.glb"), spacing: 0.5, weight: 0.25, ..PlantKind3D::default() };
+        world.add(id, even.clone());
+        // How many squares of 2 m have none of them, and how many of all there are.
+        let bare = |all: &Sown| {
+            let mut squares = [0u32; 60 * 60];
+            for placed in all.places.iter().filter(|placed| placed.need < 1.0) {
+                let cell = ((Vec2::new(placed.at.x, placed.at.z) + 60.0) / 2.0).clamp(Vec2::ZERO, Vec2::splat(59.0)).as_uvec2();
+                squares[(cell.y * 60 + cell.x) as usize] += 1;
+            }
+            (squares.iter().filter(|count| **count == 0).count() as f32 / 3600.0, squares.iter().sum::<u32>() as f32)
+        };
+        let (nowhere, whole) = bare(&sown(&mut world, id));
+        assert!(nowhere < 0.05, "{nowhere} of the ground is bare without groups");
+        for cover in [0.15, 0.4, 0.7] {
+            // A field has room for some 200 groups, so one kind alone may have half as many again. The mean of many kinds is right.
+            let kinds = 12;
+            let (mut plants, mut empty) = (0.0, 0.0);
+            for kind in 0..kinds {
+                let asset = AssetPath::new(&format!("flower{kind}.glb"));
+                *world.get_mut::<PlantKind3D>(id).unwrap() = PlantKind3D { asset, patch_size: 8.0, patch_cover: cover, ..even.clone() };
+                let (nowhere, count) = bare(&sown(&mut world, id));
+                plants += count / whole / kinds as f32;
+                empty += nowhere / kinds as f32;
+            }
+            println!("{cover}: {plants:.3} of the plants, {empty:.3} of the ground without any");
+            assert!((plants - cover).abs() < 0.05, "{cover}: {plants}");
+            // They are as close to each other as before, so the rest of the ground is bare.
+            assert!((empty - (1.0 - cover)).abs() < 0.12, "{cover}: {empty}");
+        }
+        let steep = PlantKind3D { slope_min: 15.0, ..even };
+        *world.get_mut::<PlantKind3D>(id).unwrap() = steep;
+        assert_eq!(sown(&mut world, id).places.len(), 0, "the floor is level");
+        block(&mut world, Vec3::new(4.0, 2.0, 4.0), Vec3::new(14.0, 1.0, 14.0), Vec3::new(0.0, 0.0, 0.4));
+        let slope = sown(&mut world, id);
+        assert!(slope.places.len() > 100 && slope.places.iter().all(|placed| (placed.at.x - 4.0).abs() < 7.0), "{}", slope.places.len());
+    }
+
+    #[test]
     fn plants_stay_as_they_are_when_something_goes_by_and_the_ground_does_not_change() {
         let mut world = World::new();
         block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
@@ -1234,7 +1292,7 @@ mod tests {
         let id = field(&mut world, PlantField3D { painted: texts[0].clone(), ..look });
         for (text, spacing) in texts[1..].iter().zip([0.3, 1.3, 7.0]) {
             let (asset, painted) = (AssetPath::new("fern.glb"), text.clone());
-            world.add(id, PlantKind3D { asset, density: 0.0, weight: 0.4, spacing, painted, ..Default::default() });
+            world.add(id, PlantKind3D { asset, density: 0.0, weight: 0.4, spacing, patch_size: 9.0, painted, ..Default::default() });
         }
         (world, id, stone)
     }

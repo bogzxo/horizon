@@ -71,7 +71,7 @@ pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
 pub(crate) use camera::{active_camera, jumps};
 pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
-pub(crate) use ground::GroundAsked;
+pub(crate) use ground::{GroundAsked, up_at};
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
