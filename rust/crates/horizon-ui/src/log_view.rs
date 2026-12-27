@@ -548,9 +548,9 @@ impl LogView {
         let row = kept.row(at);
         let y = place.center().y - font.line_height(px) * 0.5;
         // From a byte of the line to its place in this row.
+        let says = line.says.get(row.clone()).unwrap_or_default();
         let x_of = |byte: usize| {
-            let part = line.says.get(row.start..byte.clamp(row.start, row.end));
-            place.x + part.map_or(0.0, |part| font.measure(part, px).x)
+            place.x + font.offset_of(says, byte.clamp(row.start, row.end) - row.start, px)
         };
         let marked = self.marked_in(number, row.clone());
         let [from, to] = self.range();

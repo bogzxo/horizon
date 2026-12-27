@@ -14,7 +14,7 @@
 //! caller makes the program and hands it over.
 
 #[cfg(not(target_arch = "wasm32"))]
-use horizon_terminal::host::PtyTerminalProcess;
+use horizon_terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
 use horizon_terminal::host::{InMemoryTerminalBridge, TerminalEvent, TerminalTransport};
 use horizon_terminal::program::{ProgramOutput, TerminalProgram};
 
@@ -190,27 +190,38 @@ impl TerminalWidget {
         self.sync_transport_size();
     }
 
-    /// Start a native shell using the pane's current grid. A failed start keeps the existing session.
+    /// Starts a native shell in the size of the pane, and returns at once. One that can't be started says so on the screen
+    /// and through [`ACTION_TRANSPORT_ERROR`], and ends.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn spawn_process(
-        &mut self,
-        mut config: horizon_terminal::host::TerminalProcessConfig,
-    ) -> std::io::Result<()> {
-        config.cols = self.source.columns().clamp(2, u16::MAX as usize) as u16;
-        config.rows = self.source.rows().clamp(1, u16::MAX as usize) as u16;
-        let cursor = self.source.cursor();
-        config.cursor = (cursor.y, cursor.x);
-        // A file dropped on the pane is quoted for the shell it started
+    pub fn spawn_process(&mut self, config: TerminalProcessConfig) {
         let command = config.command.clone();
-        let folder = config
-            .cwd
-            .as_deref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let process = PtyTerminalProcess::spawn(config)?;
-        self.set_shell_command("", &command);
-        self.set_profile(None, folder.as_deref());
+        let folder = config.cwd.as_deref().map(|p| p.to_string_lossy().into_owned());
+        self.spawn_process_by(&command, folder.as_deref(), move |_| Ok(config));
+    }
+
+    /// The same for a program that is only worked out on the thread that starts it, see
+    /// [`PtyTerminalProcess::spawn_by`]. `command` and `folder` are what the pane says of it until then.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_process_by(
+        &mut self,
+        command: &str,
+        folder: Option<&str>,
+        make: impl FnOnce(&InMemoryTerminalBridge) -> std::io::Result<TerminalProcessConfig>
+        + Send
+        + 'static,
+    ) {
+        let cols = self.source.columns().clamp(2, u16::MAX as usize) as u16;
+        let rows = self.source.rows().clamp(1, u16::MAX as usize) as u16;
+        let cursor = self.source.cursor();
+        let cursor = (cursor.y, cursor.x);
+        let process = PtyTerminalProcess::spawn_by(move |bridge| {
+            let config = make(bridge)?;
+            Ok(TerminalProcessConfig { cols, rows, cursor, ..config })
+        });
+        // A file dropped on the pane is quoted for the shell it started
+        self.set_shell_command("", command);
+        self.set_profile(None, folder);
         self.attach_process(process);
-        Ok(())
     }
 
     /// The shared transport endpoint, including the native PTY's event-loop wake callback.

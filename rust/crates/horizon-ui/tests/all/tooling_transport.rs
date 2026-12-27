@@ -357,8 +357,7 @@ fn native_language_server_lifecycle() {
         ClientOptions::new(name, id, root),
         &std::env::var("HORIZON_LSP").unwrap(),
         &[],
-    )
-    .unwrap();
+    );
     assert!(
         server.wait_ready(Duration::from_secs(30)),
         "the server never answered initialize"

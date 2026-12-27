@@ -359,7 +359,7 @@ pub struct Presenter {
     color_report: crate::desktop::DisplayColorInfo,
     probe: Option<gpu_probe::Probe>,
     // The surface drops before the window it was created from.
-    instance: wgpu::Instance,
+    pub(crate) instance: wgpu::Instance,
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,

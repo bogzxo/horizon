@@ -3,6 +3,11 @@
 //! A program keeps the number it calculates with. Whoever edits it sees a share in percent, the wind in metres a second or a time
 //! of day on a clock, and types it the same way.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
 /// What a number counts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unit {
@@ -169,6 +174,35 @@ fn rounded(raw: f64) -> f64 {
     (raw * 1e4).round() / 1e4
 }
 
+/// The numbers in a text with no more digits than somebody takes in at a glance, `0.0167` in place of `0.016666668`. A number with
+/// up to three places stays as it is, and so does a text in quotes.
+pub fn at_a_glance(text: &str) -> Cow<'_, str> {
+    static LONG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b\d+\.\d{4,}\b").expect("a number with many places"));
+    if text.contains('"') {
+        return Cow::Borrowed(text);
+    }
+    LONG.replace_all(text, |found: &Captures<'_>| {
+        let written = &found[0];
+        // What comes behind another point is part of a version or an address.
+        let is_part = found
+            .get(0)
+            .is_some_and(|number| text[..number.start()].ends_with('.'));
+        match written.parse::<f64>() {
+            Ok(number) if !is_part => {
+                let places = if number >= 1.0 || number == 0.0 {
+                    2
+                } else {
+                    (2.0 - number.log10().floor()) as usize
+                };
+                let short = format!("{number:.places$}");
+                short.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+            _ => written.to_owned(),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +244,22 @@ mod tests {
             [Unit::PERCENT.number("25 %"), Unit::PERCENT.number("many")],
             [Some(0.25), None]
         );
+    }
+
+    #[test]
+    fn a_value_is_short_enough_for_a_glance() {
+        for (value, shown) in [
+            ("0.016666668", "0.0167"),
+            ("vec3(7.2663612, 0, -5.3000002)", "vec3(7.27, 0, -5.3)"),
+            ("0.99999", "1"),
+            ("0.00000", "0"),
+            ("2.125", "2.125"),
+            ("1.2.34567", "1.2.34567"),
+            ("1.23456e-7", "1.23456e-7"),
+            ("\"0.016666668\"", "\"0.016666668\""),
+        ] {
+            assert_eq!(at_a_glance(value), shown, "{value}");
+        }
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub fn code(
     let mut write = |until: usize, ink: Color| {
         let until = until.min(shown.len());
         if let Some(part) = shown.get(from..until).filter(|part| !part.is_empty()) {
-            let x = area.x + font.measure(&shown[..from], px).x;
+            let x = area.x + font.offset_of(&shown, from, px);
             canvas.text(font, part, Vec2::new(x, y), px, ink);
             from = until;
         }
@@ -290,6 +290,8 @@ pub struct Face<'a> {
     /// The size and the color of the icon, where they aren't those of the text.
     pub icon_px: Option<f32>,
     pub icon_ink: Option<Color>,
+    /// The color of the text where it stands for something, such as a side of a merge.
+    pub ink: Option<Color>,
 }
 
 impl Default for Face<'_> {
@@ -310,6 +312,7 @@ impl<'a> Face<'a> {
             px: text::NAME,
             icon_px: None,
             icon_ink: None,
+            ink: None,
         }
     }
 
@@ -345,6 +348,12 @@ impl<'a> Face<'a> {
     #[must_use]
     pub const fn at(mut self, px: f32) -> Self {
         self.px = px;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
         self
     }
 
@@ -523,7 +532,7 @@ pub fn button(
         canvas,
         &variant.font(font),
         if face.is_icon() { area } else { room },
-        faded(ink),
+        faded(face.ink.unwrap_or(ink)),
         Vec2::splat(0.5),
     );
 }
@@ -943,6 +952,39 @@ pub fn segments(
 #[must_use]
 pub fn tab_width(name: &str) -> f32 {
     bold().measure(name, text::NAME).x.ceil()
+}
+
+/// How far the stripes of an empty place are apart, and how wide each is.
+const STRIPES: [f32; 2] = [14.0, 5.0];
+
+/// A shade for a row that has nothing of its own to show, less than that of a row under the pointer.
+#[must_use]
+pub fn faint_shade(t: &Theme) -> Color {
+    t.ink().with_alpha(if t.is_dark() { 0.027 } else { 0.055 })
+}
+
+/// Slanted stripes, which say that nothing is here. They are fast to `place` and not to the window. Only what is in `view` is drawn.
+pub fn stripes(canvas: &mut Canvas, t: &Theme, place: Rect, view: Rect) {
+    let Some(shown) = place.intersection(view) else {
+        return;
+    };
+    if shown.width <= 0.0 || shown.height <= 0.0 {
+        return;
+    }
+    let [apart, wide] = STRIPES;
+    canvas.clipped(shown, |canvas| {
+        // Every stripe goes up to the right. Its foot is at the bottom of what is shown.
+        let bottom = shown.bottom();
+        let offset = (bottom - place.y).rem_euclid(apart);
+        let mut x = shown.x - shown.height - offset;
+        while x < shown.right() + wide {
+            // Longer than the row is high at both ends, or the clipped corners would show.
+            let foot = Vec2::new(x - wide, bottom + wide);
+            let head = Vec2::new(x + shown.height + wide, shown.y - wide);
+            canvas.line(foot, head, wide, faint_shade(t));
+            x += apart;
+        }
+    });
 }
 
 /// The ground of what floats over a scene.

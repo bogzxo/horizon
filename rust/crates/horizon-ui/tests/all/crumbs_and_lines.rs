@@ -318,6 +318,25 @@ fn grounds(list: &LineList, bounds: Rect) -> usize {
 }
 
 #[test]
+fn a_name_that_is_cut_is_whole_in_the_tooltip() {
+    let long = "The value of this field is a length, and what is written there is a time";
+    let mut list = LineList::new("");
+    let line = |is_code| ListLine {
+        name: long.to_owned(),
+        is_code,
+        ..ListLine::default()
+    };
+    list.set_lines(vec![line(false), line(true)]);
+    let tip = |wide: f32, at: usize| {
+        let bounds = Rect::new(0.0, 0.0, wide, 200.0);
+        list.tooltip_at(bounds, list.place(bounds, at).center())
+    };
+    assert_eq!(tip(120.0, 0).as_deref(), Some(long));
+    assert_eq!(tip(1200.0, 0), None);
+    assert_eq!(tip(120.0, 1), None, "a line of code is in its file");
+}
+
+#[test]
 fn the_labels_of_a_line_give_way_to_its_name() {
     let mut list = LineList::new("");
     list.set_lines(vec![labelled("A gate opens with a sound")]);

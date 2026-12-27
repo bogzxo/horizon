@@ -1,5 +1,6 @@
 use crate::look::{Face, Icon, OFF, corner, height, line, parts, text};
 use crate::scratch::Scratch;
+use crate::theme::Tone;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
@@ -1738,6 +1739,11 @@ pub struct TabItem<T = String> {
     pub slanted: bool,
     /// What is in it isn't saved yet. Only a [`TabFace`](crate::lists::TabFace) shows it.
     pub unsaved: bool,
+    /// A word behind the title, such as which version of a file it shows or how many problems there are. Tabs of files and tabs
+    /// that are only a word have it.
+    pub note: String,
+    /// What the note means, quiet unless it is said.
+    pub note_tone: Tone,
 }
 
 impl<T> TabItem<T> {
@@ -1750,7 +1756,14 @@ impl<T> TabItem<T> {
             disabled: false,
             slanted: false,
             unsaved: false,
+            note: String::new(),
+            note_tone: Tone::Neutral,
         }
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
     }
 
     pub fn with_unsaved(mut self, unsaved: bool) -> Self {

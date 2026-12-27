@@ -6459,9 +6459,10 @@ mod tests {
         };
         let on_list = ui.bounds(list).unwrap().center();
         click(&mut ui, on_list);
-        let popup = ui.overlay_rect(list).expect("the list is open");
-        // The list has an edge around its entries.
-        let entry = Vec2::new(popup.center().x, popup.bottom() - crate::look::space::GAP);
+        // Without the shadow around it, and with the edge around its entries.
+        let popup = |ui: &Ui| ui.node(list).and_then(|node| node.widget.overlay_hit_bounds(node.bounds, ui.viewport));
+        let place = popup(&ui).expect("the list is open");
+        let entry = Vec2::new(place.center().x, place.bottom() - crate::look::space::GAP);
         assert!(ui.bounds(button).unwrap().contains(entry), "the button isn't under the entry");
         let said = click(&mut ui, entry);
         assert!(ui.overlay_rect(list).is_none(), "the list is still open");
@@ -6470,6 +6471,14 @@ mod tests {
         // The next click is the button's again.
         let said = click(&mut ui, entry);
         assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
+        // A press beside the open list puts it away and does what it does.
+        click(&mut ui, on_list);
+        let beside = Vec2::new(place.center().x, place.bottom() + 40.);
+        assert!(popup(&ui).is_some() && ui.bounds(button).unwrap().contains(beside));
+        let said = click(&mut ui, beside);
+        assert!(popup(&ui).is_none(), "the list is still open");
+        assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
+        assert!(!said.iter().any(|(id, what)| *id == list && matches!(what, Action::Selected(_))), "{said:?}");
     }
 
     #[test]

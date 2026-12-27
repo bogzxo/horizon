@@ -5,9 +5,20 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use crate::look::{Face, Icon, State, Variant, height, line, parts, space};
+use crate::look::{Face, Icon, State, Variant, corner, height, line, parts, space, text};
 use crate::theme::{Elevation, Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
+
+/// What a [`Tool`] of a bar is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolShape {
+    #[default]
+    Button,
+    /// Words that only say something, such as a count.
+    Words,
+    /// One of several names of which one is chosen. Those beside each other lie on one ground.
+    Choice,
+}
 
 /// One button of a [`Toolbar`].
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +40,7 @@ pub struct Tool {
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+    pub shape: ToolShape,
 }
 
 impl Default for Tool {
@@ -44,6 +56,7 @@ impl Default for Tool {
             is_chosen: false,
             is_off: false,
             begins_group: false,
+            shape: ToolShape::Button,
         }
     }
 }
@@ -54,6 +67,23 @@ impl Tool {
             id: id.into(),
             text: text.into(),
             ..Self::default()
+        }
+    }
+
+    /// Quiet words between the buttons.
+    pub fn words(text: impl Into<String>) -> Self {
+        Self {
+            shape: ToolShape::Words,
+            ..Self::new("", text)
+        }
+    }
+
+    /// One of several names of which `is_chosen` says whether it is this one.
+    pub fn choice(id: impl Into<String>, text: impl Into<String>, is_chosen: bool) -> Self {
+        Self {
+            shape: ToolShape::Choice,
+            is_chosen,
+            ..Self::new(id, text)
         }
     }
 
@@ -122,7 +152,52 @@ impl Tool {
         }
     }
 
+    /// Whether nothing happens when it is pressed.
+    fn is_dead(&self) -> bool {
+        self.is_off || self.shape == ToolShape::Words
+    }
+
+    fn width(&self, font: &Font) -> f32 {
+        let around = |px: f32| font.measure(&self.text, px).x.ceil() + 2.0 * space::INNER;
+        match self.shape {
+            ToolShape::Button => parts::button_width(font, self.face(), self.shown_as()),
+            ToolShape::Words => around(text::SIDE),
+            ToolShape::Choice => around(text::NAME),
+        }
+    }
+
     fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State) {
+        let t = ctx.theme;
+        match self.shape {
+            ToolShape::Button => {}
+            ToolShape::Words => {
+                return parts::word_in_middle(
+                    ctx.canvas,
+                    ctx.font,
+                    place,
+                    &self.text,
+                    text::SIDE,
+                    t.quiet(),
+                );
+            }
+            ToolShape::Choice => {
+                if self.is_chosen {
+                    let ground = place.expand(-line::MARK);
+                    ctx.canvas
+                        .rounded_rect(ground, t.radius(corner::FIELD), t.filled());
+                }
+                let is_lit = self.is_chosen || matches!(state, State::Over | State::Pressed);
+                let ink = if is_lit { t.ink() } else { t.quiet() };
+                return parts::word_in_middle(
+                    ctx.canvas,
+                    ctx.font,
+                    place,
+                    &self.text,
+                    text::NAME,
+                    ink,
+                );
+            }
+        }
         let mut face = self.face();
         if self.tone != Tone::Neutral {
             face.icon_ink = Some(ctx.theme.ink_of(self.tone));
@@ -191,12 +266,14 @@ impl Toolbar {
         let room = self.room();
         let mut places = Vec::with_capacity(self.tools.len());
         let (mut x, mut y, mut widest) = (room, room, 0.0_f32);
-        for tool in &self.tools {
-            let wide = parts::button_width(font, tool.face(), tool.shown_as());
+        for (index, tool) in self.tools.iter().enumerate() {
+            let wide = tool.width(font);
             let gap = match (x > room, tool.begins_group) {
                 (false, _) => 0.0,
-                (true, false) => space::HAIR,
                 (true, true) => space::EDGE,
+                (true, false) if self.goes_on(index) => 0.0,
+                (true, false) if self.is_choice(index) || self.is_choice(index - 1) => space::INNER,
+                (true, false) => space::HAIR,
             };
             if x > room && x + gap + wide + room > width {
                 (x, y) = (room, y + height::BUTTON + space::HAIR);
@@ -210,6 +287,35 @@ impl Toolbar {
         (places, Vec2::new(widest + room, y + height::BUTTON + room))
     }
 
+    fn is_choice(&self, index: usize) -> bool {
+        self.tools[index].shape == ToolShape::Choice
+    }
+
+    /// Whether it is another name of the same choice as the one before it.
+    fn goes_on(&self, index: usize) -> bool {
+        index > 0
+            && self.is_choice(index)
+            && self.is_choice(index - 1)
+            && !self.tools[index].begins_group
+    }
+
+    /// The ground below the names of each choice, a further one where the bar goes on in another row.
+    fn grounds(&self, places: &[Rect]) -> Vec<Rect> {
+        let mut grounds: Vec<Rect> = Vec::new();
+        for (index, place) in places.iter().enumerate() {
+            if self.tools[index].shape != ToolShape::Choice {
+                continue;
+            }
+            match grounds.last_mut() {
+                Some(ground) if self.goes_on(index) && ground.y == place.y => {
+                    ground.width = place.right() - ground.x;
+                }
+                _ => grounds.push(*place),
+            }
+        }
+        grounds
+    }
+
     fn tool_at(&self, bounds: Rect, font: &Font, point: Vec2) -> Option<usize> {
         let (places, _) = self.places(font, bounds.width);
         places
@@ -218,7 +324,7 @@ impl Toolbar {
     }
 
     fn press(&self, ctx: &mut EventCtx, index: usize) {
-        if let Some(tool) = self.tools.get(index).filter(|tool| !tool.is_off) {
+        if let Some(tool) = self.tools.get(index).filter(|tool| !tool.is_dead()) {
             ctx.emit(Action::Custom(tool.id.clone()));
         }
     }
@@ -231,7 +337,7 @@ impl Toolbar {
             .filter(|next| *next < self.tools.len())
         {
             at = next;
-            if !self.tools[at].is_off {
+            if !self.tools[at].is_dead() {
                 self.at = at;
                 return;
             }
@@ -267,6 +373,11 @@ impl Widget for Toolbar {
             parts::plate(ctx.canvas, ctx.theme, ctx.bounds);
         }
         let (places, _) = self.places(ctx.font, ctx.bounds.width);
+        for ground in self.grounds(&places) {
+            let ground = ground.translate(ctx.bounds.min());
+            let radius = ctx.theme.radius(corner::BUTTON);
+            ctx.canvas.rounded_rect(ground, radius, ctx.theme.field());
+        }
         for (index, (tool, place)) in self.tools.iter().zip(places).enumerate() {
             let place = place.translate(ctx.bounds.min());
             let state = if tool.is_off || !ctx.enabled {
@@ -332,7 +443,7 @@ impl Widget for Toolbar {
     }
 
     fn focusable(&self) -> bool {
-        self.tools.iter().any(|tool| !tool.is_off)
+        self.tools.iter().any(|tool| !tool.is_dead())
     }
 
     /// A press on a tool leaves the keyboard with what the tool is for.

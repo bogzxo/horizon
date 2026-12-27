@@ -194,13 +194,13 @@ impl TerminalWidget {
 #[cfg(not(target_arch = "wasm32"))]
 impl TerminalWidget {
     /// Explicitly launch a trusted shell profile, using the pane's current grid.
-    /// Invalid profiles and failed process creation leave the old pane attached.
+    /// An invalid profile leaves the old pane attached.
     pub fn spawn_profile(
         &mut self,
         profile: &TerminalProfile,
         folder: Option<&str>,
     ) -> std::io::Result<()> {
-        self.spawn_process(profile.process_config(folder)?)?;
+        self.spawn_process(profile.process_config(folder)?);
         self.set_profile(Some(profile), folder);
         Ok(())
     }
