@@ -60,6 +60,7 @@ pub mod forms;
 pub mod fuzzy;
 pub mod keyboard;
 pub mod multibuffer;
+pub mod new_project;
 pub mod notices;
 pub mod pickers;
 pub mod platform;

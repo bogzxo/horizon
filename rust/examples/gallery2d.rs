@@ -108,6 +108,8 @@ mod check_ui_layout;
 mod check_ui_dialogs;
 #[path = "gallery2d/checks/ui_menus.rs"]
 mod check_ui_menus;
+#[path = "gallery2d/checks/ui_new_project.rs"]
+mod check_ui_new_project;
 #[path = "gallery2d/checks/ui_navigation.rs"]
 mod check_ui_navigation;
 #[path = "gallery2d/checks/ui_parts.rs"]
@@ -533,6 +535,7 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::Pacing => Box::new(pacing::PacingScene::new(opts.seed, opts.sprite_count)),
         SceneKind::CheckDialogs => Box::new(check_ui_dialogs::scene()),
         SceneKind::CheckMenus => Box::new(check_ui_menus::scene()),
+        SceneKind::CheckNewProject => Box::new(check_ui_new_project::scene()),
         SceneKind::CheckParts => Box::new(check_ui_parts::scene()),
         SceneKind::CheckApple => Box::new(check_apple::scene()),
         SceneKind::CheckUi => Box::new(check_ui_basics::scene()),
