@@ -1796,6 +1796,24 @@ fn a_history_ends_with_its_time_or_its_memory() {
 }
 
 #[test]
+fn a_game_that_has_just_begun_can_go_back_and_look_at_its_crash_at_once() {
+    let script = "behaviour Probe { var n: int = 0; var doors: list<int> = [1, 2, 3]; on fixed_tick(dt) { this.n += 1; if this.n == 5 { let door = this.doors[this.n]; this.n = door; } } }";
+    let mut game = Game::new(script, "entity P { Probe probe {} }");
+    game.host.record_time(std::time::Duration::from_secs(10));
+    game.steps(4);
+    // No whole state came since the first one, which is usual in the first second.
+    assert_eq!(game.host.time_travel_status().range, Some((0, 4)));
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).expect_err("there are only three doors");
+    assert_eq!(fault.tick, 5);
+    // Nothing else runs before somebody asks.
+    let stood = game.host.look_at_crash(&mut game.world).unwrap_or_else(|why| panic!("{why}"));
+    assert!(stood[0].values.iter().any(|(_, value)| value == "5"), "{stood:?}");
+    let again = game.host.try_again(&mut game.world, 0, 10, &[], false).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!((again.crashed, again.fault.map(|fault| fault.tick)), (5, Some(5)));
+    game.host.rewind_to_tick(&mut game.world, 2).unwrap();
+}
+
+#[test]
 fn a_state_comes_back_however_long_ago_it_was() {
     const LATER: u64 = 260;
     let mut game = busy_game();
