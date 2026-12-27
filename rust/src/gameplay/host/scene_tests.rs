@@ -1,11 +1,12 @@
-//! A test in a scene, `@scene(scenes.Level) func test_door(): bool { … }`.
+//! A test in a scene, `@scene(scenes.Level) test "the door opens" { … }`.
 //!
 //! To the compiler it is a behaviour whose only function has its name. Here it gets an entity of its own, which no scene has,
-//! and its function is called at the end of the first tick, when the behaviours of the scene are there. The prelude keeps
-//! what it gives.
+//! and its function is called at the end of the first tick, when the behaviours of the scene are there. The prelude notes when
+//! it is through.
 
 use std::collections::BTreeSet;
 
+use hidl_compiler::tests;
 use hidl_runtime::{TaskId, vm::Reason};
 
 use super::*;
@@ -29,9 +30,10 @@ pub enum TestEnd {
 }
 
 pub(super) struct SceneTest {
+    /// The behaviour that it is, and its function. That is its sentence as the script has it, with the quotes.
     name: String,
-    /// Where the prelude keeps what the test gave.
-    gave: Global,
+    /// Where the prelude notes that the test is through.
+    is_over: Global,
     entity: Option<EntityId>,
     is_called: bool,
     /// Works that nobody waits for any more.
@@ -41,15 +43,15 @@ pub(super) struct SceneTest {
 }
 
 impl GameplayHost {
-    /// Runs the test `name` in the scene that begins next.
-    pub fn run_test(&mut self, name: &str) -> Result<(), GameplayError> {
-        let is_test = |behaviour: &BehaviourDef| behaviour.name == name && behaviour.def.test.is_some();
-        if !self.catalog.behaviours.iter().any(is_test) {
-            return Err(GameplayError::Script(format!("there is no test in a scene that is called '{name}'")));
-        }
-        let gave = prelude_globals(self.vm.program()).get("test_gave").copied();
-        let gave = gave.ok_or_else(|| GameplayError::Script("prelude lacks test_gave".into()))?;
-        self.test = Some(SceneTest { name: name.into(), gave, entity: None, is_called: false, left: BTreeSet::new(), unheard: Vec::new() });
+    /// Runs the test with this sentence in the scene that begins next.
+    pub fn run_test(&mut self, sentence: &str) -> Result<(), GameplayError> {
+        let is_it = |behaviour: &&BehaviourDef| behaviour.def.test.is_some() && tests::sentence(&behaviour.name) == Some(sentence);
+        let Some(name) = self.catalog.behaviours.iter().find(is_it).map(|behaviour| behaviour.name.clone()) else {
+            return Err(GameplayError::Script(format!("there is no test in a scene that is called \"{sentence}\"")));
+        };
+        let is_over = prelude_globals(self.vm.program()).get("test_is_over").copied();
+        let is_over = is_over.ok_or_else(|| GameplayError::Script("prelude lacks test_is_over".into()))?;
+        self.test = Some(SceneTest { name, is_over, entity: None, is_called: false, left: BTreeSet::new(), unheard: Vec::new() });
         Ok(())
     }
 
@@ -109,32 +111,28 @@ impl GameplayHost {
 
     /// How the test went, or nothing as long as it runs. Whoever runs the game asks after each tick.
     pub fn test_end(&mut self, world: &World) -> Option<TestEnd> {
-        let (gave, entity) = self.test.as_ref().map(|test| (test.gave, test.entity))?;
+        let (is_over, entity) = self.test.as_ref().map(|test| (test.is_over, test.entity))?;
         if let Some(fault) = &self.fault {
             let at = (!fault.path.is_empty()).then(|| (fault.path.clone(), fault.line));
             let why = match self.vm.fault().map(|fault| &fault.reason) {
                 Some(Reason::Cancelled) => return Some(TestEnd::Stopped { at }),
-                // What a script says itself needs no code.
-                Some(Reason::Thrown(thrown)) if thrown.code.is_empty() => thrown.message.clone(),
+                // What a script says itself needs no code, and neither does what an `assert` says.
+                Some(Reason::Thrown(thrown)) if thrown.code.is_empty() || thrown.code == tests::NOT_SO => thrown.message.clone(),
                 Some(reason) => fault.message.strip_prefix(reason.code()).unwrap_or(&fault.message).trim_start().to_owned(),
                 None => fault.message.clone(),
             };
             return Some(TestEnd::Failed { why, at });
         }
-        let gave = self.vm.global(gave).cloned().unwrap_or(Value::Null);
-        let is_over = gave != Value::Null;
+        let is_over = matches!(self.vm.global(is_over), Ok(Value::Bool(true)));
         // One that ended just now may have started a call that failed in the same tick.
         let last = if is_over { self.vm.unheard_failures(true) } else { Vec::new() };
         let unheard = self.test.iter_mut().flat_map(|test| test.unheard.drain(..)).chain(last).next();
         let failed = |why: String| Some(TestEnd::Failed { why, at: None });
-        match (unheard, gave) {
-            (Some(why), _) => failed(why),
-            (None, Value::Bool(true)) => Some(TestEnd::Passed),
-            (None, Value::Null) if entity.is_none_or(|entity| world.contains(entity)) => None,
-            (None, Value::Null) => {
-                failed("the game went to another scene before the test was over, and a test ends with its scene".into())
-            }
-            _ => failed("returned false. `throw $\"coins is {coins}\"` in its place says why".into()),
+        match unheard {
+            Some(why) => failed(why),
+            None if is_over => Some(TestEnd::Passed),
+            None if entity.is_none_or(|entity| world.contains(entity)) => None,
+            None => failed("the game went to another scene before the test was over, and a test ends with its scene".into()),
         }
     }
 

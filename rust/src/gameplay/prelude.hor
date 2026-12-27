@@ -88,9 +88,12 @@ func load(name: text): dynamic {
     if kept == null { return null; }
     return json.parse(kept);
 }
-// What a test in a scene gave, see `scene_tests.rs`.
-var test_gave: dynamic = null;
-func run_test(test: dynamic) { test_gave = test(); }
+// Whether the test in a scene is through, see `scene_tests.rs`.
+var test_is_over = false;
+func run_test(test: dynamic) {
+    test();
+    test_is_over = true;
+}
 // The buttons of each action as in project.hor. The way back of one with two ways has a minus before its name.
 let own_buttons: map<text, text> = __buttons(true);
 var buttons: map<text, text> = __buttons(false);

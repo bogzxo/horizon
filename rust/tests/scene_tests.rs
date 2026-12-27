@@ -1,4 +1,4 @@
-//! A test of a game in one of its scenes, `@scene(scenes.Level) func test_door(): bool { … }`, as `hidl test` starts it: the
+//! A test of a game in one of its scenes, `@scene(scenes.Level) test "the door opens" { … }`, as `hidl test` starts it: the
 //! stock player without a window, which says on its standard output how the test went.
 #![cfg(all(feature = "scripting", feature = "assets", feature = "tools", feature = "gameplay"))]
 
@@ -41,7 +41,7 @@ thread func far_away(): int {
 
 /// The body of the test `name` in the scene `Level`.
 fn test(name: &str, body: &str) -> String {
-    format!("@scene(scenes.Level)\nfunc {name}(): bool {{\n{body}\n}}\n")
+    format!("@scene(scenes.Level)\ntest \"{name}\" {{\n{body}\n}}\n")
 }
 
 /// Runs one test with these lines in it, and gives what the player said last and what it printed besides.
@@ -56,7 +56,7 @@ fn run_with(body: &str, limit: &str) -> (Value, String) {
         ("scenes/Cellar.scene.hor", "scene 2d\nentity Lamp {}\n".into()),
         ("scripts/Game.hor", GAME.into()),
         // The other tests of a project don't run.
-        ("scripts/Tests.hor", format!("namespace Doors;\n{}{}", test("test_one", body), test("test_other", "return false;"))),
+        ("scripts/Tests.hor", format!("namespace Doors;\n{}{}", test("the first one", body), test("another one", "assert false;"))),
     ] {
         let path: PathBuf = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -65,7 +65,7 @@ fn run_with(body: &str, limit: &str) -> (Value, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
         .arg("--project")
         .arg(&root)
-        .args(["--scene", "scenes/Level.scene.hor", "--scene-test", "test_one", "--test-limit", limit])
+        .args(["--scene", "scenes/Level.scene.hor", "--scene-test", "the first one", "--test-limit", limit])
         .output()
         .unwrap();
     let (out, err) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n"));
@@ -106,16 +106,14 @@ fn a_test_plays_for_the_player() {
         await 10fr;
         input.release(jump);
         await 5fr;
-        if hero.jumps != 1 || hero.held != 10 { throw $\"{hero.jumps} jumps, held for {hero.held}\"; }
-        return true;",
+        assert hero.jumps == 1 && hero.held == 10;",
     );
     // One that goes down and up between two ticks counts as well.
     passes(
         "let hero = scene.Hero.hero;
         for i in 0..3 { input.press(jump); input.release(jump); await 1fr; }
         await 2fr;
-        if hero.jumps != 3 || hero.held != 0 { throw $\"{hero.jumps} jumps, held for {hero.held}\"; }
-        return true;",
+        assert hero.jumps == 3 && hero.held == 0;",
     );
     passes(
         "input.press(move_x, -0.5);
@@ -124,28 +122,27 @@ fn a_test_plays_for_the_player() {
         input.release(move_x);
         await 2fr;
         let x = scene.Hero.position.x;
-        if way != -0.5 || x > -29 || x < -31 || scene.Hero.hero.way != 0 { throw $\"at {x}, pushed {way}\"; }
-        return true;",
+        assert way == -0.5 && x in -31 to -29 && scene.Hero.hero.way == 0;",
     );
 }
 
 /// `await 2s` is as many ticks as the scene has in it, run as fast as the computer can.
 #[test]
 fn time_is_that_of_the_game() {
-    let ticks = passes("await 2s; return true;");
+    let ticks = passes("await 2s;");
     assert!((120..=122).contains(&ticks), "{ticks}");
     // What a worker does is there with the next tick, in every run.
-    let ticks = passes("for i in 0..20 { if await far_away() <= 0 { return false; } } return true;");
+    let works = "for i in 0..20 { assert await far_away() > 0; }";
+    let ticks = passes(works);
     assert!((20..=42).contains(&ticks), "{ticks}");
-    assert_eq!(ticks, passes("for i in 0..20 { if await far_away() <= 0 { return false; } } return true;"));
+    assert_eq!(ticks, passes(works));
 }
 
 #[test]
 fn chance_and_what_was_saved_are_the_same_in_every_run() {
     let body = "let kept = load(\"best\");
         save(\"best\", 5);
-        println($\"chance {random.int(0, 1_000_000)}, {kept == null}, {load(\"best\")}\");
-        return true;";
+        println($\"chance {random.int(0, 1_000_000)}, {kept == null}, {load(\"best\")}\");";
     let (one, two) = (run(body), run(body));
     assert_eq!((one.0["result"].as_str(), &one.1), (Some("passed"), &two.1));
     assert!(one.1.contains("chance ") && one.1.contains(", true, 5\n"), "{}", one.1);
@@ -155,16 +152,20 @@ fn chance_and_what_was_saved_are_the_same_in_every_run() {
 fn a_test_says_why_it_failed_and_where() {
     let line = |file: &str, line: u32| json!({ "file": file, "line": line });
     let tests = "scripts/Tests.hor";
-    let thrown = fails("let n = 3;\nif n != 1 { throw $\"{n} doors, not 1\"; }\nreturn true;", "60s");
+    let thrown = fails("let n = 3;\nif n != 1 { throw $\"{n} doors, not 1\"; }", "60s");
     assert_eq!(thrown, ("3 doors, not 1".into(), line(tests, 5)));
-    let after = fails("await 5fr;\nscene.Door.door.open(0);\nreturn true;", "60s");
+    let after = fails("await 5fr;\nscene.Door.door.open(0);", "60s");
     assert_eq!(after, ("the door is stuck".into(), line("scripts/Game.hor", 16)));
-    let (why, at) = fails("scene.Door.door.slam();\nreturn true;", "60s");
+    let (why, at) = fails("scene.Door.door.slam();", "60s");
     assert!(at == line("scripts/Game.hor", 19) && !why.starts_with('V'), "{why} {at}");
-    let (why, at) = fails("return scene.Door.door.is_open;", "60s");
-    assert!(at.is_null() && why.starts_with("returned false. `throw"), "{why}");
+    // An `assert` says both sides, and what the test has to say about it.
+    let isnt = fails("let door = scene.Door.door;\nassert door.is_open;", "60s");
+    assert_eq!(isnt, ("`door.is_open` isn't so".into(), line(tests, 5)));
+    let (why, at) = fails("let hero = scene.Hero.hero;\nawait 3fr;\nassert hero.jumps == 2, \"not a jump\";", "60s");
+    assert_eq!(at, line(tests, 6));
+    assert!(["not a jump", "`hero.jumps == 2` isn't so", "left:  0", "right: 2"].iter().all(|part| why.contains(part)), "{why}");
     // Nobody waits for it, so a game would go on.
-    let (why, _) = fails("scene.Door.door.creak();\nawait 1s;\nreturn true;", "60s");
+    let (why, _) = fails("scene.Door.door.creak();\nawait 1s;", "60s");
     assert!(why.contains("it creaks"), "{why}");
 }
 
@@ -172,25 +173,25 @@ fn a_test_says_why_it_failed_and_where() {
 #[test]
 fn a_test_that_does_not_end_fails_at_its_line() {
     let at = |line: u32| json!({ "file": "scripts/Tests.hor", "line": line });
-    assert_eq!(fails("var n = 0;\nawait 700ms;\nreturn true;", "500ms"), ("not done after 0.5 s, it waits".into(), at(5)));
+    assert_eq!(fails("var n = 0;\nawait 700ms;", "500ms"), ("not done after 0.5 s, it waits".into(), at(5)));
     // A tick that has run so much would never end, and that is known long before the time is over.
-    let (why, place) = fails("var n = 0;\nwhile n >= 0 { n = 1 - n; }\nreturn true;", "60s");
+    let (why, place) = fails("var n = 0;\nwhile n >= 0 { n = 1 - n; }", "60s");
     assert_eq!((why.as_str(), place), ("Step budget of 100000000 instructions exceeded: is there an infinite loop?", at(5)));
     // One that has long to do with little of a script takes its time.
-    let sorts = "let all: list<int> = []; for i in 0..100_000 { all.push(i * 7919 % 100_003); }\nwhile all.length > 0 { core.list.sort(all); }\nreturn true;";
+    let sorts = "let all: list<int> = []; for i in 0..100_000 { all.push(i * 7919 % 100_003); }\nwhile all.length > 0 { core.list.sort(all); }";
     let (why, place) = fails(sorts, "500ms");
     assert_eq!((why.as_str(), place), ("not done after 0.5 s, it runs", at(5)));
-    passes("await 400ms; return true;");
+    passes("await 400ms;");
 }
 
 #[test]
 fn a_test_ends_with_its_scene_and_its_game() {
-    let (why, _) = fails("change_scene(scenes.Cellar);\nawait 1s;\nreturn true;", "60s");
+    let (why, _) = fails("change_scene(scenes.Cellar);\nawait 1s;", "60s");
     assert!(why.starts_with("the game went to another scene before the test was over"), "{why}");
-    let (why, _) = fails("quit();\nawait 1s;\nreturn true;", "60s");
+    let (why, _) = fails("quit();\nawait 1s;", "60s");
     assert_eq!(why, "the game ended before the test was over");
     // It is over with the same tick.
-    passes("change_scene(scenes.Cellar); return true;");
+    passes("change_scene(scenes.Cellar);");
 }
 
 #[test]
@@ -201,5 +202,5 @@ fn a_test_that_is_not_there_is_said() {
         String::from_utf8_lossy(&done.stderr).into_owned()
     };
     let game = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gameplay_fixture");
-    assert!(said(&["--project", game, "--scene-test", "test_one"]).contains("--scene-test requires --scene"));
+    assert!(said(&["--project", game, "--scene-test", "the first one"]).contains("--scene-test requires --scene"));
 }
