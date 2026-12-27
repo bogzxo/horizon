@@ -916,9 +916,7 @@ impl SettingsPage {
             return;
         };
         let setting = self.settings[index].clone();
-        let z = self.zoom;
-        let width = (rect.width - 16.0 * z).max(1.0);
-        let share = ((x - (rect.x + 8.0 * z)) / width).clamp(0.0, 1.0);
+        let share = crate::look::parts::share_at(rect, x);
         let mut number = setting.least + share * (setting.most - setting.least);
         if setting.step > 0.0 {
             number =

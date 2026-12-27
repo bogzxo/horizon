@@ -9,7 +9,7 @@
 //! - **Runtime**: [`runtime`] (the tree, focus, capture), [`widget`] (the widget contract), [`navigation`] (keyboard
 //!   and gamepad focus), [`compositor`] (modules and windows over a `Ui`), [`layout_script`] (`.hor` layout files).
 //! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`menus`], [`dialogs`],
-//!   [`pickers`], [`forms`], [`settings`], [`display`], [`motion`] and [`work_cards`].
+//!   [`pickers`], [`forms`], [`settings`], [`display`], [`motion`], [`notices`] and [`code_preview`].
 //! - **Containers**: [`panels`] (panels, windows, tab panels, scrolling), [`containers`], [`dock_widget`].
 //! - **Editors**: [`editor`] and its services ([`editor_services`], [`snippets`], [`multibuffer`], [`rich_text`]),
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
@@ -18,6 +18,7 @@
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
 pub mod choices;
+pub mod code_preview;
 pub mod commands;
 pub mod theme;
 pub mod tree;
@@ -57,6 +58,7 @@ pub mod forms;
 pub mod fuzzy;
 pub mod keyboard;
 pub mod multibuffer;
+pub mod notices;
 pub mod pickers;
 pub mod platform;
 pub mod prelude;
@@ -66,7 +68,6 @@ pub mod settings;
 pub mod skin;
 pub mod snippets;
 pub mod tooling;
-pub mod work_cards;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

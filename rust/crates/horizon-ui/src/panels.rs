@@ -13,7 +13,7 @@
 //!
 //! Window-level requests are `Action::Custom` strings, see [`window_action`].
 
-use crate::look::{Density, Icon, OFF, corner, icon, line, parts, space, text, time};
+use crate::look::{Density, Icon, OFF, State, corner, icon, line, parts, space, text, time};
 use crate::motion::ScrollEase;
 use crate::skin::SurfaceState;
 use crate::skin::renderer::SkinState;
@@ -90,6 +90,17 @@ fn text_px(scale: f32) -> f32 {
 
 fn fade(color: Color, factor: f32) -> Color {
     color.with_alpha((color.a * factor).clamp(0.0, 1.0))
+}
+
+/// The ground of a small button of a bar while the pointer is on it.
+fn lit(theme: &Theme, is_pressed: bool) -> Color {
+    let state = if is_pressed {
+        State::Pressed
+    } else {
+        State::Over
+    };
+    let (fill, _) = parts::Variant::Ghost.colors(theme, state);
+    fill.unwrap_or(Color::TRANSPARENT)
 }
 
 /// What a surface paints over a pane of glass: the fill, thinned by how much of the blur is
@@ -267,10 +278,8 @@ fn paint_window_button_in(
     if hovered {
         let fill = if close {
             CLOSE_RED.with_alpha(if pressed { 0.75 } else { 1.0 })
-        } else if pressed {
-            fade(paint.theme.hover, 1.6)
         } else {
-            paint.theme.hover
+            lit(paint.theme, pressed)
         };
         if pill {
             paint.canvas.rounded_rect(area, corner, fill);
@@ -281,7 +290,7 @@ fn paint_window_button_in(
     let ink = if hovered && close {
         Color::WHITE
     } else {
-        paint.theme.text
+        paint.theme.ink()
     };
     paint_glyph(paint.canvas, glyph, area, ink);
 }
@@ -617,7 +626,7 @@ impl Panel {
         let fill = self
             .color
             .or_else(|| self.surface.map(|role| tokens.resolve_surface(role).fill))
-            .unwrap_or(theme.surface);
+            .unwrap_or(theme.panel());
         glass_fill(self.glass.as_ref(), fill)
     }
 
@@ -633,7 +642,7 @@ impl Panel {
             // Higher contrast asked for: a backdrop gets an edge even when its role has none.
             .or_else(|| {
                 (self.has_backdrop() && Appearance::current().increase_contrast)
-                    .then_some(theme.border)
+                    .then_some(theme.line())
             })
             .filter(|c| c.a > 0.0)
     }
@@ -855,11 +864,7 @@ impl Widget for Divider {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let color = self.color.unwrap_or(if ctx.theme.border.a > 0.0 {
-            ctx.theme.border
-        } else {
-            fade(ctx.theme.text, 0.3)
-        });
+        let color = self.color.unwrap_or(ctx.theme.line());
         ctx.canvas.fill_rect(self.line(ctx.bounds), color);
     }
 }
@@ -1491,12 +1496,10 @@ impl Widget for TitleBar {
         let bounds = ctx.bounds;
         let theme = *ctx.theme;
         ctx.canvas
-            .fill_rect(bounds, self.color.unwrap_or(theme.surface));
+            .fill_rect(bounds, self.color.unwrap_or(theme.bar()));
         if self.hairline {
-            ctx.canvas.fill_rect(
-                Rect::new(bounds.x, bounds.bottom() - 1.0, bounds.width, 1.0),
-                theme.border,
-            );
+            let y = bounds.bottom() - line::THIN;
+            parts::rule(ctx.canvas, &theme, bounds.x, y, bounds.width);
         }
 
         if self.has_icon() {
@@ -1556,11 +1559,11 @@ impl Widget for TitleBar {
                             &glyph.to_string(),
                             Rect::new(run.left - 24., bounds.y, 22., bounds.height),
                             16.,
-                            self.proxy_icon_color.unwrap_or(theme.muted),
+                            self.proxy_icon_color.unwrap_or(theme.quiet()),
                             HAlign::Center,
                         );
                     }
-                    let ink = fade(theme.text, 0.85);
+                    let ink = theme.ink();
                     let title_area =
                         Rect::new(run.left, bounds.y, run.title_w + 2.0, bounds.height);
                     if let Some(look) = &self.caption_look {
@@ -2154,17 +2157,19 @@ impl Widget for StatusBar {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let bounds = ctx.bounds;
         let theme = *ctx.theme;
-        let bar = self.color.unwrap_or(theme.surface);
+        let bar = self.color.unwrap_or(theme.bar());
         let ink = self.text_color.unwrap_or_else(|| {
-            // Whichever of the theme's text / bar_text reads best on the bar, pre-blended
-            // in sRGB so linear-space targets match C#'s sRGB quiet status bar ink.
+            if self.color.is_none() {
+                return theme.quiet();
+            }
+            // On a bar with a color of its own, whichever of the theme's inks reads best on it.
             let ground = opaque_over_black(bar);
-            let best =
-                if contrast_ratio(theme.text, ground) >= contrast_ratio(theme.bar_text(), ground) {
-                    theme.text
-                } else {
-                    theme.bar_text()
-                };
+            let (ink, other) = (theme.ink(), theme.bar_text());
+            let best = if contrast_ratio(ink, ground) >= contrast_ratio(other, ground) {
+                ink
+            } else {
+                other
+            };
             towards(ground, best.with_alpha(1.0), Self::TEXT_SHARE).with_alpha(best.a)
         });
         let skinned =
@@ -2173,10 +2178,7 @@ impl Widget for StatusBar {
             ctx.canvas.fill_rect(bounds, bar);
         }
         if self.hairline {
-            ctx.canvas.fill_rect(
-                Rect::new(bounds.x, bounds.y, bounds.width, 1.0),
-                theme.border,
-            );
+            parts::rule(ctx.canvas, &theme, bounds.x, bounds.y, bounds.width);
         }
         let px = self.px();
         for (slot, area) in self.layout(ctx.font, bounds) {
@@ -2194,12 +2196,13 @@ impl Widget for StatusBar {
                 area.width - 2.0,
                 area.height - down * 2.0,
             );
-            let round = pill.height * 0.5;
+            let round = theme.radius(corner::FIELD);
             if let Some(background) = item.and_then(|it| it.background) {
                 ctx.canvas.rounded_rect(pill, round, background);
             }
             if ctx.hovered && self.hover == Some(slot) && self.pressable(slot) {
-                ctx.canvas.rounded_rect(pill, round, theme.hover);
+                let is_held = matches!(slot, StatusSlot::Item(i) if self.pressed == Some(i));
+                ctx.canvas.rounded_rect(pill, round, lit(&theme, is_held));
             }
             // A colour of its own that can't be read on the bar is the bar's text instead.
             let behind = item
@@ -3033,11 +3036,11 @@ impl WindowPanel {
         });
         paint_text(
             ctx.canvas,
-            &ctx.font.semibold(),
+            parts::bold(),
             &shown,
             text_area,
             px,
-            theme.text,
+            theme.ink(),
             HAlign::Left,
         );
 
@@ -3104,15 +3107,11 @@ impl WindowPanel {
             let area = pill_rect(self.action_bounds(bounds, i));
             let part = WindowPart::Action(i);
             if over(part) {
-                let fill = if held(part) {
-                    fade(theme.hover, 1.6)
-                } else {
-                    theme.hover
-                };
+                let fill = lit(&theme, held(part));
                 ctx.canvas.rounded_rect(area, 6.0, fill);
             }
             let ink = if over(part) {
-                theme.text
+                theme.ink()
             } else {
                 theme.quiet()
             };
@@ -3133,7 +3132,7 @@ impl WindowPanel {
         // it or it is being dragged.
         let resizing = matches!(self.drag, Some(WindowDrag::Resize { .. }));
         if self.resize_grip && (resizing || over(WindowPart::Grip)) {
-            let shade = fade(theme.text, if resizing { 0.7 } else { 0.45 });
+            let shade = fade(theme.ink(), if resizing { 0.7 } else { 0.45 });
             let bend = radius.max(8.0);
             let middle = Vec2::new(bounds.right() - bend, bounds.bottom() - bend);
             let reach = bend - 4.0;
@@ -3275,7 +3274,7 @@ impl Widget for WindowPanel {
             role: SurfaceRole::Card,
             radius: if self.maximized { 0. } else { self.radius },
             inset: 0.,
-            translucent: self.glass.is_some() || self.color.unwrap_or(theme.elevated).a < 0.99,
+            translucent: self.glass.is_some() || self.color.unwrap_or(theme.popup()).a < 0.99,
         })
     }
 
@@ -4251,12 +4250,10 @@ impl Widget for TabPanel {
             return;
         }
         // The rule under the header; the selected tab's underline sits on it.
-        ctx.canvas.fill_rect(
-            Rect::new(header.x, header.bottom() - 1.0, header.width, 1.0),
-            theme.border,
-        );
+        let y = header.bottom() - line::THIN;
+        parts::rule(ctx.canvas, &theme, header.x, y, header.width);
         let px = self.px();
-        let active = self.color.unwrap_or(theme.text);
+        let active = self.color.unwrap_or(theme.ink());
         let inactive = self
             .inactive_color
             .unwrap_or_else(|| theme.quiet());
@@ -5405,8 +5402,7 @@ impl Widget for ScrollPanel {
         let width = self.bar_width + (10.0 - self.bar_width).max(self.bar_gap * 0.5) * lit;
         let thumb = self.thumb_bounds(ctx.bounds);
         let x = content.right() - width;
-        let ink = ctx.theme.text;
-        let dim = if ctx.enabled { 1.0 } else { 0.5 };
+        let dim = if ctx.enabled { 1.0 } else { OFF };
         let track = Rect::new(x, content.y, width, content.height);
         let grip = Rect::new(x, thumb.y, width, thumb.height);
         // A skin's track and thumb are drawn while the bar shows; the plain bar always
@@ -5459,16 +5455,16 @@ impl Widget for ScrollPanel {
                 );
             }
         }
-        if !skinned_track {
-            ctx.canvas
-                .rounded_rect(track, 3.0, fade(ink, 0.04 * visibility * lit * dim));
-        }
         if !skinned_thumb {
-            let base_alpha = 0.18 + (0.30 - 0.18) * lit;
-            let more = if self.drag.is_some() { 0.12 } else { 0.0 };
-            let alpha = (base_alpha + more) * visibility * dim;
-            let r = (width * 0.5).min(3.0 + 2.0 * lit);
-            ctx.canvas.rounded_rect(grip, r, fade(ink, alpha));
+            let state = if self.drag.is_some() {
+                State::Pressed
+            } else {
+                State::over(lit > 0.5)
+            };
+            let theme = ctx.theme;
+            ctx.canvas.with_opacity(visibility * dim, |canvas| {
+                parts::scroll(canvas, theme, grip, state);
+            });
         }
     }
 

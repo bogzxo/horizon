@@ -3,8 +3,7 @@ use crate::commands::{
     MenuKey, MenuKeyResult, MenuModel, MenuPanelState, MenuPlacement, Rect as UiRect,
     ShortcutRegistry, ShortcutResolve, match_spans, place_popup,
 };
-use crate::display::{codicon_char, draw_codicon};
-use crate::look::{corner, height, parts, space, text};
+use crate::look::{Icon, OFF, corner, height, icon, line, parts, space, text};
 use crate::skin::{SurfaceState, has_style, paint_style_on};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Widget};
 use glam::Vec2;
@@ -73,9 +72,8 @@ pub(crate) struct ContextPopup {
 }
 
 impl ContextPopup {
-    const ROW: f32 = 28.0;
-    const PX: f32 = 13.0;
-    const RADIUS: f32 = 8.0;
+    const ROW: f32 = MENU_ROW;
+    const PX: f32 = text::NAME;
 
     pub fn visible_rows(&self, viewport: Rect) -> usize {
         (((viewport.height - 2.0 * POPUP_PAD) / Self::ROW).floor() as usize)
@@ -92,8 +90,8 @@ impl ContextPopup {
                 let shortcut = entry
                     .shortcut
                     .as_deref()
-                    .map_or(0.0, |s| 24.0 + font.measure(s, Self::PX).x);
-                label_x + font.measure(&entry.label, Self::PX).x + shortcut + ROW_PAD_R
+                    .map_or(0.0, |keys| space::APART + parts::keys_width(font, keys));
+                label_x + font.measure(&entry.label, Self::PX).x + shortcut + ROW_PAD
             })
             .fold(150.0, f32::max);
         let w = (width + 2.0 * POPUP_PAD).min(viewport.width);
@@ -149,14 +147,12 @@ impl ContextPopup {
         font: &Font,
         theme: &crate::Theme,
         viewport: Rect,
-        scale: f32,
     ) {
         let bounds = self.bounds(viewport, font);
         if bounds.is_empty() {
             return;
         }
-        crate::look::parts::lifted(canvas, theme, bounds, Self::RADIUS, theme.popup(), crate::theme::Elevation::E3);
-        canvas.stroke_rect(bounds, Self::RADIUS, 1.0, theme.line());
+        paint_popup_surface(canvas, bounds, theme);
         let rows = self.rows_rect(bounds);
         let icons = self.entries.iter().any(|entry| entry.icon.is_some());
         let label_x = if icons { TEXT_X_ICON } else { TEXT_X_PLAIN };
@@ -171,39 +167,18 @@ impl ContextPopup {
                 let y = rows.y + (index - self.first) as f32 * Self::ROW;
                 let row = Rect::new(rows.x, y, rows.width, Self::ROW);
                 if entry.separator_before && index != self.first {
-                    canvas.line(
-                        Vec2::new(row.x + 4.0, y),
-                        Vec2::new(row.right() - 4.0, y),
-                        1.0,
-                        theme.line(),
-                    );
+                    parts::rule(canvas, theme, row.x + SEPARATOR_INSET, y, row.width - SEPARATOR_INSET * 2.0);
                 }
-                if self.hot == Some(index) && entry.enabled {
-                    paint_popup_highlight(canvas, row, theme, entry.danger);
-                }
-                let ink = if !entry.enabled {
-                    theme.muted
-                } else if entry.danger {
-                    theme.danger
-                } else {
-                    theme.text
+                let says = MenuRow {
+                    sign: entry.icon.as_deref().and_then(Icon::named),
+                    label: &entry.label,
+                    keys: entry.shortcut.as_deref().unwrap_or_default(),
+                    opens: false,
+                    is_enabled: entry.enabled,
+                    is_risky: entry.danger,
+                    is_lit: self.hot == Some(index) && entry.enabled,
                 };
-                if let Some(icon) = entry.icon.as_deref() {
-                    draw_menu_item_icon(canvas, font, icon, false, row, Self::PX, ink, scale);
-                }
-                let ty = optical_text_y(font, Self::PX, row);
-                let mut label_right = row.right() - ROW_PAD_R;
-                if let Some(shortcut) = &entry.shortcut {
-                    let x = (label_right - font.measure(shortcut, Self::PX).x).max(row.x + label_x);
-                    canvas.text(font, shortcut, Vec2::new(x, ty), Self::PX, theme.muted);
-                    label_right = x - 12.0;
-                }
-                let x = row.x + label_x;
-                if label_right > x {
-                    canvas.clipped(Rect::new(x, row.y, label_right - x, row.height), |canvas| {
-                        canvas.text(font, &entry.label, Vec2::new(x, ty), Self::PX, ink);
-                    });
-                }
+                says.paint(canvas, font, theme, row, label_x, Self::PX);
             }
         });
     }
@@ -337,20 +312,8 @@ fn menu_has_icon_column(menu: &MenuModel) -> bool {
     menu.items.iter().enumerate().any(|(i, item)| {
         menu.is_item_shown(i)
             && !item.is_separator
-            && (item.checked || (!item.icon.is_empty() && codicon_char(&item.icon).is_some()))
+            && (item.checked || (!item.icon.is_empty() && Icon::named(&item.icon).is_some()))
     })
-}
-
-fn shortcut_segments(shortcut: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for chord in shortcut.split_whitespace() {
-        for part in chord.split('+') {
-            if !part.is_empty() {
-                out.push(part);
-            }
-        }
-    }
-    out
 }
 
 /// Optically centers text vertically inside `rect` using the font's ascent/descent cap-height
@@ -363,22 +326,23 @@ fn optical_text_y(font: &Font, px: f32, rect: Rect) -> f32 {
 }
 
 /// Outer padding of a popup around its inner row pills, top, bottom and sides.
-const POPUP_PAD: f32 = 6.0;
+const POPUP_PAD: f32 = space::TIGHT;
 /// Maximum fraction of viewport height a menu popup may occupy before scrolling.
 const MAX_POPUP_HEIGHT_FRAC: f32 = 0.70;
 /// Narrowest a dropdown gets.
 const POPUP_MIN_WIDTH: f32 = 230.0;
-/// A row pill's left padding before its icon, and its right padding after the shortcut or chevron.
-const ROW_PAD_L: f32 = 10.0;
-const ROW_PAD_R: f32 = 14.0;
-/// Where a label starts in a row pill, with and without an icon column (14px icon, 10px gap).
-const TEXT_X_ICON: f32 = 36.0;
-const TEXT_X_PLAIN: f32 = 12.0;
+/// How high a row is.
+const MENU_ROW: f32 = 28.0;
+/// The room at both ends of a row.
+const ROW_PAD: f32 = space::INNER;
+/// Where a label starts in a row, with and without a column of icons.
+const TEXT_X_ICON: f32 = ROW_PAD + icon::USUAL + space::INNER;
+const TEXT_X_PLAIN: f32 = ROW_PAD + space::HAIR;
 /// Least room between the longest label and its right-aligned shortcut, and before a submenu chevron.
 const SHORTCUT_GAP: f32 = 40.0;
 const SUBMENU_GAP: f32 = 24.0;
-/// Height of a separator's slot, and how far its line is inset from the pill edges (10px from the popup's).
-const SEPARATOR_SLOT: f32 = 12.0;
+/// The height of the line between two parts of a menu with the room around it, and how far it stays from the ends of a row.
+const SEPARATOR_SLOT: f32 = space::INNER + line::THIN;
 const SEPARATOR_INSET: f32 = 4.0;
 
 fn measure_shortcut_width(font: &Font, shortcut: &str, _font_px: f32) -> f32 {
@@ -389,76 +353,42 @@ fn measure_shortcut_width(font: &Font, shortcut: &str, _font_px: f32) -> f32 {
     parts::keys_width(font, &shown)
 }
 
-fn draw_shortcut_pills(
-    c: &mut Canvas,
-    font: &Font,
-    shortcut: &str,
-    row: Rect,
-    _font_px: f32,
-    theme: &crate::Theme,
-) {
-    if shortcut.is_empty() {
-        return;
-    }
-    let shown = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
-    parts::keys(c, font, theme, row.right() - space::INNER, row.center().y, &shown);
+/// What one row of a menu shows: an icon or a check, what it does, and at the right its keys or the arrow of the menu that it
+/// opens.
+struct MenuRow<'a> {
+    sign: Option<Icon>,
+    label: &'a str,
+    keys: &'a str,
+    opens: bool,
+    is_enabled: bool,
+    /// It destroys something.
+    is_risky: bool,
+    /// The pointer or the keyboard is on it.
+    is_lit: bool,
 }
 
-fn draw_menu_item_icon(
-    c: &mut Canvas,
-    font: &Font,
-    icon_name: &str,
-    checked: bool,
-    row: Rect,
-    font_px: f32,
-    color: Color,
-    scale: f32,
-) {
-    let icon_rect = Rect::new(
-        row.x + ROW_PAD_L,
-        row.y + (row.height - 14.0) * 0.5,
-        14.0,
-        14.0,
-    );
-    if checked {
-        if let Some(ch) = codicon_char("check") {
-            draw_codicon(c, ch, icon_rect, color, scale);
-        } else {
-            let ty = row.y + (row.height - font.line_height(font_px)) * 0.5;
-            c.text(
-                font,
-                "✓",
-                Vec2::new(row.x + ROW_PAD_L + 1.0, ty),
-                font_px,
-                color,
-            );
+impl MenuRow<'_> {
+    fn paint(&self, c: &mut Canvas, font: &Font, t: &crate::Theme, row: Rect, text_x: f32, px: f32) {
+        if self.is_lit {
+            let fill = if self.is_risky { t.danger.with_alpha(0.18) } else { t.filled() };
+            c.rounded_rect(row, t.radius(corner::FIELD), fill);
         }
-    } else if !icon_name.is_empty() {
-        if let Some(ch) = codicon_char(icon_name) {
-            draw_codicon(c, ch, icon_rect, color, scale);
+        let strength = if self.is_enabled { 1.0 } else { OFF };
+        let ink = if self.is_risky { t.wrong() } else { t.ink() };
+        let quiet = if self.is_risky { ink } else { t.quiet() };
+        let [ink, quiet] = [ink, quiet].map(|ink| ink.with_alpha(ink.a * strength));
+        if let Some(sign) = self.sign {
+            parts::sign(c, Rect::new(row.x + ROW_PAD, row.y, icon::USUAL, row.height), sign, icon::USUAL, quiet);
         }
-    }
-}
-
-fn draw_submenu_chevron(
-    c: &mut Canvas,
-    font: &Font,
-    row: Rect,
-    font_px: f32,
-    color: Color,
-    scale: f32,
-) {
-    let rect = Rect::new(
-        row.right() - 8.0 - 12.0,
-        row.y + (row.height - 12.0) * 0.5,
-        12.0,
-        12.0,
-    );
-    if let Some(ch) = codicon_char("chevron-right") {
-        draw_codicon(c, ch, rect, color, scale);
-    } else {
-        let ty = row.y + (row.height - font.line_height(font_px)) * 0.5;
-        c.text(font, "›", Vec2::new(row.right() - 18.0, ty), font_px, color);
+        let mut end = row.right() - ROW_PAD;
+        if self.opens {
+            end -= icon::ARROW;
+            parts::sign(c, Rect::new(end, row.y, icon::ARROW, row.height), Icon::RIGHT, icon::ARROW, quiet);
+        } else if !self.keys.is_empty() {
+            end = parts::keys(c, font, t, end, row.center().y, self.keys).x;
+        }
+        let x = row.x + text_x;
+        parts::word(c, font, Rect::new(x, row.y, (end - space::INNER - x).max(0.0), row.height), self.label, px, ink);
     }
 }
 
@@ -470,10 +400,8 @@ fn draw_menu_rows(
     rows: &[Rect],
     keyed: Option<usize>,
     font_px: f32,
-    scale: f32,
 ) {
-    let reserve_icon = menu_has_icon_column(menu);
-    let _ = shortcut_segments;
+    let text_x = if menu_has_icon_column(menu) { TEXT_X_ICON } else { TEXT_X_PLAIN };
     for (i, item) in menu.items.iter().enumerate() {
         if !menu.is_item_shown(i) {
             continue;
@@ -482,61 +410,20 @@ fn draw_menu_rows(
             continue;
         };
         if item.is_separator {
-            let y = (row.y + row.height * 0.5).round();
-            c.line(
-                Vec2::new(row.x + SEPARATOR_INSET, y),
-                Vec2::new(row.right() - SEPARATOR_INSET, y),
-                1.0,
-                if theme.is_dark() {
-                    Color::rgba(1.0, 1.0, 1.0, 0.07)
-                } else {
-                    theme.border
-                },
-            );
+            let y = (row.y + row.height * 0.5).floor();
+            parts::rule(c, theme, row.x + SEPARATOR_INSET, y, row.width - SEPARATOR_INSET * 2.0);
             continue;
         }
-        if keyed == Some(i) {
-            paint_popup_highlight(c, row, theme, item.is_destructive);
-        }
-        let icon_color = if !item.enabled {
-            theme.muted.with_alpha(0.55)
-        } else if item.is_destructive {
-            theme.danger
-        } else {
-            theme.muted
+        let says = MenuRow {
+            sign: if item.checked { Some(Icon::CHECK) } else { Icon::named(&item.icon).filter(|_| !item.icon.is_empty()) },
+            label: &menu_text(&item.label),
+            keys: &crate::display::shortcut_shown(&item.shortcut, cfg!(target_os = "macos")),
+            opens: item.submenu.is_some(),
+            is_enabled: item.enabled,
+            is_risky: item.is_destructive,
+            is_lit: keyed == Some(i),
         };
-        if reserve_icon {
-            draw_menu_item_icon(
-                c,
-                font,
-                &item.icon,
-                item.checked,
-                row,
-                font_px,
-                icon_color,
-                scale,
-            );
-        }
-        let text_x = if reserve_icon {
-            row.x + TEXT_X_ICON
-        } else {
-            row.x + TEXT_X_PLAIN
-        };
-        let color = if !item.enabled {
-            theme.muted
-        } else if item.is_destructive {
-            theme.danger
-        } else {
-            theme.text
-        };
-        let label = menu_text(&item.label);
-        let ty = optical_text_y(font, font_px, row);
-        c.text(font, &label, Vec2::new(text_x, ty), font_px, color);
-        if item.submenu.is_some() {
-            draw_submenu_chevron(c, font, row, font_px, theme.muted, scale);
-        } else if !item.shortcut.is_empty() {
-            draw_shortcut_pills(c, font, &item.shortcut, row, font_px, theme);
-        }
+        says.paint(c, font, theme, row, text_x, font_px);
     }
 }
 
@@ -709,7 +596,7 @@ impl MenuBar {
             1.0
         };
         self.text_scale = scale;
-        self.font_px = 14.0 * scale;
+        self.font_px = text::NAME * scale;
         self.row_h = 28.0 * scale;
         self.pad_x = 13.0 * scale;
     }
@@ -750,7 +637,7 @@ impl MenuBar {
             shortcuts: ShortcutRegistry::new(),
             row_h: 28.0,
             pad_x: 13.0,
-            font_px: 14.0,
+            font_px: text::NAME,
             text_scale: 1.0,
             open_panel: MenuPanelState::root(),
             hovered_title: None,
@@ -988,7 +875,7 @@ impl MenuBar {
     ) -> (Rect, Vec<Rect>) {
         let mut w: f32 = POPUP_MIN_WIDTH;
         let mut h: f32 = POPUP_PAD * 2.0;
-        let row_h = height::BUTTON * self.text_scale;
+        let row_h = MENU_ROW * self.text_scale;
         let font_px = self.font_px;
         let reserve_icon = menu_has_icon_column(menu);
         let extra_left = if reserve_icon {
@@ -1006,13 +893,13 @@ impl MenuBar {
             }
             let label = menu_text(&item.label);
             let sc_w = if item.submenu.is_some() {
-                SUBMENU_GAP + 12.0 + ROW_PAD_R
+                SUBMENU_GAP + icon::ARROW + ROW_PAD
             } else if !item.shortcut.is_empty() {
                 SHORTCUT_GAP
-                    + ROW_PAD_R
+                    + ROW_PAD
                     + measure_shortcut_width(&self.popup_font, &item.shortcut, font_px)
             } else {
-                ROW_PAD_R
+                ROW_PAD
             };
             w = w.max(self.popup_font.measure(&label, font_px).x + extra_left + sc_w);
             h += row_h;
@@ -1290,8 +1177,8 @@ impl MenuBar {
     /// Where the shortcut overlay is, along the bottom middle of `viewport`.
     fn hint_rect(&self, viewport: Rect, font: &Font) -> Option<Rect> {
         let hint = self.chord_hint.as_ref()?;
-        let w = font.measure(&hint.text, 13.0).x + 24.0;
-        let h = 28.0;
+        let w = font.measure(&hint.text, text::NAME).x + space::EDGE * 2.0;
+        let h = height::BUTTON;
         Some(Rect::new(
             viewport.x + (viewport.width - w) * 0.5,
             viewport.bottom() - h - 24.0,
@@ -1321,14 +1208,13 @@ impl MenuBar {
                 rows,
                 keyed,
                 self.font_px,
-                paint.scale,
             );
         });
     }
 }
 
 /// What a popup menu sits on: the skin's `menu` style with the `menu_gutter` ramp in the 24 pixel strip along its left
-/// (C# `MenuPanel.Paint`) when the skin has one, else `Elevation::E2` floating surface with `radius = 12`.
+/// (C# `MenuPanel.Paint`) when the skin has one, else what everything has that opens over the rest.
 fn paint_popup_surface(c: &mut Canvas, rect: Rect, theme: &crate::Theme) {
     if has_style("menu")
         && paint_style_on(
@@ -1360,16 +1246,7 @@ fn paint_popup_surface(c: &mut Canvas, rect: Rect, theme: &crate::Theme) {
         );
         return;
     }
-    crate::look::parts::lifted(c, theme, rect, theme.popup_radius(corner::FLOAT), theme.popup(), crate::theme::Elevation::E2);
-}
-
-fn paint_popup_highlight(c: &mut Canvas, row: Rect, theme: &crate::Theme, destructive: bool) {
-    let tint = if destructive {
-        theme.danger
-    } else {
-        theme.accent
-    };
-    c.rounded_rect(row, 5.0, tint.with_alpha(0.20));
+    parts::popup(c, theme, rect);
 }
 
 impl Default for MenuBar {
@@ -1414,7 +1291,7 @@ impl Widget for MenuBar {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let c = &mut *ctx.canvas;
         if !self.transparent_background {
-            c.fill_rect(ctx.bounds, ctx.theme.surface);
+            c.fill_rect(ctx.bounds, ctx.theme.panel());
         }
         // No full-width bottom border line under the menu titles (unified titlebar chrome).
         let titles = self.title_rects(ctx.bounds, ctx.font);
@@ -1439,7 +1316,7 @@ impl Widget for MenuBar {
                 if !(has_style("selection")
                     && paint_style_on(c, "selection", state, r, Color::WHITE, None, false))
                 {
-                    paint_popup_highlight(c, r, ctx.theme, false);
+                    c.rounded_rect(r, ctx.theme.radius(corner::FIELD), ctx.theme.filled());
                 }
             }
             let title = if i == usize::MAX {
@@ -1461,7 +1338,7 @@ impl Widget for MenuBar {
                     optical_text_y(ctx.font, self.font_px, r),
                 ),
                 self.font_px,
-                ctx.theme.text,
+                ctx.theme.ink(),
             );
         }
     }
@@ -1715,30 +1592,12 @@ impl Widget for MenuBar {
                 ChordHint::WAIT - hint.age
             };
             let alpha = (left / 0.3).clamp(0.0, 1.0);
-            let ink = if hint.missed {
-                ctx.theme.danger
-            } else {
-                ctx.theme.text
-            };
-            let c = &mut *ctx.canvas;
-            c.shadow(rect, 6.0, 8.0, Color::BLACK.with_alpha(0.3 * alpha));
-            c.rounded_rect(rect, 6.0, ctx.theme.elevated.with_alpha(alpha));
-            c.stroke_rect(
-                rect,
-                6.0,
-                1.0,
-                ctx.theme.border.with_alpha(ctx.theme.border.a * alpha),
-            );
-            c.text(
-                ctx.font,
-                &hint.text,
-                Vec2::new(
-                    rect.x + 12.0,
-                    rect.y + (rect.height - ctx.font.line_height(13.0)) * 0.5,
-                ),
-                13.0,
-                ink.with_alpha(alpha),
-            );
+            let (font, theme) = (ctx.font, ctx.theme);
+            let ink = if hint.missed { theme.wrong() } else { theme.ink() };
+            ctx.canvas.with_opacity(alpha, |c| {
+                parts::popup(c, theme, rect);
+                parts::word_in_middle(c, font, rect, &hint.text, text::NAME, ink);
+            });
         }
         if let Some(going) = &self.closing {
             let (alpha, dy) = popup_exit(self.closing_age);
@@ -2455,7 +2314,7 @@ impl Widget for CommandPalette {
                 let q_color = if self.query.is_empty() {
                     theme.quiet()
                 } else {
-                    theme.text
+                    theme.ink()
                 };
                 let q_px = text::NAME;
                 c.text(
@@ -2468,10 +2327,7 @@ impl Widget for CommandPalette {
                 if let Some(chord) = &self.chord_preview {
                     parts::keys(c, font, theme, input.right() - space::INNER, input.center().y, chord);
                 }
-                c.fill_rect(
-                    Rect::new(b.x + 1.0, b.y + 47.0, (b.width - 2.0).max(0.0), 1.0),
-                    theme.line(),
-                );
+                parts::rule(c, theme, b.x + line::THIN, b.y + 47.0, (b.width - line::THIN * 2.0).max(0.0));
 
                 let list = self.list_rect(b);
                 if self.pending.is_some() && calc.is_none() {
@@ -2483,22 +2339,22 @@ impl Widget for CommandPalette {
                     if let Some(ref res) = calc {
                         let rr = self.row_rect(list, 0);
                         let pill = Rect::new(rr.x + 6.0, rr.y + 2.0, (rr.width - 12.0).max(0.0), (rr.height - 4.0).max(0.0));
-                        c.rounded_rect(pill, 6.0, theme.chosen());
+                        parts::row(c, theme, pill, true, 0.0);
                         let label = format!("= {res}");
                         c.text(
                             &font.semibold(),
                             &label,
-                            Vec2::new(pill.x + 10.0, optical_text_y(font, 14.0, pill)),
-                            14.0,
-                            theme.text,
+                            Vec2::new(pill.x + 10.0, optical_text_y(font, text::NAME, pill)),
+                            text::NAME,
+                            theme.ink(),
                         );
                         let badge = "Enter to copy";
-                        let bw = font.measure(badge, 12.0).x;
+                        let bw = font.measure(badge, text::SMALL).x;
                         c.text(
                             font,
                             badge,
-                            Vec2::new(pill.right() - bw - 10.0, optical_text_y(font, 12.0, pill)),
-                            12.0,
+                            Vec2::new(pill.right() - bw - 10.0, optical_text_y(font, text::SMALL, pill)),
+                            text::SMALL,
                             theme.chosen_ink(),
                         );
                     }
@@ -2523,15 +2379,15 @@ impl Widget for CommandPalette {
                         );
                         let selected = calc.is_none() && self.chooser.selected == Some(first + row);
                         if selected {
-                            c.rounded_rect(pill, 6.0, theme.accent.with_alpha(0.20));
+                            parts::row(c, theme, pill, true, 0.0);
                         }
                         let x = pill.x + 10.0;
                         if choice.header {
                             c.text(
                                 font,
                                 &choice.text,
-                                Vec2::new(x, optical_text_y(font, 12.0, pill)),
-                                12.0,
+                                Vec2::new(x, optical_text_y(font, text::SMALL, pill)),
+                                text::SMALL,
                                 theme.quiet(),
                             );
                             continue;
@@ -2539,21 +2395,15 @@ impl Widget for CommandPalette {
                         let label = choice.display_text();
                         let disabled = self.disabled.contains(&choice.id);
                         let spans = match_spans(&label, &self.chooser.query);
-                        let ty = optical_text_y(font, 13.5, pill);
-                        let match_ink = if selected && theme.is_dark() {
-                            Color::rgb8(0xFF, 0xFF, 0xFF)
-                        } else if selected {
-                            theme.text
-                        } else {
-                            theme.chosen_ink()
-                        };
+                        let ty = optical_text_y(font, text::NAME, pill);
+                        let match_ink = if selected { theme.ink() } else { theme.chosen_ink() };
                         if let Some(sep) = label.find(": ") {
                             let prefix_end = sep + 2;
                             let prefix = &label[..prefix_end];
                             let name = &label[prefix_end..];
-                            c.text(font, prefix, Vec2::new(x, ty), 13.5, theme.quiet());
+                            c.text(font, prefix, Vec2::new(x, ty), text::NAME, theme.quiet());
                             // Use shaped caret offset so the trailing space after ": " is never trimmed.
-                            let name_x = x + font.offset_of(&label, prefix_end, 13.5);
+                            let name_x = x + font.offset_of(&label, prefix_end, text::NAME);
                             let name_spans: Vec<(usize, usize)> = spans
                                 .iter()
                                 .filter_map(|&(s, l)| {
@@ -2571,8 +2421,8 @@ impl Widget for CommandPalette {
                                 &semibold,
                                 name,
                                 Vec2::new(name_x, ty),
-                                13.5,
-                                if disabled { theme.quiet() } else { theme.text },
+                                text::NAME,
+                                if disabled { theme.quiet() } else { theme.ink() },
                                 match_ink,
                                 &name_spans,
                             );
@@ -2582,19 +2432,19 @@ impl Widget for CommandPalette {
                                 &semibold,
                                 &label,
                                 Vec2::new(x, ty),
-                                13.5,
-                                if disabled { theme.quiet() } else { theme.text },
+                                text::NAME,
+                                if disabled { theme.quiet() } else { theme.ink() },
                                 match_ink,
                                 &spans,
                             );
                         }
                         if !choice.detail.is_empty() {
-                            let detail_x = pill.right() - 10.0 - font.measure(&choice.detail, 12.0).x;
+                            let detail_x = pill.right() - 10.0 - font.measure(&choice.detail, text::SMALL).x;
                             c.text(
                                 font,
                                 &choice.detail,
-                                Vec2::new(detail_x.max(x + 120.0), optical_text_y(font, 12.0, pill)),
-                                12.0,
+                                Vec2::new(detail_x.max(x + 120.0), optical_text_y(font, text::SMALL, pill)),
+                                text::SMALL,
                                 theme.quiet(),
                             );
                         } else if !choice.keys.is_empty() {
@@ -2902,8 +2752,8 @@ impl ContextMenu {
     fn layout(&self, viewport: Rect) -> (Rect, Vec<Rect>) {
         let mut w = POPUP_MIN_WIDTH;
         let mut h = POPUP_PAD * 2.0;
-        let row_h = height::BUTTON;
-        let font_px = 13.0f32;
+        let row_h = MENU_ROW;
+        let font_px = text::NAME;
         let reserve_icon = menu_has_icon_column(&self.menu);
         let extra_left = if reserve_icon {
             TEXT_X_ICON
@@ -2920,13 +2770,13 @@ impl ContextMenu {
             }
             let label = menu_text(&item.label);
             let sc_w = if item.submenu.is_some() {
-                SUBMENU_GAP + 12.0 + ROW_PAD_R
+                SUBMENU_GAP + icon::ARROW + ROW_PAD
             } else if !item.shortcut.is_empty() {
                 SHORTCUT_GAP
-                    + ROW_PAD_R
+                    + ROW_PAD
                     + measure_shortcut_width(&self.popup_font, &item.shortcut, font_px)
             } else {
-                ROW_PAD_R
+                ROW_PAD
             };
             w = w.max(self.popup_font.measure(&label, font_px).x + extra_left + sc_w);
             h += row_h;
@@ -3095,9 +2945,7 @@ impl Widget for ContextMenu {
                         self.lit.set(self.panel.keyed.first().copied().flatten());
                     }
                     let keyed = self.lit.get();
-                    draw_menu_rows(
-                        c, ctx.font, ctx.theme, &self.menu, &rows, keyed, 13.0, ctx.scale,
-                    );
+                    draw_menu_rows(c, ctx.font, ctx.theme, &self.menu, &rows, keyed, text::NAME);
                 });
             })
         });

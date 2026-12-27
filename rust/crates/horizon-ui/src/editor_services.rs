@@ -8,6 +8,7 @@ use horizon_tooling::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::look::parts;
 use crate::{EventCtx, Paint};
 
 mod hover;
@@ -1285,9 +1286,9 @@ impl EditorServices {
         if row_start == 0 && self.paint_breakpoint_dots {
             if let Some(bp) = self.breakpoints.iter().find(|b| b.line == line) {
                 let color = if bp.enabled {
-                    Color::rgb8(220, 80, 80)
+                    theme.wrong()
                 } else {
-                    theme.muted
+                    theme.quiet()
                 };
                 let gx = layout.bounds.x + 6.0;
                 canvas.fill_rect(
@@ -1340,7 +1341,7 @@ impl EditorServices {
             }
             let mut draw = |x0: f32, w: f32| {
                 let w = w.max((layout.line_height * 0.4).max(4.0));
-                let color = severity_color(diag.severity);
+                let color = severity_color(theme, diag.severity);
                 if diag.severity == DiagnosticSeverity::Hint {
                     draw_hint_dots(canvas, x0, y + layout.line_height - 2.5, w, color);
                 } else {
@@ -1389,7 +1390,7 @@ impl EditorServices {
             let pill_w = text_w + 6.0;
             canvas.fill_rect(
                 Rect::new(x, y + 2.0, pill_w, (layout.line_height - 4.0).max(4.0)),
-                theme.surface.with_alpha(0.9),
+                theme.panel().with_alpha(0.9),
             );
             canvas.text(
                 font,
@@ -1399,7 +1400,7 @@ impl EditorServices {
                     y + (layout.line_height - font.line_height(pill_px)) * 0.5,
                 ),
                 pill_px,
-                theme.muted,
+                theme.quiet(),
             );
         }
 
@@ -1454,7 +1455,7 @@ impl EditorServices {
                             preview,
                             Vec2::new(x, y + 2.0),
                             layout.font_px,
-                            theme.muted.with_alpha(0.7),
+                            theme.quiet().with_alpha(0.7),
                         );
                     }
                 }
@@ -1593,22 +1594,17 @@ impl EditorServices {
         let item_h = 20.0f32;
         let rect = self.code_action_rect(anchor, line_h, container);
         let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
+        parts::popup(c, ctx.theme, rect);
         for (i, action) in self.code_actions.iter().take(6).enumerate() {
             let y = rect.y + 4.0 + i as f32 * item_h;
-            if i == self.code_action_index {
-                c.fill_rect(
-                    Rect::new(rect.x + 2.0, y, rect.width - 4.0, item_h),
-                    ctx.theme.selection,
-                );
-            }
+            let row = Rect::new(rect.x + 4.0, y, rect.width - 8.0, item_h);
+            parts::row(c, ctx.theme, row, i == self.code_action_index, 0.0);
             c.text(
                 ctx.font,
                 &action.title,
                 Vec2::new(rect.x + 8.0, y + 2.0),
                 13.0,
-                ctx.theme.text,
+                ctx.theme.ink(),
             );
         }
     }
@@ -1769,20 +1765,21 @@ fn paint_keys<'a>(c: &mut Canvas, theme: &crate::Theme, foot: Rect, mut x: f32, 
             continue;
         }
         c.rounded_rect(Rect::new(x, foot.center().y - 9.0, plate, 18.0), 4.0, theme.field());
-        c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.muted);
-        c.text(&font, does, Vec2::new(x + plate + 6.0, y(SMALL)), SMALL, theme.muted);
+        c.text(&font, keys, Vec2::new(x + 6.0, y(KEYS)), KEYS, theme.quiet());
+        c.text(&font, does, Vec2::new(x + plate + 6.0, y(SMALL)), SMALL, theme.quiet());
         x += wide + BETWEEN_KEYS;
     }
 }
 const BETWEEN_KEYS: f32 = 16.0;
 
-fn severity_color(sev: DiagnosticSeverity) -> Color {
-    match sev {
-        DiagnosticSeverity::Error => Color::rgb8(240, 80, 80),
-        DiagnosticSeverity::Warning => Color::rgb8(240, 180, 60),
-        DiagnosticSeverity::Information => Color::rgb8(90, 170, 255),
-        DiagnosticSeverity::Hint => Color::rgb8(140, 200, 140),
-    }
+fn severity_color(theme: &crate::Theme, severity: DiagnosticSeverity) -> Color {
+    use crate::theme::Tone;
+    theme.ink_of(match severity {
+        DiagnosticSeverity::Error => Tone::Danger,
+        DiagnosticSeverity::Warning => Tone::Warning,
+        DiagnosticSeverity::Information => Tone::Info,
+        DiagnosticSeverity::Hint => Tone::Neutral,
+    })
 }
 
 fn draw_hint_dots(canvas: &mut Canvas, x: f32, y: f32, width: f32, color: Color) {

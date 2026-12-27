@@ -57,7 +57,6 @@ pub use crate::dialogs::{
 };
 pub use crate::forms::{FormField, FormKind, FormPanel, FormValue};
 pub use crate::menus::{CommandPalette, ContextMenu, MenuBar};
-pub use crate::motion::{Toast, ToastStack};
 pub use crate::settings::{SettingsEvent, SettingsPage, SettingsWindow, UiSetting};
 
 // ---- display ----------------------------------------------------------------------------------------------------

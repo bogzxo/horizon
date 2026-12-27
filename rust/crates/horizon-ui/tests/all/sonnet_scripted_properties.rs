@@ -265,24 +265,40 @@ fn shipped_layouts_load_with_their_live_properties() {
     }
 }
 
+// Until release 18 the skin wrote corners of 8 and 14, rows of 28, the padding of a button and more, and every control
+// had them on top of its own. They come from the table of Horizon UI now, so the skin must not say them again.
 #[test]
-fn the_flat_skin_says_its_metrics() {
+fn the_flat_skin_leaves_distances_to_the_table_and_has_its_sizes_of_text() {
+    use horizon_graphics::Font;
+    use horizon_ui::look::text;
     let pack = SkinPack::from_hidl(asset!("Horizon/Assets/uix/flat/skin.hor"))
         .unwrap_or_else(|e| panic!("{e}"));
     let metrics = &pack.metrics;
-    assert_eq!(metrics.corner_radius, Some(8.0));
-    assert_eq!(metrics.popup_radius, Some(14.0));
-    assert_eq!(metrics.card_radius, Some(14.0));
-    assert_eq!(metrics.card_inset, Some(5.0));
-    assert_eq!(metrics.pane_header_height, Some(28.0));
-    assert_eq!(metrics.row_height, Some(28.0));
-    assert_eq!(metrics.caption_scale, Some(0.13));
-    assert_eq!(metrics.heading_scale, Some(0.19));
-    assert_eq!(metrics.title_scale, Some(0.24));
-    assert_eq!(metrics.toggle_size, Some(18.0));
-    assert_eq!(metrics.spacing, Some(8.0));
-    let padding = metrics.button_padding.expect("button_padding");
-    assert_eq!((padding.left, padding.top), (12.0, 7.0));
+    let sizes = [
+        metrics.corner_radius,
+        metrics.popup_radius,
+        metrics.card_radius,
+        metrics.card_inset,
+        metrics.pane_header_height,
+        metrics.row_height,
+        metrics.toggle_size,
+        metrics.spacing,
+    ];
+    assert_eq!(sizes, [None; 8]);
+    assert!(metrics.button_padding.is_none() && metrics.progress_inset.is_none());
+
+    // A size of text is a share of the 96 pixels that a line of the font is high.
+    let font = Font::inter();
+    let line = font.ascent(1.0) + font.descent(1.0);
+    for (scale, px) in [
+        (metrics.body_scale, text::NAME),
+        (metrics.caption_scale, text::SMALL),
+        (metrics.heading_scale, text::HEAD),
+        (metrics.title_scale, text::PAGE),
+    ] {
+        let drawn = scale.expect("a size of text") * 96.0 / line;
+        assert!((drawn - px).abs() < 0.05, "{drawn} for {px}");
+    }
     assert!(metrics.syntax.contains_key("keyword"));
     assert_ne!(metrics.syntax["keyword"], Color::TRANSPARENT);
 }
@@ -739,7 +755,7 @@ seen.text = list.fade;
 
 #[test]
 fn a_notification_feed_takes_a_width_and_a_text_size_that_the_theme_does_not_override() {
-    use horizon_ui::work_cards::NotificationFeed;
+    use horizon_ui::notices::NotificationFeed;
     let (ui, layout) = load(
         r#"
 let wide = compositor.notifications({ width: 320, text_scale: 1.5 });

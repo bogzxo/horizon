@@ -282,7 +282,7 @@ impl SyntaxInk<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ui, editor::CodeEditor, skin::SkinPack, work_cards::CodePreview};
+    use crate::{Ui, editor::CodeEditor, skin::SkinPack, code_preview::CodePreview};
 
     #[test]
     fn syntax_follows_the_field_even_on_a_contrasting_panel() {

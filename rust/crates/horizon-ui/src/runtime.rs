@@ -1267,7 +1267,7 @@ impl Ui {
         let t = tip.shown;
         let theme = &self.theme;
         canvas.with_opacity(t, |canvas| {
-            crate::look::parts::lifted(canvas, theme, rect, 6.0, theme.popup(), crate::theme::Elevation::E2);
+            crate::look::parts::lifted(canvas, theme, rect, theme.radius(crate::look::corner::BUTTON), theme.popup(), crate::theme::Elevation::E2);
             canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, canvas.text_density(), theme.text);
         });
     }
@@ -1442,7 +1442,7 @@ impl Ui {
         if let Some(menu) = &self.context_menu
             && self.is_visible_enabled(menu.owner)
         {
-            menu.paint(canvas, &self.font, &self.theme, self.viewport, self.scale);
+            menu.paint(canvas, &self.font, &self.theme, self.viewport);
         }
         self.redraw = false;
         if let Some(after) = crate::widget::take_paint_wake() {

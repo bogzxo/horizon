@@ -282,7 +282,7 @@ pub fn paint_diff_rows(
     let add_hi = theme.success.with_alpha(0.28);
     let del_bg = theme.danger.with_alpha(0.14);
     let del_hi = theme.danger.with_alpha(0.28);
-    let filler_bg = theme.text.with_alpha(0.03);
+    let filler_bg = theme.ink().with_alpha(0.03);
     let num_px = (code_px - 1.5).max(10.0);
 
     canvas.clipped(rect, |canvas| match mode {
@@ -344,7 +344,7 @@ pub fn paint_diff_rows(
                     }
                     let tx = rect.x + gutter_w;
                     paint_emphasis(canvas, mono, &line.text, &line.emphasis, tx, y, row_h, code_px, hi);
-                    canvas.text(mono, &line.text, Vec2::new(tx, ty), code_px, theme.text);
+                    canvas.text(mono, &line.text, Vec2::new(tx, ty), code_px, theme.ink());
                 } else {
                     canvas.text(
                         mono,
@@ -480,7 +480,7 @@ fn paint_half(
     let tx = rect.x + gutter_w;
     canvas.clipped(Rect::new(tx, rect.y, (rect.right() - tx).max(0.0), rect.height), |canvas| {
         paint_emphasis(canvas, mono, &line.text, &line.emphasis, tx, rect.y, rect.height, code_px, hi);
-        canvas.text(mono, &line.text, Vec2::new(tx, ty), code_px, theme.text);
+        canvas.text(mono, &line.text, Vec2::new(tx, ty), code_px, theme.ink());
     });
 }
 

@@ -277,7 +277,7 @@ impl Widget for DrawingPanel {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let behind = self.background.unwrap_or(ctx.theme.surface);
+        let behind = self.background.unwrap_or(ctx.theme.panel());
         if behind.a > 0.0 {
             ctx.canvas.fill_rect(ctx.bounds, behind);
         }

@@ -52,7 +52,7 @@ fn resolved_tone_color(theme: &Theme, tone: Tone, explicit: Option<Color>) -> Co
 }
 
 fn badge_readable_ink(theme: &Theme, tone_color: Color, fill_alpha: f32) -> Color {
-    let bg = crate::theme::composite(tone_color.with_alpha(fill_alpha), theme.surface);
+    let bg = crate::theme::composite(tone_color.with_alpha(fill_alpha), theme.panel());
     ensure_contrast(tone_color.with_alpha(1.0), bg, READABLE_CONTRAST)
 }
 
@@ -595,7 +595,7 @@ impl Widget for Viewport {
                     step *= 2.0;
                 }
                 let world = self.visible_world_rect(ctx.bounds);
-                let grid_col = ctx.theme.border.with_alpha(ctx.theme.border.a * 0.65);
+                let grid_col = ctx.theme.line().with_alpha(ctx.theme.line().a * 0.65);
                 let mut x = (world.left() / step).floor() * step;
                 while x <= world.right() {
                     let sx = self.to_screen(ctx.bounds, Vec2::new(x, 0.0)).x;
@@ -619,7 +619,7 @@ impl Widget for Viewport {
                 let axis_col = ctx
                     .theme
                     .border
-                    .with_alpha((ctx.theme.border.a * 1.8).min(0.6));
+                    .with_alpha((ctx.theme.line().a * 1.8).min(0.6));
                 canvas.fill_rect(
                     Rect::new(origin.x, ctx.bounds.top(), 1.0, ctx.bounds.height),
                     axis_col,
@@ -695,7 +695,7 @@ impl Widget for Viewport {
             }
         });
 
-        let border = self.border.unwrap_or(ctx.theme.border);
+        let border = self.border.unwrap_or(ctx.theme.line());
         ctx.canvas.stroke_rect(ctx.bounds, 0.0, 1.0, border);
     }
 
@@ -1302,7 +1302,7 @@ impl Widget for Icon {
         }
         let time = self.time();
         let (angle, scale, offset, alpha) = self.motion_transform(side);
-        let base = self.color.unwrap_or(ctx.theme.text);
+        let base = self.color.unwrap_or(ctx.theme.ink());
         let color = disabled_color(base.with_alpha(base.a * alpha), ctx.enabled);
         let center = ctx.bounds.center();
         let draw_rect = Rect::from_min_size(center - Vec2::splat(side * 0.5), Vec2::splat(side));
@@ -1640,11 +1640,11 @@ impl GlowField {
     /// accent and the syntax colours, fainter on a light theme.
     pub fn use_theme(&mut self, theme: &Theme) {
         let strength = if theme.is_dark() { 1.0 } else { 0.55 };
-        let under = theme.background.with_alpha(1.0);
+        let under = theme.window().with_alpha(1.0);
         self.base = if theme.is_dark() {
             under.lerp(Color::rgba(0.028, 0.033, 0.058, 1.0), 0.44)
         } else {
-            under.lerp(theme.surface.with_alpha(1.0), 0.35)
+            under.lerp(theme.panel().with_alpha(1.0), 0.35)
         };
         let bloom = |at: Vec2, reach: f32, color: Color, alpha: f32| GlowBloom {
             at,
@@ -2694,16 +2694,16 @@ impl Widget for Graph {
 
         if self.boxed {
             ctx.canvas
-                .rounded_rect(ctx.bounds, 5.0, ctx.theme.text.with_alpha(0.055));
+                .rounded_rect(ctx.bounds, 5.0, ctx.theme.ink().with_alpha(0.055));
             let mid_y = (bottom - room * 0.5).round();
             ctx.canvas.fill_rect(
                 Rect::new(left, mid_y, span, 1.0),
-                ctx.theme.text.with_alpha(0.075),
+                ctx.theme.ink().with_alpha(0.075),
             );
         } else {
             ctx.canvas.fill_rect(
                 Rect::new(left, bottom - 1.0, span, 1.0),
-                ctx.theme.text.with_alpha(0.075),
+                ctx.theme.ink().with_alpha(0.075),
             );
         }
 
@@ -2751,7 +2751,7 @@ impl Widget for Graph {
                 Vec2::new(left, y),
                 Vec2::new(left + span, y),
                 1.0,
-                ctx.theme.text.with_alpha(0.42),
+                ctx.theme.ink().with_alpha(0.42),
                 4.0,
                 3.0,
                 0.0,
@@ -2780,13 +2780,13 @@ impl Widget for Graph {
                 sz.y + 3.0,
             );
             ctx.canvas
-                .rounded_rect(patch, 4.0, ctx.theme.surface.with_alpha(0.76));
+                .rounded_rect(patch, 4.0, ctx.theme.panel().with_alpha(0.76));
             ctx.canvas.text(
                 ctx.font,
                 &label,
                 Vec2::new(patch.x + 4.0, patch.y + 1.5),
                 px,
-                ctx.theme.text.with_alpha(0.72),
+                ctx.theme.ink().with_alpha(0.72),
             );
         }
     }
@@ -2883,7 +2883,7 @@ impl Widget for Meter {
         };
         let track_col = self
             .track_color
-            .unwrap_or_else(|| ctx.theme.text.with_alpha(0.09));
+            .unwrap_or_else(|| ctx.theme.ink().with_alpha(0.09));
         ctx.canvas.rounded_rect(track, round, track_col);
 
         if segmented {
@@ -3007,7 +3007,7 @@ impl Widget for SegmentBar {
         }
         let track_col = self
             .track_color
-            .unwrap_or_else(|| ctx.theme.text.with_alpha(0.055));
+            .unwrap_or_else(|| ctx.theme.ink().with_alpha(0.055));
         ctx.canvas
             .rounded_rect(bar, 3.0f32.min(bar.height * 0.5), track_col);
 
@@ -3066,7 +3066,7 @@ impl Widget for SegmentBar {
         if marked {
             ctx.canvas.fill_rect(
                 Rect::new(bar.x + line - 1.0, bar.y - 3.0, 2.0, bar.height + 6.0),
-                self.marker_color.unwrap_or(ctx.theme.text),
+                self.marker_color.unwrap_or(ctx.theme.ink()),
             );
         }
     }
@@ -3127,7 +3127,7 @@ impl Widget for Sparkline {
         }
         if self.boxed {
             ctx.canvas
-                .rounded_rect(ctx.bounds, 4.0, ctx.theme.text.with_alpha(0.055));
+                .rounded_rect(ctx.bounds, 4.0, ctx.theme.ink().with_alpha(0.055));
         }
         if self.values.len() < 2 {
             return;
@@ -3229,7 +3229,7 @@ impl Widget for Readout {
         if ctx.bounds.is_empty() {
             return;
         }
-        let num_col = disabled_color(self.color.unwrap_or(ctx.theme.text), ctx.enabled);
+        let num_col = disabled_color(self.color.unwrap_or(ctx.theme.ink()), ctx.enabled);
         let num_sz = ctx.font.measure(&self.value, self.text_size);
         if self.unit.is_empty() {
             let pos = place_rect(num_sz, ctx.bounds, self.align).min();
@@ -3243,11 +3243,11 @@ impl Widget for Readout {
                 // Pre-blend in sRGB toward the theme surface so linear-space targets
                 // don't wash out quiet unit text (C# blends `text` at 0.62 in sRGB).
                 crate::theme::towards(
-                    ctx.theme.surface.with_alpha(1.0),
-                    ctx.theme.text.with_alpha(1.0),
+                    ctx.theme.panel().with_alpha(1.0),
+                    ctx.theme.ink().with_alpha(1.0),
                     0.62,
                 )
-                .with_alpha(ctx.theme.text.a)
+                .with_alpha(ctx.theme.ink().a)
             }),
             ctx.enabled,
         );

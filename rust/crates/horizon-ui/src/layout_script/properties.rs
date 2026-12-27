@@ -2,7 +2,7 @@
 use super::*;
 use crate::display::{Badge, Meter, Readout};
 use crate::editor::CodeEditor;
-use crate::work_cards::CodePreview;
+use crate::code_preview::CodePreview;
 
 fn color(c: Color) -> Value {
     Value::Vector(vec![c.r, c.g, c.b, c.a])

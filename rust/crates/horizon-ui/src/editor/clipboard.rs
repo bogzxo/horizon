@@ -45,13 +45,13 @@ impl CodeEditor {
             parts.extend(carets.iter().map(|at| whole(at.caret.line)));
             parts.dedup();
         }
-        let field = self.background.unwrap_or(theme.background);
+        let field = self.background.unwrap_or(theme.window());
         let ink = theme.syntax_ink(field);
         // Few programs know a colour that is partly transparent, so it is mixed with what is behind it.
         let hex = |color: Color| field.lerp(color.with_alpha(1.0), color.a).with_alpha(1.0).to_hex();
         let mut html = format!(
             "<div style=\"color: {}; background-color: {}; font-family: Consolas, 'Courier New', monospace; white-space: pre;\">",
-            hex(theme.text),
+            hex(theme.ink()),
             field.with_alpha(1.0).to_hex(),
         );
         let cache = self.cache.borrow();
@@ -208,7 +208,7 @@ mod tests {
         }
         let plain = plain.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
         assert_eq!(plain.trim_end(), editor.document().selected_text());
-        let ink = theme.syntax_ink(theme.background);
+        let ink = theme.syntax_ink(theme.window());
         for (kind, text) in [(SyntaxKind::Text, "\"&lt;b&gt; &amp; c\""), (SyntaxKind::Keyword, "let")] {
             let of = format!("<span style=\"color: {};\">{text}</span>", ink.color(kind).to_hex());
             assert!(html.contains(&of), "{of} isn't in {html}");

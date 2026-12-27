@@ -11,10 +11,11 @@ use crate::display::{Badge, Graph, Icon, ImageView, Meter, Readout, SegmentBar};
 use crate::dock_widget::DockHost;
 use crate::forms::{FormField, FormKind, FormValue};
 use crate::lists::TabStripView;
+use crate::look::text;
+use crate::notices::NotificationFeed;
 use crate::panels::{Divider, ScrollPanel, WindowPanel};
 use crate::theme::Tone;
 use crate::tree_widget::TreeWidget;
-use crate::work_cards::NotificationFeed;
 
 fn col(c: Color) -> Value {
     Value::Vector(vec![c.r, c.g, c.b, c.a])
@@ -559,7 +560,7 @@ impl LayoutHost<'_, '_, '_> {
             return Ok(true);
         }
         if read::<NotificationFeed>(self.ui, id).is_some() {
-            let scale = explicit(self, 13.0);
+            let scale = explicit(self, text::NAME);
             let stack = control_mut::<NotificationFeed>(self.ui, id)?;
             match k {
                 "most_shown" => stack.max_shown = to_f32(v, k)?.max(1.0) as usize,
@@ -978,7 +979,7 @@ impl LayoutHost<'_, '_, '_> {
             return Ok(match k {
                 "most_shown" => Some(Value::Number(t.max_shown as f64)),
                 "width" => Some(num(t.width)),
-                "text_scale" => Some(num(self.relative_to_script(13.0, 13.0, t.text_scale()))),
+                "text_scale" => Some(num(self.relative_to_script(text::NAME, text::NAME, t.text_scale()))),
                 _ => None,
             });
         }

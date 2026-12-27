@@ -167,9 +167,9 @@ impl CodeEditor {
             let rect = Rect::new(x, (y + (row_h - side) * 0.5).round(), side, side);
             if hdr {
                 canvas.stroke_rect(rect.expand(2.), 2.5, 1., theme.accent.with_alpha(0.9));
-                canvas.fill_rect(rect.expand(1.), theme.text.with_alpha(0.65));
+                canvas.fill_rect(rect.expand(1.), theme.ink().with_alpha(0.65));
             } else {
-                canvas.fill_rect(rect.expand(1.), theme.text.with_alpha(0.5));
+                canvas.fill_rect(rect.expand(1.), theme.ink().with_alpha(0.5));
             }
             canvas.fill_rect(rect, Color::rgba(r, g, b, 1.));
             let mut hit = rect;
