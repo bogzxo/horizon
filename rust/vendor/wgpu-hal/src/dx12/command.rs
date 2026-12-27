@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use core::{mem, ops::Range};
+use core::{mem, ops::Range, sync::atomic::Ordering::Relaxed};
 
 use windows::{
     core::Interface as _,
@@ -83,6 +83,10 @@ impl Drop for super::CommandEncoder {
         }
         drop(rtv_pool);
 
+        // Horizon
+        if self.holds {
+            crate::made::HOLDING.fetch_sub(1, Relaxed);
+        }
         self.counters.command_encoders.sub(1);
     }
 }
@@ -169,6 +173,25 @@ impl super::CommandEncoder {
             };
             self.temp.barriers.push(raw);
         }
+    }
+
+    /// Horizon: takes a new allocator in place of one that holds memory, if there are enough of those, see
+    /// [`crate::made::KEEP_COMMANDS`]. Only once all commands of the encoder are through.
+    fn gives_back(&mut self) -> bool {
+        let keep = crate::made::KEEP_COMMANDS.load(Relaxed);
+        if keep == 0 || !self.holds || crate::made::holding() <= keep {
+            return false;
+        }
+        let made: windows::core::Result<Direct3D12::ID3D12CommandAllocator> =
+            unsafe { self.device.CreateCommandAllocator(Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT) };
+        // Without a new one the old one goes on as before.
+        let Ok(allocator) = made else { return false };
+        // The lists were recorded into the old one.
+        self.free_lists.clear();
+        self.allocator = allocator;
+        self.holds = false;
+        crate::made::HOLDING.fetch_sub(1, Relaxed);
+        true
     }
 
     /// Frees the intermediate buffers made for unaligned buffer/texture copies.
@@ -541,6 +564,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
+        // Horizon
+        if !self.holds {
+            self.holds = true;
+            crate::made::HOLDING.fetch_add(1, Relaxed);
+        }
         let list = loop {
             if let Some(list) = self.free_lists.pop() {
                 // TODO: Is an error expected here and should we print it?
@@ -595,6 +623,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.free_intermediate_copy_bufs();
         for cmd_buf in command_buffers {
             self.free_lists.push(cmd_buf.raw);
+        }
+        // Horizon
+        if self.gives_back() {
+            return;
         }
         if let Err(e) = unsafe { self.allocator.Reset() } {
             log::error!("ID3D12CommandAllocator::Reset() failed with {e}");

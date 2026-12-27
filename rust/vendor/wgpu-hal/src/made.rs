@@ -8,6 +8,18 @@ use std::time::Instant;
 /// empty, as wgpu does. The size counts from the first upload on, and later only whether it is 0.
 pub static KEEP_UPLOADS: AtomicU32 = AtomicU32::new(0);
 
+/// With more encoders than this that hold memory on DirectX 12, one whose commands are through gives its own back to the driver.
+/// 0 keeps it for good, as wgpu does. An `ID3D12CommandAllocator` never gets smaller when it is reset, and wgpu-core keeps every
+/// encoder that there ever was, so a program that once had many on their way held the memory of all of them until its end.
+pub static KEEP_COMMANDS: AtomicU32 = AtomicU32::new(0);
+/// The encoders of all devices that hold memory for commands, whether these are recorded, on their way or through.
+pub(crate) static HOLDING: AtomicU32 = AtomicU32::new(0);
+
+/// How many encoders hold memory for commands on DirectX 12.
+pub fn holding() -> u32 {
+    HOLDING.load(Relaxed)
+}
+
 static WATCHED: AtomicBool = AtomicBool::new(false);
 static BUFFERS: AtomicU64 = AtomicU64::new(0);
 static BUFFER_BYTES: AtomicU64 = AtomicU64::new(0);

@@ -43,6 +43,22 @@ pub fn so_far() -> Made {
     Made::default()
 }
 
+/// With more command encoders than this on DirectX 12, those whose commands are through give their memory back. 0 keeps all of it.
+pub fn keep_commands(encoders: u32) {
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
+    wgpu::hal::made::KEEP_COMMANDS.store(encoders, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    let _ = encoders;
+}
+
+/// How many command encoders hold memory on DirectX 12. 0 elsewhere.
+pub fn encoders_that_hold() -> u32 {
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
+    return wgpu::hal::made::holding();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    0
+}
+
 /// So many MiB of main memory stay allocated for uploads on DirectX 12, from the first upload on. 0 gives each piece back at
 /// once, and makes the next one anew.
 pub fn keep_uploads(mebibytes: u32) {

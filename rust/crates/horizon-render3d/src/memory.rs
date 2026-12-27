@@ -98,6 +98,11 @@ impl fmt::Display for CardMemory {
             let (left, rest) = owner.parts.iter().skip(6).fold((0, 0), |(n, sum), part| (n + 1, sum + part.2));
             writeln!(f, " {left} more {:.1}", mb(rest))?;
         }
+        // On DirectX 12 the driver keeps what is recorded in main memory, and nobody tells how much that is.
+        let hold = horizon_graphics::made::encoders_that_hold();
+        if hold > 0 {
+            writeln!(f, "{hold:>8} command encoders hold memory that isn't counted here")?;
+        }
         Ok(())
     }
 }

@@ -926,6 +926,7 @@ impl crate::Device for super::Device {
 
         Ok(super::CommandEncoder {
             allocator,
+            holds: false,
             device: self.raw.clone(),
             shared: Arc::clone(&self.shared),
             mem_allocator: self.mem_allocator.clone(),
