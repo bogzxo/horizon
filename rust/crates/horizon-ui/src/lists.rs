@@ -3,8 +3,8 @@ use crate::choices::{
     TabOutcome, TabStrip, Table, TableOutcome, cell_ordering,
 };
 use crate::look::{Density, Icon, OFF, State, corner, height, icon, line, parts, space, text, width};
-use crate::theme::{Elevation, TextRole};
-use crate::{Action, Appearance, ContextMenuEntry, EventCtx, Paint, Widget};
+use crate::theme::{Elevation, TextRole, Tone};
+use crate::{Action, Appearance, ContextMenuEntry, EventCtx, Paint, Ui, Widget, WidgetId};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
@@ -1359,6 +1359,8 @@ pub struct TabFace {
 pub struct TabShown<'a> {
     pub area: Rect,
     pub label: &'a str,
+    pub note: &'a str,
+    pub note_tone: Tone,
     /// What the program wrote into the tab as its icon.
     pub icon: &'a str,
     pub is_active: bool,
@@ -1416,6 +1418,8 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
         TabShown {
             area,
             label: &tab.label,
+            note: &tab.note,
+            note_tone: tab.note_tone,
             icon: &tab.icon,
             is_active: self.active() == Some(index),
             is_closable: tab.closable,
@@ -1859,6 +1863,22 @@ impl TabStripView {
                 .map(|(i, l)| crate::choices::TabItem::new(format!("tab-{i}"), l))
                 .collect(),
         ))
+    }
+
+    /// Puts what holds behind the title of a tab. `true` when it says something else than before.
+    pub fn say(ui: &mut Ui, strip: WidgetId, tab: usize, note: &str, tone: Tone) -> bool {
+        let is_new = ui
+            .get::<Self>(strip)
+            .and_then(|view| view.strip.tabs().get(tab))
+            .is_some_and(|tab| tab.note != note || tab.note_tone != tone);
+        if is_new
+            && let Some(view) = ui.get_mut::<Self>(strip)
+            && let Some(tab) = view.strip.tabs_mut().get_mut(tab)
+        {
+            note.clone_into(&mut tab.note);
+            tab.note_tone = tone;
+        }
+        is_new
     }
 
     /// Multiplier on the default text size; 0 for the default.

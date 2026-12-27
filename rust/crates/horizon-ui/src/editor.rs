@@ -3601,8 +3601,11 @@ impl Widget for CodeEditor {
                         theme.danger.with_alpha(0.95),
                     );
                 }
-                if let Some(color) = self.line_highlight_color(line) {
-                    canvas.fill_rect(Rect::new(origin_x, y, text_viewport.width, row_h), color);
+                let highlight = self.line_highlight(line);
+                if let Some(run) = highlight {
+                    let from = if run.number.is_some() { bounds.x } else { origin_x };
+                    let area = Rect::new(from, y, origin_x + text_viewport.width - from, row_h);
+                    canvas.fill_rect(area, run.color);
                 }
 
                 if self.line_numbers {
@@ -3653,10 +3656,10 @@ impl Widget for CodeEditor {
                     let gpx = self.gutter_px();
                     let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
                     let right = bounds.x + lanes.number_right;
-                    let ink = if line == caret.line {
-                        theme.ink()
-                    } else {
-                        theme.quiet()
+                    let ink = match highlight.and_then(|run| run.number) {
+                        Some(ink) => ink,
+                        None if line == caret.line => theme.ink(),
+                        None => theme.quiet(),
                     };
                     let mut number = |slot: u64, value: usize, right: f32| {
                         let digits = Digits::of(value);
@@ -4074,7 +4077,6 @@ impl Widget for CodeEditor {
                         end_x = self.paint_inline_hints(c, font, theme, line, end_x, y, row_h);
                         self.paint_line_values(
                             c,
-                            font,
                             theme,
                             line,
                             end_x,

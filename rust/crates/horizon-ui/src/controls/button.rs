@@ -527,6 +527,7 @@ impl Button {
             px: self.label_px(),
             icon_px: self.icon_size.map(|px| px.round().max(1.0)),
             icon_ink: self.icon_color,
+            ink: None,
         }
     }
 

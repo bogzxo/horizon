@@ -28,6 +28,8 @@ pub struct LineHighlight {
     pub line: usize,
     pub count: usize,
     pub color: Color,
+    /// With an ink for the numbers of its lines the color goes on behind them.
+    pub number: Option<Color>,
 }
 
 /// A piece of a line with a colour behind it: the words of a diff that changed (C#
@@ -343,6 +345,12 @@ impl CodeEditor {
     /// How high a row of text is, as painted last.
     pub fn row_height(&self) -> Option<f32> {
         self.painted().map(|(_, font)| self.effective_line_height(&font))
+    }
+
+    /// Where the text begins beside the numbers of its lines, as it was painted last.
+    pub fn text_left(&self) -> Option<f32> {
+        let (bounds, font) = self.painted()?;
+        Some(self.text_origin_x(bounds, &font))
     }
 
     /// How far down the code is, 0 at the top and 1 at the end of what scrolls.
@@ -664,15 +672,14 @@ impl CodeEditor {
         &self.hosting.range_highlights
     }
 
-    pub(super) fn line_highlight_color(&self, line: usize) -> Option<Color> {
+    pub(super) fn line_highlight(&self, line: usize) -> Option<&LineHighlight> {
         let runs = &self.hosting.line_highlights;
         let has = |run: &&LineHighlight| run.line <= line && line - run.line < run.count;
-        let found = if self.hosting.highlights_in_order {
+        if self.hosting.highlights_in_order {
             runs[..runs.partition_point(|run| run.line <= line)].last().filter(has)
         } else {
             runs.iter().rev().find(has)
-        };
-        found.map(|run| run.color)
+        }
     }
 
     pub(super) fn paint_range_highlights(
@@ -1204,12 +1211,12 @@ mod tests {
             line: 1,
             count: 2,
             color,
+            number: None,
         }]);
-        assert_eq!(editor.line_highlight_color(0), None);
-        assert_eq!(editor.line_highlight_color(1), Some(color));
-        assert_eq!(editor.line_highlight_color(2), Some(color));
+        let is_marked = |editor: &CodeEditor| [0, 1, 2].map(|line| editor.line_highlight(line).is_some());
+        assert_eq!(is_marked(&editor), [false, true, true]);
         editor.set_line_highlights(Vec::new());
-        assert_eq!(editor.line_highlight_color(1), None);
+        assert_eq!(is_marked(&editor), [false; 3]);
     }
 
     #[test]

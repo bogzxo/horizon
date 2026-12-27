@@ -47,7 +47,10 @@ const LEAST: f32 = 72.0;
 const CLOSE: f32 = icon::USUAL + space::TIGHT;
 
 fn file_width(font: &Font, tab: &TabShown<'_>) -> f32 {
-    let name = font.measure(tab.label, text::NAME).x.ceil();
+    let mut name = font.measure(tab.label, text::NAME).x.ceil();
+    if !tab.note.is_empty() {
+        name += space::INNER + font.measure(tab.note, text::SIDE).x.ceil();
+    }
     space::EDGE + icon::USUAL + space::INNER + name + space::NEAR + CLOSE + space::NEAR
 }
 
@@ -84,7 +87,7 @@ fn paint_file(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
     let name = Rect::new(x, area.y, (close.x - space::NEAR - x).max(0.0), area.height);
     // The next file takes this tab over.
     let slanted = tab.is_slanted.then(|| font.slanted());
-    parts::word(
+    let end = parts::word(
         canvas,
         slanted.as_ref().unwrap_or(font),
         name,
@@ -92,6 +95,11 @@ fn paint_file(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
         text::NAME,
         ink,
     );
+    if !tab.note.is_empty() {
+        let x = end + space::INNER;
+        let rest = Rect::new(x, name.y, (name.right() - x).max(0.0), name.height);
+        parts::word(canvas, font, rest, tab.note, text::SIDE, t.quiet());
+    }
     let shows_cross = tab.is_closable
         && (tab.is_close_hovered || !tab.is_unsaved && (tab.is_active || tab.is_hovered));
     if shows_cross {
@@ -120,21 +128,39 @@ fn paint_file(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
     }
 }
 
-fn word_width(_: &Font, tab: &TabShown<'_>) -> f32 {
-    parts::tab_width(tab.label)
+fn word_width(font: &Font, tab: &TabShown<'_>) -> f32 {
+    let name = parts::tab_width(tab.label);
+    if tab.note.is_empty() {
+        return name;
+    }
+    name + space::TIGHT + font.measure(tab.note, text::NAME).x.ceil()
 }
 
 fn paint_word(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
-    parts::tab(
-        canvas,
-        font,
-        t,
-        tab.area,
-        tab.label,
-        tab.is_active,
-        true,
-        State::over(tab.is_hovered),
-    );
+    let state = State::over(tab.is_hovered);
+    if tab.note.is_empty() {
+        parts::tab(
+            canvas,
+            font,
+            t,
+            tab.area,
+            tab.label,
+            tab.is_active,
+            true,
+            state,
+        );
+        return;
+    }
+    // The note begins where the name ends, also while the name is in bold.
+    let name = Rect {
+        width: parts::tab_width(tab.label),
+        ..tab.area
+    };
+    parts::tab(canvas, font, t, name, tab.label, tab.is_active, true, state);
+    let x = name.right() + space::TIGHT;
+    let rest = Rect::new(x, name.y, (tab.area.right() - x).max(0.0), name.height);
+    let ink = t.ink_of(tab.note_tone);
+    parts::word(canvas, font, rest, tab.note, text::NAME, ink);
 }
 
 /// Where the title of a usual tab begins and how far from the right end it has to stop.
@@ -248,6 +274,7 @@ fn paint_usual(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Tone;
 
     #[test]
     fn a_chosen_tab_is_as_wide_as_one_that_is_not() {
@@ -255,6 +282,8 @@ mod tests {
         let shown = |is_active| TabShown {
             area: Rect::ZERO,
             label: "Gate.hor",
+            note: "",
+            note_tone: Tone::Neutral,
             icon: "Gate.hor",
             is_active,
             is_closable: true,
