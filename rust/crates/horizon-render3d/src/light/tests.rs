@@ -1034,9 +1034,9 @@ fn other_ways_to_read_shadows_draw_the_same() {
         let few = usual.hdr.len() / 1_000;
         let ways = [
             ("", 0),
+            ("uniform_views=0", 0),
             ("uniform_views=1", 0),
             ("uniform_views=2", 0),
-            ("uniform_views=3", 0),
             ("discard_others=1", 0),
             ("quick_lamps=1", 0),
             ("bits_apart=2", 0),
@@ -1045,12 +1045,12 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("filter_places=1", 0),
             ("hidden_sun=1", 0),
             ("bits_apart=2,hidden_sun=1", 0),
-            ("shared_masks=1", 0),
+            ("shared_masks=0", 0),
             ("sun_once=1", few),
             // What is usual on Vulkan, and what is on DX12.
-            ("bits_apart=0,uniform_views=0,filter_places=0", 0),
-            ("bits_apart=2,uniform_views=2,filter_places=1", 0),
-            ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", few),
+            ("bits_apart=0,uniform_views=3,filter_places=0", 0),
+            ("bits_apart=2,uniform_views=3,filter_places=1", 0),
+            ("bits_apart=2,uniform_views=3,filter_places=1,sun_once=1", few),
             // Last once more, which tells a way that draws something else from a card that does so after some time.
             ("", 0),
         ];
@@ -1128,12 +1128,12 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let usual = shoot("");
         let few = usual.len() / 1_000;
         // With an upright shadow it is another picture, so there is something to find.
-        let [upright, again, uniform, apart, sorted, alone, once] =
-            ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sort_tiles=1", "sort_tiles=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
+        let [upright, again, stored, apart, sorted, alone, once] =
+            ["plant_shadows=0", "", "uniform_views=0", "bits_apart=2", "sort_tiles=1", "sort_tiles=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
-        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
+        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {stored} with storage buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
         assert!(upright > few * 2);
-        assert!(again == 0 && uniform == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
+        assert!(again == 0 && stored == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
     });
 }
 
