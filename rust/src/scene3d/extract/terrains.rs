@@ -8,6 +8,7 @@ use glam::{Affine3, IVec2, Vec3};
 use super::{CALM, Extractor3D, Keep, Shape, Walk};
 use crate::assets3d::MeshSource;
 use crate::components3d::{Terrain3D, TerrainHeights3D, TerrainLook};
+use crate::core::diagnostics::SlowRender;
 use crate::scene::{ComponentId, Entity, EntityId, World};
 use crate::terrain::{Area, Heights};
 
@@ -75,6 +76,7 @@ impl Extractor3D {
         look: TerrainLook,
         (matrix, shown): (Affine3, bool),
     ) -> bool {
+        let _slow = SlowRender::scope("a terrain", "bring up to date");
         // In no list as long as it is worked on, because its pieces are made with the help of all others.
         let known = self.terrains.all.remove(&component);
         let mut ground = known.unwrap_or_else(|| Ground { look: look.clone(), seen: None, pieces: BTreeMap::new() });

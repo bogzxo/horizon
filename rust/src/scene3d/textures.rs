@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::components3d::GroundMasks3D;
+use crate::core::diagnostics::SlowRender;
 use crate::core::log_warning;
 use crate::render3d::trial::KEEP_SCENE;
 use crate::render3d::{TEXTURE_ARRAYS, TexturePart};
@@ -170,7 +171,9 @@ impl TextureTable {
         let Some(library) = &self.library else { return };
 
         if !self.named.is_empty() {
+            let slow = SlowRender::scope("the library of assets", "answer");
             let mut library = library.lock();
+            drop(slow);
             let version = library.version();
             let changed = self.seen.replace(version) != Some(version);
             for named in self.named.iter_mut().filter(|named| named.users > 0) {
@@ -273,7 +276,9 @@ impl TextureTable {
             name[..8].copy_from_slice(b"painted ");
             name[8..12].copy_from_slice(&(at as u32).to_le_bytes());
             name[12..16].copy_from_slice(&size.to_le_bytes());
+            let slow = SlowRender::scope("a painted mask", "pack for the first time");
             let (id, canvas) = (CookId(name), Canvas::new(paint, size, self.bc7));
+            drop(slow);
             if !set.paint(id, *kind, canvas.picture()) {
                 continue;
             }
