@@ -386,6 +386,28 @@ impl Terrain3D {
         Some(GroundReader { mask, stamp })
     }
 
+    /// Where a ground has other shares `now` than `before`, as the lowest and the highest corner of a box in the world, seen from above.
+    /// Without an end if nobody knows, and with the corners the wrong way round if it is the same everywhere.
+    pub(crate) fn changed(world: &World, entity: EntityId, now: &GroundStamp, before: &GroundStamp) -> [Vec2; 2] {
+        const NOWHERE: [Vec2; 2] = [Vec2::INFINITY, Vec2::NEG_INFINITY];
+        let part = || {
+            let mask = &world.entity(entity)?.enabled_components::<Self>().next()?.mask;
+            let lies_there = GroundStamp { version: now.version.clone(), ..before.clone() } == *now;
+            world.resources.get::<GroundMasks3D>().filter(|_| lies_there)?.changed(mask, &before.version)
+        };
+        let Some((size, rect)) = part() else { return [Vec2::NEG_INFINITY, Vec2::INFINITY] };
+        if rect.width() == 0 || rect.height() == 0 {
+            return NOWHERE;
+        }
+        // Between the middles of the pixels they are mixed, and past the edge the last ones go on.
+        const FAR: f32 = 1e4;
+        let low = |from: u32, side: u32| if from == 0 { -FAR } else { (from as f32 - 0.5) / side as f32 - 0.5 };
+        let high = |to: u32, side: u32| if to >= side { FAR } else { (to as f32 + 0.5) / side as f32 - 0.5 };
+        let (from, to) = (Vec2::new(low(rect.x0, size[0]), low(rect.y0, size[1])), Vec2::new(high(rect.x1, size[0]), high(rect.y1, size[1])));
+        let corners = [from, Vec2::new(from.x, to.y), Vec2::new(to.x, from.y), to].map(|corner| now.frame.world(corner * now.size));
+        corners.iter().fold(NOWHERE, |[low, high], corner| [low.min(*corner), high.max(*corner)])
+    }
+
     /// The mesh whose vertices say where the layers of a ground lie, with the way from the world into its space. `None` if
     /// they don't, or until the mesh is cooked.
     fn vertices(world: &World, entity: EntityId) -> Option<(Arc<CollisionMesh>, Affine3)> {
@@ -563,6 +585,25 @@ impl GroundPaint {
         changed
     }
 
+    /// The pixels that are others in `other`. `None` if that is of another size.
+    fn difference(&self, other: &Self) -> Option<PixelRect> {
+        if self.size != other.size {
+            return None;
+        }
+        let wide = self.size[0] as usize;
+        let mut all: Option<PixelRect> = None;
+        for (y, (own, new)) in self.pixels.chunks_exact(wide).zip(other.pixels.chunks_exact(wide)).enumerate() {
+            if own == new {
+                continue;
+            }
+            let is_other = |at: &usize| own[*at] != new[*at];
+            let (first, last) = ((0..wide).find(is_other).unwrap_or(0), (0..wide).rfind(is_other).unwrap_or(0));
+            let row = PixelRect { x0: first as u32, y0: y as u32, x1: last as u32 + 1, y1: y as u32 + 1 };
+            all = Some(all.map_or(row, |all| all.union(row)));
+        }
+        Some(all.unwrap_or(PixelRect { x0: 0, y0: 0, x1: 0, y1: 0 }))
+    }
+
     fn inside(&self, rect: PixelRect) -> PixelRect {
         let (x1, y1) = (rect.x1.min(self.size[0]), rect.y1.min(self.size[1]));
         PixelRect { x0: rect.x0.min(x1), y0: rect.y0.min(y1), x1, y1 }
@@ -677,6 +718,21 @@ impl GroundMasks3D {
             (None, Some(Some(file))) => MaskVersion::File(file.clone()),
             _ => MaskVersion::Unread,
         }
+    }
+
+    /// The size of the mask of a path, and which of its pixels are others than in the version `before`. `None` if nobody knows.
+    fn changed(&self, path: &AssetPath, before: &MaskVersion) -> Option<([u32; 2], PixelRect)> {
+        let mask = self.masks.get(path)?;
+        let rect = match before {
+            // Each number belongs to one mask, so one of another path isn't known here.
+            MaskVersion::Painted(seen) if *seen == mask.complete || mask.changes.iter().any(|(version, _)| version == seen) => {
+                self.since(path, Some(*seen))?.2
+            }
+            // The first stroke since the file was read or written.
+            MaskVersion::File(file) => file.difference(&mask.paint)?,
+            _ => return None,
+        };
+        Some((mask.paint.size, rect))
     }
 
     /// Looks through what has changed in the world for masks that are new, and gives the files of all.
@@ -844,6 +900,56 @@ mod tests {
         assert_eq!(masks.since(&path, Some(version)).unwrap().2.width(), 32);
         masks.let_go(&path);
         assert!(masks.painted(&path).is_none());
+    }
+
+    /// Whoever keeps what lies at each place only has to ask again in the box, for a ground that is turned and moved as well.
+    #[test]
+    fn a_ground_knows_where_somebody_has_painted_it_since() {
+        let path = AssetPath::new("paint/mask.png");
+        let mut world = World::new();
+        let floor = world.spawn("Floor");
+        world.add(floor, Terrain3D { mask: path.clone(), size: Vec2::new(40.0, 20.0), ..Default::default() });
+        for paint in [GroundPart3D::Base, GroundPart3D::Red] {
+            world.add(floor, TerrainLayer3D { paint, ..Default::default() });
+        }
+        let turn = glam::Quat::from_rotation_y(0.6);
+        let place = crate::scene::Transform3D { position: Vec3::new(3.0, 0.0, -2.0), rotation: turn, ..Default::default() };
+        world.set_spatial(floor, crate::scene::Spatial::D3(place));
+        let stamp = |world: &World| Terrain3D::reader(world, floor).unwrap().stamp;
+        let places = || (-60..60).flat_map(|z| (-60..60).map(move |x| Vec3::new(x as f32 * 0.5, 0.0, z as f32 * 0.5)));
+        let shares = |world: &World| -> Vec<_> { places().map(|at| Terrain3D::shares(world, floor, at)).collect() };
+        // Whether everything that has changed lies in the box, and which part of all places does.
+        let holds = |world: &World, before: &GroundStamp, old: &[Option<[f32; 4]>]| {
+            let [low, high] = Terrain3D::changed(world, floor, &stamp(world), before);
+            let inside = |at: Vec3| Vec2::new(at.x, at.z).cmpge(low).all() && Vec2::new(at.x, at.z).cmple(high).all();
+            let new = shares(world);
+            assert!(places().zip(old.iter().zip(&new)).all(|(at, (old, new))| old == new || inside(at)), "{low} {high}");
+            places().filter(|at| inside(*at)).count() as f32 / 14_400.0
+        };
+        let file = GroundPaint::new([256, 128], Vec2::new(40.0, 20.0));
+        world.resources.get_or_default::<GroundMasks3D>().files.insert(path.clone(), Some(Arc::new(file.clone())));
+        let (before, old) = (stamp(&world), shares(&world));
+        let mut paint = file.clone();
+        let first = paint.dab(Vec2::new(-12.0, 3.0), 3.0, GroundPart3D::Red, 1.0, 1.0);
+        world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, None);
+        let part = holds(&world, &before, &old);
+        assert!(first.is_some() && part > 0.01 && part < 0.05, "the first stroke on a file, {part}");
+        let (before, old) = (stamp(&world), shares(&world));
+        for x in [19.0, 17.0] {
+            let rect = paint.dab(Vec2::new(x, 0.0), 2.0, GroundPart3D::Red, 1.0, 1.0);
+            world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, rect);
+        }
+        let part = holds(&world, &before, &old);
+        assert!(part > 0.05 && part < 0.5, "the edge goes on past the mask, {part}");
+        world.get_mut::<Terrain3D>(floor).unwrap().size = Vec2::new(30.0, 20.0);
+        assert_eq!(holds(&world, &before, &old), 1.0, "it lies elsewhere now");
+        let now = stamp(&world);
+        let [low, high] = Terrain3D::changed(&world, floor, &now, &now);
+        assert!(low.x > high.x);
+        world.get_mut::<Terrain3D>(floor).unwrap().mask = AssetPath::new("paint/other.png");
+        world.resources.get_or_default::<GroundMasks3D>().paint(&AssetPath::new("paint/other.png"), &paint, None);
+        let [low, _] = Terrain3D::changed(&world, floor, &stamp(&world), &now);
+        assert_eq!(low, Vec2::NEG_INFINITY, "another mask");
     }
 
     #[test]
