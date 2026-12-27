@@ -8,6 +8,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+use super::host;
 use crate::controls::{TextBox, Tool, Toolbar};
 use crate::lists::{LineList, LinePart, LineSign, LineTool, ListLine};
 use crate::look::{Icon, height, icon, parts, space};
@@ -169,21 +170,6 @@ impl Default for ChatList {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Runs a part of the list as if it were a widget of its own, and answers with what it says and whether it took the event.
-fn host<W: Widget>(
-    part: &mut W,
-    area: Rect,
-    holds: bool,
-    ctx: &mut EventCtx,
-    run: impl FnOnce(&mut W, &mut EventCtx),
-) -> (Vec<Action>, bool) {
-    let mut child = ctx.nested(area);
-    child.focused = ctx.focused && holds;
-    run(part, &mut child);
-    let said = child.take_actions();
-    (said, ctx.absorb(child))
 }
 
 impl ChatList {

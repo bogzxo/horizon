@@ -156,8 +156,12 @@ impl<T> MenuEntries<T> {
     /// The labels from the top down, without the lines between them.
     #[must_use]
     pub fn labels(&self) -> Vec<&str> {
-        let items = self.model.items.iter().filter(|item| !item.is_separator);
-        items.map(|item| item.label.as_str()).collect()
+        self.items().map(|item| item.label.as_str()).collect()
+    }
+
+    /// The entries without the lines between them, such as for a test of what can be picked.
+    pub fn items(&self) -> impl Iterator<Item = &MenuItemModel> {
+        self.model.items.iter().filter(|item| !item.is_separator)
     }
 }
 
@@ -199,11 +203,17 @@ impl<T: Clone> InnerMenu<T> {
     /// Opens a menu with its corner at `at`, `None` if there is nothing to offer.
     #[must_use]
     pub fn open_at(entries: MenuEntries<T>, at: Vec2) -> Option<Self> {
+        Self::open_beside(entries, Rect::new(at.x, at.y, 0.0, 0.0))
+    }
+
+    /// Opens a menu beneath the button at `place`, or above it where there is no room.
+    #[must_use]
+    pub fn open_beside(entries: MenuEntries<T>, place: Rect) -> Option<Self> {
         if entries.is_empty() {
             return None;
         }
         let mut menu = ContextMenu::new(entries.model.clone());
-        menu.open_at(at);
+        menu.open_beside(place);
         Some(Self { menu, entries })
     }
 

@@ -21,15 +21,6 @@ const LABEL: f32 = 0.2;
 /// How much of the ink lies on a line under the pointer that has a ground of its own already.
 const OVER: f32 = 0.045;
 
-fn paint_dot(canvas: &mut Canvas, middle: Vec2, ink: Color, is_filled: bool) {
-    if is_filled {
-        canvas.circle(middle, control::POINT, ink);
-    } else {
-        let ring = Rect::from_center_size(middle, Vec2::splat(control::POINT * 2.0));
-        canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
-    }
-}
-
 /// The part of a long line of code that fits into `room` with its marked part, and where that part is now.
 fn near(font: &Font, code: &str, marked: &Range<usize>, room: f32) -> (String, Range<usize>) {
     let whole = || (code.to_owned(), marked.clone());
@@ -141,7 +132,7 @@ impl LineList {
         if let Some(is_open) = line.opens {
             parts::fold(canvas, t, before, is_open);
         } else if let Some((tone, is_filled)) = line.point {
-            paint_dot(canvas, before.center(), t.ink_of(tone), is_filled);
+            parts::point(canvas, before.center(), t.ink_of(tone), is_filled);
         }
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
@@ -161,7 +152,7 @@ impl LineList {
             }
             Some(LineSign::Dot(tone, is_filled)) => {
                 let middle = Vec2::new(area.x + control::POINT, area.center().y);
-                paint_dot(canvas, middle, t.ink_of(tone), is_filled);
+                parts::point(canvas, middle, t.ink_of(tone), is_filled);
             }
             None => {}
         }
