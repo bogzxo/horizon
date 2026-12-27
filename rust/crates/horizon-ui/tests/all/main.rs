@@ -23,6 +23,7 @@ mod keyboard_place;
 mod layout_documents;
 mod line_cards;
 mod list_motion;
+mod look_parts;
 mod low_panes;
 mod menu_motion;
 mod menu_popup_geometry;

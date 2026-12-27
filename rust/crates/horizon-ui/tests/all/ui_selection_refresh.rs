@@ -147,7 +147,7 @@ fn localized_popup_uses_current_width_and_original_command() {
     model.add_item(hidden);
     model.add_item(MenuItemModel::action(719, "@action"));
     let mut menu = ContextMenu::new(model);
-    menu.open_at(40., 40.);
+    menu.open_at(Vec2::splat(40.));
     let mut ui = Ui::new();
     let id = ui.add(menu);
     ui.set_style(id, area(800., 400.));
