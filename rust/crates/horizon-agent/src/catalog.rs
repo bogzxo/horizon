@@ -178,7 +178,7 @@ mod tests {
     fn the_file_is_whole_and_each_input_is_an_object() {
         assert!(!instructions().is_empty());
         let names: Vec<_> = offered(true).map(|tool| tool.name.as_str()).collect();
-        assert_eq!((names.len(), offered(false).count()), (29, 15));
+        assert_eq!((names.len(), offered(false).count()), (30, 16));
         for tool in offered(true) {
             assert_eq!(names.iter().filter(|name| **name == tool.name).count(), 1, "{}", tool.name);
             assert_eq!(tool.input.get("type").and_then(Value::as_str), Some("object"), "{}", tool.name);

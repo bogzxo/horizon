@@ -111,6 +111,14 @@ pub trait Project: Send + Sync {
     /// The text of a file as it is in the editor, or on the disk, with `\n` line endings.
     fn text(&self, path: &Path) -> Result<String, String>;
 
+    /// The agent was given the text of a file, so it knows what stands there now.
+    fn has_seen(&self, _path: &Path) {}
+
+    /// What others who work here at the same time have changed in a file since the agent has seen it. It is said once.
+    fn meanwhile(&self, _path: &Path) -> Option<String> {
+        None
+    }
+
     /// Files with text that isn't saved.
     fn unsaved(&self) -> Vec<PathBuf>;
 

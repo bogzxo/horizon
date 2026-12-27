@@ -834,6 +834,7 @@ impl Code {
                 full.push(format!("{shown} ({count} lines)"));
                 continue;
             }
+            self.project.has_seen(path);
             said.push_str(&format!("== {shown}, {count} {}\n{text}\n\n", if count == 1 { "line" } else { "lines" }));
         }
         let some = |names: &[String]| {
@@ -874,6 +875,7 @@ impl Code {
             }
             return Ok(Answer::text(shown).with_image(mime, &bytes));
         }
+        self.project.has_seen(path);
         let text = self.project.text(path)?;
         Ok(Answer::text(numbered(&text, from, lines, MOST_TEXT - 200)))
     }
@@ -913,6 +915,9 @@ impl Code {
         }
         let is_there = path.exists();
         let shown = self.show(&path);
+        if let Some(changed) = is_there.then(|| self.project.meanwhile(&path)).flatten() {
+            return Err(format!("{changed}\nNothing was changed. Send it again if it still fits, and leave the work of the others as it is."));
+        }
         let old = if is_there { Some(self.project.text(&path)?) } else { None };
         if asked.delete {
             let Some(before) = old else { return Err(format!("{shown} isn't there.")) };

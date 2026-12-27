@@ -71,6 +71,12 @@ impl Gate {
         }
     }
 
+    /// Whether the person has said yes to calls like this one.
+    #[must_use]
+    pub fn was_allowed(&self, tool: &Tool, does: Does) -> bool {
+        self.trusted && matches!(does, Does::Change | Does::Run) && self.allowed.contains(kind_of(tool, does))
+    }
+
     /// The person said yes to calls like this one, for the rest of the chat.
     pub fn allow(&mut self, tool: &Tool, does: Does) {
         self.allowed.insert(kind_of(tool, does));
