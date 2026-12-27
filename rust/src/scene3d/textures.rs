@@ -43,6 +43,8 @@ struct Named {
     next: Option<CookId>,
     /// The file could not be cooked or has no room.
     failed: bool,
+    /// It failed since the last update, which is a change for those who waited for it.
+    gave_up: bool,
     users: u32,
     /// The table's version since which `current` is what it is.
     changed: u32,
@@ -230,6 +232,9 @@ impl TextureTable {
             }
         }
         for named in &mut self.named {
+            if std::mem::take(&mut named.gave_up) {
+                named.changed = set.next_version();
+            }
             // The file takes over once it is there and is another one than before.
             let left = named.painted.as_ref().and_then(|painted| painted.leaving);
             let is_there = |id: &CookId| set.handle(*id) != 0 && named.next.is_none();
@@ -305,7 +310,7 @@ impl TextureTable {
             self.named[*at as usize].users += 1;
             return Some(TextureUse::Named(*at));
         }
-        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, users: 1, changed: self.version, painted: None };
+        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, gave_up: false, users: 1, changed: self.version, painted: None };
         let at = match self.free.pop() {
             Some(at) => {
                 self.named[at as usize] = named;
@@ -338,6 +343,15 @@ impl TextureTable {
     /// What goes into the material. 0, which is no texture, until the renderer gets it.
     pub fn handle(&self, texture: TextureUse) -> u32 {
         self.picture(texture).zip(self.set.as_ref()).map_or(0, |(id, set)| set.handle(id).into())
+    }
+
+    /// The renderer doesn't have it yet, and it is still on its way.
+    pub fn is_coming(&self, texture: TextureUse) -> bool {
+        let has_failed = match texture {
+            TextureUse::Named(at) => self.named[at as usize].failed,
+            TextureUse::File(id) => self.set.as_ref().is_some_and(|set| set.failure(id).is_some()),
+        };
+        self.set.is_some() && !has_failed && self.handle(texture) == 0
     }
 
     /// Which picture the handle is of, whatever its size. `None` while there is no handle.
@@ -507,7 +521,11 @@ fn acquire(set: &mut TextureSet, file: &TextureFile) {
 fn tell(named: &mut Named, why: &str) {
     // What somebody paints has no file before it is saved for the first time.
     let is_painted = named.painted.as_ref().is_some_and(|painted| painted.leaving.is_none());
-    if !std::mem::replace(&mut named.failed, true) && !is_painted {
+    if std::mem::replace(&mut named.failed, true) {
+        return;
+    }
+    named.gave_up = true;
+    if !is_painted {
         log_warning!("The texture {} is not drawn: {why}.", named.key.0.title());
     }
 }

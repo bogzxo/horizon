@@ -318,6 +318,44 @@ fn painted_ground_shows_at_once_and_goes_over_to_its_file() {
     });
 }
 
+/// A layer whose colors are still on their way isn't there yet, or it would be white until they come. One whose file is missing shows its
+/// plain color as soon as that is known.
+#[test]
+fn a_layer_of_the_ground_is_never_white_while_its_colors_are_on_their_way() {
+    use crate::components3d::{GroundPart3D, Terrain3D, TerrainLayer3D};
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.add(floor, Terrain3D { size: glam::Vec2::splat(10.0), ..Default::default() });
+    stage.world.add(floor, TerrainLayer3D::default());
+    let mut renderer = FakeRenderer::default();
+    // For the green and the blue layer the map of its colors, or nothing if the ground doesn't have the layer. Nothing at all before there is
+    // a floor.
+    let look = |stage: &mut Stage, renderer: &mut FakeRenderer| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let instance = frame.instances[0];
+        let material = |place: u32| frame.materials[place as usize];
+        let ground = (instance.flags & INSTANCE_VISIBLE != 0).then(|| material(frame.instance_materials[instance.material_base as usize]))?;
+        let layer = |place: f32| (place >= 0.0).then(|| material(place as u32).base_color_map);
+        Some([layer(ground.reserved[2]), layer(ground.reserved[3])])
+    };
+    until("the floor", || look(&mut stage, &mut renderer) == Some([None, None]) && !stage.extractor.is_loading());
+    let layer = |paint, map: &str| TerrainLayer3D { paint, base_color_map: AssetPath::new(map), ..Default::default() };
+    stage.world.add(floor, layer(GroundPart3D::Green, "other.png"));
+    stage.world.add(floor, layer(GroundPart3D::Blue, "nobody_has_it.png"));
+    let mut waited = 0;
+    until("both layers", || {
+        let Some([green, blue]) = look(&mut stage, &mut renderer) else { return false };
+        assert_ne!(green, Some(0), "it is white in frame {waited}");
+        waited += 1;
+        green.is_some() && blue == Some(0)
+    });
+    assert!(waited > 1, "the texture was there at once, so nothing was tested");
+}
+
 /// Somebody begins a new mask, and its file comes only when the scene is saved.
 #[test]
 fn a_mask_that_is_painted_is_not_missed_before_it_is_saved() {

@@ -15,6 +15,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **A meadow isn't the same everywhere.** With `patch_size` a `PlantField3D` has patches of tall green grass and shorter, drier grass between them. `patch_height` and `patch_color` say how much.
 - **Plants stand in groups.** `patch_size` of a `PlantKind3D` is how far one group is from the next, and `patch_cover` how much of the ground lies in them.
 - **Rock comes by itself where the ground is steep.** `slope_min` of a `TerrainLayer3D` lays it on ground of the base that is steeper than that. What is painted stays on top, and steps sound like the rock too. A `PlantKind3D` has `slope_min` as well.
+- **A painted layer of a terrain is never white.** While its colors are still being loaded for the first time, the ground shows the layer below it.
 - **A tool can paint plants while somebody looks on.** `Plants3D::paint` shows them before the scene has the text, and only what lies under the brush grows anew. `PlantPaint::set` and `PlantPaint::mow` change many cells at a time.
 - **GPU time of each pass:** with `HORIZON_TIME_STEPS=on` a frame log gets a second table beside it, `.passes.csv`.
 
