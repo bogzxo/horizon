@@ -34,6 +34,7 @@ struct Field {
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
     made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, the reach of the tint, and 1 if blades are kept
     eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective, and how much of a meadow stays behind the last blade
+    patches: vec4<f32>,               // patches to a metre, 0 for none, how much shorter the grass is between them, and how much drier
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> field: Field;
@@ -106,8 +107,28 @@ fn ground(place: vec2<f32>) -> Ground {
     let inner = inside(place);
     let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     // Between a sample at the foot of a wall and one on top of it the map only knows a steep slope, and nothing grows in the air.
-    return Ground(s.x, s.y * inner * grows(normal.y), s.z * mix(0.4, 1.0, inner), normal);
+    return Ground(s.x, s.y * inner * grows(normal.y), s.z * mix(0.4, 1.0, inner) * tall_in(place), normal);
 }
+/// Where the grass of a meadow grows well, from 0 to 1 and 0.5 on average: in patches as large as `field.patches` says, with smaller
+/// ones along their edges.
+fn thrives(place: vec2<f32>, layer: u32) -> f32 {
+    let at = place * field.patches.x;
+    return smoothstep(0.25, 0.75, 0.68 * noise(at, layer) + 0.32 * noise(at * 2.9 + 17.0, layer));
+}
+/// How tall grass is at a place because of these patches, as a share of what it grows to.
+fn tall_in(place: vec2<f32>) -> f32 {
+    if field.patches.x <= 0.0 { return 1.0; }
+    return 1.0 - field.patches.y * (1.0 - thrives(place, 98u));
+}
+/// How dry a meadow is at a place, from 0 to 1 and 0.5 on average. Short grass is mostly the drier one, but not everywhere.
+fn dry_in(place: vec2<f32>) -> f32 { return clamp(mix(1.0 - thrives(place, 98u), thrives(place, 99u), 0.45), 0.0, 1.0); }
+/// What the colour of a meadow is multiplied by at a place: greener than it is on average, or yellower and lighter.
+fn hue_in(place: vec2<f32>) -> vec3<f32> {
+    if field.patches.x <= 0.0 || field.patches.z <= 0.0 { return vec3<f32>(1.0); }
+    return mix(vec3<f32>(1.0), mix(LUSH, 2.0 - LUSH, dry_in(place)), field.patches.z);
+}
+/// The other end lies as far on the other side of 1, so a meadow with patches is as light as one without.
+const LUSH = vec3<f32>(0.62, 0.92, 0.85);
 /// 0 at the edge of the field and 1 where it is whole. It doesn't end in a line.
 fn inside(place: vec2<f32>) -> f32 {
     let low = place - field.origin;
@@ -198,6 +219,11 @@ fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
     let low = mix(earth.color * even, field.root, own.x);
     let high = mix(earth.color * even, field.tip.rgb, own.y);
     return Colors(low, high, mix(mix(low, high, 0.6), earth.color, follows(earth)));
+}
+/// The colours in the patches of a meadow. What the ground gives has them too, so they go on behind the last blade.
+fn hued(colors: Colors, place: vec2<f32>) -> Colors {
+    let hue = hue_in(place);
+    return Colors(colors.low * hue, colors.high * hue, colors.bare * hue);
 }
 /// How many blades there are at a distance, as a share of `field.blades`. It ends at 0, so the last blades go before the grass does.
 /// More than all of them are only near by, because further away they hide each other anyway.
@@ -426,7 +452,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let far = settled(distance);
     let steep = abs(dot(normalize(foot), ground_here.normal));
     let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05));
-    let colors = rained_on(colors_on(earth, EVEN), earth.gives, foot + view.camera_pos, ground_here.normal);
+    let colors = rained_on(hued(colors_on(earth, EVEN), root), earth.gives, foot + view.camera_pos, ground_here.normal);
     it.shade = shade_in(it.cover, steep, softened(distance));
     if is_leaf {
         let leaf = leaf_of(root, a, b, it.tall);
@@ -751,7 +777,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let bright = 0.55 + 0.8 * lying;
     let gone = settled(distance);
     let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
-    let colors = rained_on(colors_on(earth, 1.0 / DRY), earth.gives, p + view.camera_pos, here.normal);
+    let colors = rained_on(hued(colors_on(earth, 1.0 / DRY), place), earth.gives, p + view.camera_pos, here.normal);
     var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
     if meadow > 0.0 && gone > 0.0 { color *= mix(vec3<f32>(1.0), deep(here) * (0.88 + 0.24 * tufts(place, pixel / sqrt(max(steep, 0.05)))), meadow * gone); }
     let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);

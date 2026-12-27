@@ -3,10 +3,10 @@
 use glam::Vec3;
 
 use crate::nature::SurfaceType;
-use crate::physics3d::Collider3D;
+use crate::physics3d::{Collider3D, Physics3D};
 use crate::scene::{Component, Entity, EntityId, World};
 
-use super::{Terrain3D, TerrainLayer3D, GroundMasks3D, Material3D, Mesh3D, PrototypeBlock3D};
+use super::{up_at, Terrain3D, TerrainLayer3D, GroundMasks3D, Material3D, Mesh3D, PrototypeBlock3D};
 
 /// What an entity is made of. [`Auto`](SurfaceType::Auto) when nobody knows.
 ///
@@ -43,7 +43,9 @@ fn painted(world: &World, on: EntityId, at: Vec3) -> Option<SurfaceType> {
     own.or_else(|| {
         let none = GroundMasks3D::default();
         let masks = world.resources.get::<GroundMasks3D>().unwrap_or(&none);
-        SurfaceType::of_name(Terrain3D::asked(world, on)?.under(masks, at)?.0)
+        let ground = Terrain3D::asked(world, on)?;
+        let physics = world.resources.get::<Physics3D>().filter(|_| ground.asks_for_slope());
+        SurfaceType::of_name(ground.under(masks, at, physics.and_then(|physics| up_at(physics, on, at)))?.0)
     })
 }
 

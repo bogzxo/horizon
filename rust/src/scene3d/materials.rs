@@ -379,6 +379,8 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             normal_scale: from.normal_strength,
             uv_scale: [1.0 / from.tile_size.abs().max(1e-3); 2],
             flags: MATERIAL_TRIPLANAR,
+            clearcoat: from.steep()[0],
+            clearcoat_roughness: from.steep()[1],
             reserved: [
                 if from.height_map.is_empty() { 0.0 } else { from.height },
                 lost,

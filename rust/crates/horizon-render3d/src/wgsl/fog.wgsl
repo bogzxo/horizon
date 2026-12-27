@@ -25,6 +25,9 @@ struct FogView {                      // 112 bytes, uniform
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
 const FOG_LONGEST = 32000.0;
+/// How far up the sky the fog of the horizon runs out, as a sine. The fog near the ground is a thin layer. Along the horizon it is
+/// closed even where little of it lies, and one degree higher hardly any is left, which was a hard edge right across the sky.
+const FOG_HORIZON_FADE = 0.045;
 const GI_OFF = 0u;
 const SUN_SHADOWS = 4u;
 /// Frames that the light of a froxel is the mean of, `FRESH` in fog/mod.rs. With `fog.skips` each froxel counts its own, as one that
@@ -228,12 +231,18 @@ fn rain_shafts(way: vec3<f32>, far: f32) -> f32 {
 fn fs_fog(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let ndc = at.xy * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     // The sky has depth 0, which is no distance at all, so it is taken as something very far away.
-    let far = view.inv_view_proj * vec4<f32>(ndc, max(textureLoad(depth, vec2<u32>(at.xy), 0), 1.0e-7), 1.0);
+    let nearness = textureLoad(depth, vec2<u32>(at.xy), 0);
+    let far = view.inv_view_proj * vec4<f32>(ndc, max(nearness, 1.0e-7), 1.0);
     var p = far.xyz / far.w;
     let away = length(p);
     p *= min(FOG_LONGEST / max(away, 1.0e-4), 1.0);
     var seen = fog_seen(p);
     let way = p / max(length(p), 1.0e-4);
+    if nearness == 0.0 && way.y > 0.0 && way.y < 3.0 * FOG_HORIZON_FADE {
+        let level = normalize(vec3<f32>(way.x, 0.0, way.z)) * FOG_LONGEST;
+        let part = way.y / FOG_HORIZON_FADE;
+        seen = mix(seen, fog_seen(level), exp(-part * part));
+    }
     var hidden = rain_shafts(way, away);
     if hidden > 0.0 {
         // They have the light of the fog around them, which is the fog behind the distance where they begin. Lamps nearer than that light

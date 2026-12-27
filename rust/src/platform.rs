@@ -3231,6 +3231,7 @@ impl<S: Scene> Host<S> {
             happened.triangles = stats.triangles;
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
+            self.frame_log.note_passes(&stats.gpu_ms);
         }
         let words = self.frame_log.note(happened);
         if slow > 0. {

@@ -16,7 +16,7 @@
 //! | `HORIZON_LOG_LOOPS=5`            | `--log-loops 5`                 | per-loop statistics every 5 seconds           |
 //! | `HORIZON_WINDOW_SIZE=1920x1080`  |                                 | the window's size whatever the program said   |
 //! | `HORIZON_FRAME_LOG=frames.csv`   |                                 | a table with every frame, written at the end  |
-//! | `HORIZON_TIME_STEPS=on`          |                                 | the card's time in that table, frames slower  |
+//! | `HORIZON_TIME_STEPS=on`          |                                 | GPU times there and per pass in `.passes.csv` |
 //! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
 //! | `HORIZON_FILM_SOUND=f.wav`       |                                 | what is heard during the pictures of a film   |
 //!
