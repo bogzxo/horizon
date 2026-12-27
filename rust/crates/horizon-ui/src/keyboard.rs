@@ -2600,7 +2600,7 @@ impl Widget for OnScreenKeyboard {
                     ctx.canvas.circle(
                         Vec2::new(rect.right() - 6.0, rect.y + 6.0),
                         1.5,
-                        t.readable_muted(),
+                        t.quiet(),
                     );
                 }
             }

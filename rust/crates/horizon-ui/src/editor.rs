@@ -3662,7 +3662,7 @@ impl Widget for CodeEditor {
                     let ink = if line == caret.line {
                         theme.text
                     } else {
-                        theme.text_faint()
+                        theme.quiet()
                     };
                     let mut number = |slot: u64, value: usize, right: f32| {
                         let digits = Digits::of(value);
@@ -3705,9 +3705,9 @@ impl Widget for CodeEditor {
                                 "chevron-down"
                             };
                             let ink = if is_collapsed {
-                                theme.accent_text()
+                                theme.chosen_ink()
                             } else {
-                                theme.text_dim()
+                                theme.quiet()
                             }
                             .with_alpha(alpha);
                             let fx = bounds.x + lanes.fold_left;

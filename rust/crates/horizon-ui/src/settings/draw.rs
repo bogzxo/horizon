@@ -93,7 +93,7 @@ fn inset(rect: Rect, by: f32) -> Rect {
 }
 
 fn field(c: &mut Canvas, theme: &Theme, rect: Rect, focused: bool, dim: f32, radius: f32) {
-    c.rounded_rect(rect, radius, faded(theme.sunken(), dim));
+    c.rounded_rect(rect, radius, faded(theme.field(), dim));
     c.stroke_rect(
         rect,
         radius,
@@ -102,7 +102,7 @@ fn field(c: &mut Canvas, theme: &Theme, rect: Rect, focused: bool, dim: f32, rad
             if focused {
                 theme.accent
             } else {
-                theme.hairline_strong()
+                theme.line()
             },
             dim,
         ),
@@ -1106,7 +1106,7 @@ impl SettingsPage {
         put_left(c, font, &shown, text, px, theme.text);
         c.fill_rect(
             Rect::new(rect.x, rect.bottom() - 1.0, (rect.width - 16.0).max(0.0), 1.0),
-            theme.hairline(),
+            theme.line(),
         );
     }
 
@@ -1225,7 +1225,7 @@ impl SettingsPage {
                 text,
                 Vec2::new(title.x, y),
                 help_px,
-                faded(theme.readable_muted(), dim),
+                faded(theme.quiet(), dim),
                 Rect::new(title.x, y, geo.text_w + 2.0, line_h),
             );
             y += line_h;
@@ -1298,7 +1298,7 @@ impl SettingsPage {
                 (row.width - 4.0 * z - 16.0).max(0.0),
                 1.0,
             ),
-            theme.hairline(),
+            theme.line(),
         );
     }
 
@@ -1486,7 +1486,7 @@ impl SettingsPage {
                     c.rounded_rect(
                         r,
                         self.radius(),
-                        theme.sunken().with_alpha(0.5),
+                        theme.field().with_alpha(0.5),
                     );
                 } else {
                     field(
@@ -1763,13 +1763,13 @@ impl SettingsPage {
                     {
                         c.rounded_rect(swatch, 4.0, faded(col, cdim));
                     }
-                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.hairline_strong(), cdim));
+                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.line(), cdim));
                     text.x += swatch.width + self.card_inset();
                     text.width = (text.width - swatch.width - self.card_inset()).max(1.0);
                 } else if let Some(col) = parsed_swatch {
                     let swatch = Rect::new(text.x, text.y, text.height, text.height);
                     c.rounded_rect(swatch, 4.0, faded(col, cdim));
-                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.hairline_strong(), cdim));
+                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.line(), cdim));
                     text.x += swatch.width + self.card_inset();
                     text.width = (text.width - swatch.width - self.card_inset()).max(1.0);
                 }

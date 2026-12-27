@@ -23,7 +23,6 @@ use horizon_hidl::Value;
 
 use crate::theme::{
     QUIET_CONTRAST, READABLE_CONTRAST, Theme, ThemeColors, ThemeOverrides, ensure_contrast,
-    pick_ink,
 };
 
 /// Resolves asset bytes by path/name for skin loading (virtual/pack/file indirection).
@@ -1024,8 +1023,6 @@ impl SkinPack {
                 Color::rgba8(20, 24, 32, 30)
             };
         }
-        let _ = out.link();
-        let _ = pick_ink(out.accent);
         out
     }
 

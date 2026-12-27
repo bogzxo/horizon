@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Insets, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 
@@ -11,7 +11,7 @@ pub use crate::dialogs::{
     FileBrowseMode, FileChooser, FileEntry, FileEntryKind, FileFilter, FileKinds, FileOutcome,
     FilePlace, FileSystem, MemoryFileSystem,
 };
-use crate::display::{codicon_char, draw_codicon};
+use crate::look::{corner, files, height, icon, line, parts, space, text};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// Portable recent-path list (newest first), no startup filesystem I/O.
@@ -373,25 +373,13 @@ impl Widget for UIFileBrowser {
         self.chooser.paint(ctx);
         // Multi-select overlay badge (non-invasive, no chooser code duplication).
         if self.multi.enabled && !self.multi.selected.is_empty() {
-            let text = format!("{} selected", self.multi.selected.len());
-            let pad = 6.0;
-            let size = ctx.font.measure(&text, 12.0);
-            let rect = Rect::new(
-                ctx.bounds.right() - size.x - pad * 3.0,
-                ctx.bounds.bottom() - 28.0,
-                size.x + pad * 2.0,
-                20.0,
-            );
-            ctx.canvas
-                .rounded_rect(rect, 6.0, ctx.theme.accent.with_alpha(0.18));
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.accent);
-            ctx.canvas.text(
-                ctx.font,
-                &text,
-                Vec2::new(rect.x + pad, rect.y + 14.0),
-                12.0,
-                ctx.theme.text,
-            );
+            let says = format!("{} selected", self.multi.selected.len());
+            let wide = ctx.font.measure(&says, text::SMALL).x + space::INNER * 2.0;
+            let place = ctx.bounds.max() - Vec2::new(wide + space::GAP, height::CHIP + space::GAP);
+            let area = Rect::new(place.x, place.y, wide, height::CHIP);
+            ctx.canvas.rounded_rect(area, height::CHIP * 0.5, ctx.theme.popup());
+            ctx.canvas.rounded_rect(area, height::CHIP * 0.5, ctx.theme.chosen());
+            parts::word_in_middle(ctx.canvas, ctx.font, area, &says, text::SMALL, ctx.theme.chosen_ink());
         }
     }
 
@@ -493,7 +481,7 @@ impl FileListView {
             cursor: None,
             scroll_y: 0.0,
             scroll_ease: crate::motion::SmoothScroll::new(),
-            row_h: 24.0,
+            row_h: 28.0,
             last_height: 0.0,
             show_hidden: true,
         }
@@ -640,40 +628,6 @@ impl FileListView {
         self.cursor = Some(idx);
     }
 
-    fn entry_codicon(name: &str, kind: FileEntryKind) -> char {
-        if kind == FileEntryKind::Directory {
-            return codicon_char("folder").unwrap_or('\u{ea83}');
-        }
-        let lower = name.to_ascii_lowercase();
-        let codicon = if lower.ends_with(".json") {
-            "json"
-        } else if lower.ends_with(".md") {
-            "markdown"
-        } else if lower.ends_with(".pdf") {
-            "file-pdf"
-        } else if lower.ends_with(".zip")
-            || lower.ends_with(".tar")
-            || lower.ends_with(".gz")
-            || lower.ends_with(".7z")
-            || lower.ends_with(".rar")
-            || lower.ends_with(".xz")
-        {
-            "file-zip"
-        } else {
-            match FileKinds::icon_tag(name, kind) {
-                "RS" | "CS" | "HOR" => "file-code",
-                "CFG" => "settings",
-                "DOC" => "file-text",
-                "IMG" => "file-media",
-                _ if !FileKinds::is_text(name) => "file-binary",
-                _ => "file",
-            }
-        };
-        codicon_char(codicon)
-            .or_else(|| codicon_char("file"))
-            .unwrap_or('\u{ea7b}')
-    }
-
     fn clamp_scroll(&mut self, view_height: f32) {
         let max = (self.filtered.len() as f32 * self.row_h - view_height.max(0.0)).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max);
@@ -790,53 +744,26 @@ impl Widget for FileListView {
                 }
                 let selected = self.selected.contains(&entry_idx);
                 let cursor = self.cursor == Some(entry_idx);
+                let t = ctx.theme;
+                let row_rect = row_rect.inset(Insets::symmetric(space::HAIR, 0.0));
                 if selected {
-                    canvas.fill_rect(row_rect, ctx.theme.selection);
+                    parts::row(canvas, t, row_rect, true, 0.0);
                 }
                 if cursor && ctx.focused {
-                    canvas.stroke_rect(
-                        row_rect.inset(horizon_core::Insets::all(1.0)),
-                        2.0,
-                        1.0,
-                        ctx.theme.accent,
-                    );
+                    parts::ring(canvas, t, row_rect.expand(-line::MARK), t.radius(corner::FIELD));
                 }
+                let ink = if selected { t.chosen_ink() } else { t.ink() };
                 let is_dir = matches!(entry.kind, FileEntryKind::Directory);
-                let icon_ch = Self::entry_codicon(&entry.name, entry.kind);
-                let icon_color = if is_dir {
-                    ctx.theme.accent
-                } else {
-                    ctx.theme.muted
-                };
-                let icon_side = (self.row_h - 8.0).clamp(12.0, 18.0);
-                let icon_rect = Rect::new(
-                    row_rect.x + 8.0,
-                    row_rect.y + (self.row_h - icon_side) * 0.5,
-                    icon_side,
-                    icon_side,
-                );
-                draw_codicon(canvas, icon_ch, icon_rect, icon_color, ctx.scale);
-                canvas.text(
-                    ctx.font,
-                    &entry.name,
-                    Vec2::new(
-                        row_rect.x + 14.0 + icon_side,
-                        row_rect.y + self.row_h * 0.72,
-                    ),
-                    13.0,
-                    ctx.theme.text,
-                );
+                let sign = Rect::new(row_rect.x + space::NEAR, row_rect.y, icon::USUAL, row_rect.height);
+                files::sign(canvas, t, sign, &entry.name, is_dir);
+                let mut room = Rect::new(sign.right() + space::NEAR, row_rect.y, 0.0, row_rect.height);
+                room.width = (row_rect.right() - space::INNER - room.x).max(0.0);
                 if !is_dir {
                     let size = FileKinds::format_size(entry.size);
-                    let w = ctx.font.measure(&size, 11.0).x;
-                    canvas.text(
-                        ctx.font,
-                        &size,
-                        Vec2::new(row_rect.right() - 10.0 - w, row_rect.y + self.row_h * 0.72),
-                        11.0,
-                        ctx.theme.muted,
-                    );
+                    let quiet = if selected { ink } else { t.quiet() };
+                    room.width = (parts::word_at_end(canvas, ctx.font, room, &size, text::SIDE, quiet) - space::GAP - room.x).max(0.0);
                 }
+                parts::word(canvas, ctx.font, room, &entry.name, text::NAME, ink);
             }
         });
     }

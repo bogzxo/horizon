@@ -83,7 +83,7 @@ impl EditorServices {
         let problem = parts.problem.map(|problem| (problem, lines_of(problem, most)));
         let mut width = problem.as_ref().map_or(60.0, |(_, lines)| lines.size.x);
         if let Some(text) = parts.text {
-            width = width.max(text.card_width(most, &small, mono, theme));
+            width = width.max(text.card_width(most, &small, mono));
         }
         let button_w = if parts.action.is_empty() { 0.0 } else { small.measure(parts.action, TEXT).x + 24.0 };
         let source_w = small.measure(parts.source, SMALL).x;
@@ -119,7 +119,7 @@ impl EditorServices {
             }
             if between > 0.0 {
                 let line = Rect::new(page.x, (top + problem_h + between * 0.5).floor(), width, 1.0);
-                c.fill_rect(line, theme.hairline());
+                c.fill_rect(line, theme.line());
             }
             if let Some(text) = parts.text {
                 let top = top + problem_h + between;
@@ -137,7 +137,7 @@ impl EditorServices {
         }
 
         let foot = Rect::new(card.x, card.bottom() - foot, card.width, foot);
-        c.fill_rect(Rect::new(foot.x + 1.0, foot.y, foot.width - 2.0, 1.0), theme.hairline());
+        c.fill_rect(Rect::new(foot.x + 1.0, foot.y, foot.width - 2.0, 1.0), theme.line());
         let middle = |px: f32| foot.y + (foot.height - small.line_height(px)) * 0.5;
         let mut button = Rect::ZERO;
         let mut x = page.x;

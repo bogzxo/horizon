@@ -208,7 +208,7 @@ impl EditorServices {
                     theme.text,
                 );
                 let ink = match active {
-                    Some((from, to)) if from <= start && end <= to => theme.accent_text(),
+                    Some((from, to)) if from <= start && end <= to => theme.chosen_ink(),
                     _ if kind == SyntaxKind::Name => theme.text,
                     _ => syntax_color(theme, kind),
                 };

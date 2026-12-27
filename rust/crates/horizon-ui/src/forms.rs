@@ -757,7 +757,7 @@ impl FormPanel {
         } else {
             ctx.theme.field()
         };
-        let muted = ctx.theme.readable_muted();
+        let muted = ctx.theme.quiet();
         let active_typing = self
             .typing
             .as_ref()
@@ -1363,7 +1363,7 @@ impl Widget for FormPanel {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (sections, rows, _) = self.compute_layout(ctx.bounds);
-        let muted = ctx.theme.readable_muted();
+        let muted = ctx.theme.quiet();
 
         for sec in &sections {
             if sec.rect.bottom() < ctx.bounds.y || sec.rect.y > ctx.bounds.bottom() {

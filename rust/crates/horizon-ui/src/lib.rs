@@ -15,7 +15,7 @@
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
 //! - **Platform and tooling**: [`platform`] (the system's appearance and native or browser dialogs) and [`tooling`]
 //!   (language servers and debuggers behind the editor).
-//! - **Look**: [`theme`], [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
+//! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
 pub mod choices;
 pub mod commands;
@@ -39,6 +39,7 @@ pub mod floating_window;
 pub mod layout_script;
 pub mod lists;
 pub mod localization;
+pub mod look;
 pub mod menus;
 pub mod motion;
 pub mod panels;
@@ -51,6 +52,7 @@ pub mod diagnostics;
 pub mod diff_view;
 pub mod editor_services;
 pub mod file_browser;
+mod empty_state;
 pub mod forms;
 pub mod fuzzy;
 pub mod keyboard;
@@ -66,9 +68,10 @@ pub mod snippets;
 pub mod tooling;
 pub mod work_cards;
 
-pub use choices::{SegmentedControl, SegmentedItem, Select};
-pub use controls::{ButtonVariant, Keycap, ListRow, paint_keycap};
+pub use choices::{SegmentedControl, SegmentedItem};
+pub use controls::{Button, Keycap, ListRow};
 pub use floating_window::{FloatingWindow, FooterButton, WindowSize, WindowStack};
+pub use look::Variant;
 pub use diff_view::{
     DiffHunkView, DiffLine, DiffLineKind, DiffMode, DiffSpan, SideBySideRow, paint_diff_rows,
 };
@@ -78,10 +81,10 @@ pub use motion::{
     ease_standard,
 };
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
-pub use panels::{EmptyState, PaneHeader, PaneHeaderAction, SidebarHeader};
+pub use empty_state::EmptyState;
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
 pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};
-pub use theme::{Elevation, QuietChrome, Theme, TypeScale, TypeStyle, paint_elevation};
+pub use theme::{Elevation, QuietChrome, Theme};
 pub use visual::{
     HoverEffect, Intro, ResizeEdges, SlideDirection, Visual, VisualValue, easing_from_name,
 };

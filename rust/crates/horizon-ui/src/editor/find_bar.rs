@@ -682,7 +682,7 @@ impl FindState {
         let canvas = &mut *ctx.canvas;
         let font = Font::ui();
         let l = self.layout(ctx.bounds, read_only, doc);
-        crate::theme::paint_elevation(canvas, l.bar, 8.0, theme.floating(), crate::theme::Elevation::E2, theme);
+        crate::look::parts::lifted(canvas, theme, l.bar, 8.0, theme.popup(), crate::theme::Elevation::E2);
 
         let has = |field: FindField| self.focused && self.focus == field;
         Self::paint_field(canvas, code, theme, l.query, &self.query, "Find", has(FindField::Query), self.error.is_some());
@@ -700,9 +700,9 @@ impl FindState {
         for &(button, area) in &l.buttons {
             let is_over = self.hover == Some(button);
             let ink = match (self.is_enabled(button), is_over) {
-                (false, _) => theme.text_dim().with_alpha(0.4),
+                (false, _) => theme.quiet().with_alpha(0.4),
                 (true, true) => theme.text,
-                (true, false) => theme.text_dim(),
+                (true, false) => theme.quiet(),
             };
             if let Some(words) = words(button) {
                 if mistake.is_some() {
@@ -723,11 +723,11 @@ impl FindState {
                 _ => false,
             };
             if is_on {
-                canvas.rounded_rect(area, ROUND, theme.accent_tint());
+                canvas.rounded_rect(area, ROUND, theme.chosen());
             } else if is_over {
                 canvas.rounded_rect(area, ROUND, theme.hover);
             }
-            let ink = if is_on { theme.accent_text() } else { ink };
+            let ink = if is_on { theme.chosen_ink() } else { ink };
             let (sign, letters) = match button {
                 FindButton::Case => ("", "Aa"),
                 FindButton::WholeWord => ("", "ab"),
@@ -749,7 +749,7 @@ impl FindState {
 
         if l.count.width > 0.0 {
             let nothing = !self.finds();
-            let ink = if nothing { theme.danger } else { theme.text_dim() };
+            let ink = if nothing { theme.danger } else { theme.quiet() };
             Self::paint_middle(canvas, &font, &self.says_count(doc), l.count, SMALL, ink);
         }
         let from = match (mistake, l.replace) {
@@ -764,7 +764,7 @@ impl FindState {
         } else if l.replace.is_some() {
             let lines = self.says_lines();
             if font.measure(&lines, SMALL).x <= room {
-                canvas.text(&font, &lines, Vec2::new(from, y), SMALL, theme.text_dim());
+                canvas.text(&font, &lines, Vec2::new(from, y), SMALL, theme.quiet());
             }
         }
     }
@@ -794,11 +794,11 @@ impl FindState {
         focused: bool,
         is_wrong: bool,
     ) {
-        canvas.rounded_rect(area, ROUND, theme.sunken());
+        canvas.rounded_rect(area, ROUND, theme.field());
         if is_wrong || focused {
             canvas.stroke_rect(area, ROUND, 1.0, if is_wrong { theme.danger } else { theme.accent });
         }
-        let (text, ink) = if value.is_empty() { (hint, theme.text_dim()) } else { (value.text(), theme.text) };
+        let (text, ink) = if value.is_empty() { (hint, theme.quiet()) } else { (value.text(), theme.text) };
         let inner = Rect::new(area.x + 4.0, area.y + 1.0, (area.width - 8.0).max(4.0), area.height - 2.0);
         canvas.clipped(inner, |c| {
             let left = area.x + Self::INSET - value.scroll;

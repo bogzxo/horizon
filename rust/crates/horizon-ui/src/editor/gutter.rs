@@ -881,12 +881,12 @@ impl CodeEditor {
             if x + sw + w > max_right {
                 break;
             }
-            canvas.text(font, sep, Vec2::new(x, ty), px, theme.text_faint());
+            canvas.text(font, sep, Vec2::new(x, ty), px, theme.quiet());
             x += sw;
             let ink = if val.changed {
-                theme.accent_text()
+                theme.chosen_ink()
             } else {
-                theme.text_dim()
+                theme.quiet()
             };
             canvas.text(font, &val.text, Vec2::new(x, ty), px, ink);
             x += w;
@@ -914,9 +914,9 @@ impl CodeEditor {
         let sim_tint = (sim_hits > 0).then(|| {
             let t = heat_ratio(sim_hits, self.gutter.heat_max);
             let hue = if t < 0.45 {
-                theme.text_dim()
+                theme.quiet()
             } else if t < 0.8 {
-                color_mix(theme.text_dim(), theme.warning(), (t - 0.45) / 0.35)
+                color_mix(theme.quiet(), theme.warning(), (t - 0.45) / 0.35)
             } else {
                 color_mix(theme.warning(), theme.danger, (t - 0.8) / 0.2)
             };
@@ -1046,7 +1046,7 @@ impl CodeEditor {
             canvas.clipped(telemetry, |canvas| match worker_at {
                 Some(cut) => {
                     let (sim, worker) = text.split_at(cut);
-                    canvas.text(font, sim, at, px, theme.text_dim());
+                    canvas.text(font, sim, at, px, theme.quiet());
                     let worker_x = at.x + font.measure(sim, px).x;
                     canvas.text(font, worker, Vec2::new(worker_x, at.y), px, WORKER_HEAT_COLOR);
                 }
@@ -1054,7 +1054,7 @@ impl CodeEditor {
                     canvas.text(font, text, at, px, WORKER_HEAT_COLOR);
                 }
                 None => {
-                    canvas.text(font, text, at, px, theme.text_dim());
+                    canvas.text(font, text, at, px, theme.quiet());
                 }
             });
         }

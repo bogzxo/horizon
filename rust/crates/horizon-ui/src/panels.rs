@@ -13,6 +13,7 @@
 //!
 //! Window-level requests are `Action::Custom` strings, see [`window_action`].
 
+use crate::look::{Density, Icon, OFF, corner, icon, line, parts, space, text, time};
 use crate::motion::ScrollEase;
 use crate::skin::SurfaceState;
 use crate::skin::renderer::SkinState;
@@ -174,24 +175,6 @@ fn fit_text(font: &Font, text: &str, px: f32, room: f32) -> String {
     } else {
         format!("{kept}…")
     }
-}
-
-fn paint_chevron(canvas: &mut Canvas, center: Vec2, half: f32, down: bool, color: Color) {
-    let width = (half * 0.28).clamp(1.0, 2.0);
-    let points = if down {
-        [
-            center + Vec2::new(-half, -half * 0.5),
-            center + Vec2::new(0.0, half * 0.5),
-            center + Vec2::new(half, -half * 0.5),
-        ]
-    } else {
-        [
-            center + Vec2::new(-half * 0.5, -half),
-            center + Vec2::new(half * 0.5, 0.0),
-            center + Vec2::new(-half * 0.5, half),
-        ]
-    };
-    canvas.polyline(&points, width, color);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1610,7 +1593,7 @@ impl Widget for TitleBar {
                         let area = Rect::new(at, bounds.y, run.caption_w + 2.0, bounds.height);
                         if let Some(look) = &self.caption_look {
                             let quiet = CaptionLook {
-                                ink: theme.readable_muted(),
+                                ink: theme.quiet(),
                                 ..look.clone()
                             };
                             paint_caption_text(
@@ -1629,7 +1612,7 @@ impl Widget for TitleBar {
                                 &run.caption,
                                 area,
                                 run.caption_px,
-                                theme.readable_muted(),
+                                theme.quiet(),
                                 HAlign::Left,
                             );
                         }
@@ -2449,10 +2432,10 @@ impl WindowPanel {
             maximizable: false,
             resize_grip: true,
             movable: true,
-            title_height: crate::theme::ThemeMetrics::TOP_BAR_H,
+            title_height: crate::look::height::BAR,
             text_scale: 0.0,
             color: None,
-            radius: crate::theme::ThemeMetrics::RADIUS_XL,
+            radius: crate::look::corner::FLOAT,
             min_size: Vec2::new(120.0, 80.0),
             max_size: None,
             animated: true,
@@ -2992,25 +2975,18 @@ impl WindowPanel {
         if !skinned {
             let fill = glass_fill(
                 self.glass.as_ref(),
-                self.color.unwrap_or_else(|| theme.floating()),
+                self.color.unwrap_or_else(|| theme.popup()),
             );
             if self.maximized {
                 ctx.canvas.fill_rect(bounds, fill);
             } else {
-                crate::theme::paint_elevation(
-                    ctx.canvas,
-                    bounds,
-                    radius,
-                    fill,
-                    crate::theme::Elevation::E4,
-                    &theme,
-                );
+                crate::look::parts::lifted(ctx.canvas, &theme, bounds, radius, fill, crate::theme::Elevation::E4);
             }
         }
 
         // One surface with the title bar: a delicate hairline under the title.
         let bar = self.title_bounds(bounds);
-        let hairline = theme.hairline();
+        let hairline = theme.line();
         ctx.canvas.fill_rect(
             Rect::new(
                 bar.x + 1.0,
@@ -3022,7 +2998,7 @@ impl WindowPanel {
         );
         if Appearance::current().increase_contrast {
             ctx.canvas
-                .stroke_rect(bounds, radius, 2.0, theme.hairline_strong());
+                .stroke_rect(bounds, radius, 2.0, theme.line());
         }
 
         let px = self.px();
@@ -3042,7 +3018,7 @@ impl WindowPanel {
                 &glyph.to_string(),
                 area,
                 side.max(10.0),
-                theme.readable_muted(),
+                theme.quiet(),
                 HAlign::Center,
             );
         }
@@ -3138,7 +3114,7 @@ impl WindowPanel {
             let ink = if over(part) {
                 theme.text
             } else {
-                theme.readable_muted()
+                theme.quiet()
             };
             let glyph = action.icon.to_string();
             let icon_px = (self.title_height * 0.42).round().max(10.0);
@@ -3578,13 +3554,17 @@ pub struct Collapsible {
     pub header_height: f32,
     /// How big the title is written, 0 for a control's size.
     pub text_scale: f32,
-    /// The colour of the title and chevron, or the theme's muted ink.
+    /// What holds in it, at the right while it is folded.
+    pub says: String,
+    /// The colour of the title and the arrow, or the theme's ink.
     pub title_color: Option<Color>,
     /// A backdrop behind the lot.
     pub backdrop: Panel,
     /// How much bigger or smaller than a control's the skin writes the title, derived from
     /// the theme and kept apart from the explicit [`text_scale`](Self::text_scale).
     skin_text: f32,
+    /// How high a row of the theme is, which its header is at least.
+    row: f32,
     expanded: bool,
     progress: f32,
     settled: bool,
@@ -3596,18 +3576,18 @@ pub struct Collapsible {
 }
 
 impl Collapsible {
-    const HEADER_LINES: f32 = 1.6;
-
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
-            collapse_time: 0.18,
+            says: String::new(),
+            collapse_time: time::CALM,
             header_height: 0.0,
             text_scale: 0.0,
             title_color: None,
             backdrop: Panel::new(),
             skin_text: 1.0,
+            row: Density::Comfortable.row(),
             expanded: true,
             progress: 1.0,
             settled: false,
@@ -3699,7 +3679,7 @@ impl Collapsible {
         let height = if self.header_height > 0.0 {
             self.header_height
         } else {
-            (font.line_height(self.px()) * Self::HEADER_LINES).round()
+            (font.line_height(self.px()) + space::TIGHT * 2.0).ceil().max(self.row)
         };
         self.header_cache.set(height);
         height
@@ -3734,6 +3714,7 @@ impl Collapsible {
 impl Widget for Collapsible {
     fn theme_changed(&mut self, theme: &Theme) {
         self.skin_text = theme.text_ratio(TEXT_PX, crate::theme::TextRole::Body);
+        self.row = theme.rows().part;
     }
 
     fn clips_children(&self) -> bool {
@@ -3749,10 +3730,13 @@ impl Widget for Collapsible {
     }
 
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let header = self.header_height_for(font);
+        // Remembered for `child_insets`, which has no font to ask.
+        let _ = self.header_height_for(font);
         let title =
             crate::localization::with_text(&self.title, |title| font.measure(title, self.px()).x)
-                + header * 1.5;
+                + space::INNER * 2.0
+                + icon::ARROW
+                + space::NEAR;
         // Layout already measures the children and adds the header via
         // child_insets. Only an explicitly supplied content height is intrinsic.
         // Feeding the arranged viewport back here grows the next measurement.
@@ -3767,54 +3751,29 @@ impl Widget for Collapsible {
         if header.is_empty() {
             return;
         }
-        let lit = ctx.enabled && (ctx.focused || (ctx.hovered && self.hover_header));
-        // Always there, see-through when not lit, so the quads after it don't shift.
-        ctx.canvas.rounded_rect(
-            header,
-            0.0,
-            if lit {
-                theme.hover
-            } else {
-                theme.hover.with_alpha(0.0)
-            },
-        );
-        if ctx.focused {
-            ctx.canvas
-                .stroke_rect(header, 2.0, 1.0, fade(theme.accent, 0.8));
+        let lit = ctx.enabled && ctx.hovered && self.hover_header;
+        // Always there, see-through when not lit, so that the quads after it don't shift.
+        ctx.canvas.rounded_rect(header, theme.radius(corner::FIELD), theme.ink().with_alpha(if lit { 0.045 } else { 0.0 }));
+        if ctx.focus_visible() {
+            parts::ring(ctx.canvas, &theme, header.expand(-line::MARK), theme.radius(corner::FIELD));
         }
-
-        let mut ink = self.title_color.unwrap_or_else(|| theme.readable_muted());
-        if !ctx.enabled {
-            ink = fade(ink, 0.5);
-        }
-        let side = (header.height * 0.6).round();
-        let indent = (header.height * 0.4).round();
-        let chevron = Vec2::new(header.x + indent + side * 0.5, header.center().y);
-        paint_chevron(
-            ctx.canvas,
-            chevron,
-            side * 0.28,
-            self.openness() >= 0.5,
-            ink,
-        );
-        let text = Rect::new(
-            chevron.x + side * 0.5 + indent * 0.75,
-            header.y,
-            (header.right() - indent - chevron.x - side * 0.5 - indent * 0.75).max(0.0),
-            header.height,
-        );
-        let shown = crate::localization::with_text(&self.title, |title| {
-            fit_text(ctx.font, title, self.px(), text.width)
+        let strength = if ctx.enabled { 1.0 } else { OFF };
+        let ink = self.title_color.unwrap_or_else(|| theme.ink());
+        let ink = ink.with_alpha(ink.a * strength);
+        let arrow = Rect::new(header.x + space::INNER, header.y, icon::ARROW, header.height);
+        let sign = if self.openness() >= 0.5 { Icon::DOWN } else { Icon::RIGHT };
+        parts::sign(ctx.canvas, arrow, sign, icon::ARROW, theme.quiet().with_alpha(strength));
+        let x = arrow.right() + space::NEAR;
+        let words = Rect::new(x, header.y, (header.right() - space::INNER - x).max(0.0), header.height);
+        let bold = ctx.font.semibold();
+        let end = crate::localization::with_text(&self.title, |title| {
+            parts::word(ctx.canvas, &bold, words, title, self.px(), ink)
         });
-        paint_text(
-            ctx.canvas,
-            ctx.font,
-            &shown,
-            text,
-            self.px(),
-            ink,
-            HAlign::Left,
-        );
+        if !self.says.is_empty() && !self.expanded {
+            let from = end + space::GAP;
+            let room = Rect::new(from, words.y, (words.right() - from).max(0.0), words.height);
+            parts::word_at_end(ctx.canvas, ctx.font, room, &self.says, text::SIDE, theme.quiet().with_alpha(strength));
+        }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -4300,7 +4259,7 @@ impl Widget for TabPanel {
         let active = self.color.unwrap_or(theme.text);
         let inactive = self
             .inactive_color
-            .unwrap_or_else(|| theme.readable_muted());
+            .unwrap_or_else(|| theme.quiet());
         let accent = self.accent.unwrap_or(theme.accent);
         let locale = crate::localization::current();
         for (hint, right) in [
@@ -4376,8 +4335,8 @@ impl Widget for TabPanel {
                 ctx.canvas.rounded_rect(bar, Self::INDICATOR * 0.5, accent);
             }
         }
-        if ctx.focused {
-            ctx.canvas.stroke_rect(header, 2.0, 1.0, fade(accent, 0.8));
+        if ctx.focus_visible() {
+            parts::ring(ctx.canvas, ctx.theme, header.expand(-line::MARK), ctx.theme.radius(corner::FIELD));
         }
     }
 
@@ -5744,379 +5703,6 @@ mod navigation_scroll {
         );
         assert!(panel.reveal_descendant(view, Rect::new(0., -275., 160., 25.)));
         assert_eq!(panel.offset(), 0.);
-    }
-}
-
-/// Action icon button hosted in the right slot of a [`PaneHeader`].
-#[derive(Debug, Clone)]
-pub struct PaneHeaderAction {
-    pub icon: String,
-    pub tooltip: String,
-    pub command: u64,
-}
-
-/// The header of a sidebar is the header of every pane.
-pub type SidebarHeader = PaneHeader;
-
-/// Standard `36px` pane header: `subtitle` (`15px` semibold) title with ellipsis elision,
-/// right-aligned `28×28` icon action buttons (collapsing cleanly below `220px` width),
-/// and a `1px` bottom hairline.
-#[derive(Debug, Clone)]
-pub struct PaneHeader {
-    pub title: String,
-    pub actions: Vec<PaneHeaderAction>,
-    hovered_action: Option<usize>,
-}
-
-impl PaneHeader {
-    pub const HEIGHT: f32 = crate::theme::ThemeMetrics::PANE_HEADER_H;
-    const ACTION_SIDE: f32 = 28.0;
-    const ACTION_GAP: f32 = 2.0;
-    const COLLAPSE_WIDTH: f32 = 220.0;
-
-    #[must_use]
-    pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            actions: Vec::new(),
-            hovered_action: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_action(
-        mut self,
-        icon: impl Into<String>,
-        tooltip: impl Into<String>,
-        command: u64,
-    ) -> Self {
-        self.actions.push(PaneHeaderAction {
-            icon: icon.into(),
-            tooltip: tooltip.into(),
-            command,
-        });
-        self
-    }
-
-    /// The bar itself: surface, bottom hairline and the title, cut off before `right_limit`. A panel that
-    /// paints and hit-tests its own buttons calls this so every sidebar header looks the same.
-    /// Returns where the title ends.
-    pub fn paint_bar(ctx: &mut Paint<'_>, bar: Rect, title: &str, right_limit: f32) -> f32 {
-        let theme = ctx.theme;
-        ctx.canvas.fill_rect(bar, theme.surface);
-        ctx.canvas.fill_rect(
-            Rect::new(bar.x, bar.bottom() - 1.0, bar.width, 1.0),
-            theme.hairline(),
-        );
-        let px = theme.type_scale().subtitle.size;
-        let semi = ctx.font.semibold();
-        let x = bar.x + 12.0;
-        let shown = fit_text(&semi, title, px, (right_limit - x).max(0.0));
-        let y = (bar.y + (bar.height - semi.line_height(px)) * 0.5).round();
-        ctx.canvas
-            .text(&semi, &shown, Vec2::new(x, y), px, theme.text);
-        x + semi.measure(&shown, px).x
-    }
-
-    fn show_actions(&self, bounds: Rect) -> bool {
-        !self.actions.is_empty() && bounds.width >= Self::COLLAPSE_WIDTH
-    }
-
-    fn action_rect(&self, bounds: Rect, index: usize) -> Rect {
-        let from_right = self.actions.len().saturating_sub(1 + index);
-        let x = bounds.right()
-            - 8.0
-            - Self::ACTION_SIDE
-            - from_right as f32 * (Self::ACTION_SIDE + Self::ACTION_GAP);
-        Rect::new(
-            x,
-            bounds.y + (bounds.height - Self::ACTION_SIDE) * 0.5,
-            Self::ACTION_SIDE,
-            Self::ACTION_SIDE,
-        )
-    }
-
-    fn action_at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
-        if !self.show_actions(bounds) {
-            return None;
-        }
-        (0..self.actions.len()).find(|&i| self.action_rect(bounds, i).contains(point))
-    }
-}
-
-impl Widget for PaneHeader {
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        self.action_at(bounds, point).map(|_| Cursor::Pointer)
-    }
-
-    fn tooltip(&self) -> Option<&str> {
-        self.hovered_action
-            .and_then(|i| self.actions.get(i))
-            .map(|a| a.tooltip.as_str())
-            .filter(|s| !s.is_empty())
-    }
-
-    fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
-        let px = crate::theme::TypeScale::DEFAULT.subtitle.size;
-        let title_w = font.semibold().measure(&self.title, px).x;
-        let actions_w = if self.actions.is_empty() {
-            0.0
-        } else {
-            self.actions.len() as f32 * (Self::ACTION_SIDE + Self::ACTION_GAP) + 8.0
-        };
-        let min_w = (title_w + 24.0 + actions_w).min(available.x.max(120.0));
-        Vec2::new(min_w.max(available.x.max(0.0)), Self::HEIGHT)
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        let theme = ctx.theme;
-        let show_actions = self.show_actions(b);
-        let reserved = if show_actions {
-            self.actions.len() as f32 * (Self::ACTION_SIDE + Self::ACTION_GAP) + 12.0
-        } else {
-            12.0
-        };
-        Self::paint_bar(ctx, b, &self.title, b.right() - reserved);
-
-        if show_actions {
-            for (i, action) in self.actions.iter().enumerate() {
-                let r = self.action_rect(b, i);
-                let hovered = ctx.hovered && self.hovered_action == Some(i);
-                if hovered {
-                    ctx.canvas.rounded_rect(r, 6.0, theme.hover);
-                }
-                if let Some(ch) = crate::display::codicon_char(&action.icon) {
-                    let side = 15.0;
-                    let glyph = Rect::new(
-                        (r.x + (r.width - side) * 0.5).round(),
-                        (r.y + (r.height - side) * 0.5).round(),
-                        side,
-                        side,
-                    );
-                    crate::display::draw_codicon(
-                        ctx.canvas,
-                        ch,
-                        glyph,
-                        if hovered {
-                            theme.text
-                        } else {
-                            theme.text_dim()
-                        },
-                        ctx.scale,
-                    );
-                }
-            }
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if let InputEvent::Pointer(p) = &event.event {
-            match p.phase {
-                Phase::Move => {
-                    let next = self.action_at(ctx.bounds, p.position);
-                    if next != self.hovered_action {
-                        self.hovered_action = next;
-                        ctx.redraw();
-                    }
-                }
-                Phase::Down if p.button == MouseButton::Left => {
-                    if let Some(i) = self.action_at(ctx.bounds, p.position) {
-                        if let Some(action) = self.actions.get(i) {
-                            ctx.emit(Action::Command(action.command));
-                            ctx.consume();
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Centered empty-state panel with a `32px` muted Codicon, `headline` title, `body` description,
-/// and optional primary CTA button emitting `Action::Pressed`.
-#[derive(Debug, Clone)]
-pub struct EmptyState {
-    pub icon: String,
-    pub title: String,
-    pub description: String,
-    pub action_label: Option<String>,
-    hovered_cta: bool,
-}
-
-impl EmptyState {
-    #[must_use]
-    pub fn new(
-        icon: impl Into<String>,
-        title: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        Self {
-            icon: icon.into(),
-            title: title.into(),
-            description: description.into(),
-            action_label: None,
-            hovered_cta: false,
-        }
-    }
-
-    #[must_use]
-    pub fn with_action(mut self, label: impl Into<String>) -> Self {
-        self.action_label = Some(label.into());
-        self
-    }
-
-    /// Where the description breaks to fit `width`: the end of the line that starts at `from`.
-    fn line_end(&self, font: &Font, from: usize, width: f32) -> usize {
-        let px = crate::theme::TypeScale::DEFAULT.body.size;
-        let text = &self.description;
-        let mut end = from;
-        for (at, _) in text[from..]
-            .match_indices(' ')
-            .chain([(text.len() - from, "")])
-        {
-            let next = from + at;
-            if end > from && font.measure(&text[from..next], px).x > width {
-                break;
-            }
-            end = next;
-        }
-        end
-    }
-
-    fn line_count(&self, font: &Font, width: f32) -> usize {
-        let mut from = 0;
-        let mut lines = 0;
-        while from < self.description.len() {
-            from = self.line_end(font, from, width) + 1;
-            lines += 1;
-        }
-        lines.max(1)
-    }
-
-    /// The top of the block and the height of one description line.
-    fn layout(&self, font: &Font, area: Rect) -> (f32, f32) {
-        let ts = crate::theme::TypeScale::DEFAULT;
-        let line = (font.line_height(ts.body.size) + 2.0).round();
-        let extra = (self.line_count(font, area.width - 24.0) - 1) as f32 * line;
-        let lead = if self.action_label.is_some() {
-            56.0
-        } else {
-            40.0
-        };
-        (
-            (area.center().y - lead - extra * 0.5)
-                .max(area.y + 8.0)
-                .round(),
-            line,
-        )
-    }
-
-    /// Where the button is when the state is painted in `area`, for a widget that hit-tests it itself.
-    #[must_use]
-    pub fn action_rect(&self, font: &Font, area: Rect) -> Option<Rect> {
-        let label = self.action_label.as_deref()?;
-        let px = crate::theme::TypeScale::DEFAULT.body_strong.size;
-        let (top, line) = self.layout(font, area);
-        let w = (font.semibold().measure(label, px).x + 28.0).max(96.0);
-        let h = 32.0;
-        let y = top + 80.0 + self.line_count(font, area.width - 24.0) as f32 * line;
-        Some(Rect::new(
-            (area.center().x - w * 0.5).round(),
-            y.round(),
-            w,
-            h,
-        ))
-    }
-
-    /// Paints the state in `area`, for a widget that shows it in a part of itself.
-    pub fn paint_at(
-        &self,
-        canvas: &mut Canvas,
-        font: &Font,
-        t: &Theme,
-        area: Rect,
-        hovered: bool,
-        scale: f32,
-    ) {
-        let ts = t.type_scale();
-        let cx = area.center().x;
-        let (top_y, line) = self.layout(font, area);
-
-        if let Some(ch) = crate::display::codicon_char(&self.icon) {
-            let icon_rect = Rect::new((cx - 16.0).round(), top_y, 32.0, 32.0);
-            crate::display::draw_codicon(canvas, ch, icon_rect, t.text_faint(), scale);
-        }
-        let semi = font.semibold();
-        let tw = semi.measure(&self.title, ts.headline.size).x;
-        canvas.text(
-            &semi,
-            &self.title,
-            Vec2::new((cx - tw * 0.5).round(), (top_y + 42.0).round()),
-            ts.headline.size,
-            t.text,
-        );
-        let mut from = 0;
-        let mut y = top_y + 72.0;
-        while from < self.description.len() {
-            let end = self.line_end(font, from, area.width - 24.0);
-            let shown = &self.description[from..end];
-            let dw = font.measure(shown, ts.body.size).x;
-            canvas.text(
-                font,
-                shown,
-                Vec2::new((cx - dw * 0.5).round(), y.round()),
-                ts.body.size,
-                t.text_dim(),
-            );
-            from = end + 1;
-            y += line;
-        }
-        if let Some(label) = self.action_label.as_deref()
-            && let Some(rect) = self.action_rect(font, area)
-        {
-            crate::controls::ButtonFace::new(label, crate::controls::ButtonVariant::Primary)
-                .hovered(hovered)
-                .px(ts.body_strong.size)
-                .paint(canvas, &semi, t, rect);
-        }
-    }
-}
-
-impl Widget for EmptyState {
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
-        (self.hovered_cta && self.action_label.is_some()).then_some(Cursor::Pointer)
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x.max(200.0), available.y.max(180.0))
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (area, scale, theme) = (ctx.bounds, ctx.scale, ctx.theme);
-        self.paint_at(ctx.canvas, ctx.font, theme, area, self.hovered_cta, scale);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if let InputEvent::Pointer(p) = &event.event {
-            let hit = self
-                .action_rect(&ctx.font, ctx.bounds)
-                .is_some_and(|r| r.contains(p.position));
-            match p.phase {
-                Phase::Move => {
-                    if hit != self.hovered_cta {
-                        self.hovered_cta = hit;
-                        ctx.redraw();
-                    }
-                }
-                Phase::Down if p.button == MouseButton::Left && hit => {
-                    ctx.emit(Action::Pressed);
-                    ctx.consume();
-                }
-                _ => {}
-            }
-        }
     }
 }
 

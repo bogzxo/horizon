@@ -39,7 +39,7 @@ fn choose(items: &[String], k: &str, v: &Value) -> Result<usize, String> {
 pub(super) fn set_bar(b: &mut ProgressBar, k: &str, v: &Value) -> Result<bool, String> {
     match k {
         "ghost" => b.ghost = to_f32(v, k)?.clamp(0.0, 1.0),
-        "ghost_color" => b.ghost_color = to_color(v, k)?,
+        "ghost_color" => b.ghost_color = Some(to_color(v, k)?),
         "fill_color" => {
             let c = to_color(v, k)?;
             b.fill_color = (c.a > 0.0).then_some(c);
@@ -97,11 +97,11 @@ impl LayoutHost<'_, '_, '_> {
             (
                 self.text_px(
                     if read::<ProgressBar>(self.ui, id).is_some() {
-                        11.0
+                        text::SMALL
                     } else if read::<Dropdown<String>>(self.ui, id).is_some()
                         || read::<ListBox<String>>(self.ui, id).is_some()
                     {
-                        13.0
+                        text::NAME
                     } else {
                         14.0
                     },
@@ -242,7 +242,7 @@ impl LayoutHost<'_, '_, '_> {
             }
             "line_numbers" => control_mut::<CodePreview>(ui, id)?.line_numbers = to_bool(v, k)?,
             "lbl_scale" | "text_scale" => control_mut::<Button>(ui, id)?.set_label_scale(rel_14),
-            "primary" => control_mut::<Button>(ui, id)?.primary = to_bool(v, k)?,
+            "primary" => control_mut::<Button>(ui, id)?.set_as(Variant::Primary, to_bool(v, k)?),
             "expanded" => control_mut::<Collapsible>(ui, id)?.set_expanded(to_bool(v, k)?),
             "title" => control_mut::<TitleBar>(ui, id)?.title = to_text(v, k)?,
             "color" if read::<ColorPicker>(ui, id).is_some() => {
@@ -273,13 +273,13 @@ impl LayoutHost<'_, '_, '_> {
                 let (px, base) = if let Some(label) = read::<Label>(ui, id) {
                     (label.size, 14.)
                 } else if let Some(b) = read::<ProgressBar>(ui, id) {
-                    (b.text_size, 11.)
+                    (b.text_size, text::SMALL)
                 } else if let Some(e) = read::<CodeEditor>(ui, id) {
                     (e.font_size(), 14.)
                 } else if let Some(b) = read::<Dropdown<String>>(ui, id) {
-                    (b.text_size, 13.)
+                    (b.text_size, text::NAME)
                 } else if let Some(b) = read::<ListBox<String>>(ui, id) {
-                    (b.text_size, 13.)
+                    (b.text_size, text::NAME)
                 } else if let Some(b) = read::<TabPanel>(ui, id) {
                     (b.text_scale * 14., 14.)
                 } else if let Some(b) = read::<Selector>(ui, id) {
@@ -327,7 +327,7 @@ impl LayoutHost<'_, '_, '_> {
             },
             _ if let Some(b) = read::<ProgressBar>(ui, id) => match k {
                 "ghost" => number(b.ghost),
-                "ghost_color" => color(b.ghost_color),
+                "ghost_color" => color(b.ghost_color.unwrap_or(ui.theme.danger)),
                 "reverse" => Value::Bool(b.reverse),
                 "fill_color" => color(b.fill_color.unwrap_or(Color::rgba(0.0, 0.0, 0.0, 0.0))),
                 "track_color" => color(b.track_color.unwrap_or(Color::rgba(0.0, 0.0, 0.0, 0.0))),
@@ -404,7 +404,7 @@ impl LayoutHost<'_, '_, '_> {
             "line_numbers" => {
                 Value::Bool(read::<CodePreview>(ui, id).ok_or_else(bad)?.line_numbers)
             }
-            "primary" => Value::Bool(read::<Button>(ui, id).ok_or_else(bad)?.primary),
+            "primary" => Value::Bool(read::<Button>(ui, id).ok_or_else(bad)?.variant() == Variant::Primary),
             "expanded" => Value::Bool(read::<Collapsible>(ui, id).ok_or_else(bad)?.is_expanded()),
             "title" => Value::String(read::<TitleBar>(ui, id).ok_or_else(bad)?.title.clone()),
             "color" if let Some(p) = read::<ColorPicker>(ui, id) => color(p.color()),
