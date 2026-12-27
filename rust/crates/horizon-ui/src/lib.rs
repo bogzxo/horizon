@@ -61,6 +61,7 @@ pub mod file_browser;
 mod empty_state;
 pub mod forms;
 pub mod fuzzy;
+pub mod image_view;
 pub mod keyboard;
 pub mod multibuffer;
 pub mod new_project;

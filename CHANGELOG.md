@@ -21,11 +21,14 @@ What a game or a program has to change when it takes a new version of the engine
 - **`CommandPalette` is in `horizon_ui::palette`** and no longer in `menus`. It is made from `Choice`s as before, says `Submitted` with the id of the row that was taken and `Selected` with the row somebody went to. `ChooserState` is gone, and `query`, `rows` and `chosen` of the palette say what it held.
 - `SettingsTexts` lost the words of the two filters above the list, which are gone. `differs_one`, `differs_many`, `section_one` and `section_many` are what the head of a section says.
 - The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
+- **`ImageView` and `ImageFit` are in `horizon_ui::image_view`,** and the zoom of an image is a value of its own. `interactive`, `min_zoom`, `max_zoom` and `pan` are gone. `ImageView::with_zoom()` makes an image one to look at closely, and `set_image` takes the place of the field `image`.
 
 ### New
 
 - **Controls say what they are, as data.** `Ui::access_tree` gives the role, the name and the value of each control that can be seen, for tests now and for screen readers later. A widget of your own says it with `Widget::access_node`, and `Ui::set_access_name` names one that can't know what it is called.
 - **A palette can have rows of several kinds.** `CommandPalette::of_a_host` shows the `PaletteRow`s that its program finds, below their heads, each with an icon, quiet words and its keys, and the letters that were typed stand out. It can work out a calculation, ask for a text, keep its height while the rows change, and say at its foot which keys do what.
+- **An image to look at closely:** `ImageView::with_zoom()` zooms with the wheel at the pointer, moves by dragging and with the arrow keys, turns by quarters, shows single pixels with hard edges and lines between them, and says which pixel and color is under the pointer. `Zoom` does the same for a control that shows several images.
+- `Image` has `pixel`, `with_filter` and `quarter_turned`.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.
