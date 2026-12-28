@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 struct Prepared {
     tile: Option<Arc<Tile>>,
+    ground: Vec<(usize, usize)>,
     meshes: Vec<Arc<NaniteMesh>>,
     waters: Vec<Arc<Water>>,
     trees: u64,
@@ -22,6 +23,7 @@ struct Prepared {
 
 fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     let mut triangles = 0;
+    let mut ground: Vec<_> = cell.terrain.iter().enumerate().map(|(i, p)| (i, p.template)).collect();
     let mut instances: Vec<_> = cell
         .terrain
         .into_iter()
@@ -37,6 +39,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         let mesh = tile.cook().expect("valid finite streamed terrain");
         triangles += mesh.header.source_triangles;
         let place = Placement { template: tile.template, transform: Affine3::IDENTITY, tint: u32::MAX };
+        ground.push((instances.len(), tile.template));
         instances.push(instance(templates[tile.template].0, place));
         meshes.push(mesh);
     }
@@ -45,7 +48,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         instances.push(instance(templates[place.template].0, place));
         meshes.push(mesh);
     }
-    Prepared { tile: cell.tile, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
+    Prepared { tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
 }
 
 struct Upload {
@@ -56,6 +59,7 @@ struct Upload {
 
 struct Loaded {
     tile: Option<Arc<Tile>>,
+    ground: Vec<(usize, usize)>,
     meshes: Vec<MeshHandle>,
     waters: Vec<Arc<Water>>,
     mesh_bytes: usize,
@@ -80,9 +84,27 @@ const BAKED_AO: u32 = 1 << 10;
 const KEEP_ON_FADE: u32 = 1 | BAKED_AO;
 
 impl Loaded {
+    fn slot(&self, i: usize) -> usize {
+        if self.groups.is_empty() { self.slots[i] as usize } else { self.groups[i / 64] as usize + i % 64 }
+    }
+
+    // Ground layers arrive independently of the worker. A replacement material
+    // run frees the old one, so never publish its stale index from the snapshot.
+    fn refresh_ground(&self, renderer: &mut Extractor3D, templates: &[usize]) {
+        for &(i, template) in &self.ground {
+            let slot = self.slot(i);
+            let mut instance = renderer.instances[slot];
+            let base = renderer.instances[templates[template]].material_base;
+            if instance.material_base != base {
+                instance.material_base = base;
+                renderer.write(slot, instance);
+            }
+        }
+    }
+
     fn fade(&self, renderer: &mut Extractor3D, age: u32, incoming: bool) {
         for i in 0..self.count {
-            let at = if self.groups.is_empty() { self.slots[i] as usize } else { self.groups[i / 64] as usize + i % 64 };
+            let at = self.slot(i);
             let mut instance = renderer.instances[at];
             if incoming {
                 instance.flags |= INSTANCE_VISIBLE;
@@ -118,6 +140,7 @@ pub(super) struct Resident {
     current: Option<Upload>,
     world: u64,
     templates: Vec<usize>,
+    ground_runs: Vec<(usize, u32)>,
     cells: HashMap<Node, Loaded>,
     count: [u64; 3],
     bushes: [u64; 3],
@@ -168,6 +191,7 @@ impl Resident {
             current: None,
             world: config.source.count(),
             templates: vec![],
+            ground_runs: vec![],
             cells: HashMap::new(),
             count: [0; 3],
             bushes: [0; 3],
@@ -208,6 +232,20 @@ impl Resident {
             }
         }
         missing
+    }
+
+    fn refresh_ground(&mut self, renderer: &mut Extractor3D) {
+        let mut changed = false;
+        for (at, previous) in &mut self.ground_runs {
+            let base = renderer.instances[*at].material_base;
+            changed |= *previous != base;
+            *previous = base;
+        }
+        if changed {
+            for entry in self.cells.values().chain(self.fading.iter().flat_map(|fade| &fade.outgoing)) {
+                entry.refresh_ground(renderer, &self.templates);
+            }
+        }
     }
 
     fn remove(&mut self, key: Node) -> Loaded {
@@ -311,6 +349,7 @@ impl Resident {
                         *key,
                         Loaded {
                             tile: cell.tile.take(),
+                            ground: std::mem::take(&mut cell.ground),
                             meshes,
                             waters: std::mem::take(&mut cell.waters),
                             mesh_bytes: cell.meshes.iter().map(|m| m.page_data.len() * 4).sum(),
@@ -373,6 +412,7 @@ impl Resident {
                 }
             }
             for (key, entry) in upload.staged {
+                entry.refresh_ground(renderer, &self.templates);
                 if blend {
                     entry.fade(renderer, 1, true);
                     fade.incoming.push((key, entry.generation));
@@ -480,6 +520,12 @@ impl Extractor3D {
                     })
                     .collect();
                 r.loader = Some(Loader::start(config.source.clone(), move |cell| prepare(cell, &models)));
+                r.ground_runs = templates
+                    .iter()
+                    .copied()
+                    .filter(|&at| self.slots[at].as_ref().is_some_and(|slot| slot.ground.is_some()))
+                    .map(|at| (at, self.instances[at].material_base))
+                    .collect();
                 r.templates = templates;
             }
         }
@@ -491,6 +537,7 @@ impl Extractor3D {
                     sight.high = p + Vec3::splat(10.0);
                 }
             }
+            r.refresh_ground(self);
             r.request(eye);
             r.advance(self, start + Duration::from_micros(370));
             r.upload(self, start + Duration::from_micros(760));
@@ -589,7 +636,14 @@ mod tests {
             assert_eq!(r.cells[&key].kind, Detail::Canopy);
             assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (2, 0, 0, 0));
         }
+        renderer.instances[template].material_base = 17;
         r.upload_until(&mut renderer, || true);
+        let slot = r.cells[&key].slot(193);
+        assert_eq!(renderer.instances[slot].material_base, 17);
+        r.ground_runs.push((template, 17));
+        renderer.instances[template].material_base = 51;
+        r.refresh_ground(&mut renderer);
+        assert_eq!(renderer.instances[slot].material_base, 51);
         assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (196, 1, 1, pages));
         for _ in 0..5 {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
