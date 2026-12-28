@@ -367,6 +367,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < BINS; i++) {",
         "for (var i = 0u; i < STEPS; i++) {",
         "for (var i = 0u; i < TRACE_STEPS; i++) {",
+        // One occluder and five projected shore samples. Every continue increments i.
+        "for (var i = 0u; i < 6u; i++) {",
         "for (var word = 0u; word < CELL_WORDS; word++) {",
         "for (var round = 0u; round < CELLS; round++) {",
         // The 64 invocations of a group share a fixed number of texels.
