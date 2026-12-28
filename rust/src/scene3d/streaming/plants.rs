@@ -16,6 +16,15 @@ pub struct PlantGroup {
     pub members: Vec<Member>,
 }
 
+/// The detailed model and its low resolution volume have the same origin and dimensions.
+#[derive(Clone, Deserialize)]
+pub struct Shrub {
+    pub template: usize,
+    pub proxy: usize,
+    pub height: f32,
+    pub moisture: f32,
+}
+
 /// A triangular patch with legs of 128 m. Its local origin is the right angle.
 #[derive(Clone, Deserialize)]
 pub struct Patch {
@@ -36,7 +45,8 @@ pub struct Biome {
     pub groups: Vec<PlantGroup>,
     pub patches: Vec<Patch>,
     pub terrain: usize,
-    pub shrub: Option<usize>,
+    #[serde(default)]
+    pub shrubs: Vec<Shrub>,
     #[serde(default)]
     pub bushes: u64,
 }
@@ -53,7 +63,7 @@ impl Biome {
     pub fn streaming(self) -> Result<Streaming3D, &'static str> {
         let n = self.names.len();
         let members = self.groups.first().map_or(0, |g| g.members.len());
-        if self.bushes > 0 && self.shrub.is_none()
+        if self.bushes > 0 && self.shrubs.is_empty()
             || self.side < 2
             || self.side > 4096
             || self.side % 2 != 0
@@ -63,7 +73,9 @@ impl Biome {
             || self.patches.is_empty()
             || !self.cover.valid(n)
             || self.terrain >= n
-            || self.shrub.is_some_and(|k| k >= n)
+            || self.shrubs.iter().any(|s| {
+                s.template >= n || s.proxy >= n || !s.height.is_finite() || s.height <= 0.0 || !(0.0..=1.0).contains(&s.moisture)
+            })
             || self.patches.iter().any(|p| p.template >= n)
             || self.groups.iter().any(|g| g.template >= n || g.members.len() != members || g.members.iter().any(|m| m.template >= n))
         {
@@ -223,21 +235,55 @@ impl Terrain {
                 }
             }
         }
-        if let Some(template) = b.shrub {
+        if !b.shrubs.is_empty() {
+            let mut left = 0;
             let mut centre = base;
-            for i in 0..out.bushes {
-                if i % 5 == 0 {
+            let mut axis = Vec2::X;
+            let mut radial = Vec2::ONE;
+            let mut local = 0.0;
+            for _ in 0..out.bushes {
+                if left == 0 {
                     centre = site(world, base, &mut rand, |s| s.bushes);
+                    let stand = world.sample(centre);
+                    local = (stand.wetness + (rand() - 0.5) * 0.32).clamp(0.0, 1.0);
+                    let bank = stand.bank < 26.0;
+                    // Colonies run along the local contour at a shore. A centre can be
+                    // anywhere in the cell and its offsets can cross the cell edge.
+                    axis = if bank && stand.slope.length_squared() > 1.0e-6 {
+                        stand.slope.normalize().perp()
+                    } else {
+                        Vec2::from_angle(rand() * std::f32::consts::TAU)
+                    };
+                    let extent = 4.0 + 7.0 * rand();
+                    radial = Vec2::new(extent, extent * if bank { 0.28 } else { 0.47 + 0.48 * rand() });
+                    left = 3 + (rand() * (4.0 + 8.0 * stand.bushes)) as usize;
                 }
-                let candidate = centre + Vec2::from_angle(rand() * std::f32::consts::TAU) * (6.0 * rand().sqrt());
-                let p = if world.sample(candidate).bushes > 0.0 { candidate } else { centre };
+                left -= 1;
+                let mut p = centre;
+                let mut sample = world.sample(centre);
+                for _ in 0..6 {
+                    let offset = Vec2::from_angle(rand() * std::f32::consts::TAU) * (radial * rand().sqrt());
+                    let candidate = centre + axis * offset.x + axis.perp() * offset.y;
+                    let here = world.sample(candidate);
+                    if here.bushes > 0.0 && here.understory > rand() * 0.32 {
+                        p = candidate;
+                        sample = here;
+                        break;
+                    }
+                }
+                let moisture = (local + (rand() - 0.5) * 0.45).clamp(0.0, 1.0);
+                let shrub = b.shrubs.iter().min_by(|a, b| (a.moisture - moisture).abs().total_cmp(&(b.moisture - moisture).abs())).unwrap();
+                let template = if detail == Detail::Trees { shrub.template } else { shrub.proxy };
+                let height = 1.0 + 3.0 * (0.42 * sample.understory + 0.58 * rand());
+                let warm = noise(p, 21.0, b.seed ^ 926);
+                let tint = u32::from_le_bytes([(158.0 + 94.0 * warm) as u8, (180.0 + 67.0 * rand()) as u8, 154, 255]);
                 out.plants.push(placed(
                     template,
                     Vec3::new(p.x, world.surface(p, detail).0, p.y),
                     rand() * std::f32::consts::TAU,
-                    0.4 + rand() * 0.55,
+                    height / shrub.height,
                     Vec2::ZERO,
-                    u32::MAX,
+                    super::visibility::tint(tint, sample.trees),
                 ));
             }
         }

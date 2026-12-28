@@ -17,7 +17,7 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         }],
         patches: vec![Patch { template: 3, density: 0.5, mix: 0.5, level: 0 }],
         terrain: 0,
-        shrub: (bushes > 0).then_some(3),
+        shrubs: vec![Shrub { template: 3, proxy: 3, height: 2.0, moisture: 0.5 }],
         bushes,
     }
     .streaming()
@@ -44,6 +44,30 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
         let (height, _) = world.surface(Vec2::new(p.x, p.z), Detail::Trees);
         assert!((height - p.y).abs() < 0.0001);
     }
+}
+
+#[test]
+fn bushes_keep_their_size_and_location_when_a_cell_switches_to_proxies() {
+    let config = population(5_000, 8, 4_000);
+    let mut counted = 0;
+    for z in -4..4 {
+        for x in -4..4 {
+            let key = Node { x, z, level: 0 };
+            let near = config.source.load(key, Detail::Trees);
+            let mid = config.source.load(key, Detail::Groups);
+            let near = near.plants.iter().filter(|p| p.template == 3);
+            let mid = mid.plants.iter().filter(|p| p.template == 3);
+            for (a, b) in near.zip(mid) {
+                counted += 1;
+                assert_eq!(a.tint, b.tint);
+                assert_eq!(a.transform.matrix3, b.transform.matrix3);
+                assert_eq!(a.transform.translation.x, b.transform.translation.x);
+                assert_eq!(a.transform.translation.z, b.transform.translation.z);
+                assert!((1.0..=4.0).contains(&(a.transform.matrix3.y_axis.y * 2.0)));
+            }
+        }
+    }
+    assert_eq!(counted, 4_000);
 }
 
 #[test]

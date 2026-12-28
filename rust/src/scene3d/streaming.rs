@@ -16,7 +16,7 @@ mod world;
 pub use world::{Site, World};
 #[cfg(test)]
 mod tests;
-pub use plants::{Biome, Member, Patch, PlantGroup};
+pub use plants::{Biome, Member, Patch, PlantGroup, Shrub};
 
 pub(super) const CELL: f32 = 128.0;
 const DETAIL: f32 = 256.0;
