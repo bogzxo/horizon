@@ -33,6 +33,8 @@ const FIRST: Seconds = [1.5, 0.2, 0.5, 8.0, 0.4, 5.0, 0.2];
 const LATER: Seconds = [0.3, 0.1, 0.2, 1.0, 0.3, 0.5, 0.2];
 /// How many pipelines a first scene needs, before a start has counted them.
 const PIPELINES: u32 = 115;
+/// How many with the viewport of an editor, which has more of its own and those of every kind of scene.
+const PIPELINES_OF_VIEW: u32 = 163;
 
 /// What there is to say about a scene that loads.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,6 +131,9 @@ impl Progress {
     /// For a viewport, which shows the scene as soon as the renderer has drawn it.
     pub fn for_view(compiled: u32) -> Self {
         let mut progress = Self::new("viewport", compiled);
+        if progress.expected.is_some() && progress.kept.is_none() {
+            progress.expected = Some(PIPELINES_OF_VIEW);
+        }
         for step in [Step::Geometry, Step::Lighting] {
             progress.parts[step as usize] = Part::default();
         }
@@ -239,7 +244,9 @@ impl Progress {
             Step::Shapes => ("Building collision shapes", of(seen.shapes as u32, shapes)),
             Step::Textures => ("Loading textures", of(seen.textures as u32, textures)),
             Step::Shaders => match self.expected {
-                Some(all) if seen.compiled > 0 => ("Compiling shaders", format!("{} of {}", seen.compiled, all.max(seen.compiled))),
+                // Where there are more than ever before nobody knows how many it will be.
+                Some(all) if seen.compiled > all => ("Compiling shaders", seen.compiled.to_string()),
+                Some(all) if seen.compiled > 0 => ("Compiling shaders", format!("{} of {all}", seen.compiled)),
                 None if seen.compiled == self.before => ("Rendering first frame", String::new()),
                 _ => ("Compiling shaders", String::new()),
             },
@@ -373,7 +380,7 @@ mod tests {
         assert_eq!(says(Seen { shapes: 4, ..Seen::default() }), "Building collision shapes, 0 of 4");
         assert_eq!(says(Seen::default()), "Compiling shaders");
         // More of them than ever before.
-        assert_eq!(says(Seen { compiled: 104, ..Seen::default() }), "Compiling shaders, 104 of 104");
+        assert_eq!(says(Seen { compiled: 104, ..Seen::default() }), "Compiling shaders, 104");
         assert_eq!(says(Seen { drawn: true, pages: [60, 20], ..Seen::default() }), "Loading geometry, 60 of 80");
         assert_eq!(says(Seen { drawn: true, pages: [80, 0], ..Seen::default() }), "Computing lighting, 0 %");
         assert_eq!(says(Seen { drawn: true, pages: [80, 0], light: 1.0, ..Seen::default() }), "Rendering first frame");
