@@ -1243,6 +1243,60 @@ fn the_higher_layer_of_ground_wins() {
     });
 }
 
+/// Filtered grass maps may have a few counts of blue across the whole mip even on dielectric ground.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn distant_grass_keeps_cover_through_compression_noise() {
+    Rig::each(module_path!(), "distant_grass_keeps_cover_through_compression_noise", |mut rig| {
+        let orm = map_handle(512, MapKind::Data, 0);
+        let metal = map_handle(512, MapKind::Data, 1);
+        give(&mut rig, vec![
+            (orm, painted(512, |_, _, _| [255, 255, 6, 128])),
+            (metal, painted(512, |_, _, _| [255, 255, 128, 128])),
+        ]);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut view = flat_view(2.0, [64; 2]);
+        view.camera.rotation = down;
+        for (tag, map, class, alpha) in [
+            (2048, orm, CLASS_GROUND | 8, 1.0),
+            (0, orm, CLASS_GROUND, 6.0 / 255.0),
+            (2048, metal, CLASS_GROUND, 128.0 / 255.0),
+        ] {
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            shape.uvs = vec![Vec2::new(0.0, 4.0); 4];
+            shape.colors = vec![[0, 0, 0, 255]; 4];
+            let mut scene = Scene::new(&[shape]);
+            scene.materials = vec![
+                GpuMaterial {
+                    flags: MATERIAL_VERTEX_MASK,
+                    shader_class: CLASS_GROUND,
+                    reserved: [1.0, -1.0, -1.0, -1.0],
+                    ..Default::default()
+                },
+                GpuMaterial {
+                    base_color: [1.0; 4],
+                    metallic: 1.0,
+                    roughness: 1.0,
+                    uv_scale: [1.0; 2],
+                    orm_map: map.into(),
+                    flags: MATERIAL_TRIPLANAR,
+                    ..Default::default()
+                },
+            ];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 20.0, down, Vec3::splat(4.0));
+            scene.instances[0].user = tag;
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let image = shade(&mut rig, &mut loaded, &view);
+            let pixel = image.at(32, 32);
+            assert_eq!(image.class[pixel], class, "{} tag {tag} map {map}", rig.name);
+            assert!((image.color[pixel].w - alpha).abs() < 0.01, "{}", image.color[pixel]);
+        }
+    });
+}
+
 /// A layer lies on steep ground of the base by itself, half of it where it begins, and not on what is painted with another one.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

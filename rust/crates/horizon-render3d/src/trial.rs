@@ -1134,6 +1134,13 @@ pub static WIND_MOTION: Switch = Switch::new(
     1.0,
     "TRIAL_WIND_MOTION",
 );
+pub static MEADOW_COVER: Switch = Switch::new(
+    "meadow_cover",
+    "Keep grass cover when the filtered terrain map has traces of metal from compression. 0 requires exactly zero metal",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_MEADOW_COVER",
+);
 pub static LAYER_READS: Switch = Switch::new(
     "layer_reads",
     "1 drops negligible terrain layers and fades detail normals before their texture becomes unresolved",
@@ -1219,7 +1226,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 166] = [
+pub static ALL: [&Switch; 167] = [
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
@@ -1229,7 +1236,7 @@ pub static ALL: [&Switch; 166] = [
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
     &WIND_MOTION,
-    &LAYER_READS,
+    &LAYER_READS, &MEADOW_COVER,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
@@ -1566,7 +1573,7 @@ mod tests {
     #[test]
     fn material_controls_can_be_measured_independently() {
         let usual = with_defaults("", false, true, true).unwrap();
-        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &GRASS_PIXELS] {
+        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &MEADOW_COVER, &GRASS_PIXELS] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             let mut control = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
             assert_eq!(control[index], 0.0);

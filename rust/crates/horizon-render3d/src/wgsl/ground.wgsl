@@ -20,6 +20,7 @@ const MATERIAL_VERTEX_MASK = 8u;
 const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
+const TRIAL_MEADOW_COVER = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
 
@@ -439,7 +440,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     var surface = weathered(GROUND, g, s, soaked, lost, 0.0);
     var kind = GROUND;
-    if grass && meadow > 0.01 && surface.metallic == 0.0 {
+    // Lossy ORM maps can leave a few counts in the metal channel even
+    // across a whole mip of grass. Filtering never takes those to zero.
+    let noise_floor = select(0.0, 8.0 / 255.0, TRIAL_MEADOW_COVER != 0u);
+    if grass && meadow > 0.01 && surface.metallic <= noise_floor {
         // A stand of grass hides the reflecting surface below its tips.
         // Mark only non-metallic meadow pixels in the G-buffer. Their
         // otherwise empty metal channel carries the projected cover.
