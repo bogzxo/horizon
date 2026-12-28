@@ -37,6 +37,8 @@ pub(super) struct Link {
     drawn: AtomicU64,
     /// So many pictures in a row brought nothing new and lacked no geometry.
     whole: AtomicU32,
+    /// Last reason the renderer reset the count of complete pictures.
+    pending: AtomicU8,
     /// The last picture lacked nothing but the light of the probes, see `SceneRenderer3D::waits_for_light`.
     lights: AtomicBool,
     /// The last picture goes without some pages of geometry because they can't come, see [`Patience`].
@@ -174,6 +176,21 @@ impl Link {
     pub(super) fn drawn(&self) -> u64 {
         self.drawn.load(Ordering::Acquire)
     }
+    pub(super) fn waiting_for(&self) -> String {
+        let why = match self.pending.load(Ordering::Acquire) {
+            1 => "new meshes or textures",
+            2 => "a camera cut",
+            3 => "geometry page reads",
+            4 => "finer geometry",
+            5 => "graphics pipelines",
+            6 => "probe lighting",
+            7 => "collision or plant preparation",
+            _ => "the first complete picture",
+        };
+        let frames = self.whole.load(Ordering::Acquire);
+        format!("{frames} of {} consecutive complete frames after {why}", Self::WHOLE)
+    }
+
     /// The renderer hears some frames later what a picture lacked.
     const WHOLE: u32 = 8;
     pub(super) fn is_whole(&self) -> bool {
@@ -187,6 +204,10 @@ impl Link {
     /// Pages of geometry the renderer holds, and those the last picture lacked.
     pub(super) fn pages(&self) -> [u32; 2] {
         self.pages.each_ref().map(|pages| pages.load(Ordering::Acquire))
+    }
+    pub(super) fn preparing_ground(&self) {
+        self.pending.store(7, Ordering::Release);
+        self.drew(true);
     }
     pub(super) fn drew(&self, lacks: bool) {
         let before = self.whole.load(Ordering::Acquire);
@@ -910,6 +931,11 @@ impl SceneRenderer3D {
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
         let lacks = brings || jumped || lacks_pages || gets_finer || self.render.is_making();
         let waits_for_light = self.waits_for_light(frame, lacks);
+        if lacks || waits_for_light {
+            let reason = if brings { 1 } else if jumped { 2 } else if lacks_pages { 3 }
+                else if gets_finer { 4 } else if lacks { 5 } else { 6 };
+            frame.link.pending.store(reason, Ordering::Release);
+        }
         frame.link.drew(lacks || waits_for_light);
         frame.link.lacks_only_light(!lacks && waits_for_light);
         frame.link.lit.store(self.light_share().to_bits(), Ordering::Release);

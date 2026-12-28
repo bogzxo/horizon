@@ -44,6 +44,8 @@ pub(crate) struct Seen {
     pub work: [f32; 2],
     /// Whether models are cooked and not only read.
     pub cooks: bool,
+    /// A source model has reported progress beyond the cache lookup.
+    pub building: bool,
     /// Models whose collision shapes are still to come.
     pub shapes: usize,
     pub textures: usize,
@@ -179,7 +181,10 @@ impl Progress {
         let pages = if seen.drawn { seen.pages[0] + seen.pages[1] } else { 0 };
         let now = [seen.models as u32, seen.shapes as u32, seen.textures as u32, pages];
         self.most = std::array::from_fn(|i| self.most[i].max(now[i]));
-        self.seen = seen;
+        if seen.building && !self.seen.building {
+            crate::core::log_info!("[Startup] Preparing models for first use. The engine caches them for later runs.");
+        }
+        self.seen = Seen { building: seen.building || self.seen.building, ..seen };
         let ways = STEPS.map(|step| self.way(step));
         let (mut moved, mut left) = (0.0, 0.0);
         for (part, way) in self.parts.iter_mut().zip(ways) {
@@ -239,6 +244,7 @@ impl Progress {
         let of = |left: u32, most: u32| format!("{} of {most}", most - left.min(most));
         let (seen, [models, shapes, textures, pages]) = (&self.seen, self.most);
         let (step, numbers) = match STEPS[told] {
+            Step::Models if seen.building => ("Preparing models for first use", percent(self.parts[told].done)),
             Step::Models if seen.cooks => ("Cooking models", percent(self.parts[told].done)),
             Step::Models => ("Loading models", of(seen.models as u32, models)),
             Step::Shapes => ("Building collision shapes", of(seen.shapes as u32, shapes)),
@@ -377,6 +383,7 @@ mod tests {
         assert_eq!(says(Seen { models: 1, work: [38.0, 100.0], cooks: true, ..Seen::default() }), "Cooking models, 62 %");
         // A script asks for more, and nothing goes back.
         assert_eq!(says(Seen { models: 2, work: [90.0, 140.0], cooks: true, ..Seen::default() }), "Cooking models, 62 %");
+        assert_eq!(says(Seen { models: 1, work: [20.0, 100.0], building: true, ..Seen::default() }), "Preparing models for first use, 80 %");
         assert_eq!(says(Seen { shapes: 4, ..Seen::default() }), "Building collision shapes, 0 of 4");
         assert_eq!(says(Seen::default()), "Compiling shaders");
         // More of them than ever before.

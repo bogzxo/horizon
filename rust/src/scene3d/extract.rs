@@ -462,7 +462,22 @@ impl Extractor3D {
     /// How much work the meshes are that aren't there yet, and all meshes of the scene. A large model counts for many small ones,
     /// and one that is cooked for as much as is left of it.
     pub fn work_to_load(&mut self) -> [f32; 2] {
+        self.meshes.work().0
+    }
+
+    pub(crate) fn preparing_models(&mut self) -> ([f32; 2], bool) {
         self.meshes.work()
+    }
+
+    pub(crate) fn waiting_for(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.cells.as_ref().is_some_and(|cells| cells.loading()) {
+            return "streaming cells".into();
+        }
+        if self.waits_for_heights() {
+            return "terrain heights".into();
+        }
+        self.link.waiting_for()
     }
 
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
@@ -509,7 +524,7 @@ impl Extractor3D {
     /// Says that something is missing in the last picture that only the next one has, as grass that has just grown.
     /// [`is_whole`](Self::is_whole) counts anew from there.
     pub(crate) fn lacks_some(&self) {
-        self.link.drew(true);
+        self.link.preparing_ground();
     }
 
     /// Something may be in another place now. [`is_whole`](Self::is_whole) looks at some more pictures, and at all of them if the camera
