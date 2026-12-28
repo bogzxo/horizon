@@ -301,7 +301,9 @@ pub const PAGE_BYTES: usize = PAGE_WORDS as usize * 4;
 pub const MAX_VERTICES: u32 = 64;
 pub const MAX_TRIANGLES: u32 = 124;
 pub const QUEUE_CAP: u32 = 262_144;
-pub const CLUSTER_CAP: u32 = 1_048_576;
+/// Each pass has its own queue. A wide canopy may submit many more
+/// candidates than actually survive per-cluster wind and depth tests.
+pub const CLUSTER_CAP: u32 = 2_097_152;
 pub const VISIBLE_CAP: u32 = 524_288;
 /// Word offset of the per-cluster masks after the raster lists and history bits.
 pub const BRICK_MASKS: u32 = VISIBLE_CAP * 3 + VISIBLE_CAP / 8;

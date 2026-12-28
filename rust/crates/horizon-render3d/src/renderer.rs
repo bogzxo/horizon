@@ -489,7 +489,8 @@ impl Render3D {
             uniform.clouds = clouds;
             let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
             let bounded = view.settings.vegetation.is_some() && crate::trial::FOREST_PRESSURE.on();
-            let near = if bounded { self.forest.near() } else { self.pressure.coarser() };
+            let manual = crate::trial::FOREST_FAR.get();
+            let near = if !bounded { self.pressure.coarser() } else if manual > 0.0 { 1.0 } else { self.forest.near() };
             let brick_limit = if bounded { pixels * near } else { self.pressure.brick_limit(pixels) };
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
             uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
@@ -501,7 +502,7 @@ impl Render3D {
             {
                 eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {} forest_cut {}",
                     inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
-                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code() } else { 0 });
+                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code(manual) } else { 0 });
             }
             if retry && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
                 uniform.flags |= VIEW_BRICK_RETRY;
@@ -518,7 +519,7 @@ impl Render3D {
                 uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
                 uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
                 if bounded {
-                    uniform.flags |= self.forest.code() << VIEW_FOREST_SHIFT;
+                    uniform.flags |= self.forest.code(manual) << VIEW_FOREST_SHIFT;
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, brick_limit, uniform.glow[1]);
                     uniform.weather.reserved[2] = Pressure::default().near_scale(focal, uniform.detail[1], uniform.glow[1], true) / near;
                 } else if crate::trial::NEAR_DETAIL.on() {
@@ -2224,6 +2225,18 @@ mod tests {
         assert_eq!(other.coarser(), 1.5);
         (0..200).for_each(|_| pressure.update(0.1, false));
         assert!(pressure.coarser() == 1.0 && !pressure.full);
+    }
+
+    #[test]
+    fn candidate_lists_have_independent_room_for_each_pass() {
+        assert_eq!(size_of::<GpuWorkItem>(), 8);
+        assert_eq!(CLUSTER_CAP, 2_097_152);
+        let mut counts = [0; COUNTER_WORDS as usize];
+        counts[C_CLUSTERS as usize] = CLUSTER_CAP / 2;
+        counts[C_CLUSTERS as usize + 1] = CLUSTER_CAP / 2;
+        assert_eq!(fullest(&counts), 0.5);
+        counts[C_CLUSTERS as usize + 1] = CLUSTER_CAP;
+        assert_eq!(fullest(&counts), 1.0);
     }
 
     #[test]

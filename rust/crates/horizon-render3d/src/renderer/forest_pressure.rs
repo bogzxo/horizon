@@ -20,12 +20,17 @@ impl Default for ForestPressure {
 }
 
 impl ForestPressure {
-    // 1..4 relax the distant groups, 5..6 the middle band. Further
-    // steps require actual list pressure, regardless of the soft target.
+    // Six quarter steps adjust every plant beyond 80 m together. Further
+    // steps increase near error only under actual list pressure.
     const LAST: u32 = 14;
     const MIDDLE: u32 = 6;
 
-    pub(super) fn code(&self) -> u32 { self.step + 1 }
+    pub(super) fn code(&self, manual: f32) -> u32 {
+        if manual > 0.0 {
+            return 1 + ((manual.clamp(1.0, 2.5) - 1.0) * 4.0).round() as u32;
+        }
+        self.step + 1
+    }
 
     pub(super) fn near(&self) -> f32 {
         match self.step {
@@ -98,6 +103,18 @@ impl ForestPressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forest_pressure_keeps_the_near_cut_through_two_and_a_half() {
+        for step in 0..=ForestPressure::LAST {
+            let p = ForestPressure { step, ..Default::default() };
+            assert_eq!(p.code(0.0), step + 1);
+            assert_eq!(p.near() == 1.0, step <= 6);
+            for (factor, code) in [(1.0, 1), (1.5, 3), (2.0, 5), (2.5, 7)] {
+                assert_eq!(p.code(factor), code);
+            }
+        }
+    }
 
     #[test]
     fn forest_pressure_stops_at_the_first_equal_cut_and_recovers() {

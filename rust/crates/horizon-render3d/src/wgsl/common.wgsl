@@ -85,7 +85,7 @@ const MESH_COMING_SHIFT = 26u;        // of the flags of a mesh, see `is_coming`
 const CLUSTER_ONE_SLOT = 16384u; const PLACE_SHIFT = 26u;                                  // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
-const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;
+const QUEUE_CAP = 262144u; const CLUSTER_CAP = 2097152u;
 const VISIBLE_CAP = 524288u; const REQUEST_CAP = 1024u;
 
 // A collision or a recycled instance merely draws another cluster early.

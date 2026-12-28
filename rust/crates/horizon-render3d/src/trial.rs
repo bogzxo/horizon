@@ -166,8 +166,12 @@ pub static TIGHT_SWAY: Switch = Switch::new(
     "tight_sway", "Bound moving clusters by the current gust and the range of their vertex weights.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
+pub static FOREST_FAR: Switch = Switch::new(
+    "forest_far", "Fixed plant error factor beyond 80 m for measurements. 0 adapts to list pressure.",
+    [0.0, 2.5, 0.25], 0.0, "",
+);
 pub static FOREST_PRESSURE: Switch = Switch::new(
-    "forest_pressure", "Reduce distant groups first and stop when the visible list no longer shrinks.",
+    "forest_pressure", "Keep trees within 80 m at full detail while the outer factor stays at or below 2.5.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static NEAR_PRESSURE: Switch = Switch::new(
@@ -1364,10 +1368,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 194] = [
+pub static ALL: [&Switch; 195] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
