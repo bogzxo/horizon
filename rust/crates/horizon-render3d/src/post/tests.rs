@@ -456,6 +456,36 @@ fn streamed_daylight_keeps_adaptation_across_a_camera_cut() {
     });
 }
 
+/// Give the same bright quarter of a view to opaque leaves, then to sky.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn streamed_daylight_lifts_only_the_ground_below_a_bright_sky() {
+    Rig::each(module_path!(), "streamed_daylight_lifts_only_the_ground_below_a_bright_sky", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([256, 144], Camera::default(), GiMode::Off));
+        stage.world.environment.sun_direction = sun_from(38.0, 90.0);
+        stage.world.environment.sun_color = [80_000.0; 3];
+        stage.world.environment.tone_map = TONE_ACES;
+        let view = &mut stage.world.views[0];
+        view.settings.taa = false;
+        view.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        view.settings.landscape_light = crate::LandscapeLight::Quality;
+        view.cut = true;
+        flood(&rig, &mut stage, 0.0, 1);
+        for (percent, stops) in [(0, 0.0), (2, 0.0), (9, 0.5), (16, 1.0), (25, 1.0)] {
+            // The black frame adds no samples. Seed the two bins and
+            // the share of their combined weight that had no depth.
+            let mut sample = Counted { exposure: 0.0, mean: 0.0, measured: 0.0, ground_gain: 0.0, bins: [0; 64], sky: percent * 16 };
+            sample.bins[35] = 75 * 16;
+            sample.bins[53] = 25 * 16;
+            rig.gpu.queue.write_buffer(&stage.passes.post.views[0].counted, 0, bytemuck::bytes_of(&sample));
+            flood(&rig, &mut stage, 0.0, 1);
+            let measured = counted(&rig, &stage);
+            assert_eq!(measured.sky, 0);
+            assert!((measured.ground_gain.log2() - stops).abs() < 0.001, "{percent}% sky gave {}", measured.ground_gain);
+        }
+    });
+}
+
 /// Read the final display values, including exposure, the daylight curve
 /// and white balance. The two meshes are the entire scene.
 #[test]
