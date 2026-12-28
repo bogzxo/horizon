@@ -555,6 +555,7 @@ impl Ui {
         None
     }
 
+    #[track_caller]
     pub fn set_style(&mut self, id: WidgetId, style: Style) {
         if let Some(node) = self.node_mut(id) {
             node.style = style;
@@ -599,6 +600,7 @@ impl Ui {
         self.node(id).map(|n| &n.style)
     }
 
+    #[track_caller]
     pub fn style_mut(&mut self, id: WidgetId) -> Option<&mut Style> {
         self.invalidate();
         self.queue_style_check(id);
@@ -610,6 +612,7 @@ impl Ui {
         self.node(id).map(|n| n.bounds)
     }
 
+    #[track_caller]
     pub fn set_visible(&mut self, id: WidgetId, visible: bool) {
         if !visible && self.subtree_has_hover_tip(id) {
             self.dismiss_hover_tip();
@@ -642,6 +645,7 @@ impl Ui {
     }
 
     /// Sets group opacity `[0.0, 1.0]` applied to this node and its entire descendant subtree.
+    #[track_caller]
     pub fn set_opacity(&mut self, id: WidgetId, opacity: f32) {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -1005,12 +1009,15 @@ impl Ui {
     }
 
     /// Ask for the next frame to be drawn.
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.invalidate();
     }
 
     /// Ask the host for the next display-paced frame.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -1067,11 +1074,13 @@ impl Ui {
 
     /// Give the keyboard to a widget, or take it from all with `None`. Refuses what cannot take it, which
     /// includes anything outside the modal widget that is up.
+    #[track_caller]
     pub fn set_focus(&mut self, id: Option<WidgetId>) {
         self.set_navigation_selection(id);
         self.set_keyboard_focus(id);
     }
     /// Move text input focus without changing the navigation target.
+    #[track_caller]
     pub fn set_keyboard_focus(&mut self, id: Option<WidgetId>) {
         match id {
             Some(id) if self.is_focusable(id) && self.in_modal_scope(id) => {
@@ -1092,6 +1101,7 @@ impl Ui {
             .filter(|id| self.is_focusable(*id) && self.in_modal_scope(*id))
     }
 
+    #[track_caller]
     pub fn set_navigation_selection(&mut self, id: Option<WidgetId>) {
         if id.is_none_or(|id| self.is_focusable(id) && self.in_modal_scope(id)) {
             self.navigation_selection = id;
@@ -4431,7 +4441,9 @@ impl Ui {
     // ---- invalidation -------------------------------------------------------------------------------------------
 
     /// Say that what is painted may differ now, which asks for a frame and bumps [`generation`](Self::generation).
+    #[track_caller]
     pub fn invalidate(&mut self) {
+        costs::asked(0.0);
         self.redraw = true;
         self.generation = self.generation.wrapping_add(1);
     }

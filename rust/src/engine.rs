@@ -819,10 +819,13 @@ impl SceneCommands {
     pub fn veto_close(&mut self) {
         self.close_veto = true;
     }
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.request_redraw_after(Duration::ZERO)
     }
+    #[track_caller]
     pub fn request_redraw_after(&mut self, delay: Duration) {
+        crate::ui::costs::asked(delay.as_secs_f32());
         self.next_frame = Some(self.next_frame.map_or(delay, |d| d.min(delay)))
     }
     pub fn request_frame(&mut self) {
@@ -996,6 +999,7 @@ impl SceneContext<'_> {
     pub fn exit(&mut self) {
         self.commands.exit()
     }
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.commands.request_redraw()
     }
@@ -1780,6 +1784,17 @@ impl GameEngine {
     }
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+    /// For a host that has no window and wants to sleep as one does: how long until the scene is to be drawn again, or `None`
+    /// if it waits for somebody to do something. It says so once.
+    pub fn take_next_frame(&mut self) -> Option<Duration> {
+        let commands = &mut self.scenes.commands;
+        let timed = commands.next_frame.take();
+        let frames = std::mem::take(&mut commands.frames_requested) > 0;
+        let smooth = std::mem::take(&mut commands.ui_smooth);
+        let paced = commands.pacing.take().is_some_and(|pacing| pacing != FramePacing::OnDemand);
+        let moves = crate::ui::motion::has_active_motion();
+        if frames || smooth || paced || moves || self.pumps_pending() { Some(Duration::ZERO) } else { timed }
     }
 
     pub(crate) fn clear_scale_sample(&mut self) {

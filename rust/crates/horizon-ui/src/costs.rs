@@ -7,9 +7,14 @@
 //!
 //! The rows of the runtime, which begin with a small letter, hold the calls of the controls in them. So `layout` of
 //! 3 ms beside a `measure` of 2 ms means that 1 ms went on the way through the tree.
+//!
+//! While it counts it also notes who asked for another frame, by the line in the code, until [`take_askers`] hands that
+//! over. A window at rest should have nobody there. `HORIZON_UI_COSTS=say` prints each of them at once, with the time, for a
+//! program that has a real window.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::panic::Location;
 use std::time::{Duration, Instant};
 
 /// Set to anything but `0` or nothing, the counting is on from the start.
@@ -59,9 +64,25 @@ struct Sum {
     quads: u64,
 }
 
+/// Who asked for another frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asker {
+    /// The file and the line that asked.
+    pub place: &'static Location<'static>,
+    pub times: u64,
+    /// The shortest wait that it asked for in seconds, 0 for the next frame.
+    pub soonest: f32,
+}
+
 thread_local! {
     static ON: Cell<Option<bool>> = const { Cell::new(None) };
     static SUMS: RefCell<HashMap<(&'static str, Work), Sum>> = RefCell::default();
+    static ASKERS: RefCell<HashMap<&'static Location<'static>, (u64, f32)>> = RefCell::default();
+}
+
+fn says() -> bool {
+    static SAYS: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    SAYS.get_or_init(|| std::env::var(ENVIRONMENT_VARIABLE).is_ok_and(|v| v.trim() == "say").then(Instant::now)).is_some()
 }
 
 /// Whether this thread counts.
@@ -92,6 +113,32 @@ pub fn take() -> Vec<Cost> {
         .collect();
     costs.sort_by(|a, b| b.time.cmp(&a.time).then(a.kind.cmp(b.kind)));
     costs
+}
+
+/// Notes that the caller wants another frame in so many seconds, if this thread counts.
+#[track_caller]
+pub fn asked(after: f32) {
+    if !is_on() {
+        return;
+    }
+    let place = Location::caller();
+    ASKERS.with_borrow_mut(|askers| {
+        let (times, soonest) = askers.entry(place).or_insert((0, f32::INFINITY));
+        *times += 1;
+        *soonest = soonest.min(after);
+    });
+    if says() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        eprintln!("[ui asks] {:.3} {place} in {after:.3} s", now.as_secs_f64());
+    }
+}
+
+/// Who asked for a frame since the last time, the most frequent first.
+pub fn take_askers() -> Vec<Asker> {
+    let askers = ASKERS.take().into_iter();
+    let mut askers: Vec<Asker> = askers.map(|(place, (times, soonest))| Asker { place, times, soonest }).collect();
+    askers.sort_by(|a, b| b.times.cmp(&a.times).then(a.place.cmp(b.place)));
+    askers
 }
 
 pub(crate) fn start() -> Option<Instant> {
@@ -168,5 +215,20 @@ mod tests {
         assert_eq!(of(Work::Tick).expect("it ticked").calls, 2);
         assert!(costs.iter().any(|c| c.kind == "draw" && c.calls == 2));
         assert!(take().is_empty(), "it was handed over");
+    }
+
+    #[test]
+    fn who_asks_for_a_frame_is_named_by_its_line() {
+        let mut ui = Ui::default();
+        set_on(true);
+        take_askers();
+        ui.request_redraw();
+        let line = line!() - 1;
+        set_on(false);
+        ui.request_redraw();
+        let askers = take_askers();
+        let own = askers.iter().find(|a| a.place.file().ends_with("costs.rs")).expect("the line above");
+        assert_eq!((own.place.line(), own.times, own.soonest), (line, 1, 0.0));
+        assert!(take_askers().is_empty());
     }
 }

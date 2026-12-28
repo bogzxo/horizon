@@ -260,9 +260,11 @@ impl Paint<'_> {
     /// Asks for another frame `seconds` from now, for work a paint started and will find
     /// finished later, such as a picture being decoded on a thread. It is what
     /// [`EventCtx::redraw_after`] does, for the one place that has no `EventCtx`.
+    #[track_caller]
     pub fn redraw_after(&self, seconds: f32) {
         if seconds.is_finite() {
             let seconds = seconds.max(0.0);
+            crate::costs::asked(seconds);
             PAINT_WAKE.set(Some(PAINT_WAKE.get().map_or(seconds, |at| at.min(seconds))));
         }
     }
@@ -398,20 +400,26 @@ impl EventCtx {
         self.capture = Some(false);
     }
 
+    #[track_caller]
     pub fn redraw(&mut self) {
+        crate::costs::asked(0.0);
         self.redraw = true;
     }
 
     /// Say that the widget's size or the place of its children changed in a way the runtime cannot see from what
     /// the widget reports (its `measure`, insets, offset and which children it shows are looked at after every
     /// call that asked for a redraw). The widget, and what its size comes from, is laid out again.
+    #[track_caller]
     pub fn relayout(&mut self) {
+        crate::costs::asked(0.0);
         self.relayout = true;
         self.redraw = true;
     }
 
     /// Ask the host for the next display-paced frame. Renew while motion is active.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        crate::costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -430,12 +438,14 @@ impl EventCtx {
         self.smooth
     }
 
+    #[track_caller]
     pub fn redraw_after(&mut self, seconds: f32) {
         let seconds = if seconds.is_finite() && seconds > 0.0 {
             seconds
         } else {
             0.0
         };
+        crate::costs::asked(seconds);
         self.redraw_after = Some(match self.redraw_after {
             Some(current) => current.min(seconds),
             None => seconds,
