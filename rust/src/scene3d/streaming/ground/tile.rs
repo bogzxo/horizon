@@ -60,6 +60,19 @@ fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
     (0..4).max_by_key(|&i| layers[i]).unwrap() as u8
 }
 
+// One density field for the layers of the forest. At the finest level a
+// sample spans eight metres, about a crown width. Interpolate even on the
+// fine mesh so a change of detail cannot move the edge of a clearing.
+fn stand_at(habitat: &[Vec2], stride: usize, x: usize, z: usize) -> u32 {
+    let column = (x / stride).min(15);
+    let row = (z / stride).min(15);
+    let i = row * 17 + column;
+    let corner = |j: usize| (habitat[j].x.clamp(0.0, 1.0) * 15.0).round();
+    let blend = |a: f32, b: f32, offset: usize| a + (b - a) * offset as f32 / stride as f32;
+    let line = |j| blend(corner(j), corner(j + 1), x - column * stride);
+    blend(line(i), line(i + 17), z - row * stride).round() as u32
+}
+
 impl Tile {
     /// A shore has 16 intervals per side even when its node covers several cells.
     pub fn shore(key: Node, template: usize, world: &World) -> Self {
@@ -151,6 +164,13 @@ impl Tile {
                     samples[i] = (samples[i] & 0xffff) | u32::from(paint[i][3]) << 16 | u32::from(cut) << 24;
                 }
             }
+            // Authored fields keep their full byte for blade height. In streamed
+            // fields its high nibble carries the same density as the ground.
+            for (i, sample) in samples[..n * n].iter_mut().enumerate() {
+                let cut = ((*sample >> 24) * 15 + 127) / 255;
+                let trees = stand_at(&habitat, stride, i % n, i / n);
+                *sample = (*sample & 0xffffff) | (cut << 24) | (trees << 28);
+            }
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
@@ -179,7 +199,15 @@ impl Tile {
 
     /// Mesh cooking is part of worker preparation. The cell cut already selects the LOD.
     pub(crate) fn cook(&self) -> Result<Arc<NaniteMesh>, nanite::CookError> {
-        let mesh = self.mesh();
+        let mut mesh = self.mesh();
+        // Only the streamed draw uses this encoding. Its ordinary XZ UVs
+        // are reconstructed from position by surface_of, including skirts.
+        let stride = (self.part.area().size().x as usize - 1) / 16;
+        for (uv, p) in mesh.uvs.iter_mut().zip(&mesh.positions) {
+            let at = ((Vec2::new(p.x, p.z) - self.key.min()) / self.part.cell()).as_uvec2();
+            let trees = stand_at(&self.habitat, stride, at.x as usize, at.y as usize);
+            *uv = Vec2::new(trees as f32 / 15.0, 0.0);
+        }
         let options = CookOptions { finest_only: true, sdf_resolution: 0, ..Default::default() };
         nanite::cook(&mesh, &options, &SerialJobs).map(Arc::new)
     }

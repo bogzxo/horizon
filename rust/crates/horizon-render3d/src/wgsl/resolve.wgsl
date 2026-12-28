@@ -188,6 +188,7 @@ struct Surface {
     uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, position_dx: vec3<f32>, position_dy: vec3<f32>,
     color: vec4<f32>,                 // vertex colour times the instance's tint
     material_slot: u32, instance: u32, cluster: u32,
+    stand: f32,                      // local stand density on streamed terrain
 }
 /// The direction in which the camera looks at a point.
 fn sight(at: vec3<f32>) -> vec3<f32> {
@@ -196,6 +197,25 @@ fn sight(at: vec3<f32>) -> vec3<f32> {
     return normalize(select(at, along, (view.flags & VIEW_ORTHO) != 0u));
 }
 const TRIAL_PLANT_SKY = 0.0;
+const TRIAL_CANOPY_LIGHT = 0u;
+
+// Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
+// For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
+// leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.
+const LEAF_TRANSMISSION = 0.053;
+const CLOSED_LAYERS = 4.55;
+
+fn stand_sky(density: f32) -> f32 {
+    if TRIAL_CANOPY_LIGHT == 0u || TRIAL_PLANT_SKY == 0.0 || density <= 0.0 { return 1.0; }
+    let layers = CLOSED_LAYERS * clamp(density, 0.0, 1.0);
+    return mix(1.0, exp(-layers * (1.0 - LEAF_TRANSMISSION)), TRIAL_PLANT_SKY);
+}
+
+// Alpha 255 is reserved for authored instances. Trees take 0..127,
+// the understory 128..254. RGB stays available for the placement tint.
+fn stand_density(alpha: u32) -> f32 {
+    return f32(alpha & 127u) / select(127.0, 126.0, alpha >= 128u);
+}
 
 // Only streamed plants reserve bit 10. During a cell exchange the high
 // half names the transition. Ordinary parts use the word as an index.
@@ -208,7 +228,7 @@ fn has_plant_sky(instance: u32) -> bool {
 fn plant_visibility(h: Hit, s: Surface) -> f32 {
     if TRIAL_PLANT_SKY == 0.0 || !has_plant_sky(h.instance) { return 1.0; }
     let open = clamp(s.color.a, 0.0, 1.0);
-    let density = f32(instances[h.instance].tint >> 24u) / 254.0;
+    let density = stand_density(instances[h.instance].tint >> 24u);
     let side = 1.0 - 0.85 * density * (1.0 - open);
     return mix(1.0, open * side, TRIAL_PLANT_SKY);
 }
@@ -220,8 +240,17 @@ fn surface_of(h: Hit) -> Surface {
     s.position_dx = h.world * l.ddx;
     s.position_dy = h.world * l.ddy;
     let v = h.vertices;
-    let uvs = mat3x2<f32>(uv_of(h.cluster, h.data, v.x), uv_of(h.cluster, h.data, v.y), uv_of(h.cluster, h.data, v.z));
-    s.uv = uvs * l.value;
+    var uvs = mat3x2<f32>(uv_of(h.cluster, h.data, v.x), uv_of(h.cluster, h.data, v.y), uv_of(h.cluster, h.data, v.z));
+    // Generated ground always maps metres in XZ. Restore its coordinates
+    // before taking either gradient, including the one for the tangent frame.
+    let tag = instances[h.instance].user;
+    if ((tag & 0xfffffffeu) == 2048u || (tag & 0xffff0800u) == 0x53540800u) &&
+        (instances[h.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        s.stand = (uvs * l.value).x;
+        uvs = mat3x2<f32>(h.world[0].xz, h.world[1].xz, h.world[2].xz);
+        s.uv = view.camera_pos.xz;
+    }
+    s.uv += uvs * l.value;
     s.uv_dx = uvs * l.ddx;
     s.uv_dy = uvs * l.ddy;
     let bricks = has_bricks(h.cluster);

@@ -181,16 +181,6 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     return Found(true, pixel, number, hit);
 }
 
-const TRIAL_CANOPY_LIGHT = 0u;
-
-// Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
-// Leaves transmitted 3.4 to 7.2% of PAR. The floor under dense stands received 1.3 to 1.4%.
-// For randomly overlapping leaves the mean over a Poisson count of layers is exp(-layers * (1 - T)).
-// A closed crown ends at 4.55 effective layers, since exp(-4.55 * (1 - 0.053)) = 0.01345.
-// Below it is air around the trunk. At an edge fewer layers cover the sides of the hemisphere.
-const LEAF_TRANSMISSION = 0.053;
-const CLOSED_LAYERS = 4.55;
-
 /// Writes the G-buffer.
 fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
     var light = g.emissive * view.glow.x;
@@ -329,10 +319,16 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let sky = plant_visibility(found.hit, s);
     // The ambient light passes through leaves. Geometric cover still determines the direct sun.
     var transmitted = sky;
-    if TRIAL_CANOPY_LIGHT != 0u && sky < 1.0 {
-        let density = f32(instances[found.hit.instance].tint >> 24u) / 254.0;
-        let layers = min(-log(max(sky, 1.0 / 255.0)), CLOSED_LAYERS * mix(0.55, 1.0, density));
-        transmitted = exp(-layers * (1.0 - LEAF_TRANSMISSION));
+    if TRIAL_CANOPY_LIGHT != 0u && has_plant_sky(found.hit.instance) {
+        let alpha = instances[found.hit.instance].tint >> 24u;
+        let density = stand_density(alpha);
+        if alpha >= 128u {
+            // Even the tips of a shrub lie below the neighbouring trees.
+            transmitted = min(sky, stand_sky(density));
+        } else if sky < 1.0 {
+            // A trunk has its own crown even on the edge of a stand.
+            transmitted = max(pow(sky, 1.0 - LEAF_TRANSMISSION), stand_sky(mix(0.55, 1.0, density)));
+        }
     }
     g.occlusion *= transmitted;
     // Standard materials have no clearcoat. Keep the shelter of a streamed

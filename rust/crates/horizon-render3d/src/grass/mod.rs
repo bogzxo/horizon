@@ -220,6 +220,10 @@ const MOST_KEPT: u32 = 1 << 19;
 /// What lies between two uniforms in a buffer.
 const APART: u64 = 256;
 const BENDS: [u32; 3] = [4, 2, 0];
+// Streamed fields grow four blades from one sampled root. The draw and
+// the compute pass count roots, and share their ground, shade and wind.
+const SHOOTS: u32 = 4;
+const MEADOW_BENDS: [u32; 3] = [2, 1, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
 /// Where the rings begin and end in which `cs_grass` looks for bundles, the nearest one first, in groups of 8 squares. The squares
@@ -257,10 +261,10 @@ impl Meadow {
     fn field(self, field: &GrassField) -> GrassField {
         let mut out = field.clone();
         if field.has_diagonals() {
-            out.blades *= self.blades;
+            out.blades *= self.blades * 0.53;
             // Keep a thick foot to the stand without widening every tip.
-            out.blade_width *= (0.72 / self.blades).sqrt();
-            out.full *= 0.62 + 0.15 * self.reach;
+            out.blade_width *= (1.04 / self.blades).sqrt();
+            out.full *= 0.84 + 0.12 * self.reach;
             out.reach *= self.reach;
         }
         out
@@ -402,10 +406,8 @@ impl GrassField {
     }
 
     // The streamed terrain already shades the grass between clumps.
-    // Only nearby blades need the extra pass for strands and root shade.
     fn ground_reach(&self, far_ground: f32) -> f32 {
-        let reach = tint_reach(far_ground);
-        if self.has_diagonals() { (22.0 / self.reach.max(22.0)).min(reach) } else { reach }
+        if self.has_diagonals() { 0.0 } else { tint_reach(far_ground) }
     }
 
     // Each scale gives way to the next over its last quarter. The camera
@@ -1027,8 +1029,10 @@ impl Kit {
         let module = gpu.device.create_shader_module(PASSES[PICK].module());
         let computes = || array_at_once(|at| compute_of(gpu, &module, &PASSES[[PICK, EARTHS][at]], &layouts[at]));
         let ([pick, earths], dry) = join(computes, || Brushes::new(gpu, &module, DRY));
-        let (corners, parts) = corners();
-        let args = nothing(&parts);
+        let mut corners = vec![];
+        let blades = blade_strips(&mut corners, BENDS, 1);
+        let shoots = blade_strips(&mut corners, MEADOW_BENDS, SHOOTS);
+        let args = [nothing(&blades), nothing(&shoots)];
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
         gpu.queue.write_buffer(&nothing, 0, bytemuck::cast_slice(&args));
         let details = uniform_buffer(gpu, "details and rings of grass", APART * RINGS.len() as u64);
@@ -1163,18 +1167,16 @@ fn nothing(parts: &[std::ops::Range<usize>; 3]) -> [[u32; 5]; 12] {
 
 /// The corners of the triangles of a bundle, and which of them belong to each detail. A blade is a strip, so most of its corners
 /// are in three triangles, and with these each is worked out once.
-fn corners() -> (Vec<u16>, [std::ops::Range<usize>; 3]) {
-    let mut corners = vec![];
-    let parts = BENDS.map(|bends| {
+fn blade_strips(corners: &mut Vec<u16>, bends: [u32; 3], shoots: u32) -> [std::ops::Range<usize>; 3] {
+    bends.map(|bends| {
         let from = corners.len();
         let triangles = bends * 2 + 1;
-        for blade in 0..BUNDLE {
+        for blade in 0..BUNDLE * shoots {
             let first = blade * (triangles + 2);
             corners.extend((0..triangles).flat_map(|at| [0, 1, 2].map(|corner| (first + at + corner) as u16)));
         }
         from..corners.len()
-    });
-    (corners, parts)
+    })
 }
 
 /// The samples of a field, and behind them what is under them.
@@ -1261,7 +1263,7 @@ impl Grass {
         }
         // Only the two closest passes need blades or a screen-space tint.
         let with_ground = |field: &GrassField| {
-            field.away(eye) < field.ground_reach(far_ground) * field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height
+            !field.has_diagonals() && field.away(eye) < tint_reach(far_ground) * field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height
         };
         let with_blades = |field: &GrassField| field.away(eye) < field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height;
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
@@ -1270,9 +1272,10 @@ impl Grass {
         let wet = weather.and_then(|_| self.wet.get(ctx.gpu, Brushes::wet)).filter(|_| weather.is_some_and(Weather3D::is_wet));
         let wet = wet.and_then(|brushes| Some((&*brushes, ctx.scene.cover.view()?)));
         let (brushes, map) = wet.map_or((&kit.dry, None), |(brushes, map)| (brushes, Some(map)));
-        let keeps = crate::trial::GRASS_KEPT.on();
+        let stores = |field: &GrassField| field.has_diagonals() || crate::trial::GRASS_KEPT.on();
+        let keeps = near.iter().any(|(_, field)| stores(field) && with_blades(field));
         if keeps {
-            let rooms = near.iter().filter(|(_, field)| with_blades(field)).map(|(_, field)| {
+            let rooms = near.iter().filter(|(_, field)| stores(field) && with_blades(field)).map(|(_, field)| {
                 let [.., all] = field.rooms(field.reach.min(MOST_REACH) * shorter(amount), amount);
                 all.saturating_mul(BUNDLE)
             });
@@ -1291,6 +1294,7 @@ impl Grass {
             ctx.encoder.clear_buffer(&pool.taken, 0, None);
         }
         for (at, field) in near.iter().copied() {
+            let pool = pool.filter(|_| stores(field));
             let (reach, wanted) = (field.reach.min(MOST_REACH) * shorter(amount), field.full * shorter(amount));
             let whole = field.rooms(reach, amount);
             // What has only the colour of its grass has no list of blades until somebody comes nearer, and then it keeps it.
@@ -1344,10 +1348,11 @@ impl Grass {
             if patch.groups.as_ref().is_none_or(|(old, _)| *old != made_for) {
                 patch.groups = Some((made_for, brushes.groups(ctx, patch, pool, kit.detail(), map)));
             }
-            let from = if pool.is_some() { DRAW_SIZE * 3 } else { 0 };
+            let base = if field.has_diagonals() { DRAW_SIZE * 12 } else { 0 };
+            let from = base + if pool.is_some() { DRAW_SIZE * 3 } else { 0 };
             ctx.encoder.copy_buffer_to_buffer(&kit.nothing, from, &patch.draws, 0, DRAW_SIZE * 3);
             if let Some(keep) = &patch.keep {
-                ctx.encoder.copy_buffer_to_buffer(&kit.nothing, DRAW_SIZE * 6, &keep.draws, 0, DRAW_SIZE * 6);
+                ctx.encoder.copy_buffer_to_buffer(&kit.nothing, base + DRAW_SIZE * 6, &keep.draws, 0, DRAW_SIZE * 6);
             }
         }
         let of_patch = |at: usize| patches[at].as_ref().and_then(|patch| Some((patch, &patch.groups.as_ref()?.1)));

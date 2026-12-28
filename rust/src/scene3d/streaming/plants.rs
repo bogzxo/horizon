@@ -404,7 +404,7 @@ impl Terrain {
                     rand() * std::f32::consts::TAU,
                     height / shrub.height,
                     Vec2::ZERO,
-                    super::visibility::tint(tint, sample.trees),
+                    super::visibility::undergrowth(tint, sample.trees),
                 ));
             }
         }

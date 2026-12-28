@@ -71,6 +71,8 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     for i in 0..17 * 17 {
         let j = (i / 17 * 65 + i % 17) * 4;
         assert_eq!(tufts.samples[i] >> 16, blades.samples[j] >> 16);
+        let trees = tile.habitat()[i].x.clamp(0.0, 1.0);
+        assert_eq!(tufts.samples[i] >> 28, (15.0 * trees).round() as u32);
         assert_eq!(colors[i][3], (tufts.samples[i] >> 16) as u8);
         let p = distant.positions[i].xz();
         let slope = source.sample(p).slope;
@@ -132,12 +134,12 @@ fn light_and_materials_agree_across_fine_and_coarse_edges() {
             let start = (i / 4).min(15);
             let step = if east { 17 } else { 1 };
             let packed = |tile: &Tile, i: usize| tile.grass.as_ref().unwrap().samples[i];
-            for shift in [16, 24] {
-                let channel = |tile: &Tile, i| ((packed(tile, i) >> shift) & 255u32) as f32;
+            for (shift, mask) in [(16, 255u32), (24, 15), (28, 15)] {
+                let channel = |tile: &Tile, i| ((packed(tile, i) >> shift) & mask) as f32;
                 let a = channel(&other, start * step);
                 let b = channel(&other, (start + 1) * step);
                 let expected = a + (b - a) * (i - start * 4) as f32 * 0.25;
-                assert!((channel(&tile, index) - expected).abs() < 1.0);
+                assert!((channel(&tile, index) - expected).abs() <= 1.0);
             }
             let a = coarse.normals[start * step];
             let b = coarse.normals[(start + 1) * step];
