@@ -49,17 +49,26 @@ impl Part {
         Self { area, cell, heights: values.into() }
     }
 
-    /// Interpolate the same diagonal used by the surface and the height field collider.
-    pub fn surface_at(&self, point: Vec2) -> Option<(f32, Vec2)> {
-        let p = point / self.cell - self.area.min.as_vec2();
-        let high = (self.area.size() - IVec2::ONE).as_vec2();
-        if !p.is_finite() || p.min_element() < 0.0 || p.cmpgt(high).any() || high.min_element() < 1.0 {
+    /// Row, column and local coordinates in a cell, including the far boundary.
+    pub fn cell_at(&self, point: Vec2) -> Option<(usize, usize, Vec2)> {
+        let p = point / self.cell;
+        let low = self.area.min.as_vec2();
+        let high = low + (self.area.size() - IVec2::ONE).as_vec2();
+        if !p.is_finite() || p.cmplt(low).any() || p.cmpgt(high).any() || high.cmple(low).any() {
             return None;
         }
+        // Subtracting a distant tile origin before taking the fraction loses
+        // precision near the world axes. Use the world cell for interpolation.
         let base = p.floor().min(high - 1.0);
-        let (x, z) = (base.x as usize, base.y as usize);
-        let corners = [self.at(z, x), self.at(z, x+1), self.at(z+1, x), self.at(z+1, x+1)];
-        let (height, slope) = crate::on_cell(corners, p - base);
+        let local = (base - low).as_uvec2();
+        Some((local.y as usize, local.x as usize, (point - base * self.cell) / self.cell))
+    }
+
+    /// Interpolate the same diagonal used by the surface and the height field collider.
+    pub fn surface_at(&self, point: Vec2) -> Option<(f32, Vec2)> {
+        let (z, x, f) = self.cell_at(point)?;
+        let corners = [self.at(z, x), self.at(z, x + 1), self.at(z + 1, x), self.at(z + 1, x + 1)];
+        let (height, slope) = crate::on_cell(corners, f);
         Some((height, slope / self.cell))
     }
 
