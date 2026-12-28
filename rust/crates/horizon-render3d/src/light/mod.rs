@@ -143,7 +143,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_REACH, HIDDEN, TILE_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_REACH, HIDDEN, CLOUDS, TILE_BITS],
         groups: BITS_GROUPS,
     },
     // This and the next one only run with `trial::SORT_TILES`.

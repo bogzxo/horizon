@@ -34,6 +34,17 @@ const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
+const TRIAL_SHARED_SUN = 0u;
+const TRIAL_CANOPY_LIGHT = 0u;
+const TRIAL_CLOUD_TILES = 0u;
+
+fn cloud_light_at(pixel: vec2<u32>, position: vec3<f32>, sun: vec3<f32>) -> f32 {
+    if TRIAL_CLOUD_TILES != 0u && froxel.light_count == 0u && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+        let word = textureLoad(shadow_bits, pixel, 0).y;
+        if (word & 0x10000u) != 0u { return unpack2x16float(word).x; }
+    }
+    return sun_past_clouds(position, sun);
+}
 /// The same for lamps, `leaf_lamps` there.
 const TRIAL_LEAF_LAMPS = 1u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -277,20 +288,40 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
         let shadows = (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW);
-        var open = 1.0;
-        if shadows { open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, to_sun.y); }
-        if open > 0.0 {
-            sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open * sun_past_clouds(p.position, to_sun);
-        }
-        // The other side of a leaf has a shadow of its own.
-        let behind = -dot(p.lit.normal, to_sun);
-        if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
-            var lit = 1.0;
-            if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
-                if TRIAL_LEAF_BITS != 0u { lit = open; }
-                else { lit = distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y); }
+        if TRIAL_SHARED_SUN != 0u {
+            // A facing surface reflects the sun. Only the opposite side of a
+            // leaf transmits it. Their cloud and distant shadow are the same.
+            let behind = -dot(p.lit.normal, to_sun);
+            let through = behind > 0.0 && any(p.through > vec3<f32>(0.0));
+            if behind < 0.0 || through {
+                var open = 1.0;
+                if shadows {
+                    var pages = sun_open(seen);
+                    if through && TRIAL_LEAF_BITS == 0u { pages = sun_behind(p, noise); }
+                    open = distant_sun(pages, p.position, view.camera_pos, p.crown, to_sun.y);
+                }
+                if open > 0.0 {
+                    var response = p.through / PI * behind;
+                    if !through { response = answer_to(p.lit, to_sun, spread); }
+                    sum += response * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
+                }
             }
-            if lit > 0.0 { sum += p.through / PI * behind * sky_light.sun * lit * sun_past_clouds(p.position, to_sun); }
+        } else {
+            var open = 1.0;
+            if shadows { open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, to_sun.y); }
+            if open > 0.0 {
+                sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
+            }
+            // The other side of a leaf has a shadow of its own.
+            let behind = -dot(p.lit.normal, to_sun);
+            if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
+                var lit = 1.0;
+                if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+                    if TRIAL_LEAF_BITS != 0u { lit = open; }
+                    else { lit = distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y); }
+                }
+                if lit > 0.0 { sum += p.through / PI * behind * sky_light.sun * lit * cloud_light_at(pixel, p.position, to_sun); }
+            }
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
@@ -358,6 +389,40 @@ fn reflected_at(place: vec2<f32>, roughness: f32, whole: vec4<f32>) -> vec4<f32>
     return mix(own, sum / many, smoothstep(DULL_FROM, DULL_TO, roughness));
 }
 
+// Estimate the light reflected by nearby surfaces above and below a patch of bark.
+// Weight samples by separation in camera space. Never borrow colour from the sky or a distant ridge.
+fn nearby_light(pixel: vec2<i32>, centre: f32) -> vec4<f32> {
+    if any(pixel < vec2<i32>(0)) || any(pixel >= vec2<i32>(view.viewport.xy)) { return vec4<f32>(0.0); }
+    let z = textureLoad(depth, pixel, 0);
+    let metres = abs(view.near / max(z, 1.0e-8) - centre);
+    let weight = 1.0 - smoothstep(1.0, 5.0, metres);
+    let roots = textureLoad(gb_color, pixel, 0).rgb;
+    let mask = (textureLoad(shadow_bits, pixel, 0).x >> LAMP_SUN) & 15u;
+    return vec4<f32>(roots * roots * weight, weight * 0.25 * f32(countOneBits(mask)));
+}
+
+fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
+    let pixel = vec2<i32>(place * view.viewport.xy);
+    let metres = view.near / max(textureLoad(depth, pixel, 0), 1.0e-8);
+    let reach = min(48.0, 0.7 * view.viewport.y / max(metres, 1.0));
+    let step_px = vec2<i32>(vec2<f32>(0.45, 1.0) * reach);
+    let upper = nearby_light(pixel - step_px, metres);
+    let lower = nearby_light(pixel + step_px, metres);
+    // Tint only the light that crossed a leaf. The rest came through gaps.
+    // As in shade.wgsl, T is 0.053 and open = exp(-layers * (1 - T)).
+    let crossed = 1.0 - pow(max(p.occlusion, 1.0e-4), 0.053 / (1.0 - 0.053));
+    let leaf = upper.rgb;
+    let colour = leaf / max(dot(leaf, LUMA), 1.0e-4);
+    let green = smoothstep(0.0, 0.04, leaf.g - max(leaf.r, leaf.b));
+    let tint = mix(vec3<f32>(1.0), min(colour, vec3<f32>(2.0)), green);
+    let sun = sky_light.sun * max(-environment.sun_direction.y, 0.0);
+    let through = mix(sky, (sky + sun) * tint, crossed);
+    // The ground fills more of the lower hemisphere as the normal tilts downwards.
+    let above = 0.5 + 0.5 * p.lit.normal.y;
+    let bounce = mix(lower.rgb * lower.a, upper.rgb * upper.a, above);
+    return through + sun * bounce * (1.0 - p.crown);
+}
+
 /// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
 fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
     let n = p.lit.normal;
@@ -385,6 +450,11 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
             sky_share = found.a;
         } else {
             arriving = sky_irradiance(sky_light, bent);
+            if TRIAL_CANOPY_LIGHT != 0u && p.crown < 1.0 && inputs.capture == 0u
+                && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+                let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
+                if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
+            }
             if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
         let way = reflect(-p.to_eye, n);
