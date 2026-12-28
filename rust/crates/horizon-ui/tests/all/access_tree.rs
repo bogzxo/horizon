@@ -164,3 +164,16 @@ fn a_page_of_settings_says_names_values_with_units_and_what_has_changed() {
     assert_eq!(node.find(Role::Status, "Saved in settings.json").map(|foot| foot.role), Some(Role::Status));
     assert!(node.find(Role::Button, "Open File").is_some() && node.find(Role::Heading, "Look").is_some());
 }
+
+#[test]
+fn a_row_at_the_edge_of_a_list_has_its_visible_bounds() {
+    let mut list = LineList::new("None");
+    list.set_lines((0..8).map(|i| ListLine { name: format!("row-{i}"), ..ListLine::default() }).collect());
+    // Tall enough for two full rows and the top sliver of the third.
+    let bounds = Rect::new(10.0, 20.0, 200.0, 62.0);
+    let node = list.access_node(bounds).expect("the list");
+    let third = node.find(Role::ListBoxOption, "row-2").expect("the edge row");
+    assert!(bounds.contains(third.bounds.center()), "visible center lies in the list: {:?}", third.bounds);
+    assert!(third.bounds.bottom() <= bounds.bottom() + 0.01);
+    assert_eq!(list.at(bounds, third.bounds.center()), Some(2));
+}
