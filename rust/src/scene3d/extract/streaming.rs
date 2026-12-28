@@ -617,6 +617,11 @@ impl Extractor3D {
                         (self.instances[i], triangles)
                     })
                     .collect();
+                if crate::render3d::trial::BRICK_COUNTS.on() {
+                    for (template, (model, _)) in models.iter().enumerate() {
+                        eprintln!("Brick template {template} {}", model.mesh);
+                    }
+                }
                 r.crowns = crown_table(config, &models);
                 r.loader = Some(Loader::start(config.source.clone(), move |cell| prepare(cell, &models)));
                 r.ground_runs = templates

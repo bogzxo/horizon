@@ -1,0 +1,140 @@
+//! Optional diagnostic for a single submitted view. Count a brick once
+//! even if several cells (or several pixels of one cell) won depth.
+//! This stalls the queue. Never use these frames for performance results.
+use super::*;
+
+const BINS: usize = 5;
+const MESHES: usize = 257;
+const STRIDE: usize = 8;
+const SOURCE: &str = r#"
+@group(0) @binding(0) var final_ids: texture_2d<u32>;
+@group(0) @binding(1) var<storage, read_write> wins: array<atomic<u32>>;
+@group(0) @binding(2) var<uniform> view: GpuView;
+@group(0) @binding(3) var<storage, read> counts: array<u32>;
+@group(0) @binding(4) var<storage, read_write> totals: array<atomic<u32>>;
+
+@compute @workgroup_size(8, 8)
+fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= textureDimensions(final_ids)) { return; }
+    let prim = textureLoad(final_ids, id.xy, 0).xy;
+    if prim.x > 0u && prim.x <= VISIBLE_CAP {
+        atomicOr(&wins[prim.x - 1u], 1u << (prim.y / 6u));
+    }
+}
+
+// Only visible cluster slots exist. Each brick has six primitive ids.
+// Size is the side of four full cells before leaf coverage and dilation.
+@compute @workgroup_size(64)
+fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = id.x;
+    if at >= min(counts[C_VISIBLE], VISIBLE_CAP) { return; }
+    let item = visible_clusters[at];
+    let h = headers[item.cluster];
+    let model = instances[item.instance];
+    let mask = atomicLoad(&wins[at]);
+    let surface = (model.user & 16384u) != 0u;
+    let mesh = select(min(model.mesh, 255u), 256u, surface);
+    let base = mesh * 40u;
+    let n = triangle_count(item.cluster);
+    if !has_bricks(item.cluster) {
+        atomicAdd(&totals[base + 32u], n);
+        atomicAdd(&totals[base + 33u], 1u);
+        if mask != 0u { atomicAdd(&totals[base + 34u], 1u); }
+        return;
+    }
+    let data = cluster_data(item.cluster);
+    let lattice = lattice_of(item.cluster, data);
+    let grid = heap_vec4(lattice);
+    let up = vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y);
+    let projected = 2.0 * grid.w * model.max_scale * length(up) * view.viewport.y;
+    let moving = sways(item.cluster, item.instance);
+    let all_hidden = mask == 0u;
+    for (var i = 0u; i < min(n / 6u, 16u); i++) {
+        let words = lattice + 4u + i * BRICK_WORDS;
+        let packed = geometry_heap[words + 2u];
+        let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u));
+        var center = grid.xyz + (place * 4.0 + 2.0) * grid.w;
+        if moving {
+            let word = wind_word(item.cluster, data, i * 4u);
+            let steps = sway_steps(word, item.instance, (h.layout_bits >> SWAY_SHIFT) & 31u, gust_of(item.instance, false), false);
+            center += vec3<f32>(steps) * heap_vec4(data).w;
+        }
+        let delta = to_world(model.world, center) - view.camera_pos;
+        let depth = (view.view_proj * vec4<f32>(delta, 1.0)).w;
+        let pixels = projected / max(view.near, depth);
+        let band = u32(pixels >= 1.0) + u32(pixels >= 2.0) + u32(pixels >= 4.0);
+        let row = base + 8u * band;
+        let won = u32((mask & (1u << i)) != 0u);
+        let root = u32(h.parent_error >= 1.0e29);
+        let cells = countOneBits(geometry_heap[words]) + countOneBits(geometry_heap[words + 1u]);
+        atomicAdd(&totals[row], 1u);
+        atomicAdd(&totals[row + 1u], won);
+        atomicAdd(&totals[row + 2u], root);
+        atomicAdd(&totals[row + 3u], root * won);
+        atomicAdd(&totals[row + 4u], cells);
+        atomicAdd(&totals[row + 5u], u32(all_hidden));
+        atomicAdd(&totals[row + 6u], u32(min(pixels, 64.0) * 8.0 + 0.5));
+        atomicAdd(&totals[row + 7u], u32(depth < 0.0));
+    }
+}
+"#;
+
+pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, frame: u32) {
+    use crate::shaders::{GUSTS, WIND};
+    let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("brick visibility"),
+        source: wgpu::ShaderSource::Wgsl([COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOURCE].join("\n").into()),
+    });
+    let pipeline = |entry| gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
+        compilation_options: Default::default(), cache: None,
+    });
+    let mark = pipeline("mark");
+    let measure = pipeline("measure");
+    let bytes = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
+    let wins = storage_buffer(gpu, "brick masks", u64::from(VISIBLE_CAP) * 4);
+    let totals = storage_buffer(gpu, "brick counts", bytes);
+    let copy = Late::new(gpu, "brick readback", bytes);
+    let group = |p: &wgpu::ComputePipeline, i, entries: &[wgpu::BindGroupEntry<'_>]| {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("brick counts"), layout: &p.get_bind_group_layout(i), entries,
+        })
+    };
+    let mark_inputs = group(&mark, 0, &[
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
+        wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+    ]);
+    let inputs = group(&measure, 0, &[
+        wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 2, resource: targets.uniform.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 3, resource: scene.counters.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
+    ]);
+    let geometry = group(&measure, 1, &geometry_entries(scene));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.clear_buffer(&wins, 0, None);
+    encoder.clear_buffer(&totals, 0, None);
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&mark);
+        pass.set_bind_group(0, &mark_inputs, &[]);
+        pass.dispatch_workgroups(targets.size[0].div_ceil(8), targets.size[1].div_ceil(8), 1);
+        pass.set_pipeline(&measure);
+        pass.set_bind_group(0, &inputs, &[]);
+        pass.set_bind_group(1, &geometry, &[]);
+        pass.dispatch_workgroups(VISIBLE_CAP.div_ceil(64), 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&totals, 0, &copy.buffer, 0, bytes);
+    gpu.queue.submit([encoder.finish()]);
+    copy.state.store(Late::RECORDED, Ordering::Release);
+    copy.map();
+    if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
+    let _ = copy.take(|data| {
+        for (i, row) in bytemuck::cast_slice::<_, u32>(data).chunks_exact(STRIDE).enumerate() {
+            if row[0] != 0 {
+                eprintln!("Brick counts {frame} {} {} {row:?}", i / BINS, i % BINS);
+            }
+        }
+    });
+}
+

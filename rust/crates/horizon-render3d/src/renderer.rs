@@ -7,6 +7,9 @@
 //! `RenderWorld3D::moved` has changed among the instances, the same number means nothing has, and a gap
 //! means everything may have. A world with epoch 0 was made by hand and is uploaded whole.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod brick_counts;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -344,6 +347,13 @@ impl Render3D {
         let Some((scene, passes)) = &mut self.scene else { return };
         self.frame = self.frame.wrapping_add(1).max(1);
         // The commands of the last frame are submitted.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let [state] = self.views.as_slice() {
+            let period = crate::trial::BRICK_COUNTS.get() as u32;
+            if period > 0 && state.age > 0 && state.age % period == 0 {
+                brick_counts::report(&self.gpu, scene, &state.resources, self.frame - 1);
+            }
+        }
         self.gpu.inputs.free();
         self.views.truncate(world.views.len());
         self.uploads.lights(&self.gpu, scene, world);
