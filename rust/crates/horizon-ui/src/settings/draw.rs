@@ -262,9 +262,19 @@ impl SettingsPage {
         items.iter().map(place).collect()
     }
 
+    /// How high the list down the left is, where [`Self::nav_rects`] ends. Every tick and event asks for it, so it only counts the items.
     pub(super) fn nav_total(&self) -> f32 {
-        let from = Rect::new(0.0, self.nav_scroll, 0.0, 0.0);
-        self.nav_rects(from, &self.nav_items()).last().map_or(0.0, |last| last.bottom())
+        let general = self.texts.general.as_str();
+        let common = usize::from(self.common.iter().any(|key| self.index_of(key).is_some()));
+        let (mut parts, mut before) = (0, None);
+        for group in &self.sections {
+            let part = part_name(group, general);
+            parts += usize::from(before != Some(part));
+            before = Some(part);
+        }
+        let is_link = |entry: &&Entry| matches!(entry, Entry::Heading(group) if !self.collapsed_parts.contains(part_name(group, general)));
+        let links = self.entries.iter().filter(is_link).count();
+        (common + parts + links) as f32 * self.nav_item_height() + parts as f32 * space::INNER * self.zoom
     }
 
     fn button_width(&self, label: &str, font: &Font) -> f32 {
@@ -1830,5 +1840,35 @@ impl SettingsPage {
             );
             y += line;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::MemorySource;
+
+    #[test]
+    fn the_height_of_the_list_is_where_its_last_item_ends() {
+        let groups = ["", "Look · Text", "Look · Color", "Files", "Look · Motion", "Tests"];
+        let setting = |at: usize| UiSetting::new(format!("setting{at}"), format!("Shown {at}"), SettingKind::Flag, "What it changes.").group(groups[at % groups.len()]);
+        let mut page = SettingsPage::new().with_source(MemorySource::new("test", (0..24).map(setting).collect(), Vec::new()));
+        let mut heights = Vec::new();
+        let mut look = |page: &mut SettingsPage| {
+            page.rebuild();
+            let ends = page.nav_rects(Rect::new(0.0, page.nav_scroll, 0.0, 0.0), &page.nav_items()).last().map_or(0.0, |last| last.bottom());
+            assert!((page.nav_total() - ends).abs() < 0.01, "{} and {ends}", page.nav_total());
+            heights.push(ends);
+        };
+        look(&mut page);
+        page.toggle_part("Look");
+        look(&mut page);
+        page.common = vec!["setting3".to_owned()];
+        look(&mut page);
+        page.set_search("Shown 9");
+        look(&mut page);
+        page.set_search("nothing has this name");
+        look(&mut page);
+        assert!(heights.windows(2).all(|two| two[0] != two[1]), "{heights:?}");
     }
 }

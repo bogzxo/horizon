@@ -580,11 +580,13 @@ pub fn trim_number(number: f32, places: usize) -> String {
 
 /// The part a section is in, what its name says before the dot ("Editor" of "Editor · Text"), `general` for none.
 pub fn part_of(group: &str, general: &str) -> String {
+    part_name(group, general).to_owned()
+}
+
+/// The same without a copy of the name.
+pub(super) fn part_name<'a>(group: &'a str, general: &'a str) -> &'a str {
     let named = if group.is_empty() { general } else { group };
-    match named.find(" · ") {
-        Some(dot) => named[..dot].to_owned(),
-        None => named.to_owned(),
-    }
+    named.split_once(" · ").map_or(named, |(part, _)| part)
 }
 
 /// Whether a section is in a part, its name the part's with " · " after it, or the part's name alone.

@@ -195,6 +195,14 @@ fn a_hundred_thousand_cards_cost_what_a_screen_of_them_costs() {
         shown.ui.draw(&mut Canvas::new(), 1.0);
         // The first time it still has to show what the test took out of the model.
         assert!(by == 0.0 || !draws, "the pointer is on the card that it was on, asked by {who:?}");
+        // The scroll bar that came with the pointer fades in to its end first.
+        let rests = (0..60).any(|_| {
+            shown.ui.update(&shown.input, ROOM, 1.0 / 60.0);
+            let rests = !shown.ui.needs_redraw();
+            shown.ui.draw(&mut Canvas::new(), 1.0);
+            rests
+        });
+        assert!(rests, "the view still asks for frames after a second");
     }
 }
 
