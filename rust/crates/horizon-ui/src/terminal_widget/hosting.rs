@@ -172,17 +172,24 @@ impl TerminalWidget {
         })
     }
 
+    /// Colors a cell by the rules for what programs write. A palette is chosen for its ground, and still has reds and blues
+    /// that are too dark on it.
     pub(super) fn apply_output_code(
+        &self,
         face: &mut Face,
         code: u8,
         cell: &TermCell,
+        ground: Color,
         palette: &TerminalPalette,
     ) {
         let default = cell.style.fg == TermColor::Default;
         face.ink = match plain_output_ink(code, default && !cell.style.has(TermAttrs::INVERSE)) {
             OutputInk::Keep => face.ink,
-            OutputInk::Ansi(i) => palette.ansi[i as usize],
-            OutputInk::Dim => towards(face.ink, palette.background, DIM_MIX),
+            OutputInk::Ansi(i) => self.readable(palette.ansi[i as usize], ground, READABLE_CONTRAST),
+            OutputInk::Dim => {
+                let dim = towards(face.ink, palette.background, DIM_MIX);
+                self.readable(dim, ground, DIM_CONTRAST)
+            }
         };
         if default && code & UNDERLINE != 0 && face.underline == UnderlineKind::None {
             face.underline = UnderlineKind::Single;

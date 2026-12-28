@@ -2928,13 +2928,20 @@ impl TerminalWidget {
             if let Some(&code) = codes.get(column)
                 && code != 0
             {
-                Self::apply_output_code(&mut face, code, cell, palette);
+                let (_, ground) = self.colors(&cell.style, palette, reverse);
+                self.apply_output_code(&mut face, code, cell, ground, palette);
             }
             return face;
         }
         let plain =
             matches!(cell.style.fg, TermColor::Default) && !cell.style.has(TermAttrs::INVERSE);
-        face.ink = Self::line_ink(kind, plain, face.ink, palette);
+        let is_dim = matches!(kind, LineKind::Comment | LineKind::OpenString);
+        let (_, ground) = self.colors(&cell.style, palette, reverse);
+        face.ink = self.readable(
+            Self::line_ink(kind, plain, face.ink, palette),
+            ground,
+            if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST },
+        );
         if matches!(kind, LineKind::Path | LineKind::Folder) {
             face.underline = UnderlineKind::Single;
             face.underline_color = if kind == LineKind::Folder {
