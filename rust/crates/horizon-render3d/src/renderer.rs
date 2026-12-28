@@ -370,7 +370,7 @@ impl Render3D {
             && world.views[0].settings.occlusion_culling && !world.views[0].freeze_culling
             && crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on();
         if retry {
-            let start = u64::from(VISIBLE_CAP * 4 + VISIBLE_CAP / 8) * 4;
+            let start = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
             let bytes = start + u64::from(VISIBLE_CAP) * 16;
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);

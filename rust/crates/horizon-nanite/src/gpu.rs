@@ -299,6 +299,10 @@ pub const MAX_TRIANGLES: u32 = 124;
 pub const QUEUE_CAP: u32 = 262_144;
 pub const CLUSTER_CAP: u32 = 1_048_576;
 pub const VISIBLE_CAP: u32 = 524_288;
+/// Word offset of the per-cluster masks after the raster lists and history bits.
+pub const BRICK_MASKS: u32 = VISIBLE_CAP * 3 + VISIBLE_CAP / 8;
+/// Word offset of the optional previous-frame brick records.
+pub const BRICK_RECORDS: u32 = BRICK_MASKS + VISIBLE_CAP;
 pub const REQUEST_CAP: u32 = 1_024;
 
 /// Slots of the `counters` buffer, which is 64 words.

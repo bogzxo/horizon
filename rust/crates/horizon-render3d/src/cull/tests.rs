@@ -601,7 +601,9 @@ fn a_wrong_last_hzb_hides_nothing() {
 #[test]
 #[ignore = "needs a GPU"]
 fn plant_history_survives_a_cut_and_a_replaced_instance() {
+    let previous = crate::trial::PLANT_HISTORY.get();
     for device in no_features() {
+        crate::trial::PLANT_HISTORY.set(1.0);
         let mut rig = room_rig(device, 600);
         for instance in &mut rig.world.instances {
             instance.user = 1 << 12;
@@ -633,6 +635,7 @@ fn plant_history_survives_a_cut_and_a_replaced_instance() {
         }
         assert!(delayed > 0);
     }
+    crate::trial::PLANT_HISTORY.set(previous);
 }
 
 /// What stands between the camera and a room goes away from one frame to the next.

@@ -225,7 +225,7 @@ impl SceneResources {
             work_queue: sized("work queue", QUEUE_CAP * 4, item),
             cluster_queue: sized("cluster queue", CLUSTER_CAP * 2, item),
             visible_clusters: sized("visible clusters", VISIBLE_CAP, size_of::<GpuVisibleCluster>()),
-            raster_list: sized("raster list", VISIBLE_CAP * 4 + VISIBLE_CAP / 8, 4),
+            raster_list: sized("raster list", horizon_nanite::gpu::BRICK_RECORDS, 4),
             counters: sized("counters", COUNTER_WORDS, 4),
             requests: sized("page requests", REQUEST_CAP, 8),
             node_args: ["even node args", "odd node args"].map(|l| args_buffer(gpu, l, u64::from(NODE_ARGS) * 16)),
