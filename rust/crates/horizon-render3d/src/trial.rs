@@ -235,6 +235,48 @@ pub static SUN_DRIFT: Switch = Switch::new(
     1.0,
     "TRIAL_SUN_DRIFT",
 );
+pub static FOREST_SUN: Switch = Switch::new(
+    "forest_sun",
+    "Streamed daylight up to quality. Use one set of sun bits for reflection and leaf transmission",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_FOREST_SUN",
+);
+pub static FOREST_TILES: Switch = Switch::new(
+    "forest_tiles",
+    "Streamed daylight up to quality. Skip the filter in unanimous tiles with a full search at 1 or one search tap and the centre at 2",
+    [0.0, 2.0, 1.0],
+    2.0,
+    "TRIAL_FOREST_TILES",
+);
+pub static FOREST_BITS: Switch = Switch::new(
+    "forest_bits",
+    "Streamed daylight without lamps up to quality. Count the sun samples directly without preparing lamp masks",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_FOREST_BITS",
+);
+pub static SUN_STRIPS: Switch = Switch::new(
+    "sun_strips",
+    "Cull sun casters against the rows and columns drawn this frame. 0 scans the old per-level masks",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static SUN_PAGES: Switch = Switch::new(
+    "sun_pages",
+    "Steady shadow page limit in streamed views up to quality. 0 keeps the preset budget",
+    [0.0, 256.0, 1.0],
+    24.0,
+    "",
+);
+pub static SUN_WORK: Switch = Switch::new(
+    "sun_work",
+    "Cluster and page pairs per streamed frame up to quality. 0 keeps the preset work estimate",
+    [0.0, 12000.0, 100.0],
+    1200.0,
+    "",
+);
 pub static WHOLE_SHADOWS: Switch = Switch::new(
     "whole_shadows",
     "Only to compare with. 1 draws all shadows in each frame without a limit, 0 as the quality says",
@@ -1058,6 +1100,41 @@ pub static DAYLIGHT_STOPS: Switch = Switch::new(
     "TRIAL_DAYLIGHT_STOPS",
 );
 
+pub static PLANT_TILES: Switch = Switch::new(
+    "plant_tiles",
+    "1 shades bark and leaves in a single tile pass, 0 visits mixed tiles twice",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_PLANT_TILES",
+);
+pub static WIND_MOTION: Switch = Switch::new(
+    "wind_motion",
+    "1 shares the wind displacement of a brick across its corners and reprojects its visible depth",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_WIND_MOTION",
+);
+pub static LAYER_READS: Switch = Switch::new(
+    "layer_reads",
+    "1 drops negligible terrain layers and fades detail normals before their texture becomes unresolved",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_LAYER_READS",
+);
+pub static GRASS_PIXELS: Switch = Switch::new(
+    "grass_pixels",
+    "1 thins streamed roots as their blades fall below a pixel and widens the remaining strips",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_GRASS_PIXELS",
+);
+pub static CUTOUT_PX: Switch = Switch::new(
+    "cutout_px",
+    "Largest masked plant cluster in pixels for the software alpha test. 0 keeps these clusters on hardware",
+    [0.0, 128.0, 1.0],
+    48.0,
+    "TRIAL_CUTOUT_PX",
+);
 pub static DISTANT_GRASS: Switch = Switch::new(
     "distant_grass",
     "Streamed meadows. 0 keeps blades and ground layers, 1 also draws distant tufts and shades the grass between them",
@@ -1122,13 +1199,19 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 150] = [
+pub static ALL: [&Switch; 161] = [
     &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
+    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
+    &PLANT_TILES,
+    &WIND_MOTION,
+    &LAYER_READS,
+    &GRASS_PIXELS,
+    &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
@@ -1448,6 +1531,27 @@ mod tests {
             assert_eq!(value("", true, false), 0.0);
             assert_eq!(value("canopy_light=0", true, true), 0.0);
             assert_eq!(value("canopy_light=1", true, false), 1.0);
+        }
+    }
+
+    #[test]
+    fn cutouts_can_return_to_hardware_without_changing_the_other_bins() {
+        let index = ALL.iter().position(|s| s.name == CUTOUT_PX.name).unwrap();
+        let mut off = with_defaults("cutout_px=0", false, true, true).unwrap();
+        assert_eq!(off[index], 0.0);
+        off[index] = 48.0;
+        assert_eq!(off, with_defaults("", false, true, true).unwrap());
+    }
+
+    #[test]
+    fn material_controls_can_be_measured_independently() {
+        let usual = with_defaults("", false, true, true).unwrap();
+        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &GRASS_PIXELS] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            let mut control = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
+            assert_eq!(control[index], 0.0);
+            control[index] = 1.0;
+            assert_eq!(control, usual);
         }
     }
 

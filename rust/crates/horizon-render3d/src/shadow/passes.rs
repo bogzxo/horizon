@@ -35,7 +35,7 @@ const fn shadows(stages: ShaderStages) -> BindGroupLayoutEntry {
     uniform::<Shadows>(1, stages)
 }
 const fn draw_mask(stages: ShaderStages) -> BindGroupLayoutEntry {
-    uniform::<[u32; 3 * super::MASK_WORDS as usize]>(3, stages)
+    uniform::<[u32; super::DRAW_WORDS as usize]>(3, stages)
 }
 const PLAIN: &[BindGroupLayoutEntry] = &[page_views(C), shadows(C)];
 const CULL_VIEW: &[BindGroupLayoutEntry] =

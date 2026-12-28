@@ -27,6 +27,7 @@ fn look_through(aim: u32) {
     view.viewport = vec4<f32>(side, side, 1.0 / side, 1.0 / side);
     view.detail.z = select(0.0, SWAY_REACH, (shadows.flags & FLAG_PLANTS) != 0u);
     view.flags = select(VIEW_ORTHO, 0u, local);
+    if !local && (shadows.flags & FLAG_STRIPS) != 0u { view.flags |= VIEW_SUN_STRIPS; }
     // Cameras put their stamps into the same table. With numbers that lag behind theirs, a page that a camera has asked for
     // before could not be asked for here, and pages that only shadows use would look as if nobody did.
     view.frame = shadows.stamp;
@@ -50,6 +51,7 @@ fn occluded(box: ScreenBox) -> bool {
     let found = touched(which, box.lo, box.hi);
     if !found.any { return true; }
     let mask = select(DRAWN_STILL, DRAWN_ANY, mover != 0u);
+    if (view.flags & VIEW_SUN_STRIPS) != 0u { return !meets_strip(which, mask, found); }
     for (var row = found.lo.y; row <= found.hi.y; row++) {
         let bits = row_bits(which, row, found.lo.x, found.hi.x);
         if (draw_mask[mask + bits.x / 4u][bits.x % 4u] & bits.y) != 0u { return false; }

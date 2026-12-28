@@ -19,6 +19,7 @@ const MATERIAL_VERTEX_MASK = 8u;
 /// A layer with less of the mask than this isn't there.
 const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
+const TRIAL_LAYER_READS = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
 
@@ -179,14 +180,21 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     var orm: array<vec4<f32>, 4>;
     var moves: array<Moves, 4>;
     let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
+    // A painted height can still bring a thin layer to the surface
+    // nearby. At a distance its mask dominates the filtered height.
+    // Up to four layers read two ORM samples each. Only the two
+    // winners read colour and normals, on at most three axes per map.
+    let trim = terrain && TRIAL_LAYER_READS != 0u;
+    let far_layer = select(0.0, smoothstep(0.027, 0.24, pixel), trim);
+    let trace = TRACE + 0.026 * far_layer;
     var stand = vec3<f32>(0.0);
     let grass = terrain && TRIAL_DISTANT_GRASS != 0u;
-    if grass && share.x > TRACE {
+    if grass && share.x > trace {
         stand = meadow_relief(place, pixel);
     }
     var score = vec4<f32>(-8.0);
     for (var i = 0u; i < 4u; i++) {
-        if share[i] <= TRACE { continue; }
+        if share[i] <= trace { continue; }
         if numbers[i] < 0.0 {
             orm[i] = PLAIN;
             score[i] = share[i] + 0.5;
@@ -222,7 +230,9 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     for (var i = 1u; i < 4u; i++) { if part[i] > part[first] { first = i; } }
     var second = select(0u, 1u, first == 0u);
     for (var i = 0u; i < 4u; i++) { if i != first && part[i] > part[second] { second = i; } }
-    let much = part[second] / max(part[first] + part[second], 1e-6);
+    let fraction = part[second] / max(part[first] + part[second], 1e-6);
+    // Keep the sum of the two weights at one across the cutoff.
+    let much = select(fraction, fraction * smoothstep(0.01, 0.035, fraction), trim);
     var order = array<u32, 2>(first, second);
     var amount = array<f32, 2>(1.0 - much, much);
 
@@ -245,13 +255,23 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let layer = materials[u32(numbers[part_of])];
         let m = mapping_of(layer, s);
         let way = moves[part_of];
+        // A whole repeat of detail across a few pixels is already
+        // represented by the roughness in the ORM mip. Preserve the
+        // world-space normal of the ridge and its broad fractures.
+        let repeat = pixel * min(abs(m.scale.x), abs(m.scale.y));
+        let detail = select(1.0, 1.0 - smoothstep(0.052, 0.18, repeat), trim);
         var painted = vec3<f32>(0.0);
         for (var k = 0u; k < 2u; k++) {
             let of_it = select(1.0 - way.much, way.much, k == 1u);
             if of_it <= 0.01 { continue; }
             let there = moved(s, select(way.first, way.second, k == 1u));
             painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
-            normal += a * of_it * mapped_normal(layer, m, there);
+            var facing = s.normal;
+            if detail > 0.0 {
+                let mapped = mapped_normal(layer, m, there);
+                facing = mix(s.normal, mapped, detail);
+            }
+            normal += a * of_it * facing;
         }
         var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
         if terrain && part_of == 3u {

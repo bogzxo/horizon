@@ -194,7 +194,7 @@ fn cs_sort_tiles(@builtin(global_invocation_id) id: vec3<u32>) {
         let sun = environment.sun_direction;
         let turned = dot(min(all.normal_lo * sun, all.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
-        if turned < TRIAL_TILE_AWAY + 1.0e-3 || (TRIAL_LEAF_BITS != 0u && leaf) { kind = WORK_SUN; }
+        if turned < TRIAL_TILE_AWAY + 1.0e-3 || ((TRIAL_LEAF_BITS != 0u || forest_sun()) && leaf) { kind = WORK_SUN; }
     }
     let record = record_at(id.xy);
     var taken = vec2<u32>(0u);

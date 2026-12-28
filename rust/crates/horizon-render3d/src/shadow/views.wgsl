@@ -44,7 +44,7 @@ struct Shadows {
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     near_at: vec2<u32>,               // the first group of cs_mark_near
     moving_coarser: f32,              // levels that lamps on their way are drawn coarser
-    pad: u32,
+    fixed_budget: u32,
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
@@ -57,9 +57,10 @@ struct Shadows {
 @group(0) @binding(1) var<uniform> shadows: Shadows;
 /// Three masks with a bit a page: those drawn in this frame, those that want what is still, and those that want it in
 /// the atlas under the movers.
-@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2160>;
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2171>;
 const DRAWN_ANY = 0u; const DRAWN_STILL = 720u; const DRAWN_UNDER = 1440u;
 
+const FLAG_STRIPS = 128u;
 const FLAG_SUN = 1u;
 /// What is new in this frame counts as a mover from the start.
 const FLAG_NEW_MOVE = 2u;
@@ -170,6 +171,25 @@ fn touched(aim: u32, lo: vec2<f32>, hi: vec2<f32>) -> Touched {
     let last = vec2<f32>(side - 1.0);
     return Touched(vec2<u32>(clamp(lo - 1.0, vec2<f32>(0.0), last)) / PAGE, vec2<u32>(clamp(hi + 1.0, vec2<f32>(0.0), last)) / PAGE, true);
 }
+/// Active rows and columns reject whole groups, instances and nodes before visiting any page.
+fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
+    let axes = draw_mask[2160u + aim];
+    let span = (vec2<u32>(0xffffffffu) >> (vec2<u32>(31u) - (found.hi - found.lo))) << found.lo;
+    let active_axes = select(axes.xy, axes.zw, mask == DRAWN_STILL) & span;
+    if any(active_axes == vec2<u32>(0u)) { return false; }
+    // The two projections can overlap the box at different pages. Test exact rows as well.
+    let wrap = page_views[aim].wrap;
+    let columns = (active_axes.x << wrap.x) | (active_axes.x >> ((32u - wrap.x) & 31u));
+    let start = page_views[aim].base / 32u;
+    var rows = active_axes.y;
+    while rows != 0u {
+        let word = start + ((firstTrailingBit(rows) + wrap.y) & 31u);
+        if (draw_mask[mask + word / 4u][word % 4u] & columns) != 0u { return true; }
+        rows &= rows - 1u;
+    }
+    return false;
+}
+
 fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
 
 /// Pages with half the texels each way are drawn from geometry with twice the error.

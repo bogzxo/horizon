@@ -90,6 +90,83 @@ fn settings_are_followed_as_far_as_the_card_can() {
     assert_eq!(choose(&ALL, None, None, None, [16_384, 8_192]), (VertexPulling, Off, 0.0));
 }
 
+#[test]
+fn cutout_slots_keep_the_alpha_test_at_full_precision() {
+    let m = GpuMaterial {
+        uv_scale: [1.25, 0.1739], base_color: [0.7, 0.4, 0.3, 0.501], alpha_cutoff: 0.5001,
+        base_color_map: 0x8802, flags: MATERIAL_TWO_SIDED, shader_class: CLASS_FOLIAGE, ..Default::default()
+    };
+    let [x, y, alpha, cutoff, map, flags, class, _] = cutout_slot(&m);
+    assert_eq!([x, y, alpha, cutoff].map(f32::from_bits), [1.25, 0.1739, 0.501, 0.5001]);
+    assert_eq!([map, flags, class], [0x8802, MATERIAL_TWO_SIDED, CLASS_FOLIAGE]);
+    assert_eq!(size_of::<[[u32; 8]; SLOTS]>(), 65536);
+}
+
+/// Fronts, backs and mirrored leaves in both occlusion passes. Check every
+/// hole as well as the total leaf area, including a one-sided card, a map
+/// still on the way, glass and a card below cutoff even at full texture alpha.
+#[test]
+#[ignore = "needs a GPU"]
+fn cutout_leaves_keep_the_hardware_mask() {
+    use crate::material::textures::{MapArrays, MapKind, map_handle};
+    use crate::{CookedTexture, TextureFormat3D, TexturePart};
+
+    Bench::each("cutout_leaves_keep_the_hardware_mask", |mut bench| {
+        let handle = map_handle(512, MapKind::Color, 3);
+        let mut maps = MapArrays::new(&bench.rig.gpu);
+        let mips = (0..=9).map(|level| {
+            let side = 512u32 >> level;
+            let step = (side / 8).max(1);
+            (0..side * side).flat_map(|i| {
+                let solid = ((i % side) / step + (i / side) / step) % 2 == 0;
+                [255, 255, 255, if solid { 255 } else { 0 }]
+            }).collect()
+        }).collect();
+        let texture = CookedTexture { format: TextureFormat3D::Rgba8, size: 512, mips };
+        assert!(maps.upload(&bench.rig.gpu, &[TexturePart::whole(handle, texture.into())]).is_empty());
+        maps.ease(&bench.rig.gpu, &[]);
+        let mut shape = Shape::square();
+        shape.uvs = shape.vertices.iter().map(|v| v.truncate() * 0.5 + glam::Vec2::splat(0.5)).collect();
+        let mut scene = Scene::new(&[shape]);
+        let leaf = GpuMaterial {
+            flags: MATERIAL_TWO_SIDED, base_color_map: handle.into(), alpha_cutoff: 0.5, ..Default::default()
+        };
+        scene.materials = vec![
+            leaf, GpuMaterial { uv_scale: [0.5, 0.25], ..leaf }, GpuMaterial { flags: 0, ..leaf },
+            GpuMaterial { base_color_map: (handle + 1).into(), ..leaf },
+            GpuMaterial { shader_class: CLASS_GLASS, ..leaf }, GpuMaterial { base_color: [0.4; 4], ..leaf },
+        ];
+        scene.instance_materials = (0..6).collect();
+        for i in 0..12 {
+            let turn = if i < 6 { Quat::IDENTITY } else { Quat::from_rotation_y(std::f32::consts::PI) };
+            let scale = if i % 2 == 0 { Vec3::ONE } else { Vec3::new(-1.0, 1.0, 1.0) };
+            let place = Vec3::new(2.0 * (i % 6) as f32 - 5.0, 2.0 * (i / 6) as f32 - 1.0, -3.0);
+            let id = scene.place(place, turn, scale);
+            scene.instances[id as usize].material_base = i % 6;
+            scene.instances[id as usize].flags |= INSTANCE_FORCE_MASKED | INSTANCE_LEAVES;
+            scene.show(BIN_MASKED, id, 0);
+        }
+        scene.first[BIN_MASKED as usize] = 6;
+        let camera = Camera { projection: Projection3D::Orthographic { height: 4.0 }, ..Default::default() };
+        let view = View3D { camera, extent: [192, 64], ..Default::default() };
+        let lists = Lists::hardware(scene);
+        let mut reference = bench.load(&lists, HardwareRaster::VertexPulling);
+        reference.resources.material_maps = maps.maps().clone();
+        let expected = bench.draw(&mut reference, &view, SoftwareRaster::Off);
+        // Five half-covered and two fully covered cards, each 32 by 32.
+        assert_eq!(expected.covered(), 5 * 512 + 2 * 1024);
+        let mut tested = bench.load(&lists.pick_from(BIN_MASKED, |_, _| true), HardwareRaster::VertexPulling);
+        tested.resources.material_maps = maps.maps().clone();
+        for tier in bench.tiers() {
+            let drawn = bench.draw(&mut tested, &view, tier);
+            assert_eq!(drawn.covered(), expected.covered(), "{tier:?}");
+            for (at, (a, b)) in drawn.ids.iter().zip(&expected.ids).enumerate() {
+                assert_eq!(a[0], b[0], "{tier:?} at {}, {}", at % 192, at / 192);
+            }
+        }
+    });
+}
+
 /// Lists for all three bins.
 struct Lists {
     scene: Scene,
@@ -188,6 +265,8 @@ struct Bench {
 
 /// Lists in GPU memory.
 struct Loaded {
+    materials: Vec<GpuMaterial>,
+    instance_materials: Vec<u32>,
     resources: crate::resources::SceneResources,
     /// The software dispatch of each pass, which `cs_make_args` would put into the arguments before it.
     dispatches: wgpu::Buffer,
@@ -266,7 +345,11 @@ impl Bench {
         write(&resources.frame_args, 0, bytemuck::bytes_of(&lists.scene.frame_args(hardware)));
         let dispatches = storage_buffer(gpu, "software dispatches", 32);
         write(&dispatches, 0, bytemuck::cast_slice(&lists.dispatches()));
-        Loaded { resources, dispatches }
+        Loaded {
+            resources, dispatches,
+            materials: lists.scene.materials.clone(),
+            instance_materials: lists.scene.instance_materials.clone(),
+        }
     }
 
     /// Records views, one after the other as a frame does. `around` is called before the first and after
@@ -287,7 +370,12 @@ impl Bench {
                 self.targets.push(made);
             }
         }
-        let world = RenderWorld3D { views: views.to_vec(), ..Default::default() };
+        let world = RenderWorld3D {
+            views: views.to_vec(),
+            materials: loaded.materials.clone(),
+            instance_materials: loaded.instance_materials.clone(),
+            ..Default::default()
+        };
         let mut encoder = self.rig.device.encoder("software raster test");
         for (view_index, view) in views.iter().enumerate() {
             let targets = &mut self.targets[view_index];

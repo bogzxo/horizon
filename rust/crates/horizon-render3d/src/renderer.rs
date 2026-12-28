@@ -670,6 +670,7 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
     stats.triangles = 0;
     stats.triangles_of_cubes = 0;
     stats.vegetation_clusters = [0; 3];
+    stats.shadow_pages_drawn = 0;
     stats.overflow = 0;
     for counters in views {
         let at = |slot: u32| counters[slot as usize];
@@ -682,6 +683,7 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
         stats.clusters_first += (BIN_OPAQUE..=BIN_SOFTWARE).map(|bin| at(C_RASTER_P1 + bin)).sum::<u32>();
         stats.triangles += at(C_TRIANGLES);
         stats.triangles_of_cubes += at(C_CUBES);
+        stats.shadow_pages_drawn += at(crate::shadow::C_SHADOW_PAGES);
         for (i, count) in stats.vegetation_clusters.iter_mut().enumerate() {
             *count += at(C_VEGETATION + i as u32);
         }
@@ -1737,12 +1739,15 @@ mod tests {
     fn vegetation_counts_follow_views_and_reset_between_frames() {
         let mut stats = Stats3D::default();
         let mut counters = [0; COUNTER_WORDS as usize];
+        counters[crate::shadow::C_SHADOW_PAGES as usize] = 17;
         let first = C_VEGETATION as usize;
         counters[first..first + 3].copy_from_slice(&[14, 32, 5]);
         read_counters(&mut stats, [&counters, &counters].into_iter());
         assert_eq!(stats.vegetation_clusters, [28, 64, 10]);
+        assert_eq!(stats.shadow_pages_drawn, 34);
         read_counters(&mut stats, std::iter::empty());
         assert_eq!(stats.vegetation_clusters, [0; 3]);
+        assert_eq!(stats.shadow_pages_drawn, 0);
     }
 
     #[test]

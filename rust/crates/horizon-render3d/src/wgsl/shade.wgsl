@@ -170,7 +170,11 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
 
 /// A pixel that a class has to shade. If it isn't `there`, nothing else counts.
 struct Found { there: bool, pixel: vec2<u32>, material: u32, hit: Hit }
-fn is_of(material: u32, kind: u32) -> bool { return (materials[material].shader_class & 15u) == kind; }
+const TRIAL_PLANT_TILES = 1u;
+fn is_of(material: u32, kind: u32) -> bool {
+    let actual = materials[material].shader_class & 15u;
+    return actual == kind || (TRIAL_PLANT_TILES != 0u && kind == STANDARD && actual == FOLIAGE);
+}
 fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     var none: Found;
     let list = select(kind, PLAIN_TILES, PLAIN_ONLY);
@@ -303,10 +307,12 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
 }
 
 
-fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
-    let found = find(group, local, kind);
+fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
+    let found = find(group, local, dispatch);
     if !found.there { return; }
     let material = materials[found.material];
+    let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
+    let kind = select(dispatch, FOLIAGE, leaf);
     var s = surface_of(found.hit);
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);

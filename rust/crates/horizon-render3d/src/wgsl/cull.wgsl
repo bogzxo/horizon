@@ -101,7 +101,16 @@ fn in_frustum(box: WorldBox) -> bool {
 /// Pixels, and the greatest depth, which is the nearest. When it crosses the near plane the rest is unknown.
 struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: bool }
 
+// Set only by shadow/lights.wgsl. The sun has an affine projection and no near plane.
+const VIEW_SUN_STRIPS = 0x00800000u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
+    if (view.flags & VIEW_SUN_STRIPS) != 0u {
+        let middle = view_proj * vec4<f32>(box.center, 1.0);
+        let reach = abs(view_proj[0].xyz) * box.extent.x + abs(view_proj[1].xyz) * box.extent.y + abs(view_proj[2].xyz) * box.extent.z;
+        let at = (middle.xy * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
+        let half = reach.xy * 0.5 * view.viewport.xy;
+        return ScreenBox(at - half, at + half, middle.z + reach.z, false);
+    }
     var out = ScreenBox(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
     for (var i = 0u; i < 8u; i++) {
         let corner = vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u)) * 2.0 - 1.0;
@@ -434,6 +443,7 @@ fn meets_no_pixel(screen: ScreenBox) -> bool {
 /// How much larger than other clusters those of leaves without holes may be for the compute rasteriser, and the most
 /// its numbers allow, which is `software::MAX_CLUSTER_PX`.
 const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
+const TRIAL_CUTOUT_PX = 48.0;
 
 // Lists of cs_cluster_cull: the three bins by their numbers, then these. Triangles are only counted.
 const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u; const CUBES = 6u;
@@ -531,7 +541,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, comes: bool) -> u32 {
         // Leaves that show both sides and have no holes don't need a pixel shader. The hardware has one for all of the
         // masked bin, so for them the compute rasteriser pays up to a larger size.
         var most = view.sw_max_px;
-        if masked { most = select(0.0, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u); }
+        if masked {
+            // Slots are eight bits. Keep every possible slot inside the software table,
+            // even when only some of a mesh's materials have holes.
+            let tests_alpha = most > 0.0 && (flags & INSTANCE_LEAVES) != 0u
+                && (view.flags & VIEW_OF_PROBE) == 0u && instances[instance].material_base <= 2048u - 256u;
+            let cutout = select(0.0, TRIAL_CUTOUT_PX, tests_alpha);
+            most = select(cutout, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u);
+        }
         if most > 0.0 && max(size.x, size.y) <= most { bin = BIN_SOFTWARE; }
     }
     // Nothing else can draw the cells of a brick.

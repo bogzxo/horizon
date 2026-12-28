@@ -23,7 +23,7 @@ const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
 @group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 9216>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25920>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25964>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -99,6 +99,7 @@ const M_TOUCHED = 5760u;              // by a change of what is still
 const M_STIRRED = 8640u;              // by a mover
 const M_SETTLED = 11520u;             // by a mover that came to rest
 const M_RESIDENT = 14400u;
+const M_STRIPS = 25920u;
 const M_DRAWN = 17280u;               // these three are `draw_mask`
 const M_STILL = 20160u;
 const M_UNDER = 23040u;

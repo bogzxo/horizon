@@ -38,7 +38,7 @@ fn sun_cells(tile: Extent) -> SunCells {
     let normals_lo = min(tile.normal_lo * sun, tile.normal_hi * sun);
     let normals_hi = max(tile.normal_lo * sun, tile.normal_hi * sun);
     // The bits of a leaf may be those of its other side.
-    let most = max(dot(normals_hi, vec3<f32>(1.0)), select(-1.0, -dot(normals_lo, vec3<f32>(1.0)), TRIAL_LEAF_BITS != 0u));
+    let most = max(dot(normals_hi, vec3<f32>(1.0)), select(-1.0, -dot(normals_lo, vec3<f32>(1.0)), TRIAL_LEAF_BITS != 0u || forest_sun()));
     let facing = clamp(-most, 0.15, 1.0);
     let steep = sqrt(1.0 - facing * facing) / facing;
 
