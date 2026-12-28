@@ -99,7 +99,8 @@ impl Loaded {
                 }
             } else {
                 instance.flags |= INSTANCE_FORCE_MASKED;
-                instance.user = 0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
+                instance.user =
+                    0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
             }
             renderer.write(at, instance);
         }
@@ -269,7 +270,11 @@ impl Resident {
 
     // Upload only one group at a time. Its predecessor survives until the last group is present.
     fn upload(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
-        'upload: while Instant::now() < deadline {
+        self.upload_until(renderer, || Instant::now() < deadline);
+    }
+
+    fn upload_until(&mut self, renderer: &mut Extractor3D, mut within_budget: impl FnMut() -> bool) {
+        'upload: while within_budget() {
             if self.current.is_none() {
                 if self.pending.is_empty() {
                     let Some(loader) = &mut self.loader else {
@@ -557,6 +562,51 @@ mod tests {
             let count = if kind == Detail::Trees { 193 } else { 2 };
             Cell { plants: vec![place; count], trees: self.count(), ..Cell::default() }
         }
+    }
+
+    #[test]
+    fn a_partial_upload_keeps_the_previous_cell_and_a_shared_river_is_drawn_once() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let template = renderer.another();
+        renderer.instances[template].flags = INSTANCE_VISIBLE;
+        r.templates.push(template);
+        let key = Node { x: -1, z: 0, level: 0 };
+        r.install(&mut renderer, key, Detail::Canopy, Example.load(key, Detail::Canopy));
+        let world = crate::scene3d::streaming::World::new(12, 4831);
+        let river = Arc::new(Water::default());
+        let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
+        let cell = Cell { tile: Some(tile), waters: vec![river.clone()], ..Example.load(key, Detail::Trees) };
+        let prepared = prepare(cell, &[(renderer.instances[template], 100)]);
+        let pages = prepared.meshes[0].page_data.len() * 4;
+        let groups = prepared.instances.len().div_ceil(64);
+        r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, prepared)] });
+        let visible = |renderer: &Extractor3D| renderer.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0).count() - 1;
+        for _ in 0..groups {
+            let mut once = true;
+            r.upload_until(&mut renderer, || std::mem::take(&mut once));
+            assert_eq!(r.cells[&key].kind, Detail::Canopy);
+            assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (2, 0, 0, 0));
+        }
+        r.upload_until(&mut renderer, || true);
+        assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (196, 1, 1, pages));
+        for _ in 0..5 {
+            r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
+        }
+        assert_eq!(visible(&renderer), 194);
+        let neighbour = Node { x: 0, ..key };
+        r.install(&mut renderer, neighbour, Detail::Groups, Cell { waters: vec![river], ..Example.load(neighbour, Detail::Groups) });
+        assert_eq!(r.waters().count(), 1);
+        let old = r.remove(key);
+        let handle = old.meshes[0];
+        Resident::release(&mut renderer, old);
+        assert_eq!((r.grass().count(), r.waters().count(), r.mesh_bytes), (0, 1, 0));
+        Resident::release(&mut renderer, r.remove(neighbour));
+        assert_eq!(r.waters().count(), 0);
+        let tile = Arc::new(Tile::new(key, Detail::Groups, 0, &world));
+        r.install(&mut renderer, key, Detail::Groups, Cell { tile: Some(tile), ..Cell::default() });
+        assert_eq!(r.cells[&key].meshes[0], handle);
     }
 
     #[test]
