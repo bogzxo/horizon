@@ -6,7 +6,7 @@ use crate::saves::Done;
 use crate::tree::{self, Call};
 use hidl_runtime::TaskId;
 use hidl_std::ui;
-use horizon::core::Origin;
+use horizon::core::{Insets, Origin};
 use horizon::layout::Style;
 use horizon::prelude::Rect;
 use horizon_hidl::Value;
@@ -22,6 +22,9 @@ use std::fmt::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
+
+/// How far a message stays away from the edges, as far as the parts of a layout do.
+const MARGIN: f32 = 16.0;
 
 /// What the window and the desk both know.
 #[derive(Default)]
@@ -252,13 +255,14 @@ impl App {
             Some(feed) => feed,
             None => {
                 let feed = self.ui.add(NotificationFeed::new());
-                self.ui.set_style(feed, Style { anchor: Origin::BottomRight, pivot: Some(Origin::BottomRight), ..Style::default() });
+                let corner = Some(Origin::BottomRight);
+                self.ui.set_style(feed, Style { anchor: Origin::BottomRight, pivot: corner, margin: Insets::all(MARGIN), ..Style::default() });
                 self.ui.set_z(feed, asks::ABOVE - 1);
                 *self.wrong.insert(feed)
             }
         };
         if let Some(feed) = self.ui.get_mut::<NotificationFeed>(feed) {
-            feed.show(why, "warning", Tone::Danger, 12.0, vec![]);
+            feed.show(without_source(why), "warning", Tone::Danger, 12.0, vec![]);
         }
     }
 
@@ -267,6 +271,12 @@ impl App {
             queue.save_bounds();
         }
     }
+}
+
+/// A message without the lines of source below it. The mark under a word is only right in a font like that of a terminal.
+fn without_source(why: &str) -> String {
+    let is_source = |line: &str| line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').starts_with('|');
+    why.lines().filter(|line| !is_source(line)).collect::<Vec<_>>().join("\n")
 }
 
 /// What a call is named by where it fails.
@@ -359,5 +369,93 @@ impl AssetResolver for Folder {
 
     fn root(&self) -> Option<&std::path::Path> {
         Some(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hidl_runtime::vm::Vm;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    const PROJECT: &str = "project { name: \"Fails\", namespace: Fails, version: 1.0.0, entry: Fails.main, typing: checked, }";
+    const SCRIPT: &str = "namespace Fails;
+
+class App {
+public:
+    var tries: int = 0;
+    func fail() {
+        this.tries += 1;
+        let none: list<int> = [];
+        println($\"{none[this.tries]}\");
+    }
+}
+
+func main(): int {
+    let app = App();
+    ui.run(app, layouts.main, title: \"Fails\");
+    app.tries
+}
+";
+    const LAYOUT: &str = "layout for App
+stack main {
+    button fail { label: \"Fail\", on_pressed: fail() },
+}
+";
+
+    /// Presses a button once in each round and closes the window then.
+    struct Presses {
+        app: Option<App>,
+        lent: Lent,
+        left: usize,
+        shown: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl ui::Host for Presses {
+        fn rest(&mut self, vm: &mut Vm, _: Duration) {
+            if let Some(window) = ui::wanted() {
+                self.app = Some(App::new(Rc::new(window), self.lent.clone(), Rc::default(), PathBuf::new()));
+            }
+            let (Some(app), left, shown) = (&mut self.app, &mut self.left, &self.shown) else { return };
+            self.lent.during(vm, || {
+                app.follow();
+                app.hear();
+                if *left == 0 {
+                    let feed = app.wrong.and_then(|feed| app.ui.get::<NotificationFeed>(feed));
+                    *shown.borrow_mut() = feed.map_or(vec![], |feed| feed.cards().iter().map(|card| format!("{:?}", card.words)).collect());
+                    app.window.close(0);
+                    return;
+                }
+                *left -= 1;
+                let button = app.view.as_ref().and_then(|view| view.find("fail")).expect("the button is there");
+                assert!(app.answer(button, &Action::Pressed));
+            });
+        }
+    }
+
+    #[test]
+    fn a_button_takes_a_press_after_its_function_has_failed() {
+        let folder = std::env::temp_dir().join(format!("hidl fails {}", std::process::id()));
+        for (file, text) in [("project.hor", PROJECT), ("scripts/Main.hor", SCRIPT), ("layouts/main.layout.hor", LAYOUT)] {
+            std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+            std::fs::write(folder.join(file), text).unwrap();
+        }
+        let shown = Rc::new(RefCell::new(vec![]));
+        let host = Presses { app: None, lent: Lent::new().unwrap(), left: 3, shown: shown.clone() };
+        ui::set_host(Some(Box::new(host)));
+        let code = hidl_cli::run_cli_args(["run".into(), folder.as_os_str().to_owned()]);
+        ui::set_host(None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(code, 3, "the function was called once for each press");
+        let shown = shown.take();
+        assert_eq!(shown.len(), 3, "{shown:?}");
+        assert!(shown.iter().all(|card| card.contains("V003") && !card.contains('^')), "{shown:?}");
+    }
+
+    #[test]
+    fn a_message_in_the_window_has_no_lines_of_source() {
+        let why = "Not reloaded\nscripts/Main.hor:43:22: error[T010]: Expected text, found int.\n43 |     this.query = 3;\n   |                  ^";
+        assert_eq!(without_source(why), "Not reloaded\nscripts/Main.hor:43:22: error[T010]: Expected text, found int.");
     }
 }

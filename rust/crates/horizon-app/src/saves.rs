@@ -106,7 +106,7 @@ impl Saves {
         if self.is_old && !self.is_compiling {
             (self.is_old, self.is_compiling) = (false, true);
             let (running, tell, replacing) = (self.running.clone(), self.tell.clone(), vm.replacing());
-            let work = move || drop(tell.tell(News::Made(running.compile(&replacing))));
+            let work = move || tell.tell(News::Made(running.compile(&replacing)));
             if let Err(why) = Builder::new().name("Reload".into()).stack_size(STACK).spawn(work) {
                 self.is_compiling = false;
                 return Some(Done::Refused(format!("Can't start a thread: {why}")));
