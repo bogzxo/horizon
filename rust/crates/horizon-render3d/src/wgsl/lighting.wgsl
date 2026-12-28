@@ -31,6 +31,7 @@ const GI_OFF = 0u; const GI_PROBES = 2u;
 const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
+const TRIAL_SHELTERED_SKY = 1.0;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
@@ -653,6 +654,20 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var around = vec3<f32>(0.0);
     if !is_left_out(LEFT_AMBIENT) {
         around = ambient(p, at.xy * view.viewport.zw, seen.whole, stand);
+        // The visibility stored by streamed grass, trees and ground already
+        // includes the stand. The residual sky and its diffuse return also
+        // fade in a closed stand. Leave the sun and actual probes alone.
+        if TRIAL_SHELTERED_SKY != 0.0 && (view.flags & VIEW_CANOPY_LIGHT) != 0u && inputs.capture == 0u &&
+            (inputs.gi < GI_PROBES || textureDimensions(indirect_map).x == 1u) &&
+            (stand > 0.0 || p.crown < 1.0 || kind == CLASS_FOLIAGE) {
+            let near = 1.0 - smoothstep(40.0, 96.0, length(p.position));
+            // A trunk sees the openings to the side and the ground below.
+            // Use the sky visibility of the surface, including its own crown.
+            let upright = 1.0 - abs(p.lit.normal.y);
+            let side = select(0.0, upright * sqrt(sqrt(p.occlusion)), kind == 0u);
+            let canopy = near * (1.0 - smoothstep(0.0, 0.30, p.occlusion)) * (1.0 - side);
+            around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - 0.71 * canopy);
+        }
     }
     if TRIAL_CONE_SHADOW > 0.0 {
         let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
