@@ -13,6 +13,7 @@ const STEP: f32 = super::CELL / STEPS as f32;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Column {
+    centre: Vec2,
     top: f32,
     light: f32,
     color: Vec3,
@@ -71,7 +72,7 @@ impl Field {
                 };
                 let column = &mut self.columns[z * (STEPS + 1) + x];
                 if top > column.top {
-                    *column = Column { top, light: peak, color };
+                    *column = Column { centre: p, top, light: peak, color };
                 }
             }
         }
@@ -176,6 +177,68 @@ impl Tops {
     }
 }
 
+// A triangle with two samples of one crown ends on that crown's shaded rim.
+// A third, unrelated tip supplies only a horizontal direction. Its height and
+// colour cannot stretch a sheet of leaves across the space between trees.
+fn crown_face(
+    mut face: [u32; 3],
+    owners: &[Vec2],
+    mesh: &mut TriMesh,
+    colors: &mut Vec<[u8; 4]>,
+    width: f32,
+) -> Option<[u32; 3]> {
+    let [a, b, c] = face.map(|i| owners[i as usize]);
+    if a == b && b == c {
+        return Some(face);
+    }
+    if a != b {
+        if b == c {
+            face.rotate_left(1);
+        } else if a == c {
+            face.rotate_left(2);
+        } else {
+            return None;
+        }
+    }
+    let [i, j, k] = face.map(|i| i as usize);
+    let middle = (mesh.positions[i] + mesh.positions[j]) * 0.5;
+    let mut edge = middle.lerp(mesh.positions[k], 0.62);
+    edge.y = middle.y - width.min(3.0) * 0.65;
+    face[2] = mesh.positions.len() as u32;
+    mesh.positions.push(edge);
+    mesh.normals.push(Vec3::ZERO);
+    mesh.uvs.push((mesh.uvs[i] + mesh.uvs[j]) * 0.5);
+    let mut rim = colors[i];
+    for (channel, other) in rim[..3].iter_mut().zip(colors[j]) {
+        *channel = ((u16::from(*channel) + u16::from(other)) * 3 / 10) as u8;
+    }
+    colors.push(rim);
+    Some(face)
+}
+
+#[test]
+fn a_crown_ends_before_its_neighbours_tip() {
+    let face = [0, 1, 2];
+    let mut mesh = TriMesh {
+        positions: vec![Vec3::new(0., 10., 0.), Vec3::new(0., 10., 2.), Vec3::new(2., 40., 0.)],
+        normals: vec![Vec3::ZERO; 3],
+        uvs: vec![Vec2::ZERO; 3],
+        ..Default::default()
+    };
+    let mut colors = vec![[100, 80, 50, 240]; 3];
+    let x = Vec2::X;
+    let z = Vec2::Y;
+    assert_eq!(crown_face(face, &[x; 3], &mut mesh, &mut colors, 2.), Some(face));
+    assert_eq!(crown_face(face, &[x, z, -x], &mut mesh, &mut colors, 2.), None);
+    for order in [face, [1, 2, 0], [2, 0, 1]] {
+        let [i, j, k] = crown_face(order, &[x, x, z], &mut mesh, &mut colors, 2.).unwrap();
+        assert_eq!([i, j], [0, 1]);
+        let rim = mesh.positions[k as usize];
+        assert!(rim.y < 10. && (0.0..2.0).contains(&rim.x));
+        assert_eq!(colors[k as usize], [60, 48, 30, 240]);
+    }
+}
+
 pub(super) fn build(
     key: Node,
     template: usize,
@@ -191,7 +254,11 @@ pub(super) fn build(
     let mut colors = Vec::new();
     let mut at = vec![u32::MAX; stride * stride];
     let seed = world.seed;
-    let spacing = width.max(5.9);
+    let gaps = world.land.crown_gaps;
+    let mut owners = Vec::new();
+    // At the coarsest levels a clump must span more than one sample
+    // for neighbouring columns to resolve its outline.
+    let spacing = if gaps { width * 1.85 } else { width }.max(5.9);
     let start = (key.min() / spacing).floor().as_ivec2() - glam::IVec2::ONE;
     let end = ((key.min() + Vec2::splat(key.size())) / spacing).floor().as_ivec2() + glam::IVec2::ONE;
     let cols = (end.x - start.x + 1) as usize;
@@ -222,6 +289,7 @@ pub(super) fn build(
                 let base = (p / spacing).floor().as_ivec2() - start;
                 let first = (base.y as usize - 1) * cols + base.x as usize - 1;
                 let mut top = 0.0;
+                let mut centre = Vec2::ZERO;
                 let row = |j: usize| forest[j].lerp(forest[j + 1], f.x);
                 let stand = row(i).lerp(row(i + 17), f.y);
                 let mut light = 1.0;
@@ -241,15 +309,16 @@ pub(super) fn build(
                         let h = stand.height * (0.15 + 0.85 * crown.height * shape);
                         if h > top {
                             top = h;
+                            centre = crown.centre;
                             light = crown.light;
                         }
                     }
                 }
-                // A cell wider than a crown represents a mixture of trees. Keep
-                // continuous cover across a dense stand even between its peaks.
-                let cover = ((sample.x - 0.38) / 0.36).clamp(0.0, 1.0);
-                top = top.max((0.68 - 0.22 * stand.pointed) * stand.height * cover);
-                Column { top, light: stand.height.max(0.1), color: stand.color * light }
+                if !gaps {
+                    let cover = ((sample.x - 0.38) / 0.36).clamp(0.0, 1.0);
+                    top = top.max((0.68 - 0.22 * stand.pointed) * stand.height * cover);
+                }
+                Column { centre, top, light: stand.height.max(0.1), color: stand.color * light }
             };
             let top = column.top;
             if top <= 0.0 || world.network.bank(p, seed).distance < 3.0 {
@@ -257,6 +326,9 @@ pub(super) fn build(
             }
             let (y, _) = tile.part.surface_at(p)?;
             at[z * stride + x] = mesh.positions.len() as u32;
+            if gaps {
+                owners.push(column.centre);
+            }
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
@@ -279,6 +351,14 @@ pub(super) fn build(
                 if face.contains(&u32::MAX) {
                     continue;
                 }
+                let face = if gaps {
+                    let Some(trimmed) = crown_face(face, &owners, &mut mesh, &mut colors, width) else {
+                        continue;
+                    };
+                    trimmed
+                } else {
+                    face
+                };
                 let [p, q, r] = face.map(|i| mesh.positions[i as usize]);
                 let normal = (q - p).cross(r - p);
                 for index in face {

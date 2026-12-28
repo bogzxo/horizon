@@ -92,6 +92,10 @@ fn error_scale(instance: u32) -> f32 {
         if distance < 48.0 && view.detail.y > 0.0 {
             let close = instances[instance].max_scale * view.weather.reserved.z;
             scale = max(scale, close * (1.0 - smoothstep(24.0, 48.0, distance)));
+            // The preset wins for nearby plants. Outside the foreground
+            // blend in reciprocal pixel size to avoid a ring of coarse leaves.
+            let preset = instances[instance].max_scale * view.weather.reserved.w;
+            scale = max(scale, preset * (1.0 - smoothstep(12.0, 32.0, distance)));
         }
         scale *= clamp(distance / max(view.near, depth), 1.0, 1.6);
     }
@@ -122,7 +126,19 @@ struct Room { center: vec3<f32>, extent: vec3<f32> }
 fn room_of(instance: u32, center: vec3<f32>, extent: vec3<f32>, bits: u32) -> Room {
     let pose = instances[instance].pose;
     if pose != 0u { return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz); }
-    return Room(center, extent + sway_room(instance, bits));
+    let reach = sway_room(instance, bits);
+    var margin = vec3<f32>(reach);
+    if view.weather.reserved.w > 0.0 && reach > 0.0 && (instances[instance].user & 0x3000u) != 0u
+        && (instances[instance].user & 0x7000u) != 0x7000u
+        && (instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
+        // In sway_steps only half of branch + leaf can move up. The
+        // scalar bound also covers twice that along the wind and the
+        // full stem. Allow a half grid step and the rounded phase table.
+        let unit = exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0);
+        let steps = min((bits >> SWAY_SHIFT) & 31u, 27u);
+        margin.y = min(reach, 0.45 * reach + unit * (0.002 + 0.5 * exp2(-f32(steps))));
+    }
+    return Room(center, extent + margin);
 }
 /// The sphere whose distance tells how fine a group has to be. With a pose it is the one round the whole for all of them,
 /// which then agree without knowing where their bones are.

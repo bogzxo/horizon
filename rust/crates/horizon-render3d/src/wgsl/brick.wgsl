@@ -2,6 +2,17 @@
 const BRICK_TRIANGLES = 6u;                       // X, Y and Z, each facing up its axis and then down
 /// Cells are about as large as a pixel. Where a finer level isn't in memory yet they are larger, up to twice this.
 const MOST_CELL_PX = 8.0;
+const TRIAL_BRICK_COVER = 1u;
+
+// The same local leaf must make the same choice after the camera moves,
+// the wind turns or a streaming cell is reloaded. Neither a visible slot
+// nor a frame number is a stable seed.
+fn leaf_sample(origin: u32, cell: u32, seed: u32) -> f32 {
+    var h = origin ^ (cell * 0x9e3779b9u) ^ seed;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
 /// Squares on a lattice that is turned leave gaps. This much larger they leave few, and the outline grows little.
 const CELL_GROWTH = 1.15;
 
@@ -217,6 +228,8 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let span = max(dx, max(dy, dz)) * (0.25 * view.viewport.xy);
         stretch = max(stretch, span * (1.025 / max(half_cell, 1.0e-6)));
     }
+    let measured = TRIAL_BRICK_COVER != 0u && crown;
+    let seed = bitcast<u32>(world[0].w) ^ (bitcast<u32>(world[2].w) * 0x85ebca6bu);
     var remaining = cells;
     while remaining != 0u {
         let bit = firstTrailingBit(remaining);
@@ -230,14 +243,30 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         }
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
-        let reach = min(stretch * (radius / clip.w), vec2<f32>(MOST_CELL_PX));
+        // Full octants can contain solid branches. Keep them joined.
+        // Foliage instead uses its own stored width without lattice growth.
+        let partial = measured && radius < half_cell;
+        let width = select(stretch, vec2<f32>(1.0 / CELL_GROWTH), partial);
+        let reach = min(width * (radius / clip.w), vec2<f32>(MOST_CELL_PX));
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
+        if partial && reach.x < 0.5 {
+            if leaf_sample(packed, layer * 8u + bit, seed) < 4.0 * reach.x * reach.y
+                && all(at >= vec2<f32>(0.0)) && all(at < view.viewport.xy) {
+                let pixel = vec2<u32>(at);
+                if all_pixels || takes(own, vec2<i32>(pixel)) { plot(pixel, bitcast<u32>(clip.z / clip.w), payload); }
+            }
+            continue;
+        }
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));
         let hi = min(vec2<i32>(ceil(at + reach - 0.5)) - 1, last);
         let depth = bitcast<u32>(clip.z / clip.w);
         for (var y = lo.y; y <= hi.y; y++) {
             for (var x = lo.x; x <= hi.x; x++) {
+                if partial && reach.x > 0.75 {
+                    let delta = vec2<f32>(vec2<i32>(x, y)) + 0.5 - at;
+                    if dot(delta, delta) > reach.x * reach.x { continue; }
+                }
                 if all_pixels || takes(own, vec2<i32>(x, y)) { plot(vec2<u32>(vec2<i32>(x, y)), depth, payload); }
             }
         }

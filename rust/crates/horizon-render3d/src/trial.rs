@@ -111,6 +111,18 @@ pub static PLANT_HISTORY: Switch = Switch::new(
     "plant_history", "Draw visible groves and distant crowns first and test the rest against current depth.",
     [0.0, 1.0, 1.0], 0.0, "",
 );
+pub static NEAR_DETAIL: Switch = Switch::new(
+    "near_detail", "Keep the preset's leaf detail close to the camera even when lists fill.",
+    [0.0, 1.0, 1.0], 1.0, "",
+);
+pub static BRICK_COVER: Switch = Switch::new(
+    "brick_cover", "Use measured foliage coverage and stable sampling for cells smaller than a pixel.",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_BRICK_COVER",
+);
+pub static CROWN_GAPS: Switch = Switch::new(
+    "crown_gaps", "Keep separate tree crowns in the distant surface when loading a world.",
+    [0.0, 1.0, 1.0], 1.0, "",
+);
 pub static BRICK_DEPTH: Switch = Switch::new(
     "brick_depth", "Reject occupied brick halves against the first pass before rasterization.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -295,14 +307,14 @@ pub static SUN_PAGES: Switch = Switch::new(
     "sun_pages",
     "Steady shadow page limit in streamed views up to quality. 0 keeps the preset budget",
     [0.0, 256.0, 1.0],
-    24.0,
+    0.0,
     "",
 );
 pub static SUN_WORK: Switch = Switch::new(
     "sun_work",
     "Cluster and page pairs per streamed frame up to quality. 0 keeps the preset work estimate",
     [0.0, 12000.0, 100.0],
-    1200.0,
+    0.0,
     "",
 );
 pub static WHOLE_SHADOWS: Switch = Switch::new(
@@ -1277,7 +1289,8 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 179] = [
+pub static ALL: [&Switch; 182] = [
+    &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,

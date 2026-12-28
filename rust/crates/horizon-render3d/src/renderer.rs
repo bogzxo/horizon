@@ -39,6 +39,11 @@ use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
+// The first cube level uses max(cubes, 1) on both sides of the cut.
+fn preset_leaf_scale(focal: f32, pixels: f32, cubes: f32) -> f32 {
+    focal / (pixels.max(0.5) * cubes.max(1.0))
+}
+
 fn may_retry_bricks(view: &View3D) -> bool {
     let a = &view.camera;
     let b = &view.previous;
@@ -489,6 +494,9 @@ impl Render3D {
                 let ratio = |pixels: f32| if pixels > 0.0 { tier.brick_px / pixels.max(0.5) } else { 1.0 };
                 uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
                 uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
+                if crate::trial::NEAR_DETAIL.on() {
+                    uniform.weather.reserved[3] = preset_leaf_scale(focal, tier.brick_px, uniform.glow[1]);
+                }
             }
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -1822,6 +1830,18 @@ mod tests {
         read_counters(&mut stats, std::iter::empty());
         assert_eq!(stats.vegetation_clusters, [0; 3]);
         assert_eq!(stats.shadow_pages_drawn, 0);
+    }
+
+    #[test]
+    fn a_full_list_cannot_change_the_preset_leaf_cut() {
+        let mut pressure = Pressure::default();
+        for _ in 0..32 {
+            pressure.update(1.0, true);
+            let pixels = 1.35;
+            let cubes = view::cubes_count(pressure.coarser() * 1.1, pressure.brick_limit(pixels), 0.0);
+            let scale = preset_leaf_scale(1080.0, pixels, cubes);
+            assert!((scale * cubes.max(1.0) - 800.0).abs() < 0.001);
+        }
     }
 
     #[test]
