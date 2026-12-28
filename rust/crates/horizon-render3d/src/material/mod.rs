@@ -3,6 +3,8 @@
 //! What the G-buffer holds is written down at the top of `shade.wgsl`.
 
 pub mod textures;
+mod crowns;
+pub use crowns::{Crown, CrownTable};
 
 use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
@@ -48,7 +50,7 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     MATERIAL_GROUP,
     &map_bindings(C),
 ];
-const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C)];
+const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C), uniform::<CrownTable>(3, C)];
 /// The same with the map of what is under a roof.
 const WET_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &[
@@ -322,6 +324,8 @@ pub struct Material {
     classify_moves: Option<Stage>,
     arrays: MapArrays,
     tiles: Tiles,
+    crowns: wgpu::Buffer,
+    profiles: Option<std::sync::Arc<CrownTable>>,
     scene: Option<SceneGroups>,
     views: Vec<Option<ViewGroups>>,
     /// With the generation of the maps.
@@ -347,6 +351,13 @@ impl Material {
             classify_moves: BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu)),
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
+            crowns: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tree crown profiles"),
+                size: size_of::<CrownTable>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            profiles: None,
             scene: None,
             views: vec![],
             maps: None,
@@ -468,7 +479,7 @@ impl Material {
             // All stages describe this group alike, so it serves them all. The same goes for the classes.
             geometry: bind(CLASSIFY_PASS, 1, &geometry),
             classify: bind(CLASSIFY_PASS, 2, &materials),
-            shade: bind(SHADE_PASS, 2, &materials),
+            shade: bind(SHADE_PASS, 2, &[materials[0], materials[1], materials[2], &self.crowns]),
         }
     }
 
@@ -509,6 +520,14 @@ impl Material {
     /// Makes what the view needs again, if something behind it was replaced.
     fn refresh(&mut self, ctx: &FrameContext<'_>) {
         let [columns, rows] = tiles_of(ctx.targets.size);
+        if let Some(profiles) = &ctx.world.crowns {
+            if self.profiles.as_ref().is_none_or(|old| !std::sync::Arc::ptr_eq(old, profiles)) {
+                ctx.gpu.queue.write_buffer(&self.crowns, 0, bytemuck::bytes_of(profiles.as_ref()));
+                self.profiles = Some(profiles.clone());
+            }
+        } else if self.profiles.take().is_some() {
+            ctx.gpu.queue.write_buffer(&self.crowns, 0, &[0; size_of::<CrownTable>()]);
+        }
         if self.tiles.capacity < columns * rows {
             self.tiles = Tiles::new(ctx.gpu, columns * rows);
             self.scene = None;

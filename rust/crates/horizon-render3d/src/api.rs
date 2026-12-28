@@ -91,6 +91,7 @@ pub struct RenderWorld3D {
     pub grass: Vec<GrassField>,
     /// Height samples from the same published cells as the meshes.
     pub sun_ground: Option<Arc<crate::shadow::SunGround>>,
+    pub crowns: Option<Arc<crate::material::CrownTable>>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
@@ -145,6 +146,7 @@ impl RenderWorld3D {
         self.light_probes.clear();
         self.grass.clear();
         self.sun_ground = None;
+        self.crowns = None;
         self.emitters.clear();
         self.bursts = false;
         self.waters.clear();

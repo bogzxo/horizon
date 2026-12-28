@@ -31,6 +31,7 @@ const GI_OFF = 0u; const GI_PROBES = 2u;
 const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
+const TRIAL_CROWN_NORMALS = 1.0;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -82,8 +83,13 @@ fn point_at(pixel: vec2<u32>) -> Point {
     p.roughness = select(params.x, 1.0, !PLAIN && inputs.capture != 0u);
     p.coat_roughness = f32(packed >> 4u) / 15.0;
     p.crown = 1.0;
+    var bulk = false;
     if (packed & 15u) == 0u {
         p.crown = 1.0 - p.coat_roughness;
+        if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+            bulk = (packed & 128u) != 0u;
+            p.crown = 1.0 - f32((packed >> 4u) & 7u) / 7.0;
+        }
         p.coat_roughness = 0.0;
     }
     p.occlusion = params.y;
@@ -96,6 +102,10 @@ fn point_at(pixel: vec2<u32>) -> Point {
     if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
     let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
     p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
+    if bulk {
+        p.lit.reflected = vec3<f32>(0.0);
+        p.lit.boost = vec3<f32>(0.0);
+    }
     // A leaf gives no more than it gets, so what comes through is at most what it doesn't send back.
     if leaf {
         p.through = min(color.rgb * params.z, 1.0 - color.rgb) * (1.0 - color.a);

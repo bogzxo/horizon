@@ -5,7 +5,7 @@
 //   gb_color   square roots of base colour (linear) and metallic: `let c = load(); c * c`
 //   gb_normal  pack2x16snorm of the octahedral shading normal, read as `normal_of` in geometry.wgsl does
 //   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits
-//              of alpha (of foliage, how much of what it mirrors is lost in the shade of other leaves, which only grass sets)
+//              of alpha (of foliage, how much of what it mirrors is lost in the shade of other leaves)
 //   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
 // An unlit surface with MATERIAL_SHOWN has 1 for its coat roughness, and shown.wgsl adds its light once the exposure is known.
 @group(0) @binding(0) var<uniform> view: GpuView;
@@ -16,6 +16,26 @@
 @group(0) @binding(5) var hdr: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var motion: texture_storage_2d<r32uint, write>;
 @group(2) @binding(2) var<storage, read> class_tiles: array<u32>;    // see classify.wgsl
+// Model-space crown centres are shared by all placements of a mesh.
+// A group has a small plan view of its trees, a single tree needs no map.
+struct CrownTable {
+    models: array<vec4<u32>, 128>,
+    centres: array<vec4<f32>, 256>,
+    colors: array<vec4<u32>, 64>,
+    cells: array<vec4<u32>, 256>,
+}
+@group(2) @binding(3) var<uniform> crowns: CrownTable;
+const TRIAL_CROWN_NORMALS = 1.0;
+
+fn crown_at(mesh: u32, local: vec2<f32>) -> u32 {
+    let model = crowns.models[mesh & 127u];
+    if model.x != mesh { return 0u; }
+    if model.w == 0u { return model.y; }
+    let cell = vec2<u32>(clamp(local * bitcast<f32>(model.w) + 8.0, vec2<f32>(0.0), vec2<f32>(15.0)));
+    let row = crowns.cells[model.z + cell.y];
+    return (lane(row, cell.x >> 2u) >> ((cell.x & 3u) * 8u)) & 255u;
+}
+
 const CLASSES = 16u;
 /// The list of those tiles whose standard pixels are all plain, see classify.wgsl.
 const PLAIN_TILES = 8u;
@@ -209,6 +229,7 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
     let way = sight(h.world * h.lambda.value);
     let local = m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z;
     let slots = brick_look(h.cluster, h.data, first);
+    let rounded = plant && TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
     let tint = instances[h.instance].tint;
     let dye = select(unpack4x8unorm(tint).rgb, vec3<f32>(1.0), tint == 0u);
     let words = attribute_words(h.cluster);
@@ -222,7 +243,9 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
         let v = first + i;
         let n = normal_of(h.cluster, h.data, v);
         let projected = dot(local, n);
-        let weight = abs(projected);
+        // The projected area still sets the normal. Colour and shelter
+        // belong to all four samples, including the ones seen edge on.
+        let weight = select(abs(projected), 0.35 + 0.3 * abs(projected), rounded);
         // Turn two-sided samples towards the eye before averaging. Multiplying
         // by signed area both turns the normal and weights it by coverage.
         facing -= projected * n;
@@ -255,7 +278,28 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
     let world = facing * cofactor;
     let oriented = select(world, -world, dot(world, way) > 0.0);
     let filtered = oriented / max(length(oriented), 1.0e-9);
-    return BrickSample(sum / area, normalize(mix(normal, filtered, 0.8)), open / area);
+    var result = BrickSample(sum / area, normalize(mix(normal, filtered, 0.8)), open / area);
+    if rounded {
+        // The lattice never moves with the wind. A brick keeps its tree
+        // and its orientation as the wind blows it across the screen.
+        let offset = h.local[0] - position(h.cluster, h.data, first);
+        let rest = h.local * h.lambda.value - offset;
+        let index = crown_at(instances[h.instance].mesh, rest.xz);
+        if index != 0u {
+            let profile = crowns.centres[index];
+            let outward = (rest - profile.xyz) * vec3<f32>(1.0, profile.w, 1.0);
+            let axis = outward * cofactor;
+            let radial = axis / max(length(axis), 1.0e-6);
+            // Interior leaves on the far side of a crown can be seen
+            // through gaps. Keep their normal in the visible hemisphere.
+            let front = radial - way * max(dot(radial, way), 0.0);
+            let rounded_normal = mix(result.normal, front, 0.76);
+            result.normal = rounded_normal / max(length(rounded_normal), 1.0e-6);
+            let color = unpack4x8unorm(lane(crowns.colors[index >> 2u], index)).rgb;
+            result.color = mix(result.color, color * dye, 0.40);
+        }
+    }
+    return result;
 }
 
 
@@ -353,11 +397,34 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             transmitted = max(pow(sky, 1.0 - LEAF_TRANSMISSION), stand_sky(mix(0.55, 1.0, density)));
         }
     }
+    if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u && has_plant_sky(s.instance) {
+        let surface = (instances[s.instance].user & 16384u) != 0u;
+        if kind == FOLIAGE || surface || brick {
+            // The outer layer is a mix of leaves and gaps. Light travelling
+            // farther into the crown crosses more leaves before it escapes.
+            let cover = mix(0.54, 0.89, sqrt(sky));
+            let tint = vec3<f32>(1.0, 1.0, 0.64);
+            g.color *= tint * cover;
+            g.roughness = max(g.roughness, 0.90);
+            g.metallic = 0.0;
+            if kind == FOLIAGE {
+                // A brick contains many orientations. A single bright sky
+                // reflection cannot represent their combined response.
+                g.coat_roughness = select(0.76, 1.0, brick);
+            }
+        }
+    }
     g.occlusion *= transmitted;
     // Standard materials have no clearcoat. Keep the shelter of a streamed
     // crown here so terrain and buildings never receive its self-shadow.
     if kind == STANDARD && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance) {
         g.coat_roughness = 1.0 - sky;
+        if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+            // Three bits for shadow depth and one for an unresolved
+            // crown. Bark keeps its sky reflection at close range.
+            let bulk = brick || (instances[s.instance].user & 16384u) != 0u;
+            g.coat_roughness = (round((1.0 - sky) * 7.0) + select(0.0, 8.0, bulk)) / 15.0;
+        }
     }
     fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
 }
