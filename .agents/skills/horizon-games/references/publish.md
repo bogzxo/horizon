@@ -1,16 +1,14 @@
 # Publishing
 
-**Publish...** in Hex, above the viewport, makes a folder with the finished game for Windows, macOS, Linux or a browser. There is no command for it: `hidl build` is
-for programs without scenes. Prepare the project, then ask the person to press the button.
+Games are published through **Publish...** above the Hex viewport for Windows, macOS, Linux, or browser (there is no CLI game publisher—`hidl build` is for non-scene programs). Prepare the project and ask the user to run **Publish...**.
 
-## Before
+## Pre-publish checklist
 
-1. `hidl check .` without a warning, `hidl test .` without a failed or skipped test.
-2. `name`, `version` and `authors` in `project.hor`. The folder of saved games is named after `name` and `authors`. To change the name later without losing
-   what players saved, set `save_folder` to the old folder name.
-3. `entry_scene` is the menu or the first level, not the scene you tested last.
-4. `println` that nobody needs is gone, and cheats are left out of the build, as below.
-5. The scene has a way to quit: `if input.pressed(quit) { quit(); }` or a button.
+1. `hidl check .` passes with zero warnings and `hidl test .` passes with zero failures or skips.
+2. `name`, `version`, and `authors` are set in `project.hor`—save folders derive from `name` and `authors`, so set `save_folder` to the old folder name before renaming a published game.
+3. `entry_scene` points to the menu or first level, not a test scene.
+4. Debug `println` calls are removed and cheats are gated behind `@if(config.cheats)`.
+5. The game provides a quit path (`if input.pressed(quit) { quit(); }` or a menu button).
 
 ```hor file=project.hor
 project {
@@ -53,15 +51,13 @@ behaviour Night {
 }
 ```
 
-- `run` counts while you work on the game, `build` in the published one. `@if(…)` leaves a statement or a declaration out completely.
-  `profile.debug` is true only while you work on it, `target.os` is `"windows"`, `"macos"`, `"linux"` or `"web"`.
-- `keep` names files that a script loads by a name it puts together. Everything that a scene, prefab, layout or script names as a whole is taken along by itself.
-- Tests, `assert`, `requires`, `ensures` and `invariant` aren't in a published game. Handle what a player or a file can do with `if`.
+- `run` overrides apply during development and `build` overrides apply when publishing.
+- `@if(…)` strips disabled code completely (`profile.debug` is `false` in published builds, and `target.os` is `"windows"`, `"macos"`, `"linux"`, or `"web"`).
+- List dynamically constructed asset paths under `keep` in `project.hor` (statically referenced assets bundle automatically).
+- Published games strip tests, guarded `requires ... when ...`, `ensures`, non-deserialization `invariant`, and non-narrowing `assert` (keeping only narrowing `assert` and unguarded `requires` for `!= null`/`== null`/`is`/`in`, plus deserialization invariants), so validate player or file input with `if`.
 
-## After
+## Post-publish checklist
 
-- Start the published game once and play it to the end. An error in a script doesn't end it: the error stands with its file and line in
-  `%LOCALAPPDATA%\Horizon\logs` on Windows.
-- Give away the whole folder, not only the program in it. Licenses of models belong beside the model as `name.license.txt`, and go along.
-- **Browser:** needs WebGPU, an address with `https://` and a web server. `thread func` and `par map` give the same results there, but block the
-  game while they work.
+- Play through the published build end to end and check `%LOCALAPPDATA%\Horizon\logs` on Windows because script errors log file and line without crashing the game.
+- Distribute the entire output folder, placing third-party model licenses beside each model as `name.license.txt` so they ship alongside it.
+- **Browser target:** requires WebGPU, HTTPS, and an HTTP server, and `thread func` / `par map` run synchronously on the main thread there (same results, but blocking).
