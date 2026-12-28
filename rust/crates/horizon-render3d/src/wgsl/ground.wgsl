@@ -253,7 +253,14 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
             normal += a * of_it * mapped_normal(layer, m, there);
         }
-        g.color += a * layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
+        var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
+        if terrain && part_of == 3u {
+            // The broken face exposes a grey interior. Keep the luminance
+            // detail of the weathered rock without staining the grass beside it.
+            let grey = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            albedo = 0.54 * mix(vec3<f32>(grey), albedo, 0.12);
+        }
+        g.color += a * albedo;
         g.occlusion += a * orm[part_of].r;
         let bumps = layer.reserved.y;
         let rough = layer.roughness * select(orm[part_of].g, 1.0, bumps == 2.0);
@@ -316,6 +323,16 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let bent = q + vec3<f32>(5.6, -4.7, 3.3) * weather.x;
         let face = patch_relief(bent.xz / vec2<f32>(10.7, 8.3));
         let flank = patch_relief((bent.yz + vec2<f32>(1.6, -2.3) * face.x) / vec2<f32>(6.1, 5.7));
+        // Dip the beds through the mountain, with wider joints above
+        // faults. Keep the broad breaks after the small cracks filter out.
+        let bedding = vec3<f32>(0.19, 1.0, -0.12);
+        let level = dot(bedding, p) + 9.0 * weather.x;
+        let beds = patch_relief(vec2<f32>(q.y * 0.015 + 0.21 * weather.x, level * 0.040));
+        let scale = 1.0 - smoothstep(8.0, 23.0, pixel);
+        let line = abs(fract(level / 23.0 + 0.18 * beds.x) - 0.5);
+        let seam = (1.0 - smoothstep(0.01, 0.052 + 0.026 * pixel, line)) * (1.0 - smoothstep(1.6, 7.5, pixel));
+        let joint_width = 0.053 + 0.016 * min(pixel, 7.0);
+        let split = 1.0 - smoothstep(0.0, joint_width, abs(beds.x + 0.27 * weather.x));
         let broad = 1.0 - smoothstep(2.1, 8.0, covers);
         let fine = 1.0 - smoothstep(0.32, 1.8, covers);
         let joint = face.x - flank.x;
@@ -325,12 +342,22 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let apron = smoothstep(0.68, 0.91, s.normal.y);
         let chips = patch_relief((q.xy + q.z * vec2<f32>(-0.74, 0.41)) / mix(1.75, 0.48, apron));
         let chip = fine * (1.0 - apron * smoothstep(0.12, 0.55, covers));
-        let slope = 0.41 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z);
+        let ledge = 0.23 * beds.z * bedding + 0.15 * beds.y * b;
+        let slope = 0.41 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z) + scale * ledge;
         normal -= stone * (slope - s.normal * dot(slope, s.normal));
-        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.34 * edge) + 0.32 * chip * chips.x;
-        let mineral = vec3<f32>(0.49, 0.54, 0.62) + weather.x * vec3<f32>(0.20, 0.14, 0.09);
-        g.color *= mix(vec3<f32>(1.0), mineral * (1.0 + relief), stone);
-        g.occlusion *= 1.0 + stone * min(relief, 0.0);
+        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.34 * edge) + 0.32 * chip * chips.x
+            + scale * (0.48 * beds.x - 0.33 * split + 0.23 * weather.x) - 0.23 * seam;
+        // A narrow wash of silt in the rock mask follows the carved
+        // gullies down the slope. The river shelf has its own wetness.
+        let flow = hills(place / vec2<f32>(5.9, 8.1) + 0.42 * weather.x);
+        let runoff = smoothstep(0.012, 0.14, share.z) * smoothstep(0.32, 0.78, share.w)
+            * smoothstep(1.1, 4.0, s.bank_height) * (0.74 + 0.50 * (flow - 0.5) * broad);
+        let stain = seam * smoothstep(0.12, 0.4, weather.x);
+        let mineral = vec3<f32>(1.0) + stain * vec3<f32>(0.14, 0.03, -0.05);
+        let dark = max(0.21, 1.0 + relief) * (1.0 - 0.42 * runoff);
+        g.color *= mix(vec3<f32>(1.0), mineral * dark, stone);
+        g.roughness = mix(g.roughness, min(g.roughness, 0.43), stone * runoff);
+        g.occlusion *= 1.0 + stone * clamp(relief, -0.67, 0.0);
     }
     // Signed metres above the water follow the same triangles as the bed.
     // The shelf of an inside bend therefore exposes more gravel than a cut bank.
