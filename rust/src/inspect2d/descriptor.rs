@@ -652,7 +652,7 @@ mod tests {
             &path(&["Hits", "[3]", "Stun"]),
             Value::Number(Number::Float(1.0)),
         );
-        assert!(out.unwrap_err().contains("must be between"));
+        assert!(out.unwrap_err().contains("out of range"));
     }
 
     #[test]

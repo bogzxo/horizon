@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(storm.get("wind.direction"), Some(&Value::Measure(90.0, Unit::Degrees)));
         assert_eq!((storm.get("time_of_day"), storm.fields.len()), (Some(&Value::Number(15.0)), 4));
         let says = |name: &str| load(name).unwrap_err();
-        assert!(says("round").contains("circle"), "{}", says("round"));
+        assert!(says("round").contains("circular"), "{}", says("round"));
         assert!(says("lost").contains("`environments.sun`"), "{}", says("lost"));
         assert!(says("wrong").starts_with("a/wrong.environment.hor:2:"), "{}", says("wrong"));
         assert!(says("scene").contains("`quality`"), "{}", says("scene"));

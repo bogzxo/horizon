@@ -364,7 +364,7 @@ mod tests {
         let text = |seconds: f32| &*frames[(seconds / FRAME) as usize].1;
         assert_eq!([text(1.2), text(2.6), text(6.1), text(10.0)], [
             "Loading models, 14 of 26",
-            "Loading textures: 66 of 80",
+            "Loading textures, 66 of 80",
             "Compiling shaders, 76 of 100",
             "Computing lighting, 39 %",
         ]);

@@ -1091,7 +1091,7 @@ fn a_cut_that_fails_keeps_the_last_collider_and_names_the_part() {
     let problems = edit(&mut world, Vec3::ZERO);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("The block 'Wall' keeps the collider it had: Door: the width is 0"),
+        problems[0].starts_with("The block 'Wall' keeps the collider it had: Door: width is 0"),
         "{problems:?}"
     );
     assert_eq!(into_wall(&world, 0.0, -1.0), None);

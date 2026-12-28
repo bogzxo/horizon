@@ -143,7 +143,7 @@ pub fn output_lines<'a>(
 pub fn edit_failure(what: &str, error: &WorkspaceEditError) -> String {
     match error {
         WorkspaceEditError::Stale { path } => {
-            format!("{what} not made: {path} changed since the server offered it, ask again")
+            format!("{what} not made: {path} changed since the server offered it. Try again")
         }
         WorkspaceEditError::Closed { paths } => format!(
             "{what} not made: it also changes {} which {} not open, open {} first",

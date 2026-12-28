@@ -334,7 +334,6 @@ const MEASURES: &[(&str, &[Measure])] = &[
             only("offset", Unit::METRES),
         ],
     ),
-    ("TerrainCollider3D", &[only("offset", Unit::METRES)]),
     (
         "CharacterBody3D",
         &[
@@ -542,7 +541,9 @@ mod tests {
                 let help = field_help(&component, property.name).unwrap_or_default();
                 let names_one = begins.iter().any(|word| help.starts_with(word))
                     || inside.iter().any(|words| help.contains(words));
-                if is_number && names_one && field_measure(&component, property.name).is_none() {
+                // The limits of a joint are degrees for a hinge and metres for a slider, so they have no unit of their own.
+                let has_two = component == "Joint3D" && help.contains("in degrees") && help.contains("in metres");
+                if is_number && names_one && !has_two && field_measure(&component, property.name).is_none() {
                     bare.push(format!("{component}.{}", property.name));
                 }
             }

@@ -283,7 +283,7 @@ fn an_old_state_costs_the_player_nothing() {
     game.play(20);
     game.host.load_state(&mut game.world, "early").unwrap();
     let said = game.play(5);
-    assert_eq!(said.matches("no saves").count(), 1, "{said}");
+    assert_eq!(said.matches("Saving is disabled").count(), 1, "{said}");
     game.host.load_state(&mut game.world, "early").unwrap();
     assert_eq!(game.play(5), "", "it is said once");
     game.end();

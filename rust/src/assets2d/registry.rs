@@ -1918,7 +1918,7 @@ mod tests {
         world.add(id, Lamp::default()).unwrap();
         let mut set = |value| registry.set_property(&mut world, id, "Lamp", "open", &value);
         set(Value::Measure(0.1, Unit::Degrees)).unwrap();
-        assert!(set(Value::Number(60.0)).unwrap_err().contains("as 60deg"));
+        assert!(set(Value::Number(60.0)).unwrap_err().contains("the unit deg: 60deg"));
         assert!(set(Value::Measure(60.0, Unit::Seconds)).unwrap_err().contains("for example 90deg"));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn.x, 0.1);
         let written = registry.read_component(&world, id, "Lamp").unwrap();
@@ -1933,7 +1933,7 @@ mod tests {
         registry.register(
             ComponentType::new("Test.Lamp", Lamp::default)
                 .vec3("Size", |l| l.size, |l, v| l.size = v)
-                .euler("Rotate", |l| l.turn, |l, v| l.turn = v)
+                .euler("Turn", |l| l.turn, |l, v| l.turn = v)
                 .asset("Model", |l| &l.model, |l, v| l.model = v.to_owned()),
         );
         let kinds: Vec<_> = registry.properties("Lamp").unwrap().iter().map(|p| p.kind).collect();
@@ -1969,7 +1969,7 @@ mod tests {
     fn one_of_several_components_gets_new_values() {
         let mut registry = Registry::new();
         let lamp = ComponentType::new("Test.Lamp", Lamp::default).vec3("Size", |l| l.size, |l, v| l.size = v);
-        registry.register(lamp.euler("Rotate", |l| l.turn, |l, v| l.turn = v));
+        registry.register(lamp.euler("Turn", |l| l.turn, |l, v| l.turn = v));
         let mut world = World::new();
         let id = world.spawn("lamps");
         let lamps = [(); 2].map(|()| world.add(id, Lamp::default()).unwrap());

@@ -73,6 +73,6 @@ mod tests {
         let text = Listed { kinds, card: CardMemory::default() }.to_string();
         let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} is missing in {text}"));
         assert!(at("6.5 MB tables") < at("5.0 MB worlds"));
-        assert!(at("5.0 MB worlds") < at("GPU memory"));
+        assert!(at("5.0 MB worlds") < at("GPU memory:"));
     }
 }

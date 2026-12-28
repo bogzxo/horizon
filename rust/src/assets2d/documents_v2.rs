@@ -926,7 +926,7 @@ mod tests {
         assert!(
             doc.prefab("loop", |_, _| Ok(("loop".into(), doc.clone())))
                 .unwrap_err()
-                .contains("cycle")
+                .contains("circular")
         );
     }
 
@@ -1276,7 +1276,7 @@ entity Character {
         let spec = read("position: (1, 2, 3), scale: (2, 2, 2)").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
-        assert!(read("at: (1, 2, 3)").unwrap_err().contains("called 'position'"));
+        assert!(read("at: (1, 2, 3)").unwrap_err().contains("Use 'position' instead of 'at'"));
         assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

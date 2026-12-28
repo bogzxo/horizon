@@ -542,7 +542,7 @@ behaviour Probe {
     assert_eq!(number(&game, "tick"), 10.0);
     let said = game.host.take_output();
     assert!(said.contains("tween of `distance`: 'distance' is read-only."), "{said}");
-    assert!(said.contains("tween of `height`: Fields of a struct can't be changed"), "{said}");
+    assert!(said.contains("tween of `height`: fields of a struct can't be changed"), "{said}");
 }
 
 /// What a script writes into a component is another kind of value until the component has made its own of it.
@@ -1501,7 +1501,7 @@ fn a_player_has_so_long_to_press_a_key() {
         game.host.step(&mut game.world, DT, &input).unwrap();
         (game.host.wants_button(), game.text("shown"))
     };
-    let waits = (true, "Press the new shortcut".to_owned());
+    let waits = (true, "Press a key".to_owned());
     assert_eq!(tick(&mut game, true, None), waits);
     assert_eq!(tick(&mut game, false, None), waits);
     assert_eq!(tick(&mut game, false, Some("E")), (false, "E".into()));

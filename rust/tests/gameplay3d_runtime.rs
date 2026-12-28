@@ -1617,7 +1617,7 @@ fn a_property_the_registry_refuses_is_printed_and_keeps_its_value() {
         game.step();
     }
     let output = game.host.take_output();
-    assert!(output.contains("'wrold'") && output.contains("not a number"), "{output}");
+    assert!(output.contains("'wrold'") && output.contains("isn't finite"), "{output}");
     assert_eq!(output.lines().count(), 2, "{output}");
     assert_eq!(game.at("Probe"), Vec3::new(1.0, 2.0, 3.0));
 }

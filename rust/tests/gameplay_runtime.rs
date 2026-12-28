@@ -419,7 +419,7 @@ behaviour Boss() {
     let mut above = None;
     for name in ["Tree", "Branch", "Twig", "Leaf"] {
         let entity = world.spawn(name);
-        world.add(entity, binding("Stopping")).unwrap();
+        world.add(entity, binding("Ends")).unwrap();
         world.set_parent(entity, above).unwrap();
         above = Some(entity);
     }

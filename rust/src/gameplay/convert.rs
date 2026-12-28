@@ -25,7 +25,7 @@ pub(crate) fn to_vm(heap: &mut Heap, value: &Doc, ty: Option<&str>) -> Result<Vm
 pub(crate) fn to_typed(heap: &mut Heap, value: &Doc, ty: Option<&str>, enums: &[EnumLayout]) -> Result<Vm, String> {
     let ty = ty.map_or("dynamic", |ty| ty.trim().trim_end_matches('?'));
     let of = |kind: &str| ty.strip_prefix(kind)?.strip_prefix('<')?.strip_suffix('>');
-    let is_no = |what: &str| Err(format!("expected {}, got {what}", write_value(value)));
+    let is_no = |what: &str| Err(format!("expected {what}, got {}", write_value(value)));
     let trap = |trap: Trap| trap.to_string();
     if matches!(value, Doc::Null) {
         return Ok(Vm::Null);
@@ -72,7 +72,7 @@ fn case_of<'a>(enums: &'a [EnumLayout], ty: &str, value: &Doc) -> Result<Option<
     let cases = enums.flat_map(|e| &e.variants).filter(|case| case.payload_types.is_empty());
     let known = || cases.clone().map(|case| case.name.as_str()).collect::<Vec<_>>().join(", ");
     let Doc::String(text) = value else {
-        return Err(format!("expected {}, got one of {}", known(), write_value(value)));
+        return Err(format!("expected one of {}, got {}", known(), write_value(value)));
     };
     // `CameraMode.first_person` is the same as `first_person`.
     let name = text.strip_prefix(ty).and_then(|rest| rest.strip_prefix('.')).unwrap_or(text);
@@ -163,7 +163,7 @@ pub(crate) fn has_unit_of(value: &Doc, ty: Option<&str>) -> Result<(), String> {
         Doc::Number(_) if matches!(ty, "length") || units.is_empty() => Ok(()),
         Doc::Number(_) => Err(format!("this is {what}. Use {}{}", write_value(value), units[0].ending())),
         Doc::Measure(..) | Doc::String(_) | Doc::Bool(_) | Doc::Vector(_) | Doc::Array(_) | Doc::Object(_) => {
-            Err(format!("expected {}, got {what}", write_value(value)))
+            Err(format!("expected {what}, got {}", write_value(value)))
         }
         _ => Ok(()),
     }
@@ -270,6 +270,13 @@ pub(crate) fn as_f64(value: &Vm) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_of_another_kind_is_named_after_what_was_expected() {
+        let says = |value: Doc, ty: &str| has_unit_of(&value, Some(ty)).unwrap_err();
+        assert_eq!(says(Doc::Bool(true), "angle"), "expected an angle, got true");
+        assert_eq!(says(Doc::Number(45.0), "angle?"), "this is an angle. Use 45deg");
+    }
 
     #[test]
     fn a_colour_is_a_vector_to_a_script() {
