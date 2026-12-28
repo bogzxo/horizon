@@ -412,7 +412,8 @@ impl Render3D {
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
             uniform.clouds = clouds;
-            uniform.glow[1] = view::cubes_count(view.settings.threshold_px, crate::trial::CUBE_PX.get(), crate::trial::CUBE_LEAST.get());
+            let brick_limit = self.pressure.brick_limit(crate::trial::CUBE_PX.get());
+            uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
             uniform.weather = weather;
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -742,6 +743,13 @@ impl Pressure {
 
     fn coarser(&self) -> f32 {
         self.lists.max(self.heap)
+    }
+
+    /// Keep the chosen brick size under the ordinary triangle budget. Once a list is
+    /// nearly full, allow the same relief for bricks as for triangles. Otherwise
+    /// dividing the error by the fixed pixel limit cancels the response to pressure.
+    fn brick_limit(&self, pixels: f32) -> f32 {
+        if self.full { pixels * self.lists } else { pixels }
     }
 
     /// Something else is in view from the next frame on, and with this error it fits. After a cut nothing of the old
@@ -1688,6 +1696,27 @@ mod tests {
         // Those who don't sort them get each of them.
         assert_eq!(joined(&[5..6, 0..1], 100).collect::<Vec<_>>(), [5..6, 0..1]);
         assert_eq!(joined(&[], 6).count(), 0);
+    }
+
+    #[test]
+    fn a_full_list_can_relax_the_plant_limit_until_it_recovers() {
+        let mut pressure = Pressure::default();
+        let pixels = |p: &Pressure| {
+            let error = 2.0 * p.coarser();
+            error / view::cubes_count(error, p.brick_limit(1.25), 0.0)
+        };
+        assert_eq!(pixels(&pressure), 1.25);
+        pressure.expect(1.5, false);
+        assert_eq!(pixels(&pressure), 1.25);
+        for _ in 0..=Pressure::LATE {
+            pressure.update(0.92);
+        }
+        assert!(pixels(&pressure) > 1.5);
+        assert_eq!(pressure.brick_limit(0.0), 0.0);
+        for _ in 0..50 {
+            pressure.update(0.1);
+        }
+        assert_eq!(pixels(&pressure), 1.25);
     }
 
     #[test]
