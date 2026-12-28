@@ -11,11 +11,15 @@ const EMPTY: f32 = -1.0e6;
 const SIDE: usize = 192;
 const STEPS: [usize; 3] = [1, 4, 16];
 const HEADER: usize = 4;
-pub(super) const WORDS: u64 = (HEADER + SIDE * SIDE * STEPS.len()) as u64;
+const AREA: usize = SIDE * SIDE;
+// Keep an unswept copy of the nearest level for rays travelling in other
+// directions. Its second plane stores linear canopy colour and cover.
+const SURFACE: usize = HEADER + AREA * STEPS.len();
+pub(super) const WORDS: u64 = (SURFACE + 2 * AREA) as u64;
 
 #[derive(Default, Clone)]
 pub struct SunGround {
-    blocks: HashMap<IVec2, Arc<[f32; BLOCK * BLOCK]>>,
+    blocks: HashMap<IVec2, Arc<[(f32, u32); BLOCK * BLOCK]>>,
 }
 
 impl SunGround {
@@ -23,8 +27,16 @@ impl SunGround {
     /// An empty slice clears an area for which the new cell has no terrain.
     /// Keep the snapshot when a change of detail leaves every sample the same.
     pub fn write(self: &mut Arc<Self>, origin: IVec2, width: usize, heights: &[f32]) {
+        let surface: Vec<_> = heights.iter().map(|&y| (y, 0)).collect();
+        self.write_surface(origin, width, &surface);
+    }
+
+    /// A height together with the canopy reflectance and cover (RGBA8).
+    /// Publish both in one snapshot so that a water reflection and its
+    /// shadow always use the same cut of the streamed ground.
+    pub fn write_surface(self: &mut Arc<Self>, origin: IVec2, width: usize, heights: &[(f32, u32)]) {
         assert!(width > 0 && (heights.is_empty() || width.checked_mul(width) == Some(heights.len())));
-        const BLANK: [f32; BLOCK] = [EMPTY; BLOCK];
+        const BLANK: [(f32, u32); BLOCK] = [(EMPTY, 0); BLOCK];
         for row in 0..width {
             let mut x = 0;
             while x < width {
@@ -40,7 +52,7 @@ impl SunGround {
                 };
                 if changed {
                     let blocks = &mut Arc::make_mut(self).blocks;
-                    let block = blocks.entry(key).or_insert_with(|| Arc::new([EMPTY; BLOCK * BLOCK]));
+                    let block = blocks.entry(key).or_insert_with(|| Arc::new([(EMPTY, 0); BLOCK * BLOCK]));
                     Arc::make_mut(block)[at..at + n].copy_from_slice(values);
                 }
                 x += n;
@@ -48,7 +60,7 @@ impl SunGround {
         }
     }
 
-    fn sample(&self, first: IVec2, step: usize, out: &mut [f32]) {
+    fn sample(&self, first: IVec2, step: usize, out: &mut [f32], mut colors: Option<&mut [f32]>) {
         for (row, line) in out.chunks_exact_mut(SIDE).enumerate() {
             let mut x = 0;
             while x < SIDE {
@@ -59,10 +71,19 @@ impl SunGround {
                     Some(block) => {
                         let at = local.y as usize * BLOCK + local.x as usize;
                         for (i, value) in line[x..x + n].iter_mut().enumerate() {
-                            *value = block[at + i * step];
+                            let (height, color) = block[at + i * step];
+                            *value = height;
+                            if let Some(rgb) = colors.as_deref_mut() {
+                                rgb[row * SIDE + x + i] = f32::from_bits(color);
+                            }
                         }
                     }
-                    None => line[x..x + n].fill(EMPTY),
+                    None => {
+                        line[x..x + n].fill(EMPTY);
+                        if let Some(rgb) = colors.as_deref_mut() {
+                            rgb[row * SIDE + x..row * SIDE + x + n].fill(0.0);
+                        }
+                    }
                 }
                 x += n;
             }
@@ -134,9 +155,15 @@ impl Distant {
         self.direction = direction;
         self.data.resize(WORDS as usize, 0.0);
         self.data[..2].copy_from_slice(&(centre.as_vec2() * SPACING as f32).to_array());
-        for (step, map) in STEPS.into_iter().zip(self.data[HEADER..].chunks_exact_mut(SIDE * SIDE)) {
+        self.data[2] = f32::from_bits(SURFACE as u32);
+        let (shadow, rest) = self.data.split_at_mut(SURFACE);
+        let (top, colors) = rest.split_at_mut(AREA);
+        for (step, map) in STEPS.into_iter().zip(shadow[HEADER..].chunks_exact_mut(AREA)) {
             let first = centre - IVec2::splat((SIDE / 2 * step) as i32);
-            ground.sample(first, step, map);
+            ground.sample(first, step, map, (step == 1).then_some(&mut *colors));
+            if step == 1 {
+                top.copy_from_slice(map);
+            }
             sweep(map, direction, (step * SPACING) as f32);
         }
         let table = &ctx.scene.shadow_table;
@@ -187,10 +214,33 @@ mod tests {
         assert!(Arc::ptr_eq(&old, &grid));
         grid.write(IVec2::splat(-1), 2, &[]);
         let mut row = [0.0; SIDE];
-        grid.sample(IVec2::new(-2, 0), 1, &mut row);
+        grid.sample(IVec2::new(-2, 0), 1, &mut row, None);
         assert_eq!(row[..4], [9.0, EMPTY, EMPTY, 9.0]);
-        old.sample(IVec2::new(-2, 0), 1, &mut row);
+        old.sample(IVec2::new(-2, 0), 1, &mut row, None);
         assert_eq!(row[..4], [9.0; 4]);
+    }
+
+    #[test]
+    fn a_color_change_updates_the_reflection_without_moving_the_shadow() {
+        let mut grid = Arc::new(SunGround::default());
+        let start = IVec2::splat(-1);
+        let canopy = u32::from_le_bytes([25, 40, 12, 255]);
+        grid.write_surface(start, 2, &[(8.0, canopy); 4]);
+        let old = grid.clone();
+        grid.write_surface(start, 2, &[(8.0, canopy); 4]);
+        assert!(Arc::ptr_eq(&grid, &old));
+        grid.write_surface(start, 1, &[(8.0, 0)]);
+        let mut row = [0.0; SIDE];
+        let mut colors = [1.0; SIDE];
+        for (map, first) in [(&old, canopy), (&grid, 0)] {
+            map.sample(start, 1, &mut row, Some(&mut colors));
+            assert_eq!(row[..3], [8.0, 8.0, EMPTY]);
+            assert_eq!(colors[..3].iter().map(|x| x.to_bits()).collect::<Vec<_>>(), [first, canopy, 0]);
+        }
+        grid.write_surface(start, 2, &[]);
+        grid.sample(start, 1, &mut row, Some(&mut colors));
+        assert_eq!(row[..2], [EMPTY; 2]);
+        assert_eq!(colors[..2], [0.0; 2]);
     }
 
     #[test]
@@ -200,9 +250,9 @@ mod tests {
         let old = grid.clone();
         grid.write(IVec2::splat(-1), 2, &[7.0; 4]);
         let mut row = [0.0; SIDE];
-        old.sample(IVec2::splat(-1), 1, &mut row);
+        old.sample(IVec2::splat(-1), 1, &mut row, None);
         assert_eq!(row[..4], [9.0, 9.0, 9.0, EMPTY]);
-        grid.sample(IVec2::splat(-1), 1, &mut row);
+        grid.sample(IVec2::splat(-1), 1, &mut row, None);
         assert_eq!(row[..4], [7.0, 7.0, 9.0, EMPTY]);
     }
 }

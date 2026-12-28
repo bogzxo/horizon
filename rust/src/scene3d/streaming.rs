@@ -72,6 +72,8 @@ pub struct Placement {
 pub struct Cell {
     pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
+    /// Canopy reflectance and height on the habitat grid, only until preparation.
+    pub sun_columns: Vec<glam::Vec4>,
     pub waters: Vec<Arc<crate::render3d::water::Water>>,
     pub terrain: Vec<Placement>,
     pub plants: Vec<Placement>,

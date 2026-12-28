@@ -65,15 +65,15 @@ pub(crate) fn bake(mesh: &mut TriMesh) {
 
 /// Sample the same terrain triangles and habitat as the published canopy.
 /// A cell without a tile has no known surface, even when it has placements.
-pub(crate) fn heights(cell: &super::Cell) -> Vec<f32> {
+pub(crate) fn heights(cell: &super::Cell) -> Vec<(f32, u32)> {
     if !trial::DISTANT_SUN.on() {
         return vec![];
     }
     let Some(tile) = &cell.tile else { return vec![] };
-    sample_heights(tile, cell.trees > 0)
+    sample_heights(tile, cell.trees > 0, &cell.sun_columns)
 }
 
-fn sample_heights(tile: &super::ground::Tile, trees: bool) -> Vec<f32> {
+fn sample_heights(tile: &super::ground::Tile, trees: bool, forest: &[glam::Vec4]) -> Vec<(f32, u32)> {
     use crate::render3d::shadow::SUN_SPACING;
     let n = tile.key.size() as usize / SUN_SPACING;
     if !(1..=256).contains(&n) {
@@ -92,15 +92,23 @@ fn sample_heights(tile: &super::ground::Tile, trees: bool) -> Vec<f32> {
             };
             // Sample across the same four habitat points as canopy::build.
             // A full stand adds eight metres on average. A clearing adds none.
+            let mut color = Vec3::ZERO;
             let cover = if trees {
                 let uv = glam::Vec2::new(x as f32, z as f32) * (16.0 / n as f32);
                 let i = uv.y as usize * 17 + uv.x as usize;
                 let f = uv.fract();
+                if forest.len() == 17 * 17 {
+                    let row = |j: usize| forest[j].lerp(forest[j + 1], f.x);
+                    color = row(i).lerp(row(i + 17), f.y).truncate();
+                } else if forest.len() == n * n {
+                    color = forest[z * n + x].truncate();
+                }
                 field[i].lerp(field[i + 1], f.x).lerp(field[i + 17].lerp(field[i + 18], f.x), f.y).x
             } else {
                 0.0
             };
-            heights.push(y + 8.0 * cover);
+            let packed = (color.extend(cover).clamp(glam::Vec4::ZERO, glam::Vec4::ONE) * 255.0).round();
+            heights.push((y + 8.0 * cover, u32::from_le_bytes(packed.to_array().map(|c| c as u8))));
         }
     }
     heights
@@ -119,14 +127,16 @@ mod tests {
             for (detail, level) in [(Detail::Trees, 0), (Detail::Groups, 0), (Detail::Canopy, 0), (Detail::Canopy, 3)] {
                 let key = Node { x: -8, z: 0, level };
                 let tile = Tile::new(key, detail, 0, &world);
-                let bare = sample_heights(&tile, false);
-                let shaded = sample_heights(&tile, true);
+                let bare = sample_heights(&tile, false, &[]);
+                let shaded = sample_heights(&tile, true, &[glam::Vec4::new(0.1, 0.2, 0.03, 8.0); 17 * 17]);
                 let n = key.size() as usize / SUN_SPACING;
                 assert_eq!(bare.len(), n * n);
-                for (i, &y) in bare.iter().enumerate() {
+                for (i, &(y, rgba)) in bare.iter().enumerate() {
                     let p = key.min() + glam::Vec2::new((i % n) as f32, (i / n) as f32) * SUN_SPACING as f32;
                     assert!((y - tile.part.surface_at(p).unwrap().0).abs() < 0.001);
-                    assert!((y..=y + 8.0).contains(&shaded[i]));
+                    assert_eq!(rgba, 0);
+                    assert!((y..=y + 8.0).contains(&shaded[i].0));
+                    assert_eq!(shaded[i].1.to_le_bytes()[1], 51);
                 }
             }
         }
