@@ -80,6 +80,6 @@ fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f3
 @fragment
 fn fs_masked(in: MaskedOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
     if is_cut_out(in.material, front, in.uv, dpdx(in.uv), dpdy(in.uv)) { discard; }
-    if turn_of(vec2<i32>(in.clip.xy)) < in.left { discard; }
+    if !keeps_pixel(in.left, vec2<i32>(in.clip.xy)) { discard; }
     return vec2<u32>(in.cluster, in.triangle);
 }

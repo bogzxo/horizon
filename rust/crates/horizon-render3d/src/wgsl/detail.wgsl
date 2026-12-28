@@ -43,8 +43,22 @@ fn taken_over(each: f32, error: f32) -> f32 {
 }
 /// How much of its pixels a cluster of triangles still leaves to the bricks it comes after.
 fn left_to_bricks(cluster: u32, instance: u32) -> f32 {
+    let transition = cell_transition(instance);
+    if transition != 0.0 { return transition; }
     if TRIAL_FADE_NEAR == 0u || fade() <= 0.0 || (headers[cluster].layout_bits & CLUSTER_NEAR_FADES) == 0u { return 0.0; }
     return taken_over(too_much(headers[cluster].parent_sphere, instance), errors_of(headers[cluster]).x);
+}
+// Streaming uses the masked bin for the six frames of an exchange. Negative means the incoming mesh.
+// Parts and plants with a distance have their own use for this word.
+fn cell_transition(instance: u32) -> f32 {
+    let user = instances[instance].user;
+    if (user & 0xffff0000u) != 0x53540000u || (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) != 0u { return 0.0; }
+    let amount = f32((user >> 1u) & 7u) / 6.0;
+    return select(amount, -amount, (user & 256u) != 0u);
+}
+fn keeps_pixel(left: f32, pixel: vec2<i32>) -> bool {
+    let turn = turn_of(pixel);
+    return select(turn >= left, turn < -left, left < 0.0);
 }
 /// A number from 0 to 1 for each pixel, spread so that a few pixels next to each other have all kinds. It stays the same
 /// from frame to frame, or a camera that stands still would see the mixture boil.

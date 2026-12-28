@@ -58,7 +58,10 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let sides = geometry_heap[words + 4u] >> (((layer & 1u) << 3u) | ((layer >> 2u) << 4u));
     let reaches = half_cell * (vec2<f32>(vec2<u32>(sides, sides >> 4u) & vec2<u32>(15u)) + 1.0) / 16.0;
     let last = vec2<i32>(view.viewport.xy) - 1;
-    let own = own_pixels(item.cluster, item.instance);
+    var own = own_pixels(item.cluster, item.instance);
+    let transition = cell_transition(item.instance);
+    if transition > 0.0 { own.x = max(own.x, transition); }
+    if transition < 0.0 { own.y = min(own.y, -transition); }
     if own.x >= own.y { return; }
     // `turn_of` is never below 0 and never 1.
     let all_pixels = own.x <= 0.0 && own.y >= 1.0;

@@ -175,7 +175,7 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
         }
         var inside = row + right * skipped;
         for (var x = lo.x + skipped; x <= lo.x + last; x++) {
-            if (inside.x | inside.y | inside.z) >= 0 && (left <= 0.0 || turn_of(vec2<i32>(x, y)) >= left) {
+            if (inside.x | inside.y | inside.z) >= 0 && (left == 0.0 || keeps_pixel(left, vec2<i32>(x, y))) {
                 let from_edge = inside - margin;
                 let steps = exact(vec4<f32>(vec2<f32>(from_edge.yz) * slope, 0.0, 0.0));
                 var depth = clamp(pa.z + (steps.x + steps.y), farthest, nearest);

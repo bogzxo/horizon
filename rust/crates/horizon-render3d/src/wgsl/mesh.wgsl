@@ -154,6 +154,6 @@ struct MaskedFragment { @builtin(position) at: vec4<f32>, @location(0) uv: vec2<
 @fragment
 fn fs_masked_mesh(in: MaskedFragment, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
     if is_cut_out(in.ids.z, front, in.uv, dpdx(in.uv), dpdy(in.uv)) { discard; }
-    if turn_of(vec2<i32>(in.at.xy)) < bitcast<f32>(in.ids.w) { discard; }
+    if !keeps_pixel(bitcast<f32>(in.ids.w), vec2<i32>(in.at.xy)) { discard; }
     return in.ids.xy;
 }
