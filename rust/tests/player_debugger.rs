@@ -13,6 +13,7 @@ use std::{
 
 use horizon::bridge::{self, BridgeConnection, BridgeControlAction, BridgeMessage, MemoryLink};
 use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
 
 const SCRIPT: &str = r#"var total: int = 0;
 func note(n: int): int {
@@ -150,9 +151,14 @@ impl Editor {
 
 /// A player that waits for a debugger, and the editor's end of its bridge.
 fn debugged(root: &Path) -> (Child, Editor) {
+    connected(root, |bridge| player(root, bridge))
+}
+
+/// A player and the editor's end of its bridge. `start` starts it with these arguments.
+fn connected(root: &Path, start: impl FnOnce(&[&str]) -> Child) -> (Child, Editor) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("tcp:{}", server.local_addr().unwrap());
-    let mut child = player(root, &["--bridge", &endpoint, "--headless-ticks", "4000000000", "--wait-for-debugger"]);
+    let mut child = start(&["--bridge", &endpoint, "--headless-ticks", "4000000000", "--wait-for-debugger"]);
     // A player that ends before it calls, as on a computer without memory left, would be waited for without an end.
     server.set_nonblocking(true).unwrap();
     let begun = Instant::now();
@@ -535,4 +541,50 @@ fn a_player_is_let_go_when_its_editor_is_gone() {
         child.wait().unwrap();
         let _ = fs::remove_dir_all(root);
     }
+}
+
+/// The files of a project in one, as a published game has them.
+fn packed(root: &Path) -> PathBuf {
+    let manifest = json!({"name": "Test", "entry_scene": "scenes/Main.scene.hor"}).to_string();
+    let read = |path: &str| fs::read(root.join(path)).unwrap();
+    let mut entries: Vec<_> = ["project.hor", "scenes/Main.scene.hor", "scripts/Faller.hor"].map(|path| (path.to_owned(), read(path))).into();
+    entries.insert(0, (format!("{}manifest.json", horizon::gameplay::META), manifest.into_bytes()));
+    let mut offset = 12 + entries.iter().map(|(name, _)| 50 + name.len() as u64).sum::<u64>();
+    let mut pack = b"HZPAK001".to_vec();
+    pack.extend((entries.len() as u32).to_le_bytes());
+    for (name, bytes) in &entries {
+        pack.extend((name.len() as u16).to_le_bytes());
+        pack.extend(offset.to_le_bytes());
+        pack.extend((bytes.len() as u64).to_le_bytes());
+        pack.extend(Sha256::digest(bytes));
+        pack.extend(name.as_bytes());
+        offset += bytes.len() as u64;
+    }
+    entries.iter().for_each(|(_, bytes)| pack.extend(bytes));
+    let path = root.join("game.hpak");
+    fs::write(&path, pack).unwrap();
+    path
+}
+
+/// Nobody can go back in a game that players start, so it doesn't pay for it. It keeps what happens as soon as somebody looks into it,
+/// although its project says nothing about it.
+#[test]
+fn a_published_game_records_only_for_a_debugger() {
+    let root = project("published", FLAT);
+    let pack = packed(&root);
+    let (mut child, mut editor) = connected(&root, |bridge| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-player"));
+        command.arg("--pack").arg(&pack).args(bridge).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    });
+    editor.link.send(&BridgeMessage::TimeTravel { op: "status".into(), args: json!({}) }).unwrap();
+    let history = editor.wait("state of the history", |editor| {
+        editor.other.iter().find_map(|message| match message {
+            BridgeMessage::TimeTravelState { ok: true, state, .. } if state["history"].is_object() => Some(state["history"].clone()),
+            _ => None,
+        })
+    });
+    assert_eq!((history["seconds"].as_f64(), history["limitBytes"].as_u64()), (Some(30.0), Some(256 << 20)), "{history}");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
 }
