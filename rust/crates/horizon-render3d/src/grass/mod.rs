@@ -233,6 +233,8 @@ const RING: f32 = 2.0;
 pub const MOST_AMOUNT: f32 = 4.0;
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
+/// End of the last tuft band on streamed terrain, in metres.
+pub const TUFT_REACH: f32 = 656.0;
 /// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
 const FALL: f32 = 1.25;
 /// Up to how many times its reach the ground of a field has the colour of its grass, for a value of `far_ground` in
@@ -358,11 +360,35 @@ impl GrassField {
         n > 0 && (self.samples.len() as u64).checked_sub(n) == Some(n.div_ceil(32))
     }
 
-    // Streamed grass gives way to the same tuft pattern on the terrain
-    // before the near cells can leave the cut. Cull and shade to the same limit.
+    // The tint under blades gives way to the terrain material before
+    // the near cells leave the cut. Cull and shade to the same limit.
     fn ground_reach(&self, far_ground: f32) -> f32 {
         let reach = tint_reach(far_ground);
         if self.has_diagonals() { reach.min(2.0) } else { reach }
+    }
+
+    // Each scale gives way to the next over its last quarter. The camera
+    // can be above a meadow, so the intervals count height as well.
+    fn bands(&self, reach: f32) -> [f32; 4] {
+        [reach.min(120.0), 176.0, 344.0, TUFT_REACH]
+    }
+
+    fn tufts(&self, eye: Vec3, reach: f32) -> [u32; 3] {
+        let [low, high] = self.corners();
+        let a = Vec3::new(low.x, self.low, low.y);
+        let b = Vec3::new(high.x, self.low + self.range, high.y);
+        let first = self.away(eye);
+        let last = (eye - a).abs().max((eye - b).abs()).length();
+        let bands = self.bands(reach);
+        std::array::from_fn(|i| {
+            if last <= 0.75 * bands[i] || first >= bands[i + 1] {
+                return 0;
+            }
+            // Two tapering fans from each root. Twice the spacing in
+            // each direction leaves one quarter as many clumps.
+            let roots = ((high - low) / (1 << i) as f32).ceil().as_uvec2();
+            roots.x.saturating_mul(roots.y).saturating_mul(6)
+        })
     }
 
     /// What it stands on, if that is known of every sample.
@@ -498,6 +524,21 @@ impl GrassField {
         rooms
     }
 
+    // Test the whole tuft, including the tips that bend out of the cell.
+    // A cell that straddles the eye plane can still be off to one side.
+    fn in_view(&self, camera: &Camera, [width, height]: [u32; 2]) -> bool {
+        let clip = crate::view::view_projection(camera, width as f32 / height.max(1) as f32, Vec2::ZERO);
+        let [low, high] = self.corners();
+        let a = Vec3::new(low.x, self.low, low.y);
+        let b = Vec3::new(high.x, self.low + self.range, high.y);
+        let center = 0.5 * (a + b) - camera.position;
+        let span = 0.5 * (b - a) + Vec3::splat(8.0 * self.blade_height + 1.0);
+        let w = clip.row(3);
+        [w + clip.row(0), w - clip.row(0), w + clip.row(1), w - clip.row(1)]
+            .into_iter()
+            .all(|plane| plane.dot(center.extend(1.0)) + plane.truncate().abs().dot(span) >= 0.0)
+    }
+
     /// The part of an image of `size` in which its ground and the shade beside it can be, as a corner and a size. Everything
     /// if the camera is in it.
     fn on_screen(&self, camera: &Camera, size: [u32; 2], shade: bool) -> [u32; 4] {
@@ -531,6 +572,11 @@ impl GrassField {
     /// Metres in which it ends at its low and high x and its low and high z. Where another one goes on it doesn't end, so a
     /// large meadow can be made of several.
     fn soft(&self, all: &[&GrassField]) -> [f32; 4] {
+        // The streamed samples already include both sides of every cell
+        // edge. Scanning the whole cut for neighbours would be quadratic.
+        if self.has_diagonals() {
+            return [0.0; 4];
+        }
         let [low, high] = self.corners();
         let size = high - low;
         let goes_on = |at: Vec2| {
@@ -631,6 +677,7 @@ struct GpuField {
     eye: [f32; 4],
     /// Patches to a metre, and how much shorter and drier the grass is between them.
     patches: [f32; 4],
+    bands: [f32; 4],
 }
 
 impl GpuField {
@@ -668,6 +715,7 @@ impl GpuField {
                 0.0,
             ],
             eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
+            bands: field.bands(reach),
             patches: [
                 if field.patch_size > 0.0 { 1.0 / field.patch_size.max(0.5) } else { 0.0 },
                 field.patch_height.clamp(0.0, 0.95),
@@ -687,6 +735,8 @@ struct Brushes {
     cover: [wgpu::RenderPipeline; 2],
     /// Both of `cover` in one, if the card can.
     ground: Option<wgpu::RenderPipeline>,
+    /// Two triangles per tuft beyond the individual blades.
+    tufts: wgpu::RenderPipeline,
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
     kept: [wgpu::RenderPipeline; 3],
@@ -871,11 +921,11 @@ impl Brushes {
             })
         };
         let once = || gpu.device.features().contains(TWO_COLORS).then(|| ground_once(gpu, ground.0, &layout(ground)));
-        let draws = || array_at_once(|at| draw([blades, kept][at / 3], at % 3));
+        let draws = || array_at_once(|at| if at < 4 { draw(blades, at) } else { draw(kept, at - 4) });
         let ((keep, draws), (cover, ground)) =
             join(|| join(|| compute_of(gpu, module, keep.0, keep.1), draws), || join(|| array_at_once(cover), once));
-        let [near, middle, far, kept @ ..]: [wgpu::RenderPipeline; 6] = draws;
-        Self { passes, layouts, keep, cover, ground, draw: [near, middle, far], kept }
+        let [near, middle, far, tufts, kept @ ..]: [wgpu::RenderPipeline; 7] = draws;
+        Self { passes, layouts, keep, cover, ground, draw: [near, middle, far], kept, tufts }
     }
 
     /// `details` are those of the [`Kit`], and `map` is what wet grass has to know, the map of what is under a roof.
@@ -1149,18 +1199,25 @@ impl Grass {
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
             let tints = field.ground_reach(far_ground);
             let away = field.away(eye) - 8.0 * field.blade_height;
+            let end = if field.has_diagonals() { TUFT_REACH } else { tints * reach };
             if amount <= 0.0 {
                 patches[at] = None;
-            } else if away < tints * reach {
+            } else if away < end {
+                if field.has_diagonals() && !field.in_view(camera, ctx.view.extent) {
+                    continue;
+                }
                 near.push((at, *field));
-            } else if away > (tints + 0.25) * reach {
+            } else if away > end + 0.25 * reach {
                 patches[at] = None;
             }
         }
         if near.is_empty() {
             return;
         }
-        // Of the others only the ground is seen, in the colour of its grass.
+        // Only the two closest passes need blades or a screen-space tint.
+        let with_ground = |field: &GrassField| {
+            field.away(eye) < field.ground_reach(far_ground) * field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height
+        };
         let with_blades = |field: &GrassField| field.away(eye) < field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height;
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         // They start to be made with the first drop, and by then nothing is wet yet.
@@ -1215,7 +1272,11 @@ impl Grass {
                 }
                 other => other.insert(kit.patch(ctx, field, rooms)),
             };
-            let full = field.fitting(&Camera { position: eye, ..*camera }, ctx.view.extent, reach, wanted, amount);
+            let full = if has_blades {
+                field.fitting(&Camera { position: eye, ..*camera }, ctx.view.extent, reach, wanted, amount)
+            } else {
+                wanted
+            };
             if full < wanted && !self.told {
                 self.told = true;
                 log_warning!(
@@ -1297,7 +1358,7 @@ impl Grass {
             let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
             Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
-        let fields: Vec<_> = drawn.iter().map(|(.., field)| *field).collect();
+        let fields: Vec<_> = drawn.iter().filter(|(.., field)| with_ground(field)).map(|(.., field)| *field).collect();
         let ground = brushes.ground.as_ref().filter(|_| crate::trial::GROUND_ONCE.on() && !overlap(&fields));
         // Before the blades, which have a depth of their own.
         let targets = [&t.gb_color.view, &t.gb_params.view].map(load);
@@ -1307,7 +1368,7 @@ impl Grass {
             ..Default::default()
         });
         let shade = crate::trial::GRASS_SHADE.get() > 0.0;
-        for (_, groups, field) in &drawn {
+        for (_, groups, field) in drawn.iter().filter(|(.., field)| with_ground(field)) {
             let [x, y, width, height] = field.on_screen(&ctx.view.camera, t.size, shade);
             if width == 0 || height == 0 {
                 continue;
@@ -1351,6 +1412,16 @@ impl Grass {
             for (detail, pipeline) in (0u64..).zip(&brushes.draw) {
                 pass.set_pipeline(pipeline);
                 pass.draw_indexed_indirect(&patch.draws, detail * DRAW_SIZE);
+            }
+        }
+        pass.set_pipeline(&brushes.tufts);
+        for (_, groups, field) in drawn.iter().filter(|(.., field)| field.has_diagonals()) {
+            pass.set_bind_group(0, &groups.draw, &[]);
+            let reach = field.reach.min(MOST_REACH) * shorter(amount);
+            for (tier, vertices) in (0u32..).zip(field.tufts(eye, reach)) {
+                if vertices > 0 {
+                    pass.draw(0..vertices, tier..tier + 1);
+                }
             }
         }
     }

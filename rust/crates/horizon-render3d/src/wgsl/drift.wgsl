@@ -37,14 +37,23 @@ fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
 /// Where `drift` is asked for a place in the world. Walls get other numbers than the floor below them.
 fn drift_at(here: vec3<f32>) -> vec2<f32> { return here.xz + here.y * vec2<f32>(0.6, 0.8); }
 
+// Short grasses dry out between the taller stands.
+fn tall_meadow(place: vec2<f32>) -> f32 {
+    return smoothstep(0.18, 0.81, hills(aslant(place) / vec2<f32>(5.4, 8.2)));
+}
+
 // Ground and blades share the same bands of green and straw. The shorter
 // scales disappear before their period drops below a few pixels.
-fn meadow_color(place: vec2<f32>, covers: f32) -> vec3<f32> {
+fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
     let p = aslant(place);
     let broad = hills(p / vec2<f32>(47.0, 32.0)) - 0.5;
     let growth = (hills(aslant(p) / vec2<f32>(4.8, 10.0) + 13.2 * broad) - 0.5)
         * (1.0 - smoothstep(1.2, 3.5, covers));
-    return vec3<f32>(1.0) + vec3<f32>(0.58, 0.15, -0.22) * broad + vec3<f32>(0.52, 0.46, 0.28) * growth;
+    let dry = (0.5 - tall_meadow(place)) * (1.0 - smoothstep(1.2, 4.0, covers));
+    let straw = 0.33 * (0.7 - density) + 0.72 * dry + 0.82 * broad;
+    let flowers = smoothstep(0.19, 0.41, growth) * smoothstep(-0.06, 0.19, broad) * density;
+    let green = vec3<f32>(1.0) + vec3<f32>(0.68, 0.14, -0.19) * straw + vec3<f32>(0.53, 0.47, 0.29) * growth;
+    return green + vec3<f32>(0.33, 0.18, 0.12) * flowers;
 }
 
 // Height and derivatives of a patch. Differentiating the interpolation

@@ -171,6 +171,10 @@ impl Resident {
 
     pub(super) fn grass(&self) -> impl Iterator<Item = GrassField> + '_ {
         self.grass.values().filter_map(|tile| {
+            // Extra space keeps the set stable across small camera steps.
+            if self.last.is_some_and(|eye| tile.key.distance(eye) > crate::render3d::grass::TUFT_REACH + CELL) {
+                return None;
+            }
             let field = tile.grass.as_ref()?;
             Some(GrassField { earths: self.earths[&tile.template].clone(), ..field.clone() })
         })
@@ -695,6 +699,9 @@ mod tests {
         let tile = Arc::new(Tile::new(key, Detail::Groups, 0, &world));
         r.install(&mut renderer, key, Detail::Groups, Cell { tile: Some(tile), ..Cell::default() });
         assert_eq!(r.cells[&key].meshes[0], handle);
+        assert_eq!(r.grass().count(), 1);
+        r.last = Some(Vec2::splat(1024.0));
+        assert_eq!(r.grass().count(), 0);
     }
 
     #[test]
