@@ -75,6 +75,10 @@ struct Fade {
     age: u32,
 }
 
+// Bit 0 belongs to the material. Bit 10 says that the tint carries baked occlusion.
+const BAKED_AO: u32 = 1 << 10;
+const KEEP_ON_FADE: u32 = 1 | BAKED_AO;
+
 impl Loaded {
     fn fade(&self, renderer: &mut Extractor3D, age: u32, incoming: bool) {
         for i in 0..self.count {
@@ -89,13 +93,13 @@ impl Loaded {
                 instance.flags & INSTANCE_FORCE_MASKED != 0
             };
             if age >= 6 {
-                instance.user &= 1;
+                instance.user &= KEEP_ON_FADE;
                 if !masked {
                     instance.flags &= !INSTANCE_FORCE_MASKED;
                 }
             } else {
                 instance.flags |= INSTANCE_FORCE_MASKED;
-                instance.user = 0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & 1);
+                instance.user = 0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
             }
             renderer.write(at, instance);
         }
@@ -412,7 +416,8 @@ fn instance(template: GpuInstance, place: Placement) -> GpuInstance {
     let rows = m.matrix3.transpose();
     let t = m.translation;
     let world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
-    GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, ..template }
+    let user = template.user | if (place.tint >> 24) < 255 && place.tint != 0 { BAKED_AO } else { 0 };
+    GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, user, ..template }
 }
 
 impl Extractor3D {
