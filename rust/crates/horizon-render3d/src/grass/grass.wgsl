@@ -269,8 +269,18 @@ const FALL = 1.25;
 fn amount_at(distance: f32) -> f32 {
     return mix(field.tip.w, min(field.amount, 1.0), smoothstep(field.full, select(2.0, 4.0, field.amount > 1.0) * field.full, distance));
 }
+const TRIAL_GRASS_PIXELS = 1u;
+// Keep the same roots as the field thins. The bundle count uses the
+// nearest possible foot, so this factor must never increase with range.
+fn resolved_roots(distance: f32) -> f32 {
+    if TRIAL_GRASS_PIXELS == 0u || field.patches.w == 0.0 { return 1.0; }
+    let span = pixel_at(distance) / max(0.0001, field.blade_width);
+    return 1.0 - 0.54 * smoothstep(0.87, 2.35, span);
+}
+
 fn kept(distance: f32) -> f32 {
-    return amount_at(distance) * pow(min(field.full / max(distance, 0.01), 1.0), FALL) * (1.0 - smoothstep(0.8, 1.0, distance / field.reach));
+    let share = amount_at(distance) * pow(min(field.full / max(distance, 0.01), 1.0), FALL);
+    return share * (1.0 - smoothstep(0.8, 1.0, distance / field.reach)) * resolved_roots(distance);
 }
 /// Square metres of blade over a square metre of ground. Those that stay grow wider, so it is the same at every distance.
 fn cover(here: Ground, distance: f32) -> f32 {
@@ -545,7 +555,12 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     it.wide = max(field.blade_width * pow(clamp(share, 0.02, 1.0), -0.75), pixel_at(distance) * 0.9) * 0.5;
     if streamed {
         // At grazing angles a single wide triangle would cover a whole tuft.
-        it.wide = min(it.wide, 0.014 + 0.43 * pixel_at(distance)) * sqrt(alive);
+        // The power above already widens strips by three quarters
+        // of the change in density. Let the width limit follow part
+        // of that change too, while keeping individual tips narrow.
+        let fraction = resolved_roots(distance);
+        let limit = (0.014 + 0.43 * pixel_at(distance)) * inverseSqrt(fraction);
+        it.wide = min(it.wide, limit) * sqrt(alive);
         it.wide *= projected_width(distance, steep);
         if is_short { it.wide *= 0.85; }
     }

@@ -1075,6 +1075,13 @@ pub static LAYER_READS: Switch = Switch::new(
     1.0,
     "TRIAL_LAYER_READS",
 );
+pub static GRASS_PIXELS: Switch = Switch::new(
+    "grass_pixels",
+    "1 thins streamed roots as their blades fall below a pixel and widens the remaining strips",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_GRASS_PIXELS",
+);
 pub static DISTANT_GRASS: Switch = Switch::new(
     "distant_grass",
     "Streamed meadows. 0 keeps blades and ground layers, 1 also draws distant tufts and shades the grass between them",
@@ -1148,6 +1155,7 @@ pub static ALL: [&Switch; 149] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS,
+    &GRASS_PIXELS,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
@@ -1467,6 +1475,18 @@ mod tests {
             assert_eq!(value("", true, false), 0.0);
             assert_eq!(value("canopy_light=0", true, true), 0.0);
             assert_eq!(value("canopy_light=1", true, false), 1.0);
+        }
+    }
+
+    #[test]
+    fn material_controls_can_be_measured_independently() {
+        let usual = with_defaults("", false, true, true).unwrap();
+        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &GRASS_PIXELS] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            let mut control = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
+            assert_eq!(control[index], 0.0);
+            control[index] = 1.0;
+            assert_eq!(control, usual);
         }
     }
 
