@@ -38,6 +38,18 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
     let over = max(soft, brightness - threshold);
     return light * (over / (1.0 + over / MOST_GLOW) / max(brightness, 1.0e-4));
 }
+// Under trees the eye can see a piece of sunlit ground many stops above
+// the shade. Bend only the highlights before the display curve loses all
+// their colour. Use one scale for RGB so a bright leaf keeps its hue.
+fn daylight_highlights(light: vec3<f32>, mode: u32, ev100: f32, mean: f32) -> vec3<f32> {
+    if mode != 2u { return light; }
+    let high = max(light.r, max(light.g, light.b));
+    let excess = max(high - 0.45, 0.0);
+    let shoulder = excess / (1.0 + 0.68 * excess);
+    let shade = 1.0 - smoothstep(0.5, 3.0, mean - (ev100 - 3.0));
+    return light * (1.0 - shade * ((excess - shoulder) / max(high, 0.45)));
+}
+
 /// pcg3d (Jarzynski and Olano 2020).
 fn random_bits(seed: vec3<u32>) -> vec3<u32> {
     var v = seed * 1664525u + 1013904223u;
