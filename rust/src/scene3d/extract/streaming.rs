@@ -43,7 +43,9 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         triangles += mesh.header.source_triangles;
         let place = Placement { template: tile.template, transform: Affine3::IDENTITY, tint: u32::MAX };
         ground.push((instances.len(), tile.template));
-        instances.push(instance(templates[tile.template].0, place));
+        let mut terrain = instance(templates[tile.template].0, place);
+        terrain.user |= STREAMED_TERRAIN;
+        instances.push(terrain);
         meshes.push(mesh);
     }
     if let Some((place, mesh)) = cell.proxy {
@@ -85,7 +87,8 @@ struct Fade {
 
 // Bit 0 belongs to the material. Bit 10 says that the tint carries baked occlusion.
 const BAKED_AO: u32 = 1 << 10;
-const KEEP_ON_FADE: u32 = 1 | BAKED_AO;
+const STREAMED_TERRAIN: u32 = 1 << 11;
+const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN;
 
 impl Loaded {
     fn slot(&self, i: usize) -> usize {
@@ -670,6 +673,7 @@ mod tests {
         r.upload_until(&mut renderer, || true);
         let slot = r.cells[&key].slot(193);
         assert_eq!(renderer.instances[slot].material_base, 17);
+        assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
         r.ground_runs.push((template, 17));
         renderer.instances[template].material_base = 51;
         r.refresh_ground(&mut renderer);
@@ -679,6 +683,7 @@ mod tests {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
         }
         assert_eq!(visible(&renderer), 194);
+        assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
         let neighbour = Node { x: 0, ..key };
         r.install(&mut renderer, neighbour, Detail::Groups, Cell { waters: vec![river], ..Example.load(neighbour, Detail::Groups) });
         assert_eq!(r.waters().count(), 1);

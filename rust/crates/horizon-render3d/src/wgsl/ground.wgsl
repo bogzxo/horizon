@@ -199,6 +199,21 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.metallic += a * layer.metallic * orm[part_of].b;
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
+    // Bit 11 is set only on generated terrain. A part of an ordinary model
+    // can have the same number as an index into its whole.
+    let flags = instances[s.instance].flags;
+    let user = instances[s.instance].user;
+    let streamed = (user & 0xfffffffeu) == 2048u || (user & 0xffff0800u) == 0x53540800u;
+    if streamed && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u && share.x > 0.01 {
+        let place = s.position.xz + view.camera_pos.xz;
+        let patches = meadow_color(place, covers);
+        let coarse_tuft = meadow_tuft(place * vec2<f32>(0.72, 0.46)) * (1.0 - smoothstep(0.32, 1.1, covers));
+        let fine_tuft = meadow_tuft(aslant(place) * 3.2) * (1.0 - smoothstep(0.07, 0.25, covers));
+        let shape = coarse_tuft + vec3<f32>(fine_tuft.x, 0.8 * fine_tuft.y - 0.6 * fine_tuft.z, 0.6 * fine_tuft.y + 0.8 * fine_tuft.z);
+        g.color *= mix(vec3<f32>(1.0), patches * (1.0 + 0.23 * shape.x), share.x);
+        normal -= vec3<f32>(shape.y, 0.0, shape.z) * (0.18 * share.x);
+        g.roughness = mix(g.roughness, max(g.roughness, 0.78), share.x);
+    }
     g.normal = normalize(normal);
     fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);
 }

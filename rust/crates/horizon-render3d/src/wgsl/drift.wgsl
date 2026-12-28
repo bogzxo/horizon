@@ -36,3 +36,29 @@ fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
 
 /// Where `drift` is asked for a place in the world. Walls get other numbers than the floor below them.
 fn drift_at(here: vec3<f32>) -> vec2<f32> { return here.xz + here.y * vec2<f32>(0.6, 0.8); }
+
+// Ground and blades share the same bands of green and straw. The shorter
+// scales disappear before their period drops below a few pixels.
+fn meadow_color(place: vec2<f32>, covers: f32) -> vec3<f32> {
+    let p = aslant(place);
+    let broad = hills(p / vec2<f32>(47.0, 32.0)) - 0.5;
+    let growth = (hills(aslant(p) / vec2<f32>(4.8, 10.0) + 13.2 * broad) - 0.5)
+        * (1.0 - smoothstep(1.2, 3.5, covers));
+    return vec3<f32>(1.0) + vec3<f32>(0.58, 0.15, -0.22) * broad + vec3<f32>(0.52, 0.46, 0.28) * growth;
+}
+
+// Height and derivatives of a clump of blades. Differentiating the smooth
+// interpolation avoids reading a height map several times for a normal.
+fn meadow_tuft(p: vec2<f32>) -> vec3<f32> {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let q = f * f * (3.0 - 2.0 * f);
+    let a = corner(i);
+    let b = corner(i + vec2<i32>(1, 0));
+    let c = corner(i + vec2<i32>(0, 1));
+    let d = corner(i + vec2<i32>(1, 1));
+    let low = mix(a, b, q.x);
+    let high = mix(c, d, q.x);
+    let slope = 6.0 * f * (1.0 - f) * vec2<f32>(mix(b - a, d - c, q.y), high - low);
+    return vec3<f32>(mix(low, high, q.y) - 0.5, slope);
+}
