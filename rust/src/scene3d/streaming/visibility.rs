@@ -5,13 +5,22 @@ use crate::render3d::{nanite::mesh3d::TriMesh, trial};
 use glam::Vec3;
 use std::collections::HashMap;
 
-/// Alpha 255 belongs to ordinary placements. Zero as a whole word means no tint.
+/// Alpha 255 belongs to ordinary placements. Trees use 0 through 127 and
+/// plants under them use 128 through 254. Zero as a whole word means no tint.
 pub(crate) fn tint(rgb: u32, density: f32) -> u32 {
     if !trial::PLANT_SKY.on() {
         return rgb;
     }
-    let density = (density.clamp(0.0, 1.0) * 254.0).round() as u32;
+    let density = (density.clamp(0.0, 1.0) * 127.0).round() as u32;
     (rgb & 0xffffff) | (density << 24)
+}
+
+pub(crate) fn undergrowth(rgb: u32, density: f32) -> u32 {
+    if !trial::PLANT_SKY.on() {
+        return rgb;
+    }
+    let alpha = 128 + (density.clamp(0.0, 1.0) * 126.0).round() as u32;
+    (rgb & 0xffffff) | (alpha << 24)
 }
 
 /// Approximate one stop per 1.2 metres of crown. Neighbouring crowns close
