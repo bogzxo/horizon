@@ -120,46 +120,49 @@ impl Row {
         let draw_run = |canvas: &mut Canvas, run: &TextLayout, color| {
             canvas.draw_text(font, run, at, px, density, color);
         };
-        for mut glyph in self.layout.glyphs.iter().copied() {
-            let col = self.start + glyph.cluster;
-            let edge = if self.gaps.is_empty() {
-                glyph.baseline.x
-            } else {
-                let i = self
-                    .layout
-                    .clusters
-                    .partition_point(|c| c.range.end <= glyph.cluster);
-                self.layout
-                    .clusters
-                    .get(i)
-                    .map_or(glyph.baseline.x, |c| c.x)
-            };
-            glyph.baseline.x += self
-                .gaps
-                .iter()
-                .filter(|g| g.0 <= edge)
-                .map(|g| g.2)
-                .sum::<f32>();
-            let x = self.origin + glyph.baseline.x;
-            if x + glyph.advance.abs() + px * 2. < clip.x || x - px * 2. > clip.right() {
-                continue;
-            }
-            // The letters of a word have one colour, so it is looked for once and not for each of them.
-            if !coloured.contains(&col) {
-                (next, coloured) = colour_at(col, spans, rich, theme.ink(), ink);
-            }
-            if style != next {
-                if !run.glyphs.is_empty() {
-                    draw_run(canvas, &run, style);
-                    run.glyphs.clear();
+        // A line of code has a piece for each colour, and they are drawn together.
+        canvas.text_row(|canvas| {
+            for mut glyph in self.layout.glyphs.iter().copied() {
+                let col = self.start + glyph.cluster;
+                let edge = if self.gaps.is_empty() {
+                    glyph.baseline.x
+                } else {
+                    let i = self
+                        .layout
+                        .clusters
+                        .partition_point(|c| c.range.end <= glyph.cluster);
+                    self.layout
+                        .clusters
+                        .get(i)
+                        .map_or(glyph.baseline.x, |c| c.x)
+                };
+                glyph.baseline.x += self
+                    .gaps
+                    .iter()
+                    .filter(|g| g.0 <= edge)
+                    .map(|g| g.2)
+                    .sum::<f32>();
+                let x = self.origin + glyph.baseline.x;
+                if x + glyph.advance.abs() + px * 2. < clip.x || x - px * 2. > clip.right() {
+                    continue;
                 }
-                style = next;
+                // The letters of a word have one colour, so it is looked for once and not for each of them.
+                if !coloured.contains(&col) {
+                    (next, coloured) = colour_at(col, spans, rich, theme.ink(), ink);
+                }
+                if style != next {
+                    if !run.glyphs.is_empty() {
+                        draw_run(canvas, &run, style);
+                        run.glyphs.clear();
+                    }
+                    style = next;
+                }
+                run.glyphs.push(glyph);
             }
-            run.glyphs.push(glyph);
-        }
-        if !run.glyphs.is_empty() {
-            draw_run(canvas, &run, style);
-        }
+            if !run.glyphs.is_empty() {
+                draw_run(canvas, &run, style);
+            }
+        });
         *glyphs = run.glyphs;
     }
 }

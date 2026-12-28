@@ -2729,6 +2729,8 @@ impl Canvas {
             0
         };
         let mut subpixel_run = std::mem::take(&mut self.glyph_run);
+        // Letters of the pieces before this one in a row, which are not drawn yet.
+        let mut earlier = subpixel_run.len();
         // Cache the snapped physical baseline per line so every glyph on a line shares one scanline.
         let mut snapped_line: Option<(u32, f32, f32)> = None;
         let mut atlas = locked(atlas());
@@ -2756,6 +2758,7 @@ impl Canvas {
                 None => continue,
             };
             if field && !face.color {
+                self.finish_glyphs(&mut subpixel_run, &mut earlier);
                 // Large letters are exact in place and in size, there is no pixel grid to keep to.
                 if let Some((image, slot)) = atlas.field_glyph(face, g.index, font.0.slanted) {
                     use crate::distance_field::{FIELD_EM, SPREAD};
@@ -2803,18 +2806,26 @@ impl Canvas {
             ) - shift;
             let dest = Rect::from_min_size(pos, slot.source.size() * factor);
             if slot.color {
+                self.finish_glyphs(&mut subpixel_run, &mut earlier);
                 self.sprite(&image, slot.source, dest, Color::rgba(1., 1., 1., color.a));
             } else if slot.subpixel {
-                subpixel_run.push((image, slot.source, dest));
+                if self.glyph_row.and_then(|row| row.area).is_some_and(|area| area.intersects(dest)) {
+                    self.finish_glyphs(&mut subpixel_run, &mut earlier);
+                }
+                subpixel_run.push((image, slot.source, dest, color));
             } else {
+                self.finish_glyphs(&mut subpixel_run, &mut earlier);
                 self.glyph_sprite(&image, slot.source, dest, color);
             }
         }
         drop(atlas);
-        if !subpixel_run.is_empty() {
-            self.subpixel_glyph_batch(&subpixel_run, color);
+        if let Some(row) = &mut self.glyph_row {
+            let new = subpixel_run[earlier..].iter().map(|letter| letter.2);
+            row.area = row.area.into_iter().chain(new).reduce(|area, letter| area.union(letter));
+        } else {
+            self.subpixel_glyph_batch(&subpixel_run);
+            subpixel_run.clear();
         }
-        subpixel_run.clear();
         self.glyph_run = subpixel_run;
     }
     /// Fill the boxes of a selected byte range of a layout drawn at a position.
