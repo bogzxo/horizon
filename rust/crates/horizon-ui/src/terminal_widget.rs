@@ -1350,16 +1350,20 @@ impl Default for TerminalPalette {
 
 impl TerminalPalette {
     /// The colors a theme gives a terminal. It has the ground and the ink of the window, the accent for the cursor and the selection
-    /// of the theme. The sixteen are those that the rest of the window says the same with: red for what is wrong, green for what
-    /// passed, yellow for what waits, and the blue of links. Magenta and cyan are colors of its code, and the bright eight are a
-    /// step closer to the ink.
+    /// of the theme. Red, green and yellow are those that the rest of the window says the same with, for what is wrong, what passed
+    /// and what waits, and their bright ones are a step closer to the ink. Blue, magenta and cyan belong to the terminal, because
+    /// a program names them by their hue and a theme can have links and code in any color.
     #[must_use]
     pub fn from_theme(theme: &Theme) -> Self {
         let ground = theme.window().with_alpha(1.0);
         let ink = theme.ink().with_alpha(1.0);
         let dark = theme.is_dark();
-        let magenta = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Keyword)).with_alpha(1.0);
-        let cyan = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Type)).with_alpha(1.0);
+        let own = |r, g, b| ensure_contrast(Color::rgba(r, g, b, 1.0), ground, READABLE_CONTRAST);
+        let [blue, magenta, cyan, bright_blue, bright_magenta, bright_cyan] = if dark {
+            [own(0.42, 0.66, 0.96), own(0.76, 0.54, 0.92), own(0.40, 0.80, 0.84), own(0.54, 0.76, 1.0), own(0.86, 0.66, 1.0), own(0.52, 0.90, 0.94)]
+        } else {
+            [own(0.08, 0.35, 0.64), own(0.48, 0.22, 0.56), own(0.06, 0.42, 0.48), own(0.14, 0.42, 0.72), own(0.56, 0.28, 0.64), own(0.10, 0.50, 0.56)]
+        };
         let black = if dark {
             towards(ground, ink, 0.1)
         } else {
@@ -1375,7 +1379,7 @@ impl TerminalPalette {
             theme.wrong().with_alpha(1.0),
             theme.go().with_alpha(1.0),
             theme.held().with_alpha(1.0),
-            theme.link().with_alpha(1.0),
+            blue,
             magenta,
             cyan,
             white,
@@ -1385,6 +1389,9 @@ impl TerminalPalette {
             ansi[i] = *color;
             ansi[i + 8] = match i {
                 0 => ensure_contrast(towards(ground, ink, 0.45), ground, READABLE_CONTRAST),
+                4 => bright_blue,
+                5 => bright_magenta,
+                6 => bright_cyan,
                 7 => ink,
                 _ => towards(*color, ink, 0.3),
             };
@@ -3740,6 +3747,43 @@ mod tests {
         assert_eq!(dark.background, Theme::dark().window().with_alpha(1.0));
         assert_ne!(dark.ansi[1], light.ansi[1]);
         assert_eq!(dark.ansi[15], Theme::dark().text.with_alpha(1.0));
+    }
+
+    /// `ls`, Git and npm write folders and names in blue, and nobody finds them again in the orange of a link.
+    #[test]
+    fn every_ansi_color_has_the_hue_of_its_name() {
+        let mut orange_links = Theme::dark();
+        orange_links.accent = Color::rgb8(222, 120, 60);
+        for theme in [Theme::dark(), Theme::light(), orange_links] {
+            let palette = TerminalPalette::from_theme(&theme);
+            let hues = [
+                ("red", 330.0..385.0),
+                ("green", 85.0..170.0),
+                ("yellow", 30.0..70.0),
+                ("blue", 200.0..245.0),
+                ("magenta", 265.0..330.0),
+                ("cyan", 170.0..200.0),
+            ];
+            for (at, (name, hues)) in (1..).zip(hues) {
+                for (kind, color) in [("", palette.ansi[at]), ("bright ", palette.ansi[at + 8])] {
+                    let hue = hue_of(color);
+                    assert!(hues.contains(&hue) || hues.contains(&(hue + 360.0)), "{kind}{name} is {color:?}, hue {hue}");
+                }
+            }
+        }
+    }
+
+    /// In degrees, red is 0.
+    fn hue_of(color: Color) -> f32 {
+        let (most, least) = (color.r.max(color.g).max(color.b), color.r.min(color.g).min(color.b));
+        let sixth = if most == color.r {
+            (color.g - color.b) / (most - least)
+        } else if most == color.g {
+            2.0 + (color.b - color.r) / (most - least)
+        } else {
+            4.0 + (color.r - color.g) / (most - least)
+        };
+        (sixth * 60.0).rem_euclid(360.0)
     }
 
     /* widget: input */
