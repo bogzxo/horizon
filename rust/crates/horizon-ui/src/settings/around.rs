@@ -291,10 +291,7 @@ impl SettingsPage {
         else {
             return String::new();
         };
-        let px = self.body_px();
-        let pad = parts::segment_padding(place.width, px);
-        let room = (place.width - pad * 2.0).max(0.0);
-        if font.measure(name, px).x > room {
+        if parts::segment_is_short(font, name, self.body_px(), place.width) {
             name.clone()
         } else {
             String::new()
