@@ -442,9 +442,7 @@ impl CellSource for Terrain {
         // Even a closed stand needs the same relief as the next clearing. A single
         // sloping triangle can otherwise cut straight across a neighbouring valley.
         let tile = ground::Tile::new(key, detail, b.terrain, world);
-        if detail == Detail::Trees {
-            tile.scatter(&b.cover, world, &mut cell.plants);
-        }
+        tile.scatter(&b.cover, world, &mut cell.plants);
         cell.tile = Some(Arc::new(tile));
         if self.isolate.is_some_and(|selected| selected != detail) {
             return cell;
