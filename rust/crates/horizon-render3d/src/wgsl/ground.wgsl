@@ -323,21 +323,6 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
     return GroundLayers(g, lost, soaked, meadow, stone);
 }
 
-// Piecewise planar height and its two derivatives. Adjacent facets use
-// the same end heights, including on the diagonal through each square.
-fn rock_plane(p: vec2<f32>) -> vec3<f32> {
-    let cell = vec2<i32>(floor(p));
-    let f = fract(p);
-    let right = f.x > f.y;
-    let middle = select(vec2<i32>(0, 1), vec2<i32>(1, 0), right);
-    let a = corner(cell);
-    let b = corner(cell + middle);
-    let c = corner(cell + vec2<i32>(1));
-    let d = vec2<f32>(b - a, c - b);
-    let slope = select(d.yx, d, right);
-    return vec3<f32>(a - 0.5 + dot(f, slope), slope);
-}
-
 struct RockFace {
     tint: vec3<f32>,
     slope: vec3<f32>,
@@ -355,8 +340,8 @@ fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
     let q = vec3<f32>(dot(a, p), dot(b, p), dot(dip, p));
     let wash = patch_relief((q.xy + q.z * vec2<f32>(0.21, -0.36)) / 88.0);
     let bent = q + vec3<f32>(19.0, -13.0, 11.0) * wash.x;
-    let joint = rock_plane(vec2<f32>(bent.x + 0.48 * bent.y, bent.z) / vec2<f32>(52.0, 139.0));
-    let block = rock_plane(vec2<f32>(bent.y - 0.24 * bent.z, bent.x + 0.61 * bent.z) / vec2<f32>(37.0, 63.0));
+    let joint = patch_relief(vec2<f32>(bent.x + 0.48 * bent.y, bent.z) / vec2<f32>(52.0, 139.0));
+    let block = patch_relief(vec2<f32>(bent.y - 0.24 * bent.z, bent.x + 0.61 * bent.z) / vec2<f32>(37.0, 63.0));
     let split = joint.x + 0.26 * block.x;
     let width = 0.014 + 0.008 * min(pixel, 12.0);
     let side = 2.0 * smoothstep(-width, width, split) - 1.0;
@@ -366,17 +351,17 @@ fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
     let broad = 1.0 - smoothstep(10.0, 32.0, pixel);
     let ribs = (a + 0.48 * b) * joint.y + 0.37 * dip * joint.z;
     let chips = (b - 0.24 * dip) * block.y + 0.59 * (a + 0.61 * dip) * block.z;
-    var slope = broad * (0.84 * face * side * ribs + 0.48 * chips);
+    var slope = broad * (0.62 * face * side * ribs + 0.36 * chips);
 
     // Hard beds alternate with softer bands. Faults displace the contact
     // and locally expose a narrow dark line under the overhanging lip.
     let level = bent.z + 9.0 * block.x;
-    let beds = rock_plane(vec2<f32>((q.y + 0.6 * q.x) / 94.0, level / 21.0));
+    let beds = patch_relief(vec2<f32>((q.y + 0.6 * q.x) / 94.0, level / 21.0));
     let section = beds.x + 0.19 * wash.x;
     let resolved = 1.0 - smoothstep(4.0, 12.0, pixel);
     let seam = (1.0 - smoothstep(0.0, 0.042 + 0.014 * pixel, abs(section))) * resolved;
     let lip = 2.0 * smoothstep(-0.06, 0.06, section) - 1.0;
-    slope += resolved * face * (0.54 * lip * beds.z * dip + 0.12 * beds.y * b);
+    slope += resolved * face * (0.41 * lip * beds.z * dip + 0.10 * beds.y * b);
     var cavity = broad * face * (0.41 * gully + 0.31 * cleft) + 0.41 * seam;
     var value = broad * (0.50 * block.x + 0.71 * (abs(split) - 0.18) + 0.43 * wash.x)
         + resolved * (0.42 * section + 0.14 * lip);
@@ -386,25 +371,31 @@ fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
         let apron = 1.0 - face;
         let across = vec2<f32>(q.x - 0.38 * q.z, q.y + 0.72 * q.z);
         let joint_size = mix(8.2, 2.1, apron);
-        let small = rock_plane((across + vec2<f32>(2.3, -1.8) * beds.x) / joint_size);
+        let small = patch_relief((across + vec2<f32>(2.3, -1.8) * beds.x) / joint_size);
         let cut = small.x + 0.27 * block.x;
         let fine = 1.0 - smoothstep(0.13, 0.43, pixel / joint_size);
-        let edge = 1.0 - smoothstep(0.0, 0.041 + 0.21 * pixel / joint_size, abs(cut));
+        let edge = 1.0 - smoothstep(0.0, 0.026 + 0.21 * pixel / joint_size, abs(cut));
         let tilt = small.y * (a - 0.38 * dip) + small.z * (b + 0.72 * dip);
-        slope += 0.53 * fine * tilt * (2.0 * smoothstep(-0.04, 0.04, cut) - 1.0);
+        slope += 0.41 * fine * tilt * (2.0 * smoothstep(-0.023, 0.023, cut) - 1.0);
         value += fine * (0.63 * (abs(cut) - 0.17) + 0.33 * small.x);
-        cavity += 0.46 * fine * edge;
+        cavity += 0.66 * fine * edge;
         if pixel < 0.53 {
             let grain = vec2<f32>(bent.y + 0.43 * level, level - 0.52 * bent.x);
             let size = mix(1.24, 0.31, apron);
-            let flake = rock_plane((grain + 0.41 * small.x) / size);
+            let flake = patch_relief((grain + 0.41 * small.x) / size);
             let detail = 1.0 - smoothstep(0.11, 0.42, pixel / size);
-            slope += 0.48 * detail * (flake.y * (b + 0.43 * dip) + flake.z * (dip - 0.52 * a));
-            value += detail * 0.57 * flake.x;
+            // Only the joint itself has a sharp edge. A slope discontinuity
+            // between sample points would draw the interpolation lattice.
+            let crack = flake.x + 0.54 * small.x;
+            let slit = 1.0 - smoothstep(0.0, 0.019 + 0.42 * pixel / size, abs(crack));
+            let rim = 2.0 * smoothstep(-0.032, 0.032, crack) - 1.0;
+            slope += 0.29 * detail * rim * (flake.y * (b + 0.43 * dip) + flake.z * (dip - 0.52 * a));
+            value += detail * 0.41 * flake.x;
+            cavity += detail * slit * (0.39 + 0.62 * edge);
             if pixel < 0.14 {
                 let grit = patch_relief((q.xz - 0.67 * q.y + 0.18 * flake.x) / vec2<f32>(0.27, 0.14));
                 let near = 1.0 - smoothstep(0.033, 0.14, pixel);
-                slope += 0.28 * near * (grit.y * (a - 0.67 * b) + grit.z * (dip - 0.67 * b));
+                slope += 0.17 * near * (grit.y * (a - 0.67 * b) + grit.z * (dip - 0.67 * b));
                 value += 0.48 * near * grit.x;
             }
         }
@@ -412,7 +403,7 @@ fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
     let runoff = smoothstep(0.028, 0.14, silt) * (0.42 + 0.58 * gully);
     let wet = broad * face * max(runoff, gully * smoothstep(-0.27, 0.29, wash.x));
     let oxide = smoothstep(-0.29, 0.36, wash.x + 0.62 * section);
-    let rock = mix(vec3<f32>(0.75, 0.80, 0.88), vec3<f32>(1.12, 0.89, 0.68), oxide);
+    let rock = mix(vec3<f32>(0.64, 0.72, 0.78), vec3<f32>(1.04, 0.79, 0.55), oxide);
     let mat = smoothstep(0.54, 0.8, up) * smoothstep(0.11, 0.42, section - block.x) * resolved;
     let tint = mix(rock, vec3<f32>(0.41, 0.56, 0.17), mat);
     let shade = max(0.24, 1.0 + value - 0.61 * cavity) * (1.0 - 0.41 * wet);

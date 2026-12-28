@@ -113,9 +113,19 @@ impl Tile {
                     // Fragments on a shelf sit loose above the fan. Use
                     // the same candidates and budget as the parent wall.
                     let scale = scale * (1.0 - 0.42 * rock_face.talus);
-                    let seat = 0.19 + 0.11 * steep - 0.15 * rock_face.talus;
+                    let mut seat = 0.19 + 0.11 * steep - 0.15 * rock_face.talus;
+                    // Seat the exposed part of a cliff in its wall.
+                    // Keep the same site and tint at every LOD.
+                    let embedded = world.land.faces && site.slope.length() > 0.91;
+                    if embedded {
+                        seat += 0.23 * smooth(0.91, 1.9, site.slope.length());
+                    }
                     let pos = Vec3::new(p.x, y - scale * seat, p.y);
-                    out.push(rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees));
+                    let mut block = rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees);
+                    if embedded {
+                        block.tint = super::super::visibility::undergrowth(0xffef_ac92, site.trees);
+                    }
+                    out.push(block);
                 }
             }
         }
@@ -303,6 +313,12 @@ impl Tile {
                     }
                 } else if roll < stone * (0.36 + 0.48 * patch(12.0, 315)) {
                     // Small fragments gather on aprons below the face.
+                    if world.land.faces {
+                        let steep = grade.length().max(site.slope.length());
+                        if steep > 0.64 + 0.22 * rand(605) {
+                            continue;
+                        }
+                    }
                     if grade.length() < 0.82 && rand(604) < 0.72 && config.gravel.is_some() {
                         (config.gravel, 0.45 + 0.73 * rand(603), 0.042, 1.0)
                     } else {
@@ -329,5 +345,52 @@ impl Tile {
                 out.push(rooted(template, pos, grade * tilt, rand(610), scale, site.trees));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::streaming::Node;
+
+    #[test]
+    fn only_embedded_blocks_remain_on_steep_walls() {
+        let mut world = World::new(12, 4831);
+        world.land.faces = true;
+        let cover = Cover { rocks: vec![1, 2], ..Default::default() };
+        let mut embedded = 0;
+        let mut loose = 0;
+        for z in -12..12 {
+            for x in -12..12 {
+                let key = Node { x, z, level: 0 };
+                if world.sample(key.min()).slope.length() < 1.2 {
+                    continue;
+                }
+                let tile = Tile::new(key, Detail::Trees, 0, &world);
+                let mut blocks = Vec::new();
+                tile.outcrops(&cover.rocks, &world, &mut blocks);
+                let mut batch = Vec::new();
+                tile.scatter(&cover, &world, &mut batch);
+                for stone in batch {
+                    let pos = stone.transform.translation;
+                    let p = Vec2::new(pos.x, pos.z);
+                    let slope = world.sample(p).slope.length();
+                    if blocks.contains(&stone) {
+                        if slope > 0.91 {
+                            assert_ne!(stone.tint & 0xffffff, 0xffffff);
+                            embedded += 1;
+                        }
+                    } else {
+                        assert!(slope <= 0.86);
+                        assert!(tile.part.surface_at(p).unwrap().1.length() <= 0.86);
+                        loose += 1;
+                    }
+                }
+                if embedded > 0 && loose > 0 {
+                    return;
+                }
+            }
+        }
+        panic!("survey found {embedded} embedded and {loose} loose stones");
     }
 }
