@@ -31,7 +31,10 @@ impl Field {
     }
 
     pub fn cover(&mut self, p: Vec2, scale: f32, crown: super::CrownProfile, tint: u32) {
-        let radius = (crown.radius * scale + 0.4 * STEP).max(STEP * 1.4);
+        // A triangle needs three occupied corners. Sample the rim as well as
+        // the centre, so a small crown keeps its outline at grazing angles.
+        let core = (crown.radius * scale).max(STEP);
+        let radius = core + STEP;
         let centre = p - self.origin;
         let lo = ((centre - Vec2::splat(radius)) / STEP).ceil().as_uvec2();
         let hi = ((centre + Vec2::splat(radius)) / STEP).floor().as_uvec2();
@@ -41,12 +44,13 @@ impl Field {
         for z in lo.y as usize..=(hi.y as usize).min(STEPS) {
             for x in lo.x as usize..=(hi.x as usize).min(STEPS) {
                 let point = self.origin + Vec2::new(x as f32, z as f32) * STEP;
-                let q = point.distance_squared(p) / (radius * radius);
-                if q >= 1.0 {
+                let distance = point.distance_squared(p);
+                if distance >= radius * radius {
                     continue;
                 }
+                let q = (distance / (core * core)).min(1.0);
                 let level = if crown.pointed { 1.0 - q.sqrt() } else { (1.0 - q).sqrt() };
-                let top = peak * (0.19 + 0.81 * level);
+                let top = peak * (0.29 + 0.71 * level);
                 let column = &mut self.columns[z * (STEPS + 1) + x];
                 if top > column.top {
                     *column = Column { top, light: peak, color };
@@ -76,6 +80,22 @@ fn both_sides_of_a_border_sample_the_same_crowns() {
     assert!(occupied >= 10);
 }
 
+#[cfg(test)]
+#[test]
+fn a_small_tree_keeps_a_surface_between_samples() {
+    let crown = super::CrownProfile { radius: 1.0, height: 6.0, pointed: true, color: [0.05, 0.2, 0.02] };
+    for x in [9.0, 9.5, 10.0] {
+        let mut field = Field::new(Node { x: 0, z: 0, level: 0 });
+        field.cover(Vec2::new(x, 9.0), 1.0, crown, u32::MAX);
+        for z in [4, 5] {
+            for i in [4, 5] {
+                let column = field.columns[z * (STEPS + 1) + i];
+                assert!(column.top > 0.0 && column.color.y > column.color.x);
+            }
+        }
+    }
+}
+
 // A crown overlaps several height samples. Evaluate its seed once, then compare
 // only the nine neighbouring crowns at each point of the canopy.
 struct Crown {
@@ -89,7 +109,9 @@ struct Crown {
 impl Crown {
     fn new(origin: Vec2, spacing: f32, seed: u32) -> Self {
         let rand = |k| noise(origin, spacing, seed ^ k);
-        let radius = spacing * (0.61 + 0.42 * rand(952));
+        // Include the footprint of the sample. With a sub-cell radius a
+        // whole stand used to disappear when one triangle corner was bare.
+        let radius = spacing * (0.82 + 0.27 * rand(952));
         Self {
             centre: origin + spacing * (Vec2::splat(0.09) + Vec2::new(rand(253), rand(822)) * 0.82),
             threshold: rand(991),
@@ -163,6 +185,10 @@ pub(super) fn build(
                         }
                     }
                 }
+                // A cell wider than a crown represents a mixture of trees. Keep
+                // continuous cover across a dense stand even between its peaks.
+                let cover = ((sample.x - 0.38) / 0.36).clamp(0.0, 1.0);
+                top = top.max(6.4 * cover);
                 let color = Vec3::new(0.036 + 0.055 * hue, 0.069 + 0.038 * hue, 0.016 + 0.009 * hue) * (1.0 - 0.39 * sample.y);
                 Column { top, light: 10.3, color }
             };
@@ -175,9 +201,12 @@ pub(super) fn build(
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
-            let shade = 0.42 + 0.58 * (top / column.light).min(1.0);
+            let shade = 0.54 + 0.46 * (top / column.light).min(1.0);
             let leaf = column.color * (255.0 * shade);
-            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(top, column.light, sample.x)]);
+            // The outer leaves of a column receive more light than its interior.
+            let shelter = 0.34 * (column.light - top).max(0.0);
+            let sky = super::visibility::sky(top, top + shelter, sample.x);
+            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, sky]);
         }
     }
     for z in 0..n {
@@ -202,7 +231,8 @@ pub(super) fn build(
         return None;
     }
     for normal in &mut mesh.normals {
-        *normal = normal.try_normalize().unwrap_or(Vec3::Y);
+        let face = normal.try_normalize().unwrap_or(Vec3::Y);
+        *normal = face.lerp(Vec3::Y, 0.25).normalize();
     }
     mesh.colors = Some(colors);
     mesh.triangle_slots.resize(mesh.indices.len(), 0);

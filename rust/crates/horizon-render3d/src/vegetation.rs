@@ -20,11 +20,14 @@ impl Vegetation {
         let (individual, groups, canopy, brick_px, clusters, error, triangles, falloff) = if amount > 1.5 {
             (256., 2048., 3072., 1.5, 400_000, 0.6, 13_000_000, 0.)
         } else if amount >= 0.8 {
-            (160., 1536., 2304., 2.5, 190_000, 1.1, 4_500_000, 720.)
+            // Spend the same list on finer leaves close up. Beyond this distance
+            // the sampled canopy is cheaper than retaining every grove. Growing
+            // error with distance would multiply the pixel limit a second time.
+            (160., 768., 2304., 1.5, 190_000, 1.1, 4_500_000, 0.)
         } else if amount >= 0.5 {
-            (128., 1152., 1792., 2.75, 136_000, 1.25, 3_000_000, 560.)
+            (128., 704., 1792., 2.75, 136_000, 1.25, 3_000_000, 560.)
         } else {
-            (96., 768., 1280., 3., 96_000, 1., 2_000_000, 420.)
+            (96., 640., 1280., 3., 96_000, 1., 2_000_000, 420.)
         };
         Self { individual, groups, canopy, brick_px, clusters, error, triangles, falloff }
     }
@@ -41,6 +44,18 @@ impl Vegetation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_limits_projected_leaf_size_at_every_distance() {
+        for amount in [1.0, 2.5] {
+            let mut settings = Settings3D::default();
+            let tier = Vegetation::for_foliage(amount);
+            tier.apply(&mut settings);
+            assert!(tier.brick_px <= 1.5);
+            assert!(!settings.coarser_leaves);
+            assert_eq!(settings.lod_distance, 0.0);
+        }
+    }
 
     #[test]
     fn vegetation_presets_keep_the_same_levels_and_leave_room_for_motion() {
