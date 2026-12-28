@@ -18,6 +18,8 @@ pub struct Site {
     pub bank: f32,
     pub trees: f32,
     pub bushes: f32,
+    /// Moisture and light available to tall grass and shrubs on dry ground.
+    pub understory: f32,
     pub biome: f32,
 }
 
@@ -48,10 +50,15 @@ impl World {
         let wet = (1.0 - shore.distance / 28.0).clamp(0.0, 1.0);
         let wetness = wet.max(hillside.rain * (1.0 - grade).max(0.0));
         let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * hillside.density() * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
-        let edge = (1.0 - (trees - 0.43).abs() * 1.7).max(0.03);
-        let bushes = ((shore.distance - 1.0) / 3.0).clamp(0.0, 1.0)
-            * (wet * 0.85 + edge * noise(p, 82.0, self.seed ^ 88)).min(1.0)
-            * ((0.96 - grade) * 5.0).clamp(0.0, 1.0);
+        let light = 1.0 - 0.93 * trees * trees;
+        let soil = ((0.87 - grade) * 4.5).clamp(0.0, 1.0);
+        let understory = (shore.distance / 1.8).clamp(0.0, 1.0) * light * soil * (0.38 + 0.62 * wetness);
+        let edge = (1.0 - (trees - 0.33).abs() * 2.9).max(0.0);
+        let scrub = 0.61 * noise(p, 77.0, self.seed ^ 88) + 0.39 * noise(p, 24.0, self.seed ^ 422);
+        let thicket = ((scrub - 0.43) * 3.8).clamp(0.0, 1.0);
+        let bushes = ((shore.distance - 1.2) / 2.0).clamp(0.0, 1.0)
+            * understory
+            * (0.024 + 0.95 * wet + 0.88 * edge + 0.63 * thicket * thicket).min(1.0);
         Site {
             height: shore.carve(hillside.height()),
             slope,
@@ -60,6 +67,7 @@ impl World {
             bank: shore.distance,
             trees,
             bushes,
+            understory,
             biome: hillside.biome(),
         }
     }
