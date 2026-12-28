@@ -628,6 +628,13 @@ pub trait Widget: std::any::Any {
         false
     }
 
+    /// Whether the program changed something here that no frame shows yet. The runtime asks after the program had it in its hands
+    /// (`Ui::get_mut`) and draws once more, so the program asks for no frame itself. The answer is no again after the next tick,
+    /// which calls `ctx.redraw()`.
+    fn wants_drawing(&self) -> bool {
+        false
+    }
+
     /// Top and bottom alpha ramp lengths within the clipped child viewport.
     fn child_fade(&self, _content: Rect) -> Option<(f32, f32)> {
         None
