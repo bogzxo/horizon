@@ -50,6 +50,7 @@ pub struct Placement {
 
 #[derive(Debug, Default)]
 pub struct Cell {
+    pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
     pub waters: Vec<Arc<crate::render3d::water::Water>>,
     pub terrain: Vec<Placement>,

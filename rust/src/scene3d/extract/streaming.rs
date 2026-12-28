@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 struct Prepared {
     tile: Option<Arc<Tile>>,
-    mesh: Option<Arc<NaniteMesh>>,
+    meshes: Vec<Arc<NaniteMesh>>,
     waters: Vec<Arc<Water>>,
     trees: u64,
     bushes: u64,
@@ -32,14 +32,20 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
             instance(template, p)
         })
         .collect();
-    let mesh = cell.tile.as_ref().map(|tile| {
+    let mut meshes = Vec::new();
+    if let Some(tile) = &cell.tile {
         let mesh = tile.cook().expect("valid finite streamed terrain");
         triangles += mesh.header.source_triangles;
         let place = Placement { template: tile.template, transform: Affine3::IDENTITY, tint: u32::MAX };
         instances.push(instance(templates[tile.template].0, place));
-        mesh
-    });
-    Prepared { tile: cell.tile, mesh, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
+        meshes.push(mesh);
+    }
+    if let Some((place, mesh)) = cell.proxy {
+        triangles += mesh.header.source_triangles;
+        instances.push(instance(templates[place.template].0, place));
+        meshes.push(mesh);
+    }
+    Prepared { tile: cell.tile, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
 }
 
 struct Upload {
@@ -50,7 +56,7 @@ struct Upload {
 
 struct Loaded {
     tile: Option<Arc<Tile>>,
-    mesh: Option<MeshHandle>,
+    meshes: Vec<MeshHandle>,
     waters: Vec<Arc<Water>>,
     mesh_bytes: usize,
     groups: Vec<u32>,
@@ -135,7 +141,7 @@ impl Resident {
     fn new(config: &Streaming3D) -> Self {
         let log = std::env::var_os("HORIZON_STREAM_LOG").and_then(|file| {
             let mut out = BufWriter::new(std::fs::File::create(file).ok()?);
-            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations,terrain_page_bytes,grass_cells,water_bodies,pending_changes,staged_cells").ok()?;
+            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations,cell_mesh_page_bytes,grass_cells,water_bodies,pending_changes,staged_cells").ok()?;
             Some(out)
         });
         Self {
@@ -238,7 +244,7 @@ impl Resident {
     }
 
     fn release(renderer: &mut Extractor3D, old: Loaded) {
-        if let Some(mesh) = old.mesh {
+        for mesh in old.meshes {
             renderer.meshes.release_streamed(mesh);
         }
         renderer.give_back(old.groups);
@@ -250,7 +256,7 @@ impl Resident {
 
     // Upload only one group at a time. Its predecessor survives until the last group is present.
     fn upload(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
-        while Instant::now() < deadline {
+        'upload: while Instant::now() < deadline {
             if self.current.is_none() {
                 if self.pending.is_empty() {
                     let Some(loader) = &mut self.loader else {
@@ -270,23 +276,26 @@ impl Resident {
             if let Some((key, kind, cell)) = upload.change.add.last_mut() {
                 let count = cell.instances.len();
                 if upload.done == 0 {
-                    let mesh = if let Some(asset) = &cell.mesh {
+                    let mut meshes = Vec::with_capacity(cell.meshes.len());
+                    let first_mesh = count - cell.meshes.len();
+                    for (offset, asset) in cell.meshes.iter().enumerate() {
                         let Some(handle) = renderer.meshes.streamed(asset.clone()) else {
-                            break;
+                            for acquired in meshes {
+                                renderer.meshes.release_streamed(acquired);
+                            }
+                            break 'upload;
                         };
-                        cell.instances.last_mut().unwrap().mesh = handle.0;
-                        Some(handle)
-                    } else {
-                        None
-                    };
+                        cell.instances[first_mesh + offset].mesh = handle.0;
+                        meshes.push(handle);
+                    }
                     self.generation += 1;
                     upload.staged.push((
                         *key,
                         Loaded {
                             tile: cell.tile.take(),
-                            mesh,
+                            meshes,
                             waters: std::mem::take(&mut cell.waters),
-                            mesh_bytes: cell.mesh.as_ref().map_or(0, |m| m.page_data.len() * 4),
+                            mesh_bytes: cell.meshes.iter().map(|m| m.page_data.len() * 4).sum(),
                             groups: vec![],
                             slots: vec![],
                             kind: *kind,

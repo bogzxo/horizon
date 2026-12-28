@@ -40,6 +40,11 @@ fn material(p: Vec2, site: Site, seed: u32) -> [u8; 4] {
 }
 
 impl Tile {
+    /// A shore has 16 intervals per side even when its node covers several cells.
+    pub fn shore(key: Node, template: usize, world: &World) -> Self {
+        Self::new(key, Detail::Canopy, template, world)
+    }
+
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
         let part = grid(key, detail, |p| world.height(p));
         let mut hash = blake3::Hasher::new();
@@ -98,8 +103,7 @@ impl Tile {
         Self { template, key, part, grass, shape, paint }
     }
 
-    /// Mesh cooking is part of worker preparation. The cell cut already selects the LOD.
-    pub(crate) fn cook(&self) -> Result<Arc<NaniteMesh>, nanite::CookError> {
+    pub fn mesh(&self) -> nanite::mesh3d::TriMesh {
         let mut mesh = crate::assets3d::ground::mesh_of(&self.part);
         let n = self.part.area().size().x as usize;
         let color = |p: &Vec3| {
@@ -107,6 +111,12 @@ impl Tile {
             self.paint[at.y as usize * n + at.x as usize]
         };
         mesh.colors = Some(mesh.positions.iter().map(color).collect());
+        mesh
+    }
+
+    /// Mesh cooking is part of worker preparation. The cell cut already selects the LOD.
+    pub(crate) fn cook(&self) -> Result<Arc<NaniteMesh>, nanite::CookError> {
+        let mesh = self.mesh();
         let options = CookOptions { finest_only: true, sdf_resolution: 0, ..Default::default() };
         nanite::cook(&mesh, &options, &SerialJobs).map(Arc::new)
     }

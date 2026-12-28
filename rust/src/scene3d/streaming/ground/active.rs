@@ -55,7 +55,13 @@ impl ActiveGround {
 
     fn tile(&self, p: Vec2) -> Option<Arc<Tile>> {
         let key = (p / CELL).floor().as_ivec2();
-        self.0.read().unwrap().tiles.get(&Node { x: key.x, z: key.y, level: 0 }).cloned()
+        let state = self.0.read().unwrap();
+        (0..=6).find_map(|level| {
+            let span = 1 << level;
+            let x = key.x.div_euclid(span) * span;
+            let z = key.y.div_euclid(span) * span;
+            state.tiles.get(&Node { x, z, level }).cloned()
+        })
     }
 
     pub fn surface(&self, p: Vec2) -> Option<(f32, Vec2)> {

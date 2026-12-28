@@ -33,9 +33,9 @@ fn vertex(p: Vec2, detail: Detail, height: &impl Fn(Vec2) -> f32) -> f32 {
 }
 
 pub(super) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> Part {
-    let cell = step(detail);
+    let cell = if detail == Detail::Canopy { key.size() / 16.0 } else { step(detail) };
     let min = (key.min() / cell).as_ivec2();
-    let area = Area::new(min, min + glam::IVec2::splat((CELL / cell) as i32 + 1));
+    let area = Area::new(min, min + glam::IVec2::splat((key.size() / cell) as i32 + 1));
     Part::sample(area, cell, |p| vertex(p, detail, &height))
 }
 
