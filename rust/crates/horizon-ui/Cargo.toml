@@ -27,6 +27,8 @@ unicode-segmentation = "1"
 regex = "1"
 # How well what was typed goes with a name, and which of its letters it is.
 nucleo-matcher = "0.3"
+# Which lines and words of two texts are different, the way Git finds them.
+imara-diff = { version = "0.2", default-features = false, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # What the system says about light or dark, the accent colour, reduced motion and transparency and contrast; on the
@@ -59,7 +61,7 @@ horizon-ui = { path = ".", features = ["tool-controls"] }
 terminal-hidl = ["horizon-terminal/hidl"]
 # The views of a tool, with heads, fields, buttons and long lists in one widget. A finished game has none of them. The terminals of a
 # tool read their keys as HIDL.
-tool-controls = ["terminal-hidl"]
+tool-controls = ["dep:imara-diff", "terminal-hidl"]
 
 [lints]
 workspace = true

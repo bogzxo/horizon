@@ -80,8 +80,9 @@ fn an_inner_menu_gives_back_what_its_entry_stands_for() {
     let beside = Vec2::new(20.0, 20.0);
     assert_eq!(press(&mut menu, beside), MenuAnswer::Closed);
 
-    // With the keys down to the menu in it and to its second entry.
+    // With the keys down to the menu in it and to its second entry. The pointer opened it, so nothing is lit before.
     let mut menu = open();
+    assert_eq!(key(&mut menu, Key::Down), MenuAnswer::Open);
     assert_eq!(key(&mut menu, Key::Down), MenuAnswer::Open);
     assert_eq!(key(&mut menu, Key::Right), MenuAnswer::Open);
     assert_eq!(key(&mut menu, Key::Down), MenuAnswer::Open);

@@ -8,7 +8,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use crate::accessibility::{AccessNode, Role};
-use crate::look::{Face, Icon, State, Variant, corner, height, line, parts, space, text};
+use crate::look::{Face, Icon, Joins, State, Variant, corner, height, line, parts, space, text};
 use crate::theme::{Elevation, Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
 
@@ -49,6 +49,14 @@ pub struct Tool {
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+    /// It has an arrow, for one that opens a menu.
+    pub opens: bool,
+    /// It is one piece with the one before it, such as the arrow with the other ways to do the same.
+    pub is_joined: bool,
+    /// It is there while the pointer is over the bar, or over the head that the bar is in, and while the keyboard is on it.
+    pub is_shy: bool,
+    /// What else it says at other times. It is as wide as the longest of them, so that what stands beside it stays.
+    pub among: &'static [&'static str],
     pub shape: ToolShape,
 }
 
@@ -65,6 +73,10 @@ impl Default for Tool {
             is_chosen: false,
             is_off: false,
             begins_group: false,
+            opens: false,
+            is_joined: false,
+            is_shy: false,
+            among: &[],
             shape: ToolShape::Button,
         }
     }
@@ -76,6 +88,15 @@ impl Tool {
             id: id.into(),
             text: text.into(),
             ..Self::default()
+        }
+    }
+
+    /// An arrow that is one piece with the button before it and opens a menu.
+    pub fn arrow(id: impl Into<String>) -> Self {
+        Self {
+            opens: true,
+            is_joined: true,
+            ..Self::new(id, "")
         }
     }
 
@@ -108,6 +129,12 @@ impl Tool {
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    #[must_use]
+    pub const fn among(mut self, words: &'static [&'static str]) -> Self {
+        self.among = words;
         self
     }
 
@@ -147,6 +174,13 @@ impl Tool {
         self
     }
 
+    /// Leaves its place empty until the pointer comes near.
+    #[must_use]
+    pub const fn shy(mut self) -> Self {
+        self.is_shy = true;
+        self
+    }
+
     /// Begins a group of buttons, apart from the ones before it.
     #[must_use]
     pub const fn apart(mut self) -> Self {
@@ -155,7 +189,7 @@ impl Tool {
     }
 
     /// The button as data. One with only an icon is called what its tooltip says.
-    fn access_node(&self, place: Rect) -> AccessNode {
+    pub(crate) fn access_node(&self, place: Rect) -> AccessNode {
         let role = match self.shape {
             ToolShape::Button => Role::Button,
             ToolShape::Words => Role::Label,
@@ -164,7 +198,11 @@ impl Tool {
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
-        let (name, more) = if has_name { (&self.text, &self.tip) } else { (&self.tip, &self.text) };
+        let (name, more) = if has_name {
+            (&self.text, &self.tip)
+        } else {
+            (&self.tip, &self.text)
+        };
         let mut node = AccessNode::new(role, name, place)
             .describing(more)
             .with_keys(&self.keys)
@@ -174,12 +212,10 @@ impl Tool {
         node
     }
 
-    fn face(&self) -> Face<'_> {
-        let face = Face::text(&self.text).with_keys(&self.keys);
-        match self.icon {
-            Some(icon) => face.with_icon(icon),
-            None => face,
-        }
+    pub(crate) fn face(&self) -> Face<'_> {
+        let mut face = Face::text(&self.text).with_keys(&self.keys);
+        (face.icon, face.opens) = (self.icon, self.opens);
+        face
     }
 
     const fn shown_as(&self) -> Variant {
@@ -191,21 +227,39 @@ impl Tool {
     }
 
     /// Whether nothing happens when it is pressed.
-    fn is_dead(&self) -> bool {
+    pub(crate) fn is_dead(&self) -> bool {
         self.is_off || self.shape == ToolShape::Words
+    }
+
+    /// Whether it is seen as a button without the pointer. Two of those need some room between them.
+    fn has_ground(&self) -> bool {
+        let is_filled = matches!(
+            self.variant,
+            Variant::Primary | Variant::Go | Variant::Danger | Variant::Secondary
+        );
+        self.shape == ToolShape::Button && is_filled
     }
 
     fn width(&self, font: &Font) -> f32 {
         let around = |px: f32| font.measure(&self.text, px).x.ceil() + 2.0 * space::INNER;
         match self.shape {
-            ToolShape::Button => parts::button_width(font, self.face(), self.shown_as()),
+            // An arrow alone is as wide as an icon.
+            ToolShape::Button => {
+                let wide = |face| parts::button_width(font, face, self.shown_as());
+                let others = self.among.iter().map(|text| {
+                    let mut face = self.face();
+                    face.text = text;
+                    wide(face)
+                });
+                others.fold(wide(self.face()).max(height::BUTTON), f32::max)
+            }
             ToolShape::Words => around(text::SIDE),
             ToolShape::Choice => around(text::NAME),
             ToolShape::Letters => LETTERS,
         }
     }
 
-    fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State) {
+    fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State, joins: Joins) {
         let t = ctx.theme;
         match self.shape {
             ToolShape::Button => {}
@@ -246,8 +300,13 @@ impl Tool {
                 if self.is_chosen || is_over {
                     let side = Vec2::splat(place.width.min(place.height));
                     let ground = Rect::from_center_size(place.center(), side);
-                    let fill = if self.is_chosen { t.chosen() } else { t.filled() };
-                    ctx.canvas.rounded_rect(ground, t.radius(corner::FIELD), fill);
+                    let fill = if self.is_chosen {
+                        t.chosen()
+                    } else {
+                        t.filled()
+                    };
+                    ctx.canvas
+                        .rounded_rect(ground, t.radius(corner::FIELD), fill);
                 }
                 return parts::word_in_middle(
                     ctx.canvas,
@@ -259,7 +318,11 @@ impl Tool {
                 );
             }
         }
-        let mut face = self.face();
+        let mut face = self.face().joined(joins);
+        // The keys are the first to go where there is little room.
+        if parts::button_width(ctx.font, face, self.shown_as()) > place.width {
+            face.keys = "";
+        }
         if self.tone != Tone::Neutral {
             face.icon_ink = Some(ctx.theme.ink_of(self.tone));
         }
@@ -285,6 +348,8 @@ pub struct Toolbar {
     tools: Vec<Tool>,
     /// Whether it lies on a plate over something else.
     pub floats: bool,
+    /// The buttons stay in one row, and the first one has all the room that the others leave.
+    pub fills: bool,
     at: usize,
     under: Option<usize>,
     held: Option<usize>,
@@ -318,6 +383,13 @@ impl Toolbar {
         self.at = self.at.min(self.tools.len().saturating_sub(1));
     }
 
+    /// Over the whole width, for the main button of a view with what belongs to it.
+    #[must_use]
+    pub const fn filling(mut self) -> Self {
+        self.fills = true;
+        self
+    }
+
     fn room(&self) -> f32 {
         if self.floats { space::TIGHT } else { 0.0 }
     }
@@ -325,19 +397,31 @@ impl Toolbar {
     /// The place of every button from the corner of the bar, and how large the bar is in `width`.
     fn places(&self, font: &Font, width: f32) -> (Vec<Rect>, Vec2) {
         let room = self.room();
+        if self.fills {
+            return self.places_that_fill(font, width);
+        }
         let mut places = Vec::with_capacity(self.tools.len());
         let (mut x, mut y, mut widest) = (room, room, 0.0_f32);
         for (index, tool) in self.tools.iter().enumerate() {
             let wide = tool.width(font);
             let gap = match (x > room, tool.begins_group) {
                 (false, _) => 0.0,
+                (true, _) if tool.is_joined => line::THIN,
                 (true, true) => space::EDGE,
                 (true, false) if self.goes_on(index) => 0.0,
                 (true, false) if self.is_choice(index) || self.is_choice(index - 1) => space::INNER,
+                (true, false) if tool.has_ground() && self.tools[index - 1].has_ground() => {
+                    space::NEAR
+                }
                 (true, false) => space::HAIR,
             };
             if x > room && x + gap + wide + room > width {
-                (x, y) = (room, y + height::BUTTON + space::HAIR);
+                let below = if tool.has_ground() {
+                    space::NEAR
+                } else {
+                    space::HAIR
+                };
+                (x, y) = (room, y + height::BUTTON + below);
             } else {
                 x += gap;
             }
@@ -346,6 +430,40 @@ impl Toolbar {
             widest = widest.max(x);
         }
         (places, Vec2::new(widest + room, y + height::BUTTON + room))
+    }
+
+    /// The same in one row, from the right, where the first one takes what is left.
+    fn places_that_fill(&self, font: &Font, width: f32) -> (Vec<Rect>, Vec2) {
+        let room = self.room();
+        let mut end = width - room;
+        let mut places = Vec::with_capacity(self.tools.len());
+        for (index, tool) in self.tools.iter().enumerate().rev() {
+            let left = (end - room).max(0.0);
+            let wide = if index == 0 {
+                left
+            } else {
+                tool.width(font).min(left)
+            };
+            places.push(Rect::new(end - wide, room, wide, height::BUTTON));
+            end -= wide
+                + if tool.is_joined {
+                    line::THIN
+                } else {
+                    space::NEAR
+                };
+        }
+        places.reverse();
+        (places, Vec2::new(width, height::BUTTON + room * 2.0))
+    }
+
+    /// Whether a button is one piece with one beside it.
+    fn joins(&self, index: usize) -> Joins {
+        let is_joined = |at: usize| self.tools.get(at).is_some_and(|tool| tool.is_joined);
+        match (is_joined(index), is_joined(index + 1)) {
+            (true, _) => Joins::Left,
+            (false, true) => Joins::Right,
+            (false, false) => Joins::Nothing,
+        }
     }
 
     fn is_choice(&self, index: usize) -> bool {
@@ -384,6 +502,11 @@ impl Toolbar {
             .position(|place| place.translate(bounds.min()).contains(point))
     }
 
+    /// Puts the keyboard on a button.
+    pub(crate) fn go_to(&mut self, index: usize) {
+        self.at = index.min(self.tools.len().saturating_sub(1));
+    }
+
     /// Whether there is a button at a point that does something.
     #[cfg(feature = "tool-controls")]
     pub(crate) fn is_live_at(&self, bounds: Rect, font: &Font, point: Vec2) -> bool {
@@ -392,7 +515,6 @@ impl Toolbar {
     }
 
     /// Where a button is.
-    #[cfg(feature = "tool-controls")]
     pub(crate) fn place_of(&self, bounds: Rect, font: &Font, index: usize) -> Option<Rect> {
         let (places, _) = self.places(font, bounds.width);
         Some(places.get(index)?.translate(bounds.min()))
@@ -479,6 +601,9 @@ impl Widget for Toolbar {
         }
         for (index, (tool, place)) in self.tools.iter().zip(places).enumerate() {
             let place = place.translate(ctx.bounds.min());
+            if tool.is_shy && !ctx.hovered && !(ctx.focus_visible() && index == self.at) {
+                continue;
+            }
             let state = if tool.is_off || !ctx.enabled {
                 State::Off
             } else if self.held == Some(index) && self.under == Some(index) {
@@ -489,7 +614,7 @@ impl Widget for Toolbar {
             if tool.begins_group && place.x > ctx.bounds.x + self.room() {
                 paint_gap(ctx.canvas, ctx.theme, place);
             }
-            tool.paint(ctx, place, state);
+            tool.paint(ctx, place, state, self.joins(index));
             if ctx.focus_visible() && index == self.at {
                 parts::ring(ctx.canvas, ctx.theme, place, 0.0);
             }
@@ -543,6 +668,17 @@ impl Widget for Toolbar {
 
     fn focusable(&self) -> bool {
         self.tools.iter().any(|tool| !tool.is_dead())
+    }
+
+    /// The keyboard comes to a button that does something.
+    fn focus_entered(&mut self, _reverse: bool) {
+        if self.tools.get(self.at).is_none_or(Tool::is_dead) {
+            self.at = self
+                .tools
+                .iter()
+                .position(|tool| !tool.is_dead())
+                .unwrap_or(0);
+        }
     }
 
     /// A press on a tool leaves the keyboard with what the tool is for.

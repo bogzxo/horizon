@@ -368,7 +368,7 @@ fn without_a_terminal_a_button_asks_for_one() {
         height: BOUNDS.height - terminal.strip_height(),
         ..BOUNDS
     };
-    let at = terminal.empty.action_rect(&Font::ui(), content).expect("a button").center();
+    let at = terminal.empty.button_places(&Font::ui(), content)[0].center();
     click(&mut terminal, at, MouseButton::Left, 1.0);
     assert_eq!(terminal.take_events(), [TerminalEvent::NewRequested]);
 }

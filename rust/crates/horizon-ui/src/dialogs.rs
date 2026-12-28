@@ -10,6 +10,7 @@ use horizon_input::{
 
 use horizon_tween::UISpring;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{self, crumbs, paint_crumbs};
 use crate::look::{Face, Icon, OFF, State, Variant, corner, files, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
@@ -18,13 +19,23 @@ use crate::theme::{Elevation, TextRole};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Theme, Widget};
 
 const SCRIM_ALPHA: f32 = 0.46;
-const DIALOG_DEFAULT_WIDTH: f32 = 460.0;
+const DIALOG_DEFAULT_WIDTH: f32 = 540.0;
 /// The room around what a dialog says, between its parts and between its buttons.
 const DIALOG_PAD: f32 = space::STEP;
 const DIALOG_GAP: f32 = space::EDGE;
 const BUTTON_GAP: f32 = space::INNER;
 /// The narrowest a button of a dialog is, so that a short answer is as easy to hit as a long one.
 const BUTTON_W: f32 = 84.0;
+/// The key that gives the usual answer, as it stands on its button.
+const ENTER: &str = "Enter";
+/// The room around code on its ground.
+const CODE_PAD: f32 = space::GAP;
+const SCROLL_W: f32 = 6.0;
+/// A line of a list of facts, and the most of its width that what belongs to the name takes.
+const FACT_ROW: f32 = 24.0;
+const FACT_SHARE: f32 = 0.6;
+/// The sentences of a dialog are a little weaker than its title and its buttons.
+const WORDS_STRENGTH: f32 = 0.86;
 const SHAKE_DURATION: f32 = 0.34;
 // How the card comes and goes, as UIDialog.cs has it: the shade fades in over 0.16 s and a plain card over 0.18 s;
 // a sheet, a palette and a popover come on springs; every kind goes out on one
@@ -116,7 +127,9 @@ fn draw_left_text(canvas: &mut Canvas, font: &Font, text: &str, rect: Rect, px: 
     });
 }
 
-fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
+/// `text` in lines that are no wider than `max_width`.
+#[must_use]
+pub fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -135,9 +148,13 @@ fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
             } else {
                 format!("{current} {word}")
             };
-            if !current.is_empty() && font.measure(&candidate, px).x > limit {
-                lines.push(current);
-                current = word.to_string();
+            if font.measure(&candidate, px).x > limit {
+                if !current.is_empty() {
+                    lines.push(current);
+                }
+                let mut pieces = break_word(font, word, px, limit);
+                current = pieces.pop().unwrap_or_default();
+                lines.append(&mut pieces);
             } else {
                 current = candidate;
             }
@@ -147,6 +164,74 @@ fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The lines of code or of a path, letter by letter, where a line that is too long goes on in the next.
+pub(crate) fn wrap_code(font: &Font, code: &str, px: f32, max_width: f32) -> Vec<String> {
+    let code = code.trim_end();
+    if code.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_width.max(40.0);
+    code.lines().flat_map(|line| break_word(font, line, px, limit)).collect()
+}
+
+/// Something without spaces in pieces that fit, cut behind a mark such as the one between two folders if there is one near
+/// the end of a piece.
+fn break_word(font: &Font, word: &str, px: f32, limit: f32) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while font.measure(rest, px).x > limit {
+        // The most letters that fit, at least one.
+        let ends: Vec<usize> = rest.char_indices().skip(1).map(|(at, _)| at).collect();
+        let fit = ends.partition_point(|end| font.measure(&rest[..*end], px).x <= limit).max(1);
+        let Some(mut end) = ends.get(fit - 1).copied() else { break };
+        let mark = rest[..end].rfind(['/', '\\', '-', '_', '.', ' ', '&', '?', '=']).map(|at| at + 1);
+        if let Some(mark) = mark.filter(|mark| *mark > end / 2) {
+            end = mark;
+        }
+        pieces.push(rest[..end].to_owned());
+        rest = &rest[end..];
+    }
+    pieces.push(rest.to_owned());
+    pieces
+}
+
+/// How far a turn of the wheel goes, up is positive.
+fn wheel_pixels(scroll: &Scroll) -> f32 {
+    scroll.delta.y
+        * match scroll.unit {
+            ScrollUnit::Pixels => 1.0,
+            ScrollUnit::Lines => 40.0,
+            ScrollUnit::Pages => 200.0,
+        }
+}
+
+/// The most room a dialog takes in `container`.
+fn room_in(container: Rect) -> Vec2 {
+    Vec2::new((container.width - 24.0).max(240.0), (container.height - 24.0).max(120.0))
+}
+
+/// How the parts of a card lie, from its upper left corner.
+struct Laid {
+    size: Vec2,
+    heading: Vec<String>,
+    lines: Vec<String>,
+    code: Vec<String>,
+    /// Where the list of facts begins, from the beginning of the text.
+    facts: Option<f32>,
+    /// Where the text begins, how high it is and how much of that is seen.
+    text: f32,
+    text_high: f32,
+    seen: f32,
+    /// Where the widgets of the body go.
+    body: f32,
+    /// Where the line over the buttons is.
+    foot: f32,
+    /// How wide each button is, in the order of the choices.
+    buttons: Vec<f32>,
+    /// More than one if the buttons stand below each other.
+    rows: usize,
 }
 
 fn is_left_pointer_down(event: &Event) -> Option<Vec2> {
@@ -638,13 +723,15 @@ impl std::fmt::Debug for DialogValidator {
     }
 }
 
-/// One choice button along the bottom of a [`Dialog`].
-///
-/// Mirrors C# `DialogChoice`.
+/// One answer to a [`Dialog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogChoice {
     pub label: String,
+    /// It runs foreign code or can't be undone. The first answer being so makes the last one the usual one, and none of
+    /// the buttons stands out.
     pub risky: bool,
+    /// It answers nothing but shows more about the question, so it stands apart from the others.
+    pub aside: bool,
     pub enabled: bool,
 }
 
@@ -653,12 +740,19 @@ impl DialogChoice {
         Self {
             label: label.into(),
             risky: false,
+            aside: false,
             enabled: true,
         }
     }
 
     pub fn risky(mut self, risky: bool) -> Self {
         self.risky = risky;
+        self
+    }
+
+    #[must_use]
+    pub fn aside(mut self) -> Self {
+        self.aside = true;
         self
     }
 
@@ -684,18 +778,28 @@ pub enum DialogOutcome {
     Cancelled,
 }
 
-/// Modal/sheet/popup message & confirmation dialog widget.
+/// A question with its answers, or something to know with one button.
 ///
-/// Mirrors C# `UIDialog`:
-/// - Choice `0` is primary (unless `risky` is true, in which case focus starts on the last/safe choice).
-/// - Buttons appear right-aligned with choice `0` rightmost (`Cancel`, `Don't save`, `Save`).
-/// - `Escape` selects the last choice (Cancel) and closes.
-/// - `Enter` / `Space` activates the currently focused button.
-/// - `Popup` mode supports `place_at` anchoring and `dismiss_on_outside_press`.
+/// - The answer that Enter gives stands at the right and has the key on it. It is the first one, in the accent. If the
+///   first one is [`risky`](DialogChoice::risky) it is the last one, and no button stands out.
+/// - Escape gives the last answer, which is the one that changes nothing. Of three answers and more it stands alone at the
+///   left, as does what is [`aside`](DialogChoice::aside). If every answer changes something, Escape gives none, see
+///   [`that_can_be_left`](Self::that_can_be_left).
+/// - Left, Right and Tab go through the buttons, Enter and Space press the one that has the keyboard.
+/// - A command, a path or an address goes into [`with_code`](Self::with_code), which shows all of it.
+/// - More text than there is room for scrolls, and buttons that don't fit beside each other stand below each other.
+/// - A popup is put beside something with [`place_at`](Self::place_at) and goes with a press outside of it.
 #[derive(Clone, Debug)]
 pub struct Dialog {
     heading: String,
     message: String,
+    /// What is shown letter by letter on a ground of its own: a command, a path, an address.
+    code: String,
+    facts: Vec<(String, String)>,
+    /// How far the text is scrolled, which only one has that doesn't fit.
+    scrolled: f32,
+    /// Escape closes it without an answer.
+    can_be_left: bool,
     choices: Vec<DialogChoice>,
     choice_validators: Vec<Option<DialogValidator>>,
     mode: DialogMode,
@@ -747,6 +851,10 @@ impl Dialog {
         Self {
             heading: heading.into(),
             message: message.into(),
+            code: String::new(),
+            facts: Vec::new(),
+            scrolled: 0.0,
+            can_be_left: false,
             choices,
             choice_validators,
             mode: DialogMode::Modal,
@@ -930,6 +1038,30 @@ impl Dialog {
         self
     }
 
+    /// Shows `code` below the message, letter by letter on a ground of its own: the command that would run, the address that
+    /// would open. Its lines stay as they are, and a long one goes on in the next.
+    #[must_use]
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+
+    /// Lists names with what belongs to them below the text, such as the settings that would change and what they become. Names are
+    /// on the left and the rest is on the right, and a long list scrolls while the buttons stay in sight.
+    #[must_use]
+    pub fn with_facts(mut self, facts: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.facts = facts.into_iter().collect();
+        self
+    }
+
+    /// Lets Escape close the question without an answer, for one whose answers all change something. The last answer isn't
+    /// the one that changes nothing then.
+    #[must_use]
+    pub fn that_can_be_left(mut self) -> Self {
+        self.can_be_left = true;
+        self
+    }
+
     /// Room for what goes between the text and the buttons, for a dialog of settings made out of a question (the
     /// C# `UIDialog.Body`): the card grows to hold a slot of this size, [`body_rect`](Self::body_rect) says
     /// where it is, and the widgets of the body are put there. Zero for no body.
@@ -956,18 +1088,14 @@ impl Dialog {
             return Rect::ZERO;
         }
         let card = self.card_rect(font, container);
+        let laid = self.lay(font, room_in(container));
         let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
-        let mut y = card.y + DIALOG_PAD + font.line_height(self.heading_px()) + DIALOG_GAP;
-        let lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
-        if !lines.is_empty() {
-            y += lines.len() as f32 * font.line_height(self.text_px()) + DIALOG_GAP;
-        }
         let width = if self.body_size.x > 0.0 {
             self.body_size.x.min(inner_w)
         } else {
             inner_w
         };
-        Rect::new(card.x + DIALOG_PAD, y, width, self.body_size.y)
+        Rect::new(card.x + DIALOG_PAD, card.y + laid.body, width, self.body_size.y)
     }
 
     pub fn place_at(&mut self, point: Vec2, line_height: f32) {
@@ -987,6 +1115,21 @@ impl Dialog {
 
     pub fn set_message(&mut self, message: impl Into<String>) {
         self.message = message.into();
+    }
+
+    /// What [`with_facts`](Self::with_facts) was given.
+    pub fn facts(&self) -> &[(String, String)] {
+        &self.facts
+    }
+
+    /// What [`with_code`](Self::with_code) was given.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// How far the text is scrolled, zero for one that fits.
+    pub fn scrolled(&self) -> f32 {
+        self.scrolled
     }
 
     pub fn choices(&self) -> &[DialogChoice] {
@@ -1028,6 +1171,7 @@ impl Dialog {
         self.pressed_button = None;
         self.hovered_button = None;
         self.focused_button = default_dialog_focus(&self.choices);
+        self.scrolled = 0.0;
     }
 
     /// Take the dialog down without picking anything (the C# `Close`): it goes the way a picked one does.
@@ -1291,7 +1435,7 @@ impl Dialog {
             return None;
         }
         let last = self.choices.len().saturating_sub(1);
-        if self.choices.get(last).is_some_and(|c| c.enabled) {
+        if !self.can_be_left && self.choices.get(last).is_some_and(|c| c.enabled) {
             return self.pick(last);
         }
         self.finish();
@@ -1299,37 +1443,106 @@ impl Dialog {
         self.outcome.clone()
     }
 
-    fn card_size(&self, font: &Font, max_width: f32) -> Vec2 {
-        let width = self.card_width.min(max_width.max(220.0));
-        // A body wider than the card makes it wider, so the text wraps to the width it has in the end
-        let width = width.max((self.body_size.x + DIALOG_PAD * 2.0).min(max_width.max(width)));
-        let inner_w = (width - DIALOG_PAD * 2.0).max(120.0);
-        let title_h = font.line_height(self.heading_px());
-        let msg_lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
-        let msg_h = if msg_lines.is_empty() {
+    /// The buttons from the right to the left: the usual answer, the others in their order, and at the end what stands apart.
+    fn order(&self) -> Vec<usize> {
+        let usual = default_dialog_focus(&self.choices);
+        let others = |aside: bool| (0..self.choices.len()).filter(move |at| *at != usual && self.is_aside(*at) == aside);
+        std::iter::once(usual).chain(others(false)).chain(others(true)).collect()
+    }
+
+    /// Whether a button stands at the left edge, away from the answers.
+    fn is_aside(&self, at: usize) -> bool {
+        let last = self.choices.len().saturating_sub(1);
+        let gives_up = at == last && last > 1 && !self.can_be_left;
+        self.choices[at].aside || (gives_up && default_dialog_focus(&self.choices) != last)
+    }
+
+    fn variant_of(&self, at: usize) -> Variant {
+        if self.primary_button() == Some(at) { Variant::Primary } else { Variant::Secondary }
+    }
+
+    /// What a button has on it. The usual answer has the key that gives it.
+    fn face_of(&self, at: usize) -> Face<'_> {
+        let face = Face::text(&self.choices[at].label).at(self.text_px());
+        if at == default_dialog_focus(&self.choices) { face.with_keys(ENTER) } else { face }
+    }
+
+    fn code_font(&self) -> Font {
+        Font::mono()
+    }
+
+    fn code_px(&self) -> f32 {
+        self.scaled(text::SIDE)
+    }
+
+    fn fact_high(&self) -> f32 {
+        self.scaled(FACT_ROW)
+    }
+
+    /// Lays the card out for a place that is `room` large.
+    fn lay(&self, font: &Font, room: Vec2) -> Laid {
+        let most = room.x.max(220.0);
+        let buttons: Vec<f32> = (0..self.choices.len())
+            .map(|at| parts::button_width(font, self.face_of(at), self.variant_of(at)).max(BUTTON_W))
+            .collect();
+        let row = buttons.iter().sum::<f32>() + buttons.len().saturating_sub(1) as f32 * BUTTON_GAP;
+        // A body or buttons wider than the card make it wider, so the text wraps to the width it has in the end.
+        let width = self.card_width.max(self.body_size.x.max(row) + DIALOG_PAD * 2.0).min(most);
+        let inner = (width - DIALOG_PAD * 2.0).max(40.0);
+        let rows = if row > inner { buttons.len() } else { 1 };
+        let foot = height::FOOT + (rows - 1) as f32 * (height::BUTTON + BUTTON_GAP);
+
+        let heading = wrap_lines(&font.semibold(), &self.heading, self.heading_px(), inner);
+        let lines = wrap_lines(font, &self.message, self.text_px(), inner);
+        let code = wrap_code(&self.code_font(), &self.code, self.code_px(), inner - CODE_PAD * 2.0);
+        let words = lines.len() as f32 * font.line_height(self.text_px());
+        let block = if code.is_empty() {
             0.0
         } else {
-            msg_lines.len() as f32 * font.line_height(self.text_px()) + DIALOG_GAP
+            code.len() as f32 * self.code_font().line_height(self.code_px()) + CODE_PAD * 2.0
         };
-        let buttons_w: f32 = self
-            .choices
-            .iter()
-            .map(|c| (font.measure(&c.label, self.text_px()).x + 28.0).max(80.0))
-            .sum::<f32>()
-            + self.choices.len().saturating_sub(1) as f32 * BUTTON_GAP;
-        let width = width.max((buttons_w + DIALOG_PAD * 2.0).min(max_width.max(width)));
-        // The body is a row of the card like the others, a gap away from them
-        let body_h = if self.body_size.y > 0.0 {
-            self.body_size.y + DIALOG_GAP
+        let between = if words > 0.0 && block > 0.0 { DIALOG_GAP } else { 0.0 };
+        let above = words + between + block;
+        let facts = (!self.facts.is_empty()).then_some(if above > 0.0 { above + DIALOG_GAP } else { 0.0 });
+        let text_high = facts.map_or(above, |from| from + self.facts.len() as f32 * self.fact_high());
+
+        let mut y = DIALOG_PAD + heading.len() as f32 * font.line_height(self.heading_px());
+        if !heading.is_empty() && text_high > 0.0 {
+            y += space::INNER;
+        }
+        let text = y;
+        let below = DIALOG_PAD + foot + if self.body_size.y > 0.0 { self.body_size.y + DIALOG_GAP } else { 0.0 };
+        // At least two lines, or nobody would see that it scrolls.
+        let seen = text_high.min((room.y - y - below).max(font.line_height(self.text_px()) * 2.0));
+        y += seen;
+        let body = if self.body_size.y > 0.0 {
+            y += DIALOG_GAP;
+            let body = y;
+            y += self.body_size.y;
+            body
         } else {
-            0.0
+            y
         };
-        let height = DIALOG_PAD * 2.0 + title_h + msg_h + body_h + DIALOG_GAP + height::BUTTON;
-        Vec2::new(width, height)
+        y += DIALOG_PAD;
+        Laid { size: Vec2::new(width, y + foot), heading, lines, code, facts, text, text_high, seen, body, foot: y, buttons, rows }
+    }
+
+    /// The most that the text can be scrolled in `container`.
+    fn scroll_room(&self, font: &Font, container: Rect) -> f32 {
+        let laid = self.lay(font, room_in(container));
+        (laid.text_high - laid.seen).max(0.0)
+    }
+
+    /// Scrolls the text, whether there was anything to scroll.
+    fn scroll_by(&mut self, font: &Font, container: Rect, by: f32) -> bool {
+        let to = (self.scrolled + by).clamp(0.0, self.scroll_room(font, container));
+        let moved = to != self.scrolled;
+        self.scrolled = to;
+        moved
     }
 
     pub fn card_rect(&self, font: &Font, container: Rect) -> Rect {
-        let size = self.card_size(font, (container.width - 24.0).max(240.0));
+        let size = self.lay(font, room_in(container)).size;
         let shake_x = self.shake_offset_x();
         let mut rect = match self.mode {
             DialogMode::Modal => Rect::new(
@@ -1371,60 +1584,57 @@ impl Dialog {
         rect
     }
 
+    /// Where the button of each choice is, in the order of the choices.
     pub fn button_rects(&self, font: &Font, container: Rect) -> Vec<Rect> {
         let card = self.card_rect(font, container);
-        let y = card.bottom() - DIALOG_PAD - height::BUTTON;
-        let mut right_x = card.right() - DIALOG_PAD;
+        let laid = self.lay(font, room_in(container));
         let mut rects = vec![Rect::ZERO; self.choices.len()];
-        // Choice 0 is rightmost; last choice (Cancel) is leftmost.
-        for (i, choice) in self.choices.iter().enumerate() {
-            let w = (font.semibold().measure(&choice.label, self.text_px()).x + space::EDGE * 2.0).max(BUTTON_W);
-            let x = right_x - w;
-            rects[i] = Rect::new(x, y, w, height::BUTTON);
-            right_x = x - BUTTON_GAP;
+        let (left, mut right) = (card.x + DIALOG_PAD, card.right() - DIALOG_PAD);
+        let mut y = card.y + laid.foot + (height::FOOT - height::BUTTON) * 0.5;
+        if laid.rows > 1 {
+            for at in self.order() {
+                rects[at] = Rect::new(left, y, right - left, height::BUTTON);
+                y += height::BUTTON + BUTTON_GAP;
+            }
+            return rects;
+        }
+        let mut order = self.order();
+        let mut x = left;
+        while let Some(at) = order.pop_if(|at| self.is_aside(*at)) {
+            rects[at] = Rect::new(x, y, laid.buttons[at], height::BUTTON);
+            x += laid.buttons[at] + BUTTON_GAP;
+        }
+        for at in order {
+            rects[at] = Rect::new(right - laid.buttons[at], y, laid.buttons[at], height::BUTTON);
+            right -= laid.buttons[at] + BUTTON_GAP;
         }
         rects
     }
 
-    /// The button Tab goes to from the focused one without going round: visually left to right is the last
-    /// choice to the first, so forward is toward index 0. `None` at the end, or with nothing to go to.
+    /// The button Tab goes to from the focused one without going round: forward is to the right. `None` at the end, or
+    /// with nothing to go to.
     fn ring_step(&self, forward: bool) -> Option<usize> {
-        let len = self.choices.len();
+        let order = self.order();
+        let here = order.iter().position(|at| *at == self.focused_button)?;
+        let is_on = |at: &&usize| self.choices[**at].enabled;
         if forward {
-            (0..self.focused_button.min(len))
-                .rev()
-                .find(|i| self.choices[*i].enabled)
+            order[..here].iter().rev().find(is_on).copied()
         } else {
-            (self.focused_button.saturating_add(1)..len).find(|i| self.choices[*i].enabled)
+            order[here + 1..].iter().find(is_on).copied()
         }
     }
 
-    /// The button the buttons are come into by Tab in one direction: the one a walk that way starts at, the
-    /// leftmost (the last choice) going forward and the rightmost going back.
+    /// The button the buttons are come into by Tab in one direction: the one a walk that way starts at, the leftmost going
+    /// forward and the rightmost going back.
     fn ring_start(&self, forward: bool) -> Option<usize> {
-        if forward {
-            self.choices.iter().rposition(|c| c.enabled)
-        } else {
-            self.choices.iter().position(|c| c.enabled)
-        }
+        let order = self.order();
+        let is_on = |at: &&usize| self.choices[**at].enabled;
+        if forward { order.iter().rev().find(is_on).copied() } else { order.iter().find(is_on).copied() }
     }
 
     fn cycle_focus(&mut self, forward: bool) {
-        if self.choices.is_empty() {
-            return;
-        }
-        // Visual left-to-right order is (len-1)..=0, so "forward" moves visually right (index - 1).
-        let len = self.choices.len();
-        for step in 1..=len {
-            let idx = if forward {
-                (self.focused_button + len - (step % len)) % len
-            } else {
-                (self.focused_button + step) % len
-            };
-            if self.choices[idx].enabled {
-                self.focused_button = idx;
-                return;
-            }
+        if let Some(next) = self.ring_step(forward).or_else(|| self.ring_start(forward)) {
+            self.focused_button = next;
         }
     }
 
@@ -1505,54 +1715,89 @@ impl Dialog {
     fn paint_card(&self, ctx: &mut Paint<'_>, container: Rect) {
         let t = ctx.theme;
         let card = self.card_rect(ctx.font, container);
+        let laid = self.lay(ctx.font, room_in(container));
         paint_ground(ctx, card);
 
-        let inner_x = card.x + DIALOG_PAD;
-        let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
-        let mut cursor_y = card.y + DIALOG_PAD;
-
-        let _ = ctx.canvas.text(
-            &ctx.font.semibold(),
-            &self.heading,
-            Vec2::new(inner_x, cursor_y),
-            self.heading_px(),
-            t.text,
-        );
-        cursor_y += ctx.font.line_height(self.heading_px()) + DIALOG_GAP;
-
-        let msg_lines = wrap_lines(ctx.font, &self.message, self.text_px(), inner_w);
-        if !msg_lines.is_empty() {
-            let line_h = ctx.font.line_height(self.text_px());
-            let msg_color = t.quiet();
-            for line in &msg_lines {
-                if !line.is_empty() {
-                    let _ = ctx.canvas.text(
-                        ctx.font,
-                        line,
-                        Vec2::new(inner_x, cursor_y),
-                        self.text_px(),
-                        msg_color,
-                    );
-                }
-                cursor_y += line_h;
-            }
+        let x = card.x + DIALOG_PAD;
+        let inner = (card.width - DIALOG_PAD * 2.0).max(40.0);
+        let bold = ctx.font.semibold();
+        let mut y = card.y + DIALOG_PAD;
+        for line in &laid.heading {
+            let _ = ctx.canvas.text(&bold, line, Vec2::new(x, y), self.heading_px(), t.ink());
+            y += ctx.font.line_height(self.heading_px());
         }
 
-        let primary = self.primary_button();
+        if laid.text_high > laid.seen + 0.5 {
+            // As far as the edge of the card, or a letter that leans is cut off.
+            let window = Rect::new(card.x, card.y + laid.text, card.width, laid.seen);
+            let scrolled = self.scrolled.min(laid.text_high - laid.seen);
+            let (font, code_font) = (ctx.font, self.code_font());
+            ctx.canvas.clipped(window, |canvas| self.paint_text(canvas, font, &code_font, t, &laid, x, window.y - scrolled, inner));
+            let long = (window.height * laid.seen / laid.text_high).max(24.0);
+            let at = window.y + (window.height - long) * scrolled / (laid.text_high - laid.seen);
+            let thumb = Rect::new(card.right() - SCROLL_W - space::HAIR, at, SCROLL_W, long);
+            parts::scroll(ctx.canvas, t, thumb, State::Rest);
+        } else {
+            self.paint_text(ctx.canvas, ctx.font, &self.code_font(), t, &laid, x, card.y + laid.text, inner);
+        }
+
+        parts::rule(ctx.canvas, t, card.x + line::THIN, card.y + laid.foot, card.width - line::THIN * 2.0);
         let rects = self.button_rects(ctx.font, container);
-        for (i, (choice, rect)) in self.choices.iter().zip(rects).enumerate() {
+        for (at, rect) in rects.into_iter().enumerate() {
             let state = match () {
-                () if self.pressed_button == Some(i) => State::Pressed,
-                () => State::over(self.hovered_button == Some(i)),
+                () if self.pressed_button == Some(at) => State::Pressed,
+                () => State::over(self.hovered_button == Some(at)),
             };
-            let variant = match () {
-                () if choice.risky => Variant::Danger,
-                () if primary == Some(i) => Variant::Primary,
-                () => Variant::Secondary,
-            };
-            let state = state.unless_off(!choice.enabled || !ctx.enabled);
-            let face = Face { px: self.text_px(), ..Face::text(&choice.label) };
-            paint_button(ctx, rect, face, variant, state, self.focused_button == i);
+            let state = state.unless_off(!self.choices[at].enabled || !ctx.enabled);
+            let variant = self.variant_of(at);
+            parts::button(ctx.canvas, ctx.font, t, rect, self.face_of(at), variant, state);
+            // The button in the accent is seen without a ring. Of buttons that look the same one has to say which it is.
+            let is_plain = variant != Variant::Primary && self.choices.len() > 1;
+            if self.focused_button == at && ctx.focused && (is_plain || ctx.focus_visible()) && state != State::Off {
+                parts::ring(ctx.canvas, t, rect, t.radius(corner::BUTTON));
+            }
+        }
+    }
+
+    /// The message and the code below it, from `y` on.
+    #[allow(clippy::too_many_arguments)] // all of it is where and how, for the two places that draw it
+    fn paint_text(&self, canvas: &mut Canvas, font: &Font, code_font: &Font, t: &Theme, laid: &Laid, x: f32, mut y: f32, inner: f32) {
+        if let Some(from) = laid.facts {
+            self.paint_facts(canvas, font, t, x, y + from, inner);
+        }
+        let ink = t.ink();
+        for line in &laid.lines {
+            let _ = canvas.text(font, line, Vec2::new(x, y), self.text_px(), ink.with_alpha(ink.a * WORDS_STRENGTH));
+            y += font.line_height(self.text_px());
+        }
+        if laid.code.is_empty() {
+            return;
+        }
+        if !laid.lines.is_empty() {
+            y += DIALOG_GAP;
+        }
+        let high = code_font.line_height(self.code_px());
+        let ground = Rect::new(x, y, inner, laid.code.len() as f32 * high + CODE_PAD * 2.0);
+        canvas.rounded_rect(ground, t.radius(corner::FIELD), t.field());
+        for (at, line) in laid.code.iter().enumerate() {
+            let from = Vec2::new(ground.x + CODE_PAD, ground.y + CODE_PAD + at as f32 * high);
+            let _ = canvas.text(code_font, line, from, self.code_px(), ink);
+        }
+    }
+
+    fn paint_facts(&self, canvas: &mut Canvas, font: &Font, t: &Theme, x: f32, y: f32, inner: f32) {
+        let (px, high) = (self.text_px(), self.fact_high());
+        for (at, (name, says)) in self.facts.iter().enumerate() {
+            let top = y + at as f32 * high;
+            if at > 0 {
+                parts::rule(canvas, t, x, top, inner);
+            }
+            let top = top + (high - font.line_height(px)) / 2.0;
+            let says = parts::fit(font, says, px, inner * FACT_SHARE);
+            let wide = font.measure(&says, px).x;
+            let name = parts::fit(font, name, px, inner - wide - DIALOG_GAP);
+            let _ = canvas.text(font, &name, Vec2::new(x, top), px, t.quiet());
+            let _ = canvas.text(font, &says, Vec2::new(x + inner - wide, top), px, t.ink());
         }
     }
 
@@ -1576,6 +1821,25 @@ fn default_dialog_focus(choices: &[DialogChoice]) -> usize {
 }
 
 impl Widget for Dialog {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        if !self.open {
+            return None;
+        }
+        let font = Font::ui();
+        let container = self.effective_container(bounds, Rect::ZERO);
+        let usual = default_dialog_focus(&self.choices);
+        let answers = self.choices.iter().zip(self.button_rects(&font, container)).enumerate().map(|(at, (choice, place))| {
+            AccessNode::new(Role::Button, &*choice.label, place)
+                .with_keys(if at == usual { ENTER } else { "" })
+                .disabled(!choice.enabled)
+        });
+        // Without a heading the text itself is what it is called.
+        let (name, says) = if self.heading.is_empty() { (&self.message, "") } else { (&self.heading, &*self.message) };
+        let node = AccessNode::new(Role::AlertDialog, &**name, self.card_rect(&font, container));
+        let facts = self.facts.iter().map(|(name, says)| AccessNode::new(Role::Row, &**name, Rect::ZERO).with_value(&**says));
+        Some(node.with_value(&*self.code).describing(says).with_children(facts.chain(answers)))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.heading_base = theme.text_size(text::HEAD, TextRole::Heading);
         self.body_base = theme.text_size(text::NAME, TextRole::Body);
@@ -1588,7 +1852,7 @@ impl Widget for Dialog {
         if available.x > 0.0 && available.y > 0.0 {
             available
         } else {
-            self.card_size(font, self.card_width)
+            self.lay(font, Vec2::new(self.card_width, f32::INFINITY)).size
         }
     }
 
@@ -1744,6 +2008,16 @@ impl Widget for Dialog {
                     ctx.redraw();
                     ctx.consume();
                 }
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+                    let line = ctx.font.line_height(self.text_px());
+                    let by = if matches!(key, Key::Up | Key::Down) { line * 2.0 } else { line * 8.0 };
+                    let by = if matches!(key, Key::Up | Key::PageUp) { -by } else { by };
+                    let font = ctx.font.clone();
+                    if self.scroll_by(&font, container, by) {
+                        ctx.redraw();
+                    }
+                    ctx.consume();
+                }
                 Key::Tab => {
                     let forward = !event.modifiers.shift;
                     match self.ring_step(forward) {
@@ -1826,8 +2100,12 @@ impl Widget for Dialog {
                     }
                 }
             }
-            InputEvent::Scroll(_) => {
-                if self.dims || self.card_rect(&ctx.font, container).contains(event.mouse) {
+            InputEvent::Scroll(scroll) => {
+                let is_over = self.card_rect(&ctx.font, container).contains(event.mouse);
+                if is_over && self.scroll_by(&ctx.font, container, -wheel_pixels(scroll)) {
+                    ctx.redraw();
+                }
+                if self.dims || is_over {
                     ctx.consume();
                 }
             }

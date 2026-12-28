@@ -175,7 +175,7 @@ impl TerminalTabs {
             #[cfg(not(target_arch = "wasm32"))]
             wsl_prefetch: None,
             strip: Strip::default(),
-            empty: EmptyState::new("terminal", "No terminal is open", "").with_action("New Terminal"),
+            empty: EmptyState::new("terminal", "No terminal is open", "").with_button("New Terminal"),
         };
         tabs.sync_strip();
         tabs
@@ -1323,7 +1323,7 @@ impl Widget for TerminalTabs {
         }
         let mut child = ctx.nested(content);
         self.empty.event(&mut child, event);
-        if child.take_actions().contains(&Action::Pressed) {
+        if child.take_actions().iter().any(|action| matches!(action, Action::Selected(_))) {
             self.say(TerminalEvent::NewRequested);
         }
         ctx.absorb(child);

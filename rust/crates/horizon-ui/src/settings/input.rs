@@ -1212,6 +1212,9 @@ impl SettingsPage {
         match menu {
             Some(menu) if menu.model.has_shown_actions() => {
                 self.open_menu(menu, at);
+                if let Some(popup) = &mut self.popup {
+                    popup.widget.light_first();
+                }
                 true
             }
             _ => false,

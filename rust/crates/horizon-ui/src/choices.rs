@@ -1,3 +1,4 @@
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{Face, Icon, OFF, corner, height, line, parts, text};
 use crate::scratch::Scratch;
 use crate::theme::Tone;
@@ -3130,6 +3131,8 @@ pub struct SegmentedControl {
     hovered: Option<usize>,
     thumb_spring: horizon_tween::UISpring,
     font_px: f32,
+    /// What is chosen with it.
+    name: String,
 }
 
 impl SegmentedControl {
@@ -3144,7 +3147,23 @@ impl SegmentedControl {
             hovered: None,
             thumb_spring: horizon_tween::UISpring::new(0.0),
             font_px: text::NAME,
+            name: String::new(),
         }
+    }
+
+    /// What is chosen with it, for whoever can't see where it stands.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Other items, of which `selected` is the chosen one from the start.
+    pub fn set_items(&mut self, items: Vec<SegmentedItem>, selected: usize) {
+        self.items = items;
+        self.hovered = None;
+        self.set_selected(selected);
+        self.thumb_spring.snap(self.selected as f32);
     }
 
     /// Creates a label-only segmented control from string slices.
@@ -3165,6 +3184,15 @@ impl SegmentedControl {
         self.set_selected(index);
         self.thumb_spring.snap(self.selected as f32);
         self
+    }
+
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    #[must_use]
+    pub const fn is_compact(&self) -> bool {
+        self.compact
     }
 
     #[must_use]
@@ -3232,6 +3260,16 @@ impl SegmentedControl {
 }
 
 impl crate::Widget for SegmentedControl {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let all = self.items.len();
+        let places = self.cell_rects(bounds, &Font::ui());
+        let items = self.items.iter().zip(places.iter()).enumerate().map(|(index, (item, place))| {
+            let (name, tip) = if item.label.is_empty() { (&item.tooltip, "") } else { (&item.label, item.tooltip.as_str()) };
+            AccessNode::new(Role::RadioButton, name.as_str(), *place).describing(tip).checked(index == self.selected).placed(index, all)
+        });
+        Some(AccessNode::new(Role::Group, self.name.as_str(), bounds).with_children(items))
+    }
+
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
         Some(crate::Cursor::Pointer)
     }
