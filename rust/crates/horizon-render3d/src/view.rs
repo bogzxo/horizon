@@ -4,7 +4,7 @@ use bytemuck::Zeroable;
 use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::{
     GpuView, GpuWind, VIEW_CANOPY_LIGHT, VIEW_COARSER_LEAVES, VIEW_FINE_AIR, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO,
-    VIEW_STREAMED_AIR, VIEW_TRAVEL_SHIFT,
+    VIEW_LANDSCAPE_SKY, VIEW_STREAMED_AIR, VIEW_TRAVEL_SHIFT,
 };
 
 use crate::{Camera, Projection3D, View3D};
@@ -188,12 +188,14 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
     if crate::trial::CANOPY_LIGHT.on() {
         flags |= VIEW_CANOPY_LIGHT;
     }
-    if view.settings.vegetation.is_some() {
-        flags |= match view.settings.landscape_light {
-            crate::LandscapeLight::Basic => 0,
-            crate::LandscapeLight::Quality => VIEW_STREAMED_AIR,
-            crate::LandscapeLight::Cinematic => VIEW_STREAMED_AIR | VIEW_FINE_AIR,
-        };
+    if view.settings.vegetation.is_some() && view.settings.landscape_light != crate::LandscapeLight::Basic {
+        flags |= VIEW_LANDSCAPE_SKY;
+        if crate::trial::VALLEY_HAZE.on() {
+            flags |= VIEW_STREAMED_AIR;
+        }
+        if view.settings.landscape_light == crate::LandscapeLight::Cinematic {
+            flags |= VIEW_FINE_AIR;
+        }
     }
     flags |= travel(view) << VIEW_TRAVEL_SHIFT;
     // Only the compute rasteriser can mix two levels.
@@ -343,8 +345,9 @@ mod tests {
         use crate::LandscapeLight::{Basic, Cinematic, Quality};
         let inputs = ViewInputs { size: [640, 480], ..Default::default() };
         let mut view = View3D { camera: cameras()[0], ..Default::default() };
-        let mask = VIEW_STREAMED_AIR | VIEW_FINE_AIR;
-        for (tier, expected) in [(Basic, 0), (Quality, VIEW_STREAMED_AIR), (Cinematic, mask)] {
+        let quality = VIEW_STREAMED_AIR | VIEW_LANDSCAPE_SKY;
+        let mask = quality | VIEW_FINE_AIR;
+        for (tier, expected) in [(Basic, 0), (Quality, quality), (Cinematic, mask)] {
             view.settings.landscape_light = tier;
             view.settings.vegetation = None;
             assert_eq!(gpu_view(&view, &inputs).flags & mask, 0);
