@@ -1,6 +1,6 @@
 //! A view of a tool: a model that names its parts, and hears what somebody did with them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -715,4 +715,72 @@ fn a_view_says_its_parts_to_somebody_who_doesnt_see_them() {
     assert_eq!((first.place, first.is_selected), (Some((0, 100_000)), true));
     assert!(list.children.len() < 40, "only what is in sight");
     assert!(view.nameless().is_empty(), "{:?}", view.nameless());
+}
+
+/// A tree of its own inside another one, as the panes of a dock are.
+struct Pane(Rc<RefCell<Ui>>);
+
+impl Widget for Pane {
+    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
+        available
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        self.0.borrow_mut().draw(ctx.canvas, 1.0);
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let mut ui = self.0.borrow_mut();
+        ui.update(&InputState::default(), ctx.bounds, dt);
+        if ui.needs_redraw() {
+            ctx.redraw();
+        }
+    }
+}
+
+/// Draws until nobody asks for another frame, and says how many it took.
+fn frames_until_rest(ui: &mut Ui) -> usize {
+    let mut canvas = Canvas::new();
+    for frame in 1..100 {
+        ui.update(&InputState::default(), Rect::new(0.0, 0.0, 400.0, 400.0), 1.0 / 60.0);
+        canvas.clear();
+        ui.draw(&mut canvas, 1.0);
+        if !asks_for_a_frame(ui) {
+            return frame;
+        }
+    }
+    panic!("it never rests");
+}
+
+fn asks_for_a_frame(ui: &Ui) -> bool {
+    ui.needs_redraw() || ui.redraw_after_seconds().is_some_and(|after| after < 0.1)
+}
+
+/// A program changes a view when an answer comes, which is after the tick of the frame. Nothing else asks for the next one.
+#[test]
+fn a_view_that_was_changed_after_its_tick_asks_for_one_more_frame_and_then_rests() {
+    let told = || View::of(Told { says: "before", offers: false, asks: Asks::default() });
+    for is_inside in [false, true] {
+        let mut own = Ui::new();
+        let view = own.add(told());
+        let inner = Rc::new(RefCell::new(own));
+        let mut around = Ui::new();
+        around.add(Pane(Rc::clone(&inner)));
+        let rest = |around: &mut Ui| if is_inside { frames_until_rest(around) } else { frames_until_rest(&mut inner.borrow_mut()) };
+        rest(&mut around);
+        assert_eq!(rest(&mut around), 1, "at rest");
+
+        inner.borrow_mut().get_mut::<View<Told>>(view).expect("the view").says = "after";
+        let mut canvas = Canvas::new();
+        if is_inside {
+            around.draw(&mut canvas, 1.0);
+            assert!(asks_for_a_frame(&around), "the tree around it hears of it");
+        } else {
+            inner.borrow_mut().draw(&mut canvas, 1.0);
+            assert!(asks_for_a_frame(&inner.borrow()));
+        }
+        let frames = rest(&mut around);
+        assert!(frames <= 2, "{frames} frames for one change");
+        assert_eq!(inner.borrow().get::<View<Told>>(view).expect("the view").says(COUNT), "after");
+    }
 }

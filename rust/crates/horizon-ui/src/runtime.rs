@@ -31,7 +31,7 @@ use crate::skin::{AssetResolver, SkinPack};
 use crate::theme::{self, Theme};
 use crate::tip::{DELAY, ENTRANCE, MARGIN, Said, Sheet, WARM};
 use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
-use crate::widget::{Action, Appearance, Cursor, EventCtx, Paint, SkinGuard, SkinScope, Widget};
+use crate::widget::{Action, Appearance, Cursor, Drawing, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::effects::GlassParams;
@@ -1466,11 +1466,13 @@ impl Ui {
     /// Paint the tree, then the popups and overlays of its widgets on top of everything.
     pub fn draw(&mut self, canvas: &mut Canvas, scale: f32) {
         let (started, before) = (costs::start(), canvas.len());
-        self.draw_tree(canvas, scale);
+        let drawing = Drawing::begin();
+        drawing.end(self.draw_tree(canvas, scale));
         costs::stop(started, || "draw", Work::Step, canvas.len() - before);
     }
 
-    fn draw_tree(&mut self, canvas: &mut Canvas, scale: f32) {
+    /// Says in how many seconds a control wants to be painted again that asked for it while it painted.
+    fn draw_tree(&mut self, canvas: &mut Canvas, scale: f32) -> Option<f32> {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         self.set_scales(scale, self.display_scale);
@@ -1518,9 +1520,11 @@ impl Ui {
             menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
-        if let Some(after) = crate::widget::take_paint_wake() {
+        let wake = crate::widget::take_paint_wake();
+        if let Some(after) = wake {
             self.redraw_after = Some(self.redraw_after.map_or(after, |a| a.min(after)));
         }
+        wake
     }
 
     // ---- storage ------------------------------------------------------------------------------------------------

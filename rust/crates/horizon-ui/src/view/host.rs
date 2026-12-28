@@ -53,7 +53,7 @@ pub struct View<M: ViewModel> {
     /// The button whose menu the model wants.
     wants_menu: Option<(&'static str, usize)>,
     /// The model may be another one than the parts show.
-    is_stale: bool,
+    pub(super) is_stale: bool,
     /// It had the keyboard when it was last asked to do something.
     pub(super) is_active: bool,
     /// How large it was at last.

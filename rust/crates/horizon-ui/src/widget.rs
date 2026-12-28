@@ -71,10 +71,31 @@ thread_local! {
     static PAINT_APPEARANCE:std::cell::Cell<Option<Appearance>>=const{std::cell::Cell::new(None)};
     static PAINT_FOCUS_VISIBLE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     static PAINT_WAKE:std::cell::Cell<Option<f32>>=const{std::cell::Cell::new(None)};
+    /// How many trees are being drawn, one inside the other.
+    static DRAWING:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};
 }
 /// Takes the soonest frame a widget asked for while it was painted.
 pub(crate) fn take_paint_wake() -> Option<f32> {
     PAINT_WAKE.take()
+}
+/// While it lives a tree is drawn, which may be inside another one, as a pane is in the window. What was asked for in the one
+/// around it stays, and [`end`](Self::end) hands on what was asked for in this one. Nobody else tells the window of it.
+pub(crate) struct Drawing(Option<f32>);
+impl Drawing {
+    pub(crate) fn begin() -> Self {
+        let is_inside = DRAWING.replace(DRAWING.get() + 1) > 0;
+        Self(take_paint_wake().filter(|_| is_inside))
+    }
+    pub(crate) fn end(mut self, wake: Option<f32>) {
+        self.0 = self.0.into_iter().chain(wake).reduce(f32::min);
+    }
+}
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        let around = DRAWING.get() - 1;
+        DRAWING.set(around);
+        PAINT_WAKE.set(self.0.filter(|_| around > 0));
+    }
 }
 pub(crate) struct FocusVisibleGuard(bool);
 impl Drop for FocusVisibleGuard {
