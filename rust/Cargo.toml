@@ -150,7 +150,7 @@ license.workspace = true
 
 [features]
 allocation-counts = ["dep:allocation-counter"]
-default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
+default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting", "network"]
 scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug", "dep:hidl-syntax"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
@@ -158,6 +158,8 @@ tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
 audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
 editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "horizon-syntax/bundled-grammars", "dep:horizon-docking"]
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
+# Web sockets for games with `uses: [net]`. In a browser the page's own ones do the work.
+network = ["scripting", "hidl-std/links"]
 gamepad = ["horizon-input/hardware"]
 # The views of a tool, with fields, buttons and long lists. No game needs them, so nothing else turns them on.
 tool-controls = ["horizon-ui/tool-controls"]
@@ -232,6 +234,8 @@ hidl-native = { workspace = true, optional = true }
 # The tests run the character controller on the JIT too.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dev-dependencies]
 hidl-native = { workspace = true }
+# The other side of a web socket, in the tests.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 # The title bar of a window whose content runs under it. Both are there already through winit's neighbours.
 [target.'cfg(target_os = "macos")'.dependencies]

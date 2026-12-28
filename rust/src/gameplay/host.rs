@@ -137,12 +137,14 @@ pub(super) fn prelude(is_3d: bool) -> &'static str {
 
 /// The names the host gives scripts without an import, [`schema::host_names`] and what they lead to that the
 /// compiler can call directly.
-pub(super) fn host_names(is_3d: bool) -> Vec<&'static str> {
+pub(super) fn host_names(is_3d: bool, may_connect: bool) -> Vec<&'static str> {
+    // Without this one the compiler refuses `ws.connect` and says how to allow it.
+    let network: &[&str] = if may_connect { &[hidl_compiler::packages::sockets::NETWORK] } else { &[] };
     #[cfg(feature = "nanite")]
     if is_3d {
-        return [schema::host_names(true), &physics3d::QUERIES, &saves::NAMES, &buttons::NAMES].concat();
+        return [schema::host_names(true), &physics3d::QUERIES, &saves::NAMES, &buttons::NAMES, network].concat();
     }
-    [schema::host_names(is_3d), &plane2d::QUERIES, &saves::NAMES, &buttons::NAMES].concat()
+    [schema::host_names(is_3d), &plane2d::QUERIES, &saves::NAMES, &buttons::NAMES, network].concat()
 }
 
 /// One script file of a project: its project-relative path and text.
@@ -1032,6 +1034,8 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
 #[derive(Clone, Default)]
 pub(super) struct Rules {
     pub is_3d: bool,
+    /// Whether the scripts may connect to servers, `uses: [net]` in `project.hor`.
+    pub may_connect: bool,
     /// The namespace of a script that names none. `None` without a `project.hor`, and then such a script is on
     /// its own.
     namespace: Option<String>,
@@ -1072,7 +1076,7 @@ impl Rules {
         let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
         // Scripts without a project have the usual typing, as in the editor.
         if project.manifest.trim().is_empty() {
-            return Ok(Self { is_3d, typing: TypingMode::default(), namespace: None, target, scenes });
+            return Ok(Self { is_3d, may_connect: false, typing: TypingMode::default(), namespace: None, target, scenes });
         }
         let input = Module { path: "project.hor", source: &project.manifest };
         let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
@@ -1083,9 +1087,10 @@ impl Rules {
         let target = Recipe::read(input).and_then(|recipe| recipe.target(project.purpose(), &[], target));
         let target = target.map_err(|why| GameplayError::Compile(vec![why]))?;
         let typing = manifest.typing.unwrap_or_default();
+        let may_connect = manifest.uses.iter().flatten().any(|name| name == "net");
         // One that names no namespace is played as scripts without a project are.
         let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
-        Ok(Self { is_3d, typing, namespace, target, scenes })
+        Ok(Self { is_3d, may_connect, typing, namespace, target, scenes })
     }
 }
 
@@ -1300,7 +1305,7 @@ pub(super) fn compile_texts(
         .iter()
         .map(|(path, source)| Module { path, source })
         .collect();
-    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d));
+    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d, rules.may_connect));
     if !resolution.errors.is_empty() {
         let errors = CompileError::Type(resolution.errors.clone());
         return Err(GameplayError::Compile(errors.lines(&resolution)));
@@ -1516,7 +1521,7 @@ impl GameplayHost {
         // checkpoints, rewinding and a replay give the same ones, and `random.seed` starts one that is known.
         vm.heap_mut().seed_random(seed.unwrap_or_else(hidl_std::math::any_seed));
         install_math_effects(&mut vm);
-        install_standard_library(&mut vm)?;
+        install_standard_library(&mut vm, rules.may_connect)?;
         let named = Named::of(&sources, is_3d);
         #[cfg(feature = "nanite")]
         let space = Space::default();
@@ -5723,11 +5728,18 @@ fn install_math_effects(vm: &mut Vm) {
 }
 
 /// Installs `core`: the pure part of the standard library (`math.*`, `print`, `println` and the other
-/// modules that reach neither the clock nor the machine, so a replay gives the same bytes).
-fn install_standard_library(vm: &mut Vm) -> Result<(), GameplayError> {
+/// modules that reach neither the clock nor the machine, so a replay gives the same bytes). A game that may use the network gets
+/// `ws` too, which keeps what came for the same reason.
+fn install_standard_library(vm: &mut Vm, may_connect: bool) -> Result<(), GameplayError> {
+    let failed = |error| GameplayError::Script(format!("standard library: {error:?}"));
+    if may_connect {
+        #[cfg(feature = "network")]
+        return hidl_std::install_with_links(vm).map_err(failed);
+        #[cfg(not(feature = "network"))]
+        return Err(GameplayError::Script("`uses: [net]` needs an engine with its `network` feature".into()));
+    }
     let exports: Vec<_> = hidl_std::exports().collect();
-    vm.install_core(&exports)
-        .map_err(|error| GameplayError::Script(format!("standard library: {error:?}")))
+    vm.install_core(&exports).map_err(failed)
 }
 
 /// A registered property's value as the heap holds it, by what the property is.

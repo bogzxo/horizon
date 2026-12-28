@@ -723,7 +723,7 @@ impl GameplayHost {
         let files = before.mir().files.values();
         let modules: Vec<Module<'_>> =
             files.map(|file| Module { path: &file.path, source: &file.text }).collect();
-        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
+        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d, self.rules.may_connect));
         let prepared = self.vm.prepare_symbols(&resolution, symbols);
         let prepared = prepared.map_err(|e| GameplayError::Reload(hidl_debug::describe_reload_error(&e)))?;
         let applied = self.vm.apply_reload(prepared);
