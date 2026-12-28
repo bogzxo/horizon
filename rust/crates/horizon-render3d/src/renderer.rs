@@ -9,6 +9,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod brick_counts;
+#[cfg(not(target_arch = "wasm32"))]
+mod surfaces;
 mod forest_pressure;
 
 use std::sync::Arc;
@@ -62,6 +64,8 @@ struct ViewState {
     budget: Budget,
     /// What the last frame was drawn with, for culling to stay with.
     last: Box<GpuView>,
+    #[cfg(not(target_arch = "wasm32"))]
+    surfaces: Option<surfaces::Snapshot>,
 }
 
 /// What a tool that compares pictures keeps the same from frame to frame.
@@ -268,7 +272,7 @@ impl Render3D {
         });
         let anticipate = crate::trial::NEAR_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
         self.pressure.update(pressure.fold(0.0, f32::max), anticipate);
-        if !bounded || world.views.iter().any(|v| v.cut) {
+        if !bounded || crate::trial::FOREST_FAR.get() > 0.0 || world.views.iter().any(|v| v.cut) {
             self.forest = Default::default();
         } else if let Some((_, count, target)) = forest {
             self.forest.update(count, target, capacity);
@@ -384,7 +388,10 @@ impl Render3D {
         self.frame = self.frame.wrapping_add(1).max(1);
         // The commands of the last frame are submitted.
         #[cfg(not(target_arch = "wasm32"))]
-        if let [state] = self.views.as_slice() {
+        if let [state] = self.views.as_mut_slice() {
+            if let Some(snapshot) = state.surfaces.take() {
+                snapshot.save(&self.gpu);
+            }
             let period = crate::trial::BRICK_COUNTS.get() as u32;
             let sample = state.last.frame;
             if period > 0 && state.age > 0 && sample > 0 && sample % period == 0 {
@@ -437,7 +444,11 @@ impl Render3D {
                 let resources = ViewResources::new(&self.gpu, size, self.generations);
                 let first = self.firsts.iter().position(|(number, _)| *number == view_index);
                 let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
-                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget, last: Box::new(GpuView::zeroed()) };
+                let mut made = ViewState {
+                    resources, jitter: Vec2::ZERO, age: 0, budget, last: Box::new(GpuView::zeroed()),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    surfaces: None,
+                };
                 if view_index < self.views.len() {
                     std::mem::swap(&mut made.budget, &mut self.views[view_index].budget);
                     // It says itself how large its image was.
@@ -548,7 +559,15 @@ impl Render3D {
                 hardware,
                 software,
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let sample = world.views.len() == 1 && inputs.frame > 0 && scene_frame == Some(inputs.frame)
+                && inputs.frame == crate::trial::BRICK_COUNTS.get() as u32;
             let mut before = |step: Step, ctx: &mut FrameContext<'_>| {
+                // Lighting is complete. Later passes reuse the light masks and material buffers.
+                #[cfg(not(target_arch = "wasm32"))]
+                if sample && matches!(step, Step::Sky) {
+                    state.surfaces = surfaces::Snapshot::record(ctx);
+                }
                 if let Some(before) = &mut self.before {
                     before(step, &mut ctx.encoder, ctx.scene);
                 }
