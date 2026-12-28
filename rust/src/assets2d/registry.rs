@@ -1919,7 +1919,7 @@ mod tests {
         let mut set = |value| registry.set_property(&mut world, id, "Lamp", "open", &value);
         set(Value::Measure(0.1, Unit::Degrees)).unwrap();
         assert!(set(Value::Number(60.0)).unwrap_err().contains("the unit deg: 60deg"));
-        assert!(set(Value::Measure(60.0, Unit::Seconds)).unwrap_err().contains("for example 90deg"));
+        assert!(set(Value::Measure(60.0, Unit::Seconds)).unwrap_err().contains("such as 90deg"));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn.x, 0.1);
         let written = registry.read_component(&world, id, "Lamp").unwrap();
         assert_eq!(horizon_hidl::write_value(&written[0].1), "0.1deg");
