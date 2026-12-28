@@ -530,10 +530,14 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         let end = select(w.inlet, w.outlet, 2u * cut + 2u >= w.cuts);
         if reach.own < 1.0 && end < waters.count { other = waters.all[end]; }
         if (other.flags & IS_RIVER) == 0u {
-            let its = slope_at(other, into_water(other, p - other.place).xz, wide);
+            let rest = at_rest(other, into_water(other, p - other.place).xz, mesh_level(other, far));
+            let its = slope_at(other, rest, wide);
             slope.by = mix(out_of_water(other, vec3<f32>(its.by.x, 0.0, its.by.y)).xz, slope.by, reach.own);
             slope.spread = mix(its.spread, slope.spread, reach.own);
             slope.foam = mix(its.foam, slope.foam, reach.own);
+            slope.bend = mix(its.bend, slope.bend, reach.own);
+            streaks *= reach.own;
+            w.foam = mix(other.foam, w.foam, reach.own);
             w.color = mix(other.color, w.color, reach.own);
             w.taken = mix(other.taken, w.taken, reach.own);
             w.depth = mix(other.depth, w.depth, reach.own);

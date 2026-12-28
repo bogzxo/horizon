@@ -30,11 +30,30 @@ fn channels_join_level_lakes_and_cross_cells_continuously() {
                 }
             }
             let outlet = cuts.last().unwrap();
+            assert_eq!((outlet.own, outlet.speed, outlet.fallen), (0.0, 0.0, 0.0));
+            for c in cuts.iter() {
+                if c.slope >= -0.045 {
+                    assert!(c.speed < 1.6 && c.fallen == 0.0, "foam on a calm reach");
+                }
+                assert!(c.half > MARGIN);
+            }
             assert!(waters.iter().any(|lake| lake.is_disc
                 && lake.position.y == outlet.middle.y
                 && lake.position.xz().distance(outlet.middle.xz()) <= lake.size.x * 0.5));
         }
         assert!(rivers > 0);
+    }
+}
+
+#[test]
+fn inside_bends_have_a_shallow_shelf_and_both_banks_return_to_the_hillside() {
+    let sample = |distance, deposit| Bank { distance, level: 7.0, depth: 4.0, deposit }.carve(28.0);
+    assert!(sample(-2.0, 1.0) > sample(-2.0, 0.0));
+    assert!(sample(6.0, 1.0) < sample(6.0, 0.0));
+    for s in [0.0, 0.5, 1.0] {
+        assert_eq!(sample(0.0, s), 7.0);
+        assert_eq!(sample(VALLEY, s), 28.0);
+        assert!((sample(VALLEY - 0.01, s) - 28.0).abs() < 0.001);
     }
 }
 

@@ -7,27 +7,44 @@ use crate::{nature::Stretch, render3d::water::Water};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::{collections::HashMap, sync::Arc};
 
+// Deep reflectance in linear RGB. Use the same water at both sides of a confluence.
+// The renderer attenuates the light on its path down to the bed and back.
+const FRESH: Vec3 = Vec3::new(0.0052, 0.0105, 0.0084);
+const CLARITY: f32 = 1.25;
+const MARGIN: f32 = 11.0;
+pub(super) const VALLEY: f32 = 96.0;
+
+fn smooth(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Bank {
     pub distance: f32,
     pub level: f32,
     pub depth: f32,
+    // 0 at a cut bank, 1 across a point bar.
+    deposit: f32,
 }
 
 impl Bank {
     pub fn carve(self, relief: f32) -> f32 {
         let d = self.distance;
-        if d >= 58.0 {
+        if d >= VALLEY {
             return relief;
         }
         if d <= 0.0 {
-            return self.level - (-d * 0.42).min(self.depth);
+            return self.level - (-d * (0.56 - 0.37 * self.deposit)).min(self.depth);
         }
-        // Gravel shelves lift the terrain just above the sheet. Blend the outer valley
-        // back to its original profile with zero derivative at both ends.
-        let t = ((d - 9.0) / 49.0).clamp(0.0, 1.0);
-        let bank = self.level + d.min(9.0) * 0.23;
-        bank + (relief - bank) * t * t * (3.0 - 2.0 * t)
+        // A shallow beach on the inside and a short steep face on the outside.
+        // Above high water a second terrace blends out into the original hillside.
+        let shelf = 5.0 + 25.0 * self.deposit;
+        let rise = (0.31 - 0.245 * self.deposit) * d.min(shelf);
+        let terrace = 1.7 * smooth((d - shelf) / 6.0) + 0.04 * (d - shelf - 6.0).max(0.0);
+        let shoulder = self.level + rise + terrace;
+        let spread = 41.0 + (VALLEY - 41.0) * self.deposit;
+        shoulder + (relief - shoulder) * smooth((d - shelf) / (spread - shelf))
     }
 }
 
@@ -85,29 +102,36 @@ fn river(land: &Land, basin: &drainage::Basin, path: &[Vec2], seed: u32) -> Wate
         gone += p.distance(points[a]);
         let reach = points[b] - points[a];
         let slope = (levels[b] - levels[a]) / reach.length().max(0.01);
-        let width = 13.0 + 17.0 * noise(p, 322.0, seed ^ 93) + 9.0 * (i as f32 / n as f32);
-        let own = ((p.distance(basin.center) / basin.radius - 0.51) * 5.0).clamp(0.0, 1.0);
+        let reach_width = noise(p, 271.0, seed ^ 93);
+        let shallow = noise(p, 87.0, seed ^ 101);
+        let width = 7.5 + 18.0 * reach_width + 9.0 * shallow + 6.5 * (i as f32 / n as f32);
+        // End the blend before the lake disc begins. When depth ties select either
+        // surface the light, waves and foam at the join must already agree.
+        let own = smooth((p.distance(basin.center) - basin.radius - width) / 115.0);
+        let narrow = smooth((22.0 - width) / 10.0);
+        let steep = smooth((-slope - 0.045) / 0.13);
+        let rapid = steep * (0.26 + 0.74 * narrow.max(smooth((shallow - 0.48) * 3.6)));
         cuts.push(Stretch {
             middle: Vec3::new(p.x, levels[i], p.y),
-            half: width + 7.0,
+            half: width + MARGIN,
             along: reach.normalize_or_zero(),
-            speed: own * (1.2 + (-slope * 25.0).min(4.0)),
+            speed: own * (0.58 + 0.76 * narrow + 0.34 * steep + 2.6 * rapid),
             slope,
             gone,
             own,
-            fallen: (-slope - 0.07).max(0.0) * 1.5,
-            turbulence: 0.9,
+            fallen: own * rapid * 0.35,
+            turbulence: 0.78,
         });
-        min = min.min(p - Vec2::splat(width + 7.0));
-        max = max.max(p + Vec2::splat(width + 7.0));
+        min = min.min(p - Vec2::splat(width + MARGIN));
+        max = max.max(p + Vec2::splat(width + MARGIN));
     }
     let c = (min + max) * 0.5;
     Water {
         position: Vec3::new(c.x, levels[0], c.y),
         size: Vec3::new(max.x - min.x, levels[0] - basin.level + 5.0, max.y - min.y),
-        color: Vec3::new(0.019, 0.097, 0.083),
-        foam: 0.56,
-        clear: 3.3,
+        color: FRESH,
+        foam: 0.28,
+        clear: CLARITY,
         river: Some(cuts.into()),
         ..Water::default()
     }
@@ -122,9 +146,9 @@ impl Network {
                 position: Vec3::new(c.x, basin.level, c.y),
                 size: Vec3::new(2.0 * basin.radius, 18.0, 2.0 * basin.radius),
                 is_disc: true,
-                color: Vec3::new(0.016, 0.081, 0.095),
-                foam: 0.27,
-                clear: 5.0,
+                color: FRESH,
+                foam: 0.045,
+                clear: CLARITY,
                 ..Water::default()
             });
             for path in &basin.rivers {
@@ -155,7 +179,7 @@ impl Network {
     fn add(&mut self, water: Water) {
         let id = self.water.len();
         let mut record = |a: Vec2, b: Vec2, r: f32, i: usize| {
-            let margin = Vec2::splat(r + 60.0);
+            let margin = Vec2::splat(r + VALLEY + 2.0);
             let lo = ((a.min(b) - margin) / CELL).floor().as_ivec2();
             let hi = ((a.max(b) + margin) / CELL).floor().as_ivec2();
             for z in lo.y..=hi.y {
@@ -193,11 +217,13 @@ impl Network {
 
     pub fn bank(&self, p: Vec2, seed: u32) -> Bank {
         let key = (p / CELL).floor().as_ivec2();
-        let mut best = Bank { distance: f32::INFINITY, level: 0.0, depth: 0.0 };
+        let mut best = Bank { distance: f32::INFINITY, level: 0.0, depth: 0.0, deposit: 0.0 };
         let Some(entries) = self.nearby.get(&(key.x, key.y)) else {
             return best;
         };
         let rough = noise(p, 35.0, seed ^ 789) - 0.5;
+        let bars = noise(p, 129.0, seed ^ 315);
+        let wrack = noise(p, 16.0, seed ^ 106) - 0.5;
         for &(id, i) in entries {
             let water = &self.water[id];
             let here = if let Some(cuts) = &water.river {
@@ -206,7 +232,17 @@ impl Network {
                 let delta = b.middle.xz() - a.middle.xz();
                 let t = ((p - a.middle.xz()).dot(delta) / delta.length_squared().max(0.0001)).clamp(0.0, 1.0);
                 let middle = a.middle.lerp(b.middle, t);
-                let width = a.half + (b.half - a.half) * t - 7.0 + rough * 3.0;
+                let lateral = p - middle.xz();
+                let curvature = |j: usize| {
+                    let prev = cuts[j.saturating_sub(1)];
+                    let next = cuts[(j + 1).min(cuts.len() - 1)];
+                    prev.along.perp_dot(next.along) / (next.gone - prev.gone).max(4.0)
+                };
+                let turn = curvature(i) * (1.0 - t) + curvature(i + 1) * t;
+                let inside = (turn * a.along.lerp(b.along, t).perp_dot(lateral) * 4.0).clamp(-1.0, 1.0);
+                let deposit = (0.11 + 0.79 * bars + 0.43 * inside + 0.18 * rough).clamp(0.0, 1.0);
+                let width = (a.half + (b.half - a.half) * t - MARGIN + rough * 5.8 + wrack * 1.8
+                    - 4.5 * smooth((deposit - 0.52) / 0.45)).max(5.0);
                 let end = (cuts.last().unwrap().gone - cuts[0].gone).min(60.0);
                 let inlet = (end - a.gone - (b.gone - a.gone) * t).max(0.0) / end.max(0.01);
                 let head = (cuts[0].middle.xz() - p).dot(cuts[0].along) + 4.0;
@@ -218,11 +254,13 @@ impl Network {
                     }),
                     level: middle.y,
                     depth: 4.0,
+                    deposit,
                 }
             } else {
                 let r = water.size.x * 0.5;
-                let edge = r * (0.57 + 0.30 * noise(p, r * 0.6, seed ^ 511) + 0.088 * noise(p, 92.0, seed ^ 333)) + rough * 4.0;
-                Bank { distance: p.distance(water.position.xz()) - edge, level: water.position.y, depth: 15.0 }
+                let edge = r * (0.53 + 0.32 * noise(p, r * 0.6, seed ^ 511) + 0.12 * noise(p, 92.0, seed ^ 333))
+                    + rough * 8.0 + wrack * 2.0;
+                Bank { distance: p.distance(water.position.xz()) - edge.min(r - 2.0), level: water.position.y, depth: 15.0, deposit: bars }
             };
             if here.distance < best.distance {
                 best = here;

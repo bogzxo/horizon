@@ -37,7 +37,7 @@ impl World {
 
     pub fn sample(&self, p: Vec2) -> Site {
         let shore = self.network.bank(p, self.seed);
-        let slope = if shore.distance < 60.0 {
+        let slope = if shore.distance < super::water::VALLEY + 1.0 {
             let diff = |d| self.height(p + d) - self.height(p - d);
             Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
         } else {
