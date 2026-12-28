@@ -405,13 +405,29 @@ fn needs_sun_page(page: u32) -> bool {
     if view >= LEVELS || pages[page] != 0u { return false; }
     // No page can bypass a physical list limit, even at the coarsest level.
     if recovering() { return false; }
-    // Even a visible page can wait under the cap if its immediate parent
-    // already covers it. Never count a parent that is itself awaiting a draw.
-    // Different sun angles can carry a footprint across the parent's edge.
-    if view + 1u == LEVELS || shadows.levels[view].turned != 0u { return true; }
-    let place = vec2<i32>(place_of(view, page).xy) + shadows.levels[view].inside;
-    if any(place < vec2<i32>(0)) || any(place >= vec2<i32>(64)) { return true; }
-    return pages[page_at(view + 1u, vec2<u32>(place) >> vec2<u32>(1u))] == 0u;
+    // A receiver can use any resident ancestor, even when the intervening
+    // pages are still waiting. Work in unwrapped coordinates at each level.
+    // A changed sun direction can spread a page across a seam. The same
+    // one-page margin as cs_above keeps the footprint at most 3 by 3:
+    // expanding three consecutive indices by one each way then halving
+    // leaves at most three. All of them must be present at the same level.
+    var lo = vec2<i32>(place_of(view, page).xy);
+    var hi = lo;
+    for (var level = view + 1u; level < LEVELS; level++) {
+        let child = shadows.levels[level - 1u];
+        let reach = vec2<i32>(i32(child.turned));
+        lo = (lo + child.inside - reach) >> vec2<u32>(1u);
+        hi = (hi + child.inside + reach) >> vec2<u32>(1u);
+        if any(lo < vec2<i32>(0)) || any(hi >= vec2<i32>(32)) { continue; }
+        var covered = true;
+        for (var y = lo.y; y <= hi.y; y++) {
+            for (var x = lo.x; x <= hi.x; x++) {
+                if pages[page_at(level, vec2<u32>(u32(x), u32(y)))] == 0u { covered = false; }
+            }
+        }
+        if covered { return false; }
+    }
+    return true;
 }
 @compute @workgroup_size(64)
 fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
