@@ -1246,12 +1246,12 @@ pub static WIND_MOTION: Switch = Switch::new(
     "TRIAL_WIND_MOTION",
 );
 pub static ROCK_FACES: Switch = Switch::new(
-    "rock_faces", "Break high ridges along faults and expose layered stone when the world loads",
+    "rock_faces", "Expose joints, tilted rock layers and scree when the world loads",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_ROCK_FACES",
 );
 pub static SHORE_MIX: Switch = Switch::new(
     "shore_mix", "Vary the width of gravel and wet soil when the world loads",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_SHORE_MIX",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_SHORE_MIX",
 );
 pub static ROCK_LEDGES: Switch = Switch::new(
     "rock_ledges",
