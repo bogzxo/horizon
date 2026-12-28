@@ -192,7 +192,11 @@ fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
         sum += much.x * much.y * vec4<f32>(found.rgb * max(1.0 + (found.a - kind * EARTH_STEP) * change, vec3<f32>(0.0)), 1.0);
         gives += much.x * much.y * gives_color(found.rgb, kind);
     }
-    return Earth(sum.rgb / max(sum.a, 1.0e-4), sum.a, gives);
+    var color = sum.rgb / max(sum.a, 1.0e-4);
+    if field.patches.w > 0.0 {
+        color *= meadow_color(place.xz, covers);
+    }
+    return Earth(color, sum.a, gives);
 }
 /// The mean of the picture that a material has, times its colour.
 @compute @workgroup_size(16)
@@ -773,9 +777,12 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
     // Where the blades end, the ground keeps their colour for a while, or a slope behind a green meadow would be brown. That is
     // so for ground that gives them its colour too: only its mean is in them, and its picture would show where they end.
-    let meadow = field.eye.w;
+    // Extend the low tufts through the end of the streamed blade range.
+    // Fade well inside the 256 m near ring, before a field can leave the cut.
+    let meadow = max(field.eye.w, 0.72 * field.patches.w);
     let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
-    let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
+    let reach = select(field.made.z, min(field.made.z, 2.0), field.patches.w > 0.0);
+    let ends = smoothstep(mix(1.0, max(0.7 * reach, 1.0), meadow), max(reach, 1.001), far);
     there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }

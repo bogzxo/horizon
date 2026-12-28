@@ -61,6 +61,13 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     let coarse = Tile::shore(key, 0, &source);
     assert_eq!(tile.habitat().len(), 17 * 17);
     assert_eq!(tile.habitat(), coarse.habitat());
+    let distant = coarse.mesh();
+    for i in 0..17 * 17 {
+        let p = distant.positions[i].xz();
+        let slope = source.sample(p).slope;
+        let normal = Vec3::new(-slope.x, 1.0, -slope.y).normalize();
+        assert!(distant.normals[i].distance(normal) < 1.0e-5);
+    }
     let mesh = tile.mesh();
     let field = tile.grass.as_ref().unwrap();
     let n = field.size[0] as usize;
