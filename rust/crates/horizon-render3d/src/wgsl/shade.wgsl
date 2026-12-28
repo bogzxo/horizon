@@ -26,6 +26,7 @@ struct CrownTable {
 }
 @group(2) @binding(3) var<uniform> crowns: CrownTable;
 const TRIAL_CROWN_NORMALS = 1.0;
+const TRIAL_CROWN_FILL = 0.0;
 
 fn crown_at(mesh: u32, local: vec2<f32>) -> u32 {
     let model = crowns.models[mesh & 127u];
@@ -434,6 +435,28 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
                 // A brick contains many orientations. A single bright sky
                 // reflection cannot represent their combined response.
                 g.coat_roughness = select(0.76, 1.0, brick);
+                if TRIAL_CROWN_FILL != 0.0 && (view.flags & VIEW_CANOPY_LIGHT) != 0u
+                    && (instances[s.instance].tint >> 24u) < 128u {
+                    // Only the sky behind a nearby leaf lights its underside.
+                    // The distant crown model already averages its lit faces.
+                    let near = 1.0 - smoothstep(16.0, 40.0, length(s.position));
+                    let above = smoothstep(-0.16, 0.38, -s.to_eye.y);
+                    let share = near * above;
+                    // At optical depth d the open fraction T is exp(-d).
+                    // Neighbouring leaves half way to the sky see sqrt(T).
+                    // They return light through the gaps along shorter paths.
+                    // Preserve the dark core, material occlusion and contact.
+                    let halfway = sqrt(transmitted);
+                    let side = sqrt(halfway);
+                    let return_light = mix(halfway, side, 0.36);
+                    transmitted = mix(transmitted, return_light, share);
+                    // Reduce the green peak in linear light. A little of the
+                    // reflected sky comes through with the leaf's own colour.
+                    let value = dot(g.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    let soft = mix(g.color * vec3<f32>(0.78, 0.83, 1.03), vec3<f32>(value), 0.045);
+                    g.color = mix(g.color, soft, share);
+                    g.clearcoat *= 1.0 - 0.22 * share;
+                }
             }
         }
     }
