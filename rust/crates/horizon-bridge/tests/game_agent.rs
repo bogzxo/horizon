@@ -766,6 +766,7 @@ fn a_stop_from_the_tool_or_a_refused_hello_is_remembered_until_reconnect() {
                 external_memory_kind: None,
                 hdr: None,
                 debugger: None,
+                word: None,
             },
         )
         .unwrap();
@@ -883,6 +884,7 @@ fn a_new_connection_is_told_the_scene_with_its_first_frame() {
                 external_memory_kind: None,
                 hdr: None,
                 debugger: None,
+                word: None,
             },
         )
         .unwrap();
