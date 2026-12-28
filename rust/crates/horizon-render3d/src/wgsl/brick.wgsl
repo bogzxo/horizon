@@ -228,7 +228,19 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let span = max(dx, max(dy, dz)) * (0.25 * view.viewport.xy);
         stretch = max(stretch, span * (1.025 / max(half_cell, 1.0e-6)));
     }
-    let measured = TRIAL_BRICK_COVER != 0u && crown;
+    // Bark and leaves may share a cluster. The four representative
+    // samples belong to this brick, unlike the cluster's masked flag.
+    var timber = false;
+    if crown && TRIAL_BRICK_COVER != 0u {
+        let slots = geometry_heap[words + 3u] >> 16u;
+        let base = instances[item.instance].material_base;
+        let slot = base + (slots & 15u);
+        if slot < 2048u && slots == (slots & 15u) * 0x1111u {
+            let material = cutouts[slot];
+            timber = (material.shader_class & 15u) == 0u && material.cutoff <= 0.0;
+        }
+    }
+    let measured = TRIAL_BRICK_COVER != 0u && crown && !timber;
     let seed = bitcast<u32>(world[0].w) ^ (bitcast<u32>(world[2].w) * 0x85ebca6bu);
     var remaining = cells;
     while remaining != 0u {
@@ -247,7 +259,10 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         // Foliage instead uses its own stored width without lattice growth.
         let partial = measured && radius < half_cell;
         let width = select(stretch, vec2<f32>(1.0 / CELL_GROWTH), partial);
-        let reach = min(width * (radius / clip.w), vec2<f32>(MOST_CELL_PX));
+        // Full, overlapping sections keep a trunk continuous across
+        // rows. Never sample just a fraction of a solid cross section.
+        let extent = select(radius, half_cell, timber);
+        let reach = min(width * (extent / clip.w), vec2<f32>(MOST_CELL_PX));
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         if partial && reach.x < 0.5 {
@@ -263,6 +278,10 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let depth = bitcast<u32>(clip.z / clip.w);
         for (var y = lo.y; y <= hi.y; y++) {
             for (var x = lo.x; x <= hi.x; x++) {
+                if timber && reach.x > 1.0 {
+                    let d = (vec2<f32>(vec2<i32>(x, y)) + 0.5 - at) / reach;
+                    if dot(d, d) > 1.24 { continue; }
+                }
                 if partial && reach.x > 0.75 {
                     let delta = vec2<f32>(vec2<i32>(x, y)) + 0.5 - at;
                     if dot(delta, delta) > reach.x * reach.x { continue; }

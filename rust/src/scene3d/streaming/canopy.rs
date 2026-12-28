@@ -254,7 +254,10 @@ pub(super) fn build(
     let mut colors = Vec::new();
     let mut at = vec![u32::MAX; stride * stride];
     let seed = world.seed;
-    let gaps = world.land.crown_gaps;
+    // The coarser tiles start at eight times their own width. At
+    // 1080p a six metre crown then spans about three pixels on level
+    // one and less than two on level two. Filter out the gaps there.
+    let gaps = world.land.crown_gaps && key.level < 2;
     let mut owners = Vec::new();
     // At the coarsest levels a clump must span more than one sample
     // for neighbouring columns to resolve its outline.
@@ -365,6 +368,51 @@ pub(super) fn build(
                     mesh.normals[index as usize] += normal;
                 }
                 mesh.indices.push(face);
+            }
+        }
+    }
+    if gaps && !mesh.indices.is_empty() {
+        // A view through a break in the canopy sees shaded branches.
+        // Use the terrain's continuous stand map to leave real clearings
+        // and waterways open. This layer needs only one vertex per site.
+        let mut inside = [u32::MAX; 17 * 17];
+        for (i, site) in field.iter().enumerate() {
+            if site.x <= 0.23 {
+                continue;
+            }
+            let offset = Vec2::new((i % 17) as f32, (i / 17) as f32) * (key.size() / 16.0);
+            let p = key.min() + offset;
+            if world.network.bank(p, seed).distance < 3.0 {
+                continue;
+            }
+            let (base, _) = tile.part.surface_at(p)?;
+            let stand = if let Some(stands) = stands {
+                // The fine level has a 4 by 4 shadow summary. Its actual
+                // two metre samples identify the crown and any opening.
+                let index = ((i / 17) * stride + i % 17) * (n / 16);
+                let tip = stands.columns[index];
+                if tip.top <= 0.0 {
+                    continue;
+                }
+                Tops { color: tip.color, height: tip.light, pointed: 0.0 }
+            } else {
+                forest[i]
+            };
+            let density = ((site.x - 0.23) / 0.42).clamp(0.0, 1.0);
+            let height = stand.height * (0.18 + 0.23 * density);
+            let leaf = stand.color * (255.0 * (0.16 + 0.09 * key.level as f32));
+            inside[i] = mesh.positions.len() as u32;
+            mesh.positions.push(Vec3::new(p.x, base + height, p.y));
+            mesh.normals.push(Vec3::Y);
+            mesh.uvs.push(offset / 4.0);
+            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(height, stand.height, site.x)]);
+        }
+        for z in 0..16 {
+            for x in 0..16 {
+                let i = z * 17 + x;
+                let [a, b, c, d] = [inside[i], inside[i + 1], inside[i + 17], inside[i + 18]];
+                let faces = if b == u32::MAX || c == u32::MAX { [[a, c, d], [a, d, b]] } else { [[a, c, b], [b, c, d]] };
+                mesh.indices.extend(faces.into_iter().filter(|face| !face.contains(&u32::MAX)));
             }
         }
     }

@@ -401,8 +401,12 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
+    // Solid bark keeps its own material and normal. Crown colour and
+    // the average sky exposure of leaves do not apply below the branches.
+    let bark = plant && kind == STANDARD && material.alpha_cutoff <= 0.0
+        && (instances[s.instance].tint >> 24u) < 128u;
     if brick {
-        let surface = brick_sample(found.hit, s, g.color, g.normal, plant);
+        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;
@@ -440,7 +444,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     }
     if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u && has_plant_sky(s.instance) {
         let surface = (instances[s.instance].user & 16384u) != 0u;
-        if kind == FOLIAGE || surface || brick {
+        if kind == FOLIAGE || surface || (brick && !bark) {
             // The outer layer is a mix of leaves and gaps. Light travelling
             // farther into the crown crosses more leaves before it escapes.
             let cover = mix(0.54, 0.89, sqrt(sky));
@@ -496,7 +500,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
             // Three bits for shadow depth and one for an unresolved
             // crown. Bark keeps its sky reflection at close range.
-            let bulk = brick || (instances[s.instance].user & 16384u) != 0u;
+            let bulk = (brick && !bark) || (instances[s.instance].user & 16384u) != 0u;
             g.coat_roughness = (round((1.0 - sky) * 7.0) + select(0.0, 8.0, bulk)) / 15.0;
         }
     }
