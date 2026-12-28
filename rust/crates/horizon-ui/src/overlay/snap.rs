@@ -66,7 +66,8 @@ impl Snap {
     }
 
     /// The middle of one also keeps to a side of another. That is right for a layout, where everything is a line of the page. In a
-    /// room it would put half of a cupboard into the wall.
+    /// room it would put half of a cupboard into the wall. Only the middle of what it is [`inside`](Self::inside) of is for middles,
+    /// or a side that is pulled across a page would hang there.
     #[must_use]
     pub const fn mixed(mut self) -> Self {
         self.mixes = true;
@@ -104,10 +105,13 @@ impl Snap {
     #[must_use]
     pub fn meet(&self, axis: usize, lines: &[Line], by: Vec3, within: f32) -> Option<Meeting> {
         let own = |line: Line| line.of(self.own, axis) + by[axis];
-        let is_a_pair = |own: Line, their: Line| self.mixes || (own == Line::Middle) == (their == Line::Middle);
+        let is_a_pair = |other: usize, own: Line, their: Line| {
+            let mixes = self.mixes && (their != Line::Middle || other < self.others.len());
+            mixes || (own == Line::Middle) == (their == Line::Middle)
+        };
         let ways = self.near(axis, by).flat_map(|(other, span)| {
             let pairs = lines.iter().flat_map(|own| Line::ALL.map(|their| (*own, their)));
-            pairs.filter(move |(own, their)| is_a_pair(*own, *their)).map(move |(line, their)| {
+            pairs.filter(move |(own, their)| is_a_pair(other, *own, *their)).map(move |(line, their)| {
                 let at = their.of(span, axis);
                 (at - own(line), Meeting { by: by[axis] + at - own(line), at, other })
             })

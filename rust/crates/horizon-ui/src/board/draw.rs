@@ -8,9 +8,10 @@ use horizon_graphics::{Canvas, Font};
 
 use super::hands::{Drag, PartDrag};
 use super::shape::{self, tenths};
-use super::{APART, Board, BoardGround, BoardPart, RULER, Sight};
+use super::{APART, Board, BoardGround, BoardPart, RULER};
 use crate::look::{corner, line, parts, space, text};
-use crate::theme::{Elevation, Theme};
+use crate::overlay::{self, FlatSight};
+use crate::theme::Theme;
 use crate::{Paint, Widget};
 
 /// The side of the squares at the corners of a chosen part.
@@ -40,12 +41,12 @@ impl Board {
         ctx.canvas.fill_rect(bounds, t.background);
         let font = ctx.font;
         ctx.canvas.clipped(room, |canvas| {
-            self.draw_ground(canvas, t, sight.on_screen(page), room, sight.zoom);
+            self.draw_ground(canvas, t, sight.area(page), room, sight.zoom);
             let strength = if self.page.rests.is_empty() { 1.0 } else { WEAK };
             canvas.with_opacity(strength, |canvas| {
                 if let Some(drawn) = &self.page.drawn {
                     let matrix = Affine2::from_scale_angle_translation(Vec2::splat(sight.zoom), 0.0, sight.origin);
-                    canvas.clipped(sight.on_screen(page), |canvas| {
+                    canvas.clipped(sight.area(page), |canvas| {
                         canvas.transformed(matrix, |canvas| drawn.borrow_mut().draw(canvas, ctx.scale));
                     });
                 } else {
@@ -54,7 +55,7 @@ impl Board {
                     }
                 }
             });
-            canvas.stroke_rect(sight.on_screen(page), 0.0, line::THIN, t.line());
+            canvas.stroke_rect(sight.area(page), 0.0, line::THIN, t.line());
             self.draw_grid(canvas, t, room, sight);
             self.draw_chosen(canvas, font, t, room, sight);
         });
@@ -108,8 +109,8 @@ impl Board {
     }
 
     /// A part as what it says about itself.
-    fn draw_part(&self, canvas: &mut Canvas, font: &Font, part: &BoardPart, sight: Sight) {
-        let area = sight.on_screen(self.shown(part));
+    fn draw_part(&self, canvas: &mut Canvas, font: &Font, part: &BoardPart, sight: FlatSight) {
+        let area = sight.area(self.shown(part));
         if part.is_hidden || self.around(part).any(|part| part.is_hidden) || area.width < 0.5 || area.height < 0.5 {
             return;
         }
@@ -139,7 +140,7 @@ impl Board {
     }
 
     /// The grid, while something is dragged over it.
-    fn draw_grid(&self, canvas: &mut Canvas, t: &Theme, room: Rect, sight: Sight) {
+    fn draw_grid(&self, canvas: &mut Canvas, t: &Theme, room: Rect, sight: FlatSight) {
         let Some(step) = self.page.grid.map(|grid| grid * sight.zoom).filter(|step| *step >= HAZE) else {
             return;
         };
@@ -161,17 +162,17 @@ impl Board {
     }
 
     /// The frames of what is chosen and of what is under the pointer, and what a drag says.
-    fn draw_chosen(&self, canvas: &mut Canvas, font: &Font, t: &Theme, room: Rect, sight: Sight) {
+    fn draw_chosen(&self, canvas: &mut Canvas, font: &Font, t: &Theme, room: Rect, sight: FlatSight) {
         let over = self.over.as_deref().filter(|_| self.drag.is_none());
         if let Some(part) = over.and_then(|over| self.part(over)).filter(|part| !self.page.chosen.contains(&part.id)) {
-            canvas.stroke_rect(sight.on_screen(part.area), 0.0, line::THIN, t.accent.with_alpha(0.6));
+            canvas.stroke_rect(sight.area(part.area), 0.0, line::THIN, t.accent.with_alpha(0.6));
         }
         for part in self.page.chosen.iter().filter_map(|id| self.part(id)).filter(|part| !part.is_hidden) {
-            let area = sight.on_screen(self.shown(part));
+            let area = sight.area(self.shown(part));
             canvas.stroke_rect(area.expand(line::CARET), 0.0, line::CARET, t.accent);
         }
         if let Some(part) = self.single() {
-            let area = sight.on_screen(self.shown(part));
+            let area = sight.area(self.shown(part));
             for corner in [area.min(), Vec2::new(area.right(), area.y), Vec2::new(area.x, area.bottom()), area.max()] {
                 let handle = Rect::from_center_size(corner, Vec2::splat(HANDLE));
                 canvas.fill_rect(handle, Color::WHITE);
@@ -183,9 +184,8 @@ impl Board {
         }
         match &self.drag {
             Some(Drag::Around { from, to, is_on: true, .. }) => {
-                let area = sight.on_screen(Rect::from_corners(*from, *to));
-                canvas.fill_rect(area, t.chosen());
-                canvas.stroke_rect(area, 0.0, line::THIN, t.accent);
+                let area = sight.area(Rect::from_corners(*from, *to));
+                overlay::frame(canvas, t, area);
             }
             Some(Drag::Part(drag)) if drag.is_on => Self::draw_drag(canvas, font, t, drag, room, sight),
             _ => {}
@@ -193,14 +193,11 @@ impl Board {
     }
 
     /// The lines that hold a part, and how large it is or how far it went.
-    fn draw_drag(canvas: &mut Canvas, font: &Font, t: &Theme, drag: &PartDrag, room: Rect, sight: Sight) {
+    fn draw_drag(canvas: &mut Canvas, font: &Font, t: &Theme, drag: &PartDrag, room: Rect, sight: FlatSight) {
         for guide in &drag.guides {
-            let point = |along: f32| {
-                let at = if guide.axis == 0 { Vec2::new(guide.at, along) } else { Vec2::new(along, guide.at) };
-                sight.origin + at * sight.zoom
-            };
+            let point = |along: f32| sight.point(if guide.axis == 0 { Vec2::new(guide.at, along) } else { Vec2::new(along, guide.at) });
             let [from, to] = guide.span.map(point);
-            canvas.line(from, to, line::THIN, t.axis(guide.axis));
+            overlay::guide(canvas, t, guide.axis, from, to);
         }
         let says = if drag.grip.is_whole() {
             let by = drag.now.min() - drag.start.min();
@@ -215,26 +212,26 @@ impl Board {
             format!("{} × {}", tenths(drag.now.width), tenths(drag.now.height))
         };
         if !says.is_empty() {
-            let area = sight.on_screen(drag.now);
+            let area = sight.area(drag.now);
             let below = Vec2::new(area.center().x, area.bottom() + space::GAP * 1.5);
-            draw_note(canvas, font, t, below, &says, room);
+            overlay::note(canvas, font, t, below, &says, room);
         }
     }
 
     /// How far it is from the chosen part to what is beside it, while Alt is held.
-    fn draw_distances(&self, canvas: &mut Canvas, font: &Font, t: &Theme, part: &BoardPart, sight: Sight) {
+    fn draw_distances(&self, canvas: &mut Canvas, font: &Font, t: &Theme, part: &BoardPart, sight: FlatSight) {
         let (around, beside) = self.neighbors(part, &[]);
         for distance in shape::distances(part.area, &beside, around) {
-            let [from, to] = [distance.from, distance.to].map(|point| sight.origin + point * sight.zoom);
+            let [from, to] = [distance.from, distance.to].map(|point| sight.point(point));
             let axis = usize::from(from.x != to.x);
-            canvas.line(from, to, line::THIN, t.axis(1 - axis));
+            overlay::guide(canvas, t, 1 - axis, from, to);
             let anywhere = Rect::from_center_size(from.midpoint(to), Vec2::splat(f32::MAX));
-            draw_note(canvas, font, t, from.midpoint(to), &tenths(distance.long()).to_string(), anywhere);
+            overlay::note(canvas, font, t, from.midpoint(to), &tenths(distance.long()).to_string(), anywhere);
         }
     }
 
     /// The numbers along both sides, those at the left turned.
-    fn draw_rulers(&self, ctx: &mut Paint<'_>, room: Rect, sight: Sight) {
+    fn draw_rulers(&self, ctx: &mut Paint<'_>, room: Rect, sight: FlatSight) {
         let (bounds, t) = (ctx.bounds, ctx.theme);
         let along = Rect::new(room.x, bounds.y, room.width, RULER);
         let down = Rect::new(bounds.x, room.y, RULER, room.height);
@@ -274,16 +271,6 @@ impl Board {
         self.zooms.borrow().paint(ctx);
         ctx.bounds = bounds;
     }
-}
-
-/// Words on a small plate around a point, within `room`.
-fn draw_note(canvas: &mut Canvas, font: &Font, t: &Theme, around: Vec2, says: &str, room: Rect) {
-    let size = Vec2::new(font.measure(says, text::SMALL).x.ceil() + space::INNER * 2.0, 20.0);
-    let last = (room.max() - size).max(room.min());
-    let at = (around - size * 0.5).clamp(room.min(), last).round();
-    let area = Rect::from_min_size(at, size);
-    parts::lifted(canvas, t, area, t.radius(corner::FIELD), t.popup(), Elevation::E1);
-    parts::word_in_middle(canvas, font, area, says, text::SMALL, t.ink());
 }
 
 /// How far apart the numbers of a ruler are, in units of the board.
