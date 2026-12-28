@@ -204,6 +204,51 @@ fn still_scene_draws_no_shadow_pages() {
     });
 }
 
+/// A full shadow list rejects its batch. Reissuing all of it every frame
+/// would keep even a stationary scene from settling. Wind samples the saved
+/// plant fields after the pages have been drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_still_forest_recovers_from_a_full_shadow_list() {
+    each("a_still_forest_recovers_from_a_full_shadow_list", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        let settings = &mut world.views[0].settings;
+        settings.foliage = 1.0;
+        settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        world.views[0].cut = false;
+        let mut models = meshes();
+        models.push(plant::tree());
+        let mut tree = instance(models.len() as u32 - 1, Vec3::new(-1.0, 0.0, 6.0), Quat::IDENTITY, Vec3::ONE);
+        tree.flags |= crate::wind::tests::swaying(9, 0);
+        world.instances.push(tree);
+        world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 0.6, ..Default::default() };
+        let mut rig = Rig::new(name, gpu, &models, world);
+        rig.draw();
+        let first = rig.drawn();
+        assert!(first > 32, "{name}: only {first} pages");
+        // Reproduce S_BUDGET and S_OVERFLOW after a full pair list without
+        // allocating millions of triangles. Recovery halves the batch.
+        rig.gpu.queue.write_buffer(&rig.pool().state, 0, bytemuck::cast_slice(&[32u32, 8]));
+        rig.draw();
+        let retry = rig.drawn();
+        assert!((1..=16).contains(&retry), "{name}: retried {retry} pages");
+        rig.hidden();
+        for _ in 0..32 {
+            rig.draw();
+            if rig.drawn() == 0 { break; }
+        }
+        assert_eq!(rig.drawn(), 0, "{name}: the camera never settled");
+        let mut total = 0;
+        for frame in 1..=60 {
+            rig.world.wind.time = f64::from(frame) / 30.0;
+            rig.draw();
+            total += rig.drawn();
+        }
+        assert_eq!(total, 0, "{name}: a still camera redrew {total} pages in 60 frames");
+        println!("{name}: {first} at startup, {retry} on retry, {total} over 60 settled frames");
+    });
+}
+
 /// The lists that go with the instances grow with them, and keep what they know.
 #[test]
 #[ignore = "needs a GPU"]
