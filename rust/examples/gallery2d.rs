@@ -81,9 +81,15 @@ mod sprites;
 mod surface;
 #[path = "gallery2d/town.rs"]
 mod town;
+#[cfg(feature = "nanite")]
+#[path = "gallery2d/scene_view.rs"]
+mod scene_view;
 #[cfg(feature = "tool-controls")]
 #[path = "gallery2d/tool_images.rs"]
 mod tool_images;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_overlay.rs"]
+mod tool_overlay;
 #[cfg(feature = "tool-controls")]
 #[path = "gallery2d/tool_run.rs"]
 mod tool_run;
@@ -551,9 +557,18 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolImages => Box::new(tool_images::ToolImages::new()),
         #[cfg(feature = "tool-controls")]
+        SceneKind::ToolOverlay => Box::new(tool_overlay::ToolOverlay::new()),
+        #[cfg(feature = "tool-controls")]
         SceneKind::ToolRun => Box::new(tool_run::ToolRun::new()),
+        #[cfg(feature = "nanite")]
+        SceneKind::SceneView => Box::new(scene_view::SceneViewPage::new()),
+        #[cfg(not(feature = "nanite"))]
+        SceneKind::SceneView => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features nanite`, a game in 2D leaves the renderer for 3D out.",
+        )),
         #[cfg(not(feature = "tool-controls"))]
-        SceneKind::ToolViews | SceneKind::ToolTexts | SceneKind::ToolImages | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
+        SceneKind::ToolViews | SceneKind::ToolTexts | SceneKind::ToolImages | SceneKind::ToolOverlay | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
             test.name,
             "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
         )),
