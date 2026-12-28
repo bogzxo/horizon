@@ -31,15 +31,16 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
     let groups = config.source.load(key, Detail::Groups);
     assert_eq!(first.plants.len() as u64, first.trees);
     assert_eq!(first.plants.len(), groups.plants.len() * 10);
-    assert_eq!(first.terrain, groups.terrain);
+    assert!(first.terrain.len() >= groups.terrain.len());
     drop(groups);
     let again = config.source.load(key, Detail::Trees);
     assert_eq!(first.plants, again.plants);
     assert_eq!(first.terrain, again.terrain);
     assert_eq!(first.trees, again.trees);
+    let world=World::new(12,73);
     for tree in first.plants {
         let p = tree.transform.translation;
-        let (height, _) = plants::ground(Vec2::new(p.x, p.z), 73);
+        let (height, _) = world.surface(Vec2::new(p.x, p.z), Detail::Trees);
         assert!((height - p.y).abs() < 0.0001);
     }
 }

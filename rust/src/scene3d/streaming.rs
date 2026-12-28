@@ -5,7 +5,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+mod drainage;
 pub mod ground;
+mod water;
 mod plants;
 mod world;
 pub use world::{Site, World};
