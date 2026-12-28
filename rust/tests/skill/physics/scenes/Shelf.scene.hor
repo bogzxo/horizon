@@ -9,5 +9,5 @@ entity View {
     rotation: (-25, 0, 0),
     Camera3D camera {},
 }
-entity Thrown: prefabs.jar { position: (0, 3, 0), Jar jar { velocity: (0, 0, -5), strength: 50 } }
-entity Falling: prefabs.jar { position: (5, 5, 0) }
+entity Strong: prefabs.bomb { position: (0, 3, 0), Bomb bomb { velocity: (0, 0, -5), strength: 50 } }
+entity Weak: prefabs.bomb { position: (15, 5, 0) }

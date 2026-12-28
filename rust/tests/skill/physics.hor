@@ -42,19 +42,11 @@ test "a barrel sets off the next one and not one that is far away" {
 }
 
 @scene(scenes.Shelf)
-test "a jar flies as it is thrown, and stays whole if it is strong" {
-    let jar = scene.Thrown;
+test "a bomb flies as it is thrown, and only a hard contact sets it off" {
+    let (strong, weak) = (scene.Strong, scene.Weak);
     await 6fr;
-    assert abs(jar.body.velocity.z + 5) < 0.2;
+    assert abs(strong.body.velocity.z + 5) < 0.2;
+    assert weak.enabled;
     await 2s;
-    assert jar.breaks.broken == 0;
-}
-
-@scene(scenes.Shelf, limit: 3600s)
-test "a jar that falls hard breaks" {
-    // Its chunks are made beside the game.
-    while scene.Falling.breaks.broken < 0.4 {
-        scene.Falling.position = vec3(5, 5, 0);
-        await 2s;
-    }
+    assert strong.enabled && !weak.enabled;
 }
