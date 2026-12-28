@@ -1049,9 +1049,28 @@ pub fn set(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A streamed player cooks its models before the first view can choose a
+/// quality. All four presets share one cook and one daylight model. Keep the
+/// ordinary defaults for programs without a streamed world. Explicit trials
+/// are still applied afterwards for paired measurements.
+fn streamed_default(switch: &Switch, usual: f32) -> f32 {
+    let day = crate::Settings3D::STREAMED_DAY;
+    match switch.name {
+        "aerosol" => day.aerosol,
+        "cloud_edge" => day.cloud_edge,
+        "plant_sky" => day.plant_sky,
+        "distant_sun" => day.distant_sun,
+        _ => usual,
+    }
+}
+
 /// The number of each switch with `text`, which counts more than what is usual.
 fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
-    let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual_on(dx12)).collect();
+    let streaming = std::env::var_os("HORIZON_STREAMING").is_some();
+    let mut wanted: Vec<f32> = ALL.iter().map(|switch| {
+        let usual = switch.usual_on(dx12);
+        if streaming { streamed_default(switch, usual) } else { usual }
+    }).collect();
     let place = |name: &str| ALL.iter().position(|switch| switch.name == name);
     let lines = text.lines().map(|line| line.split('#').next().unwrap_or(""));
     for one in lines.flat_map(|line| line.split(',')).map(str::trim).filter(|one| !one.is_empty()) {
@@ -1114,6 +1133,9 @@ pub(crate) fn look() {
     }
     let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
     if first {
+        if std::env::var_os("HORIZON_STREAMING").is_some() {
+            let _ = set("");
+        }
         files.shaders = std::env::var_os("HORIZON_TRIAL_SHADERS").map(PathBuf::from);
         if let Ok(given) = std::env::var("HORIZON_TRIAL") {
             if Path::new(&given).is_file() {
