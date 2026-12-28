@@ -328,12 +328,21 @@ fn sun_page(map: SunMap, clip: vec3<f32>) -> u32 {
     let at = (page + map.first) & vec2<u32>(SUN_PAGES - 1u);
     return shadow_table[map.base + at.y * SUN_PAGES + at.x];
 }
-/// The depth of the plants over a place, or 0 for none.
-fn sun_plants(map: SunMap, clip: vec3<f32>, push: vec4<f32>) -> f32 {
-    let place = clip - map.push;
+const TRIAL_SWAY_EDGES = 0u;
+/// The depth of the plants over a place. The receiver's page is resident.
+fn sun_plants(map: SunMap, clip: vec3<f32>, home: u32, push: vec4<f32>) -> f32 {
+    var place = clip - map.push;
     let entry = sun_page(map, place);
-    if entry == 0u { return 0.0; }
-    let sways = shadow_table[SHADOW_SWAYS + entry - 1u];
+    var sways = 0u;
+    if entry != 0u { sways = shadow_table[SHADOW_SWAYS + entry - 1u]; }
+    // An adjoining page may be absent or have its plants mixed with
+    // static depth. In either case the original page still owns the
+    // upright caster. Restore all three coordinates before testing depth.
+    // A real hole in a resident crown remains a hole.
+    if TRIAL_SWAY_EDGES != 0u && sways == 0u && entry != home {
+        sways = shadow_table[SHADOW_SWAYS + home - 1u];
+        place = clip;
+    }
     if sways == 0u { return 0.0; }
     if COUNTS_READS { shadow_reads += 1u; }
     let depth = textureLoad(shadow_atlas, shadow_texel(sways & 0xffffu, vec2<u32>(sun_texel(place))), 0);
@@ -345,7 +354,7 @@ fn sun_plants(map: SunMap, clip: vec3<f32>, push: vec4<f32>) -> f32 {
 fn sun_gap_at(map: SunMap, clip: vec3<f32>, entry: u32, push: vec4<f32>) -> f32 {
     if COUNTS_READS { shadow_reads += 1u; }
     var depth = textureLoad(shadow_atlas, shadow_texel(entry, vec2<u32>(sun_texel(clip))), 0);
-    if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(map, clip, push)); }
+    if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(map, clip, entry, push)); }
     return (depth - clip.z) * SUN_DEPTH_RANGE;
 }
 /// The same for a point. Where a level has no page the next coarser one answers, with an offset that fits its texels.
