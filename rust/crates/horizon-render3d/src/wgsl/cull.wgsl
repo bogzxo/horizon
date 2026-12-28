@@ -101,7 +101,16 @@ fn in_frustum(box: WorldBox) -> bool {
 /// Pixels, and the greatest depth, which is the nearest. When it crosses the near plane the rest is unknown.
 struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: bool }
 
+// Set only by shadow/lights.wgsl. The sun has an affine projection and no near plane.
+const VIEW_SUN_STRIPS = 0x00800000u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
+    if (view.flags & VIEW_SUN_STRIPS) != 0u {
+        let middle = view_proj * vec4<f32>(box.center, 1.0);
+        let reach = abs(view_proj[0].xyz) * box.extent.x + abs(view_proj[1].xyz) * box.extent.y + abs(view_proj[2].xyz) * box.extent.z;
+        let at = (middle.xy * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
+        let half = reach.xy * 0.5 * view.viewport.xy;
+        return ScreenBox(at - half, at + half, middle.z + reach.z, false);
+    }
     var out = ScreenBox(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
     for (var i = 0u; i < 8u; i++) {
         let corner = vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u)) * 2.0 - 1.0;

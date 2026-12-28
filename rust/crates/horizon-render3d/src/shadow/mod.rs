@@ -101,6 +101,9 @@ const LOCAL_STRIDE: u32 = 96;
 const VIRTUAL_PAGES: u32 = 92_160;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
+/// Per sun view, columns and rows for all casters and for static casters alone.
+const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32;
+const DRAW_WORDS: u32 = MASK_WORDS * 3 + STRIP_WORDS;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
 
 /// Work items of the shadow views carry the view's number above these bits of `instance`.
@@ -257,7 +260,7 @@ struct Shadows {
     gust_cells: f32,
     near_at: [u32; 2],
     moving_coarser: f32,
-    pad: u32,
+    fixed_budget: u32,
     later: [u32; VIEW_WORDS],
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
@@ -266,6 +269,20 @@ struct Shadows {
     ranges: [[[u32; 2]; 2]; MOVED_RANGES / 2],
     lights: [MarkLight; SHADOW_LIGHTS],
 }
+/// Keep explicit tighter limits. A cut needs the coarse covering pages immediately.
+fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
+    if whole { return ([u32::MAX; 2], false); }
+    let limit = |value| if value == 0 { u32::MAX } else { value };
+    let mut limits = preset.map(limit);
+    let fixed = streamed && caps != [0; 2];
+    if fixed {
+        for (value, cap) in limits.iter_mut().zip(caps) {
+            *value = (*value).min(limit(cap));
+        }
+    }
+    (limits, fixed)
+}
+
 const FLAG_SUN: u32 = 1;
 const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
@@ -273,6 +290,7 @@ const FLAG_PLANTS: u32 = 8;
 const FLAG_HIDES: u32 = 16;
 const FLAG_LEAVES_HIDDEN: u32 = 64;
 const FLAG_FINER: u32 = 32;
+const FLAG_STRIPS: u32 = 128;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -364,7 +382,7 @@ impl Pool {
         let extra = if distant.is_some() { distant::WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths + extra);
         scene.shadow_views = views_buffer(gpu);
-        let draw_mask = scene.shadow_news.drawn.insert(uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4)).clone();
+        let draw_mask = scene.shadow_news.drawn.insert(uniform_buffer(gpu, "shadow draw masks", u64::from(DRAW_WORDS) * 4)).clone();
         scene.changed();
         let capacity = scene.capacity.instances;
         let [casters, groups, moves] = caster_lists(gpu, capacity);
@@ -377,7 +395,7 @@ impl Pool {
             under_size,
             under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
-            masks: words("shadow page masks", u64::from(MASK_WORDS) * 9),
+            masks: words("shadow page masks", u64::from(MASK_WORDS * 9 + STRIP_WORDS)),
             slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS + INSIDE_PAIRS)),
@@ -1234,6 +1252,7 @@ impl Shadow {
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
         shadows.flags |= u32::from(self.finer) * FLAG_FINER | u32::from(crate::trial::HIDDEN_CASTERS.on()) * FLAG_LEAVES_HIDDEN;
+        shadows.flags |= u32::from(sun && ctx.view.settings.vegetation.is_some() && crate::trial::SUN_STRIPS.on()) * FLAG_STRIPS;
         shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
@@ -1241,7 +1260,7 @@ impl Shadow {
         // The first picture has all of its shadows, and so has one that is taken once, for a light probe, and the first with
         // a sun.
         let whole = forgotten || comes || ctx.view.cut || ctx.targets.capture || crate::trial::WHOLE_SHADOWS.on();
-        let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
+        let streamed = sun && ctx.view.settings.vegetation.is_some() && ctx.view.settings.foliage <= 1.5 && lights == 0;
         let settings = &ctx.view.settings;
         let [so_far, left] = state.opens;
         state.opens = match (whole, left) {
@@ -1257,8 +1276,12 @@ impl Shadow {
         for view in self.locals.later(self.clock).flat_map(|held| held.first..held.first + held.count) {
             shadows.later[view as usize / 32] |= 1 << (view % 32);
         }
-        shadows.page_limit = limit(settings.shadow_page_limit);
-        shadows.work_limit = limit(settings.shadow_work_limit);
+        let preset = [settings.shadow_page_limit, settings.shadow_work_limit];
+        let caps = [crate::trial::SUN_PAGES.get() as u32, crate::trial::SUN_WORK.get() as u32];
+        let (limits, fixed) = page_limits(preset, caps, streamed, whole);
+        [shadows.page_limit, shadows.work_limit] = limits;
+        shadows.fixed_budget = u32::from(fixed);
+        if fixed { shadows.finish_in = 0; }
         // One pixel in 16, and in four frames each of those that are two apart.
         let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
         (shadows.mark_step, shadows.mark_at) =
@@ -1367,7 +1390,7 @@ impl Shadow {
         let scene = &*ctx.scene;
 
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
-        let mask = u64::from(MASK_WORDS) * 3 * 4;
+        let mask = u64::from(DRAW_WORDS) * 4;
         encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
         encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         let requests = u64::from(C_REQUESTS) * 4;

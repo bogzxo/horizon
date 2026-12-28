@@ -421,7 +421,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     let rank = rank_of(slot);
     // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
     // what moves may take half as much again.
-    let most = budget + select(0u, budget / 2u, pages[page] != 0u && only_movers(slot));
+    let most = budget + select(0u, budget / 2u, shadows.fixed_budget == 0u && pages[page] != 0u && only_movers(slot));
     var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
     // The spare table is filled evenly, whatever else there is to do.
     if rank == SPARE_RANK {
@@ -451,6 +451,18 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if how.x == DRAW_WHOLE || how.x == DRAW_BUILD { atomicOr(&masks[M_STILL + page / 32u], bit); }
     if how.x == DRAW_BUILD { atomicOr(&masks[M_UNDER + page / 32u], bit); }
     let aim = aim_of(view, page);
+    // The draw table wraps around. Collect the two axes in window coordinates so a strip
+    // spanning the wrap stays contiguous. Keep movers out of the static mask.
+    if aim < SUN_VIEWS && (shadows.flags & FLAG_STRIPS) != 0u {
+        let xy = place_of(view, page).xy;
+        let at = M_STRIPS + aim * 4u;
+        atomicOr(&masks[at], 1u << xy.x);
+        atomicOr(&masks[at + 1u], 1u << xy.y);
+        if how.x == DRAW_WHOLE || how.x == DRAW_BUILD {
+            atomicOr(&masks[at + 2u], 1u << xy.x);
+            atomicOr(&masks[at + 3u], 1u << xy.y);
+        }
+    }
     atomicOr(&state[S_AIM_BITS + aim / 32u], 1u << (aim % 32u));
 }
 
