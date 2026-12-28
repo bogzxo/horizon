@@ -92,6 +92,8 @@ pub mod over_code;
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
 pub mod view;
+#[cfg(feature = "tool-controls")]
+pub mod view_axes;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

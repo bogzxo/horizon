@@ -3,7 +3,8 @@
 //! At the left a list of a hundred thousand names behind a filter, which makes only the lines that are in sight. In the middle a
 //! line of each kind that a list can have, and at the right what is written and sent off, with a graph beside its list. Everything
 //! can be done with the keyboard alone: Tab goes from part to part, the arrow keys from line to line, Left and Right open and
-//! close, Space switches a point, and Up at the beginning of the message brings back the one before.
+//! close, Space switches a point, and Up at the beginning of the message brings back the one before. In the lower right corner are
+//! the axes of a viewport, and a press on one of their ends looks from there.
 
 #[path = "tool_views/changes.rs"]
 mod changes;
@@ -19,6 +20,7 @@ use horizon_ui::look::{Family, Icon, Ink, Variant, files};
 use horizon_ui::prelude::*;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, View, ViewModel};
+use horizon_ui::view_axes::{self, ViewAxes};
 
 use crate::{Control, GalleryScene};
 use changes::Changes;
@@ -344,6 +346,20 @@ impl ViewModel for Kinds {
 pub struct ToolViews {
     ui: Ui,
     views: [WidgetId; 3],
+    axes: WidgetId,
+}
+
+/// How somebody is turned who looks from one of the six ends of the axes, by its number.
+fn turn_from(end: usize) -> Quat {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    match end {
+        0 => Quat::from_rotation_y(FRAC_PI_2),
+        1 => Quat::from_rotation_y(-FRAC_PI_2),
+        2 => Quat::from_rotation_x(-FRAC_PI_2),
+        3 => Quat::from_rotation_x(FRAC_PI_2),
+        4 => Quat::IDENTITY,
+        _ => Quat::from_rotation_y(PI),
+    }
 }
 
 impl ToolViews {
@@ -358,10 +374,22 @@ impl ToolViews {
             asks: Asks::default(),
         }));
         let changes = ui.add(View::of(Changes::default()));
+        let axes = ui.add(ViewAxes::new(
+            Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.45),
+        ));
+        let place = Style {
+            anchor: Origin::BottomRight,
+            pivot: Some(Origin::BottomRight),
+            position: vec2(-24.0, -2.0),
+            size: Vec2::splat(view_axes::SIDE),
+            ..Style::default()
+        };
+        ui.set_style(axes, place);
         ui.set_focus(Some(files));
         Self {
             ui,
             views: [files, kinds, changes],
+            axes,
         }
     }
 }
@@ -381,7 +409,15 @@ impl GalleryScene for ToolViews {
             self.ui.set_style(id, place);
         }
         self.ui.update(ctx.input, room, dt);
-        self.ui.drain_actions().for_each(drop);
+        let done: Vec<_> = self.ui.drain_actions().collect();
+        for (from, action) in done {
+            if from == self.axes
+                && let Action::Selected(end) = action
+                && let Some(axes) = self.ui.get_mut::<ViewAxes>(from)
+            {
+                axes.turn = turn_from(end);
+            }
+        }
         if self.ui.needs_redraw() {
             ctx.request_redraw();
         }
