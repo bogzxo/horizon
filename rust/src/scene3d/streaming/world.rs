@@ -43,23 +43,24 @@ impl World {
         } else {
             self.land.slope(p)
         };
+        let hillside = self.land.hillside(p);
         let grade = slope.length();
         let wet = (1.0 - shore.distance / 28.0).clamp(0.0, 1.0);
-        let wetness = wet.max(noise(p, 356.0, self.seed ^ 53) * (1.0 - grade).max(0.0));
-        let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * self.land.density(p) * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
+        let wetness = wet.max(hillside.rain * (1.0 - grade).max(0.0));
+        let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * hillside.density() * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
         let edge = (1.0 - (trees - 0.43).abs() * 1.7).max(0.03);
         let bushes = ((shore.distance - 1.0) / 3.0).clamp(0.0, 1.0)
             * (wet * 0.85 + edge * noise(p, 82.0, self.seed ^ 88)).min(1.0)
             * ((0.96 - grade) * 5.0).clamp(0.0, 1.0);
         Site {
-            height: shore.carve(self.land.height(p)),
+            height: shore.carve(hillside.height()),
             slope,
             wetness,
             water: (shore.distance <= 0.0).then_some(shore.level),
             bank: shore.distance,
             trees,
             bushes,
-            biome: self.land.biome(p),
+            biome: hillside.biome(),
         }
     }
 }
