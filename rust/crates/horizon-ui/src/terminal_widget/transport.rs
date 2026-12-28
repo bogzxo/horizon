@@ -17,6 +17,7 @@
 use horizon_terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
 use horizon_terminal::host::{InMemoryTerminalBridge, TerminalEvent, TerminalTransport};
 use horizon_terminal::program::{ProgramOutput, TerminalProgram};
+use std::time::Duration;
 
 use super::{Action, EventCtx, TerminalWidget};
 
@@ -28,6 +29,16 @@ pub const ACTION_TRANSPORT_ERROR: &str = "terminal.transport_error";
 /// The most output read from the bridge in one tick, so a program that never stops writing can't
 /// hold the frame; the rest waits for the next tick.
 const OUTPUT_BUDGET: usize = 256 * 1024;
+
+/// The longest that output is read in one tick. The bytes alone don't say how long it takes, 256 KB were 150 ms on a busy
+/// computer, and a frame with input has two ticks.
+const OUTPUT_TIME: Duration = Duration::from_millis(3);
+
+/// So much is read in every tick, however long it takes, so that no output waits forever.
+const OUTPUT_LEAST: usize = 4 * 1024;
+
+/// How much is read before the clock is looked at again.
+const OUTPUT_PIECE: usize = 2 * 1024;
 
 /// How long a new size can take to its program in seconds. It goes another way than what is typed, which can be there first.
 const SIZE_ARRIVES: f32 = 0.25;
@@ -63,6 +74,9 @@ pub(super) struct Link {
     sync_prefix: usize,
     held_bytes: usize,
     held_for: f32,
+    /// Output taken from the bridge that a tick had no time for, with how much of it was read.
+    unread: Option<(Vec<u8>, usize)>,
+    output_time: Duration,
     /// How long ago the program got a new size, until something was typed at its prompt after that.
     sized: Option<f32>,
 }
@@ -84,6 +98,8 @@ impl Default for Link {
             sync_prefix: 0,
             held_bytes: 0,
             held_for: 0.0,
+            unread: None,
+            output_time: OUTPUT_TIME,
             sized: None,
         }
     }
@@ -115,6 +131,7 @@ impl Link {
         self.program_exit = None;
         self.error = None;
         self.failed = false;
+        self.unread = None;
         self.discard_frame();
     }
 }
@@ -404,14 +421,7 @@ impl TerminalWidget {
             return;
         };
 
-        let mut read = 0;
-        while read < OUTPUT_BUDGET {
-            let Some(chunk) = bridge.pop_output() else {
-                break;
-            };
-            read += chunk.len();
-            self.receive_chunk(chunk);
-        }
+        let mut read = self.read_output(&bridge);
         if !self.link.held.is_empty() {
             self.link.held_for += dt;
             if self.link.held_for >= super::SYNC_MOST || !self.source.synchronized_output() {
@@ -436,6 +446,9 @@ impl TerminalWidget {
                         continue;
                     }
                     // Everything it wrote before it ended is on the screen before the bar says so
+                    if let Some((chunk, from)) = self.link.unread.take() {
+                        self.receive_chunk(chunk[from..].to_vec());
+                    }
                     self.feed_held();
                     while let Some(chunk) = bridge.pop_output() {
                         self.feed(&chunk);
@@ -454,6 +467,38 @@ impl TerminalWidget {
                 }
             }
         }
+    }
+
+    /// Reads what waits in the bridge, for as long as a tick may take, and returns how many bytes that were. The rest is read in
+    /// the next one.
+    fn read_output(&mut self, bridge: &InMemoryTerminalBridge) -> usize {
+        // A browser has no such clock, the bytes are the only limit there.
+        #[cfg(not(target_arch = "wasm32"))]
+        let begun = std::time::Instant::now();
+        let mut read = 0;
+        while read < OUTPUT_BUDGET {
+            #[cfg(not(target_arch = "wasm32"))]
+            if read >= OUTPUT_LEAST && begun.elapsed() >= self.link.output_time {
+                break;
+            }
+            let waiting = self.link.unread.take().or_else(|| bridge.pop_output().map(|chunk| (chunk, 0)));
+            let Some((chunk, from)) = waiting else {
+                break;
+            };
+            let to = chunk.len().min(from + OUTPUT_PIECE);
+            read += to - from;
+            self.receive_chunk(chunk[from..to].to_vec());
+            if to < chunk.len() {
+                self.link.unread = Some((chunk, to));
+            }
+        }
+        read
+    }
+
+    /// Gives a tick another time to read output in, for a test.
+    #[cfg(test)]
+    pub(super) fn set_output_time(&mut self, time: Duration) {
+        self.link.output_time = time;
     }
 
     /// Ticks the program of the pane, and says so when it ended.

@@ -170,6 +170,16 @@ struct QuadRun {
     first: u32,
 }
 
+/// A page of the glyph atlas, where on it a letter is, where it goes, and its colour.
+pub(crate) type GlyphSprite = (Image, Rect, Rect, Color);
+
+/// The pieces of a [`Canvas::text_row`] that wait to be drawn together.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct GlyphRow {
+    /// Around all their letters, `None` as long as there are none.
+    pub area: Option<Rect>,
+}
+
 /// A reusable ordered list of 2D drawing operations. Adjacent primitives with the
 /// same clip, image and blend mode form one draw. Overlap order is never changed.
 #[derive(Clone, Default, Debug)]
@@ -198,8 +208,11 @@ pub struct Canvas {
     pub(crate) points: Vec<Vec2>,
     triangles: Vec<usize>,
     ring: Vec<usize>,
-    /// The LCD glyphs of the text being drawn, kept between texts like the points. Empty in between.
-    pub(crate) glyph_run: Vec<(Image, Rect, Rect)>,
+    /// The LCD glyphs of the text being drawn, kept between texts like the points. Empty in between, unless a
+    /// [`Canvas::text_row`] is being drawn.
+    pub(crate) glyph_run: Vec<GlyphSprite>,
+    /// Set while a [`Canvas::text_row`] is drawn.
+    pub(crate) glyph_row: Option<GlyphRow>,
     /// Display density multiplier used by `Canvas::text` and `Canvas::text_with` (`0.0` = `1.0`).
     pixel_scale: f32,
 }
@@ -1370,29 +1383,55 @@ impl Canvas {
     }
     /// Draws a batch of ClearType RGB subpixel glyphs as exactly 2 passes:
     /// `SubpixelErase` for all glyphs followed by `SubpixelInk` for all glyphs.
-    pub(crate) fn subpixel_glyph_batch(
-        &mut self,
-        glyphs: &[(Image, Rect, Rect)],
-        tint: Color,
-    ) {
+    pub(crate) fn subpixel_glyph_batch(&mut self, glyphs: &[GlyphSprite]) {
         if glyphs.is_empty() {
             return;
         }
         let prev = self.state.blend;
         self.state.blend = BlendMode::SubpixelErase;
-        for (image, source, rect) in glyphs {
+        for (image, source, rect, tint) in glyphs {
             let a = source.min() / image.size();
             let b = source.max() / image.size();
-            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], tint, tint, [0.0; 4]);
+            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], *tint, *tint, [0.0; 4]);
         }
         self.state.blend = BlendMode::SubpixelInk;
-        for (image, source, rect) in glyphs {
+        for (image, source, rect, tint) in glyphs {
             let a = source.min() / image.size();
             let b = source.max() / image.size();
-            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], tint, tint, [0.0; 4]);
+            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], *tint, *tint, [0.0; 4]);
         }
         self.state.blend = prev;
     }
+
+    /// Draws the pieces of a row of text, one for each colour, which `draw` gives to [`Canvas::draw_text`]. Text with
+    /// subpixels takes two passes, and pieces drawn alone take two draws each, some thirty for a line of code. Together
+    /// they take two. The result is the same to the pixel, because a piece with a letter that reaches into one before it
+    /// is drawn after that one is finished.
+    ///
+    /// `draw` may draw nothing but text and leaves the clip, the transform and the opacity as they are.
+    pub fn text_row(&mut self, draw: impl FnOnce(&mut Self)) {
+        if self.glyph_row.is_some() {
+            return draw(self);
+        }
+        self.glyph_row = Some(GlyphRow::default());
+        draw(self);
+        self.glyph_row = None;
+        let mut waiting = std::mem::take(&mut self.glyph_run);
+        self.subpixel_glyph_batch(&waiting);
+        waiting.clear();
+        self.glyph_run = waiting;
+    }
+
+    /// Draws the first `count` letters that wait in a row, before something that has to go over them.
+    pub(crate) fn finish_glyphs(&mut self, waiting: &mut Vec<GlyphSprite>, count: &mut usize) {
+        self.subpixel_glyph_batch(&waiting[..*count]);
+        waiting.drain(..*count);
+        *count = 0;
+        if let Some(row) = &mut self.glyph_row {
+            row.area = None;
+        }
+    }
+
     /// Sets the display pixel scale (e.g. `1.0`, `1.25`, `2.0`) used by [`Canvas::text`] and
     /// [`Canvas::text_with`] when rasterizing glyphs.
     pub fn set_pixel_scale(&mut self, scale: f32) {

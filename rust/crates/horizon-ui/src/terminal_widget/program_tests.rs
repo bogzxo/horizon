@@ -414,3 +414,49 @@ fn git_bash_has_a_key_to_lose_after_a_new_size() {
     assert_eq!(typed("C:\\Windows\\System32\\bash.exe", PROMPT, 1.0), "tr", "that one is Linux");
     assert_eq!(typed("powershell.exe", PROMPT, 1.0), "tr");
 }
+
+/// A program that writes more than a tick has time for is read over several ticks, and nothing of it is lost or out of order,
+/// also where a piece ends within a letter or within a sequence.
+#[test]
+fn much_output_is_read_over_several_ticks() {
+    let lines: String = (0..600).map(|at| format!("\x1b[3{}mline {at} – ünder\x1b[0m\r\n", at % 8)).collect();
+    let pane = |time| {
+        let mut pane = TerminalWidget::new(40, 6);
+        let bridge = horizon_terminal::host::InMemoryTerminalBridge::new(64, 64);
+        pane.attach_bridge(bridge.clone());
+        pane.set_output_time(time);
+        (pane, bridge)
+    };
+    let text = |pane: &TerminalWidget| {
+        let screen = screen(pane);
+        screen.scrollback().iter().chain(screen.grid()).map(|row| row.text()).collect::<Vec<_>>()
+    };
+
+    let (mut whole, bridge) = pane(std::time::Duration::from_secs(60));
+    bridge.push_output(lines.clone().into_bytes());
+    whole.tick(&mut context(true), 0.016);
+
+    let (mut pieces, bridge) = pane(std::time::Duration::ZERO);
+    bridge.push_output(lines.clone().into_bytes());
+    let mut ticks = 0;
+    loop {
+        let before = text(&pieces);
+        let mut ctx = context(true);
+        pieces.tick(&mut ctx, 0.016);
+        if text(&pieces) == before {
+            break;
+        }
+        assert!(ctx.needs_redraw(), "the rest needs another frame");
+        ticks += 1;
+    }
+    assert_eq!(ticks, lines.len().div_ceil(4096), "4 KB each time when there is no time");
+    assert_eq!(text(&pieces), text(&whole));
+    assert!(text(&whole).iter().any(|row| row.starts_with("line 599 – ünder")));
+
+    // A program that ends is read to its last word at once, before the pane says that it ended.
+    let (mut ended, bridge) = pane(std::time::Duration::ZERO);
+    bridge.push_output(lines.into_bytes());
+    bridge.push_event(horizon_terminal::host::TerminalEvent::Exit(Some(0)));
+    ended.tick(&mut context(true), 0.016);
+    assert!(text(&ended).iter().any(|row| row.starts_with("line 599 – ünder")));
+}
