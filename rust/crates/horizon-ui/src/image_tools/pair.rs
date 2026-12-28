@@ -6,8 +6,9 @@ use horizon_core::{Color, Origin, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use super::{REACH, paint_split, say_in_corner};
+use super::{ImageTool, REACH, paint_split, say_in_corner};
 use crate::accessibility::{AccessNode, Role};
+use crate::controls::Tool;
 use crate::image_view::{GRID_FROM, Zoom, check_colors, paint_checks, paint_grid, room_in};
 use crate::look::parts;
 use crate::look::{line, space, text};
@@ -216,10 +217,30 @@ impl ImagePairView {
         self.mode = mode;
     }
 
-    /// Calls `change` with the zoom, the size of the images and that of their room, for the buttons of a toolbar.
-    pub fn with_view(&mut self, bounds: Rect, change: impl FnOnce(&mut Zoom, Vec2, Vec2)) {
-        let (extent, room) = (self.extent(), self.room(bounds));
-        change(&mut self.zoom, extent, room);
+    /// The buttons for a toolbar over the images. How they are looked at can't be chosen while there is only one of them.
+    #[must_use]
+    pub fn tools(&self) -> Vec<Tool> {
+        let modes = ImageTool::MODES.into_iter().map(|tool| {
+            Tool { is_off: !self.has_two(), ..tool.button(tool == ImageTool::Mode(self.mode)) }
+        });
+        let zoom = ImageTool::ZOOM.into_iter().map(|tool| tool.button(false));
+        let rest = [ImageTool::Checks.button(self.has_checks), ImageTool::Grid.button(self.has_grid)];
+        modes.chain(zoom).chain(rest).collect()
+    }
+
+    /// Does what a button of [`tools`](Self::tools) says while the control is at `bounds`. Whether there is such a button.
+    pub fn press(&mut self, tool: ImageTool, bounds: Rect) -> bool {
+        match tool {
+            ImageTool::Mode(mode) => self.mode = mode,
+            ImageTool::Checks => self.has_checks = !self.has_checks,
+            ImageTool::Grid => self.has_grid = !self.has_grid,
+            _ if ImageTool::ZOOM.contains(&tool) => {
+                let (extent, room) = (self.extent(), self.room(bounds));
+                tool.change_zoom(&mut self.zoom, extent, room);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn extent(&self) -> Vec2 {
@@ -529,7 +550,8 @@ mod tests {
         let bounds = Rect::new(10.0, 20.0, 401.0, 300.0);
         let [left, right] = view.parts(bounds);
         assert_eq!((left.width, right.x - left.right(), right.right()), (200.0, line::THIN, bounds.right()));
-        view.with_view(bounds, |zoom, extent, room| zoom.zoom_by(4.0, Vec2::new(-70.0, 30.0), extent, room));
+        let (extent, room) = (view.extent(), view.room(bounds));
+        view.zoom.zoom_by(4.0, Vec2::new(-70.0, 30.0), extent, room);
         assert_eq!(view.frame(right).min() - view.frame(left).min(), right.min() - left.min());
         assert_eq!(view.size_line(bounds).as_deref(), Some("4 × 4 → 8 × 4   400%"));
 

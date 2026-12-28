@@ -8,11 +8,10 @@ use horizon_graphics::{Filter, Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use super::hdr::{EV_STEP, EV_STOP, HdrBuffer, HdrLook, HdrProbe, MAX_EV, MIN_EV, STRIPES};
-use super::{EDGE, REACH, paint_split, say_in_corner};
+use super::{ImageTool, REACH, paint_split, say_in_corner};
 use crate::accessibility::{AccessNode, Role};
+use crate::controls::Tool;
 use crate::image_view::ImageView;
-use crate::look::parts::{self, Face, Variant};
-use crate::look::{State, height, space, text};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Widget};
 
 /// The stripes over what is too bright move by so many pixels in a second.
@@ -43,38 +42,16 @@ impl Overlay {
         }
     }
 
-    /// The key that switches it.
-    const fn key(self) -> &'static str {
-        match self {
-            Self::FalseColor => "F",
-            Self::Zebras => "Z",
-            Self::Split => "S",
-        }
-    }
 }
-
-/// A button in the upper right corner of an HDR image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Knob {
-    Exposure,
-    ToneMap,
-    Overlay(Overlay),
-}
-
-const KNOBS: [Knob; 5] = [
-    Knob::Exposure,
-    Knob::ToneMap,
-    Knob::Overlay(Overlay::FalseColor),
-    Knob::Overlay(Overlay::Zebras),
-    Knob::Overlay(Overlay::Split),
-];
 
 /// An [`ImageView`] with a zoom that also says what is known about the image: the pixel and the color under the pointer, its size,
 /// its zoom, and the facts that the program gives, such as the format.
 ///
-/// An HDR image has buttons for its light as well, and keys. `[` and `]` change the exposure by a quarter of a stop and by a
-/// whole one with Shift, `\` puts it back to 0. `T` goes on to the next tone map, `F` shows false colors, `Z` stripes over
-/// what an ordinary screen can't show, and `S` shows the left part as such a screen does, from a line on that can be moved.
+/// An HDR image has keys for its light as well. `[` and `]` change the exposure by a quarter of a stop and by a whole one with
+/// Shift, `\` puts it back to 0. `T` goes on to the next tone map, `F` shows false colors, `Z` stripes over what an ordinary
+/// screen can't show, and `S` shows the left part as such a screen does, from a line on that can be moved.
+///
+/// [`tools`](Self::tools) are the buttons for a toolbar that do the same.
 #[derive(Default)]
 pub struct ImageInspector {
     view: ImageView,
@@ -82,8 +59,6 @@ pub struct ImageInspector {
     light: Option<Arc<HdrBuffer>>,
     look: HdrLook,
     is_splitting: bool,
-    over: Option<Knob>,
-    pressed: Option<Knob>,
 }
 
 impl ImageInspector {
@@ -179,6 +154,68 @@ impl ImageInspector {
         }
     }
 
+    /// The buttons for a toolbar over the image. Those for the light are only there for an HDR image.
+    #[must_use]
+    pub fn tools(&self) -> Vec<Tool> {
+        let light = if self.is_hdr() { &ImageTool::LIGHT[..] } else { &[] };
+        let own = [ImageTool::Turn, ImageTool::Checks, ImageTool::Grid];
+        let all = ImageTool::ZOOM.iter().chain(&own).chain(light);
+        all.map(|tool| {
+            let is_on = match tool {
+                ImageTool::Checks => self.view.has_checks,
+                ImageTool::Grid => self.view.has_grid,
+                ImageTool::Exposure => self.look.ev.abs() > f32::EPSILON,
+                ImageTool::Overlay(overlay) => self.has(*overlay),
+                _ => false,
+            };
+            let button = tool.button(is_on);
+            // These two say what is set now, and stay as wide as the longest of what they can say.
+            match tool {
+                ImageTool::Exposure => Tool { text: format!("{:+.2} EV", self.look.ev), among: &["+0.00 EV"], ..button },
+                ImageTool::ToneMap => {
+                    Tool { text: self.look.tone_map_name().to_owned(), among: &["Reinhard", "Linear"], ..button }
+                }
+                _ => button,
+            }
+        })
+        .collect()
+    }
+
+    /// Does what a button of [`tools`](Self::tools) says while the control is at `bounds`. Gives what there is to say about it,
+    /// such as `Exposure +0.25 EV, Reinhard`, for a status bar.
+    pub fn press(&mut self, tool: ImageTool, bounds: Rect) -> Option<String> {
+        let on = |is_on| if is_on { "on" } else { "off" };
+        match tool {
+            ImageTool::Turn => self.change_view(ImageView::turn),
+            ImageTool::Checks => {
+                self.view.has_checks = !self.view.has_checks;
+                return Some(format!("Checkerboard {}", on(self.view.has_checks)));
+            }
+            ImageTool::Grid => {
+                self.view.has_grid = !self.view.has_grid;
+                return Some(format!("Pixel grid {}", on(self.view.has_grid)));
+            }
+            ImageTool::Darker | ImageTool::Brighter | ImageTool::Exposure => {
+                match tool {
+                    ImageTool::Darker => self.step_exposure(-1, false),
+                    ImageTool::Brighter => self.step_exposure(1, false),
+                    _ => self.change_look(|look| look.ev = 0.0),
+                }
+                let says = format!("Exposure {:+.2} EV, {}", self.look.ev, self.look.tone_map_name());
+                return self.is_hdr().then_some(says);
+            }
+            ImageTool::ToneMap => {
+                self.change_look(HdrLook::next_tone_map);
+                return self.is_hdr().then(|| format!("Tone map {}", self.look.tone_map_name()));
+            }
+            ImageTool::Overlay(overlay) => {
+                return self.toggle(overlay).map(|is_on| format!("{} {}", overlay.name(), on(is_on)));
+            }
+            _ => self.view.with_view(bounds, |zoom, content, room| tool.change_zoom(zoom, content, room)),
+        }
+        None
+    }
+
     /// Works out what is shown of the light.
     fn shade(&mut self) {
         self.look.turns = self.view.turns();
@@ -227,58 +264,6 @@ impl ImageInspector {
         Some(if self.facts.is_empty() { size } else { format!("{} · {size}", self.facts) })
     }
 
-    fn label(&self, knob: Knob) -> String {
-        match knob {
-            Knob::Exposure => format!("{:+.2} EV", self.look.ev),
-            Knob::ToneMap => self.look.tone_map_name().to_owned(),
-            Knob::Overlay(overlay) => overlay.name().to_owned(),
-        }
-    }
-
-    fn variant(&self, knob: Knob) -> Variant {
-        match knob {
-            Knob::Overlay(overlay) if self.has(overlay) => Variant::Chosen,
-            Knob::Exposure if self.look.ev.abs() > f32::EPSILON => Variant::Chosen,
-            Knob::ToneMap => Variant::Lit,
-            _ => Variant::Ghost,
-        }
-    }
-
-    /// Where the buttons for the light are. Those that there is no room for aren't there, the last ones stay.
-    fn knobs(&self, bounds: Rect) -> Vec<(Knob, String, Rect)> {
-        if !self.is_hdr() {
-            return Vec::new();
-        }
-        let font = Font::ui();
-        let mut right = bounds.right() - EDGE - space::TIGHT;
-        let mut found = Vec::with_capacity(KNOBS.len());
-        for knob in KNOBS.into_iter().rev() {
-            let label = self.label(knob);
-            let wide = parts::button_width(&font, Face::text(&label).at(text::SMALL), Variant::Ghost);
-            if right - wide < bounds.x + EDGE + space::TIGHT {
-                break;
-            }
-            right -= wide;
-            found.push((knob, label, Rect::new(right, bounds.y + EDGE + space::TIGHT, wide, height::CHIP)));
-            right -= space::HAIR;
-        }
-        found.reverse();
-        found
-    }
-
-    fn knob_at(&self, bounds: Rect, point: Vec2) -> Option<Knob> {
-        let mut knobs = self.knobs(bounds).into_iter();
-        knobs.find(|(_, _, place)| place.contains(point)).map(|(knob, ..)| knob)
-    }
-
-    fn press(&mut self, knob: Knob) {
-        match knob {
-            Knob::Exposure => self.change_look(|look| look.ev = 0.0),
-            Knob::ToneMap => self.change_look(HdrLook::next_tone_map),
-            Knob::Overlay(overlay) => _ = self.toggle(overlay),
-        }
-    }
-
     /// Where the line of a split is.
     fn split_at(&self, bounds: Rect) -> Option<f32> {
         let image = self.view.target_rect(bounds);
@@ -290,19 +275,18 @@ impl ImageInspector {
         is_near && bounds.contains(point) && self.view.target_rect(bounds).contains(point)
     }
 
-    /// What is only there for an HDR image: its buttons, its keys and the line of the split.
+    /// What is only there for an HDR image: its keys and the line of the split.
     fn event_of_light(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
         let bounds = ctx.bounds;
         match &event.event {
             InputEvent::Pointer(pointer) => {
                 let point = pointer.position;
                 match pointer.phase {
-                    Phase::Down if matches!(pointer.button, MouseButton::Left | MouseButton::Middle) => {
-                        self.pressed = self.knob_at(bounds, point);
-                        self.is_splitting = self.pressed.is_none() && self.holds_split(bounds, point);
-                        if self.pressed.is_none() && !self.is_splitting {
-                            return false;
-                        }
+                    Phase::Down
+                        if matches!(pointer.button, MouseButton::Left | MouseButton::Middle)
+                            && self.holds_split(bounds, point) =>
+                    {
+                        self.is_splitting = true;
                         ctx.focus();
                         ctx.capture();
                     }
@@ -312,22 +296,9 @@ impl ImageInspector {
                         self.change_look(|look| look.split = Some(split.clamp(LEAST_SPLIT, 1.0 - LEAST_SPLIT)));
                         ctx.emit(Action::Changed);
                     }
-                    Phase::Move => {
-                        let over = self.knob_at(bounds, point);
-                        if over != self.over {
-                            self.over = over;
-                            ctx.redraw();
-                        }
-                        return self.pressed.is_some();
-                    }
-                    Phase::Up | Phase::Cancel if self.is_splitting || self.pressed.is_some() => {
+                    Phase::Up | Phase::Cancel if self.is_splitting => {
                         self.is_splitting = false;
                         ctx.release();
-                        let over = self.knob_at(bounds, point).filter(|_| pointer.phase == Phase::Up);
-                        if let Some(knob) = self.pressed.take().filter(|pressed| over == Some(*pressed)) {
-                            self.press(knob);
-                            ctx.emit(Action::Changed);
-                        }
                     }
                     _ => return false,
                 }
@@ -335,15 +306,22 @@ impl ImageInspector {
             InputEvent::Key { key, down: true, .. }
                 if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt =>
             {
-                match key {
-                    Key::LeftBracket => self.step_exposure(-1, event.modifiers.shift),
-                    Key::RightBracket => self.step_exposure(1, event.modifiers.shift),
-                    Key::BackSlash => self.press(Knob::Exposure),
-                    Key::T => self.press(Knob::ToneMap),
-                    Key::F => self.press(Knob::Overlay(Overlay::FalseColor)),
-                    Key::Z => self.press(Knob::Overlay(Overlay::Zebras)),
-                    Key::S => self.press(Knob::Overlay(Overlay::Split)),
+                let tool = match key {
+                    Key::LeftBracket | Key::RightBracket if event.modifiers.shift => {
+                        self.step_exposure(if *key == Key::LeftBracket { -1 } else { 1 }, true);
+                        None
+                    }
+                    Key::LeftBracket => Some(ImageTool::Darker),
+                    Key::RightBracket => Some(ImageTool::Brighter),
+                    Key::BackSlash => Some(ImageTool::Exposure),
+                    Key::T => Some(ImageTool::ToneMap),
+                    Key::F => Some(ImageTool::Overlay(Overlay::FalseColor)),
+                    Key::Z => Some(ImageTool::Overlay(Overlay::Zebras)),
+                    Key::S => Some(ImageTool::Overlay(Overlay::Split)),
                     _ => return false,
+                };
+                if let Some(tool) = tool {
+                    self.press(tool, bounds);
                 }
                 ctx.emit(Action::Changed);
             }
@@ -366,10 +344,8 @@ impl Widget for ImageInspector {
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         let is_free = !self.view.zoom.is_some_and(|zoom| zoom.is_held());
-        if self.is_splitting || is_free && self.knob_at(bounds, point).is_none() && self.holds_split(bounds, point) {
+        if self.is_splitting || is_free && self.holds_split(bounds, point) {
             Some(Cursor::ResizeHorizontal)
-        } else if is_free && self.knob_at(bounds, point).is_some() {
-            Some(Cursor::Pointer)
         } else {
             self.view.cursor(bounds, point)
         }
@@ -377,9 +353,6 @@ impl Widget for ImageInspector {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.view.tick(ctx, dt);
-        if !ctx.hovered && self.over.take().is_some() {
-            ctx.redraw();
-        }
         let speed = STRIPE_SPEED * Appearance::motion_speed();
         let size = |light: &Arc<HdrBuffer>| u64::from(light.width()) * u64::from(light.height());
         let is_moving = self.look.zebras && speed > 0.0 && self.light.as_ref().is_some_and(|it| size(it) <= MOST_MOVED);
@@ -398,18 +371,10 @@ impl Widget for ImageInspector {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let lines = [self.pixel_line(), self.light_line()];
         let says: Vec<_> = lines.into_iter().flatten().collect();
-        let knobs = self.knobs(bounds).into_iter().map(|(knob, label, place)| match knob {
-            Knob::Overlay(overlay) => {
-                AccessNode::new(Role::Switch, label, place).checked(self.has(overlay)).with_keys(overlay.key())
-            }
-            Knob::Exposure => AccessNode::new(Role::Button, "Exposure", place).with_value(label).with_keys("\\"),
-            Knob::ToneMap => AccessNode::new(Role::Button, "Tone map", place).with_value(label).with_keys("T"),
-        });
         Some(
             AccessNode::new(Role::Image, "Image", bounds)
                 .with_value(self.facts_line(bounds).unwrap_or_default())
-                .describing(says.join(", "))
-                .with_children(knobs),
+                .describing(says.join(", ")),
         )
     }
 
@@ -423,23 +388,19 @@ impl Widget for ImageInspector {
             return;
         };
         self.view.paint(ctx);
-        let font = Font::ui();
         if let Some(x) = self.split_at(bounds) {
             let image = self.view.target_rect(bounds);
-            ctx.canvas.clipped(bounds, |canvas| paint_split(canvas, t, image, x));
-        }
-        let knobs = self.knobs(bounds);
-        if let (Some((_, _, first)), Some((_, _, last))) = (knobs.first(), knobs.last()) {
-            parts::plate(ctx.canvas, t, first.union(*last).expand(space::TIGHT));
-        }
-        for (knob, label, place) in &knobs {
-            let state = match self.pressed {
-                Some(pressed) if pressed == *knob && self.over == Some(*knob) => State::Pressed,
-                None => State::over(self.over == Some(*knob)),
-                Some(_) => State::Rest,
-            };
-            let face = Face::text(label).at(text::SMALL);
-            parts::button(ctx.canvas, &font, t, *place, face, self.variant(*knob), state);
+            let font = Font::ui();
+            // Each half says what it is, as far as it is in sight.
+            let halves = [("SDR", image.x, x, Origin::TopRight), ("HDR", x, image.right(), Origin::TopLeft)];
+            ctx.canvas.clipped(bounds, |canvas| {
+                for (name, from, to, corner) in halves {
+                    if let Some(half) = Rect::new(from, image.y, to - from, image.height).intersection(bounds) {
+                        say_in_corner(canvas, t, &font, half, &[name], corner);
+                    }
+                }
+                paint_split(canvas, t, image, x);
+            });
         }
         let lines = [self.pixel_line(), self.light_line(), Some(facts)];
         let lines: Vec<_> = lines.iter().flatten().map(String::as_str).collect();
@@ -519,32 +480,41 @@ mod tests {
 
     #[test]
     fn the_light_of_an_hdr_image_is_changed_with_keys_and_with_buttons() {
+        let button = |view: &ImageInspector, tool: ImageTool| {
+            let is_it = |button: &Tool| ImageTool::of(&Action::Custom(button.id.clone())) == Some(tool);
+            view.tools().into_iter().find(is_it).unwrap()
+        };
         let mut view = hdr();
         let plain = color(&view, 0);
         type_key(&mut view, Key::RightBracket);
-        assert_eq!(view.label(Knob::Exposure), "+0.25 EV");
+        assert_eq!(button(&view, ImageTool::Exposure).text, "+0.25 EV");
         assert!(color(&view, 0)[0] > plain[0]);
+        assert_eq!(view.press(ImageTool::Exposure, BOUNDS).as_deref(), Some("Exposure +0.00 EV, Reinhard"));
+        assert_eq!((view.look().ev, color(&view, 0)), (0.0, plain));
+        assert_eq!(view.press(ImageTool::ToneMap, BOUNDS).as_deref(), Some("Tone map ACES"));
+        assert_eq!(button(&view, ImageTool::ToneMap).text, "ACES");
 
         // Each key has a button that does the same.
-        let place = |view: &ImageInspector, knob: Knob| {
-            let knobs = view.knobs(BOUNDS);
-            knobs.iter().find(|(it, ..)| *it == knob).unwrap().2.center()
-        };
-        let at = place(&view, Knob::Exposure);
-        click(&mut view, at);
-        assert_eq!((view.look().ev, color(&view, 0)), (0.0, plain));
-        for (knob, key) in KNOBS.into_iter().skip(1).zip([Key::T, Key::F, Key::Z, Key::S]) {
+        let keys = [Key::LeftBracket, Key::RightBracket, Key::T, Key::F, Key::Z, Key::S];
+        let buttons = ImageTool::LIGHT.into_iter().filter(|tool| *tool != ImageTool::Exposure);
+        for (tool, key) in buttons.zip(keys) {
             let (mut by_key, mut by_button) = (hdr(), hdr());
             type_key(&mut by_key, key);
-            let at = place(&by_button, knob);
-            click(&mut by_button, at);
+            by_button.press(tool, BOUNDS);
             assert_ne!(by_key.look(), &HdrLook::default());
             assert_eq!(by_key.look(), by_button.look());
+            let is_switch = matches!(tool, ImageTool::Overlay(_));
+            assert_eq!(button(&by_key, tool).is_chosen, is_switch);
         }
 
-        // Another image begins anew.
+        // Another image begins anew, and one that isn't HDR has no buttons for its light.
         view.show(Image::solid(horizon_core::Color::WHITE), "");
-        assert!(!view.is_hdr() && view.knobs(BOUNDS).is_empty());
+        assert!(!view.is_hdr());
+        assert_eq!(view.tools().iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(), ["Fit", "1:1", "-", "+", "Turn", "α", "Grid"]);
+        assert_eq!(view.press(ImageTool::Brighter, BOUNDS), None);
+        assert_eq!(view.look(), &HdrLook::default());
+        assert_eq!(view.press(ImageTool::Grid, BOUNDS).as_deref(), Some("Pixel grid off"));
+        assert!(!button(&view, ImageTool::Grid).is_chosen);
     }
 
     #[test]

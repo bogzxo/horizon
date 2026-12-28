@@ -1,15 +1,17 @@
 //! One image to look at closely, and two versions of another (`tool-images`).
 //!
-//! At the left is a sky in the light of its sun, which no screen can show at once. The buttons in its corner change the exposure
-//! and the tone map, mark what is too bright, or show the left part as an ordinary screen does. At the right are two versions of a
-//! small image beside each other, over each other, or with the pixels that differ marked.
+//! At the left is a sky in the light of its sun, which no screen can show at once. The buttons over it change the exposure and the
+//! tone map, mark what is too bright, or show the left part as an ordinary screen does. At the right are two versions of a small
+//! image beside each other, over each other, or with the pixels that differ marked. Each control says which buttons there are, and
+//! the page puts them into a toolbar.
 
 use std::sync::Arc;
 
 use horizon::graphics::{Filter, FloatImage};
 use horizon::prelude::*;
+use horizon_ui::controls::Toolbar;
 use horizon_ui::image_tools::hdr::{HdrBuffer, HdrLook};
-use horizon_ui::image_tools::{ImageInspector, ImagePair, ImagePairView, ImageVersion, PairMode};
+use horizon_ui::image_tools::{ImageInspector, ImagePair, ImagePairView, ImageTool, ImageVersion, PairMode};
 use horizon_ui::prelude::*;
 
 use crate::{Control, GalleryScene};
@@ -59,6 +61,7 @@ pub struct ToolImages {
     ui: Ui,
     one: WidgetId,
     pair: WidgetId,
+    bars: [WidgetId; 2],
 }
 
 impl ToolImages {
@@ -81,8 +84,9 @@ impl ToolImages {
 
         let mut ui = Ui::new();
         let (one, pair) = (ui.add(one), ui.add(pair));
+        let bars = [(); 2].map(|()| ui.add(Toolbar::default().floating()));
         ui.set_focus(Some(one));
-        Self { ui, one, pair }
+        Self { ui, one, pair, bars }
     }
 }
 
@@ -100,6 +104,26 @@ impl GalleryScene for ToolImages {
                 ..Style::default()
             };
             self.ui.set_style(id, place);
+            let tools = match at {
+                0 => self.ui.get::<ImageInspector>(id).map(ImageInspector::tools),
+                _ => self.ui.get::<ImagePairView>(id).map(ImagePairView::tools),
+            };
+            let most = size - vec2(edge, edge);
+            let tools = tools.unwrap_or_default();
+            if self.ui.get::<Toolbar>(self.bars[at]).is_some_and(|bar| bar.tools() != tools)
+                && let Some(bar) = self.ui.get_mut::<Toolbar>(self.bars[at])
+            {
+                bar.set_tools(tools);
+            }
+            let bar = self.ui.get::<Toolbar>(self.bars[at]).map_or(Vec2::ZERO, |bar| bar.measure(&Font::ui(), most));
+            let place = Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                position: vec2(edge + (at + 1) as f32 * size.x + at as f32 * edge - bar.x - 8.0, 64.0 + 8.0),
+                size: bar,
+                ..Style::default()
+            };
+            self.ui.set_style(self.bars[at], place);
         }
         if ctx.input.pressed(Key::F2)
             && let Some(view) = self.ui.get_mut::<ImagePairView>(self.pair)
@@ -111,7 +135,16 @@ impl GalleryScene for ToolImages {
             });
         }
         self.ui.update(ctx.input, room, dt);
-        self.ui.drain_actions().for_each(drop);
+        let actions: Vec<_> = self.ui.drain_actions().collect();
+        let bounds = Rect::from_min_size(Vec2::ZERO, size);
+        for (from, action) in actions {
+            let Some(tool) = ImageTool::of(&action) else { continue };
+            if from == self.bars[0] && let Some(view) = self.ui.get_mut::<ImageInspector>(self.one) {
+                view.press(tool, bounds);
+            } else if from == self.bars[1] && let Some(view) = self.ui.get_mut::<ImagePairView>(self.pair) {
+                view.press(tool, bounds);
+            }
+        }
         if self.ui.needs_redraw() {
             ctx.request_redraw();
         }
