@@ -53,15 +53,12 @@ fn fractured_peaks_keep_the_drainage_and_the_shared_edge() {
             assert_eq!(route, world.land.watershed(p));
             assert_eq!((site.water, site.bank), (old.water, old.bank));
             assert_eq!(site.height, world.height(p));
-            assert_eq!(site.height > 285.0, old.height > 285.0);
+            assert_eq!(site.height, old.height);
+            assert_eq!(site.slope, old.slope);
+            assert_eq!((site.trees, site.bushes), (old.trees, old.bushes));
             assert!(site.slope.is_finite());
-            if old.bank <= 48.0 || old.height <= 320.0 {
-                assert_eq!(site.height, old.height);
-                wet += usize::from(old.water.is_some());
-            }
-            let shift = (site.height - old.height).abs();
-            assert!(shift <= 32.001);
-            if shift > 9.0 && site.bank > 97.0 {
+            wet += usize::from(old.water.is_some());
+            if site.height > 350.0 && site.slope.length() > 1.1 && site.bank > 97.0 {
                 assert_eq!(site.height, world.land.height(p));
                 assert_eq!(site.slope, world.land.slope(p));
                 peak = Some(key);

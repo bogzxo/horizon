@@ -22,7 +22,7 @@ const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_ROCK_LEDGES = 0u;
 const TRIAL_ROCK_FACES = 0u;
-const TRIAL_SHORE_MIX = 0u;
+const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
@@ -306,6 +306,11 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             // detail of the weathered rock without staining the grass beside it.
             let grey = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
             albedo = 0.54 * mix(vec3<f32>(grey), albedo, 0.12);
+            if TRIAL_ROCK_FACES != 0u {
+                // Microrelief stays with the scanned albedo and normal.
+                // The layer's height is already in the filtered ORM alpha.
+                albedo *= 1.0 + 0.38 * detail * layer.reserved.x * (orm[part_of].a - 0.5);
+            }
         }
         g.color += a * albedo;
         g.occlusion += a * orm[part_of].r;
@@ -330,84 +335,75 @@ struct RockFace {
     cavity: f32,
 }
 
-// Strike and dip are world vectors, so the same joint continues around
-// a corner and across changes in mesh density. Filter each size of cut
-// separately. A kilometre away a broad cleft still has two distinct walls.
-fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
-    let dip = vec3<f32>(0.105, 1.0, -0.14);
-    let a = vec3<f32>(0.8, 0.11, -0.6);
-    let b = vec3<f32>(0.6, -0.19, 0.8);
-    let q = vec3<f32>(dot(a, p), dot(b, p), dot(dip, p));
-    let wash = patch_relief((q.xy + q.z * vec2<f32>(0.21, -0.36)) / 88.0);
-    let bent = q + vec3<f32>(19.0, -13.0, 11.0) * wash.x;
-    let joint = patch_relief(vec2<f32>(bent.x + 0.48 * bent.y, bent.z) / vec2<f32>(52.0, 139.0));
-    let block = patch_relief(vec2<f32>(bent.y - 0.24 * bent.z, bent.x + 0.61 * bent.z) / vec2<f32>(37.0, 63.0));
-    let split = joint.x + 0.26 * block.x;
-    let width = 0.014 + 0.008 * min(pixel, 12.0);
-    let side = 2.0 * smoothstep(-width, width, split) - 1.0;
-    let gully = 1.0 - smoothstep(0.0, 0.09 + width, abs(split));
-    let cleft = 1.0 - smoothstep(0.0, width + 0.015, abs(split));
-    let face = 1.0 - smoothstep(0.68, 0.91, up);
-    let broad = 1.0 - smoothstep(10.0, 32.0, pixel);
-    let ribs = (a + 0.48 * b) * joint.y + 0.37 * dip * joint.z;
-    let chips = (b - 0.24 * dip) * block.y + 0.59 * (a + 0.61 * dip) * block.z;
-    var slope = broad * (0.62 * face * side * ribs + 0.36 * chips);
+// Signed distance to an open fracture plane, in units of the mean
+// spacing. Each interval has one joint. Its two neighbors can be much
+// nearer or farther away. All relief fades out before the interval ends.
+fn joint_distance(station: f32, family: i32) -> f32 {
+    let offset = corner(vec2<i32>(i32(floor(station)), family));
+    return fract(station) - (0.23 + 0.54 * offset);
+}
 
-    // Hard beds alternate with softer bands. Faults displace the contact
-    // and locally expose a narrow dark line under the overhanging lip.
-    let level = bent.z + 9.0 * block.x;
-    let beds = patch_relief(vec2<f32>((q.y + 0.6 * q.x) / 94.0, level / 21.0));
-    let section = beds.x + 0.19 * wash.x;
-    let resolved = 1.0 - smoothstep(4.0, 12.0, pixel);
-    let seam = (1.0 - smoothstep(0.0, 0.042 + 0.014 * pixel, abs(section))) * resolved;
-    let lip = 2.0 * smoothstep(-0.06, 0.06, section) - 1.0;
-    slope += resolved * face * (0.41 * lip * beds.z * dip + 0.10 * beds.y * b);
-    var cavity = broad * face * (0.41 * gully + 0.31 * cleft) + 0.41 * seam;
-    var value = broad * (0.50 * block.x + 0.71 * (abs(split) - 0.18) + 0.43 * wash.x)
-        + resolved * (0.42 * section + 0.14 * lip);
-    // Secondary cracks break into progressively smaller fragments on
-    // the apron. The finest scale only runs within a few dozen metres.
-    if pixel < 3.6 {
-        let apron = 1.0 - face;
-        let across = vec2<f32>(q.x - 0.38 * q.z, q.y + 0.72 * q.z);
-        let joint_size = mix(8.2, 2.1, apron);
-        let small = patch_relief((across + vec2<f32>(2.3, -1.8) * beds.x) / joint_size);
-        let cut = small.x + 0.27 * block.x;
-        let fine = 1.0 - smoothstep(0.13, 0.43, pixel / joint_size);
-        let edge = 1.0 - smoothstep(0.0, 0.026 + 0.21 * pixel / joint_size, abs(cut));
-        let tilt = small.y * (a - 0.38 * dip) + small.z * (b + 0.72 * dip);
-        slope += 0.41 * fine * tilt * (2.0 * smoothstep(-0.023, 0.023, cut) - 1.0);
-        value += fine * (0.63 * (abs(cut) - 0.17) + 0.33 * small.x);
-        cavity += 0.66 * fine * edge;
-        if pixel < 0.53 {
-            let grain = vec2<f32>(bent.y + 0.43 * level, level - 0.52 * bent.x);
-            let size = mix(1.24, 0.31, apron);
-            let flake = patch_relief((grain + 0.41 * small.x) / size);
-            let detail = 1.0 - smoothstep(0.11, 0.42, pixel / size);
-            // Only the joint itself has a sharp edge. A slope discontinuity
-            // between sample points would draw the interpolation lattice.
-            let crack = flake.x + 0.54 * small.x;
-            let slit = 1.0 - smoothstep(0.0, 0.019 + 0.42 * pixel / size, abs(crack));
-            let rim = 2.0 * smoothstep(-0.032, 0.032, crack) - 1.0;
-            slope += 0.29 * detail * rim * (flake.y * (b + 0.43 * dip) + flake.z * (dip - 0.52 * a));
-            value += detail * 0.41 * flake.x;
-            cavity += detail * slit * (0.39 + 0.62 * edge);
-            if pixel < 0.14 {
-                let grit = patch_relief((q.xz - 0.67 * q.y + 0.18 * flake.x) / vec2<f32>(0.27, 0.14));
-                let near = 1.0 - smoothstep(0.033, 0.14, pixel);
-                slope += 0.17 * near * (grit.y * (a - 0.67 * b) + grit.z * (dip - 0.67 * b));
-                value += 0.48 * near * grit.x;
-            }
+// Slope across a joint, darkness of the slit and shadow beneath the lip.
+// The two shoulders meet on the cut and decay towards the unbroken face.
+fn rock_cut(d: f32, footprint: f32) -> vec3<f32> {
+    let keep = 1.0 - smoothstep(0.11, 0.35, footprint);
+    let width = 0.009 + min(0.08, 0.50 * footprint);
+    let bevel = 1.0 - smoothstep(width, 0.19, abs(d));
+    let side = 2.0 * smoothstep(-width, width, d) - 1.0;
+    let slit = 1.0 - smoothstep(0.0, width + 0.011, abs(d));
+    return keep * vec3<f32>(side * bevel, slit, bevel * (0.5 - 0.5 * side));
+}
+
+// Meter-scale joints run down the face. The beds dip through them,
+// changing angle over a few hundred meters. Only distances to these
+// planes make cracks. The two weather fields erode and interrupt them.
+fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
+    let a = vec3<f32>(0.8, 0.0, -0.6);
+    let b = vec3<f32>(0.6, 0.0, 0.8);
+    let q = vec2<f32>(dot(a, p), dot(b, p));
+    let region = patch_relief(q / 330.0);
+    let dip = vec3<f32>(0.105, 1.0, -0.14) + 0.52 * (region.y * a + region.z * b);
+    let level = p.y + 0.105 * p.x - 0.14 * p.z + 171.6 * region.x;
+    let wash = patch_relief((q + p.y * vec2<f32>(0.09, -0.13)) / 42.0);
+    let wall = 1.0 - smoothstep(0.61, 0.86, up);
+    let joint = a + 0.36 * b;
+    let along = q.x + 0.36 * q.y + 0.074 * p.y + 6.3 * wash.x;
+    let split = rock_cut(joint_distance(along / 58.0, 47), pixel / 58.0);
+    let gully = max(split.y, abs(split.x)) * (0.68 + 0.57 * wash.x);
+    let weather = smoothstep(-0.28, 0.31, wash.x + 0.63 * region.x);
+    let intact = (1.0 - 0.91 * gully) * (0.26 + 0.74 * weather);
+    let bed = rock_cut(joint_distance((level + 7.6 * wash.x) / 39.0, 91), pixel / 39.0);
+    var slope = 0.65 * split.x * joint + 0.58 * intact * bed.x * dip;
+    var cavity = 0.65 * split.y + intact * (0.51 * bed.y + 0.34 * bed.z);
+    var value = 0.52 * wash.x + 0.46 * region.x - 0.21 * gully;
+    // Fractures in a second direction intersect the first, with broken
+    // ends where water has carried away the softer part of a bed.
+    if pixel < 5.6 {
+        let axis = b - 0.48 * a;
+        let strike = q.y - 0.48 * q.x - 0.091 * p.y;
+        let wear = patch_relief(vec2<f32>(strike / 7.1, level / 5.3));
+        let seam = rock_cut(joint_distance((strike + 2.4 * wash.x + 0.79 * wear.x) / 16.0, 23), pixel / 16.0);
+        let ribs = rock_cut(joint_distance((along + 1.3 * wear.x) / 5.7, 29), pixel / 5.7);
+        let lamina = rock_cut(joint_distance((level + 3.8 * wash.x + 0.58 * wear.x) / 6.9, 53), pixel / 6.9);
+        let keep = 1.0 - smoothstep(1.0, 5.6, pixel);
+        let hard = smoothstep(-0.25, 0.31, wear.x - 0.37 * wash.x);
+        let lip = (1.0 - gully) * (1.0 - 0.72 * hard);
+        slope += 0.54 * seam.x * axis + 0.48 * hard * ribs.x * joint + 0.57 * lip * lamina.x * dip;
+        slope += 0.19 * keep * (wear.y * axis + wear.z * dip);
+        cavity += 0.58 * seam.y + 0.63 * hard * ribs.y + lip * (0.64 * lamina.y + 0.43 * lamina.z);
+        value += keep * 0.44 * wear.x;
+        if pixel < 0.83 {
+            let broken = rock_cut(joint_distance((strike - 0.11 * level + 0.54 * wear.x) / 2.4, 131), pixel / 2.4);
+            slope += 0.39 * hard * broken.x * axis;
+            cavity += 0.56 * hard * broken.y;
         }
     }
-    let runoff = smoothstep(0.028, 0.14, silt) * (0.42 + 0.58 * gully);
-    let wet = broad * face * max(runoff, gully * smoothstep(-0.27, 0.29, wash.x));
-    let oxide = smoothstep(-0.29, 0.36, wash.x + 0.62 * section);
-    let rock = mix(vec3<f32>(0.64, 0.72, 0.78), vec3<f32>(1.04, 0.79, 0.55), oxide);
-    let mat = smoothstep(0.54, 0.8, up) * smoothstep(0.11, 0.42, section - block.x) * resolved;
-    let tint = mix(rock, vec3<f32>(0.41, 0.56, 0.17), mat);
-    let shade = max(0.24, 1.0 + value - 0.61 * cavity) * (1.0 - 0.41 * wet);
-    return RockFace(tint * shade, slope, wet, min(0.68, cavity * 0.63));
+    let wet = wall * max(smoothstep(0.026, 0.14, silt) * (0.32 + 0.68 * gully), gully * weather);
+    let rock = mix(vec3<f32>(0.78, 0.84, 0.91), vec3<f32>(1.07, 0.89, 0.72), weather);
+    let mat = smoothstep(0.53, 0.82, up) * smoothstep(0.21, 0.46, wash.x - region.x);
+    let tint = mix(rock, vec3<f32>(0.48, 0.61, 0.24), mat);
+    let shade = max(0.31, 1.0 + value - 0.69 * wall * cavity) * (1.0 - 0.37 * wet);
+    return RockFace(tint * shade, wall * slope, wet, min(0.58, wall * cavity * 0.62));
 }
 
 @compute @workgroup_size(8, 8)
@@ -507,6 +503,8 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if terrain && stone > 0.01 && TRIAL_ROCK_FACES != 0u {
         let silt = share.z * smoothstep(1.1, 4.0, s.bank_height) * smoothstep(0.32, 0.78, share.w);
         let rock = rock_face(s.position + view.camera_pos, s.normal.y, silt, pixel);
+        // Project the relief onto the interpolated vertex normal. Adjacent
+        // triangles share this tangent plane even across a coarse diagonal.
         normal -= stone * (rock.slope - s.normal * dot(rock.slope, s.normal));
         g.color *= mix(vec3<f32>(1.0), rock.tint, stone);
         g.roughness = mix(g.roughness, min(g.roughness, 0.41), stone * rock.wet);

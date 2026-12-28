@@ -65,6 +65,10 @@ fn choose(indices: &[usize], fraction: f32) -> Option<usize> {
     indices.get((fraction * indices.len() as f32) as usize).copied()
 }
 
+// The mossy stone scans carry a warm yellow cast. Match exposed gray
+// rock while retaining texture variation and the sky visibility byte.
+const EXPOSED_STONE: u32 = 0xffec_b098;
+
 impl Tile {
     // The same rocks remain on a hillside as the terrain subdivides. Work
     // in world coordinates even for a block spanning several root cells.
@@ -122,8 +126,8 @@ impl Tile {
                     }
                     let pos = Vec3::new(p.x, y - scale * seat, p.y);
                     let mut block = rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees);
-                    if embedded {
-                        block.tint = super::super::visibility::undergrowth(0xffef_ac92, site.trees);
+                    if world.land.faces {
+                        block.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
                     }
                     out.push(block);
                 }
@@ -342,7 +346,13 @@ impl Tile {
                 };
                 let Some(template) = template else { continue };
                 let pos = Vec3::new(p.x, y - depth * scale, p.y);
-                out.push(rooted(template, pos, grade * tilt, rand(610), scale, site.trees));
+                let mut placement = rooted(template, pos, grade * tilt, rand(610), scale, site.trees);
+                if world.land.faces && site.bank >= 2.4
+                    && (config.rocks.contains(&template) || config.gravel == Some(template))
+                {
+                    placement.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
+                }
+                out.push(placement);
             }
         }
     }
@@ -381,6 +391,7 @@ mod tests {
                             embedded += 1;
                         }
                     } else {
+                        assert_eq!(stone.tint & 0xffffff, EXPOSED_STONE & 0xffffff);
                         assert!(slope <= 0.86);
                         assert!(tile.part.surface_at(p).unwrap().1.length() <= 0.86);
                         loose += 1;
