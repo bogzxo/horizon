@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::answer::short;
+use crate::reads::only_reads;
 
 /// How far a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -109,6 +110,8 @@ impl Tool {
             "run_tests" if yes("list") => Does::Look,
             "build" if word("what") == "export" => Does::Ask,
             "assets" if word("do") == "import" => Does::Ask,
+            // It goes as far as `play` with `read`.
+            "evaluate" if only_reads(word("code")) => Does::Run,
             "crash" if word("do") == "try_again" => Does::Run,
             "crash" if word("do") == "make_test" => Does::Change,
             "time_travel" if ["status", "who_changed", "trail", "states"].contains(&word("do")) => Does::Look,
@@ -185,6 +188,22 @@ mod tests {
             // Claude Code cuts a description at 2 KB when it loads it later.
             assert!(tool.description.len() < 2_000 && tool.description.ends_with('.'), "{}", tool.name);
         }
+    }
+
+    /// Whoever may play the game may read its values, and is asked each time about a line that does more.
+    #[test]
+    fn a_line_that_only_reads_goes_no_further_than_playing() {
+        use crate::gate::{Gate, Mode, Verdict};
+        let tool = find("evaluate").expect("it is there");
+        let judges = |gate: &Gate, code: &str| gate.judge(tool, tool.does(json!({ "code": code }).as_object().expect("an object")));
+        let values = "[scene.Office.office.gold, scene.Ada.crew.paid]";
+        let judged = Gate::new(Mode::Judged, true);
+        assert_eq!([judges(&judged, values), judges(&judged, "scene.Ada.crew.pay(3)")], [Verdict::Go, Verdict::Ask { once: false }]);
+        let mut asks = Gate::new(Mode::Ask, true);
+        assert_eq!(judges(&asks, values), Verdict::Ask { once: true });
+        asks.allow(find("play").expect("it is there"), Does::Run);
+        assert_eq!([judges(&asks, values), judges(&asks, "gold = 3")], [Verdict::Go, Verdict::Ask { once: false }]);
+        assert!(matches!(judges(&Gate::new(Mode::Plan, true), values), Verdict::No(_)));
     }
 
     #[test]

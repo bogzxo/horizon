@@ -44,6 +44,8 @@ pub struct Code {
     project: Arc<dyn Project>,
     files: Arc<Files>,
     offered: Mutex<Offered>,
+    /// Why files weren't checked, each reason as it was said once.
+    reasons: Mutex<HashSet<String>>,
 }
 
 /// Repairs as they were listed, so that one can be chosen by its number.
@@ -322,7 +324,7 @@ fn count_of(count: usize, one: &str) -> String {
 impl Code {
     #[must_use]
     pub fn new(project: Arc<dyn Project>, files: Arc<Files>) -> Self {
-        Self { project, files, offered: Mutex::default() }
+        Self { project, files, offered: Mutex::default(), reasons: Mutex::default() }
     }
 
     /// Runs one of the tools for code. None for a tool that isn't one.
@@ -521,7 +523,9 @@ impl Code {
             lines.note("The language server isn't done with it, so ask for problems in a moment.");
         }
         if let Some(why) = unknown {
-            lines.note(&format!("Not checked. {why}"));
+            // It is the same for every file of that kind, so one time is enough.
+            let is_new = self.reasons.lock().unwrap_or_else(PoisonError::into_inner).insert(why.clone());
+            lines.note(&if is_new { format!("Not checked. {why} If the project is built, build finds its errors all the same.") } else { "Not checked.".to_owned() });
         }
         lines.finish("Ask for problems.")
     }

@@ -20,6 +20,7 @@ pub mod link;
 pub mod outline;
 pub mod place;
 pub mod project;
+pub mod reads;
 pub mod server;
 pub mod sheet;
 

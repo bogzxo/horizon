@@ -9,7 +9,7 @@ use horizon::{
     components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer, TileMapComponent},
     camera::Camera2DControllerComponent,
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, ProjectFiles, ReplayChange, ScriptProject, ScriptSource, SoundRequest, TickInput},
+    gameplay::{GameplayHost, ProjectFiles, Question, ReplayChange, ScriptProject, ScriptSource, SoundRequest, TickInput},
     glam::Vec2,
     hidl::Value,
     scene::{EntityId, World},
@@ -1824,6 +1824,7 @@ fn a_line_from_outside_runs_in_the_game_and_leaves_nothing_behind() {
     game.host.record_time(std::time::Duration::from_secs(10));
     game.steps(3);
     assert_eq!(ran(&mut game, "scene.P.probe.n >= 3"), Ok(Some("true".into())));
+    assert_eq!(ran(&mut game, "[scene.P.position.x, 2.0]"), Ok(Some("[5.0, 2.0]".into())));
     // One statement alone is right with a semicolon and without.
     for (code, x) in [("scene.P.position = (40, 20)", 40.0), ("scene.P.position = (41, 20);", 41.0)] {
         assert_eq!(ran(&mut game, code), Ok(None), "{code}");
@@ -1840,6 +1841,11 @@ fn a_line_from_outside_runs_in_the_game_and_leaves_nothing_behind() {
     let failed = ran(&mut game, "throw \"no\";").unwrap_err();
     assert_eq!(failed, "no");
     assert_eq!(game.world.iter().map(|(_, entity)| entity.name.clone()).collect::<Vec<_>>(), ["P"]);
+    // Several values are read at once without a tick, and nothing in them is called.
+    let read = |game: &Game, code: &str| Question::new(code).and_then(|asked| game.host.ask(&asked)).map(|answer| answer.text);
+    let n = read(&game, "P.probe.n").unwrap();
+    assert_eq!(read(&game, "[scene.P.probe.n, P.probe.n + 1 > 0, \"x\"]"), Ok(format!("[{n}, true, \"x\"]")));
+    assert!(read(&game, "[P.probe.n, spawn(1)]").unwrap_err().contains("would run something"));
     // Scripts that are saved afterwards still come into the game.
     game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", script(1000))]).unwrap();
     game.steps(2);

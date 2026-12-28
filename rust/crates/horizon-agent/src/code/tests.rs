@@ -184,6 +184,20 @@ fn an_edit_answers_with_what_it_broke_and_what_it_mended() {
     assert!(answer.starts_with("Created new/b.lang."), "{answer}");
 }
 
+/// Why a file isn't checked is the same for all of its kind, so it is said once in a chat.
+#[test]
+fn why_nothing_was_checked_is_said_once() {
+    // One for the whole chat.
+    let code = Code::new(Desk::with(&[]), Arc::default());
+    let answers = ["a.rs", "b.rs", "c.rs"].map(|path| code.call("edit_file", json!({"path": path, "content": "fine\n"}), &Cancel::default()).expect("a tool for code").said());
+    let mut answers = answers.into_iter();
+    let first = answers.next().expect("an answer");
+    assert!(first.contains("Not checked. a server isn't installed") && first.contains("build finds its errors all the same"), "{first}");
+    for answer in answers {
+        assert!(answer.ends_with("Not checked."), "{answer}");
+    }
+}
+
 /// Nobody has to open a file first, and an answer without problems says what it doesn't know.
 #[test]
 fn the_problems_of_a_project_are_those_of_files_that_nobody_opened() {

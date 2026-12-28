@@ -2,7 +2,7 @@
 //! runs in the scene.
 //!
 //! The first is only read. It calls nothing and makes nothing, so a game that is looked at goes on exactly as one that isn't.
-//! The second is compiled like a test in the scene, `@scene(scenes.Yard) func …`, so it has all that a script has, with the
+//! The second is compiled like a test in the scene, `@scene(scenes.Yard) test "…"`, so it has all that a script has, with the
 //! same words for what is wrong with it. It is gone again when it is over.
 
 use hidl_compiler::mir::Binary;
@@ -13,7 +13,9 @@ use super::*;
 
 /// The script that a line from outside stands in. No project has a file with such a name.
 const PATH: &str = "outside/Outside.hor";
-const TEST: &str = "test_outside";
+const TEST: &str = "a line from outside";
+/// The same as the name of its entity.
+const ENTITY: &str = "\"a line from outside\"";
 /// The line of the script on which the code begins.
 const FIRST: usize = 3;
 /// Stands before the value in what the line prints.
@@ -84,6 +86,13 @@ impl NamesBegin {
     /// As [`GameplayHost::ask`], also while the scripts run.
     pub(in crate::gameplay) fn ask(self, vm: &hidl_runtime::Vm, question: &Question) -> Result<Answered, String> {
         let reader = Reader { vm, names: self };
+        let asked = &question.ast.nodes[question.root];
+        if asked.kind == N::List {
+            // Nothing is made in the heap for it, so each value stands for itself.
+            let value = |node: &NodeId| Ok(vm.heap().show_line(&reader.inside(reader.answer(question, *node, 1)?), question.width));
+            let values = asked.children.iter().map(value).collect::<Result<Vec<_>, String>>()?;
+            return Ok(Answered { text: format!("[{}]", values.join(", ")), holds: None });
+        }
         let value = reader.answer(question, question.root, 0)?;
         let value = reader.inside(value);
         let holds = match value {
@@ -263,11 +272,11 @@ impl GameplayHost {
         let scene = self.rules.scenes.iter().find(|(_, file)| *file == path).map(|(name, _)| name.clone());
         let scene = scene.ok_or_else(|| GameplayError::Script(format!("`{path}` is no scene of the project")))?;
         let code = code.trim();
-        let statements = |code: &str, end: &str| format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{\n{code}{end}\nreturn true; }}\n");
+        let statements = |code: &str, end: &str| format!("namespace Outside;\n@scene(scenes.{scene}) test {ENTITY} {{\n{code}{end}\n}}\n");
         let taken = match code.ends_with([';', '}']) {
             true => self.reload_scripts(world, &[ScriptSource::new(PATH, statements(code, ""))]),
             false => {
-                let text = format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{ let outside_value =\n{code}\n; print($\"{MARK}{{outside_value}}\"); return true; }}\n");
+                let text = format!("namespace Outside;\n@scene(scenes.{scene}) test {ENTITY} {{ let outside_value =\n{code}\n; print($\"{MARK}{{outside_value}}\"); }}\n");
                 match self.reload_scripts(world, &[ScriptSource::new(PATH, text)]) {
                     // `scene.Hero.position = (0, 20)` has no value and is right without its semicolon.
                     Err(GameplayError::Compile(first)) => {
@@ -318,7 +327,7 @@ impl GameplayHost {
             self.say(format!("a line from outside couldn't be taken away: {why}"));
         }
         // After a fault the game went back to a tick that may have had it already.
-        if let Some(entity) = world.find(TEST) {
+        if let Some(entity) = world.find(ENTITY) {
             world.destroy(entity);
         }
     }
