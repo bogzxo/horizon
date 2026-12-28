@@ -303,6 +303,29 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             g.metallic = material.metallic * orm.b;
             // A single leaf's tangent space does not describe an entire brick.
             if !plant { g.normal = mapped_normal(material, m, s); }
+            // Resolve bark below the first texel of the trunk atlas. Only
+            // opaque tree surfaces use this detail, never leaves or shrubs.
+            if kind == STANDARD && !brick && !m.triplanar && has_plant_sky(s.instance)
+                && (instances[s.instance].tint >> 24u) < 128u && dot(s.position, s.position) < 81.0
+                && has_map(material.normal_map) && has_map(material.base_color_map) {
+                let footprint = max(length(s.position_dx), length(s.position_dy));
+                let weight = (1.0 - smoothstep(0.0016, 0.009, footprint)) *
+                    (1.0 - smoothstep(4.0, 9.0, length(s.position)));
+                if weight > 0.0 {
+                    // Integer repeats preserve UV seams. Remove the local
+                    // mean so the material retains its original reflectance.
+                    let repeat = vec2<f32>(8.0, 5.0) * m.scale;
+                    let uv = s.uv * repeat;
+                    let dx = s.uv_dx * repeat;
+                    let dy = s.uv_dy * repeat;
+                    let pores = sample_map(COLOR_MAP, material.base_color_map, uv, dx, dy, vec4<f32>(1.0)).rgb;
+                    let mean = sample_map(COLOR_MAP, material.base_color_map, uv, 9.0 * dx, 9.0 * dy, vec4<f32>(1.0)).rgb;
+                    let contrast = clamp((pores - mean) / (mean + 0.035), vec3<f32>(-0.53), vec3<f32>(0.53));
+                    g.color *= vec3<f32>(1.0) + (0.66 * weight) * contrast;
+                    let grain = tilt(sample_map(NORMAL_MAP, material.normal_map, uv, dx, dy, FLAT), material.normal_scale);
+                    g.normal = normalize(g.normal + (0.72 * weight) * (s.tangent * grain.x + s.bitangent * grain.y));
+                }
+            }
         } else if (material.flags & MATERIAL_SHOWN) != 0u { g.coat_roughness = 1.0 / 15.0; }
         if kind == CLEARCOAT {
             g.clearcoat = material.clearcoat;
