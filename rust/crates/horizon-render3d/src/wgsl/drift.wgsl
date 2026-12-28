@@ -47,9 +47,9 @@ fn meadow_color(place: vec2<f32>, covers: f32) -> vec3<f32> {
     return vec3<f32>(1.0) + vec3<f32>(0.58, 0.15, -0.22) * broad + vec3<f32>(0.52, 0.46, 0.28) * growth;
 }
 
-// Height and derivatives of a clump of blades. Differentiating the smooth
-// interpolation avoids reading a height map several times for a normal.
-fn meadow_tuft(p: vec2<f32>) -> vec3<f32> {
+// Height and derivatives of a patch. Differentiating the interpolation
+// gives the slope without reading a height map several times.
+fn patch_relief(p: vec2<f32>) -> vec3<f32> {
     let i = vec2<i32>(floor(p));
     let f = fract(p);
     let q = f * f * (3.0 - 2.0 * f);

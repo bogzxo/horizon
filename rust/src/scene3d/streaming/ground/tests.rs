@@ -96,6 +96,14 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     };
     let first = scatter(&tile);
     assert!(!first.is_empty());
+    for plant in &first {
+        let [_, _, soil, rock] = tile.shares(plant.transform.translation.xz()).unwrap();
+        if cover.rocks.contains(&plant.template) {
+            assert!(rock > 0.0);
+        } else {
+            assert!(soil <= 0.58 && rock <= 0.55);
+        }
+    }
     assert_eq!(first, scatter(&Tile::new(key, Detail::Trees, 0, &source)));
 }
 
