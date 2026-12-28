@@ -428,7 +428,7 @@ mod tests {
         fn load(&self, _: Node, kind: Detail) -> Cell {
             let place = Placement { template: 0, transform: Affine3::IDENTITY, tint: u32::MAX };
             let count = if kind == Detail::Trees { 193 } else { 2 };
-            Cell { plants: vec![place; count], terrain: vec![], trees: self.count(), bushes: 0 }
+            Cell { plants: vec![place; count], trees: self.count(), ..Cell::default() }
         }
     }
 
