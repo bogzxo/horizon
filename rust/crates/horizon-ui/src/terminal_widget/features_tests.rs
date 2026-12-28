@@ -136,8 +136,10 @@ fn a_command_over_several_rows_is_one_however_the_shell_wrote_it() {
         ("if (1) {\r\n>> 2 }".to_owned(), "if (1) {"),
         (format!("echo {}\r\n>> 2", "a".repeat(fits - 6)), &format!("echo {}", "a".repeat(fits - 6))),
     ] {
-        let (widget, _) = pane_with(&[(&typed, "there\r\n", Some(0))]);
-        assert_eq!(widget.command_of(&widget.blocks()[0]), wanted);
+        for wrote in ["there\r\n", ""] {
+            let (widget, _) = pane_with(&[(&typed, wrote, Some(0))]);
+            assert_eq!(widget.command_of(&widget.blocks()[0]), wanted, "it wrote {wrote:?}");
+        }
     }
 }
 

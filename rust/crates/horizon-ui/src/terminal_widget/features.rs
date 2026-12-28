@@ -474,7 +474,8 @@ impl TerminalWidget {
         let total = self.source.scrollback_len() + self.source.rows();
         let last = match block.output_row {
             Some(output) => output.saturating_sub(1),
-            None => block.end_row.min(block.input_row),
+            // It wrote nothing, or nobody said where that begins.
+            None => block.end_row,
         };
         let mut text = String::new();
         for row in block.input_row..=last {
