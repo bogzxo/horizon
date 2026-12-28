@@ -3476,6 +3476,9 @@ impl<S: Scene> Host<S> {
             happened.pages_missing = stats.pages_missing;
             happened.shadows_waiting = stats.shadows_waiting;
             happened.triangles = stats.triangles;
+            happened.overflow = stats.overflow;
+            happened.clusters = stats.clusters_hardware + stats.clusters_software;
+            happened.brick_triangles = stats.triangles_of_cubes;
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
             self.frame_log.note_passes(&stats.gpu_ms);
