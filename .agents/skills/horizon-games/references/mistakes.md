@@ -10,7 +10,7 @@ Those of the language itself are in `references/mistakes.md` of the skill `hidl`
 | `spawn(prefabs.ball, at: p); world.query(ball)` | The new entity isn't in the list | `await 1fr;` before the query. `spawn` returns nothing |
 | `me.body.velocity = …` in `on ready` of a spawned body | The velocity is lost | `await 1fr;` first |
 | `scene.B.fuse.light()` where `light` starts an `async func`, and then `destroy(me)` | The function belongs to the caller and ends with it | `light` sets a `bool`, and `once this.is_lit { this.burn(); }` in the `on fixed_tick` of `B` starts it |
-| `scene.Hero` after `destroy(scene.Hero)` | V004 at run time | Keep `let hero = scene.Hero;` and ask `hero.enabled` |
+| `scene.Hero.hero.coins` after `destroy(scene.Hero)` | An error at run time, as `scene.Hero` is `null` | `scene.Hero?.hero.coins ?? 0`, or `if scene.Hero != null { … }` |
 | An `OmniLight3D` with `cast_shadows: true` inside a glowing sphere | The sphere shadows its own lamp, and it lights almost nothing | The light 20 cm below the bulb |
 | `layer: world` only at the entity, rays with `layer: world` | A collider or a block without a `layer` of its own is on the first of the `layers` of `project.hor`, whatever its entity says | A `Collider3D` with its own `layer`, and `collision: false` for the block |
 | `save("score", 3)` in a run without a window | Nothing is kept | Test the values, not the file |

@@ -163,8 +163,8 @@ Only behaviours and scene tests know `me`, `nodes`, `scene`, `world`, `prefabs` 
 `func hurt(who: Entity, by: int)`. `destroy`, `change_scene(scenes.Main)`, `tween`, `play_sound`, `save`, `load`, `physics3d`, `weather`
 and `environment` work everywhere.
 
-A destroyed entity in a variable has `enabled` false and ignores changes. Its name is gone: `scene.Hero` is then an error at run time,
-so keep `let hero = scene.Hero;` from `on ready` and ask `hero.enabled`.
+A destroyed entity in a variable has `enabled` false and ignores changes. `scene.Hero` is then `null`:
+ask `if scene.Hero != null { … }`, or write `scene.Hero?.hero.coins ?? 0`.
 
 Write the enum's name in a comparison with a value of another behaviour: `scene.Game.night.phase == Phase.caught`. `this.phase == caught` is
 enough for one's own.
