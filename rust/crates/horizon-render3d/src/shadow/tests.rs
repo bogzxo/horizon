@@ -8,9 +8,9 @@ fn streamed_shadow_limits_leave_cuts_and_other_worlds_alone() {
     let base = [256, 12_000];
     let caps = [24, 1_200];
     assert_eq!(page_limits(base, caps, true, false), (caps, true));
-    assert_eq!(page_limits([8, 0], caps, true, false), ([8, 1_200], true));
-    assert_eq!(page_limits(base, [0, 900], true, false), ([256, 900], true));
-    assert_eq!(page_limits(base, [0, 0], true, false), (base, false));
+    assert_eq!(page_limits([8, 0], caps, true, false), (caps, true));
+    assert_eq!(page_limits(base, [0, 900], true, false), ([u32::MAX, 900], true));
+    assert_eq!(page_limits(base, [0, 0], true, false), ([u32::MAX; 2], false));
     assert_eq!(page_limits(base, caps, true, true), ([u32::MAX; 2], false));
     assert_eq!(page_limits(base, caps, false, false), (base, false));
 }

@@ -44,7 +44,7 @@ struct Shadows {
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     near_at: vec2<u32>,               // the first group of cs_mark_near
     moving_coarser: f32,              // levels that lamps on their way are drawn coarser
-    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed with preset limits
+    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed without a cap
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
