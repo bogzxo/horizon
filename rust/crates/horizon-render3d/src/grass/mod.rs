@@ -277,6 +277,8 @@ pub struct GrassField {
     /// Samples in a row, and rows.
     pub size: [u32; 2],
     /// See [`GrassField::sample`] and [`GrassField::shorter`]. A new `Arc` is uploaded, and the same one is not looked at again.
+    /// Terrain grids without a material table can append one diagonal bit per
+    /// sample, packed in rows of 32 bits across the full array.
     pub samples: Arc<[u32]>,
     /// For each sample which of `earths` lies there, or [`NO_EARTH`]. Empty if nobody knows it of any.
     pub under: Arc<[u8]>,
@@ -653,7 +655,10 @@ impl GpuField {
                 if field.patch_size > 0.0 { 1.0 / field.patch_size.max(0.5) } else { 0.0 },
                 field.patch_height.clamp(0.0, 0.95),
                 field.patch_color.clamp(0.0, 1.0),
-                0.0,
+                {
+                    let n = field.size[0] as usize * field.size[1] as usize;
+                    if field.under.is_empty() && field.samples.len() == n + n.div_ceil(32) { 1.0 } else { 0.0 }
+                },
             ],
         }
     }

@@ -102,8 +102,27 @@ fn ground(place: vec2<f32>) -> Ground {
     let f = at - vec2<f32>(cell);
     let a = sample_at(cell); let b = sample_at(cell + vec2<i32>(1, 0));
     let c = sample_at(cell + vec2<i32>(0, 1)); let d = sample_at(cell + vec2<i32>(1, 1));
-    let s = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-    let slope = vec2<f32>(mix(b.x - a.x, d.x - c.x, f.y), mix(c.x - a.x, d.x - b.x, f.x)) / field.spacing;
+    var s = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    var slope = vec2<f32>(mix(b.x - a.x, d.x - c.x, f.y), mix(c.x - a.x, d.x - b.x, f.x)) / field.spacing;
+    // A streamed field shares the terrain diagonal even if height quantization
+    // would select a different one. Density and blade length stay bilinear.
+    if field.patches.w > 0.0 {
+        let index = u32(cell.y) * field.size.x + u32(cell.x);
+        let mask = samples[field.size.x * field.size.y + (index >> 5u)];
+        let rising = (mask & (1u << (index & 31u))) != 0u;
+        var rise = vec2<f32>(b.x - a.x, c.x - a.x);
+        var base = a.x;
+        var offset = f;
+        if rising {
+            rise = select(vec2<f32>(d.x - c.x, c.x - a.x), vec2<f32>(b.x - a.x, d.x - b.x), f.x >= f.y);
+        } else if f.x + f.y > 1.0 {
+            rise = vec2<f32>(d.x - c.x, d.x - b.x);
+            base = d.x;
+            offset = f - 1.0;
+        }
+        s.x = base + dot(rise, offset);
+        slope = rise / field.spacing;
+    }
     let inner = inside(place);
     let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     // Between a sample at the foot of a wall and one on top of it the map only knows a steep slope, and nothing grows in the air.

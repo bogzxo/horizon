@@ -27,6 +27,8 @@ pub struct Patch {
 
 #[derive(Clone, Deserialize)]
 pub struct Biome {
+    #[serde(default)]
+    pub cover: ground::Cover,
     pub names: Vec<String>,
     pub seed: u32,
     pub side: i32,
@@ -57,6 +59,7 @@ impl Biome {
             || members == 0
             || !self.trees.is_multiple_of(members as u64)
             || self.patches.is_empty()
+            || !self.cover.valid(n)
             || self.terrain >= n
             || self.shrub.is_some_and(|k| k >= n)
             || self.patches.iter().any(|p| p.template >= n)
@@ -65,6 +68,7 @@ impl Biome {
             return Err("invalid terrain or plant templates");
         }
         Ok(Streaming3D {
+            active: Default::default(),
             names: self.names.clone(),
             source: Arc::new(Terrain { biome: self, prefix: OnceLock::new(), shrubs: OnceLock::new() }),
         })

@@ -1,13 +1,19 @@
 //! Apply changes to instance ranges without rebuilding the list of instances.
 use super::*;
+use crate::render3d::{nanite::NaniteMesh, water::Water};
 use crate::scene3d::streaming::Change;
+use crate::scene3d::streaming::ground::{ActiveGround, Tile};
 use crate::scene3d::streaming::{CELL, Cell, Detail, Loader, Node, Placement, Streaming3D, View};
 use glam::Vec2;
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 struct Prepared {
+    tile: Option<Arc<Tile>>,
+    mesh: Option<Arc<NaniteMesh>>,
+    waters: Vec<Arc<Water>>,
     trees: u64,
     bushes: u64,
     triangles: u64,
@@ -16,7 +22,7 @@ struct Prepared {
 
 fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     let mut triangles = 0;
-    let instances = cell
+    let mut instances: Vec<_> = cell
         .terrain
         .into_iter()
         .chain(cell.plants)
@@ -26,7 +32,14 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
             instance(template, p)
         })
         .collect();
-    Prepared { trees: cell.trees, bushes: cell.bushes, triangles, instances }
+    let mesh = cell.tile.as_ref().map(|tile| {
+        let mesh = tile.cook().expect("valid finite streamed terrain");
+        triangles += mesh.header.source_triangles;
+        let place = Placement { template: tile.template, transform: Affine3::IDENTITY, tint: u32::MAX };
+        instances.push(instance(templates[tile.template].0, place));
+        mesh
+    });
+    Prepared { tile: cell.tile, mesh, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
 }
 
 struct Upload {
@@ -36,6 +49,10 @@ struct Upload {
 }
 
 struct Loaded {
+    tile: Option<Arc<Tile>>,
+    mesh: Option<MeshHandle>,
+    waters: Vec<Arc<Water>>,
+    mesh_bytes: usize,
     groups: Vec<u32>,
     slots: Vec<u32>,
     kind: Detail,
@@ -57,6 +74,9 @@ impl Loaded {
         for i in 0..self.count {
             let at = if self.groups.is_empty() { self.slots[i] as usize } else { self.groups[i / 64] as usize + i % 64 };
             let mut instance = renderer.instances[at];
+            if incoming {
+                instance.flags |= INSTANCE_VISIBLE;
+            }
             let masked = if instance.user & 0xffff0000 == 0x53540000 {
                 instance.user & 512 != 0
             } else {
@@ -77,6 +97,10 @@ impl Loaded {
 }
 
 pub(super) struct Resident {
+    active: ActiveGround,
+    grass: BTreeMap<Node, Arc<Tile>>,
+    waters: Vec<(Arc<Water>, usize)>,
+    mesh_bytes: usize,
     loader: Option<Loader<Prepared>>,
     pending: VecDeque<Change<Prepared>>,
     current: Option<Upload>,
@@ -98,6 +122,12 @@ pub(super) struct Resident {
 }
 
 impl Resident {
+    pub(super) fn grass(&self) -> impl Iterator<Item = GrassField> + '_ {
+        self.grass.values().filter_map(|tile| tile.grass.clone())
+    }
+    pub(super) fn waters(&self) -> impl Iterator<Item = Water> + '_ {
+        self.waters.iter().map(|(water, _)| water.as_ref().clone())
+    }
     pub fn loading(&self) -> bool {
         self.count.iter().sum::<u64>() != self.world || self.bushes.iter().sum::<u64>() != self.world_bushes
     }
@@ -105,10 +135,14 @@ impl Resident {
     fn new(config: &Streaming3D) -> Self {
         let log = std::env::var_os("HORIZON_STREAM_LOG").and_then(|file| {
             let mut out = BufWriter::new(std::fs::File::create(file).ok()?);
-            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations").ok()?;
+            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations,terrain_page_bytes,grass_cells,water_bodies,pending_changes,staged_cells").ok()?;
             Some(out)
         });
         Self {
+            active: config.active.clone(),
+            grass: BTreeMap::new(),
+            waters: vec![],
+            mesh_bytes: 0,
             loader: None,
             pending: VecDeque::new(),
             current: None,
@@ -160,6 +194,14 @@ impl Resident {
         let old = self.cells.remove(&key).expect("a node is retired once");
         self.count[old.kind as usize] -= old.trees;
         self.bushes[old.kind as usize] -= old.bushes;
+        self.grass.remove(&key);
+        for water in &old.waters {
+            if let Some((_, count)) = self.waters.iter_mut().find(|(w, _)| Arc::ptr_eq(w, water)) {
+                *count -= 1;
+            }
+        }
+        self.waters.retain(|(_, count)| *count != 0);
+        self.mesh_bytes -= old.mesh_bytes;
         self.instances -= old.count;
         self.triangles -= old.triangles;
         old
@@ -170,7 +212,9 @@ impl Resident {
             if Instant::now() >= deadline {
                 break;
             }
-            let Some(mut fade) = self.fading.pop_front() else { break };
+            let Some(mut fade) = self.fading.pop_front() else {
+                break;
+            };
 
             fade.age += 1;
             for (key, generation) in &fade.incoming {
@@ -194,6 +238,9 @@ impl Resident {
     }
 
     fn release(renderer: &mut Extractor3D, old: Loaded) {
+        if let Some(mesh) = old.mesh {
+            renderer.meshes.release_streamed(mesh);
+        }
         renderer.give_back(old.groups);
         for i in old.slots {
             renderer.write(i as usize, GpuInstance::zeroed());
@@ -206,21 +253,40 @@ impl Resident {
         while Instant::now() < deadline {
             if self.current.is_none() {
                 if self.pending.is_empty() {
-                    let Some(loader) = &mut self.loader else { break };
-                    let Ok(batch) = loader.ready.get_mut().unwrap().try_recv() else { break };
+                    let Some(loader) = &mut self.loader else {
+                        break;
+                    };
+                    let Ok(batch) = loader.ready.get_mut().unwrap().try_recv() else {
+                        break;
+                    };
                     self.pending = batch.into();
                 }
-                let Some(change) = self.pending.pop_front() else { break };
+                let Some(change) = self.pending.pop_front() else {
+                    break;
+                };
                 self.current = Some(Upload { change, staged: vec![], done: 0 });
             }
             let upload = self.current.as_mut().unwrap();
-            if let Some((key, kind, cell)) = upload.change.add.last() {
+            if let Some((key, kind, cell)) = upload.change.add.last_mut() {
                 let count = cell.instances.len();
                 if upload.done == 0 {
+                    let mesh = if let Some(asset) = &cell.mesh {
+                        let Some(handle) = renderer.meshes.streamed(asset.clone()) else {
+                            break;
+                        };
+                        cell.instances.last_mut().unwrap().mesh = handle.0;
+                        Some(handle)
+                    } else {
+                        None
+                    };
                     self.generation += 1;
                     upload.staged.push((
                         *key,
                         Loaded {
+                            tile: cell.tile.take(),
+                            mesh,
+                            waters: std::mem::take(&mut cell.waters),
+                            mesh_bytes: cell.mesh.as_ref().map_or(0, |m| m.page_data.len() * 4),
                             groups: vec![],
                             slots: vec![],
                             kind: *kind,
@@ -249,7 +315,8 @@ impl Resident {
                     } else {
                         first + offset
                     };
-                    renderer.write(slot, gpu);
+                    // A partial upload must never expose a trunk before its ground.
+                    renderer.write(slot, GpuInstance { flags: gpu.flags & !INSTANCE_VISIBLE, ..gpu });
                 }
                 upload.done = stop;
                 if stop == count {
@@ -261,6 +328,14 @@ impl Resident {
             let upload = self.current.take().unwrap();
             let mut fade = Fade { incoming: vec![], outgoing: vec![], age: 1 };
             let blend = !upload.change.remove.is_empty() && upload.staged.len() <= 4 && upload.change.remove.len() <= 4;
+            self.active.replace(
+                &upload.change.remove,
+                upload.staged.iter().filter_map(|(_, entry)| {
+                    let tile = entry.tile.as_ref()?;
+                    let owner = renderer.slots[self.templates[tile.template]].as_ref()?.component.owner;
+                    Some((owner, tile.clone()))
+                }),
+            );
             for key in upload.change.remove {
                 let old = self.remove(key);
                 if blend {
@@ -275,6 +350,22 @@ impl Resident {
                     entry.fade(renderer, 1, true);
                     fade.incoming.push((key, entry.generation));
                 }
+                if !blend {
+                    entry.fade(renderer, 6, true);
+                }
+                if let Some(tile) = &entry.tile
+                    && tile.grass.is_some()
+                {
+                    self.grass.insert(key, tile.clone());
+                }
+                for water in &entry.waters {
+                    if let Some((_, count)) = self.waters.iter_mut().find(|(w, _)| Arc::ptr_eq(w, water)) {
+                        *count += 1;
+                    } else {
+                        self.waters.push((water.clone(), 1));
+                    }
+                }
+                self.mesh_bytes += entry.mesh_bytes;
                 self.count[entry.kind as usize] += entry.trees;
                 self.bushes[entry.kind as usize] += entry.bushes;
                 self.instances += entry.count;
@@ -383,7 +474,7 @@ impl Extractor3D {
         if let Some(log) = &mut r.log {
             let _ = writeln!(
                 log,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 self.walks,
                 p.x,
                 p.y,
@@ -402,7 +493,12 @@ impl Extractor3D {
                 r.world_bushes,
                 r.bushes[0] + r.bushes[1],
                 r.bushes[2],
-                r.integrated
+                r.integrated,
+                r.mesh_bytes,
+                r.grass.len(),
+                r.waters.len(),
+                r.pending.len(),
+                r.current.as_ref().map_or(0, |u| u.staged.len())
             );
         }
         let result = own.map(|(id, now)| (id, r.camera.unwrap_or(now)));
@@ -434,7 +530,7 @@ mod tests {
 
     #[test]
     fn crossing_an_edge_a_hundred_times_reuses_slots_after_fade() {
-        let config = Streaming3D { names: vec!["mesh".into()], source: Arc::new(Example) };
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
         let mut r = Resident::new(&config);
         let mut renderer = Extractor3D::default();
         let template = renderer.another();

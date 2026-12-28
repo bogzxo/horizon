@@ -1,5 +1,11 @@
 //! Seeded relief and vegetation in world coordinates. Changing the extent only adds cells.
+mod active;
+mod cover;
 mod mesh;
+mod tile;
+pub use active::ActiveGround;
+pub use cover::Cover;
+pub use tile::Tile;
 
 use super::plants::noise;
 use glam::Vec2;
@@ -24,10 +30,7 @@ struct Hillside {
 
 impl Land {
     pub fn new(_side: i32, seed: u32) -> Self {
-        Self {
-            seed,
-            phase: noise(Vec2::ZERO, 1.0, seed ^ 141),
-        }
+        Self { seed, phase: noise(Vec2::ZERO, 1.0, seed ^ 141) }
     }
 
     // Bend a succession of divides along strike. The broad valley floor rises
@@ -48,12 +51,7 @@ impl Land {
         // Analytic cross-strike slope keeps the population pass to one sample per site.
         let grade = uplift * 6.0 * r * (1.0 - r) / 896.0;
         let wetness = (0.65 - 0.48 * r + 0.56 * (noise(p, 356.0, s ^ 53) - 0.5)).clamp(0.0, 1.0);
-        Hillside {
-            elevation,
-            grade,
-            wetness,
-            fold,
-        }
+        Hillside { elevation, grade, wetness, fold }
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
@@ -81,8 +79,7 @@ impl Land {
             + noise(p, 85.0, s ^ 72) * 0.26
             + noise(h.fold, 31.0, s ^ 74) * 0.14
             + noise(p, 12.0, s ^ 75) * 0.07;
-        let shelter = 0.15 * (h.wetness - 0.4) + 0.09 * smooth(0.12, 0.34, h.grade)
-            - 0.11 * smooth(195.0, 335.0, h.elevation);
+        let shelter = 0.15 * (h.wetness - 0.4) + 0.09 * smooth(0.12, 0.34, h.grade) - 0.11 * smooth(195.0, 335.0, h.elevation);
         // Leave occasional isolated trees in meadows. The continuous transition
         // provides a band of intermediate densities for shrubs along the edge.
         0.004 + 0.996 * smooth(0.36, 0.57, opening + shelter)
@@ -90,9 +87,7 @@ impl Land {
 
     pub fn biome(&self, p: Vec2) -> f32 {
         let h = self.hillside(p);
-        (0.57 * noise(p, 378.0, self.seed ^ 13)
-            + 0.24 * noise(h.fold, 93.0, self.seed ^ 9)
-            + 0.33 * smooth(-60.0, 235.0, h.elevation)
+        (0.57 * noise(p, 378.0, self.seed ^ 13) + 0.24 * noise(h.fold, 93.0, self.seed ^ 9) + 0.33 * smooth(-60.0, 235.0, h.elevation)
             - 0.14 * h.wetness)
             .clamp(0.0, 1.0)
     }

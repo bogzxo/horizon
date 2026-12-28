@@ -21,6 +21,7 @@ const MARGIN: f32 = 32.0;
 /// Optional world resource. Mesh names refer to the scene's static mesh templates.
 /// A source can read cooked sections from disk instead of generating them.
 pub struct Streaming3D {
+    pub active: ground::ActiveGround,
     pub names: Vec<String>,
     pub source: Arc<dyn CellSource>,
 }
@@ -49,6 +50,7 @@ pub struct Placement {
 
 #[derive(Debug, Default)]
 pub struct Cell {
+    pub tile: Option<Arc<ground::Tile>>,
     pub waters: Vec<Arc<crate::render3d::water::Water>>,
     pub terrain: Vec<Placement>,
     pub plants: Vec<Placement>,

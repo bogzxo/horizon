@@ -790,6 +790,12 @@ impl Extractor3D {
         self.rain_falls(world, &wind, camera, cut, roofs);
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(cells) = &self.cells {
+            let scene_waters = self.waters.out.len();
+            self.waters.out.extend(cells.waters());
+            self.waters.move_on |= self.waters.out.len() != scene_waters;
+        }
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         self.falls.look(self.waters.falls(), camera, self.time, cut, &mut self.flows.out);
         self.dust.fly(world, self.time, &mut self.flows.out);
@@ -830,6 +836,8 @@ impl Extractor3D {
                     Some(GrassField { earths: earths.clone(), ..grown.of(field.owner)?.clone() })
                 }));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(cells) = &self.cells { out.grass.extend(cells.grass()); }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
             out.sharper.extend(self.textures.sharper());

@@ -6,6 +6,7 @@ fn example(trees: u64, side: i32) -> Streaming3D {
 
 fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
     Biome {
+        cover: Default::default(),
         names: vec!["terrain".into(), "tree".into(), "stand".into(), "canopy".into()],
         seed: 73,
         side,
