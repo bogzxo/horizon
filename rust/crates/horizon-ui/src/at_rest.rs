@@ -120,7 +120,8 @@ mod tests {
             Vec2::splat(20.)
         }
         fn paint(&self, ctx: &mut Paint<'_>) {
-            ctx.canvas.fill_rect(Rect::new(0., 0., self.width, 9.), Color::WHITE);
+            // At its own place, because what lies outside of a control is left out.
+            ctx.canvas.fill_rect(Rect::new(ctx.bounds.x, ctx.bounds.y, self.width, 9.), Color::WHITE);
         }
         fn tick(&mut self, ctx: &mut EventCtx, _: f32) {
             self.width += 1.;
