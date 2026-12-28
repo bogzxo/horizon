@@ -1,14 +1,15 @@
 //! Streaming static geometry. The source owns the world index. Only the worker expands it into placements.
 //! A tile retains its parent until one change can replace it with all four children.
 use glam::{Affine3, Mat3, Vec2, Vec3};
+use rayon::prelude::*;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
 mod drainage;
 pub mod ground;
-mod water;
 mod plants;
+mod water;
 mod world;
 pub use world::{Site, World};
 #[cfg(test)]
@@ -189,7 +190,7 @@ pub(super) struct Loader<T> {
 }
 
 impl<T: Send + 'static> Loader<T> {
-    pub fn start(source: Arc<dyn CellSource>, prepare: impl Fn(Cell) -> T + Send + 'static) -> Self {
+    pub fn start(source: Arc<dyn CellSource>, prepare: impl Fn(Cell) -> T + Send + Sync + 'static) -> Self {
         let (wake, requests) = mpsc::sync_channel(1);
         let request = Arc::new(Mutex::new(None));
         let latest = Arc::clone(&request);
@@ -197,37 +198,39 @@ impl<T: Send + 'static> Loader<T> {
         std::thread::Builder::new()
             .name("world streaming".into())
             .spawn(move || {
+                let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).clamp(1, 4));
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).thread_name(|i| format!("world cell {i}")).build().ok();
                 let roots = source.roots();
                 let mut active = Cut::new();
                 while requests.recv().is_ok() {
                     let Some(view) = latest.lock().unwrap().take() else { continue };
                     let first = active.is_empty();
-                    let mut batch = Vec::new();
-                    let mut size = 0;
-                    for change in plan(&roots, view, &active) {
-                        let mut loaded = Change { remove: change.remove, add: vec![] };
-                        for key in &loaded.remove {
-                            active.remove(key);
-                        }
-                        for (key, detail) in change.add {
-                            let data = source.load(key, detail);
-                            size += data.plants.len() + data.terrain.len();
-                            active.insert(key, detail);
-                            loaded.add.push((key, detail, prepare(data)));
-                        }
-                        batch.push(loaded);
-                        if size >= 768 || batch.len() == 64 {
-                            if send.send(std::mem::take(&mut batch)).is_err() {
-                                return;
+                    let changes = plan(&roots, view, &active);
+                    // Indexed parallel collection preserves request order. No locks or channel sends
+                    // occur inside worker jobs, even while a new camera request is pending.
+                    for group in changes.chunks(workers * 2) {
+                        let make = |change: &Plan| Change {
+                            remove: change.remove.clone(),
+                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load(key, detail)))).collect(),
+                        };
+                        let batch: Vec<_> = match &pool {
+                            Some(pool) => pool.install(|| group.par_iter().map(make).collect()),
+                            None => group.iter().map(make).collect(),
+                        };
+                        for change in &batch {
+                            for key in &change.remove {
+                                active.remove(key);
                             }
-                            size = 0;
-                            if !first && latest.lock().unwrap().is_some() {
-                                break;
+                            for (key, detail, _) in &change.add {
+                                active.insert(*key, *detail);
                             }
                         }
-                    }
-                    if !batch.is_empty() && send.send(batch).is_err() {
-                        return;
+                        if send.send(batch).is_err() {
+                            return;
+                        }
+                        if !first && latest.lock().unwrap().is_some() {
+                            break;
+                        }
                     }
                 }
             })

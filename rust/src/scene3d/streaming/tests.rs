@@ -32,13 +32,13 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
     let groups = config.source.load(key, Detail::Groups);
     assert_eq!(first.plants.len() as u64, first.trees);
     assert_eq!(first.plants.len(), groups.plants.len() * 10);
-    assert!(first.terrain.len() >= groups.terrain.len());
+    assert!(first.tile.is_some() && groups.tile.is_some());
     drop(groups);
     let again = config.source.load(key, Detail::Trees);
     assert_eq!(first.plants, again.plants);
-    assert_eq!(first.terrain, again.terrain);
+    assert_eq!(first.tile, again.tile);
     assert_eq!(first.trees, again.trees);
-    let world=World::new(12,73);
+    let world = World::new(12, 73);
     for tree in first.plants {
         let p = tree.transform.translation;
         let (height, _) = world.surface(Vec2::new(p.x, p.z), Detail::Trees);
@@ -49,6 +49,7 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
 #[test]
 fn every_placement_is_counted_once() {
     let config = population(500_000, 24, 5_000);
+    let world = World::new(24, 73);
     let mut bushes = 0;
     let mut members = 0;
     for z in -12..12 {
@@ -56,6 +57,15 @@ fn every_placement_is_counted_once() {
             let key = Node { x, z, level: 0 };
             let distant = config.source.load(key, Detail::Canopy);
             let detailed = config.source.load(key, Detail::Trees);
+            for plant in &detailed.plants {
+                let p = plant.transform.translation;
+                let xz = Vec2::new(p.x, p.z);
+                let site = world.sample(xz);
+                assert!(site.water.is_none(), "submerged plant at {xz:?}");
+                if let Some((y, _)) = detailed.tile.as_ref().unwrap().part.surface_at(xz) {
+                    assert!((y - p.y).abs() < 0.0002);
+                }
+            }
             let shrubs = detailed.plants.iter().filter(|p| p.template == 3).count() as u64;
             assert_eq!(shrubs, distant.bushes);
             assert_eq!(distant.trees + distant.bushes, detailed.plants.len() as u64);
