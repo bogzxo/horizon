@@ -17,7 +17,7 @@ mod world;
 pub use world::{Site, World};
 #[cfg(test)]
 mod tests;
-pub use plants::{Biome, CrownProfile, Member, PlantGroup, Shrub};
+pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
 
 pub(super) const CELL: f32 = 128.0;
 const MARGIN: f32 = 32.0;
