@@ -5,9 +5,9 @@ use std::rc::Rc;
 use horizon_graphics::Font;
 
 use crate::Widget;
-use crate::controls::{RowButton, RowFace, ShareBar, TextArea, TextBox, Tool, Toolbar};
+use crate::controls::{RowButton, RowFace, ShareBar, Slider, TextArea, TextBox, Tool, Toolbar};
 use crate::details::{Details, Page};
-use crate::lists::{Landing, LineBelow, LineList, LineSource};
+use crate::lists::{CardGrid, CardSource, Landing, LineBelow, LineList, LineSource};
 use crate::notices::NoticeCard;
 use crate::recalled::{Recall, Recalled};
 use crate::theme::{Theme, Tone};
@@ -152,6 +152,40 @@ impl Rows {
     }
 }
 
+/// Cards beside and below each other, or as the rows of a list.
+pub struct Cards {
+    pub(super) source: Rc<dyn CardSource>,
+    pub(super) chosen: Option<usize>,
+    pub(super) size: f32,
+    pub(super) empty: String,
+}
+
+impl Cards {
+    pub fn new(source: Rc<dyn CardSource>) -> Self {
+        Self { source, chosen: None, size: crate::lists::CardLayout::USUAL, empty: String::new() }
+    }
+
+    #[must_use]
+    pub const fn chosen(mut self, at: Option<usize>) -> Self {
+        self.chosen = at;
+        self
+    }
+
+    /// How large they are, from 0, where they are the rows of a list, to 1.
+    #[must_use]
+    pub const fn sized(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// What it says without a card.
+    #[must_use]
+    pub fn empty(mut self, says: impl Into<String>) -> Self {
+        self.empty = says.into();
+        self
+    }
+}
+
 /// A widget in a part.
 pub(super) enum Hosted {
     Field(Box<TextBox>, Recall),
@@ -160,6 +194,7 @@ pub(super) enum Hosted {
     Row(RowButton),
     Bar(Toolbar),
     List(Box<LineList>),
+    Cards(Box<CardGrid>),
     Details(Box<Details>),
     Notice(Box<NoticeCard>),
     Own(Box<dyn Widget>),
@@ -173,6 +208,7 @@ impl Hosted {
             Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &**list,
+            Self::Cards(cards) => &**cards,
             Self::Details(details) => &**details,
             Self::Notice(notice) => &**notice,
             Self::Own(own) => &**own,
@@ -186,6 +222,7 @@ impl Hosted {
             Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &mut **list,
+            Self::Cards(cards) => &mut **cards,
             Self::Details(details) => &mut **details,
             Self::Notice(notice) => &mut **notice,
             Self::Own(own) => &mut **own,
@@ -198,7 +235,7 @@ impl Hosted {
             Self::Area(..) => Spot::Area(part),
             Self::Row(_) => Spot::Row(part),
             Self::Bar(_) => Spot::Bar(part),
-            Self::List(_) => Spot::List(part),
+            Self::List(_) | Self::Cards(_) => Spot::List(part),
             Self::Notice(_) => Spot::Notice(part),
             Self::Details(_) | Self::Own(_) => Spot::Own(part),
         }
@@ -230,7 +267,13 @@ pub(super) enum Kind {
     Message(String, usize),
     Card(String),
     List,
+    Cards,
     Details,
+    /// What comes after it stands in the line of what is before it. It has the width that it takes by itself, or one between
+    /// these two.
+    Along(Option<[f32; 2]>),
+    /// A slider, with what it is for.
+    Slider(String),
     /// What comes after it stands at the right, and what is before it has at most so much of the width.
     Beside(f32),
     /// What was before it is a bar over the whole width.
@@ -533,6 +576,37 @@ impl Parts<'_> {
             list.show(rows.source, rows.chosen, rows.below);
             list.set_wrong(rows.wrong);
         }
+    }
+
+    /// Cards, which have the room that is left. [`Said::Chose`](super::Said::Chose) has another one that is chosen,
+    /// [`Said::Took`](super::Said::Took) one that was pressed twice or taken with Enter, and [`Said::Tool`](super::Said::Tool)
+    /// one whose badge was pressed. [`Said::Pointed`](super::Said::Pointed) says which one the pointer is on.
+    pub fn cards(&mut self, name: &'static str, cards: Cards) {
+        let part = self.put(name, Kind::Cards, || {
+            vec![Hosted::Cards(Box::new(CardGrid::new("")))]
+        });
+        if let Some(Hosted::Cards(grid)) = part.hosted.first_mut() {
+            grid.show(cards.source, cards.chosen, cards.size, cards.empty);
+        }
+    }
+
+    /// A value from 0 to 1, for a bar. `tip` is what it is for, and [`Said::Slid`](super::Said::Slid) has each other value.
+    pub fn slider(&mut self, name: &'static str, value: f32, tip: impl Into<String>) {
+        let part = self.put(name, Kind::Slider(tip.into()), || {
+            vec![Hosted::Own(Box::new(Slider::new(0.0, 1.0, value)))]
+        });
+        Self::change(part, |slider: &mut Slider| slider.value = value.clamp(0.0, 1.0));
+    }
+
+    /// The part after this one stands at the right of the one before it, in the same line, as wide as its buttons are.
+    pub fn along(&mut self) {
+        self.new.push(Part { name: "", kind: Kind::Along(None), hosted: Vec::new() });
+    }
+
+    /// The same for a part without a width of its own, such as a field, which has at least `least` and at most `most`. The last one
+    /// of a line is the first to get more than the least.
+    pub fn along_in(&mut self, least: f32, most: f32) {
+        self.new.push(Part { name: "", kind: Kind::Along(Some([least, most])), hosted: Vec::new() });
     }
 
     /// What there is to know about one thing, which has the room that is left and scrolls. [`Said::Details`](super::Said::Details)

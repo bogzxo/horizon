@@ -98,6 +98,10 @@ pub mod over_code;
 #[cfg(feature = "tool-controls")]
 pub mod overlay;
 #[cfg(feature = "tool-controls")]
+pub mod sprite_sheet;
+#[cfg(feature = "tool-controls")]
+pub mod time_lanes;
+#[cfg(feature = "tool-controls")]
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
 pub mod view;

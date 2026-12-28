@@ -91,6 +91,8 @@ mod tool_images;
 #[path = "gallery2d/tool_overlay.rs"]
 mod tool_overlay;
 #[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_dock.rs"]
+mod tool_dock;
 #[path = "gallery2d/tool_panes.rs"]
 mod tool_panes;
 #[cfg(feature = "tool-controls")]
@@ -563,6 +565,7 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::ToolOverlay => Box::new(tool_overlay::ToolOverlay::new()),
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolPanes => Box::new(tool_panes::ToolPanes::new()),
+        SceneKind::ToolDock => Box::new(tool_dock::ToolDock::new()),
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolRun => Box::new(tool_run::ToolRun::new()),
         #[cfg(feature = "nanite")]
@@ -578,6 +581,7 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         | SceneKind::ToolImages
         | SceneKind::ToolOverlay
         | SceneKind::ToolPanes
+        | SceneKind::ToolDock
         | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
             test.name,
             "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",

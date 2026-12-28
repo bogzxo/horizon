@@ -44,10 +44,11 @@ use horizon_input::{Key, Modifiers};
 
 pub use carry::Held;
 pub use host::View;
-pub use parts::{Area, Field, Parts, Rows, Side};
+pub use parts::{Area, Cards, Field, Parts, Rows, Side};
 
 use crate::details::DetailsEvent;
 use crate::lists::{Landing, LinePart, Taken};
+use crate::log_view::TerminalLink;
 use crate::menus::MenuEntries;
 use crate::notices::Pressed;
 use crate::{Action, EventCtx};
@@ -67,13 +68,19 @@ pub enum Said {
     Took(usize, Taken),
     /// The arrow or the point of a line was pressed, or its head.
     Switched(usize),
-    /// An icon of a line, counted from the left.
+    /// An icon of a line, counted from the left, or the badge of a card.
     Tool(usize, usize),
     /// The button at the end of a line, see [`Rows::offer`].
     Offered(usize),
     /// A text below the chosen line that leads somewhere, counted from the first text there. A button there is
     /// [`Self::Pressed`].
     Linked(usize),
+    /// The pointer is on another card, or on none.
+    Pointed(Option<usize>),
+    /// A slider has another value, from 0 to 1.
+    Slid(f32),
+    /// A file or an address in a log was pressed.
+    Leads(TerminalLink),
     /// Somebody types over a line, and this is the text so far. [`Rows::wrong`] says what is wrong with it.
     Writing(String),
     /// Something else was typed over a line.

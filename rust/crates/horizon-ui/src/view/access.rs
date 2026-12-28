@@ -68,7 +68,12 @@ impl Hosted {
                 let hint = std::mem::replace(&mut said.name, label.clone());
                 said.description = hint;
             }
-            Kind::List if said.name.is_empty() => {
+            Kind::Slider(tip) => {
+                let tip = crate::tip::Said::of(tip);
+                tip.name.clone_into(&mut said.name);
+                said.description = tip.rest();
+            }
+            Kind::List | Kind::Cards if said.name.is_empty() => {
                 let name = if title.is_empty() { part.name } else { title };
                 name.clone_into(&mut said.name);
             }

@@ -36,6 +36,8 @@ pub enum ToolShape {
     Opens,
     /// A name in the font of code that leads to what it names.
     Link,
+    /// The name of one of several pages of a panel, with a line below the one that is shown. It is as high as the bar has room.
+    Tab,
 }
 
 /// One button of a [`Toolbar`].
@@ -171,6 +173,15 @@ impl Tool {
         }
     }
 
+    /// The name of a page of a panel, of which `is_shown` says whether it is this one.
+    pub fn tab(id: impl Into<String>, name: impl Into<String>, is_shown: bool) -> Self {
+        Self {
+            shape: ToolShape::Tab,
+            is_chosen: is_shown,
+            ..Self::new(id, name)
+        }
+    }
+
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
@@ -270,6 +281,7 @@ impl Tool {
             ToolShape::Letters | ToolShape::Switch => Role::Switch,
             ToolShape::Opens => Role::ComboBox,
             ToolShape::Link => Role::Link,
+            ToolShape::Tab => Role::Tab,
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
@@ -337,6 +349,7 @@ impl Tool {
                 font.measure(&self.text, text::NAME).x.ceil() + space::GAP + control::SWITCH[0]
             }
             ToolShape::Link => CODE.measure(&self.text, text::SIDE).x.ceil() + space::GAP,
+            ToolShape::Tab => parts::tab_width(&self.text) + 2.0 * space::INNER,
         }
     }
 
@@ -367,6 +380,15 @@ impl Tool {
                     ctx.canvas.fill_rect(line, t.link());
                 }
                 return;
+            }
+            ToolShape::Tab => {
+                let name = Rect::new(
+                    place.x + space::INNER,
+                    place.y,
+                    (place.width - 2.0 * space::INNER).max(0.0),
+                    place.height,
+                );
+                return parts::tab(ctx.canvas, ctx.font, t, name, &self.text, self.is_chosen, true, state);
             }
             ToolShape::Words => {
                 return parts::word_in_middle(
@@ -507,6 +529,8 @@ impl Toolbar {
         }
         let mut places = Vec::with_capacity(self.tools.len());
         let (mut x, mut y, mut widest) = (room, room, 0.0_f32);
+        let high = self.high();
+        let lower = (high - height::BUTTON) * 0.5;
         for (index, tool) in self.tools.iter().enumerate() {
             let wide = tool.width(font);
             let gap = match (x > room, tool.begins_group) {
@@ -514,6 +538,7 @@ impl Toolbar {
                 (true, _) if tool.is_joined => line::THIN,
                 (true, true) => space::EDGE,
                 (true, false) if self.goes_on(index) => 0.0,
+                (true, false) if tool.shape == ToolShape::Tab => space::HAIR,
                 (true, false) if self.is_choice(index) || self.is_choice(index - 1) => space::INNER,
                 (true, false) if tool.has_ground() && self.tools[index - 1].has_ground() => {
                     space::NEAR
@@ -526,11 +551,14 @@ impl Toolbar {
                 } else {
                     space::HAIR
                 };
-                (x, y) = (room, y + height::BUTTON + below);
+                (x, y) = (room, y + high + below);
             } else {
                 x += gap;
             }
-            places.push(Rect::new(x, y, wide, height::BUTTON));
+            places.push(match tool.shape {
+                ToolShape::Tab => Rect::new(x, y, wide, high),
+                _ => Rect::new(x, y + lower, wide, height::BUTTON),
+            });
             x += wide;
             widest = widest.max(x);
         }
@@ -543,7 +571,16 @@ impl Toolbar {
             }
             widest += by;
         }
-        (places, Vec2::new(widest + room, y + height::BUTTON + room))
+        (places, Vec2::new(widest + room, y + high + room))
+    }
+
+    /// How high one row of it is. The names of pages reach from the upper to the lower edge of the bar that they are in.
+    fn high(&self) -> f32 {
+        if self.has_tabs() { height::HEAD } else { height::BUTTON }
+    }
+
+    pub(crate) fn has_tabs(&self) -> bool {
+        self.tools.iter().any(|tool| tool.shape == ToolShape::Tab)
     }
 
     /// The same in one row, from the right, where the first one takes what is left.

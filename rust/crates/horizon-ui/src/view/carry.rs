@@ -1,4 +1,4 @@
-//! Lines of a list that go with the pointer and land on another one.
+//! Lines of a list that go with the pointer and land on another one, and cards that go out of the view.
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -84,10 +84,14 @@ impl<M: ViewModel> View<M> {
         if button != MouseButton::Left || mods.shift || mods.primary() {
             return None;
         }
-        let (Spot::List(name), area) = self.under(bounds, point)? else {
+        let (spot @ Spot::List(name), area) = self.under(bounds, point)? else {
             return None;
         };
-        let from = self.list(name)?.line_to_carry(area, point)?;
+        let from = match self.hosted(spot)? {
+            Hosted::List(list) => list.line_to_carry(area, point)?,
+            Hosted::Cards(cards) => cards.card_at(area, point)?,
+            _ => return None,
+        };
         self.model.carries(name, from)?;
         Some(Carry {
             list: name,
@@ -137,6 +141,9 @@ impl<M: ViewModel> View<M> {
         (carry.at, carry.keys) = (point, event.modifiers);
         if !carry.is_lifted && point.distance(carry.press) >= LIFTS {
             carry.is_lifted = true;
+            if let Some(Hosted::Cards(cards)) = self.hosted_mut(Spot::List(carry.list)) {
+                cards.let_be();
+            }
             self.hear(ctx, carry.list, Said::Lifted(carry.from));
             self.settle();
         }
