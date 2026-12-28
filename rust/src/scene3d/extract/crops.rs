@@ -427,7 +427,7 @@ impl Extractor3D {
     }
 
     /// Places for a whole group that the renderer asks at once, so that its plants are neighbours.
-    fn group(&mut self) -> u32 {
+    pub(super) fn group(&mut self) -> u32 {
         if let Some(group) = self.free_groups.pop() {
             return group;
         }
@@ -442,7 +442,7 @@ impl Extractor3D {
         first
     }
 
-    fn give_back(&mut self, groups: Vec<u32>) {
+    pub(super) fn give_back(&mut self, groups: Vec<u32>) {
         for group in groups {
             for at in group as usize..group as usize + GROUP {
                 self.write(at, GpuInstance::zeroed());

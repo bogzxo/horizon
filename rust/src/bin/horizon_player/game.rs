@@ -430,6 +430,21 @@ impl Scene2DApp for Player {
             ctx.commands.set_title(self.title.clone());
         }
         ctx.world.resources.insert(self.assets.clone());
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if let Some(path) = std::env::var_os("HORIZON_STREAMING") {
+            let read = || -> Result<_, Box<dyn Error>> {
+                let bytes = std::fs::read(path)?;
+                let biome: horizon::scene3d::streaming::Biome = serde_json::from_slice(&bytes)?;
+                Ok(biome.streaming()?)
+            };
+            match read() {
+                Ok(streaming) => { ctx.world.resources.insert(streaming); }
+                Err(error) => {
+                    *self.result.borrow_mut() = Err(format!("Streaming input failed: {error}"));
+                    return ctx.commands.exit();
+                }
+            }
+        }
         #[cfg(feature = "scripting")]
         if self.way.followed {
             ctx.commands.set_tick_rate(self.way.config.physics_hz);

@@ -51,6 +51,8 @@ use visits::{Passed, Visits, is_listed, put};
 mod bones;
 mod breaking;
 mod crops;
+#[cfg(not(target_arch = "wasm32"))]
+mod streaming;
 mod falls;
 mod flash;
 mod particles;
@@ -275,6 +277,8 @@ const FACES_BEHIND_A_COVER: u32 = 64;
 /// need no call.
 #[derive(Default)]
 pub struct Extractor3D {
+    #[cfg(not(target_arch = "wasm32"))]
+    cells: Option<Box<streaming::Resident>>,
     ring: Ring,
     link: Arc<Link>,
     meshes: MeshTable,
@@ -430,6 +434,8 @@ impl Extractor3D {
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.cells.as_ref().is_some_and(|r| r.loading()) { return true; }
         self.is_loading_models() || self.textures.is_loading()
     }
 
@@ -758,6 +764,8 @@ impl Extractor3D {
         }
 
         let own = self.own_camera(world, interpolation);
+        #[cfg(not(target_arch = "wasm32"))]
+        let own = self.stream_cells(world, own, views);
         {
             let _slow = SlowRender::scope("3D scene", "put plants where they grow");
             self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
