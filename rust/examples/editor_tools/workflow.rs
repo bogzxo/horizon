@@ -182,7 +182,7 @@ fn start_debug_process(
     arguments: &[String],
 ) -> Result<Box<dyn DebugBackend>, LaunchError> {
     let session =
-        horizon::tooling::DebugSession::start(program, arguments, true).map_err(|error| {
+        horizon::tooling::DebugSession::start(program, arguments, None, true).map_err(|error| {
             LaunchError::Refused {
                 program: program.to_owned(),
                 why: error.to_string(),

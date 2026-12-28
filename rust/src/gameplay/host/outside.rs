@@ -225,6 +225,10 @@ impl Reader<'_> {
         let Ok(object) = self.vm.heap().object(*object) else { return format!("`{what}` is gone") };
         let has = object.iter().filter(|(key, value)| !key.as_str().starts_with(['$', '_']) && !matches!(value, Vm::Closure(_)));
         let mut has: Vec<&str> = has.map(|(key, _)| key.as_str()).collect();
+        if has.is_empty() {
+            let when = if what == "scene" { ". Its entities are there after the first tick" } else { "" };
+            return format!("`{what}` has nothing in it, so no `{name}` either{when}");
+        }
         has.sort_unstable();
         const SHOWN: usize = 24;
         let more = if has.len() > SHOWN { format!(" and {} more", has.len() - SHOWN) } else { String::new() };

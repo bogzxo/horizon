@@ -61,6 +61,8 @@ What a game or a program has to change when it takes a new version of the engine
 - `FloatingWindow::with_own_head` leaves the whole card to its contents, for a page that has a head of its own.
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
+- **A debugger can run in the folder of the program.** `DebugSession::start` and `start_debug_adapter` take a folder, which the debugger of HIDL needs, since it runs the program itself and the program looks for its files from there.
+- A game without a window that is measured from outside tells the time of the GPU in 2D too, and how many draw calls a frame has.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.
 - **Git Bash loses a letter less often after its terminal got another size.** It lost the first key after that nearly every time in our tests, so that `true` ran as `rue`. A `TerminalWidget` now gives it one to lose at its prompt, as soon as it knows from `set_shell_command` that it is such a shell. It still happens now and then.
 - **Ctrl+click in a text leads to a definition or an address also right after another click there.** Within 0.4 s it was taken for a double click, which chose the word.

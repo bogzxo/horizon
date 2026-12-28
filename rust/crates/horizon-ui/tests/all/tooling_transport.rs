@@ -438,6 +438,7 @@ fn native_debug_adapter_lifecycle() {
     let adapter = DebugSession::start(
         &std::env::var("HORIZON_DAP").unwrap(),
         &["--interpreter=vscode".into()],
+        None,
         true,
     )
     .unwrap();
