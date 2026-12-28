@@ -1579,6 +1579,8 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
                 CornerPreference::Round
             })
     };
+    #[cfg(target_os = "linux")]
+    let a = known_to_desktop(a);
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
@@ -1600,6 +1602,19 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     Ok(a)
+}
+
+/// Gives a window the name of the program as its application id, on Wayland and on X11. A desktop finds the icon in the
+/// `.desktop` file of the same name, and keeps the windows of a program together.
+#[cfg(target_os = "linux")]
+pub(crate) fn known_to_desktop(window: WindowAttributes) -> WindowAttributes {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+
+    let program = std::env::current_exe().ok();
+    match program.as_deref().and_then(std::path::Path::file_name).and_then(std::ffi::OsStr::to_str) {
+        Some(name) => window.with_name(name, name),
+        None => window,
+    }
 }
 
 /// Text on the system clipboard. The browser's is asynchronous, so a paste there
