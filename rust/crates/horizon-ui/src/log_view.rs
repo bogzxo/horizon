@@ -251,7 +251,7 @@ impl LogView {
         self.lines.is_empty()
     }
 
-    pub fn lines(&self) -> impl ExactSizeIterator<Item = &LogLine> {
+    pub fn lines(&self) -> impl ExactSizeIterator<Item = &LogLine> + DoubleEndedIterator {
         self.lines.iter().map(|kept| &kept.line)
     }
 
@@ -293,6 +293,14 @@ impl LogView {
         });
         if self.most > 0 && self.lines.len() > self.most {
             self.forget(self.lines.len() - self.most);
+        }
+    }
+
+    /// Adds to its last line, for a program that goes on in the line it began.
+    pub fn grow(&mut self, more: &str) {
+        if let Some(Kept { mut line, .. }) = self.lines.pop_back() {
+            line.says.push_str(more);
+            self.push(line);
         }
     }
 
