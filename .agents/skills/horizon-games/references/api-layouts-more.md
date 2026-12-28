@@ -2,61 +2,61 @@
 
 ## `scroll` in a layout
 
-A panel that scrolls when there is more than fits. Can contain other elements.
+Scrollable container. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `background` | text | a piece of the skin's art to draw behind it as a frame, the ... button shows them all |
-| `bar_gap` | number | the room between the scroll bar and what is in it |
-| `bar_width` | number | how wide a bar is with the gap after it, 0 for as wide as it takes to fill the graph |
-| `clip` | bool | whether what is in it is cut off at its edges rather than spilling over what's next to it |
-| `fade` | number | how far in from its top and bottom what is in it fades out while there is more of it past that edge, 0 for a hard edge |
-| `inset` | number | how far in from its edges its background is drawn, a card with a margin round it, what's in it laid out as ever |
-| `offset` | number | how far down it is scrolled |
-| `outline` | color | a thin line round it in this color, the edge of a card, nothing for none |
-| `preview_count` | number | how many items of the template are shown here to stand in for the real ones, the program never sees them |
-| `radius` | number | how round the corners of the box behind it are, 0 for the skin's |
-| `stagger` | number | how many seconds later each child makes its entrance than the one before, so a list pops up a row at a time |
-| `surface_role` | none, canvas, panel, raised, card, overlay, field, control, control_hover, control_pressed, control_disabled, accent_tint, success_tint, warning_tint, danger_tint, info_tint, selection, embedded, pane_header, splitter, tab, menu, tooltip, scroll_thumb, scroll_track, status | the semantic surface token (canvas, panel, raised, card, overlay, field, control, tint) resolved dynamically from the live skin |
-| `template` | text | a layout file every item (or page of tabs) the program adds is made from, for what it only knows about when it runs (a row per save game) |
-| `wheel_step` | number | how far one notch of the mouse wheel scrolls it |
+| `color` | color | Color. Default: color of the skin |
+| `background` | text | Skin sprite for the frame. The ... button opens a list |
+| `bar_gap` | number | Space between the content and the scroll bar |
+| `bar_width` | number | Width of a bar with its gap. 0 fills the width of the graph |
+| `clip` | bool | Whether the content is clipped at the edges |
+| `fade` | number | Height of the fade at the top and bottom edge while more content follows. 0: no fade |
+| `inset` | number | Distance between the edges and the background. Doesn't affect the content |
+| `offset` | number | Scroll offset from the top |
+| `outline` | color | Border color. Empty: no border |
+| `preview_count` | number | Number of placeholder items in the preview. The program doesn't see them |
+| `radius` | number | Corner radius of the background. 0 uses the radius of the skin |
+| `stagger` | number | Delay between the entrance animations of consecutive children in seconds |
+| `surface_role` | none, canvas, panel, raised, card, overlay, field, control, control_hover, control_pressed, control_disabled, accent_tint, success_tint, warning_tint, danger_tint, info_tint, selection, embedded, pane_header, splitter, tab, menu, tooltip, scroll_thumb, scroll_track, status | Background color role: canvas, panel, raised, card, overlay, field, control or tint |
+| `template` | text | Layout file used as a template for items or tab pages that the program adds |
+| `wheel_step` | number | Scroll distance per mouse wheel step |
 
 ## `divider` in a layout
 
-A line between things.
+Separator line.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color of the line, the skin's if it is left at nothing |
-| `direction` | vertical, horizontal | which way the line runs, horizontal across or vertical up and down |
-| `thickness` | number | how thick the line is |
+| `color` | color | Color of the line. Default: color of the skin |
+| `direction` | vertical, horizontal | Direction of the line: horizontal or vertical |
+| `thickness` | number | Thickness of the line |
 
 ## `spacer` in a layout
 
-Nothing, of a size, for a gap.
+Empty space of a fixed size.
 
 | | Type | |
 | --- | --- | --- |
-| `space` | vec2 | how much room it takes up, both ways, the skin's spacing if it is left at 0 |
+| `space` | vec2 | Size of the space in both directions. 0 uses the spacing of the skin |
 
 ## `textbox` in a layout
 
-A line somebody types into.
+Single-line text input.
 
 | | Type | |
 | --- | --- | --- |
-| `text` | text | what is in it at the start |
-| `button` | text | the words on a button inside the box at one end, nothing for no button |
-| `button_side` | text | which end of the box its button sits at, left or right |
-| `button_width` | number | how wide the button in the box is |
-| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
-| `label` | text | the words over it that say what goes in it |
-| `max_length` | number | the most characters it takes, typing past it does nothing |
-| `placeholder` | text | the faint text shown while it is empty, to say what goes in it |
-| `secret` | bool | whether a dot is shown for each letter, as for a password, and nothing of it is copied or kept |
-| `style` | text | which piece of the skin's art the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `text` | text | Initial text |
+| `label` | text | Label above the field |
+| `button` | text | Text of a button inside the box. Empty: no button |
+| `button_side` | text | Side of the button inside the box: left or right |
+| `button_width` | number | Width of the button inside the box |
+| `error` | text | Error message below the field, in red. Empty: no error |
+| `max_length` | number | Maximum number of characters |
+| `placeholder` | text | Placeholder text while empty |
+| `secret` | bool | Whether the text is masked, as for a password. Masked text can't be copied and isn't recorded with the input |
+| `style` | text | Skin sprite of the box, without the suffix _focused. Default: textbox |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -67,22 +67,22 @@ A line somebody types into.
 
 ## `number_box` in a layout
 
-A number, dragged across or typed.
+Numeric input, by dragging or typing.
 
 | | Type | |
 | --- | --- | --- |
-| `value` | number | the number in it |
-| `min` | number | the value at the left end |
-| `max` | number | the value at the right end |
-| `allow_decimals` | bool | whether the box takes fractional numbers with a decimal point rather than rounding to whole numbers |
-| `drag_step` | number | how much dragging across the box by a unit changes the number |
-| `empty` | bool | whether it is left empty and shows nothing until somebody types a number, rather than always holding one |
-| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
-| `is_integer` | bool | whether the box only takes whole numbers, rounding anything else |
-| `label` | text | the words over it that say what goes in it |
-| `precision` | number | how many digits after the point its number is written with |
-| `step` | number | what the value goes up and down in, 0 for anything in between |
-| `style` | text | which piece of the skin's art the text in the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own |
+| `label` | text | Label above the field |
+| `value` | number | Value of the number box |
+| `min` | number | Value at the left end |
+| `max` | number | Value at the right end |
+| `allow_decimals` | bool | Whether the box accepts decimals. Otherwise values are rounded |
+| `drag_step` | number | Change of the number per unit dragged |
+| `empty` | bool | Whether the box can be empty. Otherwise it always has a number |
+| `error` | text | Error message below the field, in red. Empty: no error |
+| `is_integer` | bool | Whether the box only accepts integers. Other values are rounded |
+| `precision` | number | Number of decimal places |
+| `step` | number | Step size. 0: continuous |
+| `style` | text | Skin sprite of the text area, without the suffix _focused. Default: textbox |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -91,17 +91,17 @@ A number, dragged across or typed.
 
 ## `list` in a layout
 
-A list of texts in a box, one chosen.
+List box with single selection.
 
 | | Type | |
 | --- | --- | --- |
-| `value` | list | the item that is picked |
-| `index` | number | which row is picked, counted from 0, -1 for none |
-| `items` | list | the rows of the list |
-| `row_height` | number | how tall a row is, 0 for as tall as a line of its text and a little |
-| `rows` | number | how many rows are in sight at once, the rest scroll |
-| `style` | text | a piece of the skin's art to draw behind the rows, nothing for the plain box of a field |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `value` | list | Selected item |
+| `index` | number | Index of the selected row, starting at 0. -1: none |
+| `items` | list | Rows of the list |
+| `row_height` | number | Row height. 0 fits one line of text |
+| `rows` | number | Number of visible rows. The rest scrolls |
+| `style` | text | Skin sprite behind the rows. Default: the background of a field |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -111,19 +111,19 @@ A list of texts in a box, one chosen.
 
 ## `dropdown` in a layout
 
-One of a list, which drops down.
+Drop-down list.
 
 | | Type | |
 | --- | --- | --- |
-| `value` | text | which of the options is picked |
-| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
-| `index` | number | which row is picked, counted from 0, -1 for none |
-| `items` | list | the rows of the list |
-| `label` | text | the words over it that say what goes in it |
-| `max_rows` | number | how many options the open list shows at once, the mouse wheel gets to the rest |
-| `options` | list | what it can be set to, in the order it steps through them |
-| `style` | text | which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame) |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `label` | text | Label above the field |
+| `value` | text | Selected option |
+| `error` | text | Error message below the field, in red. Empty: no error |
+| `index` | number | Index of the selected row, starting at 0. -1: none |
+| `items` | list | Rows of the list |
+| `max_rows` | number | Maximum number of options shown in the open list. The rest scrolls |
+| `options` | list | Available options, in order |
+| `style` | text | Skin sprite of the component. The ... button opens a list. The name excludes suffixes such as _hover, _on and _frame |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -132,18 +132,18 @@ One of a list, which drops down.
 
 ## `selector` in a layout
 
-One of a few options, stepped through with arrows.
+Selects one option with previous and next arrows.
 
 | | Type | |
 | --- | --- | --- |
-| `value` | text | which of the options it shows |
-| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
-| `index` | number | which row is picked, counted from 0, -1 for none |
-| `items` | list | the rows of the list |
-| `label` | text | the words over it that say what goes in it |
-| `options` | list | what it can be set to, in the order it steps through them |
-| `style` | text | which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame) |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `label` | text | Label above the field |
+| `value` | text | Selected option |
+| `error` | text | Error message below the field, in red. Empty: no error |
+| `index` | number | Index of the selected row, starting at 0. -1: none |
+| `items` | list | Rows of the list |
+| `options` | list | Available options, in order |
+| `style` | text | Skin sprite of the component. The ... button opens a list. The name excludes suffixes such as _hover, _on and _frame |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -152,22 +152,22 @@ One of a few options, stepped through with arrows.
 
 ## `tabs` in a layout
 
-Pages with a strip of tabs along the top. Can contain other elements.
+Tab control. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `accent` | color | the color of the open tab's name and the line under it, nothing for the skin's accent |
-| `header_align` | left, center, right | where the tabs sit across their strip, left, center or right, at the left unless it says |
-| `header_height` | number | how tall the strip of tabs is, 0 for as tall as a line of text needs |
-| `next_hint` | text | text at the right end of the strip, the button that goes to the next tab (RB) |
-| `prev_hint` | text | text at the left end of the strip, the button that goes to the tab before (LB) |
-| `selected` | number | which page is open, counted from 0 |
-| `spacing` | number | the gap between one child and the next, below 0 for the skin's own |
-| `tab_padding` | number | room inside each tab either side of its title, so the pill under the open one isn't tight round its words |
-| `tabs` | list | the names of the tabs, in order, one page for each, the children of the tabs being the pages |
-| `template` | text | a layout file every item (or page of tabs) the program adds is made from, for what it only knows about when it runs (a row per save game) |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `color` | color | Color. Default: color of the skin |
+| `accent` | color | Color of the active tab. Default: accent color of the skin |
+| `header_align` | left, center, right | Alignment of the tabs: left (default), center or right |
+| `header_height` | number | Height of the tab strip. 0 fits one line of text |
+| `next_hint` | text | Text at the right end of the tab strip, for the next tab button (RB) |
+| `prev_hint` | text | Text at the left end of the tab strip, for the previous tab button (LB) |
+| `selected` | number | Index of the open page, starting at 0 |
+| `spacing` | number | Space between children. Negative: use the spacing of the skin |
+| `tab_padding` | number | Horizontal padding inside each tab |
+| `tabs` | list | Tab titles in order. The children of the component are the pages |
+| `template` | text | Layout file used as a template for items or tab pages that the program adds |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -176,29 +176,29 @@ Pages with a strip of tabs along the top. Can contain other elements.
 
 ## `collapsible` in a layout
 
-A stack under a bar with a title, which folds it away. Can contain other elements.
+Collapsible section with a header. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `background` | text | a piece of the skin's art to draw behind it as a frame, the ... button shows them all |
-| `clip` | bool | whether what is in it is cut off at its edges rather than spilling over what's next to it |
-| `collapse_time` | number | how many seconds it takes to fold away or out, 0 to snap |
-| `expanded` | bool | whether what is below the bar is showing, a click on the bar folds it away and back out |
-| `header_height` | number | how tall the bar is, 0 for as tall as a line of text needs |
-| `inset` | number | how far in from its edges its background is drawn, a card with a margin round it, what's in it laid out as ever |
-| `outline` | color | a thin line round it in this color, the edge of a card, nothing for none |
-| `preview_count` | number | how many items of the template are shown here to stand in for the real ones, the program never sees them |
-| `radius` | number | how round the corners of the box behind it are, 0 for the skin's |
-| `spacing` | number | the gap between one child and the next, below 0 for the skin's own |
-| `stagger` | number | how many seconds later each child makes its entrance than the one before, so a list pops up a row at a time |
-| `stretch` | bool | makes every child as wide as a vertical stack, or as tall as a horizontal one |
-| `style` | text | which piece of the skin's art the bar wears, with _hover on the end under the pointer, a flat bar if the skin has none |
-| `surface_role` | none, canvas, panel, raised, card, overlay, field, control, control_hover, control_pressed, control_disabled, accent_tint, success_tint, warning_tint, danger_tint, info_tint, selection, embedded, pane_header, splitter, tab, menu, tooltip, scroll_thumb, scroll_track, status | the semantic surface token (canvas, panel, raised, card, overlay, field, control, tint) resolved dynamically from the live skin |
-| `template` | text | a layout file every item (or page of tabs) the program adds is made from, for what it only knows about when it runs (a row per save game) |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `title` | text | what the bar over it says |
-| `title_color` | color | the color of the title and the arrow, nothing for the skin's |
+| `color` | color | Color. Default: color of the skin |
+| `background` | text | Skin sprite for the frame. The ... button opens a list |
+| `clip` | bool | Whether the content is clipped at the edges |
+| `collapse_time` | number | Duration of the expand animation in seconds. 0: no animation |
+| `expanded` | bool | Whether the section is expanded. A click on the header toggles it |
+| `header_height` | number | Height of the header. 0 fits one line of text |
+| `inset` | number | Distance between the edges and the background. Doesn't affect the content |
+| `outline` | color | Border color. Empty: no border |
+| `preview_count` | number | Number of placeholder items in the preview. The program doesn't see them |
+| `radius` | number | Corner radius of the background. 0 uses the radius of the skin |
+| `spacing` | number | Space between children. Negative: use the spacing of the skin |
+| `stagger` | number | Delay between the entrance animations of consecutive children in seconds |
+| `stretch` | bool | Whether children fill the cross axis: the width of a vertical stack, the height of a horizontal one |
+| `style` | text | Skin sprite of the header, with the suffix _hover while hovered. Default: a flat header |
+| `surface_role` | none, canvas, panel, raised, card, overlay, field, control, control_hover, control_pressed, control_disabled, accent_tint, success_tint, warning_tint, danger_tint, info_tint, selection, embedded, pane_header, splitter, tab, menu, tooltip, scroll_thumb, scroll_track, status | Background color role: canvas, panel, raised, card, overlay, field, control or tint |
+| `template` | text | Layout file used as a template for items or tab pages that the program adds |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `title` | text | Title of the header |
+| `title_color` | color | Color of the title and the arrow. Default: color of the skin |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 | Event in an app | `value` | |
@@ -207,104 +207,104 @@ A stack under a bar with a title, which folds it away. Can contain other element
 
 ## `readout` in a layout
 
-A number that changes all the time, and what it is counted in.
+Live value with a unit.
 
 | | Type | |
 | --- | --- | --- |
-| `text` | text | the number it shows, as text |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `align` | center, top_left, top, top_right, left, right, bottom_left, bottom, bottom_right | where in its box the text sits, left, center, right, top_left and so on |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `unit` | text | written after the number, smaller (ms, fps, %) |
-| `unit_color` | color | the color of the unit, the number's fainter if it is left at nothing |
-| `unit_scale` | number | how big the unit is written, 0 for the skin's size, which next to a big number is smaller than it |
+| `text` | text | Displayed number as text |
+| `color` | color | Color. Default: color of the skin |
+| `align` | center, top_left, top, top_right, left, right, bottom_left, bottom, bottom_right | Alignment of the text: left, center, right, top_left ... |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `unit` | text | Unit shown after the number in smaller text (ms, fps, %) |
+| `unit_color` | color | Color of the unit. Default: muted color of the number |
+| `unit_scale` | number | Text size of the unit. 0 uses the size of the skin |
 
 ## `meter` in a layout
 
-A thin line that says how full something is.
+Thin progress line.
 
 | | Type | |
 | --- | --- | --- |
-| `value` | number | how full it is, from 0 to 1 |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `track_color` | color | the color of the part of the bar with nothing in it |
+| `value` | number | Fill level from 0 to 1 |
+| `color` | color | Color. Default: color of the skin |
+| `track_color` | color | Color of the empty part of the bar |
 
 ## `graph` in a layout
 
-The last so many of something as bars.
+Bar chart of recent samples.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `bar_width` | number | how wide a bar is with the gap after it, 0 for as wide as it takes to fill the graph |
-| `bars` | number | how many bars it has room for |
-| `boxed` | bool | sits it in a box with a line halfway up, the way a graph on a card does |
-| `budget` | number | what a bar may come to before it changes color, 0 for bars that never do |
-| `line` | number | where a dashed line is drawn across, 0 for none |
-| `peaks_only` | bool | draws only the worst of every bar, as one solid bar |
-| `top` | number | the value the top of the graph stands for |
-| `unit` | text | what the values are counted in, written after the top of the graph in its corner |
+| `color` | color | Color. Default: color of the skin |
+| `bar_width` | number | Width of a bar with its gap. 0 fills the width of the graph |
+| `bars` | number | Maximum number of bars |
+| `boxed` | bool | Whether the graph has a frame and a line at half height |
+| `budget` | number | Threshold above which a bar changes color. 0: no threshold |
+| `line` | number | Position of a dashed line. 0: no line |
+| `peaks_only` | bool | Whether each bar only shows its maximum as a solid bar |
+| `top` | number | Value at the top of the graph |
+| `unit` | text | Unit of the values, shown at the top of the graph |
 
 ## `segments` in a layout
 
-One bar cut up by how much of a whole things are.
+Stacked bar of shares.
 
 | | Type | |
 | --- | --- | --- |
-| `ahead_opacity` | number | how much of itself what is past the marker is drawn with, less to have it fill up as the marker goes |
-| `marker` | number | a line across the bar this far along, in what its pieces are measured in, below 0 for none |
-| `track_color` | color | the color of the part of the bar with nothing in it |
-| `whole` | number | how much the whole bar stands for, 0 for everything in it added up |
+| `ahead_opacity` | number | Opacity of the segments past the marker |
+| `marker` | number | Position of the marker line, in units of the segments. Negative: no marker |
+| `track_color` | color | Color of the empty part of the bar |
+| `whole` | number | Value of the full bar. 0 uses the sum of the segments |
 
 ## `badge` in a layout
 
-A few letters or a number in a small rounded box. A value without a name sets `text`.
+Badge with a short text or number. A value without a name sets `text`.
 
 | | Type | |
 | --- | --- | --- |
-| `text` | text | the letters or the number in it |
-| `dot` | bool | whether a dot is drawn in front of what it says |
-| `icon` | text | one of the icons every skin has, VS Code's Codicons by name (save, folder, git-branch, play), in front of the words or on its own with none. $(name) does the same in any text |
-| `pulse` | bool | whether its dot swells and fades again and again to ask for a look |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `tone` | neutral, accent, info, success, warning, danger | the semantic color role (neutral, accent, success, warning, danger, info), resolved through the skin's palette |
+| `text` | text | Text of the badge, letters or a number |
+| `dot` | bool | Whether a dot is shown before the text |
+| `icon` | text | Codicon in front of the text, such as save, folder, git-branch or play. $(name) inserts an icon in any text |
+| `pulse` | bool | Whether the dot pulses to draw attention |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `tone` | neutral, accent, info, success, warning, danger | Color role: neutral, accent, success, warning, danger or info |
 
 ## `symbol` in a layout
 
-One of the icons every skin has, on its own.
+Icon from the skin.
 
 | | Type | |
 | --- | --- | --- |
-| `color` | color | the color it is drawn in, the skin's own if it is left at nothing |
-| `icon` | text | one of the icons every skin has, VS Code's Codicons by name (save, folder, git-branch, play), in front of the words or on its own with none. $(name) does the same in any text |
+| `color` | color | Color. Default: color of the skin |
+| `icon` | text | Codicon in front of the text, such as save, folder, git-branch or play. $(name) inserts an icon in any text |
 
 ## `notifications` in a layout
 
-Messages that come up in a corner and go again.
+Toast notifications.
 
 | | Type | |
 | --- | --- | --- |
-| `most_shown` | number | the most cards up at once, the oldest goes when another comes |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `width` | number | how wide a card is |
+| `most_shown` | number | Maximum number of visible notifications. New ones replace the oldest |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `width` | number | Width of a card |
 
 ## `sparks` in a layout
 
-The last few numbers of something as a small line chart.
+Sparkline of recent values.
 
 ## `window` in a layout
 
-A floating window with a title bar, close button and resize grip. Can contain other elements.
+Floating window with title bar, close button and resize grip. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
-| `closable` | bool | whether its title bar has an x that closes it |
-| `icon` | text | one of the icons every skin has, VS Code's Codicons by name (save, folder, git-branch, play), in front of the words or on its own with none. $(name) does the same in any text |
-| `movable` | bool | whether its title bar drags it about |
-| `resize_grip` | bool | whether it has a grip in its bottom right corner that drags it bigger and smaller |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `title` | text | what its title bar says |
-| `title_height` | number | how tall its title bar is |
+| `closable` | bool | Whether the title bar has a close button |
+| `icon` | text | Codicon in front of the text, such as save, folder, git-branch or play. $(name) inserts an icon in any text |
+| `movable` | bool | Whether the title bar can be dragged to move the window |
+| `resize_grip` | bool | Whether the window has a resize grip in the bottom right corner |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `title` | text | Title of the title bar |
+| `title_height` | number | Height of the title bar |
 
 | Event in an app | `value` | |
 | --- | --- | --- |
@@ -312,24 +312,24 @@ A floating window with a title bar, close button and resize grip. Can contain ot
 
 ## `form` in a layout
 
-Names on the left and something to fill in on the right, row by row. Can contain other elements.
+Form with labels on the left and fields on the right. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
-| `caption_width` | number | how wide the name of a field is |
-| `fields` | list | what the form has a row for, a list of { key, title, kind, choices, default, unset, help, group } |
-| `row_width` | number | how wide a row of it is, the name and what sets it |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `values` |  | what every field is set to, an object by key, a field it hasn't got unset |
+| `caption_width` | number | Width of the name column |
+| `fields` | list | Fields of the form: a list of { key, title, kind, choices, default, unset, help, group } |
+| `row_width` | number | Width of a row, name and control included |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
+| `values` |  | Values of the fields: an object with one entry per key. Missing keys are unset |
 
 ## `table` in a layout
 
-Rows and columns of values or data.
+Table of values.
 
 | | Type | |
 | --- | --- | --- |
-| `columns` |  | how many children go side by side before a new row starts |
-| `freeze_first` | bool | whether the first column stays on the left as the rest scroll across |
-| `row_height` | number | how tall a row is, 0 for as tall as a line of its text and a little |
-| `rows` |  | how many rows are in sight at once, the rest scroll |
-| `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
+| `columns` |  | Number of children per row |
+| `freeze_first` | bool | Whether the first column stays visible when scrolling horizontally |
+| `row_height` | number | Row height. 0 fits one line of text |
+| `rows` |  | Number of visible rows. The rest scrolls |
+| `text_scale` | number | Text size as a multiple of the size of the skin. 0 uses the size of the skin |
