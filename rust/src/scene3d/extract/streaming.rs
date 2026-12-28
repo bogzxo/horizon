@@ -422,13 +422,12 @@ impl Resident {
                 // A split or a merge replaces the same rectangle. Do not expose
                 // a new shadow until all the replacement meshes are in place.
                 let heights = std::mem::take(&mut entry.heights);
-                if !heights.is_empty() {
-                    let field = self.sun_ground.get_or_insert_with(Arc::default);
+                if key.level <= 6 && (!heights.is_empty() || self.sun_ground.is_some()) {
                     let step = CELL as usize / SUN_SPACING;
                     let origin = glam::IVec2::new(key.x, key.z) * step as i32;
                     let width = step << key.level;
-                    if heights.len() == width * width {
-                        Arc::make_mut(field).write(origin, width, &heights);
+                    if heights.is_empty() || heights.len() == width * width {
+                        self.sun_ground.get_or_insert_with(Arc::default).write(origin, width, &heights);
                     }
                 }
                 entry.refresh_ground(renderer, &self.templates);

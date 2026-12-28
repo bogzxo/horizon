@@ -20,9 +20,12 @@ pub struct SunGround {
 
 impl SunGround {
     /// Replace a square of samples in row order. Its origin is in grid units, not metres.
-    pub fn write(&mut self, origin: IVec2, width: usize, heights: &[f32]) {
-        assert!(width > 0 && width.checked_mul(width) == Some(heights.len()));
-        for (row, values) in heights.chunks_exact(width).enumerate() {
+    /// An empty slice clears an area for which the new cell has no terrain.
+    /// Keep the snapshot when a change of detail leaves every sample the same.
+    pub fn write(self: &mut Arc<Self>, origin: IVec2, width: usize, heights: &[f32]) {
+        assert!(width > 0 && (heights.is_empty() || width.checked_mul(width) == Some(heights.len())));
+        const BLANK: [f32; BLOCK] = [EMPTY; BLOCK];
+        for row in 0..width {
             let mut x = 0;
             while x < width {
                 let p = origin + IVec2::new(x as i32, row as i32);
@@ -30,8 +33,16 @@ impl SunGround {
                 let local = p.as_uvec2() & glam::UVec2::splat(BLOCK as u32 - 1);
                 let at = local.y as usize * BLOCK + local.x as usize;
                 let n = (BLOCK - local.x as usize).min(width - x);
-                let block = self.blocks.entry(key).or_insert_with(|| Arc::new([EMPTY; BLOCK * BLOCK]));
-                Arc::make_mut(block)[at..at + n].copy_from_slice(&values[x..x + n]);
+                let values = if heights.is_empty() { &BLANK[..n] } else { &heights[row * width + x..][..n] };
+                let changed = match self.blocks.get(&key) {
+                    Some(block) => &block[at..at + n] != values,
+                    None => !heights.is_empty(),
+                };
+                if changed {
+                    let blocks = &mut Arc::make_mut(self).blocks;
+                    let block = blocks.entry(key).or_insert_with(|| Arc::new([EMPTY; BLOCK * BLOCK]));
+                    Arc::make_mut(block)[at..at + n].copy_from_slice(values);
+                }
                 x += n;
             }
         }
@@ -153,8 +164,38 @@ mod tests {
     }
 
     #[test]
+    fn diagonal_shadows_move_one_row_per_column_and_stop_at_the_edge() {
+        for (dx, dz) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let mut heights = vec![0.0; SIDE * SIDE];
+            let row = if dz > 0 { SIDE - 2 } else { 1 };
+            let column = SIDE / 2;
+            heights[row * SIDE + column] = 100.0;
+            sweep(&mut heights, Vec3::new(dx as f32, -1.0, dz as f32), 32.0);
+            let next = (row as i32 + dz) as usize * SIDE + (column as i32 + dx) as usize;
+            assert_eq!(heights[next], 68.0);
+            assert_eq!(heights.iter().filter(|&&h| h > 0.0).count(), 1);
+        }
+    }
+
+    #[test]
+    fn identical_heights_reuse_a_snapshot_and_an_empty_cell_clears_its_shadow() {
+        let mut grid = Arc::new(SunGround::default());
+        let start = IVec2::splat(-2);
+        grid.write(start, 4, &[9.0; 16]);
+        let old = grid.clone();
+        grid.write(start, 4, &[9.0; 16]);
+        assert!(Arc::ptr_eq(&old, &grid));
+        grid.write(IVec2::splat(-1), 2, &[]);
+        let mut row = [0.0; SIDE];
+        grid.sample(IVec2::new(-2, 0), 1, &mut row);
+        assert_eq!(row[..4], [9.0, EMPTY, EMPTY, 9.0]);
+        old.sample(IVec2::new(-2, 0), 1, &mut row);
+        assert_eq!(row[..4], [9.0; 4]);
+    }
+
+    #[test]
     fn replacing_a_cell_does_not_change_an_older_frame() {
-        let mut grid = SunGround::default();
+        let mut grid = Arc::new(SunGround::default());
         grid.write(IVec2::splat(-2), 4, &[9.0; 16]);
         let old = grid.clone();
         grid.write(IVec2::splat(-1), 2, &[7.0; 4]);

@@ -54,50 +54,44 @@ pub(crate) fn bake(mesh: &mut TriMesh) {
     }
 }
 
-/// Heights used for the distant sun. The worker reads the actual terrain mesh
-/// and its habitat or the two planes used to place a shared canopy. The field
-/// represents mean crown height, with openings weighted by the local density.
+/// Sample the same terrain triangles and habitat as the published canopy.
+/// A cell without a tile has no known surface, even when it has placements.
 pub(crate) fn heights(cell: &super::Cell) -> Vec<f32> {
-    use super::CELL;
-    use crate::render3d::shadow::SUN_SPACING;
     if !trial::DISTANT_SUN.on() {
         return vec![];
     }
-    let (width, planes) = match (&cell.tile, cell.terrain.as_slice()) {
-        (Some(tile), _) => (tile.key.size(), None),
-        (None, [a, b]) => (a.transform.matrix3.x_axis.x * CELL, Some([a.transform, b.transform])),
-        _ => return vec![],
-    };
-    let n = (width / SUN_SPACING as f32).round() as usize;
+    let Some(tile) = &cell.tile else { return vec![] };
+    sample_heights(tile, cell.trees > 0)
+}
+
+fn sample_heights(tile: &super::ground::Tile, trees: bool) -> Vec<f32> {
+    use crate::render3d::shadow::SUN_SPACING;
+    let n = tile.key.size() as usize / SUN_SPACING;
     if !(1..=256).contains(&n) {
         return vec![];
     }
+    let field = tile.habitat();
     let mut heights = Vec::with_capacity(n * n);
-    let crowns = if cell.trees > 0 { 8.0 } else { 0.0 };
-    if let Some(tile) = &cell.tile {
-        for z in 0..n {
-            for x in 0..n {
-                let uv = glam::Vec2::new(x as f32, z as f32) / n as f32;
-                let p = tile.key.min() + uv * width;
-                let i = (uv * 16.0).round().as_uvec2();
-                let cover = tile.habitat()[(i.y * 17 + i.x) as usize].x;
-                let y = tile.part.surface_at(p).map_or(-1.0e6, |s| s.0);
-                heights.push(y + crowns * cover);
-            }
-        }
-    } else if let Some(planes) = planes {
-        let cover = planes.map(|m| {
-            cell.plants.iter().find(|p| p.transform == m).map_or(0.0, |p| {
-                ((p.tint >> 24) as f32 / 254.0).min(1.0)
-            })
-        });
-        for z in 0..n {
-            for x in 0..n {
-                let i = usize::from(x + z > n);
-                let (x, z) = if i == 0 { (x, z) } else { (n - x, n - z) };
-                let local = Vec3::new(x as f32, 0.0, z as f32) * (CELL / n as f32);
-                heights.push(planes[i].transform_point3(local).y + crowns * cover[i]);
-            }
+    let stride = (tile.part.area().size().x as usize - 1) / n;
+    for z in 0..n {
+        for x in 0..n {
+            let y = if stride > 0 {
+                tile.part.at(z * stride, x * stride)
+            } else {
+                let p = tile.key.min() + glam::Vec2::new(x as f32, z as f32) * SUN_SPACING as f32;
+                tile.part.surface_at(p).expect("shadow sample inside its tile").0
+            };
+            // Sample across the same four habitat points as canopy::build.
+            // A full stand adds eight metres on average. A clearing adds none.
+            let cover = if trees {
+                let uv = glam::Vec2::new(x as f32, z as f32) * (16.0 / n as f32);
+                let i = uv.y as usize * 17 + uv.x as usize;
+                let f = uv.fract();
+                field[i].lerp(field[i + 1], f.x).lerp(field[i + 17].lerp(field[i + 18], f.x), f.y).x
+            } else {
+                0.0
+            };
+            heights.push(y + 8.0 * cover);
         }
     }
     heights
@@ -106,6 +100,28 @@ pub(crate) fn heights(cell: &super::Cell) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_shadow_samples_match_the_published_mesh_at_all_scales() {
+        use super::super::{Detail, Node, World, ground::Tile};
+        use crate::render3d::shadow::SUN_SPACING;
+        for seed in [4831, 91] {
+            let world = World::new(12, seed);
+            for (detail, level) in [(Detail::Trees, 0), (Detail::Groups, 0), (Detail::Canopy, 0), (Detail::Canopy, 3)] {
+                let key = Node { x: -8, z: 0, level };
+                let tile = Tile::new(key, detail, 0, &world);
+                let bare = sample_heights(&tile, false);
+                let shaded = sample_heights(&tile, true);
+                let n = key.size() as usize / SUN_SPACING;
+                assert_eq!(bare.len(), n * n);
+                for (i, &y) in bare.iter().enumerate() {
+                    let p = key.min() + glam::Vec2::new((i % n) as f32, (i / n) as f32) * SUN_SPACING as f32;
+                    assert!((y - tile.part.surface_at(p).unwrap().0).abs() < 0.001);
+                    assert!((y..=y + 8.0).contains(&shaded[i]));
+                }
+            }
+        }
+    }
 
     #[test]
     fn density_only_closes_the_sides() {
