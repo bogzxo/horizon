@@ -5,6 +5,7 @@ use horizon_ui::commands::MenuModel;
 use horizon_ui::compositor::{ModuleId, UiCompositor};
 use horizon_ui::controls::TextBox;
 use horizon_ui::menus::{ContextMenu, MenuBar, MenuEntries};
+use horizon_ui::prelude::*;
 use horizon_ui::theme::Tone;
 
 use crate::GalleryScene;

@@ -562,7 +562,7 @@ fn the_words_about_a_conflict_have_their_spaces() {
         ("from ".to_owned(), over::Ink::Quiet),
         ("main".to_owned(), over::Ink::Mine),
     ];
-    let wide = |text: &str| crate::Font::ui().measure(text, crate::look::text::SIDE).x;
+    let wide = |text: &str| Font::ui().measure(text, crate::look::text::SIDE).x;
     let begins = over::begins(&said);
     assert_eq!(begins[0], 0.0);
     assert!(begins[1] > wide("from") + 2.0, "{begins:?}");

@@ -3,6 +3,7 @@
 use horizon::prelude::*;
 use horizon_ui::compositor::{ModuleId, UiCompositor};
 use horizon_ui::dialogs::{Dialog, DialogChoice, DialogOutcome};
+use horizon_ui::prelude::*;
 
 use crate::GalleryScene;
 use crate::harness::Script;

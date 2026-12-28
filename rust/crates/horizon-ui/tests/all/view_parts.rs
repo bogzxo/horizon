@@ -344,7 +344,11 @@ fn the_lines_of_a_text_stand_closer_than_those_of_a_list() {
         let mut list = LineList::new("");
         list.set_source(Rc::new(Told(is_text)));
         let id = ui.add(list);
-        ui.update(&InputState::default(), Rect::new(0.0, 0.0, 400.0, 800.0), 0.016);
+        ui.update(
+            &InputState::default(),
+            Rect::new(0.0, 0.0, 400.0, 800.0),
+            0.016,
+        );
         ui.get::<LineList>(id).expect("the list").height_with(100)
     };
     let (text, list) = (high(true), high(false));
@@ -367,7 +371,10 @@ fn a_field_keeps_its_room_and_the_buttons_go_below_it() {
     assert_eq!(line.center().y, button.center().y);
 
     let (long, below, after) = of("Find somebody in the book of addresses");
-    assert!(below.width > line.width - 140.0, "it is too long for one line");
+    assert!(
+        below.width > line.width - 140.0,
+        "it is too long for one line"
+    );
     assert_eq!((long.x, long.right()), (line.x, button.right()));
     assert_eq!(below.right(), long.right());
     assert!(below.y >= long.bottom());

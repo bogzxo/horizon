@@ -481,9 +481,7 @@ impl Over<'_> {
             let standing = self.standing();
             let begins = begins(&standing);
             let last = standing.last().zip(begins.last());
-            let wide = last.map_or(0.0, |((said, _), at)| {
-                at + font.measure(said, text::SIDE).x
-            });
+            let wide = last.map_or(0.0, |((said, _), at)| at + font.measure(said, text::SIDE).x);
             let from = (room.right() - wide).max(room.x);
             for ((said, tone), at) in standing.iter().zip(begins) {
                 let place = Rect::new(from + at, room.y, (wide - at).max(0.0), room.height);

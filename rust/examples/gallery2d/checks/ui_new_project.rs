@@ -7,6 +7,7 @@ use horizon_ui::new_project::{
     MissingTool, OptionValue, PlaceSays, ProjectDownload, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
     ProjectProgress, ProjectType, Thumbnail,
 };
+use horizon_ui::prelude::*;
 use horizon_ui::theme::Tone;
 
 use crate::GalleryScene;
@@ -71,11 +72,15 @@ fn one_type(id: &str, name: &str, about: &str, group: &str) -> ProjectType {
 }
 
 fn languages() -> Vec<ProjectLanguage> {
+    let ink = |color: u32| {
+        let [_, r, g, b] = color.to_be_bytes();
+        Color::rgb8(r, g, b)
+    };
     let language = |id: &str, name: &str, about: &str, state: &str, color: u32, types: Vec<ProjectType>| ProjectLanguage {
         id: id.to_owned(),
         name: name.to_owned(),
         letters: id.to_owned(),
-        ink: Some(Color::hex(color)),
+        ink: Some(ink(color)),
         about: about.to_owned(),
         words: Vec::new(),
         state: state.to_owned(),
