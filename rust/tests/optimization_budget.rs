@@ -251,12 +251,18 @@ fn a_first_frame_takes_the_pipeline_that_was_warmed_beside_it() {
     let target = gpu.target(256, 256).unwrap();
     let mut canvas = Canvas::new();
     canvas.fill_rect(Rect::new(10., 10., 100., 40.), Color::WHITE);
+    canvas.text(&Font::ui(), "First frame", Vec2::new(12., 12.), 14., Color::BLACK);
     std::thread::scope(|beside| {
         beside.spawn(|| gpu.warm_canvas(target.format()));
         let mut renderer = Renderer2D::offscreen(&gpu);
         renderer.render(&target, &canvas, Some(Color::BLACK)).unwrap();
     });
-    assert_eq!(gpu.canvas_pipeline_count(), 1);
+    // The one that blends, and two for text where the display's subpixels are used.
+    let made = gpu.canvas_pipeline_count();
+    assert!(made == 1 || made == 3, "{made}");
+    // Nothing that a frame of shapes and text needs is left to be compiled.
+    Renderer2D::offscreen(&gpu).render(&target, &canvas, Some(Color::BLACK)).unwrap();
+    assert_eq!(gpu.canvas_pipeline_count(), made);
 }
 
 #[test]

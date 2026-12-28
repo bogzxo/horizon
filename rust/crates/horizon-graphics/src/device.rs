@@ -123,12 +123,16 @@ impl GraphicsDevice {
         self.canvas
             .get_or_init(|| crate::renderer::CanvasShared::new(&self.device))
     }
-    /// Compiles what a canvas on a target of this format needs for its first frame: the shader and the pipeline
-    /// that blends. For a thread beside the start of a program. A frame that needs the pipeline meanwhile waits
-    /// for it and doesn't compile it again.
+    /// Compiles what a canvas on a target of this format needs for its first frame: the shader, the pipeline
+    /// that blends, and the two for text where it is drawn with the subpixels of the display. For a thread beside
+    /// the start of a program. A frame that needs one of them meanwhile waits for it and doesn't compile it again.
     pub fn warm_canvas(&self, format: wgpu::TextureFormat) {
-        self.canvas_shared()
-            .pipeline(&self.device, format, false, crate::BlendMode::Alpha);
+        let warm = |mode| self.canvas_shared().pipeline(&self.device, format, false, mode);
+        warm(crate::BlendMode::Alpha);
+        if crate::font::may_draw_subpixels() {
+            warm(crate::BlendMode::SubpixelErase);
+            warm(crate::BlendMode::SubpixelInk);
+        }
     }
     /// To be called with every picture that was shown, so that what was compiled since is kept for the next start.
     pub fn picture_shown(&self) {

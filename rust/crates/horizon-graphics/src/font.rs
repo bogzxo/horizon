@@ -207,6 +207,11 @@ fn system_lcd_order() -> u8 {
     0
 }
 
+/// Whether text on a display that isn't scaled is drawn with the subpixels.
+pub(crate) fn may_draw_subpixels() -> bool {
+    active_lcd_order(1.0) != 0
+}
+
 /// Returns `0` for grayscale, `1` for RGB ClearType, `2` for BGR ClearType.
 fn active_lcd_order(density: f32) -> u8 {
     if TRANSLUCENT_SURFACE.load(Ordering::Relaxed) != 0 {
