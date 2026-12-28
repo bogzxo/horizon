@@ -5,6 +5,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, Scroll};
 use horizon_ui::dialogs::{Dialog, DialogChoice, DialogOutcome};
+use horizon_ui::look::Icon;
 use horizon_ui::{EventCtx, Widget};
 
 const WINDOW: Rect = Rect::new(0.0, 0.0, 1280.0, 800.0);
@@ -167,4 +168,21 @@ fn a_list_of_facts_grows_until_it_scrolls_and_the_buttons_stay() {
     assert!(long.scrolled() > 0.0);
     let node = long.access_node(WINDOW).expect("a question");
     assert_eq!(node.children.iter().filter(|child| child.value == "Off \u{2192} On").count(), 200, "all of them are said");
+}
+
+/// The name of an extension stands in a head of its own, over all the rest, and is read out too.
+#[test]
+fn a_question_of_an_extension_says_whose_it_is() {
+    let font = Font::inter();
+    let plain = Dialog::new("Name of the file", "", vec![DialogChoice::new("OK"), DialogChoice::new("Cancel")]).with_body_size(vec2(300.0, 34.0));
+    let asked = plain.clone().asked_by(Icon::named("extensions").expect("the icon"), "Release Notes", "an extension");
+    let [without, with] = [&plain, &asked].map(|dialog| {
+        let card = dialog.card_rect(&font, WINDOW);
+        (card, dialog.body_rect(&font, WINDOW).y - card.y)
+    });
+    assert_eq!(with.0.height - without.0.height, 40.0);
+    assert_eq!(with.1 - without.1, 40.0, "the box moves down with the rest");
+    let description = |dialog: &Dialog| dialog.access_node(WINDOW).expect("a dialog").description;
+    assert_eq!(description(&plain), "");
+    assert_eq!(description(&asked), "Release Notes, an extension.");
 }

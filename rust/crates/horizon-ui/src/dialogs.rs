@@ -180,9 +180,19 @@ fn room_in(container: Rect) -> Vec2 {
     Vec2::new((container.width - 24.0).max(240.0), (container.height - 24.0).max(120.0))
 }
 
+/// Who asks, for the head of a card.
+#[derive(Clone, Debug)]
+struct Asker {
+    icon: Icon,
+    name: String,
+    what: String,
+}
+
 /// How the parts of a card lie, from its upper left corner.
 struct Laid {
     size: Vec2,
+    /// How high the head with the one who asks is.
+    head: f32,
     heading: Vec<String>,
     lines: Vec<String>,
     code: Vec<String>,
@@ -759,6 +769,8 @@ pub enum DialogOutcome {
 /// - A popup is put beside something with [`place_at`](Self::place_at) and goes with a press outside of it.
 #[derive(Clone, Debug)]
 pub struct Dialog {
+    /// Who asks, when it isn't the program itself.
+    asker: Option<Asker>,
     heading: String,
     message: String,
     /// What is shown letter by letter on a ground of its own: a command, a path, an address.
@@ -817,6 +829,7 @@ impl Dialog {
         let focused_button = default_dialog_focus(&choices);
         let choice_validators = vec![None; choices.len()];
         Self {
+            asker: None,
             heading: heading.into(),
             message: message.into(),
             code: String::new(),
@@ -1003,6 +1016,14 @@ impl Dialog {
 
     pub fn with_card_width(mut self, width: f32) -> Self {
         self.card_width = width.max(240.0);
+        self
+    }
+
+    /// Says in a head of its own who asks, for a question that isn't the program's: the name of an extension, and `what` it is. So
+    /// nobody takes it for a question of the program.
+    #[must_use]
+    pub fn asked_by(mut self, icon: Icon, name: impl Into<String>, what: impl Into<String>) -> Self {
+        self.asker = Some(Asker { icon, name: name.into(), what: what.into() });
         self
     }
 
@@ -1474,7 +1495,8 @@ impl Dialog {
         let facts = (!self.facts.is_empty()).then_some(if above > 0.0 { above + DIALOG_GAP } else { 0.0 });
         let text_high = facts.map_or(above, |from| from + self.facts.len() as f32 * self.fact_high());
 
-        let mut y = DIALOG_PAD + heading.len() as f32 * font.line_height(self.heading_px());
+        let head = if self.asker.is_some() { self.scaled(height::HEAD) } else { 0.0 };
+        let mut y = head + DIALOG_PAD + heading.len() as f32 * font.line_height(self.heading_px());
         if !heading.is_empty() && text_high > 0.0 {
             y += space::INNER;
         }
@@ -1492,7 +1514,7 @@ impl Dialog {
             y
         };
         y += DIALOG_PAD;
-        Laid { size: Vec2::new(width, y + foot), heading, lines, code, facts, text, text_high, seen, body, foot: y, buttons, rows }
+        Laid { size: Vec2::new(width, y + foot), head, heading, lines, code, facts, text, text_high, seen, body, foot: y, buttons, rows }
     }
 
     /// The most that the text can be scrolled in `container`.
@@ -1689,7 +1711,10 @@ impl Dialog {
         let x = card.x + DIALOG_PAD;
         let inner = (card.width - DIALOG_PAD * 2.0).max(40.0);
         let bold = ctx.font.semibold();
-        let mut y = card.y + DIALOG_PAD;
+        if let Some(asker) = &self.asker {
+            self.paint_asker(ctx, asker, Rect::new(card.x, card.y, card.width, laid.head));
+        }
+        let mut y = card.y + laid.head + DIALOG_PAD;
         for line in &laid.heading {
             let _ = ctx.canvas.text(&bold, line, Vec2::new(x, y), self.heading_px(), t.ink());
             y += ctx.font.line_height(self.heading_px());
@@ -1725,6 +1750,25 @@ impl Dialog {
                 parts::ring(ctx.canvas, t, rect, t.radius(corner::BUTTON));
             }
         }
+    }
+
+    /// Who asks: a sign, the name, and quietly what it is. A long name is cut and what it is stays.
+    fn paint_asker(&self, ctx: &mut Paint<'_>, asker: &Asker, head: Rect) {
+        let t = ctx.theme;
+        let (bold, px, quiet) = (ctx.font.semibold(), self.text_px(), self.scaled(text::SMALL));
+        let middle = head.center().y;
+        let mut x = head.x + DIALOG_PAD;
+        let right = head.right() - DIALOG_PAD;
+        let sign = self.scaled(icon::USUAL);
+        parts::sign(ctx.canvas, Rect::new(x, head.y, sign, head.height), asker.icon, sign, t.quiet());
+        x += sign + space::INNER;
+        let what = ctx.font.measure(&asker.what, quiet).x;
+        let name = parts::fit(&bold, &asker.name, px, (right - x - what - space::GAP).max(0.0));
+        let wide = bold.measure(&name, px).x;
+        let _ = ctx.canvas.text(&bold, &name, Vec2::new(x, middle - bold.line_height(px) / 2.0), px, t.ink());
+        x += wide + space::GAP;
+        let _ = ctx.canvas.text(ctx.font, &asker.what, Vec2::new(x, middle - ctx.font.line_height(quiet) / 2.0), quiet, t.quiet());
+        parts::rule(ctx.canvas, t, head.x + line::THIN, head.bottom(), head.width - line::THIN * 2.0);
     }
 
     /// The message and the code below it, from `y` on.
@@ -1805,7 +1849,8 @@ impl Widget for Dialog {
         let (name, says) = if self.heading.is_empty() { (&self.message, "") } else { (&self.heading, &*self.message) };
         let node = AccessNode::new(Role::AlertDialog, &**name, self.card_rect(&font, container));
         let facts = self.facts.iter().map(|(name, says)| AccessNode::new(Role::Row, &**name, Rect::ZERO).with_value(&**says));
-        Some(node.with_value(&*self.code).describing(says).with_children(facts.chain(answers)))
+        let asker = self.asker.as_ref().map(|asker| format!("{}, {}. ", asker.name, asker.what)).unwrap_or_default();
+        Some(node.with_value(&*self.code).describing((asker + says).trim_end()).with_children(facts.chain(answers)))
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
