@@ -30,7 +30,7 @@ use crate::theme::Theme;
 
 use super::ligatures::{LigatureRun, TerminalLigatures};
 use super::{
-    Action, EventCtx, SCROLL_BAR_WIDTH, TermAttrs, TermCell, TerminalPalette, TerminalWidget,
+    Action, EventCtx, SCROLL_BAR_WIDTH, TermAttrs, TermCell, TermRow, TerminalPalette, TerminalWidget,
 };
 
 /// What a block's header or sticky bar asks of the host, `terminal.block:` then the action's name
@@ -467,7 +467,8 @@ impl TerminalWidget {
             .actions_of(block, Some(self.block_id(block)))
     }
 
-    /// The command typed in a block, what is on its input row from the input's column up to where its output starts.
+    /// The command typed in a block, what is on its input row from the input's column up to where its output starts. PowerShell
+    /// goes to the next row by itself when one is full, and the terminal knows of no line that goes on there.
     #[must_use]
     pub fn command_of(&self, block: &CommandBlock) -> String {
         let total = self.source.scrollback_len() + self.source.rows();
@@ -488,12 +489,25 @@ impl TerminalWidget {
             } else {
                 0
             };
-            text.push_str(&line.text(from, usize::MAX, !line.wrapped));
-            if !line.wrapped {
+            let goes_on = line.wrapped || row < last && self.is_full(&line, row + 1);
+            text.push_str(&line.text(from, usize::MAX, !goes_on));
+            if !goes_on {
                 break;
             }
         }
         text.trim().to_owned()
+    }
+
+    /// Whether what is typed fills a row and goes on in the one below. A space in the last column looks like nothing, so the one
+    /// before it counts too. A line of its own begins with a sign of the shell.
+    fn is_full(&self, line: &TermRow, below: usize) -> bool {
+        let Some(below) = self.source.row(below) else { return false };
+        let below = below.text(0, 5, true);
+        if below.starts_with('>') || below == "More?" {
+            return false;
+        }
+        let has = |back: usize| self.source.columns().checked_sub(back).is_some_and(|column| line.cell(column).ch != ' ');
+        has(1) || has(2) && !below.is_empty() && !below.starts_with(' ')
     }
 
     /// What a block's command wrote, every row of its output, the rows a line wrapped over joined.

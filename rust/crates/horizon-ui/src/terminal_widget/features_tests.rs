@@ -97,7 +97,7 @@ fn the_fold_action_folds_and_the_command_on_top_leads_back_to_its_line() {
     assert_eq!(widget.abs_row(0), block.prompt_row);
 }
 
-/// A pane of 80 columns and 20 rows with these commands: what each wrote and the code it ended with.
+/// A pane 900 pixels wide with these commands: what each wrote and the code it ended with.
 fn pane_with(commands: &[(&str, &str, Option<i32>)]) -> (TerminalWidget, EventCtx) {
     let mut widget = TerminalWidget::new(80, 20);
     let clock = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
@@ -117,6 +117,28 @@ fn pane_with(commands: &[(&str, &str, Option<i32>)]) -> (TerminalWidget, EventCt
         widget.tick(&mut ctx, 0.016);
     }
     (widget, ctx)
+}
+
+/// PSReadLine goes to the next row by itself, so the terminal sees no line that is wrapped there.
+#[test]
+fn a_command_over_several_rows_is_one_however_the_shell_wrote_it() {
+    // The prompt takes two columns, and the pane has as many as its place has room for.
+    let fits = pane_with(&[]).0.source.columns() - 2;
+    let long = format!("echo {} and more", "a".repeat(fits - 5));
+    let (first, second) = long.split_at(fits);
+    let with_space = format!("echo {} and more", "a".repeat(fits - 6));
+    assert_eq!((second, &with_space[fits - 1..fits]), (" and more", " "));
+    for (typed, wanted) in [
+        (long.clone(), long.as_str()),
+        (format!("{first}\r\n{second}"), &long),
+        (format!("{}\r\n{}", &with_space[..fits], &with_space[fits..]), &with_space),
+        // The next line of a command begins with a sign of the shell.
+        ("if (1) {\r\n>> 2 }".to_owned(), "if (1) {"),
+        (format!("echo {}\r\n>> 2", "a".repeat(fits - 6)), &format!("echo {}", "a".repeat(fits - 6))),
+    ] {
+        let (widget, _) = pane_with(&[(&typed, "there\r\n", Some(0))]);
+        assert_eq!(widget.command_of(&widget.blocks()[0]), wanted);
+    }
 }
 
 fn words_at_the_right(widget: &TerminalWidget, bounds: Rect) -> Vec<String> {
