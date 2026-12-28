@@ -119,6 +119,78 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
 }
 
 #[test]
+fn distant_blocks_keep_their_positions_when_the_hillside_subdivides() {
+    let world = World::new(12, 4831);
+    let cover = Cover { rocks: vec![4, 5], grass: Some(6), flowers: vec![7], ..Default::default() };
+    let scatter = |tile: &Tile| {
+        let mut batch = Vec::new();
+        tile.scatter(&cover, &world, &mut batch);
+        batch
+    };
+    let mut seen = 0;
+    for z in -5..5 {
+        for x in -5..5 {
+            let key = Node { x, z, level: 0 };
+            let tile = Tile::new(key, Detail::Canopy, 0, &world);
+            let distant = scatter(&tile);
+            if distant.is_empty() {
+                continue;
+            }
+            let groups = scatter(&Tile::new(key, Detail::Groups, 0, &world));
+            for rock in distant {
+                let p = rock.transform.translation;
+                assert!(cover.rocks.contains(&rock.template));
+                assert!(groups.contains(&rock));
+                assert!(tile.shares(p.xz()).unwrap()[3] > 0.0);
+                assert!(p.y < tile.part.surface_at(p.xz()).unwrap().0);
+                seen += 1;
+            }
+            if seen >= 4 {
+                return;
+            }
+        }
+    }
+    panic!("only {seen} distant boulders in the survey");
+}
+
+#[test]
+fn neighbouring_tiles_emit_each_root_once_and_respect_wet_ground() {
+    let world = World::new(12, 4831);
+    let cover = Cover {
+        flowers: vec![0, 1],
+        fern: Some(2),
+        small_fern: Some(3),
+        litter: Some(4),
+        deadwood: Some(5),
+        grass: Some(6),
+        ..Default::default()
+    };
+    assert!(cover.valid(7));
+    assert!(!Cover { litter: Some(7), ..Cover::default() }.valid(7));
+    assert!(!Cover { small_fern: Some(7), ..Cover::default() }.valid(7));
+    let mut seen = std::collections::HashSet::new();
+    let mut kinds = [0; 7];
+    for x in -4..4 {
+        let key = Node { x, z: -1, level: 0 };
+        let tile = Tile::new(key, Detail::Trees, 0, &world);
+        let mut batch = Vec::new();
+        tile.scatter(&cover, &world, &mut batch);
+        for plant in batch {
+            let p = plant.transform.translation.xz();
+            assert!(p.cmpge(key.min()).all() && p.cmplt(key.min() + Vec2::splat(CELL)).all());
+            assert!(seen.insert((p.x.to_bits(), p.y.to_bits())));
+            let site = world.sample(p);
+            assert!(site.bank >= 2.4);
+            if matches!(plant.template, 4 | 5) {
+                assert!(site.trees > 0.52);
+            }
+            kinds[plant.template] += 1;
+        }
+    }
+    assert!(kinds[0] + kinds[1] > 0 && kinds[2] + kinds[3] > 0 && kinds[4] > 0 && kinds[6] > 0, "{kinds:?}");
+}
+
+#[test]
 fn light_and_materials_agree_across_fine_and_coarse_edges() {
     let world = World::new(12, 4831);
     let key = Node { x: -2, z: -3, level: 0 };

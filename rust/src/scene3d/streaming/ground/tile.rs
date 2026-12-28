@@ -74,7 +74,11 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     // RGB blends the four materials. Alpha carries the very same density
     // that the blades and tuft meshes read, beyond the last tuft.
     let density = smooth(0.02, 0.63, site.understory) * (1.0 - rock) * (1.0 - litter) * (1.0 - smooth(0.28, 0.8, soil));
-    [(255.0 * litter) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
+    // Damp patches under the canopy mix low green cover into the leaf
+    // litter. Keep blade density unchanged where moss replaces leaves.
+    let moss = smooth(0.46, 0.88, site.wetness) * smooth(0.48, 0.84, noise(p, 6.0, seed ^ 0x2024));
+    let leaves = litter * (1.0 - 0.61 * moss);
+    [(255.0 * leaves) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
 }
 
 fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
