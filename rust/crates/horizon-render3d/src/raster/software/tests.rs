@@ -13,6 +13,32 @@ use crate::{Camera, Caps3D, HardwareRaster, Projection3D, RenderWorld3D, View3D}
 
 mod timing;
 
+// Check the bit reductions of hidden_cells against the actual occupied
+// coordinates, including bricks with either half empty and boundary bits.
+#[test]
+fn occupied_brick_bounds_cover_both_words() {
+    for first in 0..64 {
+        for last in first..64 {
+            let bits = (1u64 << first) | (1u64 << last);
+            let (lower, upper) = (bits as u32, (bits >> 32) as u32);
+            let both = lower | upper;
+            let rows = (both | (both >> 16)) & 65535;
+            let pairs = rows | (rows >> 8);
+            let columns = (pairs | (pairs >> 4)) & 15;
+            let top = |n: u32| 31 - n.leading_zeros();
+            let low_z = if lower == 0 { 2 + (upper.trailing_zeros() >> 4) } else { lower.trailing_zeros() >> 4 };
+            let high_z = if upper == 0 { top(lower) >> 4 } else { 2 + (top(upper) >> 4) };
+            let low = [columns.trailing_zeros(), rows.trailing_zeros() >> 2, low_z];
+            let high = [top(columns), top(rows) >> 2, high_z];
+            let xyz = |n: u32| [n & 3, n >> 2 & 3, n >> 4];
+            let (a, b) = (xyz(first), xyz(last));
+            for i in 0..3 {
+                assert_eq!((low[i], high[i]), (a[i].min(b[i]), a[i].max(b[i])));
+            }
+        }
+    }
+}
+
 const TIERS: [SoftwareRaster; 3] = [SoftwareRaster::S64, SoftwareRaster::S64Texture, SoftwareRaster::S32];
 const BOTH: [Occlusion; 2] = [Occlusion::First, Occlusion::Second];
 

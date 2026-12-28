@@ -244,6 +244,10 @@ pub const VIEW_FOREST_SHIFT: u32 = 12;
 pub const VIEW_TIGHT_SWAY: u32 = 65536;
 /// Use the hierarchy of stem and leaf weight intervals for camera culling.
 pub const VIEW_PARENT_SWAY: u32 = 131072;
+/// Defer only grouped foliage that lost the previous frame.
+pub const VIEW_GROVE_FIRST: u32 = 262144;
+/// Test all occupied cells in a brick against current depth as a unit.
+pub const VIEW_BRICK_EARLY: u32 = 524288;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

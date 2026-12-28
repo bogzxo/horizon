@@ -73,21 +73,27 @@ fn behind_leaves(lo: vec2<u32>, hi: vec2<u32>, depth: f32) -> bool {
     return true;
 }
 
-// Test the occupied part of two layers. Even a completely displaced
+// Test two layers or the full brick. Even a completely displaced
 // partial cell stays within half a step of its original centre.
-fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
-    let brick = half_index >> 1u;
+fn hidden_cells(item: GpuVisibleCluster, half_index: u32) -> bool {
+    let whole = (view.flags & VIEW_BRICK_EARLY) != 0u;
+    let brick = select(half_index >> 1u, half_index, whole);
     if (brick + 1u) * BRICK_TRIANGLES > triangle_count(item.cluster) { return true; }
     let data = cluster_data(item.cluster);
     let lattice = lattice_of(item.cluster, data);
     let words = lattice + 4u + brick * BRICK_WORDS;
-    let bits = geometry_heap[words + (half_index & 1u)];
+    let lower = geometry_heap[words + select(half_index & 1u, 0u, whole)];
+    var upper = 0u;
+    if whole { upper = geometry_heap[words + 1u]; }
+    let bits = lower | upper;
     if bits == 0u { return true; }
     let rows = (bits | (bits >> 16u)) & 65535u;
     let pairs = rows | (rows >> 8u);
     let columns = (pairs | (pairs >> 4u)) & 15u;
-    let low = vec3<f32>(vec3<u32>(firstTrailingBit(columns), firstTrailingBit(rows) >> 2u, firstTrailingBit(bits) >> 4u));
-    let high = vec3<f32>(vec3<u32>(firstLeadingBit(columns), firstLeadingBit(rows) >> 2u, firstLeadingBit(bits) >> 4u));
+    let start_z = select(firstTrailingBit(lower) >> 4u, 2u + (firstTrailingBit(upper) >> 4u), lower == 0u);
+    let end_z = select(firstLeadingBit(lower) >> 4u, 2u + (firstLeadingBit(upper) >> 4u), upper != 0u);
+    let low = vec3<f32>(vec3<u32>(firstTrailingBit(columns), firstTrailingBit(rows) >> 2u, start_z));
+    let high = vec3<f32>(vec3<u32>(firstLeadingBit(columns), firstLeadingBit(rows) >> 2u, end_z));
     let extent = (high - low + 1.0) * 0.5;
     let packed = geometry_heap[words + 2u];
     let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u)) * 4.0;
@@ -97,7 +103,7 @@ fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
         let steps = sway_steps(word, item.instance, (headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u, gust_of(item.instance, false), false);
         start = vec4<f32>(start.xyz + vec3<f32>(steps) * heap_vec4(data).w, start.w);
     }
-    let origin = place + vec3<f32>(0.0, 0.0, f32(half_index & 1u) * 2.0);
+    let origin = place + vec3<f32>(0.0, 0.0, f32(select(half_index & 1u, 0u, whole)) * 2.0);
     let world = instances[item.instance].world;
     let p = start.xyz + (origin + low + extent) * start.w;
     let center = view.view_proj * vec4<f32>(to_world(world, p) - view.camera_pos, 1.0);
@@ -124,7 +130,10 @@ fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
     let change = 4.0 * (sx + sy + sz) / closest;
     let derivative = max(sx, max(sy, sz)) + change * max(abs(dx.w), max(abs(dy.w), abs(dz.w)));
     let radius = max(vec2<f32>(half_cell), derivative * (0.5125 * scale));
-    let reach = ((span + rounding * (2.0 + abs(ndc))) * scale + radius) / near + 0.03125;
+    // A stochastic leaf smaller than a pixel can write the sample
+    // containing its centre even when its square misses that sample.
+    let padding = max(radius / near, vec2<f32>(0.5));
+    let reach = (span + rounding * (2.0 + abs(ndc))) * scale / near + padding + 0.03125;
     let limit = view.viewport.xy - 1.0;
     let lo = vec2<u32>(clamp(ceil(at - reach - 0.5), vec2<f32>(0.0), limit));
     let hi = vec2<u32>(clamp(floor(at + reach - 0.5), vec2<f32>(0.0), limit));
@@ -134,7 +143,7 @@ fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
 var<workgroup> half_mask: atomic<u32>;
 
 // Same indirect grid as the software raster. One lane decides for four
-// raster lanes. Empty halves never enter the cell or pixel loops.
+// or eight raster lanes. Empty groups skip the cell and pixel loops.
 @compute @workgroup_size(32)
 fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let entry = counters[C_RASTER_P1 + BIN_SOFTWARE] + group.y * 128u + group.x;
@@ -149,7 +158,15 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
             let flags = instances[item.instance].flags;
             let ring = (instances[item.instance].user >> 12u) & 3u;
             let plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
-            if !plant || !hidden_half(item, local) { atomicOr(&half_mask, 1u << local); }
+            if (view.flags & VIEW_BRICK_EARLY) != 0u {
+                // Sixteen lanes cover the cluster. Keep both halves when
+                // any projected sample could be closer than current depth.
+                if local < 16u && (ring != 2u || !plant || !hidden_cells(item, local)) {
+                    atomicOr(&half_mask, 3u << (local * 2u));
+                }
+            } else if !plant || !hidden_cells(item, local) {
+                atomicOr(&half_mask, 1u << local);
+            }
         }
     }
     workgroupBarrier();

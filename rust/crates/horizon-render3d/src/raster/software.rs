@@ -416,7 +416,7 @@ impl Software {
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);
         }
         if pass == Occlusion::Second && ctx.view.settings.vegetation.is_some()
-            && ctx.view.settings.occlusion_culling && crate::trial::BRICK_DEPTH.on()
+            && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on())
         {
             compute.set_pipeline(&variant.mask);
             compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
