@@ -1654,12 +1654,18 @@ impl GameEngine {
     // spent waiting for pipelines and meshes as part of the flight.
     fn capture_clock(&self) -> f64 {
         #[cfg(feature = "nanite")]
-        if self.capture.options().frame_time.is_some() && crate::render3d::trial::SCENE_CLOCK.on()
-            && self.scenes.depth() != 0
-        {
-            return self.scenes.time();
+        let use_scene = crate::render3d::trial::SCENE_CLOCK.on();
+        #[cfg(not(feature = "nanite"))]
+        let use_scene = false;
+        self.capture_time(use_scene)
+    }
+
+    fn capture_time(&self, use_scene: bool) -> f64 {
+        if use_scene && self.capture.options().frame_time.is_some() {
+            self.scenes.time()
+        } else {
+            self.runtime
         }
-        self.runtime
     }
 
     /// Next screenshot or quit time, in seconds from the start of the run.
@@ -3503,6 +3509,22 @@ mod transition_tests {
         engine.tick(1. / 60.);
         assert_eq!(engine.resources.get::<bool>(), Some(&true));
         assert_eq!(engine.resources.get::<u8>(), Some(&2));
+    }
+
+    #[test]
+    fn scene_clock_excludes_startup_at_the_root() {
+        struct Root;
+        impl Scene for Root {}
+        let options = CaptureOptions { frame_time: Some(1. / 30.), ..Default::default() };
+        let mut engine = GameEngine::new(Default::default()).with_capture(options);
+        engine.runtime = 17.;
+        assert_eq!(engine.capture_time(true), 0.);
+        engine.start(Root);
+        assert_eq!(engine.scenes.depth(), 0);
+        engine.tick(0.01);
+        assert_eq!(engine.capture_time(true), engine.scenes.time());
+        assert!((engine.capture_time(true) - 1. / 30.).abs() < 1e-6);
+        assert!(engine.capture_time(false) > 17.);
     }
 
     #[test]
