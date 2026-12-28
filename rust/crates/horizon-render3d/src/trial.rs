@@ -1028,6 +1028,7 @@ static SHADERS: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// See [`begins_on`].
 static ON_DX12: AtomicBool = AtomicBool::new(false);
+static STREAMED_CANOPY: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
@@ -1086,11 +1087,30 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     }
 }
 
+/// Quality is known after scene loading. The cooker does not need this
+/// shading switch. Keep an explicit value from the trial file across startup.
+pub fn streamed_canopy(enabled: bool) {
+    if std::env::var_os("HORIZON_STREAMING").is_none() {
+        return;
+    }
+    STREAMED_CANOPY.store(enabled, Relaxed);
+    let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Ok(values) = wanted(&given, ON_DX12.load(Relaxed)) {
+        let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();
+        CANOPY_LIGHT.set(values[index]);
+    }
+}
+
 /// The number of each switch with `text`, which counts more than what is usual.
 fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
     let streaming = std::env::var_os("HORIZON_STREAMING").is_some();
+    with_defaults(text, dx12, streaming, STREAMED_CANOPY.load(Relaxed))
+}
+
+fn with_defaults(text: &str, dx12: bool, streaming: bool, canopy: bool) -> Result<Vec<f32>, String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| {
         let usual = switch.usual_on(dx12);
+        if streaming && canopy && switch.name == CANOPY_LIGHT.name { return 1.0; }
         if streaming { streamed_default(switch, usual) } else { usual }
     }).collect();
     let place = |name: &str| ALL.iter().position(|switch| switch.name == name);
@@ -1303,6 +1323,19 @@ fn written(like: &str, value: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explicit_light_setting_wins_over_the_streaming_preset() {
+        let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();
+        for dx12 in [false, true] {
+            let value = |s, streaming, enabled| with_defaults(s, dx12, streaming, enabled).unwrap()[index];
+            assert_eq!(value("", false, true), 0.0);
+            assert_eq!(value("", true, true), 1.0);
+            assert_eq!(value("", true, false), 0.0);
+            assert_eq!(value("canopy_light=0", true, true), 0.0);
+            assert_eq!(value("canopy_light=1", true, false), 1.0);
+        }
+    }
 
     /// A switch that is left out of the list can't be set by anybody, and the compiler says nothing about it. That happens easily when
     /// two branches with new ones are merged.

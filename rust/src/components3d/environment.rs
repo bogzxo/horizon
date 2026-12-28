@@ -251,6 +251,7 @@ impl Environment3D {
         }
         let Some(id) = sky else { return };
         let Some(look) = world.get_mut::<Self>(id) else { return };
+        crate::render3d::trial::streamed_canopy(matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic));
         if look.time_of_day.is_some() || look.sky != EnvironmentSky3D::default() || look.gi != EnvironmentGi3D::default() {
             return;
         }
