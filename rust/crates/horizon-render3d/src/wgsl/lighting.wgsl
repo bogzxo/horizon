@@ -35,7 +35,6 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
 const TRIAL_SHARED_SUN = 0u;
-const TRIAL_CANOPY_LIGHT = 0u;
 const TRIAL_CLOUD_TILES = 0u;
 
 fn cloud_light_at(pixel: vec2<u32>, position: vec3<f32>, sun: vec3<f32>) -> f32 {
@@ -450,7 +449,7 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
             sky_share = found.a;
         } else {
             arriving = sky_irradiance(sky_light, bent);
-            if TRIAL_CANOPY_LIGHT != 0u && p.crown < 1.0 && inputs.capture == 0u
+            if (view.flags & VIEW_CANOPY_LIGHT) != 0u && p.crown < 1.0 && inputs.capture == 0u
                 && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                 let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
                 if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
