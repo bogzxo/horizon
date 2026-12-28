@@ -60,10 +60,11 @@ fn keeps_pixel(left: f32, pixel: vec2<i32>) -> bool {
     let turn = turn_of(pixel);
     return select(turn >= left, turn < -left, left < 0.0);
 }
-/// A number from 0 to 1 for each pixel, spread so that a few pixels next to each other have all kinds. It stays the same
-/// from frame to frame, or a camera that stands still would see the mixture boil.
+/// Both sides of a fade use the same threshold. In a jittered vegetation
+/// view TAA samples eight phases. Other views keep a stable threshold.
 fn turn_of(pixel: vec2<i32>) -> f32 {
-    return fract(52.9829189 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
+    let turn = fract(52.9829189 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
+    return fract(turn + view.glow.w);
 }
 
 /// What an instance's errors are multiplied by: its scale and the view's, over how much coarser than others it may be.

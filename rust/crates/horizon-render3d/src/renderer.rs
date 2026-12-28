@@ -424,6 +424,9 @@ impl Render3D {
             let brick_limit = self.pressure.brick_limit(pixels);
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
             uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
+            if view.settings.vegetation.is_some() && jitter != Vec2::ZERO {
+                uniform.glow[3] = ((inputs.frame.wrapping_mul(3) & 7) as f32) / 8.0;
+            }
             uniform.weather = weather;
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));

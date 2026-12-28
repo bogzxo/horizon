@@ -197,7 +197,13 @@ fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
 
 /// The four samples partition the covered area. Use projected area to keep
 /// one piece of stem from colouring the entire pixel when viewed from above.
-fn brick_colour(h: Hit, s: Surface, primary: vec3<f32>) -> vec3<f32> {
+struct BrickSample {
+    color: vec3<f32>,
+    normal: vec3<f32>,
+    open: f32,
+}
+
+fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
     let first = h.vertices.x;
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
@@ -209,10 +215,18 @@ fn brick_colour(h: Hit, s: Surface, primary: vec3<f32>) -> vec3<f32> {
     let bits = headers[h.cluster].layout_bits;
     let painted = words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u;
     var sum = vec3<f32>(0.0);
+    var facing = vec3<f32>(0.0);
+    var open = 0.0;
     var area = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let v = first + i;
-        let weight = abs(dot(local, normal_of(h.cluster, h.data, v)));
+        let n = normal_of(h.cluster, h.data, v);
+        let projected = dot(local, n);
+        let weight = abs(projected);
+        // Turn two-sided samples towards the eye before averaging. Multiplying
+        // by signed area both turns the normal and weights it by coverage.
+        facing -= projected * n;
+        var exposure = s.color.a;
         var color = primary;
         if v != h.look {
             let slot = slot_in(slots, v, h.material_slot);
@@ -222,13 +236,26 @@ fn brick_colour(h: Hit, s: Surface, primary: vec3<f32>) -> vec3<f32> {
             other.material_slot = slot;
             color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
             if painted {
-                color *= unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]).rgb;
+                let paint = unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]);
+                color *= paint.rgb;
+                exposure = paint.a;
             }
         }
+        open += weight * exposure;
         sum += weight * color;
         area += weight;
     }
-    return select(primary, sum / max(area, 1.0e-6), area > 1.0e-6);
+    if area <= 1.0e-6 { return BrickSample(primary, normal, s.color.a); }
+    if !plant { return BrickSample(sum / area, normal, s.color.a); }
+    let k = 1.0 / instances[h.instance].max_scale;
+    let a = m[0].xyz * k;
+    let b = m[1].xyz * k;
+    let c = m[2].xyz * k;
+    let cofactor = mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));
+    let world = facing * cofactor;
+    let oriented = select(world, -world, dot(world, way) > 0.0);
+    let filtered = oriented / max(length(oriented), 1.0e-9);
+    return BrickSample(sum / area, normalize(mix(normal, filtered, 0.8)), open / area);
 }
 
 
@@ -236,7 +263,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let found = find(group, local, kind);
     if !found.there { return; }
     let material = materials[found.material];
-    let s = surface_of(found.hit);
+    var s = surface_of(found.hit);
+    let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
+    let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
 
     var g: GBuffer;
     g.normal = s.normal;
@@ -272,7 +301,8 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             g.roughness = roughness_of(material, orm);
             bumps = lost_bumps(select(1.0, orm.a, has_map(material.normal_map)), material.normal_scale);
             g.metallic = material.metallic * orm.b;
-            g.normal = mapped_normal(material, m, s);
+            // A single leaf's tangent space does not describe an entire brick.
+            if !plant { g.normal = mapped_normal(material, m, s); }
         } else if (material.flags & MATERIAL_SHOWN) != 0u { g.coat_roughness = 1.0 / 15.0; }
         if kind == CLEARCOAT {
             g.clearcoat = material.clearcoat;
@@ -280,8 +310,11 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
-    if has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE) {
-        g.color = brick_colour(found.hit, s, g.color);
+    if brick {
+        let surface = brick_sample(found.hit, s, g.color, g.normal, plant);
+        g.color = surface.color;
+        g.normal = surface.normal;
+        s.color.a = surface.open;
     }
     let sky = plant_visibility(found.hit, s);
     g.occlusion *= sky;

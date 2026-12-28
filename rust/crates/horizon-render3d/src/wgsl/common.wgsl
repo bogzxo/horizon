@@ -26,7 +26,7 @@ struct GpuView {                      // 12832 bytes, uniform
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
     wind: GpuWind, wind_before: GpuWind,
-    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_count`, z: count vegetation by level
+    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_count`, z: count vegetation by level, w: fade phase
     weather: GpuWeather,
     clouds: GpuClouds,
 }
