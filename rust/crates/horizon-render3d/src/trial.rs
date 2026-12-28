@@ -103,6 +103,13 @@ pub static PLANT_SELF: Switch = Switch::new(
     0.75,
     "TRIAL_PLANT_SELF",
 );
+pub static SWAY_EDGES: Switch = Switch::new(
+    "sway_edges",
+    "Keep the upright canopy shadow where wind carries a sun sample beyond the available plant pages",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SWAY_EDGES",
+);
 pub static PLANT_SHADOW_M: Switch = Switch::new(
     "plant_shadow_m", "Move sun shadows in levels with half-width up to this many metres. 0 keeps every level moving.",
     [0.0, 2048.0, 4.0], 0.0, "",
@@ -1277,9 +1284,9 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 179] = [
+pub static ALL: [&Switch; 180] = [
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
+    &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
@@ -1358,6 +1365,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
+        "sway_edges" => 1.0,
         "distant_sun" => day.distant_sun,
         _ => usual,
     }
@@ -1627,7 +1635,7 @@ mod tests {
     fn streamed_filter_controls_change_only_their_own_pass() {
         let usual = with_defaults("", false, true, true).unwrap();
         let ordinary = with_defaults("", false, false, false).unwrap();
-        for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND] {
+        for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND, &SWAY_EDGES] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             assert_eq!((ordinary[index], usual[index]), (0.0, 1.0));
             let mut off = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
