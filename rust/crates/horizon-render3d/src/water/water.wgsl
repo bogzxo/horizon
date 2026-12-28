@@ -465,6 +465,45 @@ fn through_water(w: Water, pixel: vec2<u32>, light: vec3<f32>, way: f32) -> vec3
     return light * left + own * (1.0 - left);
 }
 
+/// A reflection ray often passes just behind a crown or the lip of the bank.
+/// The front of that object is a better estimate than open sky. Only accept
+/// opaque samples above the water, beyond its origin and close to the ray.
+/// The probe or sky retains the rest, including off-screen directions.
+fn shore_light(p: vec3<f32>, way: vec3<f32>, found: Found, reflected: vec3<f32>, footprint: f32) -> vec3<f32> {
+    if found.share >= 0.999 || all(textureDimensions(near_depth) == vec2<u32>(1u)) { return reflected; }
+    let scale = clamp(footprint, 0.125, 4.0);
+    var result = reflected;
+    var best = 0.0;
+    for (var i = 0u; i < 6u; i++) {
+        // The first sample is the occluder recorded by the depth traversal.
+        // The others cover a bank a few pixels wide, then the taller trees behind it.
+        var uv = found.pixel * view.viewport.zw;
+        if i > 0u {
+            uv = place_along(p, way, scale * f32(4u << i));
+        } else if found.hidden == 0.0 {
+            continue;
+        }
+        let edge = min(uv, 1.0 - uv);
+        let border = smoothstep(0.0, 0.08, min(edge.x, edge.y));
+        if border <= best { continue; }
+        let pixel = vec2<u32>(uv * view.viewport.xy);
+        let z = textureLoad(depth, pixel, 0);
+        if z <= textureLoad(water_depth, pixel, 0) { continue; }
+        let offset = place_of(vec2<f32>(pixel) + 0.5, z) - p;
+        let along = dot(offset, way);
+        if along <= 0.0 || offset.y <= 0.0 { continue; }
+        let gap = length(offset - way * along);
+        let radius = 2.0 * scale + 0.14 * along;
+        let weight = border * (1.0 - smoothstep(radius * 0.25, radius, gap)) * smoothstep(0.0, scale, offset.y);
+        if weight > best {
+            best = weight;
+            result = textureLoad(behind, pixel, 0).rgb;
+        }
+        if best > 0.96 { break; }
+    }
+    return mix(reflected, result, 0.88 * best);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local_id: vec3<u32>) {
     let pixel = pixel_of(group, local_id);
@@ -641,6 +680,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         let boxed = boxed_light(p, way, roughness, smooth_sampler);
         mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
         let found = trace_within(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way, select(TRACE_STEPS, RIVER_STEPS, RIVERS && cut != NO_CUT));
+        mirrored = shore_light(p, way, found, mirrored, pixel_side);
         if found.share > 0.0 {
             mirrored = mix(mirrored, textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, 0.0).rgb, found.share);
         }
