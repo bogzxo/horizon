@@ -44,7 +44,7 @@ struct Shadows {
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     near_at: vec2<u32>,               // the first group of cs_mark_near
     moving_coarser: f32,              // levels that lamps on their way are drawn coarser
-    fixed_budget: u32,
+    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed with preset limits
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
@@ -57,7 +57,7 @@ struct Shadows {
 @group(0) @binding(1) var<uniform> shadows: Shadows;
 /// Three masks with a bit a page: those drawn in this frame, those that want what is still, and those that want it in
 /// the atlas under the movers.
-@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2174>;
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2171>;
 const DRAWN_ANY = 0u; const DRAWN_STILL = 720u; const DRAWN_UNDER = 1440u;
 
 const FLAG_STRIPS = 128u;
@@ -193,13 +193,7 @@ fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
 fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
 
 /// Pages with half the texels each way are drawn from geometry with twice the error.
-fn lod_scale_of(aim: u32) -> f32 {
-    var shift = level_of_aim(aim);
-    if aim < SUN_VIEWS && shadows.fixed_budget != 0u {
-        shift = draw_mask[2171u + aim / 4u][aim % 4u];
-    }
-    return page_views[view_of_aim(aim)].lod_scale / f32(1u << shift);
-}
+fn lod_scale_of(aim: u32) -> f32 { return page_views[view_of_aim(aim)].lod_scale / f32(1u << level_of_aim(aim)); }
 
 /// Texels of an aim, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box
 /// that is wholly beside or behind what the view sees has no texels at all.
