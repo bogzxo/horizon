@@ -2,7 +2,7 @@
 //! conflict, and the card with the values of the one that is looked at.
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_text::TextPosition;
 
@@ -10,8 +10,10 @@ use super::blocks::MergeBlock;
 use super::panes::{Colors, MergePanes, Pane, below_title};
 use super::values::{Value, Values};
 use super::{MergeChoice, MergeQuestion, MergeRegion, MergeSide};
-use crate::compare::CompareSide;
+use crate::accessibility::{AccessNode, Role};
+use crate::compare::{CompareSide, text_aloud};
 use crate::look::{Face, State, Variant, corner, height, line, parts, space, text};
+use crate::theme::Tone;
 use crate::{Paint, Theme};
 
 /// How far a plate reaches over the first line of its conflict.
@@ -281,7 +283,6 @@ impl Over<'_> {
     }
 
     /// Everything that can be pressed now, with its place.
-    #[cfg(test)]
     pub(super) fn spots(&self) -> Vec<(Spot, Rect)> {
         let card = self.card().zip(self.card);
         let card = card.iter().flat_map(|(card, at)| {
@@ -303,7 +304,6 @@ impl Over<'_> {
     }
 
     /// What is said behind the first line of a conflict.
-    #[cfg(test)]
     pub(super) fn said(&self, at: usize) -> String {
         self.note(&self.blocks[at])
             .into_iter()
@@ -312,14 +312,13 @@ impl Over<'_> {
     }
 
     /// The first row of the card, and how far the merge is as the title of the result says it.
-    #[cfg(test)]
-    pub(super) fn heads(&self, theme: &Theme) -> [String; 2] {
+    pub(super) fn heads(&self) -> [String; 2] {
         let card = self
             .card()
             .zip(self.card)
             .map(|(_, at)| self.head_of_card(at))
             .unwrap_or_default();
-        let standing = self.standing(theme);
+        let standing = self.standing();
         [
             card.into_iter().map(|(said, _)| said).collect(),
             standing.into_iter().map(|(said, _)| said).collect(),
@@ -405,6 +404,60 @@ impl Over<'_> {
         }
     }
 
+    /// What a text is called, and what it is.
+    fn title(&self, pane: Pane) -> (&str, &str) {
+        let [mine, theirs, before] = self.sides;
+        match pane {
+            Pane::Current => (&mine.name, &mine.says),
+            Pane::Incoming => (&theirs.name, &theirs.says),
+            Pane::Base => (&before.name, &before.says),
+            Pane::Result => ("Result", "you can type in here"),
+        }
+    }
+
+    /// The texts with what can be done about their conflicts, and the card of the one that is looked at.
+    pub(super) fn aloud(&self) -> Vec<AccessNode> {
+        let [head, standing] = self.heads();
+        let texts = self.rooms.iter().map(|&(pane, room)| {
+            let (name, says) = self.title(pane);
+            let node = text_aloud(self.panes.code(pane), name, says, below_title(room));
+            match pane {
+                Pane::Result => node.describing(&*standing),
+                _ => node,
+            }
+        });
+        let button = |spot: Spot, place: Rect| {
+            let does = spot.tip(self.sides).unwrap_or_default();
+            match spot {
+                // What became of it says which one it is.
+                Spot::Look(at) => {
+                    AccessNode::new(Role::Button, self.said(at), place).describing(does)
+                }
+                _ => AccessNode::new(Role::Button, does, place),
+            }
+        };
+        let spots = self.spots().into_iter();
+        let is_of_card = |spot: &Spot| matches!(spot, Spot::Take(at, _) if self.card == Some(*at));
+        let (own, others): (Vec<_>, Vec<_>) = spots.partition(|(spot, _)| is_of_card(spot));
+        let card = self.card().zip(self.card).map(|(card, at)| {
+            let values = self.blocks[at].values.as_ref();
+            let values = values.map_or(&[][..], |values| &values.list);
+            let [mine, theirs, before] = self.sides;
+            let rows = card.rows.iter().skip(1).zip(values).map(|(&row, value)| {
+                let says = format!(
+                    "{} {}, {} {}, {} {}",
+                    before.name, value.before, mine.name, value.mine, theirs.name, value.theirs
+                );
+                AccessNode::new(Role::Row, &*value.name, row).with_value(says)
+            });
+            AccessNode::new(Role::Group, &*head, card.area)
+                .with_children(rows)
+                .with_children(own.iter().map(|&(spot, place)| button(spot, place)))
+        });
+        let others = others.iter().map(|&(spot, place)| button(spot, place));
+        texts.chain(card).chain(others).collect()
+    }
+
     fn paint_title(&self, ctx: &mut Paint<'_>, pane: Pane, row: Rect) {
         let theme = ctx.theme;
         let (font, bold) = (Font::ui(), parts::bold());
@@ -416,13 +469,7 @@ impl Over<'_> {
             row.bottom() - line::THIN,
             row.width,
         );
-        let [mine, theirs, before] = self.sides;
-        let (name, says) = match pane {
-            Pane::Current => (&*mine.name, &*mine.says),
-            Pane::Incoming => (&*theirs.name, &*theirs.says),
-            Pane::Base => (&*before.name, &*before.says),
-            Pane::Result => ("Result", "you can type in here"),
-        };
+        let (name, says) = self.title(pane);
         let mut room = Rect::new(
             row.x + space::EDGE,
             row.y,
@@ -432,9 +479,10 @@ impl Over<'_> {
         if pane == Pane::Result {
             // How far the merge is matters more than what is said beside the name.
             let mut end = room.right();
-            for (said, ink) in self.standing(theme).iter().rev() {
+            for (said, tone) in self.standing().iter().rev() {
                 let place = Rect::new(room.x, room.y, (end - room.x).max(0.0), room.height);
-                end = parts::word_at_end(ctx.canvas, &font, place, said, text::SIDE, *ink);
+                let ink = theme.ink_of(*tone);
+                end = parts::word_at_end(ctx.canvas, &font, place, said, text::SIDE, ink);
             }
             room.width = (end - space::EDGE - room.x).max(0.0);
         }
@@ -449,7 +497,7 @@ impl Over<'_> {
     }
 
     /// How far the merge of the file is, for the right end of the result's title.
-    fn standing(&self, theme: &Theme) -> Vec<(String, Color)> {
+    fn standing(&self) -> Vec<(String, Tone)> {
         let count = |is_one: &dyn Fn(&MergeBlock) -> bool| {
             self.blocks
                 .iter()
@@ -461,17 +509,17 @@ impl Over<'_> {
         let all = count(&|_| true);
         let mut said = Vec::new();
         if by_itself > 0 {
-            said.push((format!("{by_itself} merged by itself"), theme.go()));
+            said.push((format!("{by_itself} merged by itself"), Tone::Success));
         }
         match open {
-            0 if all == 0 => said.push(("No conflicts".to_owned(), theme.quiet())),
-            0 if by_itself < all => said.push(("all decided".to_owned(), theme.go())),
+            0 if all == 0 => said.push(("No conflicts".to_owned(), Tone::Neutral)),
+            0 if by_itself < all => said.push(("all decided".to_owned(), Tone::Success)),
             0 => {}
-            1 => said.push(("1 needs you".to_owned(), theme.held())),
-            _ => said.push((format!("{open} need you"), theme.held())),
+            1 => said.push(("1 needs you".to_owned(), Tone::Warning)),
+            _ => said.push((format!("{open} need you"), Tone::Warning)),
         }
         if said.len() == 2 {
-            said.insert(1, ("  \u{b7}  ".to_owned(), theme.quiet()));
+            said.insert(1, ("  \u{b7}  ".to_owned(), Tone::Neutral));
         }
         said
     }
@@ -855,6 +903,15 @@ impl<'a> Question<'a> {
             (MergeSide::Theirs, button(x + first + space::INNER, second)),
         ];
         Self { asks, buttons, top }
+    }
+
+    pub(super) fn aloud(&self, bounds: Rect) -> AccessNode {
+        let answers = self.buttons.iter().zip(&self.asks.answers);
+        let answers =
+            answers.map(|((_, place), said)| AccessNode::new(Role::Button, &**said, *place));
+        AccessNode::new(Role::Group, &*self.asks.title, bounds)
+            .describing(&*self.asks.says)
+            .with_children(answers)
     }
 
     pub(super) fn at(&self, point: Vec2) -> Option<Spot> {

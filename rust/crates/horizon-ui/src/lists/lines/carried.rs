@@ -6,7 +6,7 @@ use horizon_graphics::Font;
 
 use super::LineList;
 use crate::look::{corner, line, parts, space, text};
-use crate::{Paint, Widget};
+use crate::Paint;
 
 /// How near the upper or the lower edge the lines begin to go past.
 const EDGE: f32 = space::EDGE;

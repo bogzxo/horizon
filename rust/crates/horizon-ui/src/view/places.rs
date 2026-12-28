@@ -340,6 +340,18 @@ impl<M: ViewModel> View<M> {
         places
     }
 
+    /// How high it has to be for all of its parts at this width, with at most so many lines of a list. For who gives it a place
+    /// over something else.
+    pub fn height_with(&self, wide: f32, most: usize) -> f32 {
+        let places = places(&self.parts, Rect::new(0.0, 0.0, wide, 0.0), self.spot());
+        let lists = self.parts.iter().flat_map(|part| &part.hosted);
+        let lines = lists.map(|hosted| match hosted {
+            Hosted::List(list) => list.height_with(most),
+            _ => 0.0,
+        });
+        places.last().map_or(0.0, |last| last.whole.bottom()) + lines.sum::<f32>() + space::INNER
+    }
+
     /// Where the widget of a part is, for what a program shows beside it.
     pub fn place_of(&self, bounds: Rect, spot: Spot) -> Option<Rect> {
         let places = self.places(bounds);
@@ -359,12 +371,9 @@ impl<M: ViewModel> View<M> {
     pub(super) fn shy_part(&self, bounds: Rect, point: Option<Vec2>) -> Option<&'static str> {
         let (point, places) = (point?, self.places(bounds));
         let mut parts = self.parts.iter().zip(places.iter());
-        let is_shy = |hosted: &Hosted| {
-            matches!(hosted, Hosted::Bar(bar) if bar.tools().iter().any(|tool| tool.is_shy))
-        };
-        let (part, _) = parts.find(|(part, place)| {
-            place.whole.contains(point) && part.hosted.iter().any(is_shy)
-        })?;
+        let is_shy = |hosted: &Hosted| matches!(hosted, Hosted::Bar(bar) if bar.tools().iter().any(|tool| tool.is_shy));
+        let (part, _) = parts
+            .find(|(part, place)| place.whole.contains(point) && part.hosted.iter().any(is_shy))?;
         Some(part.name)
     }
 

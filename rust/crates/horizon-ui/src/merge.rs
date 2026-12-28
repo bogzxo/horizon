@@ -26,6 +26,7 @@ use self::blocks::MergeBlock;
 pub use self::blocks::{MergeChoice, MergeRegion, MergeSide, MergeTexts};
 use self::over::{Over, Question, Spot};
 use self::panes::{MergePanes, Pane, below_title, layout};
+use crate::accessibility::{AccessNode, Role};
 use crate::compare::CompareSide;
 use crate::editor::CodeEditor;
 use crate::look::{height, parts, space, text};
@@ -754,6 +755,15 @@ impl<M: MergeModel> MergeView<M> {
 }
 
 impl<M: MergeModel> Widget for MergeView<M> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(match &self.shown {
+            Shown::Nothing => AccessNode::new(Role::Group, "Merge", bounds),
+            Shown::Question(asks) => Question::new(asks, bounds).aloud(bounds),
+            Shown::Texts(_) => AccessNode::new(Role::Group, "Merge", bounds)
+                .with_children(self.over(bounds).aloud()),
+        })
+    }
+
     fn focusable(&self) -> bool {
         true
     }

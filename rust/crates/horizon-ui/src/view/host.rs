@@ -282,6 +282,11 @@ impl<M: ViewModel> View<M> {
                     list.scroll_to_top();
                 }
             }
+            Ask::Scroll(name, lines) => {
+                if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
+                    list.scroll_lines(lines);
+                }
+            }
             Ask::Write(name, at, part, text, hint) => {
                 if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
                     list.edit(at, part, &text, &hint);
@@ -495,7 +500,8 @@ impl<M: ViewModel> View<M> {
                 // Who chooses more lines goes on with those that are chosen.
                 let is_more = |list: &LineList| {
                     let is_taken = |action: &Action| matches!(action, Action::Selected(_));
-                    matches!(list.taken(), Taken::Also | Taken::UpTo) && actions.iter().any(is_taken)
+                    matches!(list.taken(), Taken::Also | Taken::UpTo)
+                        && actions.iter().any(is_taken)
                 };
                 if let Hosted::List(list) = hosted
                     && list.chosen() != before
@@ -848,6 +854,9 @@ fn said(hosted: &Hosted, action: Action) -> Option<Said> {
                 if let Some(id) = LineList::button(&action) {
                     return Some(Said::Pressed(id.to_owned()));
                 }
+                if let Some(at) = LineList::offered(&action) {
+                    return Some(Said::Offered(at));
+                }
                 let (at, which) = LineList::tool(&action)?;
                 Said::Tool(at, which)
             }
@@ -1051,6 +1060,10 @@ impl<M: ViewModel> Widget for View<M> {
                 Phase::Move => self.moved(ctx, pointer.position, event),
                 Phase::Down if ctx.bounds.contains(pointer.position) => {
                     self.press(ctx, pointer.position, pointer.button, event);
+                }
+                Phase::Down if self.model.pressed_beside(ctx) => {
+                    self.is_stale = true;
+                    ctx.consume();
                 }
                 Phase::Up | Phase::Cancel => {
                     let under = self

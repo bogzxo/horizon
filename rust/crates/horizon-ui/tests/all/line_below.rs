@@ -7,10 +7,11 @@ use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_layout::{Fill, Style};
+use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::controls::Tool;
 use horizon_ui::lists::{BelowText, LineBelow, LineList, LineSource, ListLine};
 use horizon_ui::theme::Tone;
-use horizon_ui::{Action, Ui, WidgetId};
+use horizon_ui::{Action, Ui, Widget, WidgetId};
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
@@ -108,6 +109,24 @@ impl Shown {
     fn top(&mut self, line: usize) -> f32 {
         self.list().place(BOUNDS, line).y
     }
+}
+
+#[test]
+fn what_stands_below_a_line_is_said_with_the_line() {
+    let mut shown = Shown::new(8, 2, reason());
+    let list = shown.list().access_node(BOUNDS).expect("a node");
+    let has_more = |line: &&AccessNode| !line.children.is_empty();
+    let lines: Vec<_> = list.children.iter().filter(has_more).collect();
+    let [line] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(line.is_selected);
+    assert!(line.nameless().is_empty(), "{:?}", line.nameless());
+    let count = |role| line.walk().filter(|node| node.role == role).count();
+    let below = reason();
+    let links = below.texts.iter().filter(|text| text.is_link).count();
+    assert_eq!(count(Role::Link), links);
+    assert_eq!(count(Role::Button), below.tools.len());
 }
 
 #[test]

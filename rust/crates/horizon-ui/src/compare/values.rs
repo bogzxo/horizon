@@ -6,6 +6,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::Key;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{Icon, corner, line, parts, space, text};
 use crate::theme::Tone;
 use crate::widget::Paint;
@@ -78,6 +79,32 @@ impl Values {
             Row::Change(at) => self.changes[*at].tip.clone(),
             Row::Of(_) => None,
         }
+    }
+
+    /// The rows in view as data.
+    pub fn aloud(&self, body: Rect) -> AccessNode {
+        let first = (self.scroll / ROW) as usize;
+        let shown = (body.height / ROW) as usize + 2;
+        let rows = self.rows.iter().enumerate().skip(first).take(shown);
+        let rows = rows.map(|(at, row)| {
+            let y = body.y + at as f32 * ROW - self.scroll;
+            let place = Rect::new(body.x, y, body.width, ROW);
+            let node = match row {
+                Row::Of(name) => AccessNode::new(Role::Heading, &**name, place),
+                Row::Change(at) => {
+                    let change = &self.changes[*at];
+                    let before = match change.before.as_str() {
+                        "" => String::new(),
+                        before => format!("before {before}"),
+                    };
+                    AccessNode::new(Role::Row, &*change.name, place)
+                        .with_value(&*change.now)
+                        .describing(before)
+                }
+            };
+            node.placed(at, self.rows.len())
+        });
+        AccessNode::new(Role::Table, "Changed values", body).with_children(rows)
     }
 
     /// The name of what they belong to, and below it `name  before -> now` for each of them. Only the rows in view are drawn.

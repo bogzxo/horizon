@@ -9,6 +9,7 @@ use horizon_text::TextPosition;
 
 use super::{ChangeButton, CompareModel, CompareView, HIDDEN, LEVEL};
 use crate::Theme;
+use crate::accessibility::{AccessNode, Role};
 use crate::editor::CodeEditor;
 use crate::look::{Face, Icon, State, Variant, height, icon, line, parts, space, text};
 use crate::widget::{Cursor, EventCtx, Paint, Widget};
@@ -478,7 +479,56 @@ impl<M: CompareModel> CompareView<M> {
     }
 }
 
+/// A text as data, called `name`. What its editor says of itself stays.
+pub(crate) fn text_aloud(code: &CodeEditor, name: &str, says: &str, place: Rect) -> AccessNode {
+    let role = if code.read_only {
+        Role::Document
+    } else {
+        Role::MultilineTextInput
+    };
+    let node = code.access_node(place);
+    let mut node = node.unwrap_or_else(|| AccessNode::new(role, "", place));
+    name.clone_into(&mut node.name);
+    node.describing(says)
+}
+
+impl<M: CompareModel> CompareView<M> {
+    /// Both texts, the lines that are folded away, and what can be done with the change that is looked at.
+    fn said_aloud(&self, bounds: Rect) -> AccessNode {
+        let places = self.places(bounds);
+        let all = AccessNode::new(Role::Group, "Comparison", bounds);
+        if self.shows_values() {
+            return all.with_children([self.values.aloud(places.bounds)]);
+        }
+        let [before, now] = &self.sides;
+        let mut parts = Vec::new();
+        for (pane, view, code) in self.panes(&places) {
+            let (name, says) = match pane {
+                0 => (before.name.clone(), before.says.clone()),
+                1 => (now.name.clone(), now.says.clone()),
+                _ => (format!("{} and {}", before.name, now.name), String::new()),
+            };
+            let hidden = self.hidden_rows(pane, view, code).into_iter();
+            let hidden = hidden.map(|(at, place)| {
+                AccessNode::new(Role::Button, self.says_hidden(at, pane), place)
+                    .describing("Show these lines")
+            });
+            parts.push(text_aloud(code, &name, &says, view).with_children(hidden));
+        }
+        let plate = self.plate(&places, true, true);
+        let buttons = plate.into_iter().flat_map(|plate| plate.buttons);
+        let buttons = buttons.map(|(_, button, place)| {
+            AccessNode::new(Role::Button, button.label, place).describing(button.tip)
+        });
+        all.with_children(parts).with_children(buttons)
+    }
+}
+
 impl<M: CompareModel> Widget for CompareView<M> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.said_aloud(bounds))
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x.max(320.0), available.y.max(160.0))
     }

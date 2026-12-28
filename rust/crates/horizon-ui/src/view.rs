@@ -66,6 +66,8 @@ pub enum Said {
     Switched(usize),
     /// An icon of a line, counted from the left.
     Tool(usize, usize),
+    /// The button at the end of a line, see [`Rows::offer`].
+    Offered(usize),
     /// A text below the chosen line that leads somewhere, counted from the first text there. A button there is
     /// [`Self::Pressed`].
     Linked(usize),
@@ -113,6 +115,7 @@ enum Ask {
     Reveal(&'static str),
     RevealAround(&'static str),
     Top(&'static str),
+    Scroll(&'static str, f32),
     Write(&'static str, usize, LinePart, String, String),
     Menu(&'static str, usize),
 }
@@ -136,6 +139,11 @@ impl Asks {
     /// Scrolls a list to its beginning, for one with other lines than before.
     pub fn top(&mut self, list: &'static str) {
         self.0.push(Ask::Top(list));
+    }
+
+    /// Lets so many lines of a list go past, upwards with a negative number, while another part keeps the keyboard.
+    pub fn scroll(&mut self, list: &'static str, lines: f32) {
+        self.0.push(Ask::Scroll(list, lines));
     }
 
     /// Lets somebody type over a line, which begins with `text`. `hint` is there while nothing is.
@@ -221,6 +229,11 @@ pub trait ViewModel: 'static {
 
     /// Time went by. True when there is something else to show.
     fn passed(&mut self, _ctx: &mut EventCtx, _dt: f32) -> bool {
+        false
+    }
+
+    /// Somebody pressed beside it, which a view that stands over the rest is told. True when that is for nothing else then.
+    fn pressed_beside(&mut self, _ctx: &mut EventCtx) -> bool {
         false
     }
 }

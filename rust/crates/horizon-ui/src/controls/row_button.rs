@@ -5,6 +5,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{Icon, Ink, State, Variant, corner, icon, parts, space, text};
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
@@ -87,6 +88,18 @@ impl RowButton {
 }
 
 impl Widget for RowButton {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let face = &self.face;
+        let role = if face.is_live {
+            Role::Button
+        } else {
+            Role::Label
+        };
+        let name: String = face.words.iter().map(|(words, _)| words.as_str()).collect();
+        let node = AccessNode::new(role, name.trim(), bounds);
+        Some(node.with_value(&face.says.0).describing(&face.tip))
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x, self.height())
     }

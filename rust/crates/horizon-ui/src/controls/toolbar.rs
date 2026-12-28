@@ -55,6 +55,8 @@ pub struct Tool {
     pub is_joined: bool,
     /// It is there while the pointer is over the bar, or over the head that the bar is in, and while the keyboard is on it.
     pub is_shy: bool,
+    /// What else it says at other times. It is as wide as the longest of them, so that what stands beside it stays.
+    pub among: &'static [&'static str],
     pub shape: ToolShape,
 }
 
@@ -74,6 +76,7 @@ impl Default for Tool {
             opens: false,
             is_joined: false,
             is_shy: false,
+            among: &[],
             shape: ToolShape::Button,
         }
     }
@@ -130,6 +133,12 @@ impl Tool {
     }
 
     #[must_use]
+    pub const fn among(mut self, words: &'static [&'static str]) -> Self {
+        self.among = words;
+        self
+    }
+
+    #[must_use]
     pub fn with_tip(mut self, tip: impl Into<String>) -> Self {
         self.tip = tip.into();
         self
@@ -180,7 +189,7 @@ impl Tool {
     }
 
     /// The button as data. One with only an icon is called what its tooltip says.
-    fn access_node(&self, place: Rect) -> AccessNode {
+    pub(crate) fn access_node(&self, place: Rect) -> AccessNode {
         let role = match self.shape {
             ToolShape::Button => Role::Button,
             ToolShape::Words => Role::Label,
@@ -189,7 +198,11 @@ impl Tool {
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
-        let (name, more) = if has_name { (&self.text, &self.tip) } else { (&self.tip, &self.text) };
+        let (name, more) = if has_name {
+            (&self.text, &self.tip)
+        } else {
+            (&self.tip, &self.text)
+        };
         let mut node = AccessNode::new(role, name, place)
             .describing(more)
             .with_keys(&self.keys)
@@ -232,7 +245,13 @@ impl Tool {
         match self.shape {
             // An arrow alone is as wide as an icon.
             ToolShape::Button => {
-                parts::button_width(font, self.face(), self.shown_as()).max(height::BUTTON)
+                let wide = |face| parts::button_width(font, face, self.shown_as());
+                let others = self.among.iter().map(|text| {
+                    let mut face = self.face();
+                    face.text = text;
+                    wide(face)
+                });
+                others.fold(wide(self.face()).max(height::BUTTON), f32::max)
             }
             ToolShape::Words => around(text::SIDE),
             ToolShape::Choice => around(text::NAME),

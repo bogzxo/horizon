@@ -10,6 +10,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use super::LineList;
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{Tool, Toolbar};
 use crate::look::{corner, line, parts, space, text};
 use crate::theme::Tone;
@@ -319,6 +320,33 @@ impl LineList {
         let which = below.of.tools.iter().position(|tool| tool.id == id)?;
         let bar = laid.bar.translate(place.min());
         below.bar.place_of(bar, &Font::ui(), which)
+    }
+
+    /// What stands below the line, for somebody who doesn't see it. Where the keyboard is in it is the chosen part.
+    pub(super) fn below_aloud(&self, bounds: Rect) -> Vec<AccessNode> {
+        let Some((below, (place, laid))) = self.below.as_ref().zip(self.below_place(bounds)) else {
+            return Vec::new();
+        };
+        let stop = self.stop();
+        let texts = below.of.texts.iter().enumerate().map(|(which, text)| {
+            let role = if text.is_link {
+                Role::Link
+            } else {
+                Role::Label
+            };
+            let place = laid.text(which).translate(place.min());
+            let node = AccessNode::new(role, text.says.trim_end(), place);
+            node.selected(stop == Some(Stop::Link(which)))
+        });
+        let bar = laid.bar.translate(place.min());
+        let buttons = below.bar.buttons_aloud(bar, &Font::ui(), false);
+        let buttons = buttons.into_iter().enumerate();
+        let buttons = buttons.map(|(which, button)| {
+            let is_reached = stop == Some(Stop::Tool(which));
+            let is_chosen = button.is_selected || is_reached;
+            button.selected(is_chosen)
+        });
+        texts.chain(buttons).collect()
     }
 
     pub(super) fn is_in_below(&self, bounds: Rect, point: Vec2) -> bool {

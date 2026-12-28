@@ -20,6 +20,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 pub use bar::NoticeBar;
 pub use feed::{NotificationCard, NotificationFeed};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::parts::{self, Face};
 use crate::look::{Icon, State, Variant, control, corner, height, icon, line, space, text};
 use crate::theme::{Elevation, Theme, Tone};
@@ -482,6 +483,31 @@ impl NoticeCard {
 }
 
 impl Widget for NoticeCard {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let role = if self.asks {
+            Role::AlertDialog
+        } else {
+            Role::Alert
+        };
+        let words = &self.words;
+        let more = [&words.place, &words.reason, &self.queue];
+        let more: Vec<_> = more.into_iter().filter(|said| !said.is_empty()).collect();
+        let more: Vec<_> = more.into_iter().map(String::as_str).collect();
+        let places = self.shown(false).places(&Font::ui(), bounds.width);
+        let choices = self.choices.iter().zip(&places.choices).enumerate();
+        let choices = choices.map(|(at, (choice, place))| {
+            let place = place.translate(bounds.min());
+            AccessNode::new(Role::Button, &**choice, place).selected(self.at == at)
+        });
+        let cross = places.cross.translate(bounds.min());
+        let cross = AccessNode::new(Role::Button, "Close", cross);
+        let card = AccessNode::new(role, &*words.title, bounds).describing(more.join(", "));
+        Some(
+            card.with_children(choices)
+                .with_children(self.has_cross.then_some(cross)),
+        )
+    }
+
     fn visual_outset(&self) -> f32 {
         Elevation::E2.outset()
     }

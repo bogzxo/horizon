@@ -223,6 +223,8 @@ pub struct ListLine {
     pub spans: Vec<SyntaxSpan>,
     /// The part of the code that the line is about, in bytes, with a ground behind it.
     pub marked: Range<usize>,
+    /// Other parts of it with the same ground, such as a name that is in the line more than once.
+    pub also_marked: Vec<Range<usize>>,
     /// What comes in place of the marked part. That is struck through then, and this stands behind it.
     pub becomes: Option<String>,
     /// A point where the arrow would be, and whether it is filled or only a ring. A press on it, or the space bar, says
@@ -382,6 +384,22 @@ impl LineList {
             below: None,
             view: Cell::default(),
         }
+    }
+
+    /// What can be done with the line under the pointer or the chosen one, as a button at its end. `None` takes it away.
+    pub(crate) fn set_offer(&mut self, says: Option<&str>) {
+        if self.offers.as_deref() != says {
+            self.offers = says.map(str::to_owned);
+        }
+    }
+
+    /// The line whose button an action of this list is about.
+    #[must_use]
+    pub fn offered(action: &Action) -> Option<usize> {
+        let Action::Custom(said) = action else {
+            return None;
+        };
+        said.parse().ok()
     }
 
     /// The line and the number of the icon on it that an action of this list is about.
@@ -565,6 +583,18 @@ impl LineList {
 
     fn max_scroll(&self, view: f32) -> f32 {
         (self.whole() - view).max(0.0)
+    }
+
+    /// Lets so many lines go past, upwards with a negative number.
+    pub fn scroll_lines(&mut self, lines: f32) {
+        self.scroll_ease.stop();
+        // What is past the end is taken back with the next frame, which knows how high the list is.
+        self.scroll_y = (self.scroll_y + lines * self.high).max(0.0);
+    }
+
+    /// How high it is with all of its lines, or with so many of them.
+    pub fn height_with(&self, most: usize) -> f32 {
+        self.top(self.many.min(most))
     }
 
     /// How many lines there are.
@@ -992,6 +1022,18 @@ impl LineList {
     }
 }
 
+impl LineList {
+    /// What stands below the line at `at`, as data.
+    fn below_of(&self, at: usize, bounds: Rect) -> Vec<AccessNode> {
+        let is_there = self.below.as_ref().is_some_and(|below| below.at == at);
+        if is_there {
+            self.below_aloud(bounds)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 impl Widget for LineList {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         // Of a list with very many lines only those in sight are made.
@@ -1008,9 +1050,14 @@ impl Widget for LineList {
             let tools = self.tools(place, at).zip(&line.tools);
             let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
             line.access_node(place, is_tree)
-                .selected(if self.is_several { line.is_selected } else { self.chosen == Some(at) })
+                .selected(if self.is_several {
+                    line.is_selected
+                } else {
+                    self.chosen == Some(at)
+                })
                 .placed(at, self.many)
                 .with_children(tools)
+                .with_children(self.below_of(at, bounds))
         });
         let name = if self.many == 0 { &*self.empty } else { "" };
         Some(AccessNode::new(role, name, bounds).with_children(lines))

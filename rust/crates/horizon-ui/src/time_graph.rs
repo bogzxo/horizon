@@ -8,10 +8,11 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_syntax::SyntaxKind;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{FAINT, Ink, control, corner, line, parts, space, text};
 use crate::theme::Tone;
-pub use panel::{TimeAsk, TimeFace, TimeModel, TimePanel, TimePin};
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+pub use panel::{TimeAsk, TimeFace, TimeModel, TimePanel, TimePin};
 
 /// The scale below the graph, and how far apart its numbers are at least.
 const SCALE: f32 = 20.0;
@@ -380,6 +381,22 @@ fn short(value: f32) -> String {
 }
 
 impl Widget for TimeGraph {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let mark = self.marks.iter().find(|mark| mark.at == self.at);
+        let mark = mark.map(|mark| mark.says.clone());
+        let values = self.lines.iter().filter_map(|line| {
+            let value = line.value_at(self.at)?;
+            Some(format!("{} {}", line.name, short(value)))
+        });
+        let says: Vec<_> = mark.into_iter().chain(values).collect();
+        Some(
+            AccessNode::new(Role::Slider, "Time", bounds)
+                .with_value(self.said(self.at))
+                .describing(says.join(", "))
+                .disabled(self.to <= self.from),
+        )
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x, self.whole())
     }

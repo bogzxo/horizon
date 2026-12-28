@@ -11,6 +11,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use super::TimeGraph;
+use crate::accessibility::{AccessNode, Role};
 use crate::look::parts::{self, Face, Variant};
 use crate::look::{Icon, Ink, State, corner, height, line, space, text};
 use crate::theme::Tone;
@@ -210,6 +211,16 @@ impl<M: TimeModel> TimePanel<M> {
         }
     }
 
+    /// What a part of the head does, in the words of its tooltip.
+    fn does(face: &TimeFace, part: Part) -> Option<String> {
+        Some(match part {
+            Part::Pin(index) => format!("Take {} out of the graph", face.pins.get(index)?.name),
+            Part::Before => format!("Previous {}", face.step),
+            Part::After => format!("Next {}", face.step),
+            Part::Close => format!("Close. {}", face.comes_back),
+        })
+    }
+
     fn part_at(&self, bounds: Rect, point: Vec2) -> Option<Part> {
         let mut parts = self.right(bounds).parts.into_iter();
         parts
@@ -348,6 +359,35 @@ fn after_name(pin: &TimePin) -> String {
 }
 
 impl<M: TimeModel> Widget for TimePanel<M> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let face = self.face();
+        let says = face.says.iter().map(|(says, _)| says).chain(&face.counts);
+        let says: Vec<_> = says.filter(|says| !says.is_empty()).cloned().collect();
+        let head = AccessNode::new(Role::Heading, &*face.title, Self::head(bounds));
+        let parts = self.right(bounds).parts.into_iter();
+        let parts = parts.filter_map(|(part, area)| {
+            let does = Self::does(&face, part)?;
+            let node = match part {
+                Part::Pin(index) => {
+                    let pin = &face.pins[index];
+                    let name = format!("{}{}", pin.name, after_name(pin));
+                    AccessNode::new(Role::Button, name, area).describing(does)
+                }
+                _ => AccessNode::new(Role::Button, does, area),
+            };
+            Some(
+                node.disabled(!self.can(part))
+                    .selected(self.at == Some(part)),
+            )
+        });
+        Some(
+            AccessNode::new(Role::Group, &*face.title, bounds)
+                .with_children([head.describing(says.join(", "))])
+                .with_children(parts)
+                .with_children(self.graph().access_node(self.plot(bounds))),
+        )
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x, self.whole())
     }
@@ -381,13 +421,7 @@ impl<M: TimeModel> Widget for TimePanel<M> {
         let Some(part) = self.part_at(bounds, point) else {
             return self.graph().tooltip_at(self.plot(bounds), point);
         };
-        let face = self.face();
-        Some(match part {
-            Part::Pin(index) => format!("Take {} out of the graph", face.pins.get(index)?.name),
-            Part::Before => format!("Previous {}", face.step),
-            Part::After => format!("Next {}", face.step),
-            Part::Close => format!("Close. {}", face.comes_back),
-        })
+        Self::does(&self.face(), part)
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -555,6 +589,21 @@ mod tests {
         assert!(right.counts < right.parts[2].1.x && right.free < right.parts[0].1.x);
         let narrow = Rect::new(0.0, 0.0, 420.0, panel.whole());
         assert!(panel.right(narrow).parts.len() < all.len());
+    }
+
+    #[test]
+    fn the_head_and_the_hand_say_what_they_are_to_somebody_who_doesnt_see_them() {
+        let panel = run();
+        let bounds = Rect::new(0.0, 0.0, 1400.0, panel.whole());
+        let said = panel.access_node(bounds).expect("a node");
+        assert!(said.nameless().is_empty(), "{:?}", said.nameless());
+        let head = said.find(Role::Heading, "Time Travel").expect("the head");
+        assert_eq!(head.description, "tick 300, breakpoints 2");
+        let pin = said.find(Role::Button, "vy pinned").expect("a pin");
+        assert_eq!(pin.description, "Take vy out of the graph");
+        assert!(said.find(Role::Button, "Next tick").is_some());
+        let hand = said.find(Role::Slider, "Time").expect("the graph");
+        assert_eq!(hand.value, "tick 300, 5.0 s");
     }
 
     #[test]

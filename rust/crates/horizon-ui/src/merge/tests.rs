@@ -339,17 +339,16 @@ impl Window {
         self.ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
     }
 
-    fn look<R>(&mut self, look: impl FnOnce(&Over<'_>, &Theme) -> R) -> R {
-        let theme = self.ui.theme;
-        look(&self.view().over(BOUNDS), &theme)
+    fn look<R>(&mut self, look: impl FnOnce(&Over<'_>) -> R) -> R {
+        look(&self.view().over(BOUNDS))
     }
 
     fn spots(&mut self) -> Vec<Spot> {
-        self.look(|over, _| over.spots().into_iter().map(|(spot, _)| spot).collect())
+        self.look(|over| over.spots().into_iter().map(|(spot, _)| spot).collect())
     }
 
     fn said(&mut self) -> Vec<String> {
-        self.look(|over, _| {
+        self.look(|over| {
             (0..over.blocks.len())
                 .filter(|&at| over.blocks[at].is_conflict())
                 .map(|at| over.said(at))
@@ -358,11 +357,11 @@ impl Window {
     }
 
     fn heads(&mut self) -> [String; 2] {
-        self.look(|over, theme| over.heads(theme))
+        self.look(|over| over.heads())
     }
 
     fn press(&mut self, spot: Spot) {
-        let spots = self.look(|over, _| over.spots());
+        let spots = self.look(|over| over.spots());
         let (_, place) = spots
             .iter()
             .find(|(there, _)| *there == spot)
@@ -412,6 +411,17 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
             "1 merged by itself  \u{b7}  1 needs you"
         ]
     );
+    // Somebody who doesn't see it hears the same.
+    let tree = shown.ui.access_tree();
+    let all = &tree[0];
+    assert!(all.nameless().is_empty(), "{:?}", all.nameless());
+    let text = all.find(Role::MultilineTextInput, "Result");
+    let standing = &text.expect("the result").description;
+    assert_eq!(standing, "1 merged by itself  \u{b7}  1 needs you");
+    let card = all.find(Role::Group, "Both sides changed weather.change in line 3");
+    let card = card.expect("the card");
+    let count = |role| card.walk().filter(|node| node.role == role).count();
+    assert_eq!((count(Role::Row), count(Role::Button)), (3, 3));
     assert_eq!(
         shown.said(),
         [

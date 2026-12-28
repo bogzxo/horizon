@@ -71,6 +71,7 @@ pub struct Rows {
     pub(super) is_several: bool,
     pub(super) landing: Option<Landing>,
     pub(super) wrong: Option<String>,
+    pub(super) offers: Option<&'static str>,
 }
 
 impl Rows {
@@ -85,6 +86,7 @@ impl Rows {
             is_several: false,
             landing: None,
             wrong: None,
+            offers: None,
         }
     }
 
@@ -127,6 +129,14 @@ impl Rows {
     #[must_use]
     pub fn wrong(mut self, says: Option<String>) -> Self {
         self.wrong = says;
+        self
+    }
+
+    /// What can be done with the line under the pointer, as a button at its end. It should be in the menu of the line as well, for the
+    /// keyboard.
+    #[must_use]
+    pub const fn offer(mut self, says: &'static str) -> Self {
+        self.offers = Some(says);
         self
     }
 
@@ -483,6 +493,7 @@ impl Parts<'_> {
         });
         if let Some(Hosted::List(list)) = part.hosted.first_mut() {
             list.set_heads(rows.is_apart, rows.is_ruled);
+            list.set_offer(rows.offers);
             list.set_empty(rows.empty);
             list.set_several(rows.is_several);
             list.set_landing(rows.landing);

@@ -4,6 +4,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{control, height, parts, space, text};
 use crate::theme::Tone;
 use crate::{Paint, Widget};
@@ -68,6 +69,13 @@ impl ShareBar {
 }
 
 impl Widget for ShareBar {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let live = self.shares.iter().filter(|share| share.value > 0.0);
+        let says: Vec<_> = live.map(|share| share.says.as_str()).collect();
+        let note = self.notes.first().map_or("", String::as_str);
+        Some(AccessNode::new(Role::Label, says.join(", "), bounds).describing(note))
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x, Self::HEIGHT)
     }

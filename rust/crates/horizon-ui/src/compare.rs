@@ -22,6 +22,7 @@ use horizon_text::TextPosition;
 
 use self::compared::{Compared, Same, with_lines};
 pub use self::compared::{WordMark, changed_words};
+pub(crate) use self::host::text_aloud;
 use self::text::lines_of;
 pub use self::text::{DiffHunk, DiffRun, DiffText, diff_lines, split_diff_lines};
 pub use self::values::ValueChange;

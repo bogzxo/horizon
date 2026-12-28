@@ -9,6 +9,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{TextBox, Tool};
 use crate::look::parts::{self, Variant};
 use crate::look::{State, corner, height, icon, line, space, text};
@@ -26,6 +27,7 @@ const NARROWEST: f32 = 180.0;
 const WIDEST: f32 = 620.0;
 /// The longest value that can be typed.
 const LONGEST: usize = 4096;
+const WRITE: &str = "Press to set the value";
 
 /// One value of a [`ValueTip`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,6 +181,11 @@ impl<M: TipModel> ValueTip<M> {
             Some(row) => self.rows().get(row),
             None => self.root(),
         }
+    }
+
+    /// Whether a press on it lets somebody write another one.
+    fn can_write(&self, value: &TipValue) -> bool {
+        !value.has_more && value.draft.is_some()
     }
 
     fn line_of(&self, id: u64) -> Option<usize> {
@@ -458,7 +465,54 @@ impl<M: TipModel> ValueTip<M> {
     }
 }
 
+impl<M: TipModel> ValueTip<M> {
+    fn line_aloud(&self, card: Rect, at: usize) -> Option<AccessNode> {
+        let (value, place) = (self.line(at)?, self.line_place(card, at)?);
+        let mut says = vec![value.kind.as_str()];
+        if value.has_changed {
+            says.push("changed");
+        }
+        if self.can_write(value) {
+            says.push(WRITE);
+        }
+        says.retain(|says| !says.is_empty());
+        let depth = if at == 0 { 0 } else { value.depth + 1 };
+        let node = AccessNode::new(Role::TreeItem, &*value.name, place)
+            .with_value(&*value.value)
+            .describing(says.join(", "))
+            .at_level(depth)
+            .placed(at, self.rows().len() + 1)
+            .selected(self.at == Some(Part::Line(at)));
+        // The value itself is always open.
+        let opens = value.has_more && at > 0;
+        Some(node.expanded(opens.then_some(value.is_open)))
+    }
+}
+
 impl<M: TipModel> Widget for ValueTip<M> {
+    fn access_node(&self, _bounds: Rect) -> Option<AccessNode> {
+        let (root, card) = (self.root()?, self.card()?);
+        let shown = self.shown().map(|(at, _)| at);
+        let lines = [0].into_iter().chain(shown);
+        let mut lines: Vec<_> = lines.filter_map(|at| self.line_aloud(card, at)).collect();
+        if let (Some(at), Some((_, field))) = (self.typed_line(), &self.typed)
+            && let Some(place) = self.field_place(&Font::ui())
+            && let Some(mut field) = field.access_node(place)
+        {
+            self.line(at)?.name.clone_into(&mut field.name);
+            lines.push(field);
+        }
+        let tools = self.tools().iter().enumerate().map(|(nth, tool)| {
+            let node = tool.access_node(Self::tool_place(card, nth));
+            node.selected(self.at == Some(Part::Tool(nth)))
+        });
+        Some(
+            AccessNode::new(Role::Tree, &*root.name, card)
+                .with_children(lines)
+                .with_children(tools),
+        )
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         available
     }
@@ -492,8 +546,7 @@ impl<M: TipModel> Widget for ValueTip<M> {
             Part::Tool(nth) => Some(self.tools().get(nth)?.tip.clone()),
             Part::Line(at) => {
                 let value = self.line(at)?;
-                let can_write = !value.has_more && value.draft.is_some();
-                can_write.then(|| "Press to set the value".to_owned())
+                self.can_write(value).then(|| WRITE.to_owned())
             }
         }
     }
@@ -832,6 +885,25 @@ mod tests {
         shown.key(Key::Down);
         shown.key(Key::Enter);
         assert!(shown.tip().is_typing());
+    }
+
+    #[test]
+    fn the_card_says_its_values_and_buttons_to_somebody_who_doesnt_see_them() {
+        let mut shown = Shown::new(vec![holds(2, "a"), number(3, "b")]);
+        let at = shown.middle(2);
+        shown.press(at);
+        let tree = shown.ui.access_tree();
+        let [card] = &tree[..] else {
+            panic!("{tree:?}");
+        };
+        assert!(card.nameless().is_empty(), "{:?}", card.nameless());
+        assert_eq!((card.role, &*card.name), (Role::Tree, "me"));
+        let a = card.find(Role::TreeItem, "a").expect("a value");
+        assert_eq!((a.is_expanded, a.level), (Some(false), 1));
+        let b = card.find(Role::TreeItem, "b").expect("a value");
+        assert_eq!((&*b.value, b.is_expanded), ("1", None));
+        assert!(card.find(Role::TextInput, "b").is_some(), "the field");
+        assert!(card.find(Role::Button, "Watch").is_some());
     }
 
     #[test]

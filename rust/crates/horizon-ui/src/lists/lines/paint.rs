@@ -27,12 +27,13 @@ const MORE: &str = "\u{2026}";
 const LABEL: f32 = 0.2;
 
 /// The byte a line of code is shown from so that its marked part is in `room`, `at` the place of a byte: the beginning when it
-/// fits, else a word a little before that part.
+/// fits, else a word a little before that part, or earlier where the rest of the line is short, so that no room is left over.
 fn first_shown(code: &str, marked: &Range<usize>, room: f32, at: impl Fn(usize) -> f32) -> usize {
     if at(marked.end) <= room {
         return 0;
     }
     let before = at(marked.start) - (room - (at(marked.end) - at(marked.start))).max(0.0) * BEFORE;
+    let before = before.min(at(code.len()) - room);
     let in_view = |&byte: &usize| byte <= marked.start && at(byte) >= before;
     let words = code.char_indices().filter(|(byte, c)| {
         let last = code[..*byte].chars().next_back();
@@ -419,7 +420,7 @@ impl LineList {
         } else {
             at_rest
         };
-        let from = first_shown(code, &marked, for_code, at);
+        let from = first_shown(code, &marked, (for_code - comes).max(0.0), at);
         let left = room.x - at(from) + if from > 0 { dots } else { 0.0 };
         let is_cut = left + whole > room.right() + 0.5;
         let y = room.center().y - font.line_height(text::SIDE) * 0.5;
@@ -460,6 +461,12 @@ impl LineList {
                         t.held().with_alpha(MARKED)
                     };
                     ground(x, wide, color);
+                }
+                for part in &line.also_marked {
+                    if code.get(part.clone()).is_some() {
+                        let (from, to) = (at(part.start), at(part.end));
+                        ground(left + comes + from, to - from, t.held().with_alpha(MARKED));
+                    }
                 }
                 if comes > 0.0 {
                     ground(x + wide, comes, t.go().with_alpha(CHANGED));
@@ -504,6 +511,9 @@ mod tests {
         let from = first_shown(line, &marked, 200.0, at);
         assert!(from > 0 && from <= start);
         assert!(at(marked.end) - at(from) <= 200.0, "{}", &line[from..]);
+        // A short rest leaves its room to what is before.
+        let from = first_shown(line, &marked, 400.0, at);
+        assert!(from > 0 && at(line.len()) - at(from) > 300.0, "{}", &line[from..]);
         // One wider than the room begins at its edge.
         assert_eq!(first_shown(line, &marked, 30.0, at), start);
         // Letters of more than one byte are not cut.

@@ -9,6 +9,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_syntax::SyntaxSpan;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::Tool;
 use crate::look::parts::{self, Face, Variant};
 use crate::look::{Icon, State, corner, height, space, text};
@@ -24,6 +25,7 @@ const ROW: f32 = height::BADGE + space::NEAR;
 const MOST_LINES: usize = 4;
 /// The card begins a little before what was pressed.
 const BEFORE: f32 = 40.0;
+const CLOSE: &str = "Close (Escape)";
 
 /// A place over the code that can be pressed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -378,7 +380,48 @@ impl<M: OverCode> CodeLayer<M> {
     }
 }
 
+impl<M: OverCode> CodeLayer<M> {
+    /// The card with what can be pressed on it.
+    fn card_aloud(&self, bounds: Rect) -> Option<AccessNode> {
+        let (answer, places) = (self.answer()?, self.places(bounds)?);
+        let parts = places.parts.iter().filter_map(|&(part, area)| {
+            let node = match part {
+                Part::Statement => {
+                    let line = answer.statement.as_ref()?;
+                    AccessNode::new(Role::Button, line.code.trim(), area)
+                        .with_value(&*line.value)
+                        .describing(&*line.tip)
+                }
+                Part::Button(at) => answer.buttons.get(at)?.0.access_node(area),
+                Part::Close => AccessNode::new(Role::Button, CLOSE, area),
+            };
+            Some(node.selected(self.at == Some(part)))
+        });
+        let says = [&answer.place, &answer.reason, &answer.foot];
+        let says = says.into_iter().filter(|says| !says.is_empty());
+        let says: Vec<_> = says.map(String::as_str).collect();
+        Some(
+            AccessNode::new(Role::Dialog, &*answer.title, places.card)
+                .describing(says.join(", "))
+                .with_children(parts),
+        )
+    }
+}
+
 impl<M: OverCode> Widget for CodeLayer<M> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        if self.is_empty() {
+            return None;
+        }
+        let spots = self.spots().iter();
+        let spots = spots.map(|spot| AccessNode::new(Role::Button, &*spot.tip, spot.area));
+        Some(
+            AccessNode::new(Role::Group, "Beside the code", bounds)
+                .with_children(spots)
+                .with_children(self.card_aloud(bounds)),
+        )
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         available
     }
@@ -417,7 +460,7 @@ impl<M: OverCode> Widget for CodeLayer<M> {
         Some(match self.part_at(bounds, point)? {
             Part::Statement => answer.statement.as_ref()?.tip.clone(),
             Part::Button(at) => answer.buttons.get(at)?.0.tip.clone(),
-            Part::Close => "Close (Escape)".to_owned(),
+            Part::Close => CLOSE.to_owned(),
         })
     }
 
@@ -630,6 +673,27 @@ mod tests {
         shown.layer().answer = Some(answer(false));
         let at = shown.place(Part::Button(1));
         assert_eq!(shown.press(at), [], "it is off");
+    }
+
+    #[test]
+    fn places_and_the_card_say_what_they_are_to_somebody_who_doesnt_see_them() {
+        let mut shown = Shown::new(Known {
+            spots: vec![CodeSpot {
+                area: Rect::new(20.0, 20.0, 60.0, 18.0),
+                tip: "Why?".to_owned(),
+            }],
+            answer: Some(answer(false)),
+            ..Known::default()
+        });
+        let tree = shown.ui.access_tree();
+        assert!(tree[0].nameless().is_empty(), "{:?}", tree[0].nameless());
+        assert!(tree[0].find(Role::Button, "Why?").is_some());
+        let card = tree[0].find(Role::Dialog, "Why is vy 7?").expect("a card");
+        let is_off = |name| card.find(Role::Button, name).map(|node| node.is_disabled);
+        assert_eq!([is_off("go"), is_off("pin")], [Some(true), Some(false)]);
+
+        *shown.layer() = CodeLayer::of(Known::default(), Font::mono());
+        assert_eq!(shown.ui.access_tree(), [], "there is nothing over the code");
     }
 
     #[test]

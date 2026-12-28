@@ -6,6 +6,7 @@ use horizon_input::{InputEvent, InputState, Key, MouseButton};
 
 use super::host::Plate;
 use super::*;
+use crate::accessibility::Role;
 use crate::{Ui, WidgetId};
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 900.0, 500.0);
@@ -635,6 +636,25 @@ fn the_other_side_gets_the_keyboard_at_the_line_beside() {
     rig.looks(UNIFIED);
     rig.alt_key(Key::F6);
     assert!(rig.diff().focus_right());
+}
+
+#[test]
+fn both_texts_and_what_can_be_done_say_what_they_are_to_somebody_who_doesnt_see_them() {
+    let mut rig = Rig::new("one\ntwo\n", "one\nother\n");
+    let rows = rig.rows(0);
+    rig.moves(rows.center());
+    let tree = rig.ui.access_tree();
+    let all = &tree[0];
+    assert!(all.nameless().is_empty(), "{:?}", all.nameless());
+    assert!(all.find(Role::Document, "Before").is_some());
+    assert!(all.find(Role::MultilineTextInput, "Now").is_some());
+    let take = all.find(Role::Button, "Take").expect("a button");
+    assert_eq!(take.description, "Keep this change");
+
+    let rig = Rig::new("value 1\nrest\n", "value 2\nrest\n");
+    let tree = rig.ui.access_tree();
+    let value = tree[0].find(Role::Row, "value").expect("a changed value");
+    assert_eq!((&*value.value, &*value.description), ("2", "before 1"));
 }
 
 #[test]

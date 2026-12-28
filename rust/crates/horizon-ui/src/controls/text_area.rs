@@ -7,6 +7,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, Phase};
 use horizon_text::TextPosition;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::editor::CodeEditor;
 use crate::look::{State, parts, text};
 use crate::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
@@ -232,6 +233,15 @@ impl TextArea {
 }
 
 impl Widget for TextArea {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let role = if self.is_read_only() {
+            Role::Document
+        } else {
+            Role::MultilineTextInput
+        };
+        Some(AccessNode::new(role, &*self.hint, bounds).with_value(self.text()))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.code.background = Some(theme.field());
         self.code.theme_changed(theme);
