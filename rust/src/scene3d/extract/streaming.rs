@@ -105,6 +105,7 @@ impl Loaded {
 pub(super) struct Resident {
     active: ActiveGround,
     grass: BTreeMap<Node, Arc<Tile>>,
+    earths: BTreeMap<usize, Arc<[Earth]>>,
     waters: Vec<(Arc<Water>, usize)>,
     mesh_bytes: usize,
     loader: Option<Loader<Prepared>>,
@@ -128,8 +129,15 @@ pub(super) struct Resident {
 }
 
 impl Resident {
+    pub(super) fn has_grass(&self) -> bool {
+        !self.grass.is_empty()
+    }
+
     pub(super) fn grass(&self) -> impl Iterator<Item = GrassField> + '_ {
-        self.grass.values().filter_map(|tile| tile.grass.clone())
+        self.grass.values().filter_map(|tile| {
+            let field = tile.grass.as_ref()?;
+            Some(GrassField { earths: self.earths[&tile.template].clone(), ..field.clone() })
+        })
     }
     pub(super) fn waters(&self) -> impl Iterator<Item = Water> + '_ {
         self.waters.iter().map(|(water, _)| water.as_ref().clone())
@@ -147,6 +155,7 @@ impl Resident {
         Self {
             active: config.active.clone(),
             grass: BTreeMap::new(),
+            earths: BTreeMap::new(),
             waters: vec![],
             mesh_bytes: 0,
             loader: None,
@@ -365,6 +374,7 @@ impl Resident {
                 if let Some(tile) = &entry.tile
                     && tile.grass.is_some()
                 {
+                    self.earths.entry(tile.template).or_insert_with(|| Arc::new([]));
                     self.grass.insert(key, tile.clone());
                 }
                 for water in &entry.waters {
@@ -474,6 +484,13 @@ impl Extractor3D {
             r.request(eye);
             r.advance(self, start + Duration::from_micros(370));
             r.upload(self, start + Duration::from_micros(760));
+            for (&template, earths) in &mut r.earths {
+                let Some(slot) = &self.slots[r.templates[template]] else { continue };
+                let layers = [0, 1, 2, 3].map(|part| self.earth(world, slot.component.owner, part));
+                if earths.as_ref() != layers {
+                    *earths = layers.into();
+                }
+            }
         }
         let missing = r.missing(eye);
         if missing == 0 {
