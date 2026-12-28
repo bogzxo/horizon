@@ -847,12 +847,15 @@ fn letters_of<'a>(labels: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<M
         }
     }
     // A long menu can still have rows without one, though others only have theirs from the middle of a word and could have
-    // another. The first letters stay.
+    // another. The first letters only go to another row if it has none otherwise, and what an author marked always stays.
+    let is_marked = |label: &Option<(String, Option<usize>)>| label.as_ref().is_some_and(|(_, marked)| marked.is_some());
     let begins: Vec<_> = found.iter().zip(&labels).map(|(found, label)| begins_with(label.as_ref(), *found)).collect();
-    for row in 0..labels.len() {
-        if found[row].is_none() && labels[row].is_some() {
-            let mut tried = vec![false; labels.len()];
-            make_room(row, &labels, &begins, &mut found, &mut tried);
+    for stays in [begins, labels.iter().map(is_marked).collect()] {
+        for row in 0..labels.len() {
+            if found[row].is_none() && labels[row].is_some() {
+                let mut tried = vec![false; labels.len()];
+                make_room(row, &labels, &stays, &mut found, &mut tried);
+            }
         }
     }
     found

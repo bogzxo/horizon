@@ -126,6 +126,22 @@ fn each_row_and_each_title_has_a_letter_of_its_own() {
     assert_eq!(other.map(|letter| (letter.letter, letter.at)), Some(('l', 1)));
 }
 
+/// A menu can have more rows than their first letters go around for, such as the one of Git in the middle of a merge. A row that
+/// begins with a letter gives it up before another one has none at all.
+#[test]
+fn a_long_menu_has_a_letter_for_each_row() {
+    const ROWS: [&str; 21] = [
+        "Next Conflict", "Previous Conflict", "Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Open Merge Editor",
+        "Continue Merge", "Abort Merge", "Show Changes", "Commit...", "Pull", "Push", "Sync", "Fetch", "Switch Branch...", "New Branch...",
+        "Branches", "This File", "Last Commit", "Stashes", "Tags",
+    ];
+    let given = letters(&menu("", &ROWS));
+    let mut each: Vec<_> = given.chars().collect();
+    each.sort_unstable();
+    each.dedup();
+    assert_eq!((given.len(), each.len()), (ROWS.len(), ROWS.len()), "{given}");
+}
+
 #[test]
 fn alt_with_letters_goes_into_a_menu_inside_and_gives_the_keyboard_back() {
     let mut rig = Rig::new(vec![menu("File", &["New", "Exit"]), git()], 900.0, 600.0);
