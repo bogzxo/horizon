@@ -117,9 +117,14 @@ fn distant_sun(pages: f32, position: vec3<f32>, eye: vec3<f32>, crown: f32, elev
     if TRIAL_DISTANT_SUN == 0.0 { return pages; }
     let base = shadow_views[9].light;
     if base == 0u { return pages; }
-    let clip = abs(sun_clip(9u, position).xy);
-    let edge = smoothstep(0.80, 0.995, max(clip.x, clip.y));
-    if edge == 0.0 { return pages; }
+    let last = sun_clip(9u, position);
+    let extent = max(abs(last.x), abs(last.y));
+    let edge = smoothstep(0.80, 0.995, extent);
+    // A full list can withdraw the last parent as well as its children.
+    // The page filter then reports open sky. Keep any finer shadow and
+    // let the swept terrain and canopy answer until the parent is ready.
+    let missing = extent < 1.0 && shadow_table[sun_entry(9u, vec2<u32>(sun_texel(last)) / SHADOW_PAGE)] == 0u;
+    if edge == 0.0 && !missing { return pages; }
     let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
     let delta = (eye.xz - centre) + position.xz;
     let distance_m = max(abs(delta.x), abs(delta.y));
@@ -130,6 +135,7 @@ fn distant_sun(pages: f32, position: vec3<f32>, eye: vec3<f32>, crown: f32, elev
     if past > 0.0 && level < 2u { light = mix(light, swept_sun(base, delta, y, level + 1u), past); }
     if level == 2u { light = mix(light, 1.0, past); }
     let exposed = pow(max(crown, 0.0001), 0.55 / max(elevation, 0.18));
+    if missing { return min(pages, light * exposed); }
     return mix(pages, light * exposed, edge * TRIAL_DISTANT_SUN);
 }
 
