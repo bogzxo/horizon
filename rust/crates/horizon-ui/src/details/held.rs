@@ -3,6 +3,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use glam::Vec2;
 
+use super::fold::Fold;
 use super::{Block, DetailsEvent, Holds, Page, PageRow};
 use crate::dialogs::color_to_hex;
 use crate::controls::{NumericBox, TextBox, Tool, ToolShape, Toolbar};
@@ -15,6 +16,7 @@ const MOST_LETTERS: usize = 28;
 
 pub(super) enum Held {
     Bar(Toolbar),
+    Fold(Fold),
     Field(Box<TextBox>),
     Number(Box<NumericBox>),
 }
@@ -49,6 +51,7 @@ impl Slot {
     pub fn widget(&self) -> &dyn Widget {
         match &self.held {
             Held::Bar(bar) => bar,
+            Held::Fold(fold) => fold,
             Held::Field(field) => &**field,
             Held::Number(number) => &**number,
         }
@@ -57,6 +60,7 @@ impl Slot {
     pub fn widget_mut(&mut self) -> &mut dyn Widget {
         match &mut self.held {
             Held::Bar(bar) => bar,
+            Held::Fold(fold) => fold,
             Held::Field(field) => &mut **field,
             Held::Number(number) => &mut **number,
         }
@@ -71,7 +75,7 @@ impl Slot {
     pub fn fills(&self) -> bool {
         match &self.held {
             Held::Bar(bar) => bar.tools().first().is_some_and(|tool| tool.shape == ToolShape::Opens),
-            Held::Field(_) | Held::Number(_) => true,
+            Held::Fold(_) | Held::Field(_) | Held::Number(_) => true,
         }
     }
 
@@ -134,6 +138,7 @@ impl Slot {
             (What::Row(row), Held::Bar(bar), Action::Custom(_)) => {
                 DetailsEvent::Switched(row.clone(), !bar.tools().first()?.is_chosen)
             }
+            (What::Row(row), Held::Fold(_), Action::Pressed) => DetailsEvent::Pressed(row.clone()),
             (What::Row(row), Held::Field(field), Action::Changed) => DetailsEvent::Typed(row.clone(), field.text().to_owned()),
             (What::Row(row), Held::Field(_), Action::Submitted(_)) => DetailsEvent::Entered(row.clone()),
             (What::Row(row), Held::Number(number), Action::Changed) => DetailsEvent::Number(row.clone(), number.value),
@@ -151,6 +156,11 @@ pub(super) fn of_tools(tools: &[Tool]) -> String {
 /// What the slot with the control of a row is called.
 pub(super) fn of_row(row: &PageRow) -> String {
     format!("row {}", row.id)
+}
+
+/// What the slot with the head of a part that folds is called.
+pub(super) fn of_fold(id: &str) -> String {
+    format!("fold {id}")
 }
 
 struct Gathered<'a> {
@@ -179,6 +189,7 @@ impl Gathered<'_> {
                 if let Some(theme) = self.theme {
                     match &mut held {
                         Held::Bar(bar) => bar.theme_changed(theme),
+                        Held::Fold(_) => {}
                         Held::Field(field) => field.theme_changed(theme),
                         Held::Number(number) => number.theme_changed(theme),
                     }
@@ -211,6 +222,12 @@ impl Gathered<'_> {
                     self.tools(&row.tools);
                     self.blocks(&row.below);
                 }
+                Block::Fold { id, title, note, is_open } => {
+                    let new = || Held::Fold(Fold::default());
+                    if let Held::Fold(fold) = self.put(of_fold(id), What::Row(id.clone()), false, new) {
+                        fold.show(title, note, *is_open);
+                    }
+                }
                 Block::Card { tools, .. } | Block::Command { tools, .. } | Block::Tools(tools) => self.tools(tools),
                 Block::Words { .. }
                 | Block::Section { .. }
@@ -238,10 +255,15 @@ impl Gathered<'_> {
                 };
                 self.bar(key, what, tools);
             }
-            Holds::Color { color, has_opacity, .. } => {
-                let said = color_to_hex(if *has_opacity { *color } else { color.with_alpha(1.0) });
+            Holds::Color { color, usual, has_opacity, .. } => {
+                let tool = if usual.is_empty() {
+                    let said = color_to_hex(if *has_opacity { *color } else { color.with_alpha(1.0) });
+                    Tool::opens("opens", said).with_swatch(*color)
+                } else {
+                    Tool::opens("opens", usual.clone())
+                };
                 let what = What::Color { row: row.id.clone(), holds: row.holds.clone() };
-                self.bar(key, what, vec![Tool::opens("opens", said).with_swatch(*color).with_tip(row.name.clone())]);
+                self.bar(key, what, vec![tool.with_tip(row.name.clone())]);
             }
             Holds::Button(tool) => self.bar(key, What::Tools, vec![tool.clone()]),
             Holds::Text { text, hint, is_code, is_wrong } => {

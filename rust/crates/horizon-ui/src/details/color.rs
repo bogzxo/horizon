@@ -33,7 +33,7 @@ pub(super) struct Picked {
 impl Picking {
     /// Opens it for what a row holds, `None` if that is no color.
     pub fn open(row: String, holds: &Holds, about: Rect) -> Option<Self> {
-        let Holds::Color { color, has_opacity, offers, title } = holds else { return None };
+        let Holds::Color { color, has_opacity, offers, title, .. } = holds else { return None };
         let mut picker = ColorPicker::new(*color).with_original(Some(*color)).with_alpha(*has_opacity);
         picker = picker.with_swatches(title.as_str(), offers.clone());
         picker.starts_over = true;

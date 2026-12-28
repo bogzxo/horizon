@@ -64,6 +64,8 @@ pub(super) struct Laid {
     /// The place of each control.
     pub slots: Vec<Rect>,
     pub aloud: Vec<Aloud>,
+    /// What is said of words when the pointer rests on them: what a name means, or all of a value that is cut.
+    pub tips: Vec<(Rect, String)>,
     /// Something on it moves by itself.
     pub is_busy: bool,
 }
@@ -99,9 +101,11 @@ pub(super) fn lay(page: &Page, slots: &[Slot], code: &Font, width: f32) -> Laid 
 
 /// The room above a block that has `above` over it.
 fn gap(above: Option<&Block>, block: &Block) -> f32 {
-    use Block::{Row, Section, Words};
+    use Block::{Fold, Row, Section, Words};
     match (above, block) {
-        (Some(Section { .. }) | None, Row(_)) | (Some(Row(_)), Row(_)) => 0.0,
+        (Some(Section { .. } | Fold { .. } | Row(_)) | None, Row(_)) => 0.0,
+        (Some(Fold { .. }), Fold { .. }) => 0.0,
+        (_, Fold { .. }) => space::NEAR,
         (_, Section { .. }) => space::STEP,
         (Some(Words { .. }), Words { .. }) => space::NEAR,
         (Some(Row(_)), _) => space::EDGE,
@@ -148,6 +152,13 @@ impl Layer<'_> {
         let at = Vec2::new(area.x, area.center().y - font.line_height(px) * 0.5);
         self.laid.items.push(Item::Words { said, at, px, letters, tone });
         end
+    }
+
+    /// Has the tooltip say all of what is cut in this room.
+    fn tell_all(&mut self, said: &str, area: Rect, px: f32, letters: Letters) {
+        if self.of(letters).measure(said, px).x > area.width {
+            self.laid.tips.push((area, said.to_owned()));
+        }
     }
 
     fn says(&mut self, role: Role, name: &str, area: Rect) {
@@ -249,6 +260,13 @@ impl Layer<'_> {
                 self.says(Role::Label, says, Rect::new(from.x, from.y, self.wide(), self.y - from.y));
             }
             Block::Section { title, note } => self.section(title, note),
+            Block::Fold { id, title, note, .. } => {
+                let Some(at) = self.slot(&held::of_fold(id)) else { return };
+                self.rule();
+                let area = Rect::new(self.x, self.y, self.wide(), height::STRIP);
+                self.put(at, area, title, note);
+                self.y = area.bottom();
+            }
             Block::Row(row) => self.row(row),
             Block::Card { title, tone, says, path, tools } => self.card(title, *tone, (says, path), tools),
             Block::Code { lines, is_framed } => {
@@ -374,6 +392,11 @@ impl Layer<'_> {
         let y = (middle - words_high * 0.5).round();
         let name = Rect::new(self.x, y, words_wide, line);
         self.word(&row.name, name, (text::NAME, Letters::Usual, None));
+        if !row.tip.is_empty() {
+            self.laid.tips.push((Rect::new(self.x, top, words_wide, high), row.tip.clone()));
+        }
+        // Whoever only hears the page gets the words of the tooltip as well.
+        let meaning = if row.help.is_empty() { &row.tip } else { &row.help };
         if !help.is_empty() {
             let at = if self.is_small { Vec2::new(self.x + names, top + high - space::HAIR) } else { Vec2::new(self.x, name.bottom() + space::HAIR) };
             self.lines(help, at, help_line, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
@@ -389,18 +412,20 @@ impl Layer<'_> {
         }
         placed.y = (middle - placed.height * 0.5).round();
         if let Some(at) = control {
-            self.put(at, placed, &row.name, &row.help);
+            self.put(at, placed, &row.name, meaning);
         } else {
-            let [mut value, mut more, mut keys] = [String::new(), row.help.clone(), String::new()];
+            let [mut value, mut more, mut keys] = [String::new(), meaning.clone(), String::new()];
             match &row.holds {
                 Holds::Value { says, tone, place } => {
                     let from = self.x + names;
                     let room = Rect::new(from, top, (end - from).max(1.0), high);
                     let ends = self.word(says, room, (text::NAME, Letters::Usual, *tone));
+                    self.tell_all(says, room, text::NAME, Letters::Usual);
                     let from = if says.is_empty() { from } else { ends + space::EDGE };
                     if !place.is_empty() && end - from > space::APART {
                         let room = Rect::new(from, top, end - from, high);
                         self.word(place, room, (text::SIDE, Letters::Code, Some(Tone::Neutral)));
+                        self.tell_all(place, room, text::SIDE, Letters::Code);
                     }
                     value.clone_from(says);
                     if !place.is_empty() {
