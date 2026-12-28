@@ -294,6 +294,13 @@ fn controls() -> Vec<(&'static str, Box<dyn FnOnce(&mut Ui)>)> {
 }
 
 #[test]
+fn the_keys_of_a_mac_cost_no_more_than_the_text_itself() {
+    let mut shown = String::new();
+    let costs = measure(|| shown = horizon_ui::display::shortcut_shown("Ctrl+Shift+PageUp Ctrl+K Up", true));
+    assert_eq!((shown.as_str(), costs.count_total), ("⇧⌘⇞ ⌘K ↑", 1));
+}
+
+#[test]
 fn a_mouse_that_moves_over_what_stays_the_same_costs_nothing() {
     let allowed = |name: &str| STILL_ALLOCATE.iter().find(|(control, _)| *control == name).map_or(0, |(_, most)| *most);
     let costs = controls().into_iter().map(|(name, control)| (name, Rig::new(control).moves()));
