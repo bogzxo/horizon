@@ -766,6 +766,8 @@ pub struct Work {
     rests: bool,
     /// Frames since the last mesh came to be drawn.
     calm: u32,
+    /// All meshes of the scene have been there at once since the volumes came.
+    was_whole: bool,
     /// By volume, as in `Field::grids`.
     books: Vec<Book>,
     /// Faces drawn since the last file, or since something changed.
@@ -906,6 +908,7 @@ impl Work {
             faces: 0,
             rests: false,
             calm: 0,
+            was_whole: false,
             books: vec![],
             unsaved: 0,
             since: None,
@@ -1270,7 +1273,7 @@ impl Work {
             keep::carry(gpu, old, &field, &carried);
         }
         if carried.is_empty() {
-            (self.unsaved, self.first_group, self.lamps_come) = (0, false, false);
+            (self.unsaved, self.first_group, self.lamps_come, self.was_whole) = (0, false, false, false);
             self.first_few = false;
             (self.elsewhere, self.seen_rounds, self.more_inside) = (false, 0, true);
             self.tint = Vec3::ZERO;
@@ -2592,7 +2595,12 @@ impl Work {
     /// them, and a thing that moves by some.
     fn look_for_changes(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let meshes = passes.stream.loaded();
-        self.calm = if self.seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
+        self.was_whole |= !world.lacks_meshes;
+        // Beside a wall that takes a while to load the finished light would be drawn again as if the wall had gone. In a scene that runs only
+        // the first time counts, or what comes while somebody plays or edits would hold the light back.
+        let lacks = world.lacks_meshes && (self.covered || !self.was_whole);
+        let too_early = lacks && self.books.iter().any(|book| book.before.is_some() || book.comes.is_some());
+        self.calm = if self.seen.meshes == meshes && !too_early { self.calm.saturating_add(1) } else { 0 };
         let movers = self.movers(world, &passes.gi.meshes);
         // A probe that is in doubt already has nothing new to say of it.
         let jumped = self.stood.jumped();
