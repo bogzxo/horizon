@@ -5041,7 +5041,7 @@ mod display_tests {
 }
 #[cfg(test)]
 mod event_clock_tests {
-    use super::{Duration, Instant, Pacer, RunMode, SceneCommands, Wake, event_clock, frame_elapsed};
+    use super::{Duration, Instant, Looks, Pacer, RunMode, SceneCommands, Wake, event_clock, frame_elapsed};
 
     #[test]
     fn event_timestamps_keep_idle_time_and_never_decrease() {

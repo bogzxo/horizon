@@ -82,13 +82,12 @@ fn steps(at: usize) -> StepsCard {
         Step::new("Change the text", "Write another word between the quotes."),
         Step::new("Run it", "Press F5. What it says is in the terminal."),
     ];
-    StepsCard {
-        at,
-        done: "That is a program of your own.".to_owned(),
-        button: if at < 3 { "Next" } else { "Begin Again" }.to_owned(),
-        variant: Variant::Secondary,
-        ..StepsCard::new("Your First Program", steps)
-    }
+    let mut card = StepsCard::new("Your First Program", steps);
+    card.at = at;
+    card.done = "That is a program of your own.".to_owned();
+    card.button = if at < 3 { "Next" } else { "Begin Again" }.to_owned();
+    card.variant = Variant::Secondary;
+    card
 }
 
 impl ToolCards {
