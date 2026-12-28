@@ -863,9 +863,9 @@ impl GameplayHost {
             self.lines_watched = Some(Instant::now());
         }
     }
-    /// Stops counting when nobody asked for a while.
+    /// Stops counting when nobody asked for a while. A debugger that counts too has its numbers from the same place.
     pub(super) fn forget_lines(&mut self) {
-        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) {
+        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) && !self.is_counted() {
             self.lines_watched = None;
             self.vm_mut().disable_counters();
         }

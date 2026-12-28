@@ -189,6 +189,11 @@ fn leaves(message: &Json) -> bool {
 }
 
 impl GameplayHost {
+    /// Whether a debugger has the machine count what the scripts cost.
+    pub(in crate::gameplay) fn is_counted(&self) -> bool {
+        self.stops.guest.as_ref().is_some_and(Guest::is_counting)
+    }
+
     /// Whether a debugger has stopped a script in the middle of a tick. The world must not step and nothing
     /// else of the game may move until [`go_on`](Self::go_on) says how far the tick got.
     pub fn is_stopped(&self) -> bool {
