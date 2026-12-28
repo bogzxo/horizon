@@ -39,6 +39,7 @@ mod numbers_with_units;
 mod overscroll_band;
 mod panel_contracts;
 mod panel_localization;
+mod quick_clicks;
 mod rail;
 mod reference_bold_text;
 mod reference_fluid_ui;

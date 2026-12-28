@@ -870,6 +870,20 @@ impl SceneCommands {
     pub fn drag_window(&mut self) {
         self.drag_window = true;
     }
+    /// Takes back the start of a move or of a resize by the pointer when the press for it was let go of in the same frame, or was
+    /// the first one of a double click. The system would hold on to a window that nobody holds, and the click that ends it is
+    /// lost to the control under the pointer.
+    fn forget_ended_drag(&mut self, input: &InputState) {
+        let left = input.button(crate::input::MouseButton::Left);
+        let is_press = |event: &&crate::input::Event| {
+            matches!(&event.event, crate::input::InputEvent::Pointer(p)
+                if p.phase == crate::input::Phase::Down && p.button == crate::input::MouseButton::Left)
+        };
+        if left.released && !left.down || input.events().iter().filter(is_press).count() > 1 {
+            self.drag_window = false;
+            self.begin_resize = None;
+        }
+    }
     /// Whether the system moves the window by its own title bar, as it does to begin with. While it does it keeps the
     /// presses there to itself, so a program with controls in the bar says no while the pointer is on one. Only macOS
     /// has such a bar, see [`DesktopConfig::native_chrome`](crate::desktop::DesktopConfig::native_chrome).
@@ -2627,6 +2641,7 @@ impl GameEngine {
         }
         drop(updating);
         if std::mem::take(&mut self.only_looks) {
+            self.scenes.commands.forget_ended_drag(&self.input);
             self.input.end_frame();
             return &self.frame;
         }
@@ -2758,6 +2773,7 @@ impl GameEngine {
                 film.end();
             }
         }
+        self.scenes.commands.forget_ended_drag(&self.input);
         self.input.end_frame();
         self.frame = frame;
         &self.frame
@@ -3412,6 +3428,39 @@ mod transition_tests {
         assert_eq!(click(178., 62.), 2);
         assert_eq!(click(204., 84.), 2);
         assert_eq!(click(51., 21.), 2);
+    }
+    #[test]
+    fn a_window_is_only_moved_while_the_button_is_held() {
+        use crate::input::{InputEvent, MouseButton, Phase, Pointer};
+        use crate::layout::Style;
+        use crate::ui::{Ui, panels::TitleBar};
+        struct Bar(Ui);
+        impl Scene for Bar {
+            fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+                c.update_ui(&mut self.0, dt);
+                for (_, action) in self.0.drain_actions() {
+                    c.apply_ui_action(&action);
+                }
+            }
+        }
+        let moves_after = |phases: &[Phase]| {
+            let mut ui = Ui::new();
+            let bar = ui.add(TitleBar::new("A window"));
+            ui.set_style(bar, Style { anchor: crate::core::Origin::TopLeft, size: glam::Vec2::new(800., 32.), ..Default::default() });
+            let mut engine = GameEngine::default();
+            engine.resize([800, 600], 1.);
+            engine.start(Bar(ui));
+            engine.tick(0.016);
+            for phase in phases {
+                engine.push_input(InputEvent::Pointer(Pointer::mouse(*phase, glam::Vec2::new(400., 16.), MouseButton::Left)));
+            }
+            engine.tick(0.016);
+            engine.scenes.commands.drag_window
+        };
+        assert!(moves_after(&[Phase::Down]), "it is held");
+        assert!(!moves_after(&[Phase::Down, Phase::Up]), "let go of in the same frame");
+        assert!(!moves_after(&[Phase::Down, Phase::Up, Phase::Down]), "a double click changes its size");
+        assert!(!moves_after(&[Phase::Down, Phase::Up, Phase::Down, Phase::Up]), "a double click changes its size");
     }
     #[test]
     fn direct_ui_scales_pixel_titles_before_input_and_draw() {
