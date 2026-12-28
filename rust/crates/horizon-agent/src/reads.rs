@@ -54,6 +54,8 @@ pub fn only_reads(code: &str) -> bool {
                 ')' | ']' => last = Last::Closed,
                 '+' | '-' if last == Last::Sign(letter) => return false,
                 '+' | '-' => last = Last::Sign(letter),
+                // The end of `<<=` and `>>=`.
+                '<' | '>' if last == Last::Sign(letter) => return false,
                 '=' | '!' | '<' | '>' if rest[1..].starts_with('=') => {
                     length = 2;
                     last = Last::Sign('=');
@@ -63,7 +65,7 @@ pub fn only_reads(code: &str) -> bool {
                     }
                 }
                 '!' if !after_value => last = Last::Sign('!'),
-                '<' | '>' if last != Last::Sign(letter) => last = Last::Sign(letter),
+                '<' | '>' => last = Last::Sign(letter),
                 '&' | '|' if rest[1..].starts_with(letter) => {
                     length = 2;
                     last = Last::Sign(letter);
@@ -118,6 +120,7 @@ mod tests {
             "\"{heal(3)}\"",
             "\"open",
             "a >>= 1",
+            "a <<= 1",
             "@scene a",
             "heal\n(3)",
         ] {

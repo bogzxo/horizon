@@ -229,6 +229,7 @@ mod tests {
         assert_eq!(does("crash", json!({ "do": "try_again" })), Does::Run);
         assert_eq!(does("time_travel", json!({ "do": "who_changed" })), Does::Look);
         assert_eq!(does("time_travel", json!({ "do": "replay" })), Does::Run);
-        assert_eq!(does("evaluate", json!({ "code": "1" })), Does::Ask);
+        assert_eq!(does("evaluate", json!({ "code": "coins + 1" })), Does::Run);
+        assert_eq!(does("evaluate", json!({ "code": "heal(3)" })), Does::Ask);
     }
 }
