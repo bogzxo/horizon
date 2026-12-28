@@ -206,7 +206,7 @@ fn mistakes_are_named_with_their_place() {
         ("label a { parent: b }", "'label' has no property 'parent'"),
         ("button a { on click => b() }", "Event handlers aren't supported in game layouts"),
         ("label a: big { }", "2:10: Unknown style 'big'"),
-        ("label a { text: print(1) }", "A layout can't call 'print'"),
+        ("label a { text: print(1) }", "2:17: Unknown layout function 'print'"),
         ("label a { text: \"a\"; bold }", "Entries are separated by ',', not ';'"),
         ("label a { } label b { }", ""),
     ] {
@@ -214,7 +214,7 @@ fn mistakes_are_named_with_their_place() {
         let error = LayoutDocument::parse(&source).and_then(|layout| layout.evaluate(&game)).unwrap_err();
         assert!(error.contains(says), "{part}: {error}");
     }
-    assert!(LayoutDocument::parse("let a = compositor.stack({});").unwrap_err().contains("starts with 'layout'"));
+    assert!(LayoutDocument::parse("let a = compositor.stack({});").unwrap_err().contains("must start with 'layout'"));
     assert!(is_layout_document("/* a */ // b\n layout\n") && !is_layout_document("layouts"));
 }
 
