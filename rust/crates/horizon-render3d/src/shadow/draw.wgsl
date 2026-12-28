@@ -122,7 +122,7 @@ fn pull_page(pair: u32, index: u32) -> Pulled {
         && (headers[item.cluster].layout_bits & CLUSTER_SWAYS) != 0u;
     let slot = (pair & ~PAIR_UNDER) >> PAIR_SLOT;
     let under = (pair & PAIR_UNDER) != 0u;
-    if index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under, sways); }
+    if (page_slots_drawn[slot].state & SLOT_DRAWN) == 0u || index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under, sways); }
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, index);
     var corners = t.vertices;

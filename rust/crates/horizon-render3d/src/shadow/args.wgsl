@@ -110,12 +110,26 @@ fn cs_sizes() {
                     let view = view_of(page);
                     let retry = atomicLoad(&state[S_RETRY + at]);
                     if collision || (lost_views & (1u << min(view, SUN_VIEWS))) != 0u || (retry & LOST_PAIR) != 0u {
-                        pages[page] = 0u;
+                        if (slots[at].state & REPLACES_SUN) != 0u {
+                            // Suppress clears, draws and wind updates for this slot.
+                            // The old depth and its adjustment remain readable.
+                            slots[at].state = SLOT_STALE | SLOT_FRESH;
+                            orders[O_DRAWN + i] = at | (15u << 12u);
+                            atomicAnd(&state[S_RETRY + at], ~LOST_PAIR);
+                        } else {
+                            pages[page] = 0u;
+                        }
                         if batch == 1u && view < SUN_VIEWS {
                             atomicStore(&state[S_ISOLATE], at + 1u);
                             atomicStore(&state[S_RETRY + at], min((retry & ~LOST_PAIR) + 1u, 16u));
                         }
                     }
+                }
+            }
+            if atomicLoad(&state[S_REBASE]) != 0u {
+                for (var i = 0u; i < batch; i++) {
+                    let at = orders[O_DRAWN + i] & 4095u;
+                    if (slots[at].state & SLOT_DRAWN) != 0u { pages[DEPTH_SHIFT + at] = 0u; }
                 }
             }
             atomicStore(&state[S_OVERFLOW], overflow);

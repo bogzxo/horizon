@@ -19,7 +19,7 @@ struct PageView {                     // 112 bytes
     wrap: vec2<u32>,                  // the column and row in the table of the window's first page
     kind: u32,                        // 0 sun, 1 local
     near: f32, range: f32,
-    light: u32,                       // the number of the light, for a local one
+    light: u32,                       // local light number, or f32 change in sun depth since the last frame
 }
 struct SunLevel {                     // 32 bytes
     moved: vec2<i32>,                 // pages the window went since the last frame

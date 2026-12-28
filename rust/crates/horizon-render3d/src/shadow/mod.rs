@@ -138,7 +138,9 @@ const CELL_WORDS: u32 = 6;
 const SWAY_PAIRS: u32 = 524_288;
 /// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
 const WIND_AT: u64 = 121_857;
-const FIELDS_AT: u64 = 123_392;
+/// One depth adjustment per physical slot, before the wind fields.
+const DEPTH_AT: u64 = 123_392;
+const FIELDS_AT: u64 = DEPTH_AT + MOST_SLOTS as u64;
 const _: () = assert!(COARSER_AT + 1 + LOCAL_STRIDE as u64 * LOCAL_VIEWS as u64 + MOST_SLOTS as u64 == WIND_AT);
 /// Behind the fields, for each slot: which page the rest is for, and 16 x 16 depths.
 const HIDE_WORDS: u64 = 257;
@@ -225,12 +227,12 @@ struct SunLevel {
 }
 
 /// The spare table may represent any sun level. Use its actual texel size.
-/// The two outer levels see whole crowns. Every cooked plant has a root
-/// cut, even when all its individual triangles live on streamed pages.
-fn plant_shadow_scale(texel: f64, enabled: bool) -> f32 {
-    if !enabled || texel < 0.25 {
+/// Whole crowns keep the caster lists bounded on a drive through dense
+/// trees. The intermediate setting preserves the finer cuts close up.
+fn plant_shadow_scale(texel: f64, crowns: u32) -> f32 {
+    if crowns == 0 || (crowns == 1 && texel < 0.25) {
         1.0
-    } else if texel < 0.5 {
+    } else if crowns == 1 && texel < 0.5 {
         0.5
     } else {
         // Keep ROOT_ERROR above the refinement threshold. Zero would
@@ -546,7 +548,7 @@ pub struct Shadow {
     /// There has been an instance that sways.
     plants: bool,
     wind_range: f32,
-    sun_crowns: bool,
+    sun_crowns: u32,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -831,7 +833,7 @@ impl Shadow {
             thorough: false,
             plants: false,
             wind_range: 0.0,
-            sun_crowns: false,
+            sun_crowns: 0,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -900,7 +902,7 @@ impl Shadow {
         // A change moves plants between the still and wind atlases.
         // Invalidate once, then keep the same pages as the camera moves.
         let range = if plants { crate::trial::PLANT_SHADOW_M.get() } else { 0.0 };
-        let sun_crowns = crate::trial::SUN_CROWNS.on();
+        let sun_crowns = crate::trial::SUN_CROWNS.get() as u32;
         let mut everything = self.wind_range != range || self.sun_crowns != sun_crowns;
         self.wind_range = range;
         self.sun_crowns = sun_crowns;
@@ -1152,6 +1154,7 @@ impl Shadow {
         if forgotten || !sun {
             state.clip = SunClip::default();
         }
+        #[cfg(test)]
         let had_plane = state.clip.has_plane();
         let mut comes = false;
         if sun {
@@ -1170,6 +1173,7 @@ impl Shadow {
                     view_proj: view.view_proj.to_cols_array_2d(),
                     origin: view.origin.as_vec3().into(),
                     lod_scale: view.lod_scale / ctx.scene.coarser_shadows,
+                    light: change.depth_shift.to_bits(),
                     base,
                     side: PAGES as u32,
                     wrap: view.wrap,
@@ -1192,7 +1196,7 @@ impl Shadow {
                     turned: view.turned.into(),
                     fixed_plants: fixed.into(),
                     sway_capacity: 0,
-                    plant_scale: plant_shadow_scale(view.texel, self.sun_crowns && ctx.view.settings.vegetation.is_some()),
+                    plant_scale: plant_shadow_scale(view.texel, if ctx.view.settings.vegetation.is_some() { self.sun_crowns } else { 0 }),
                 };
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
@@ -1312,11 +1316,7 @@ impl Shadow {
         }
         let preset = [settings.shadow_page_limit, settings.shadow_work_limit];
         let caps = [crate::trial::SUN_PAGES.get() as u32, crate::trial::SUN_WORK.get() as u32];
-        // A steady sun crosses its depth anchor during an ordinary drive. Mark every
-        // level again, but service parents first under the same limits as any move.
-        let shifted = comes && had_plane && !ctx.view.cut && !ctx.targets.capture && !crate::trial::WHOLE_SHADOWS.on();
-        let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
-        let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
+        let (limits, fixed) = page_limits(preset, caps, streamed, whole);
         [shadows.page_limit, shadows.work_limit] = limits;
         shadows.levels[0].sway_capacity = SWAY_PAIRS;
         #[cfg(test)]
@@ -1463,6 +1463,11 @@ impl Shadow {
         run.indirect(passes::CLUSTERS, Some(MAX_BVH_LEVELS), 2);
         run.size(3);
         run.indirect(passes::EXPAND, None, 3);
+        // Finish the lists before releasing or replacing any wind field.
+        // Triangle clipping depends on the extent of a page, not its slot.
+        run.size(4);
+        run.indirect(passes::TRIANGLES, None, 4);
+        run.size(5);
         if pool.plants != 0 {
             run.run(passes::SWAY_FREE, [pool.plants.div_ceil(64), 1]);
             run.run(passes::SWAY_GIVE, slots);
@@ -1472,9 +1477,6 @@ impl Shadow {
             run.indirect(passes::FIELD_SUMS, None, A_SWAYS);
             run.run(passes::FIELD_SPREAD, [pool.plants, 1]);
         }
-        run.size(4);
-        run.indirect(passes::TRIANGLES, None, 4);
-        run.size(5);
         // The shadow draw lists are separate from the main visibility list.
         // Capture their final overflow flags before next frame's recovery.
         encoder.copy_buffer_to_buffer(&pool.state, S_OVERFLOW * 4, &scene.counters, u64::from(C_SHADOW_OVERFLOW) * 4, 4);

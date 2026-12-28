@@ -61,6 +61,8 @@ struct Level {
 pub struct Change {
     /// Pages the window went.
     pub moved: [i32; 2],
+    /// Add to cached depth to express it in this frame's range.
+    pub depth_shift: f32,
     /// Everything that was drawn is wrong.
     pub stale: bool,
 }
@@ -89,7 +91,9 @@ pub struct LevelView {
 pub struct SunClip {
     /// 0 to 2, and whether the light goes up along it. `None` before the first frame.
     axis: Option<(usize, bool)>,
-    /// Where the plane crosses the axis.
+    /// The grid stays on this plane while the depth range follows the camera.
+    grid: f64,
+    /// Middle of the depth range along the main axis.
     anchor: f64,
     /// The sun of the last frame.
     direction: DVec3,
@@ -106,7 +110,7 @@ pub struct SunClip {
 impl Default for SunClip {
     fn default() -> Self {
         let levels = std::array::from_fn(|table| Level { table, ..Level::default() });
-        Self { axis: None, anchor: 0.0, direction: DVec3::ZERO, levels, turn: None, quick: false, anew: false }
+        Self { axis: None, grid: 0.0, anchor: 0.0, direction: DVec3::ZERO, levels, turn: None, quick: false, anew: false }
     }
 }
 
@@ -125,7 +129,7 @@ impl SunClip {
     /// Where a point comes to on the plane, in metres. The second goes down.
     fn on_plane(&self, axis: (usize, bool), direction: DVec3, point: DVec3) -> [f64; 2] {
         let [s, t] = Self::sides(axis);
-        let along = (point[axis.0] - self.anchor) / direction[axis.0];
+        let along = (point[axis.0] - self.grid) / direction[axis.0];
         [point[s] - along * direction[s], along * direction[t] - point[t]]
     }
 
@@ -143,10 +147,14 @@ impl SunClip {
             _ => (main, direction[main] > 0.0),
         };
         let above = camera[axis.0] - self.anchor;
-        self.anew = self.axis != Some(axis) || above.abs() > ANCHOR_STEP * 0.75;
+        self.anew = self.axis != Some(axis);
+        let previous = self.anchor;
+        if self.anew || above.abs() > ANCHOR_STEP * 0.75 {
+            self.anchor = (camera[axis.0] / ANCHOR_STEP).round() * ANCHOR_STEP;
+        }
         if self.anew {
             self.axis = Some(axis);
-            self.anchor = (camera[axis.0] / ANCHOR_STEP).round() * ANCHOR_STEP;
+            self.grid = self.anchor;
             self.levels.iter_mut().for_each(|l| l.direction = direction);
             changes.iter_mut().for_each(|c| c.stale = true);
             self.turn = None;
@@ -209,6 +217,9 @@ impl SunClip {
         for (number, change) in changes.iter_mut().enumerate() {
             let Level { direction, first, .. } = self.levels[number];
             let Some(size) = self.size_of(number) else { continue };
+            if !change.stale {
+                change.depth_shift = ((self.anchor - previous) / (direction[axis.0] * DEPTH_RANGE)) as f32;
+            }
             let place = self.on_plane(axis, direction, camera).map(|v| v / page_of(size));
             let next = [0, 1].map(|side| {
                 let middle = f64::from(first[side].saturating_add(PAGES / 2));
@@ -236,7 +247,8 @@ impl SunClip {
         self.quick && self.turn.is_some()
     }
 
-    /// A change of origin invalidates all levels even if the light is steady.
+    /// Whether the clip already has a projection plane.
+    #[cfg(test)]
     pub fn has_plane(&self) -> bool {
         self.axis.is_some()
     }
@@ -266,7 +278,10 @@ impl SunClip {
         let texel = page / f64::from(PAGE_TEXELS);
         let middle = first.map(|f| f64::from(f + PAGES / 2) * page);
         let mut origin = DVec3::ZERO;
-        (origin[s], origin[t], origin[axis.0]) = (middle[0], -middle[1], self.anchor);
+        (origin[s], origin[t], origin[axis.0]) = (middle[0], -middle[1], self.grid);
+        // Sliding along the light changes only depth. Recompute in f64 so a
+        // long ride does not accumulate transverse error in the page grid.
+        origin += direction * ((self.anchor - self.grid) / direction[axis.0]);
 
         let half = page * f64::from(PAGES / 2);
         let slope = direction / direction[axis.0];
@@ -310,9 +325,36 @@ mod tests {
         assert!(clip.has_plane());
         clip.update(sun, Vec3::X * 128.0, false);
         assert!(!clip.is_anew());
-        let old_plane = clip.has_plane();
-        clip.update(sun, Vec3::X * 127.0, false);
-        assert!(old_plane && clip.is_anew());
+        let changes = clip.update(sun, Vec3::X * 127.0, false);
+        assert!(!clip.is_anew());
+        assert!(changes[..LEVELS].iter().all(|c| !c.stale && c.depth_shift < 0.0));
+    }
+
+    #[test]
+    fn old_depth_tracks_the_same_texel_across_axis_and_diagonal_rides() {
+        for sun in suns() {
+            let mut clip = SunClip::default();
+            let main = (0..3).max_by(|&a, &b| sun[a].abs().total_cmp(&sun[b].abs())).unwrap();
+            for mut ride in [Vec3::ZERO, Vec3::new(1.0, 0.0, -1.0)] {
+                ride[main] = 1.0;
+                clip.update(sun, ride * 512.0, false);
+                for step in [-1.0, 1.0] {
+                    let edge = if step < 0.0 { 128.0 } else { 384.0 };
+                    let point = (ride * edge).as_dvec3();
+                    clip.update(sun, point.as_vec3(), false);
+                    let before: [_; LEVELS] = std::array::from_fn(|l| (clip.view(l), world_texel(&clip, l, point)));
+                    let changes = clip.update(sun, ride * (edge + step), false);
+                    for (l, (old, texel)) in before.iter().enumerate() {
+                        let now = world_texel(&clip, l, point);
+                        let depth = |v: &LevelView| (v.view_proj.as_dmat4() * (point - v.origin).extend(1.0)).z;
+                        assert!(!changes[l].stale && changes[l].depth_shift != 0.0);
+                        assert!((0..2).all(|i| (now[i] - texel[i]).abs() < 0.02));
+                        let corrected = depth(old) + f64::from(changes[l].depth_shift);
+                        assert!((corrected - depth(&clip.view(l))).abs() * DEPTH_RANGE < 0.001);
+                    }
+                }
+            }
+        }
     }
 
     fn texel_of(view: &LevelView, point: DVec3) -> [f64; 2] {

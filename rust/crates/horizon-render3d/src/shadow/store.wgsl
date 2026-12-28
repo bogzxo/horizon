@@ -31,7 +31,8 @@ struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   //
 const LIGHT_BASE = 92160u;            // in `pages`, `SHADOW_LIGHT_BASE` of shadow.wgsl
 const ANSWERS = 93185u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 const SWAY_TABLE = 117761u;           // in `pages`, `SHADOW_SWAYS` of shadow.wgsl
-const SWAY_FIELDS = 123392u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
+const DEPTH_SHIFT = 123392u;          // f32 per slot, added to depth drawn with a previous origin
+const SWAY_FIELDS = 127488u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
 /// Behind the fields, with FLAG_HIDES: for each slot the page + 1 for which the rest holds, or 0, and then the farthest depth
 /// in each of 16 x 16 cells.
 const HIDE_CELLS = 16u; const HIDE_WORDS = 257u;
@@ -58,6 +59,7 @@ const S_PAIRS = 284u;                 // + bin
 const S_TRIANGLES = 288u;             // + list
 const S_UNREST = 292u;                // not 0 when the next frame may have something to do
 const S_GROUPS = 293u;                // groups of instances to look at
+const S_REBASE = 294u;                // a draw will replace a page from an older depth range
 const S_RANK_COUNT = 300u; const S_RANK_NEXT = 332u;         // + rank
 const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES when those were too many
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
@@ -112,6 +114,8 @@ const M_DRAWN = 17280u;               // these three are `draw_mask`
 const M_STILL = 20160u;
 const M_UNDER = 23040u;
 
+// Between collection and the next eviction pass the bucket is unused.
+const REPLACES_SUN = 256u;            // the slot still has a complete shadow
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
 const SLOT_ROUGH = 2u;                // drawn while finer geometry was missing
 const SLOT_DRAWN = 4u;                // in the last run
