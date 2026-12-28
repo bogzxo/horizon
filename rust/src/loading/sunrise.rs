@@ -235,6 +235,8 @@ fn counting() -> Font {
 fn centered(canvas: &mut Canvas, font: &Font, text: &str, size: f32, line: Rect, color: Color) {
     let wide = font.measure(text, size).x;
     let base = line.center().y + size * 0.364;
+    // Opaque text on Windows needs two more pipelines, which hold up the first frame of a program by a tenth of a second and more.
+    let color = color.with_alpha(0.998);
     canvas.text(font, text, Vec2::new((line.center().x - wide * 0.5).round(), (base - font.ascent(size)).round()), size, color);
 }
 

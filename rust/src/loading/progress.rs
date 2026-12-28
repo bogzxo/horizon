@@ -32,7 +32,7 @@ type Seconds = [f32; STEPS.len()];
 const FIRST: Seconds = [1.5, 0.2, 0.5, 8.0, 0.4, 5.0, 0.2];
 const LATER: Seconds = [0.3, 0.1, 0.2, 1.0, 0.3, 0.5, 0.2];
 /// How many pipelines a first scene needs, before a start has counted them.
-const PIPELINES: u32 = 130;
+const PIPELINES: u32 = 115;
 
 /// What there is to say about a scene that loads.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,7 +129,9 @@ impl Progress {
     /// For a viewport, which shows the scene as soon as the renderer has drawn it.
     pub fn for_view(compiled: u32) -> Self {
         let mut progress = Self::new("viewport", compiled);
-        [Step::Geometry, Step::Lighting].map(|step| progress.parts[step as usize] = Part::default());
+        for step in [Step::Geometry, Step::Lighting] {
+            progress.parts[step as usize] = Part::default();
+        }
         progress
     }
 
