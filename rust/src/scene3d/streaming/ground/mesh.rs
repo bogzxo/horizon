@@ -31,12 +31,30 @@ fn vertex(p: Vec2, detail: Detail, height: &impl Fn(Vec2) -> f32) -> f32 {
     height(p)
 }
 
-// Refine the grid only where the water surface intersects the node.
-// A 256 m shore still uses the same eight metre samples as the grouped
-// trees. Limit the next levels to 64 intervals per side, as on a near tile.
+// Cap the grid at 64 intervals as on a near tile. Sample the divide
+// before cooking a dry tile, so a level-three node cannot lose a narrow
+// crest between two 64 m rows. Each refinement retains all habitat sites.
+fn canopy_step(key: Node, shore: bool, height: &impl Fn(Vec2) -> f32) -> f32 {
+    let width = key.size();
+    if shore {
+        return (width / 64.0).max(CELL / 16.0);
+    }
+    if key.level >= 2 {
+        let step = width / 4.0;
+        for z in 0..=4 {
+            for x in 0..=4 {
+                if height(key.min() + Vec2::new(x as f32, z as f32) * step) > 285.0 {
+                    return (width / 64.0).max(16.0);
+                }
+            }
+        }
+    }
+    width / 16.0
+}
+
 pub(super) fn streamed_grid(key: Node, detail: Detail, world: &super::super::World) -> Part {
-    if detail == Detail::Canopy && key.level > 0 && world.network.mask(key) != 0 {
-        let step = (key.size() / 64.0).max(CELL / 16.0);
+    if detail == Detail::Canopy && key.level > 0 {
+        let step = canopy_step(key, world.network.mask(key) != 0, &|p| world.height(p));
         let min = (key.min() / step).as_ivec2();
         let area = Area::new(min, min + glam::IVec2::splat((key.size() / step) as i32 + 1));
         return Part::sample(area, step, |p| world.height(p));
@@ -66,6 +84,21 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_ridges_keep_their_crest_and_all_habitat_samples() {
+        for level in 1..=4 {
+            let key = Node { x: -8, z: 0, level };
+            let centre = key.min() + Vec2::splat(key.size() * 0.5);
+            let ridge = |p: Vec2| 360.0 - (p - centre).length();
+            let fine = canopy_step(key, false, &ridge);
+            let coarse = canopy_step(key, false, &|_| 10.0);
+            assert_eq!(fine, (key.size() / 64.0).max(16.0));
+            assert_eq!(coarse, key.size() / 16.0);
+            assert_eq!(coarse % fine, 0.0);
+            assert!(canopy_step(key, true, &ridge) <= fine);
+        }
+    }
 
     #[test]
     fn roots_follow_both_triangles_and_the_carved_bed() {

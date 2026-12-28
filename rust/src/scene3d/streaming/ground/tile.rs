@@ -65,7 +65,16 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     let seed = world.seed;
     let stone = noise(p, 21.0, seed ^ 0x2001);
     let rock = rock_share(p, site, stone, world);
-    let shore = 1.0 - smooth(0.0, 2.2 + stone * 2.8, site.bank);
+    // Low shelves carry damp soil further inland. Exposed points grow
+    // sedge almost to the water, interrupting a continuous band of mud.
+    let shore = if site.bank < 8.0 {
+        let pocket = noise(p, 12.0, seed ^ 0x20ad);
+        let margin = 0.72 + 5.1 * pocket * pocket + 1.9 * stone;
+        let shallow = 1.0 - smooth(0.04, 0.23 + 0.58 * pocket, site.bank_height);
+        (1.0 - smooth(0.0, margin, site.bank)) * (0.41 + 0.59 * shallow)
+    } else {
+        0.0
+    };
     // Narrow worn strips split and fade on the flatter parts of open slopes.
     let trail = (noise(p, 38.0, seed ^ 0x20a7) + 0.09 * (stone - 0.5) - 0.5).abs();
     let worn = (1.0 - smooth(0.008, 0.068, trail))
@@ -82,11 +91,17 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     let ledge = smooth(0.52, 0.76, site.slope.length()) * smooth(2.4, 8.0, site.bank);
     let turf = ledge * (0.44 + 0.36 * site.wetness) * (1.0 - site.trees);
     let growth = smooth(0.02, 0.63, site.understory.max(turf));
-    let density = growth * (1.0 - rock) * (1.0 - litter) * (1.0 - smooth(0.28, 0.8, soil));
-    // Damp patches under the canopy mix low green cover into the leaf
-    // litter. Keep blade density unchanged where moss replaces leaves.
-    let moss = smooth(0.46, 0.88, site.wetness) * smooth(0.48, 0.84, noise(p, 6.0, seed ^ 0x2024));
-    let leaves = litter * (1.0 - 0.61 * moss);
+    // A low mat under closed crowns survives on less light than tall
+    // grass. Moist patches also replace some leaf litter with moss.
+    let moss = if litter > 0.0 {
+        (0.29 + 0.71 * smooth(0.08, 0.76, site.wetness)) * smooth(0.17, 0.79, noise(p, 6.0, seed ^ 0x2024))
+    } else {
+        0.0
+    };
+    let mat = litter * (0.042 + 0.17 * moss) * (1.0 - smooth(0.38, 0.71, site.slope.length()));
+    let rooted = (growth * (1.0 - litter)).max(mat);
+    let density = rooted * (1.0 - rock) * (1.0 - smooth(0.28, 0.8, soil)) * smooth(0.0, 0.56, site.bank);
+    let leaves = litter * (1.0 - 0.72 * moss);
     // A film of earth carried down the cliff records the wet streak in
     // the existing soil layer. Take its share from rock alone.
     let silt = rock * 0.14 * site.runoff;
@@ -233,6 +248,10 @@ impl Tile {
             field.under = paint.iter().map(dominant).collect();
         }
         Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
+    }
+
+    pub(super) fn near_water(&self) -> bool {
+        self.bank_height.iter().any(|&height| height <= 1.4)
     }
 
     /// Tree density and biome, sampled at 17 by 17 points on every level.

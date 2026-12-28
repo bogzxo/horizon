@@ -370,6 +370,7 @@ impl Terrain {
             state = state.wrapping_add(0x9e3779b9);
             unit(hash(state))
         };
+        let mut roots = Vec::new();
         for stand in &stands.groups {
             let &Stand { spot, group, yaw, scale, tint, density } = stand;
             if stand.in_surface(detail) {
@@ -386,8 +387,14 @@ impl Terrain {
                 let rotation = Mat3::from_rotation_y(yaw) * scale;
                 for member in &group.members {
                     let mut p = pos + rotation * Vec3::from(member.offset);
-                    p.y += world.surface(Vec2::new(p.x, p.z), detail).0 - y;
-                    out.plants.push(placed(member.template, p, yaw + member.yaw, scale * member.scale, Vec2::ZERO, tint));
+                    let (ground, slope) = world.surface(Vec2::new(p.x, p.z), detail);
+                    p.y += ground - y;
+                    let size = scale * member.scale;
+                    let foot = Vec3::new(p.x, ground, p.z);
+                    if let Some(root) = b.cover.root(foot, slope, member.crown.radius * size, density, b.seed) {
+                        roots.push(root);
+                    }
+                    out.plants.push(placed(member.template, p, yaw + member.yaw, size, Vec2::ZERO, tint));
                 }
             }
         }
@@ -442,6 +449,7 @@ impl Terrain {
                 ));
             }
         }
+        out.plants.extend(roots);
     }
 }
 

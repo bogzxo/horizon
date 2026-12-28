@@ -37,6 +37,7 @@ pub(super) struct Hillside {
     wetness: f32,
     hollow: f32,
     fold: Vec2,
+    sunny: f32,
     mountain: Mountain,
 }
 
@@ -69,7 +70,8 @@ impl Land {
             590.0 * (noise(p, 1170.0, s ^ 91) - 0.5),
             1140.0 * (noise(p, 1370.0, s ^ 79) - 0.5) + 202.0 * (noise(q, 384.0, s ^ 65) - 0.5),
         );
-        let r = flank(fold.y / 1792.0 + self.phase);
+        let turns = fold.y / 1792.0 + self.phase;
+        let r = flank(turns);
         let uplift = 121.0 + 292.0 * noise(fold, 1420.0, s ^ 37);
         let base = 255.0 * (noise(p, 2660.0, s ^ 123) - 0.5);
         let shoulder = noise(fold, 482.0, s ^ 373);
@@ -106,47 +108,48 @@ impl Land {
         let elevation = elevation - hollow * (7.0 + 19.0 * grade) * (1.21 - 0.72 * r);
         let rain = noise(p, 356.0, s ^ 53);
         let wetness = (0.65 - 0.48 * r + 0.56 * (rain - 0.5)).clamp(0.0, 1.0);
-        // A resistant cap connects the high parts of each divide. The
-        // cross folds continue below the main crest as overlapping spurs.
-        let high = smooth(136.0, 276.0, elevation) * smooth(0.42, 0.85, r);
+        // Strength follows the long divide, independently of the local
+        // spurs and hollows. A saddle can therefore join two summits
+        // without a separate rounded cap over each one.
+        let high = smooth(145.0, 308.0, base + uplift - 93.0) * smooth(0.39, 0.62, r);
+        let steep = smooth(0.49, 0.615, grade) * smooth(0.32, 0.46, r);
         let mut mountain = Mountain::default();
-        if high > 0.0 {
-            let offset = 136.0 * (bed - 0.5) + 65.0 * (spur - 0.5) + 161.0 * (shoulder - 0.5);
-            let tooth = flank((fold.x + offset) / 442.0 + self.phase);
-            let rib = flank((across + 93.0 * (bed - 0.5)) / 656.0 + self.phase);
-            let crest = ((r - 0.64) / 0.36).max(0.0);
-            let cross = ((rib - 0.55) / 0.45).max(0.0) * smooth(0.58, 0.93, r);
-            let ridge = crest.max(0.84 * cross);
-            let notch = noise(fold * Vec2::new(1.0, 0.45), 76.0, s ^ 238) - 0.5;
-            let cap = (0.48 * uplift + 48.0 + 40.0 * spur) * (0.25 + 0.75 * r);
-            let top = (51.0 + 83.0 * tooth + 68.0 * shoulder + 63.0 * notch) * ridge * (0.37 + 0.63 * ridge);
-            // Beds dip across the ridge. The mouths of the gullies widen
-            // downslope as fallen rock spreads across the foot of the wall.
-            let band = 0.94 * r + 0.12 * (bed - 0.5) + 0.04 * notch;
-            let strata = smooth(0.645, 0.68, band) + smooth(0.74, 0.76, band) + smooth(0.856, 0.882, band);
-            let ledges = 22.0 * (strata - 3.0 * smooth(0.57, 0.96, band));
-            let cleft = 1.0 - smooth(0.0, 0.43, tooth + 0.23 * notch);
-            let incision = cleft * (0.37 + 0.47 * rib) + hollow * 0.72;
-            let foot = 0.735 + 0.11 * (bed - 0.5);
-            let fan = smooth(foot - 0.15, foot, r) * (1.0 - smooth(foot, foot + 0.05, r))
-                * smooth(0.0, 0.8, incision + 1.9 * (foot - r));
-            mountain.rise = high * (cap + top + ledges - 35.0 * incision + 19.0 * fan);
-            mountain.scree = high * fan;
-            mountain.runoff = high * incision.min(1.0);
+        if high > 0.0 || steep > 0.0 {
+            let gash = noise(Vec2::new(flow, fold.y * 0.26), 105.0, s ^ 471) - 0.5 + 0.29 * cut;
+            let split = 1.0 - smooth(0.0, 0.21, gash.abs());
+            if high > 0.0 {
+                let offset = 90.0 * (bed - 0.5) + 85.0 * (spur - 0.5) + 123.0 * (shoulder - 0.5);
+                let tooth = flank((fold.x + offset) / 531.0 + self.phase);
+                let rib = flank((across + 78.0 * (bed - 0.5)) / 704.0 + self.phase);
+                let notch = noise(fold * Vec2::new(1.0, 0.42), 76.0, s ^ 238) - 0.5;
+                // The intersection of two sloping planes leaves a hard
+                // edge where the shorter spur meets the main ridge.
+                let crest = ((r - 0.52) / 0.48).max(0.0);
+                let cross = ((rib - 0.36) / 0.64).max(0.0) * smooth(0.44, 0.97, r);
+                let ridge = crest.max(0.91 * cross);
+                let ramp = smooth(0.41, 0.93, r);
+                let spine = (0.39 * uplift + 69.0 + 47.0 * spur) * crest;
+                let top = (66.0 + 123.0 * tooth + 52.0 * shoulder + 53.0 * notch) * ridge;
+                let incision = 0.65 * (1.0 - tooth) + 0.62 * split + 0.43 * hollow;
+                let foot = 0.66 + 0.15 * (bed - 0.5);
+                let fan = smooth(foot - 0.17, foot, r) * (1.0 - smooth(foot, foot + 0.12, r))
+                    * smooth(0.13, 0.87, incision + 1.8 * (foot - r));
+                mountain.rise = high * (spine + top + 58.0 * ramp - 56.0 * incision * ramp + 17.0 * fan);
+                mountain.scree = high * fan;
+                mountain.runoff = high * incision.min(1.0);
+            }
+            // A single hard bed outcrops on part of a steep flank.
+            // Erosion breaks the lip where a channel crosses the bed.
+            if steep > 0.0 {
+                let seam = noise(Vec2::new(flow, fold.y * 0.28), 38.0, s ^ 448) - 0.5;
+                let plane = r - 0.48 - 0.14 * shoulder - 0.09 * cut - 0.038 * seam;
+                let ledge = 15.0 * (smooth(-0.016, 0.018, plane) - smooth(-0.09, 0.1, plane));
+                mountain.rise += steep * ((1.0 - hollow) * smooth(0.26, 0.68, bed) * ledge - 6.4 * split);
+                mountain.runoff = mountain.runoff.max(steep * split);
+            }
         }
-        // The same fault breaks the lower flanks into shelves. A gradual
-        // tread and a short riser meet with matching slopes at each join.
-        let flank = smooth(0.42, 0.53, grade) * smooth(0.26, 0.36, r);
-        if flank > 0.0 {
-            let seam = noise(Vec2::new(flow, fold.y * 0.21), 23.0, s ^ 448) - 0.5;
-            let bed_level = (elevation + 28.0 * (bed - 0.5) + 8.0 * cut + 4.0 * seam) / 15.0;
-            let layer = bed_level - bed_level.floor();
-            let shelf = 9.7 * (smooth(0.39, 0.67, layer) - layer);
-            let groove = 1.0 - smooth(0.0, 0.18, (seam + 0.29 * cut).abs());
-            mountain.rise += flank * (shelf - groove * (3.0 + 4.6 * hollow));
-            mountain.runoff = mountain.runoff.max(flank * groove);
-        }
-        Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold, mountain }
+        let sunny = smooth(-0.12, 0.12, turns - turns.floor() - 0.5) * smooth(0.05, 0.33, r);
+        Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold, sunny, mountain }
     }
 
     /// Rise per meter along world X and Z, before carving channels and banks.
@@ -205,14 +208,19 @@ impl Hillside {
         let shelter = 0.15 * (self.wetness - 0.4) + 0.055 * smooth(0.14, 0.36, self.grade)
             - 0.12 * smooth(250.0, 435.0, self.elevation);
         let border = 0.57 * hillside + 0.26 * stand + 0.17 * grove + shelter + 0.105 * self.hollow;
-        let rim = border + 0.10 * (fringe - 0.5);
-        let wood = smooth(0.43, 0.546, rim);
+        // Pastures follow the sunny side of a divide and extend onto
+        // the valley floor. Keep narrow woods in the drainage hollows.
+        let valley = 1.0 - smooth(-140.0, 116.0, self.elevation);
+        let pasture = smooth(0.25, 0.73, noise(p * Vec2::new(0.87, 1.0), 304.0, s ^ 0x23f));
+        let opening = pasture * (0.08 + 0.078 * valley + 0.052 * self.sunny);
+        let rim = border + 0.10 * (fringe - 0.5) - opening;
+        let wood = smooth(0.44, 0.562, rim);
         let hollow = smooth(0.74, 0.93, 1.0 - grove + 0.16 * (0.5 - fringe));
-        let island = smooth(0.80, 0.97, grove + 0.15 * (fringe - 0.5)) * smooth(0.29, 0.46, border);
+        let island = smooth(0.80, 0.97, grove + 0.15 * (fringe - 0.5)) * smooth(0.33, 0.49, rim);
         let density = (wood * (1.0 - hollow)).max(island);
         // A thin fringe leaves room for isolated trees without scattering
         // the same number through the centre of every meadow.
-        let lone = 0.024 * smooth(0.27, 0.44, rim) * smooth(0.35, 0.8, fringe);
+        let lone = 0.010 * smooth(0.27, 0.44, rim) * smooth(0.35, 0.8, fringe);
         density + (1.0 - density) * lone
     }
 
@@ -309,7 +317,10 @@ mod relief_tests {
                 }
             }
             assert!(max - min > 300.0 && meadow > 120 && forest > 600);
-            assert!(scarps > 5 && scarps < 1024, "seed {seed}, {scarps} steep samples");
+            // The connected crests expose more rock than the former
+            // rounded hills. Leave at least 72% of the world below the
+            // rock threshold while retaining the meadow and bank checks.
+            assert!(scarps > 5 && scarps * 100 <= 28 * 4096, "seed {seed}, {scarps} steep samples");
         }
     }
 }
