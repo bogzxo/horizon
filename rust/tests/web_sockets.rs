@@ -267,3 +267,76 @@ fn a_debugger_stops_in_a_script_that_a_message_woke() {
     }
     assert_eq!(stops, 2);
 }
+
+/// How much of a tick a thousand small messages a second take in a game, each read as JSON into a struct. It should lose less than
+/// 0.1 ms, without a history as in a published game and with one as in the editor.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_thousand_messages_a_second_cost_a_game() {
+    const SCRIPT: &str = r#"namespace Test;
+
+struct Step { who: text, x: float, y: float }
+
+behaviour Probe {
+    var told: text = "";
+    var steps: int = 0;
+    var way: float = 0.0;
+
+    on ready {
+        let socket = await ws.connect("ws://SERVER/meadow");
+        socket.send("ready");
+        while true {
+            let message = await socket.receive();
+            if message == null { break; }
+            let step: Step? = try message.json() else null;
+            if step == null {
+                this.told = $"{this.steps}";
+                continue;
+            }
+            this.steps += 1;
+            this.way += step.x;
+        }
+    }
+}
+"#;
+    const TICKS: usize = 300;
+    for history in [0, 600] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            assert_eq!(socket.read().unwrap(), Message::text("ready"));
+            // Nothing comes at first, so that it is known what the same tick costs without a message.
+            std::thread::sleep(DT_TIME * TICKS as u32);
+            let (begun, count) = (Instant::now(), (DT_TIME * TICKS as u32).as_millis() as u64);
+            for sent in 0..count {
+                std::thread::sleep(Duration::from_millis(sent).saturating_sub(begun.elapsed()));
+                socket.send(Message::text(format!("{{\"who\":\"Ann\",\"x\":{sent}.5,\"y\":2.0}}"))).unwrap();
+            }
+            socket.send(Message::text("done")).unwrap();
+            let _ = socket.read();
+            count
+        });
+        let mut game = Game::of(SCRIPT, &address, history);
+        let mut costs = vec![];
+        let begun = Instant::now();
+        while game.told().is_empty() {
+            assert!(begun.elapsed() < PATIENCE);
+            std::thread::sleep((DT_TIME * costs.len() as u32).saturating_sub(begun.elapsed()));
+            let started = Instant::now();
+            game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
+            costs.push(started.elapsed());
+            game.world.update(DT);
+        }
+        let told = game.told();
+        let middle = |mut costs: Vec<Duration>| {
+            costs.sort();
+            (costs[costs.len() / 2], costs[costs.len() * 95 / 100])
+        };
+        // The first second of each half is left out, as the machine code comes in it.
+        let (without, with) = (middle(costs[64..TICKS - 8].to_vec()), middle(costs[TICKS + 64..TICKS * 2 - 8].to_vec()));
+        println!("history of {history} ticks, {told} messages. Without any (middle, 95 of 100): {without:?}. With about 16 in a tick: {with:?}");
+        drop(game);
+        assert_eq!(server.join().unwrap().to_string(), told);
+    }
+}
