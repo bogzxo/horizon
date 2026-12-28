@@ -18,6 +18,7 @@ pub struct Tile {
     pub grass: Option<GrassField>,
     pub shape: ShapeKey,
     paint: Vec<[u8; 4]>,
+    habitat: Vec<Vec2>,
 }
 
 impl PartialEq for Tile {
@@ -26,6 +27,7 @@ impl PartialEq for Tile {
             && self.template == other.template
             && self.part == other.part
             && self.paint == other.paint
+            && self.habitat == other.habitat
             && self.grass.as_ref().map(|g| &g.samples) == other.grass.as_ref().map(|g| &g.samples)
     }
 }
@@ -54,6 +56,8 @@ impl Tile {
         let shape = ShapeKey(hash.finalize().into());
         let n = part.area().size().x as usize;
         let mut paint = Vec::with_capacity(n * n);
+        let mut habitat = Vec::with_capacity(17 * 17);
+        let stride = (n - 1) / 16;
         let mut grass = (detail == Detail::Trees).then(|| {
             let low = part.numbers().iter().copied().fold(f32::INFINITY, f32::min);
             let high = part.numbers().iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -84,6 +88,9 @@ impl Tile {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
                 let site = world.sample(p);
+                if x % stride == 0 && z % stride == 0 {
+                    habitat.push(Vec2::new(site.trees, site.biome));
+                }
                 let color = material(p, site, world.seed);
                 paint.push(color);
                 if let Some(field) = &grass {
@@ -108,7 +115,13 @@ impl Tile {
             field.samples = samples.into();
             field.under = under.into();
         }
-        Self { template, key, part, grass, shape, paint }
+        Self { template, key, part, grass, shape, paint, habitat }
+    }
+
+    /// Tree density and biome, sampled at 17 by 17 points on every level.
+    /// Each row runs along X. The last row and column lie on the far edges.
+    pub fn habitat(&self) -> &[Vec2] {
+        &self.habitat
     }
 
     pub fn mesh(&self) -> nanite::mesh3d::TriMesh {

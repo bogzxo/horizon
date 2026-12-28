@@ -54,6 +54,9 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     let source = World::new(12, 4831);
     let key = Node { x: -2, z: -3, level: 0 };
     let tile = Tile::new(key, Detail::Trees, 0, &source);
+    let coarse = Tile::shore(key, 0, &source);
+    assert_eq!(tile.habitat().len(), 17 * 17);
+    assert_eq!(tile.habitat(), coarse.habitat());
     let mesh = tile.mesh();
     let field = tile.grass.as_ref().unwrap();
     let n = field.size[0] as usize;
