@@ -13,6 +13,7 @@ use super::parts::{Hosted, Kind, Part, Parts};
 use super::places::Place;
 use super::{Ask, Said, Spot, ViewModel};
 use crate::accessibility::AccessNode;
+use crate::details::Details;
 use crate::lists::LineList;
 use crate::menus::{InnerMenu, MenuAnswer};
 use crate::theme::Theme;
@@ -103,8 +104,10 @@ impl<M: ViewModel> View<M> {
         self.code = font.clone();
         for part in &mut self.parts {
             for hosted in &mut part.hosted {
-                if let Hosted::List(list) = hosted {
-                    list.set_code_font(font.clone());
+                match hosted {
+                    Hosted::List(list) => list.set_code_font(font.clone()),
+                    Hosted::Details(details) => details.set_code_font(font),
+                    _ => {}
                 }
             }
         }
@@ -119,11 +122,22 @@ impl<M: ViewModel> View<M> {
         })
     }
 
+    /// A page of details by the name of its part.
+    pub fn details(&self, name: &str) -> Option<&Details> {
+        let part = self.parts.iter().find(|part| part.name == name)?;
+        part.hosted.iter().find_map(|hosted| match hosted {
+            Hosted::Details(details) => Some(&**details),
+            _ => None,
+        })
+    }
+
     /// The words of a part, for a test or for who describes the view.
     pub fn says(&self, name: &str) -> &str {
         let part = self.parts.iter().find(|part| part.name == name);
         match part.map(|part| &part.kind) {
-            Some(Kind::Words(said, _) | Kind::Card(said) | Kind::Head(said)) => said,
+            Some(
+                Kind::Words(said, _) | Kind::Card(said) | Kind::Head(said) | Kind::Foot(said),
+            ) => said,
             _ => "",
         }
     }
@@ -355,6 +369,18 @@ impl<M: ViewModel> View<M> {
 
     // --- What happens ---
 
+    /// The page of details that has a list open.
+    fn open_page(&self) -> Option<(Spot, &Details)> {
+        self.parts.iter().find_map(|part| {
+            part.hosted.iter().find_map(|hosted| match hosted {
+                Hosted::Details(details) if details.has_menu() => {
+                    Some((hosted.spot(part.name), &**details))
+                }
+                _ => None,
+            })
+        })
+    }
+
     /// The widget at a place, and where it is.
     fn under(&self, bounds: Rect, point: Vec2) -> Option<(Spot, Rect)> {
         let places = self.places(bounds);
@@ -404,6 +430,10 @@ impl<M: ViewModel> View<M> {
                     && list.chosen() != before
                 {
                     heard.push((part.name, Said::Chose(list.chosen())));
+                }
+                if let Hosted::Details(details) = hosted {
+                    let wants = details.take_events().into_iter();
+                    heard.extend(wants.map(|event| (part.name, Said::Details(event))));
                 }
                 heard.extend(
                     actions
@@ -467,6 +497,12 @@ impl<M: ViewModel> View<M> {
         let mods = event.modifiers;
         match key {
             Key::Tab if !mods.primary() && !mods.alt => {
+                // A page of details has stops of its own.
+                if let Some(Hosted::Details(details)) = self.hosted_mut(spot)
+                    && details.step(mods.shift)
+                {
+                    return true;
+                }
                 let Some(next) = self.next(spot, mods.shift) else {
                     return false;
                 };
@@ -583,7 +619,9 @@ impl<M: ViewModel> View<M> {
             Some((_, area, Hosted::List(list))) => list.at(area, point),
             Some((_, area, Hosted::Bar(bar))) => bar.tool_at(area, &Font::ui(), point),
             // These have a menu of their own, see `context_menu_at`.
-            Some((spot, _, Hosted::Field(..) | Hosted::Own(_))) => return self.reach(spot),
+            Some((spot, _, Hosted::Field(..) | Hosted::Details(_) | Hosted::Own(_))) => {
+                return self.reach(spot);
+            }
             None => None,
         };
         let places = self.places(ctx.bounds);
@@ -788,13 +826,18 @@ impl<M: ViewModel> Widget for View<M> {
         does
     }
 
-    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref()?.bounds(viewport)
+    fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
+        match &self.menu {
+            Some(menu) => menu.bounds(viewport),
+            None => self.open_page()?.1.overlay_bounds(bounds, viewport),
+        }
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
         if let Some(menu) = &self.menu {
             menu.paint(ctx);
+        } else if let Some((_, details)) = self.open_page() {
+            details.paint_overlay(ctx);
         }
     }
 
@@ -817,6 +860,18 @@ impl<M: ViewModel> Widget for View<M> {
             ctx.redraw();
         }
         if self.menu_takes(ctx, event) {
+            return self.show(ctx);
+        }
+        // A list that is open on a page has everything first, wherever the pointer is.
+        if let Some(spot) = self.open_page().map(|(spot, _)| spot) {
+            if let InputEvent::MouseMotion(point) = &event.event {
+                self.pointer = Some(*point);
+            }
+            self.run(
+                ctx,
+                |other, _| other == spot,
+                |widget, child| widget.event(child, event),
+            );
             return self.show(ctx);
         }
         match &event.event {

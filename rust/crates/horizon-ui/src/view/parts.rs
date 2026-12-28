@@ -6,6 +6,7 @@ use horizon_graphics::Font;
 
 use crate::Widget;
 use crate::controls::{TextBox, Tool, Toolbar};
+use crate::details::{Details, Page};
 use crate::lists::{LineList, LineSource};
 use crate::recalled::{Recall, Recalled};
 use crate::theme::{Theme, Tone};
@@ -25,6 +26,8 @@ pub struct Field<'a> {
     pub label: &'a str,
     /// In the font of code.
     pub is_code: bool,
+    /// It is for searching, with an icon that says so and a cross that ends it.
+    pub finds: bool,
     /// What is in it can't be used.
     pub is_wrong: bool,
     /// The buttons behind it.
@@ -89,6 +92,7 @@ pub(super) enum Hosted {
     Field(Box<TextBox>, Recall),
     Bar(Toolbar),
     List(Box<LineList>),
+    Details(Box<Details>),
     Own(Box<dyn Widget>),
 }
 
@@ -98,6 +102,7 @@ impl Hosted {
             Self::Field(field, _) => &**field,
             Self::Bar(bar) => bar,
             Self::List(list) => &**list,
+            Self::Details(details) => &**details,
             Self::Own(own) => &**own,
         }
     }
@@ -107,6 +112,7 @@ impl Hosted {
             Self::Field(field, _) => &mut **field,
             Self::Bar(bar) => bar,
             Self::List(list) => &mut **list,
+            Self::Details(details) => &mut **details,
             Self::Own(own) => &mut **own,
         }
     }
@@ -116,7 +122,7 @@ impl Hosted {
             Self::Field(..) => Spot::Field(part),
             Self::Bar(_) => Spot::Bar(part),
             Self::List(_) => Spot::List(part),
-            Self::Own(_) => Spot::Own(part),
+            Self::Details(_) | Self::Own(_) => Spot::Own(part),
         }
     }
 }
@@ -134,6 +140,11 @@ pub(super) enum Kind {
     Words(String, Tone),
     Card(String),
     List,
+    Details,
+    /// What comes after it stands at the right, and what is before it has at most so much of the width.
+    Beside(f32),
+    /// Quiet words at the bottom over the whole width, with a line above them.
+    Foot(String),
     /// A thin line.
     Rule,
     /// As high as it says, or with the room that is left.
@@ -215,7 +226,11 @@ impl Parts<'_> {
             recalls: of.recalls,
         };
         let part = self.put(name, kind, || {
-            let mut field = TextBox::new("");
+            let mut field = if of.finds {
+                TextBox::search(of.hint)
+            } else {
+                TextBox::new("")
+            };
             field.set_max_length(LONGEST);
             vec![
                 Hosted::Field(Box::new(field), Recall::default()),
@@ -289,6 +304,34 @@ impl Parts<'_> {
                 list.mark(rows.chosen);
             }
         }
+    }
+
+    /// What there is to know about one thing, which has the room that is left and scrolls. [`Said::Details`](super::Said::Details)
+    /// has what somebody wants of it.
+    pub fn details(&mut self, name: &'static str, page: Page) {
+        let code = self.code.clone();
+        let part = self.put(name, Kind::Details, || {
+            let mut details = Details::new();
+            details.set_code_font(&code);
+            vec![Hosted::Details(Box::new(details))]
+        });
+        if let Some(Hosted::Details(details)) = part.hosted.first_mut() {
+            details.show(page);
+        }
+    }
+
+    /// The parts after this one stand beside those before it, with a line between them. What is at the left has `wide`, or less
+    /// where that would be too much of the view.
+    pub fn beside(&mut self, wide: f32) {
+        self.put("beside", Kind::Beside(wide), Vec::new);
+    }
+
+    /// The bottom of a window, over its whole width: quiet words and the buttons that are for all of it. It is the last part.
+    pub fn foot(&mut self, name: &'static str, says: impl Into<String>, tools: Vec<Tool>) {
+        let part = self.put(name, Kind::Foot(says.into()), || {
+            vec![Hosted::Bar(Toolbar::default())]
+        });
+        Self::bar(part, tools);
     }
 
     /// A widget of the model's own, such as a graph. `high` is how much room it has, without one it is what is left.

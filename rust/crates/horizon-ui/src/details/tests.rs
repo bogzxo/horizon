@@ -1,0 +1,264 @@
+//! A page is read and used without the mouse, says everything aloud, and nothing on it lies over anything else.
+
+use horizon_core::Color;
+use horizon_input::{Modifiers, Pointer};
+
+use super::place::{Aloud, lay};
+use super::*;
+use crate::accessibility::Role;
+use crate::controls::Tool;
+
+const USUAL: Rect = Rect::new(20.0, 10.0, 990.0, 505.0);
+const NARROW: Rect = Rect::new(20.0, 10.0, 420.0, 300.0);
+
+/// An extension with one setting of each kind, and what a tool of a language has to say.
+fn page() -> Page {
+    let mut page = Page::new("todo", "TODO list", "2.0.0, comes with Hex");
+    page.tools = vec![Tool::switch("on", "", true).with_tip("Runs")];
+    let text = Holds::Text { text: "TODO, FIXME".to_owned(), hint: String::new(), is_code: false, is_wrong: false };
+    let size = Holds::Number { value: 3.0, range: [0.0, 9.0], step: 1.0, unit: Unit::NONE, has_slider: false, is_whole: true };
+    let few = Holds::Choice { names: ["Left", "Right"].map(str::to_owned).to_vec(), chosen: 0 };
+    let many = Holds::Choice { names: (0..6).map(|at| format!("Way {at}")).collect(), chosen: 2 };
+    page.blocks = vec![
+        Block::words("Every TODO and FIXME of the file in a menu to go to, and in Problems if you want them there."),
+        Block::noted("Settings", "1 of 5 differs from the default"),
+        Block::Row(PageRow::new("tags", "Tags", text).helped("The words it looks for, with a comma between them. Whole words in capitals only").changed(true)),
+        Block::Row(PageRow::new("problems", "In Problems", Holds::Switch(false)).helped("Shows each of them as a warning")),
+        Block::Row(PageRow::new("size", "Size", size)),
+        Block::Row(PageRow::new("side", "Side", few)),
+        Block::Row(PageRow::new("way", "Way", many)),
+        Block::section("Commands"),
+        Block::Row(PageRow::new("goto", "Go to TODO...", Holds::Keys("Ctrl+Alt+T".to_owned())).with_tool(Tool::new("change", "Change..."))),
+        Block::section("Tools"),
+        Block::Row(PageRow::value("Runs with", "Python 3.15.2").at("C:/Python315/python.exe").with_tool(Tool::new("other", "Change..."))),
+        Block::Row(PageRow::value("Debugs with", "missing").in_tone(Tone::Warning).with_below(vec![
+            Block::words("With debugpy, F5 stops at your breakpoints."),
+            Block::Command { text: "python -m pip install debugpy".to_owned(), tools: vec![Tool::new("copy", "Copy"), Tool::new("install", "Install")] },
+        ])),
+        Block::Card {
+            title: "Do you trust it?".to_owned(),
+            tone: Tone::Warning,
+            says: "It could read and change the files in the folders you have open.".to_owned(),
+            path: "C:/Users/somebody/hex/extensions/line_painter".to_owned(),
+            tools: vec![Tool::new("trust", "Trust and Start...")],
+        },
+        Block::Progress { says: "Installing".to_owned(), share: Some(0.4) },
+        Block::Code { lines: vec![CodeLine::new("query(tag: tag)", Vec::new())], is_framed: true },
+        Block::Tools(vec![Tool::link("tags", "tags"), Tool::link("spawn", "spawn")]),
+        Block::Output("ERROR: Access is denied".to_owned()),
+    ];
+    page
+}
+
+struct Rig {
+    details: Details,
+    bounds: Rect,
+}
+
+impl Rig {
+    fn new(bounds: Rect) -> Self {
+        let mut details = Details::new();
+        details.show(page());
+        let mut rig = Self { details, bounds };
+        rig.tick();
+        rig
+    }
+
+    fn context(&self) -> EventCtx {
+        let screen = Rect::new(0.0, 0.0, 1100.0, 700.0);
+        EventCtx::new(self.bounds, screen, true, true, false, true, Font::ui())
+    }
+
+    fn tick(&mut self) {
+        let mut ctx = self.context();
+        self.details.tick(&mut ctx, 0.5);
+    }
+
+    /// Whether somebody took it.
+    fn send(&mut self, event: InputEvent, modifiers: Modifiers, mouse: Vec2) -> bool {
+        let mut ctx = self.context();
+        self.details.event(&mut ctx, &Event { time: 0.0, event, modifiers, mouse });
+        let is_taken = ctx.consumed();
+        self.tick();
+        is_taken
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        self.send(InputEvent::Key { key, down: true, repeat: false }, modifiers, Vec2::ZERO)
+    }
+
+    fn click(&mut self, at: Vec2) {
+        for phase in [Phase::Down, Phase::Up] {
+            self.send(InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)), Modifiers::default(), at);
+        }
+    }
+
+    /// Brings something into view and presses it.
+    fn press(&mut self, id: &str) -> Vec<DetailsEvent> {
+        let area = self.details.place_of(self.bounds, id).unwrap_or_else(|| panic!("nothing is called {id}"));
+        self.details.scroll = (self.details.scroll + area.center().y - self.bounds.center().y).max(0.0);
+        self.tick();
+        let area = self.details.place_of(self.bounds, id).unwrap();
+        self.click(area.center());
+        self.details.take_events()
+    }
+}
+
+#[test]
+fn each_control_says_what_somebody_wants_and_changes_nothing_by_itself() {
+    let mut rig = Rig::new(USUAL);
+    assert_eq!(rig.press("on"), [DetailsEvent::Switched("on".to_owned(), false)]);
+    assert_eq!(rig.press("problems"), [DetailsEvent::Switched("problems".to_owned(), true)]);
+    assert_eq!(rig.press("change"), [DetailsEvent::Pressed("change".to_owned())]);
+    assert_eq!(rig.press("install"), [DetailsEvent::Pressed("install".to_owned())]);
+    assert_eq!(rig.press("trust"), [DetailsEvent::Pressed("trust".to_owned())]);
+    assert_eq!(rig.press("spawn"), [DetailsEvent::Pressed("spawn".to_owned())]);
+    // The page is as the program described it until it describes another one.
+    assert_eq!(*rig.details.page(), page());
+    assert_eq!(rig.press("problems"), [DetailsEvent::Switched("problems".to_owned(), true)]);
+}
+
+#[test]
+fn a_title_stands_beside_the_image_of_its_page_and_the_rest_below_both() {
+    let place = |image: Option<PageImage>| {
+        let mut page = Page::new("about", "A program", "What it is for");
+        page.image = image;
+        page.blocks = vec![Block::Row(PageRow::value("Version", "5.0"))];
+        let laid = lay(&page, &[], &Font::mono(), 560.0);
+        let row = laid.aloud.iter().find_map(|said| match said {
+            Aloud::Says { name, area, .. } if name == "Version" => Some(*area),
+            _ => None,
+        });
+        let title = laid.aloud.iter().find_map(|said| match said {
+            Aloud::Says { name, area, .. } if name == "A program" => Some(*area),
+            _ => None,
+        });
+        (title.expect("a title"), row.expect("a row"))
+    };
+    let (plain, first) = place(None);
+    let (title, row) = place(Some(PageImage { image: Image::solid(Color::WHITE), side: 84.0 }));
+    assert!(title.x >= plain.x + 84.0, "{title:?} beside {plain:?}");
+    assert!(title.y > plain.y, "in the middle of the image");
+    assert_eq!(row.x, first.x, "a row begins at the left again");
+    assert!(row.y >= plain.y + 84.0, "{row:?}");
+}
+
+#[test]
+fn few_names_stand_beside_each_other_and_many_are_in_a_list() {
+    let mut rig = Rig::new(USUAL);
+    let side = rig.details.place_of(USUAL, "side").unwrap();
+    rig.details.scroll = side.y - USUAL.y;
+    rig.tick();
+    let side = rig.details.place_of(USUAL, "side").unwrap();
+    rig.click(Vec2::new(side.right() - 8.0, side.center().y));
+    assert_eq!(rig.details.take_events(), [DetailsEvent::Chose("side".to_owned(), 1)]);
+    // The one that is chosen already is nothing new.
+    rig.click(Vec2::new(side.x + 8.0, side.center().y));
+    assert_eq!(rig.details.take_events(), []);
+
+    assert_eq!(rig.press("way"), []);
+    assert!(rig.details.has_menu());
+    assert!(rig.details.overlay_bounds(USUAL, Rect::new(0.0, 0.0, 1100.0, 700.0)).is_some());
+    rig.key(Key::Down, Modifiers::default());
+    rig.key(Key::Enter, Modifiers::default());
+    let chose = rig.details.take_events();
+    assert!(matches!(&chose[..], [DetailsEvent::Chose(row, _)] if row == "way"), "{chose:?}");
+    assert!(!rig.details.has_menu());
+}
+
+#[test]
+fn tab_goes_through_every_control_and_brings_it_into_view() {
+    let mut rig = Rig::new(NARROW);
+    rig.details.focus_entered(false);
+    let mut seen = vec![rig.details.at.unwrap()];
+    rig.tick();
+    while rig.key(Key::Tab, Modifiers::default()) {
+        let at = rig.details.at.unwrap();
+        let area = rig.details.on_screen(NARROW, rig.details.laid(NARROW.width).slots[at]);
+        assert!(area.y >= NARROW.y && area.bottom() <= NARROW.bottom(), "{at} is at {area:?}");
+        seen.push(at);
+    }
+    // Behind the last one Tab leaves the page.
+    let all: Vec<usize> = (0..rig.details.slots.len()).collect();
+    assert_eq!(seen, all);
+    while rig.key(Key::Tab, Modifiers { shift: true, ..Modifiers::default() }) {
+        seen.pop();
+    }
+    assert_eq!((seen.len(), rig.details.at), (1, Some(0)));
+}
+
+#[test]
+fn what_is_typed_stays_while_the_page_is_described_again() {
+    let mut rig = Rig::new(USUAL);
+    rig.press("tags");
+    rig.key(Key::End, Modifiers::default());
+    rig.send(InputEvent::Text("X".to_owned()), Modifiers::default(), Vec2::ZERO);
+    let typed = rig.details.take_events();
+    assert_eq!(typed, [DetailsEvent::Typed("tags".to_owned(), "TODO, FIXMEX".to_owned())]);
+    let mut next = page();
+    if let Block::Row(row) = &mut next.blocks[2]
+        && let Holds::Text { text, .. } = &mut row.holds
+    {
+        *text = "TODO, FIXMEX".to_owned();
+    }
+    // A row that comes in above doesn't take the keyboard from it.
+    next.blocks.insert(2, Block::Row(PageRow::new("first", "First", Holds::Switch(true))));
+    assert!(rig.details.show(next.clone()));
+    assert!(!rig.details.show(next));
+    rig.send(InputEvent::Text("Y".to_owned()), Modifiers::default(), Vec2::ZERO);
+    let typed = rig.details.take_events();
+    assert_eq!(typed, [DetailsEvent::Typed("tags".to_owned(), "TODO, FIXMEXY".to_owned())]);
+    // Another page begins at its top, without the keyboard anywhere.
+    rig.details.scroll = 40.0;
+    rig.details.show(Page { id: "emmet".to_owned(), ..page() });
+    assert_eq!((rig.details.scroll, rig.details.at), (0.0, None));
+}
+
+#[test]
+fn nothing_lies_over_anything_else_in_a_narrow_window_either() {
+    for bounds in [USUAL, NARROW] {
+        let rig = Rig::new(bounds);
+        let laid = rig.details.laid(bounds.width);
+        for (at, one) in laid.slots.iter().enumerate() {
+            assert!(one.x >= 0.0 && one.right() <= bounds.width, "{} is at {one:?}", rig.details.slots[at].key);
+            for (other, two) in laid.slots.iter().enumerate().skip(at + 1) {
+                assert!(!one.intersects(*two), "{} and {} in {}", rig.details.slots[at].key, rig.details.slots[other].key, bounds.width);
+            }
+        }
+        for item in &laid.items {
+            let place::Item::Words { said, at, px, letters, .. } = item else { continue };
+            let font = match letters {
+                place::Letters::Usual => Font::ui(),
+                place::Letters::Bold => crate::look::parts::bold().clone(),
+                place::Letters::Code => Font::mono(),
+            };
+            let words = Rect::new(at.x, at.y, font.measure(said, *px).x, font.line_height(*px) - 2.0);
+            assert!(words.right() <= bounds.width, "{said}");
+            for (at, slot) in laid.slots.iter().enumerate() {
+                assert!(!words.intersects(*slot), "{said} and {} in {}", rig.details.slots[at].key, bounds.width);
+            }
+        }
+        assert!(laid.high > bounds.height);
+    }
+}
+
+#[test]
+fn a_screen_reader_hears_the_page_from_the_top_with_every_control_called_like_its_row() {
+    let rig = Rig::new(USUAL);
+    let all = rig.details.access_node(USUAL).unwrap();
+    assert_eq!(all.nameless(), Vec::<&AccessNode>::new());
+    assert_eq!((all.children[0].role, all.children[0].name.as_str()), (Role::Heading, "TODO list"));
+    let field = all.find(Role::TextInput, "Tags").expect("the field");
+    assert_eq!(field.value, "TODO, FIXME");
+    assert_eq!(all.find(Role::Switch, "In Problems").unwrap().is_checked, Some(false));
+    assert_eq!(all.find(Role::Switch, "Runs").unwrap().is_checked, Some(true));
+    assert_eq!(all.find(Role::ComboBox, "Way").unwrap().value, "Way 2");
+    assert_eq!(all.find(Role::Group, "Side").unwrap().children.len(), 2);
+    let missing = all.find(Role::Row, "Debugs with").unwrap();
+    assert_eq!(missing.value, "missing");
+    assert_eq!(all.find(Role::Row, "Go to TODO...").unwrap().keys, "Ctrl+Alt+T");
+    assert_eq!(all.find(Role::ProgressIndicator, "Installing").unwrap().value, "40 %");
+    let order: Vec<_> = all.children.iter().map(|part| part.name.as_str()).collect();
+    let at = |name: &str| order.iter().position(|part| *part == name).unwrap();
+    assert!(at("Tags") < at("In Problems") && at("Debugs with") < at("Copy") && at("Copy") < at("Do you trust it?"), "{order:?}");
+}

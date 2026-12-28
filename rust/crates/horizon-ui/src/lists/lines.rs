@@ -169,6 +169,8 @@ pub struct ListLine {
     pub opens: Option<bool>,
     /// The name of a group, that opens wherever it is pressed and has a line above it.
     pub is_head: bool,
+    /// Quiet words above the lines of a group. They can't be chosen, the arrow keys go on past them.
+    pub is_label: bool,
     /// The name stands out, such as the one of a file above what was found in it.
     pub is_bold: bool,
     /// The name is code. It gives way to what stands at the right, and starts where the marked part can be seen.
@@ -194,7 +196,8 @@ pub struct ListLine {
 
 impl ListLine {
     fn access_node(&self, place: Rect, is_tree: bool) -> AccessNode {
-        let role = match (is_tree, self.is_head) {
+        let role = match (is_tree, self.is_head || self.is_label) {
+            (_, true) if self.is_label => Role::Heading,
             (true, _) => Role::TreeItem,
             (false, true) => Role::Heading,
             _ => Role::ListBoxOption,
@@ -534,11 +537,20 @@ impl LineList {
     /// Chooses the line so many places on.
     fn go(&mut self, down: bool, by: usize) {
         let last = self.many.saturating_sub(1);
-        self.choose(Some(match self.chosen {
+        let to = match self.chosen {
             None => 0,
             Some(at) if down => at.saturating_add(by).min(last),
             Some(at) => at.saturating_sub(by),
-        }));
+        };
+        self.choose(self.beside_label(to, down));
+    }
+
+    /// The line at `to`, or the next one from there that can be chosen, on in the same direction if there is any.
+    fn beside_label(&self, to: usize, down: bool) -> Option<usize> {
+        let can = |at: &usize| !self.line(*at).is_label;
+        let after = || (to..self.many).find(can);
+        let before = || (0..=to).rev().filter(|at| *at < self.many).find(can);
+        if down { after().or_else(before) } else { before().or_else(after) }
     }
 
     /// The line at a place, for what a program shows about it.
@@ -854,7 +866,8 @@ impl Widget for LineList {
         {
             return typed.field.cursor(place, point);
         }
-        self.at(bounds, point).map(|_| Cursor::Pointer)
+        let at = self.at(bounds, point)?;
+        (!self.line(at).is_label).then_some(Cursor::Pointer)
     }
 
     fn accepts_text(&self) -> bool {
@@ -925,7 +938,8 @@ impl Widget for LineList {
             InputEvent::Pointer(pointer)
                 if pointer.phase == Phase::Down && pointer.button == MouseButton::Left =>
             {
-                let Some(at) = self.at(ctx.bounds, pointer.position) else {
+                let at = self.at(ctx.bounds, pointer.position);
+                let Some(at) = at.filter(|at| !self.line(*at).is_label) else {
                     return;
                 };
                 let place = self.place(ctx.bounds, at);
@@ -968,7 +982,10 @@ impl Widget for LineList {
                 down: true,
                 ..
             } if ctx.focused && self.many > 0 => {
-                self.choose(Some(if *key == Key::Home { 0 } else { self.many - 1 }));
+                let is_end = *key == Key::End;
+                let to = if is_end { self.many - 1 } else { 0 };
+                // The first line that can be chosen may stand below a label.
+                self.choose(self.beside_label(to, !is_end));
                 ctx.consume();
                 ctx.redraw();
             }

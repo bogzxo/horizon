@@ -97,6 +97,15 @@ fn its_edges_make_it_larger_and_the_right_ones_stay_where_they_are() {
     assert_eq!(wanted(&ui, card), Some(vec2(200., 150.)), "it never gets so small that nothing is seen");
 }
 
+#[test]
+fn a_card_of_one_size_stays_as_large_as_it_is() {
+    let (mut ui, card, _) = shown(FloatingCard::new("Facts").sized_between(vec2(200., 150.), vec2(200., 150.)));
+    let corner = vec2(CARD.x + 1.0, CARD.bottom() - 1.0);
+    let said = drag(&mut ui, &[corner, corner + vec2(-60., 40.)]);
+    assert!(!says(&said, card, FloatingCard::SIZED));
+    assert_eq!(wanted(&ui, card), None);
+}
+
 /// In the lower corner it grows to the top, and its close button isn't in the way of that.
 #[test]
 fn in_the_lower_corner_the_edge_above_makes_it_larger() {

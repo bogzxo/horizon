@@ -106,6 +106,10 @@ impl FloatingCard {
 
     /// Which of the two edges are at `point`, the one at the left and the one below or above.
     fn edges_at(&self, bounds: Rect, point: Vec2) -> Option<[bool; 2]> {
+        // One that has only one size.
+        if self.between[0] == self.between[1] {
+            return None;
+        }
         let top = if self.sits_below { bounds.y - EDGE } else { bounds.y };
         let around = Rect::new(bounds.x - EDGE, top, bounds.width + EDGE, bounds.height + EDGE);
         let near = |far: f32| {

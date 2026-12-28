@@ -24,7 +24,7 @@ impl<M: ViewModel> View<M> {
                     let head = AccessNode::new(Role::Heading, says, place.whole);
                     all.children.push(head);
                 }
-                Kind::Words(says, _) | Kind::Card(says) => {
+                Kind::Words(says, _) | Kind::Card(says) | Kind::Foot(says) if !says.is_empty() => {
                     let words = AccessNode::new(Role::Label, says, place.whole);
                     all.children.push(words);
                 }

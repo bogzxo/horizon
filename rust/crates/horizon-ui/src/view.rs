@@ -43,6 +43,7 @@ use horizon_input::{Key, Modifiers};
 pub use host::View;
 pub use parts::{Field, Parts, Rows};
 
+use crate::details::DetailsEvent;
 use crate::lists::{LinePart, Taken};
 use crate::menus::MenuEntries;
 use crate::{Action, EventCtx};
@@ -66,6 +67,8 @@ pub enum Said {
     Tool(usize, usize),
     /// Something else was typed over a line.
     Wrote(usize, String),
+    /// Something on a page of details.
+    Details(DetailsEvent),
     /// What a widget says that the model brought.
     Own(Action),
 }

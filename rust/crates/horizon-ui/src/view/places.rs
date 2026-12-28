@@ -35,6 +35,8 @@ fn high() -> f32 {
 /// The room between two parts.
 fn gap(above: Option<&Kind>, below: &Kind) -> f32 {
     match (above, below) {
+        (_, Kind::Beside(_) | Kind::Foot(_) | Kind::Details) => 0.0,
+        (Some(Kind::Beside(_)), kind) => gap(None, kind),
         (Some(Kind::Rule), Kind::List) => space::NEAR,
         (Some(Kind::Rule), _) | (Some(_), Kind::Rule) => space::GAP,
         (None, Kind::Tools) | (Some(_), Kind::Tools) | (Some(Kind::Tools), Kind::List) => {
@@ -133,9 +135,20 @@ fn place(part: &Part, bounds: Rect, y: f32, rest: f32) -> Place {
             );
             (whole, vec![bar])
         }
-        Kind::List => {
+        Kind::List | Kind::Details => {
             let whole = Rect::new(bounds.x, y, bounds.width, rest);
             (whole, vec![whole])
+        }
+        // The line between the two columns.
+        Kind::Beside(_) => {
+            let whole = Rect::new(bounds.right(), bounds.y, line::THIN, bounds.height);
+            (whole, Vec::new())
+        }
+        Kind::Foot(_) => {
+            let whole = Rect::new(bounds.x, y, bounds.width, height::FOOT);
+            let mut line = whole;
+            line.width = (whole.width - space::STEP).max(0.0);
+            (whole, vec![at_end(part, &mut line)])
         }
         Kind::Rule => {
             let whole = Rect::new(bounds.x, y, bounds.width, line::THIN);
@@ -192,11 +205,46 @@ fn words(part: &Part, said: &str, inner: Rect) -> Place {
 }
 
 const fn takes_the_rest(kind: &Kind) -> bool {
-    matches!(kind, Kind::List | Kind::Own(None))
+    matches!(kind, Kind::List | Kind::Details | Kind::Own(None))
 }
 
-/// The places of all parts.
+/// The most of the width that what stands at the left has.
+const LEFT: f32 = 0.42;
+
+/// The places of all parts: those at the left, those beside them, and the foot below both.
 fn places(parts: &[Part], bounds: Rect) -> Vec<Place> {
+    let has_foot = matches!(parts.last(), Some(Part { kind: Kind::Foot(_), .. }));
+    let (body, foot) = parts.split_at(parts.len() - usize::from(has_foot));
+    let mut area = bounds;
+    if has_foot {
+        area.height = (bounds.height - height::FOOT).max(0.0);
+    }
+    let beside = body
+        .iter()
+        .position(|part| matches!(part.kind, Kind::Beside(_)));
+    let mut all = if let Some(at) = beside
+        && let Kind::Beside(wide) = body[at].kind
+    {
+        let wide = wide.min(area.width * LEFT).round();
+        let left = Rect::new(area.x, area.y, wide, area.height);
+        let x = left.right() + line::THIN;
+        let right = Rect::new(x, area.y, (area.right() - x).max(0.0), area.height);
+        let mut all = column(&body[..at], left);
+        all.push(place(&body[at], left, left.y, 0.0));
+        all.extend(column(&body[at + 1..], right));
+        all
+    } else {
+        column(body, area)
+    };
+    all.extend(
+        foot.iter()
+            .map(|foot| place(foot, bounds, area.bottom(), 0.0)),
+    );
+    all
+}
+
+/// The places of parts that stand below each other.
+fn column(parts: &[Part], bounds: Rect) -> Vec<Place> {
     let gaps: Vec<f32> = (0..parts.len())
         .map(|at| {
             gap(
@@ -318,6 +366,16 @@ impl<M: ViewModel> View<M> {
                     .rounded_rect(place.whole, t.radius(corner::BUTTON), t.card());
                 let corner = place.whole.min() + Vec2::splat(space::GAP);
                 write(ctx.canvas, said, &place.lines, corner, t.ink());
+            }
+            Kind::Beside(_) => ctx.canvas.fill_rect(place.whole, t.line()),
+            Kind::Foot(said) => {
+                let whole = place.whole;
+                parts::rule(ctx.canvas, t, whole.x, whole.y, whole.width);
+                let end = place.hosted.first().map_or(whole.right(), |bar| bar.x);
+                let x = whole.x + space::STEP;
+                let wide = (end - space::EDGE - x).max(0.0);
+                let area = Rect::new(x, whole.y, wide, whole.height);
+                parts::word(ctx.canvas, &Font::ui(), area, said, text::SIDE, t.quiet());
             }
             Kind::Rule => {
                 parts::rule(
