@@ -128,6 +128,18 @@ fn show_file_dialog(dialog: FileDialog, req: &FileDialogRequest) -> PlatformDial
     }
 }
 
+/// Nobody closes a dialog faster than this.
+#[cfg(any(target_os = "linux", test))]
+const TOO_FAST: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Whether a dialog that ended without an answer after `took` was never on the screen. The desktop portal shows it, or else the
+/// program zenity. Where both are missing nothing says so, it only ends at once.
+#[cfg(any(target_os = "linux", test))]
+fn was_never_shown(took: std::time::Duration, search_path: Option<&std::ffi::OsStr>) -> bool {
+    let has_zenity = || search_path.is_some_and(|path| std::env::split_paths(path).any(|folder| folder.join("zenity").is_file()));
+    took < TOO_FAST && !has_zenity()
+}
+
 /// The question and the label that means yes.
 fn build_alert(req: &ConfirmAlertRequest) -> (MessageDialog, String) {
     let level = if req.critical {
@@ -236,6 +248,10 @@ impl PlatformDialogProvider for NativeDialogs {
         }
     }
 
+    fn keeps_window_alive(&self) -> bool {
+        cfg!(any(windows, target_os = "macos"))
+    }
+
     fn spawn_request(
         &self,
         req: &FileDialogRequest,
@@ -250,7 +266,18 @@ impl PlatformDialogProvider for NativeDialogs {
         };
         let req = req.clone();
         std::thread::spawn(move || {
-            worker_slot.resolve(show_file_dialog(dialog, &req));
+            #[cfg(target_os = "linux")]
+            let begun = std::time::Instant::now();
+            let outcome = show_file_dialog(dialog, &req);
+            #[cfg(target_os = "linux")]
+            let outcome = if outcome == PlatformDialogOutcome::Cancelled
+                && was_never_shown(begun.elapsed(), std::env::var_os("PATH").as_deref())
+            {
+                PlatformDialogOutcome::Unavailable
+            } else {
+                outcome
+            };
+            worker_slot.resolve(outcome);
             if let Some(wake_fn) = wake {
                 wake_fn();
             }
@@ -284,6 +311,27 @@ pub fn sync_window_dark_mode(provider: &InjectableAppearance, is_dark: bool) -> 
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_dialog_that_nothing_could_show_is_no_answer() {
+        let folder = std::env::temp_dir().join(format!("horizon-zenity-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = Some(folder.as_os_str());
+        assert!(was_never_shown(Duration::from_millis(5), path));
+        assert!(was_never_shown(Duration::from_millis(5), None));
+        assert!(!was_never_shown(Duration::from_secs(3), path), "somebody closed it");
+        std::fs::write(folder.join("zenity"), "").expect("a file");
+        assert!(!was_never_shown(Duration::from_millis(5), path), "zenity has shown it");
+        std::fs::remove_file(folder.join("zenity")).expect("it is there");
+        std::fs::remove_dir(&folder).expect("it is empty");
     }
 }
 
