@@ -3198,7 +3198,8 @@ impl Widget for CodeEditor {
         const LONG: usize = 500;
         let line = self.caret_position().line;
         let shown: String = self.doc.line_at(line).chars().take(LONG).collect();
-        let node = AccessNode::new(Role::MultilineTextInput, "", bounds);
+        let role = if self.read_only { Role::Document } else { Role::MultilineTextInput };
+        let node = AccessNode::new(role, "", bounds);
         Some(node.with_value(shown).placed(line, self.doc.line_count()))
     }
 

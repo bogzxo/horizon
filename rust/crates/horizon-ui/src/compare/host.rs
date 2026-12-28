@@ -481,13 +481,8 @@ impl<M: CompareModel> CompareView<M> {
 
 /// A text as data, called `name`. What its editor says of itself stays.
 pub(crate) fn text_aloud(code: &CodeEditor, name: &str, says: &str, place: Rect) -> AccessNode {
-    let role = if code.read_only {
-        Role::Document
-    } else {
-        Role::MultilineTextInput
-    };
     let node = code.access_node(place);
-    let mut node = node.unwrap_or_else(|| AccessNode::new(role, "", place));
+    let mut node = node.unwrap_or_else(|| AccessNode::new(Role::Document, "", place));
     name.clone_into(&mut node.name);
     node.describing(says)
 }
