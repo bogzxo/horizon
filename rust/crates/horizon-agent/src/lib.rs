@@ -20,6 +20,7 @@ pub mod link;
 pub mod outline;
 pub mod place;
 pub mod project;
+pub mod reads;
 pub mod server;
 pub mod sheet;
 
@@ -29,7 +30,7 @@ pub use code::Code;
 pub use docs::Docs;
 pub use files::Files;
 pub use gate::{Gate, Mode, Verdict};
-pub use link::{Cancel, Door, Hello, Link};
+pub use link::{Cancel, Door, Found, Hello, Link};
 pub use place::Folders;
 pub use project::{Change, Changed, Level, NewText, NoServer, Problem, Project, Served};
 pub use sheet::Sheet;

@@ -78,7 +78,8 @@ fn page(keyed: &[&str]) -> SettingsPage {
             say("help", HELP),
         )
         .group("Herd · Coat")
-        .choices(["narrow", "broad"])
+        // Four of them, since up to three short ones stand beside each other and open no list.
+        .choices(["narrow", "broad", "even", "none"])
         .choice_labels([say("first", FIRST), say("second", SECOND)])
         .buttons([say("book", BUTTON)]),
         UiSetting::new("herd_name", "Herd", SettingKind::Text, "")

@@ -6,6 +6,16 @@ use crate::answer::{Lines, short};
 const MOST_ENTRY: usize = 6_000;
 /// How many entries of the same name are written out, such as `me` of a game in 2D and in 3D.
 const MOST_ENTRIES: usize = 4;
+/// How many places are told that have only some of the words.
+const FEW: usize = 5;
+/// The most characters of the section that a search adds to the places it found.
+const MOST_BESIDE: usize = 3_000;
+/// As that, where no place has all of the words, so that the section may be about something else.
+const MOST_NEAREST: usize = 1_000;
+/// The most characters of a place that was found.
+const MOST_PLACE: usize = 220;
+/// A shorter word only counts where it stands alone. `int` is in `point`, `print` and `into`.
+const SHORT_WORD: usize = 3;
 
 /// A heading and what stands below it, up to the next one.
 #[derive(Debug)]
@@ -56,6 +66,62 @@ fn cells(line: &str) -> Vec<String> {
 fn is_rule(line: &str) -> bool {
     let line = line.trim();
     line.starts_with('|') && line.contains("--") && line.chars().all(|letter| "|-: ".contains(letter))
+}
+
+/// A word without its ending, so that `division` finds `divide` and `rounding` finds `rounds`.
+fn stem(word: &str) -> &str {
+    let without = |ending: &&str| word.strip_suffix(*ending).filter(|rest| rest.chars().count() > SHORT_WORD);
+    ["ations", "ation", "sions", "sion", "ings", "ing", "ions", "ion", "ed", "es", "s", "e"].iter().find_map(without).unwrap_or(word)
+}
+
+/// Whether a text has a word, which is written in small letters. A short one has to stand there by itself or as a part of a name,
+/// as `map` does in `TileMap`.
+fn has_word(text: &str, word: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if word.chars().count() > SHORT_WORD || !word.chars().all(char::is_alphanumeric) {
+        return lower.contains(stem(word));
+    }
+    let begins = |at: usize| match (text[..at].chars().next_back(), text[at..].chars().next()) {
+        (Some(before), Some(first)) => {
+            let is_part = before.is_lowercase() && first.is_uppercase() || before.is_ascii_digit() != first.is_ascii_digit();
+            !before.is_alphanumeric() || !first.is_alphanumeric() || is_part
+        }
+        _ => true,
+    };
+    lower.match_indices(word).any(|(at, _)| {
+        let end = at + word.len();
+        let end = if lower[end..].starts_with('s') { [end, end + 1] } else { [end; 2] };
+        begins(at) && end.into_iter().any(begins)
+    })
+}
+
+/// The paragraphs of a section, each on one line, and each line of a table or a piece of code by itself.
+fn paragraphs(text: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let (mut in_code, mut goes_on) = (false, false);
+    for line in text {
+        let line = line.trim();
+        if line.starts_with("```") {
+            (in_code, goes_on) = (!in_code, false);
+            continue;
+        }
+        let is_alone = in_code || line.starts_with('|');
+        if line.is_empty() || is_rule(line) {
+            goes_on = false;
+        } else if let Some(last) = all.last_mut().filter(|_| goes_on && !is_alone && !line.starts_with("- ")) {
+            last.push(' ');
+            last.push_str(line);
+        } else {
+            all.push(line.to_owned());
+            goes_on = !is_alone;
+        }
+    }
+    all
+}
+
+/// Where the sentences of a paragraph begin.
+fn sentences(text: &str) -> impl Iterator<Item = usize> {
+    std::iter::once(0).chain(text.match_indices(". ").map(|(at, _)| at + 2))
 }
 
 /// How far two names are apart, by letters that are added, left out or changed.
@@ -241,35 +307,87 @@ impl Docs {
         })
     }
 
-    /// The places that have all of the words, those with the words in their name first.
+    /// The places that have all of the words, those with the words in their name first. Where none has all of them, those that
+    /// have the most, and what each of them lacks.
     #[must_use]
     pub fn search(&self, words: &str, limit: usize) -> String {
-        let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+        let mut words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+        words.sort();
+        words.dedup();
         if words.is_empty() {
             return self.contents();
         }
-        let mut hits: Vec<(usize, String)> = Vec::new();
+        // By paragraph which of the words are in it or in the headings above it, and how many times a word stands in either.
+        let mut found: Vec<(Vec<bool>, usize, usize, String)> = Vec::new();
+        let mut lines = 0;
+        let which = |text: &str| words.iter().map(|word| has_word(text, word)).collect::<Vec<_>>();
         for (at, section) in self.sections.iter().enumerate() {
             let way = self.way(at);
-            let title = way.to_lowercase();
-            let in_title = words.iter().filter(|word| title.contains(word.as_str())).count();
-            for line in section.text.iter().filter(|line| !line.trim().is_empty() && !is_rule(line)) {
-                let lower = line.to_lowercase();
-                let there = words.iter().filter(|word| lower.contains(word.as_str())).count();
-                if there > 0 && words.iter().all(|word| lower.contains(word.as_str()) || title.contains(word.as_str())) {
-                    hits.push((2 * words.len() - there - in_title, format!("{way}: {}", short(line.trim_matches(['|', ' ']), 220))));
+            let titled = which(&way);
+            for text in paragraphs(&section.text) {
+                lines += 1;
+                let there = which(&text);
+                if there.contains(&true) {
+                    let count = there.iter().chain(&titled).filter(|is| **is).count();
+                    let has = there.iter().zip(&titled).map(|(here, above)| *here || *above).collect();
+                    // From the sentence on that has the most of it.
+                    let of = |from: usize| which(text[from..].split(". ").next().unwrap_or_default()).into_iter().filter(|is| *is).count();
+                    let from = sentences(&text).map(|from| (of(from), std::cmp::Reverse(from))).max().map_or(0, |(_, from)| from.0);
+                    found.push((has, count, at, format!("{way}: {}", short(text[from..].trim_matches(['|', ' ']), MOST_PLACE))));
                 }
             }
         }
-        if hits.is_empty() {
-            return format!("Nothing has all of these words: {}. Try fewer.", words.join(" "));
+        let (mut all, mut some): (Vec<_>, Vec<_>) = found.into_iter().partition(|(has, ..)| !has.contains(&false));
+        let mut out = Lines::new(limit);
+        if !all.is_empty() {
+            all.sort_by_key(|(_, count, ..)| std::cmp::Reverse(*count));
+            for (.., line) in &all {
+                out.push(line);
+            }
+            return out.finish("Use more words, or ask for a name.") + &self.beside(all[0].2, MOST_BESIDE);
         }
-        hits.sort_by_key(|(rank, _)| *rank);
-        let mut lines = Lines::new(limit);
-        for (_, hit) in hits {
-            lines.push(&hit);
+        // A word that stands in few lines says more than one that is everywhere, such as `a`.
+        let worth: Vec<f32> = (0..words.len()).map(|at| ((lines + 1) as f32 / (some.iter().filter(|(has, ..)| has[at]).count() + 1) as f32).ln()).collect();
+        let value = |has: &[bool]| has.iter().zip(&worth).filter(|(has, _)| **has).map(|(_, worth)| worth).sum::<f32>();
+        some.sort_by(|(a, more, ..), (b, less, ..)| value(b).total_cmp(&value(a)).then(less.cmp(more)));
+        let nowhere: Vec<&str> = (0..words.len()).filter(|at| !some.iter().any(|(has, ..)| has[*at])).map(|at| words[at].as_str()).collect();
+        let Some(best) = some.first().map(|(has, ..)| value(has)) else {
+            return format!("None of these words is in the documentation: {}. Try others, or ask without words for what is in it.", words.join(", "));
+        };
+        out.note("No place has all of these words. The nearest, and what each of them lacks:");
+        for (has, .., line) in some.iter().take_while(|(has, ..)| value(has) >= best * 0.7).take(FEW) {
+            let lacks: Vec<&str> = (0..words.len()).filter(|at| !has[*at]).map(|at| words[at].as_str()).collect();
+            out.push(&format!("{line} (without {})", lacks.join(", ")));
         }
-        lines.finish("Use more words, or ask for a name.")
+        if !nowhere.is_empty() {
+            out.note(&format!("Nowhere in it: {}.", nowhere.join(", ")));
+        }
+        out.finish("Use other words, or ask for a name.") + &self.nearest(&words)
+    }
+
+    /// The section that has the most of `words`.
+    fn nearest(&self, words: &[String]) -> String {
+        let has: Vec<Vec<bool>> = (0..self.sections.len()).map(|at| {
+            let text = format!("{}\n{}", self.way(at), self.sections[at].text.join("\n"));
+            words.iter().map(|word| has_word(&text, word)).collect()
+        }).collect();
+        let worth: Vec<f32> = (0..words.len()).map(|at| ((has.len() + 1) as f32 / (has.iter().filter(|has| has[at]).count() + 1) as f32).ln()).collect();
+        let value = |at: usize| has[at].iter().zip(&worth).filter(|(has, _)| **has).map(|(_, worth)| worth).sum::<f32>();
+        let length = |at: usize| self.sections[at].text.iter().map(String::len).sum::<usize>();
+        let filled = (0..has.len()).filter(|at| self.sections[*at].text.iter().any(|line| !line.trim().is_empty()));
+        // Of two that have the same the shorter one is more about it.
+        let best = filled.max_by(|a, b| value(*a).total_cmp(&value(*b)).then(length(*b).cmp(&length(*a))));
+        best.map_or_else(String::new, |best| self.beside(best, MOST_NEAREST))
+    }
+
+    /// A section below what a search has found, so that nobody has to ask for it by its name afterwards.
+    fn beside(&self, at: usize, most: usize) -> String {
+        let whole = self.whole(at);
+        let text = match whole.char_indices().nth(most) {
+            Some((end, _)) => format!("{}\n... Ask for `{}` to read all of it.", whole[..end].rsplit_once('\n').map_or(&whole[..end], |(lines, _)| lines), self.sections[at].title.replace('`', "")),
+            None => whole,
+        };
+        format!("\n\nWhat has the most of it:\n{text}")
     }
 
     /// The chapters and what is in them.
@@ -327,11 +445,37 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_found_with_another_ending_and_a_short_one_only_by_itself() {
+        let has = |text: &str, words: [&str; 3]| words.map(|word| has_word(text, word));
+        assert_eq!(has("Two whole numbers divide to one, and it rounds nothing", ["division", "rounding", "number"]), [true; 3]);
+        assert_eq!(has("prints a point into it", ["int", "poi", "prin"]), [false, false, true]);
+        assert_eq!(has("an `int` or TileMap, Sprite2D and maps", ["int", "map", "2d"]), [true; 3]);
+        assert_eq!(has("a / b, größer", ["/", "b", "größer"]), [true; 3]);
+    }
+
+    #[test]
+    fn a_sentence_is_found_over_the_end_of_a_line_and_shown_from_its_beginning() {
+        let text = "## Numbers\n\nA number has no sign at first, which is said here at some length and for no reason. Two whole numbers\ndivide to a whole number, as in C. An `int` goes\ninto a float.\n\n- one\n- two\n";
+        let docs = Docs::read(&[("Types", text)]);
+        let said = docs.search("whole number division int", 5);
+        assert_eq!(said.lines().next(), Some("Types > Numbers: Two whole numbers divide to a whole number, as in C. An `int` goes into a float."), "{said}");
+        assert_eq!(paragraphs(&docs.sections[1].text)[1..], ["- one", "- two"]);
+    }
+
+    #[test]
     fn words_are_looked_for_in_the_lines_and_the_headings_above() {
         let docs = docs();
         let hits = docs.search("light color", 5);
         assert_eq!(hits.lines().next(), Some("Engine > What the engine gives > 3D: components > OmniLight3D: `color` | color | `0xffffff` | The color of its light."), "{hits}");
-        assert!(docs.search("nothing like this", 5).starts_with("Nothing has all of these words"));
+        assert!(hits.contains("\n\nWhat has the most of it:\nEngine > What the engine gives > 3D: components > OmniLight3D\nShines in every direction."), "{hits}");
+        assert!(docs.search("quaternion doom", 5).starts_with("None of these words"));
+        // Not all of them are in one place, so it says what there is.
+        let near = docs.search("how does the player get the controls in a cutscene", 5);
+        let mut lines = near.lines();
+        assert!(lines.next().is_some_and(|line| line.starts_with("No place has all")), "{near}");
+        assert!(lines.next().is_some_and(|line| line.contains("Takes the controls from the player") && line.contains("(without ") && line.contains("how")), "{near}");
+        assert!(near.contains("Nowhere in it: does, get, how."), "{near}");
+        assert!(near.len() < 2 * MOST_NEAREST, "{near}");
         assert!(docs.find("").expect("the contents").contains("3D: components"));
         assert!(!docs.contents().contains("no heading"));
     }

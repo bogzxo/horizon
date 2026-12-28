@@ -12,6 +12,7 @@ use horizon_tooling::DiagnosticSeverity;
 
 use super::*;
 use crate::Theme;
+use crate::look::space;
 use horizon_graphics::Image;
 
 /// What kind of breakpoint a line has, drawn in the strip in place of a plain dot. Marks combine:
@@ -306,6 +307,10 @@ impl Gutter {
         self.redraw = true;
     }
 
+    pub(super) fn ask_redraw(&mut self) {
+        self.redraw = true;
+    }
+
     pub(super) fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.redraw)
     }
@@ -390,7 +395,7 @@ impl CodeEditor {
         let biggest = if self.gutter.diff_numbers.is_some() {
             self.gutter.diff_biggest as usize
         } else {
-            self.doc.line_count().max(1)
+            self.biggest_number()
         };
         (biggest.checked_ilog10().unwrap_or(0) as usize + 1).max(2)
     }
@@ -855,41 +860,53 @@ impl CodeEditor {
         g.redraw = true;
     }
 
+    /// How large the values behind the lines are written. They are words, not code.
+    fn value_px(&self) -> f32 {
+        (self.font_px - 1.5).max(10.0)
+    }
+
+    /// The values of a line that fit between the end of its code and `right`, with where each begins and how wide it is.
+    pub fn line_values_between(
+        &self,
+        line: usize,
+        end: f32,
+        right: f32,
+    ) -> impl Iterator<Item = (&InlineLineValue, f32, f32)> {
+        const MOST: usize = 3;
+        let (font, px) = (Font::ui(), self.value_px());
+        let values = self.gutter.line_values.get(&line);
+        let mut x = end;
+        values
+            .into_iter()
+            .flatten()
+            .take(MOST)
+            .map_while(move |value| {
+                let from = x + space::EDGE;
+                let width = font.measure(&value.text, px).x;
+                x = from + width;
+                (x <= right).then_some((value, from, width))
+            })
+    }
+
     pub(super) fn paint_line_values(
         &self,
         canvas: &mut Canvas,
-        font: &Font,
         theme: &Theme,
         line: usize,
-        mut x: f32,
-        max_right: f32,
+        end: f32,
+        right: f32,
         y: f32,
         row_h: f32,
     ) {
-        let Some(values) = self.gutter.line_values.get(&line) else {
-            return;
-        };
-        let free = (max_right - x).max(0.0);
-        if free < 40.0 {
-            return;
-        }
-        let px = (self.font_px - 1.5).max(10.0);
-        let ty = y + (row_h - font.line_height(px)) * 0.5;
-        for (i, val) in values.iter().take(3).enumerate() {
-            let sep = if i > 0 { "  ·  " } else { "" };
-            let (sw, w) = (font.measure(sep, px).x, font.measure(&val.text, px).x);
-            if x + sw + w > max_right {
-                break;
-            }
-            canvas.text(font, sep, Vec2::new(x, ty), px, theme.quiet());
-            x += sw;
-            let ink = if val.changed {
-                theme.chosen_ink()
+        let (font, px) = (Font::ui(), self.value_px());
+        let y = y + (row_h - font.line_height(px)) * 0.5;
+        for (value, x, _) in self.line_values_between(line, end, right) {
+            let ink = if value.changed {
+                theme.held()
             } else {
                 theme.quiet()
             };
-            canvas.text(font, &val.text, Vec2::new(x, ty), px, ink);
-            x += w;
+            canvas.text(&font, &value.text, Vec2::new(x, y), px, ink);
         }
     }
 
@@ -1289,30 +1306,26 @@ mod tests {
     }
 
     #[test]
-    fn a_separator_stands_only_before_a_value_that_fits() {
-        let mut editor = CodeEditor::new("a = b");
-        let (font, theme) = (Font::mono(), Theme::dark());
-        let px = (editor.font_px - 1.5).max(10.0);
+    fn values_behind_a_line_stand_apart_and_end_where_the_room_does() {
+        let mut code = CodeEditor::new("a = b;\n");
         let value = |text: &str| InlineLineValue {
             line: 0,
             text: text.to_owned(),
             changed: false,
         };
-        let mut painted = |values: &[&str], right: f32| {
-            editor.set_line_values(values.iter().map(|text| value(text)).collect());
-            let mut canvas = Canvas::new();
-            editor.paint_line_values(&mut canvas, &font, &theme, 0, 0.0, right, 0.0, 20.0);
-            canvas.len()
-        };
-        let both = ["asked = 0", "grounded = true"];
-        let one = painted(&both[..1], 2000.0);
-        assert!(one > 0);
-        assert!(painted(&both, 2000.0) > one);
-        // Every width at which the second value has no room, the one with room for the separator too.
-        let (first, second) = (font.measure(both[0], px).x, font.measure(both[1], px).x);
-        for right in [first + 1.0, first + second * 0.5, first + second] {
-            assert_eq!(painted(&both, right), one, "{right}");
+        code.set_line_values(vec![value("a = 1"), value("b = 2"), value("c = 3"), value("d = 4")]);
+        let places: Vec<_> = code.line_values_between(0, 100.0, 1000.0).collect();
+        assert_eq!(places.len(), 3, "no more than that on one line");
+        assert_eq!(places[0].1, 100.0 + space::EDGE);
+        assert_eq!(places[1].1, places[0].1 + places[0].2 + space::EDGE);
+        let [first, second] = [0, 1].map(|at| places[at].1 + places[at].2);
+        assert_eq!(code.line_values_between(0, 100.0, second + 1.0).count(), 2);
+        // None is cut, and what lies between two of them isn't there without the second.
+        for right in [first + 1.0, first + space::EDGE, second - 1.0] {
+            assert_eq!(code.line_values_between(0, 100.0, right).count(), 1, "{right}");
         }
+        assert_eq!(code.line_values_between(0, 100.0, first - 1.0).count(), 0);
+        assert_eq!(code.line_values_between(1, 100.0, 1000.0).count(), 0);
     }
 
     #[test]

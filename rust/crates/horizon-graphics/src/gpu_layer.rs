@@ -1,9 +1,54 @@
 //! Pictures that something else rendered on the GPU, drawn by a canvas in its own order. The canvas
 //! holds only the name of one, so it can be recorded on a thread that has no device.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 /// A name for a texture that only the render thread holds. See [`Canvas::gpu_layer`](crate::Canvas::gpu_layer).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GpuLayer(pub u32);
+
+/// Which layers somebody has, by their numbers from 1. The first one, number 0, belongs to the game.
+static TAKEN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+/// A layer that nobody else has. A renderer keeps the last frame of each layer, so two viewports may not share one.
+///
+/// Clones are the same layer. When the last of them is gone its number is given to the next one.
+#[derive(Clone, Debug)]
+pub struct OwnLayer(Arc<Number>);
+
+#[derive(Debug)]
+struct Number(u32);
+
+impl OwnLayer {
+    #[must_use]
+    pub fn new() -> Self {
+        let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = taken.iter().position(|is_taken| !is_taken).unwrap_or(taken.len());
+        if free == taken.len() {
+            taken.push(true);
+        } else {
+            taken[free] = true;
+        }
+        Self(Arc::new(Number(free as u32 + 1)))
+    }
+
+    #[must_use]
+    pub fn get(&self) -> GpuLayer {
+        GpuLayer(self.0.0)
+    }
+}
+
+impl Default for OwnLayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Number {
+    fn drop(&mut self) {
+        TAKEN.lock().unwrap_or_else(PoisonError::into_inner)[self.0 as usize - 1] = false;
+    }
+}
 
 /// The textures behind the names. Filled by whoever renders the layers, read by
 /// [`Renderer2D::draw_with_layers`](crate::Renderer2D::draw_with_layers). A missing layer draws nothing.
@@ -37,6 +82,24 @@ impl GpuLayers {
 mod tests {
     use super::*;
     use crate::{BlendMode, Canvas, Color, Draw2D, DrawList, GraphicsDevice, Rect, RenderTarget, Renderer2D};
+
+    #[test]
+    fn no_two_have_the_same_layer_and_none_has_that_of_the_game() {
+        // Other tests may take some at the same time, so only what is held here is compared.
+        let mut held: Vec<_> = (0..8).map(|_| OwnLayer::new()).collect();
+        for round in 0..3 {
+            let numbers: std::collections::HashSet<_> = held.iter().map(OwnLayer::get).collect();
+            assert_eq!(numbers.len(), held.len(), "round {round}");
+            assert!(!numbers.contains(&GpuLayer(0)));
+            held.drain(2..5);
+            held.extend((0..3).map(|_| OwnLayer::new()));
+        }
+        let one = OwnLayer::new();
+        let (same, number) = (one.clone(), one.get());
+        drop(one);
+        assert_ne!(OwnLayer::new().get(), number, "a clone still has it");
+        assert_eq!(same.get(), number);
+    }
 
     #[test]
     fn a_layer_is_forgotten_by_clear_and_unknown_before_it_is_set() {

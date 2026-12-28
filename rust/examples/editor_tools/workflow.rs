@@ -115,7 +115,7 @@ impl Transports {
         }
         let plan = launch.plan(self.path_variable.as_deref())?;
         let program = text_of(&plan.program)?;
-        let backend = start_language_process(&plan.options, &program, &plan.arguments)?;
+        let backend = start_language_process(&plan.options, &program, &plan.arguments);
         Ok((
             backend,
             ServerSpec {
@@ -161,22 +161,19 @@ fn start_language_process(
     options: &horizon::tooling::ClientOptions,
     program: &str,
     arguments: &[String],
-) -> Result<Box<dyn LanguageBackend>, LaunchError> {
-    let server = horizon::tooling::LanguageServer::start(options.clone(), program, arguments)
-        .map_err(|error| LaunchError::Refused {
-            program: program.to_owned(),
-            why: error.to_string(),
-        })?;
-    Ok(Box::new(horizon::ui::tooling::NativeLanguage::new(server)))
+) -> Box<dyn LanguageBackend> {
+    let server = horizon::tooling::LanguageServer::start(options.clone(), program, arguments);
+    Box::new(horizon::ui::tooling::NativeLanguage::new(server))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn start_language_process(
-    _options: &horizon::tooling::ClientOptions,
+    options: &horizon::tooling::ClientOptions,
     _program: &str,
     _arguments: &[String],
-) -> Result<Box<dyn LanguageBackend>, LaunchError> {
-    Err(LaunchError::NoProcesses)
+) -> Box<dyn LanguageBackend> {
+    // Not reached, `can_start_processes` has said no before
+    Box::new(ClientLanguage::start(options.clone()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -185,7 +182,7 @@ fn start_debug_process(
     arguments: &[String],
 ) -> Result<Box<dyn DebugBackend>, LaunchError> {
     let session =
-        horizon::tooling::DebugSession::start(program, arguments, true).map_err(|error| {
+        horizon::tooling::DebugSession::start(program, arguments, None, true).map_err(|error| {
             LaunchError::Refused {
                 program: program.to_owned(),
                 why: error.to_string(),

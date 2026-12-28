@@ -6,6 +6,7 @@
 //! What the page shows is asked of the sources it holds (`SettingsSource`) and what is changed on the page is checked
 //! (`UiSetting::coerce`), given to the source that has the setting and told to the program as a `SettingsEvent`.
 //! Painting is in `draw.rs`, the pointer and the keyboard in `input.rs`.
+use super::around::Around;
 use super::edit::LineEdit;
 use super::menus::Popup;
 use super::model::*;
@@ -14,12 +15,15 @@ use super::said::resolved;
 use super::search::{self, Query};
 use super::source::SettingsSource;
 use super::state::{SettingsState, Snapshot};
+use crate::accessibility::AccessNode;
 use crate::commands::KeyStroke;
-use crate::look::{Density, corner, height, space, text};
+use crate::motion::Glide;
+use crate::look::{Density, control, corner, height, line, space, text, width};
 use crate::theme::{TextRole, Theme};
 use crate::{Action, EventCtx, Paint, Widget};
 use glam::Vec2;
 use horizon_core::Rect;
+use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::{Canvas, Font};
 use horizon_hidl::Value;
 use horizon_input::Event;
@@ -31,7 +35,7 @@ use std::{
 };
 
 pub(super) const SEARCH_HEIGHT: f32 = height::BUTTON;
-pub(super) const NAV_WIDTH: f32 = 210.0;
+pub(super) const NAV_WIDTH: f32 = 250.0;
 pub(super) const GAP: f32 = 12.0;
 pub(super) const CONTROL_HEIGHT: f32 = Density::Comfortable.row();
 pub(super) const ROW_GAP: f32 = 12.0;
@@ -143,17 +147,32 @@ impl MetricOverrides {
     }
 }
 
-/// How wide a row gets on a wide window, its sentence and what sets it in a column down the right.
-pub(super) const MAX_ROW: f32 = 1000.0;
+/// How wide a row gets on a wide window, so that what sets it isn't too far from its name.
+pub(super) const MAX_ROW: f32 = 1040.0;
 /// How wide the page wants to be for every unit of zoom.
 const ZOOM_ROOM: f32 = 1300.0;
-/// A row's column of what sets it, and the gap between it and the sentence.
-pub(super) const CONTROL_COLUMN: f32 = 300.0;
+/// Between a row's words and what sets it.
 pub(super) const COLUMN_GAP: f32 = 24.0;
-/// Whether every setting is stacked, its control under its sentence, as C# does.
-const STACKED_ROWS: bool = true;
-/// How wide the input of a stacked setting is at most.
-const STACKED_CONTROL: f32 = 320.0;
+/// What a text is typed into, a shortcut, and a slider with its number.
+const TEXT_WIDTH: f32 = 260.0;
+const SHORTCUT_WIDTH: f32 = 220.0;
+const SLIDER_WIDTH: f32 = 248.0;
+/// A list of choices, at least and at most.
+const CHOICE_WIDTH: [f32; 2] = [width::NUMBER, 240.0];
+/// The lines of a row at least: its name, and what explains it.
+const TITLE_LINE: f32 = 20.0;
+const HELP_LINE: f32 = 18.0;
+/// The least width of a card with a color and its name.
+const COLOR_CARD: f32 = 112.0;
+/// So many short choices stand beside each other in place of a list that opens, and so many letters are short.
+const BESIDE: [usize; 2] = [2, 3];
+const SHORT: usize = 13;
+/// A row that isn't as wide as this has what sets it below its words, unless that is small.
+const NARROW: f32 = 480.0;
+/// Over the heading of a section.
+const OVER_HEADING: f32 = space::APART - space::HAIR;
+/// The same over the first one, which has the line below the search above it and no row.
+const OVER_FIRST: f32 = 16.0;
 /// How long a revealed row flashes, as `SettingRow.FLASH_TIME` does.
 pub(super) const FLASH_SECONDS: f32 = 0.8;
 /// How bright a flash starts, of the accent's own alpha, as `SettingRow.FLASH_STRENGTH` does.
@@ -176,6 +195,10 @@ pub enum SettingsEvent {
     Reset { key: String },
     /// One of a setting's buttons pressed, by its key and which.
     Button { key: String, which: usize },
+    /// Another of the scopes in the head was chosen, one of the links below the sections pressed, or a button of the foot.
+    Scope(usize),
+    Link(usize),
+    Foot(usize),
     /// Reset all settings asked for. The program asks whoever's there first and calls `SettingsPage::reset_all` if
     /// they say yes.
     ResetAllAsked,
@@ -200,6 +223,8 @@ pub(super) enum Focus {
     Part(String, usize),
     /// A panel of the program, by its place in the page's panels.
     Panel(usize),
+    /// A scope in the head, a link below the sections or a button of the foot.
+    Around(Chrome),
 }
 
 /// A place the keyboard goes to in the column of rows: a row, or a panel of the program.
@@ -218,6 +243,8 @@ pub(super) enum Target {
     Reset,
     Toggle,
     Dropdown,
+    /// One of a few short choices that stand beside each other.
+    Segment(usize),
     Number,
     Slider,
     Text,
@@ -314,7 +341,8 @@ pub(super) struct TextBlock {
 
 pub(super) struct RowGeo {
     pub pad_x: f32,
-    pub pad_y: f32,
+    /// Where its name begins.
+    pub top: f32,
     pub text_w: f32,
     pub control: Rect,
     pub block: TextBlock,
@@ -326,10 +354,9 @@ pub(super) struct RowGeo {
 pub(super) enum Chrome {
     Close,
     SearchClear,
-    ChipAll,
-    ChipModified,
-    ChipCommon,
-    ResetAll,
+    Scope(usize),
+    Link(usize),
+    Foot(usize),
     /// The funnel at the end of the search.
     Filter,
     NavLink(String),
@@ -340,11 +367,11 @@ pub(super) enum Chrome {
 
 /// Where the parts of the page are.
 pub(super) struct PageFrame {
-    pub title: Option<Rect>,
     pub search: Rect,
-    pub chips: Option<Rect>,
     pub rows: Rect,
     pub nav: Option<Rect>,
+    /// The program's links below the sections.
+    pub links: Option<Rect>,
     pub row_left: f32,
     pub row_w: f32,
 }
@@ -415,6 +442,7 @@ pub struct SettingsPage {
     /// Paints a card's preview with the setting key and choice, only called for visible cards.
     pub card_preview_of: Option<Box<dyn Fn(&str, &str, &mut Canvas, Rect)>>,
 
+    pub(super) around: Around,
     zoom_asked: f32,
     pub(super) zoom: f32,
     pub(super) search: LineEdit,
@@ -436,6 +464,8 @@ pub struct SettingsPage {
     pub(super) query: Query,
     pub(super) scroll: f32,
     pub(super) nav_scroll: f32,
+    pub(super) glide: Glide,
+    pub(super) nav_glide: Glide,
     pub(super) scrolled_before: Option<(f32, f32)>,
     pub(super) ranked_for: Option<String>,
     pub(super) layout: RefCell<Option<LayoutCache>>,
@@ -526,6 +556,7 @@ impl SettingsPage {
             hidden_of: None,
             choice_disabled_reason_of: None,
             card_preview_of: None,
+            around: Around::default(),
             zoom_asked: 1.0,
             zoom: 1.0,
             search: LineEdit::default(),
@@ -545,6 +576,8 @@ impl SettingsPage {
             query: Query::default(),
             scroll: 0.0,
             nav_scroll: 0.0,
+            glide: Glide::default(),
+            nav_glide: Glide::default(),
             scrolled_before: None,
             ranked_for: None,
             layout: RefCell::new(None),
@@ -581,8 +614,9 @@ impl SettingsPage {
     }
 
     /// Adds a source: its settings go after the ones the page has, in their order, and what a setting is is asked of it.
-    pub fn add_source(&mut self, source: Box<dyn SettingsSource>) {
-        let index = self.sources.len();
+    pub fn add_source(&mut self, mut source: Box<dyn SettingsSource>) {
+        source.reload();
+        let (index, first) = (self.sources.len(), self.settings.len());
         for setting in source.settings() {
             // No two sections share a key, the first source to have one answers for it
             if !self.source_of.contains_key(&setting.key) {
@@ -591,7 +625,11 @@ impl SettingsPage {
             }
         }
         self.sources.push(source);
-        self.refresh();
+        // What the other sources hold is on the page already.
+        self.read_values(first);
+        self.revision += 1;
+        self.stale = true;
+        self.rebuild();
     }
 
     /// Puts the parts in the order given (what a setting's group says before its dot), the ones not named after them in
@@ -691,7 +729,15 @@ impl SettingsPage {
         self.values.clear();
         self.defaults.clear();
         self.modified.clear();
-        for setting in &self.settings {
+        self.read_values(0);
+        self.revision += 1;
+        self.stale = true;
+        self.rebuild();
+    }
+
+    /// Asks the sources for what the settings from `first` on are.
+    fn read_values(&mut self, first: usize) {
+        for setting in &self.settings[first..] {
             let Some(source) = self
                 .source_of
                 .get(&setting.key)
@@ -709,9 +755,6 @@ impl SettingsPage {
                 self.modified.insert(setting.key.clone());
             }
         }
-        self.revision += 1;
-        self.stale = true;
-        self.rebuild();
     }
 
     /// The events since the last call, in order.
@@ -916,40 +959,37 @@ impl SettingsPage {
         let (Some(setting), Some(usual)) = (self.setting(key), self.defaults.get(key)) else {
             return self.texts.reset_to_default.clone();
         };
-        let said_text = match usual {
-            Value::Bool(on) => Some(if *on {
-                self.texts.on.clone()
-            } else {
-                self.texts.off.clone()
-            }),
-            Value::Number(n) if setting.slider => Some(said(setting, *n as f32)),
-            Value::Number(n) => {
-                let written = trim_number(*n as f32, 2);
-                Some(if setting.unit.is_empty() {
-                    written
-                } else {
-                    format!("{written} {}", setting.unit)
-                })
-            }
-            Value::String(text) if !text.is_empty() && !setting.choices.is_empty() => {
-                Some(setting.label_of(text))
-            }
-            Value::String(text) if !text.is_empty() => Some(text.clone()),
-            _ => None,
-        };
-        match said_text {
+        match self.said_value(setting, usual) {
             Some(said_text) => SettingsTexts::fill(&self.texts.reset_to, &[("value", &said_text)]),
             None => self.texts.reset_to_default.clone(),
         }
     }
 
+    /// A value as the page says it, "On", "15 px" or a choice's label. `None` for one that is empty.
+    pub(super) fn said_value(&self, setting: &UiSetting, value: &Value) -> Option<String> {
+        let text = match value {
+            Value::Bool(on) => if *on { &self.texts.on } else { &self.texts.off }.clone(),
+            Value::Number(n) if setting.slider => said(setting, *n as f32),
+            Value::Number(n) => {
+                let written = setting.number_text(*n as f32);
+                if setting.unit.is_empty() { written } else { format!("{written} {}", setting.unit) }
+            }
+            Value::String(text) if !setting.choices.is_empty() => setting.label_of(text),
+            Value::String(text) => text.clone(),
+            Value::Object(_) => pairs_of(Some(value)).into_iter().map(|(name, value)| format!("{name} = {value}")).collect::<Vec<_>>().join(", "),
+            _ => list_items(Some(value)).join(", "),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
     /// Whether a row's controls are faint, its switch is off or it can't be edited.
     pub(super) fn parent_off(&self, setting: &UiSetting) -> bool {
+        let on = self.values.get(&setting.depends_on);
         !setting.depends_on.is_empty()
-            && matches!(
-                self.values.get(&setting.depends_on),
-                Some(Value::Bool(false))
-            )
+            && match on {
+                Some(Value::String(chosen)) if !setting.depends_value.is_empty() => *chosen != setting.depends_value,
+                on => matches!(on, Some(Value::Bool(false))),
+            }
     }
 
     // ----- what the search leaves ------------------------------------------------------------------------------
@@ -1282,7 +1322,7 @@ impl SettingsPage {
             let score = if query.words.is_empty() {
                 0
             } else {
-                search::row_score(setting, &query.words, home.as_deref(), &self.texts.general)
+                search::row_rank(setting, &query.words, home.as_deref(), &self.texts.general)
             };
             visible.push((at, score));
             if !query.words.is_empty()
@@ -1454,6 +1494,9 @@ impl SettingsPage {
     /// what is typed in the search and in a value, the row with the keyboard, the folding and how far the rows are
     /// scrolled. Rows are known by their keys, so they may stand elsewhere in the new page.
     pub fn take_over(&mut self, before: Self) {
+        if self.around == Around::default() {
+            self.around = before.around.clone();
+        }
         self.folded = before.folded.clone();
         self.advanced_open = before.advanced_open.clone();
         self.collapsed_parts = before.collapsed_parts.clone();
@@ -1795,6 +1838,7 @@ impl SettingsPage {
     /// The places the keyboard goes to down the left in the order they're listed: Commonly used, the parts' headings
     /// and the links of the parts that are open.
     pub(super) fn nav_stops(&self) -> Vec<Focus> {
+        let links = (0..self.around.links.len()).map(|at| Focus::Around(Chrome::Link(at)));
         self.nav_items()
             .into_iter()
             .filter_map(|item| match item.chrome {
@@ -1802,6 +1846,7 @@ impl SettingsPage {
                 Chrome::NavPart(part, run) => Some(Focus::Part(part, run)),
                 _ => None,
             })
+            .chain(links)
             .collect()
     }
 
@@ -1818,16 +1863,15 @@ impl SettingsPage {
         let Some(nav) = self.frame(self.last_bounds).nav else {
             return;
         };
-        let height = self.nav_item_height();
         let at = self.nav_stops().iter().position(|stop| *stop == self.focus);
-        let Some(at) = at else {
+        // The program's links below the sections are always in sight.
+        let Some(place) = at.and_then(|at| self.nav_rects(nav, &self.nav_items()).get(at).copied()) else {
             return;
         };
-        let top = at as f32 * height;
-        if top < self.nav_scroll {
-            self.nav_scroll = top;
-        } else if top + height > self.nav_scroll + nav.height {
-            self.nav_scroll = top + height - nav.height;
+        if place.y < nav.y {
+            self.nav_scroll -= nav.y - place.y;
+        } else if place.bottom() > nav.bottom() {
+            self.nav_scroll += place.bottom() - nav.bottom();
         }
         self.nav_scroll = self.nav_scroll.max(0.0);
     }
@@ -2043,22 +2087,24 @@ impl SettingsPage {
 
     /// How many settings of some sections differ from their default, or how many rows a search found in them: what a
     /// heading says of its run.
-    pub(super) fn groups_count(&self, groups: &[String]) -> usize {
+    pub(super) fn groups_count(&self, counts: &HashMap<&str, usize>, groups: &[String]) -> usize {
+        groups.iter().filter_map(|group| counts.get(group.as_str())).sum()
+    }
+
+    /// The same by the name of the section.
+    pub(super) fn counts(&self) -> HashMap<&str, usize> {
+        let mut counts = HashMap::new();
+        let mut count = |at: usize| *counts.entry(self.settings[at].group.as_str()).or_insert(0) += 1;
         if self.query.searching {
-            self.entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    Entry::Row(at) => Some(*at),
-                    _ => None,
-                })
-                .filter(|at| groups.contains(&self.settings[*at].group))
-                .count()
-        } else {
-            self.settings
-                .iter()
-                .filter(|s| self.modified.contains(&s.key) && groups.contains(&s.group))
-                .count()
+            for entry in &self.entries {
+                if let Entry::Row(at) = entry {
+                    count(*at);
+                }
+            }
+        } else if !self.modified.is_empty() {
+            (0..self.settings.len()).filter(|at| self.modified.contains(&self.settings[*at].key)).for_each(count);
         }
+        counts
     }
 
     /// How many settings of a part differ from their default, or how many rows a search found in it.
@@ -2086,7 +2132,7 @@ impl SettingsPage {
         let mut active = 0;
         let mut fields: Vec<LineEdit> = match (setting.kind, target) {
             (SettingKind::Number | SettingKind::Whole, _) => vec![LineEdit::new(match value {
-                Some(Value::Number(n)) => trim_number(*n as f32, 3),
+                Some(Value::Number(n)) => setting.number_text(*n as f32),
                 _ => String::new(),
             })],
             (SettingKind::Vec, target) => {
@@ -2159,7 +2205,7 @@ impl SettingsPage {
         };
         let value = match setting.kind {
             SettingKind::Number | SettingKind::Whole => match texts[0].trim().parse::<f64>() {
-                Ok(n) if n.is_finite() => Value::Number(n),
+                Ok(n) if n.is_finite() => Value::Number(setting.as_kept(n)),
                 _ => return refuse(self, format!("{:?} isn't a number", texts[0])),
             },
             SettingKind::Vec => {
@@ -2324,91 +2370,61 @@ impl SettingsPage {
         }
     }
 
+    /// The room between the edges of a row and what is in it, at the left and at the right.
+    pub(super) fn edges(&self, row_w: f32) -> [f32; 2] {
+        let [left, right] = if self.compact_rows {
+            [space::GAP; 2]
+        } else if row_w < NARROW * self.zoom {
+            [space::EDGE; 2]
+        } else {
+            [space::APART + space::NEAR, space::APART]
+        };
+        [left * self.zoom, right * self.zoom]
+    }
+
     /// Where the parts of the page are in a bounds.
     pub(super) fn frame(&self, b: Rect) -> PageFrame {
         let z = self.zoom;
-        let pad = 10.0 * z;
-        let nav_room = if self.show_nav {
-            self.nav_width(b.width) + GAP
-        } else {
-            0.0
-        };
-        let mut y = b.y + pad;
-        let title = self.show_close.then(|| {
-            let r = Rect::new(b.x + pad, y, (b.width - 2.0 * pad).max(0.0), 30.0 * z);
-            y += r.height + 6.0 * z;
-            r
-        });
-        let rows_x = b.x + nav_room;
-        let rows_w = (b.width - nav_room).max(0.0);
-        let row_w = (rows_w - SCROLLBAR - pad).min(MAX_ROW * z).max(1.0);
-        let left = rows_x + ((rows_w - SCROLLBAR - row_w) * 0.5).max(0.0);
-        let search = Rect::new(left, y, row_w, SEARCH_HEIGHT * z);
-        y += search.height + 6.0 * z;
-        let chips = (!self.chips().is_empty()).then(|| {
-            let r = Rect::new(left, y, row_w, 26.0 * z);
-            y += r.height + 6.0 * z;
-            r
-        });
-        let rows = Rect::new(rows_x, y, rows_w, (b.bottom() - y - pad).max(0.0));
+        let head = self.head(b);
+        let top = head.as_ref().map_or(b.y, |head| head.area.bottom());
+        let bottom = self.foot(b).map_or(b.bottom(), |foot| foot.y).max(top);
+        let nav_w = if self.show_nav { self.nav_width(b.width) } else { 0.0 };
+        let side = Rect::new(b.x, top, nav_w, bottom - top);
+        let links_h = self.links_height();
+        let links = (self.show_nav && links_h > 0.0 && side.height > links_h * 3.0)
+            .then(|| Rect::new(side.x, side.bottom() - links_h, side.width - line::THIN, links_h));
         let nav = self.show_nav.then(|| {
-            let x = b.x + pad.min(8.0);
-            Rect::new(
-                x,
-                search.y,
-                (b.x + nav_room - GAP - x).max(0.0),
-                (b.bottom() - search.y - pad).max(0.0),
-            )
+            let y = side.y + space::NEAR * z;
+            let end = links.map_or(side.bottom(), |links| links.y);
+            Rect::new(side.x, y, (side.width - line::THIN).max(0.0), (end - y).max(0.0))
         });
+        let rows_x = b.x + nav_w;
+        let rows_w = (b.width - nav_w).max(0.0);
+        let row_w = rows_w.min(MAX_ROW * z).max(1.0);
+        let mut y = top;
+        let search = head.and_then(|head| head.search).unwrap_or_else(|| {
+            let [left, right] = self.edges(row_w);
+            let own = Rect::new(rows_x + left, y + space::GAP * z, (row_w - left - right).max(1.0), SEARCH_HEIGHT * z);
+            y = own.bottom() + space::GAP * z;
+            own
+        });
+        let rows = Rect::new(rows_x, y, rows_w, (bottom - y).max(0.0));
         PageFrame {
-            title,
             search,
-            chips,
             rows,
             nav,
-            row_left: left,
+            links,
+            row_left: rows_x,
             row_w,
         }
-    }
-
-    /// The chips under the search that narrow what's shown, none for a page with nothing to narrow by.
-    pub(super) fn chips(&self) -> Vec<(Chrome, String, bool)> {
-        let modified = self.modified.len();
-        if modified == 0 && !self.query.only_modified && self.common.is_empty() {
-            return Vec::new();
-        }
-        let mut chips = vec![(
-            Chrome::ChipAll,
-            resolved(&self.texts.chip_all).into_owned(),
-            !self.query.only_modified && !self.query.only_common,
-        )];
-        if modified > 0 || self.query.only_modified {
-            chips.push((
-                Chrome::ChipModified,
-                resolved(&SettingsTexts::fill(
-                    &self.texts.chip_modified,
-                    &[("count", &modified.to_string())],
-                ))
-                .into_owned(),
-                self.query.only_modified,
-            ));
-        }
-        if !self.common.is_empty() {
-            chips.push((
-                Chrome::ChipCommon,
-                resolved(&self.texts.commonly_used).into_owned(),
-                self.query.only_common,
-            ));
-        }
-        chips
     }
 
     /// The row's text laid out: its name, its sentence and the lines under it.
     pub(super) fn text_block(&self, index: usize, text_w: f32, font: &Font) -> TextBlock {
         let setting = &self.settings[index];
-        let title_h = font.line_height(self.body_px()) + 4.0 * self.zoom;
+        let title_h = (font.line_height(self.body_px()) + 4.0 * self.zoom).max(TITLE_LINE * self.zoom);
         let help_px = self.help_px();
-        let line = font.line_height(help_px);
+        let line = self.help_line(font);
         let room = text_w.max(40.0);
         let help_text = if setting.help.is_empty() || self.compact_rows {
             String::new()
@@ -2458,6 +2474,11 @@ impl SettingsPage {
         }
     }
 
+    /// The height of a line that explains something.
+    pub(super) fn help_line(&self, font: &Font) -> f32 {
+        font.line_height(self.help_px()).max(HELP_LINE * self.zoom).round()
+    }
+
     /// How high what sets a setting is when it has `width` to be in.
     pub(super) fn controls_height(&self, index: usize, width: f32, font: &Font) -> f32 {
         let setting = &self.settings[index];
@@ -2476,7 +2497,7 @@ impl SettingsPage {
             SettingKind::Cards => {
                 let (cols, _) = self.card_grid(setting, width);
                 let rows = setting.choices.len().div_ceil(cols).max(1) as f32;
-                rows * (self.card_height() + self.row_gap()) - self.row_gap()
+                rows * (self.card_height(setting) + self.card_gap(setting)) - self.card_gap(setting)
             }
             SettingKind::List => {
                 let items = list_items(self.values.get(&setting.key)).len() as f32;
@@ -2495,8 +2516,12 @@ impl SettingsPage {
         }
     }
 
-    pub(super) fn card_height(&self) -> f32 {
-        64.0 * self.zoom
+    pub(super) fn card_height(&self, setting: &UiSetting) -> f32 {
+        if setting.choice_colors.is_empty() { 64.0 * self.zoom } else { self.control_height() }
+    }
+
+    pub(super) fn card_gap(&self, setting: &UiSetting) -> f32 {
+        if setting.choice_colors.is_empty() { self.row_gap() } else { space::NEAR * self.zoom }
     }
 
     /// How many columns of cards fit and how wide each is.
@@ -2506,10 +2531,10 @@ impl SettingsPage {
         } else {
             3
         };
-        let least = 150.0 * self.zoom;
-        let fit = (((width + GAP) / (least + GAP)).floor() as usize).max(1);
+        let gap = self.card_gap(setting);
+        let least = if setting.choice_colors.is_empty() { 150.0 } else { COLOR_CARD } * self.zoom;
+        let fit = (((width + gap) / (least + gap)).floor() as usize).max(1);
         let cols = want.min(fit).min(setting.choices.len().max(1)).max(1);
-        let gap = self.row_gap();
         (
             cols,
             ((width - gap * (cols - 1) as f32) / cols as f32).max(1.0),
@@ -2541,78 +2566,156 @@ impl SettingsPage {
         rows
     }
 
-    /// The geometry of a row inside the rectangle it is given: the room its text has and where what sets it goes.
+    /// The names of a choice whose few short ones stand beside each other, `None` for one that opens a list.
+    pub(super) fn segments(&self, setting: &UiSetting) -> Option<Vec<String>> {
+        let [least, most] = BESIDE;
+        if setting.kind != SettingKind::Choice || !(least..=most).contains(&setting.choices.len()) {
+            return None;
+        }
+        // One that can't be chosen has to say why, which only the list does.
+        if let Some(refused) = &self.choice_disabled_reason_of
+            && setting.choices.iter().any(|choice| refused(&setting.key, choice).is_some())
+        {
+            return None;
+        }
+        let names = setting.choices.iter().enumerate();
+        let names: Vec<_> = names.map(|(at, choice)| resolved(&setting.label_at(Some(at), choice)).into_owned()).collect();
+        names.iter().all(|name| name.chars().count() <= SHORT).then_some(names)
+    }
+
+    /// How wide what sets a setting is if it can stand beside its words, `None` for something that needs the whole row.
+    fn control_width(&self, setting: &UiSetting, font: &Font) -> Option<f32> {
+        if setting.buttons_only {
+            Some(self.buttons_width(setting, font))
+        } else if setting.sideways() {
+            self.own_width(setting, font)
+        } else {
+            None
+        }
+    }
+
+    /// How wide what sets a setting of this kind is, `None` for one that takes all the room there is.
+    pub(super) fn own_width(&self, setting: &UiSetting, font: &Font) -> Option<f32> {
+        let z = self.zoom;
+        let px = self.body_px();
+        let wide = |said: &str| font.measure(said, px).x;
+        Some(match setting.kind {
+            SettingKind::Flag => control::SWITCH[0] * z,
+            SettingKind::Choice => {
+                if let Some(names) = self.segments(setting) {
+                    let one = names.iter().map(|name| wide(name)).fold(0.0, f32::max) + space::EDGE * 2.0 * z;
+                    one * names.len() as f32
+                } else {
+                    // Only the longest one is measured, there may be hundreds of fonts.
+                    let label = |at: usize| setting.choice_labels.get(at).filter(|label| !label.is_empty()).unwrap_or(&setting.choices[at]);
+                    let longest = (0..setting.choices.len()).max_by_key(|at| label(*at).len());
+                    let longest = longest.map_or(0.0, |at| wide(&resolved(&setting.label_at(Some(at), &setting.choices[at]))));
+                    let [least, most] = CHOICE_WIDTH;
+                    (longest + (space::GAP + space::APART + space::GAP) * z).clamp(least * z, most * z)
+                }
+            }
+            SettingKind::Number | SettingKind::Whole if setting.slider && setting.most > setting.least => SLIDER_WIDTH * z,
+            SettingKind::Number | SettingKind::Whole => {
+                let ends = [setting.least, setting.most].map(|end| wide(&setting.number_text(end))).into_iter().fold(0.0, f32::max);
+                (ends + self.unit_width(setting, font) + space::INNER * 2.0 * z).max(width::NUMBER * z)
+            }
+            SettingKind::Shortcut => SHORTCUT_WIDTH * z,
+            SettingKind::Text | SettingKind::Secret => TEXT_WIDTH * z,
+            _ => return None,
+        })
+    }
+
+    /// The room of a number's unit behind it.
+    pub(super) fn unit_width(&self, setting: &UiSetting, font: &Font) -> f32 {
+        if setting.unit.is_empty() {
+            0.0
+        } else {
+            font.measure(&setting.unit, self.body_px()).x + space::TIGHT * self.zoom
+        }
+    }
+
+    /// The geometry of a row inside the rectangle it is given: the room its text has and where what sets it goes, which is at
+    /// its right and in the middle of its height, or below its words where there isn't room for both.
     pub(super) fn row_geo(&self, index: usize, rect: Rect, font: &Font) -> RowGeo {
         let setting = &self.settings[index];
         let z = self.zoom;
-        let indent = if setting.depends_on.is_empty() {
-            0.0
+        let [left, right] = self.edges(rect.width);
+        let indent = if setting.depends_on.is_empty() { 0.0 } else { space::STEP * z };
+        let pad_x = left + indent;
+        let pad_y = (if self.compact_rows { space::NEAR } else { space::GAP + space::HAIR }) * z;
+        let inner = (rect.width - pad_x - right).max(1.0);
+        let own = self.control_width(setting, font);
+        // A column of the same width for all of them in an inspector.
+        let own = own.map(|own| if self.compact_rows { SHORTCUT_WIDTH * z } else { own });
+        let most = if self.compact_rows {
+            inner * 0.58
+        } else if rect.width < NARROW * z {
+            inner * 0.42
         } else {
-            18.0 * z
+            inner * 0.6
         };
-        let pad_x = (if self.compact_rows { 10.0 } else { 14.0 }) * z + indent;
-        let pad_y = (if self.compact_rows { 6.0 } else { 10.0 }) * z;
-        let inner =
-            (rect.width - pad_x - (if self.compact_rows { 10.0 } else { 14.0 }) * z).max(1.0);
-        let narrow = rect.width < 480.0 * z;
-        // C# stacks every setting, title, then its sentence, then the control under them, left aligned, rather
-        // than putting the control in a column at the right (`SettingsPage` in `03_settings.png`).
-        let sideways = !STACKED_ROWS && setting.sideways() && !narrow;
-        let column = if self.compact_rows {
-            (220.0 * z).min(inner * 0.58)
-        } else {
-            (CONTROL_COLUMN * z).min(inner * 0.6)
-        };
-        let gap = (if self.compact_rows { 12.0 } else { COLUMN_GAP }) * z;
-        let text_w = if sideways {
-            (inner - column - gap).max(60.0)
-        } else {
-            inner
-        };
-        let block = self.text_block(index, text_w, font);
+        let beside = own.filter(|own| *own <= most || self.compact_rows).map(|own| own.min(most));
         let ctrl_h = self.control_height();
-        let (control, height) = if sideways {
-            (
-                Rect::new(
-                    rect.right() - pad_x - column,
-                    rect.y + pad_y,
-                    column,
-                    ctrl_h,
-                ),
-                pad_y * 2.0 + block.height.max(ctrl_h),
-            )
-        } else {
-            let top = rect.y + pad_y + block.height + 8.0 * z;
-            let h = self.controls_height(index, inner, font);
-            // An input is a sensible width, not the whole row.
-            let width = if setting.sideways() {
-                inner.min(STACKED_CONTROL * z)
-            } else {
-                inner
+        let gap = (if self.compact_rows { GAP } else { COLUMN_GAP }) * z;
+        let text_w = beside.map_or(inner, |beside| (inner - beside - gap).max(60.0 * z));
+        let block = self.text_block(index, text_w, font);
+        if let Some(wide) = beside {
+            let height = pad_y * 2.0 + block.height.max(ctrl_h);
+            let x = rect.right() - right - wide;
+            return RowGeo {
+                pad_x,
+                top: rect.y + (height - block.height) * 0.5,
+                text_w,
+                control: Rect::new(x, rect.y + (height - ctrl_h) * 0.5, wide, ctrl_h),
+                block,
+                height,
             };
-            (
-                Rect::new(rect.x + pad_x, top, width, h),
-                pad_y * 2.0 + block.height + 8.0 * z + h,
-            )
-        };
+        }
+        let under = space::INNER * z;
+        let h = self.controls_height(index, inner, font);
+        let top = rect.y + pad_y;
         RowGeo {
             pad_x,
-            pad_y,
+            top,
             text_w,
-            control,
+            control: Rect::new(rect.x + pad_x, top + block.height + under, own.unwrap_or(inner).min(inner), h),
+            height: pad_y * 2.0 + block.height + under + h,
             block,
-            height: height + self.row_gap() * 0.5,
         }
+    }
+
+    pub(super) fn heading_px(&self) -> f32 {
+        self.body_px() * text::HEAD / text::NAME
+    }
+
+    /// The line of a section's name.
+    pub(super) fn heading_line(&self) -> f32 {
+        crate::look::parts::bold().line_height(self.heading_px()).ceil()
+    }
+
+    /// What the heading of a section says of its settings, `None` for a section that is only a panel of the program.
+    pub(super) fn section_says(&self, group: &str) -> Option<String> {
+        let own = || self.settings.iter().filter(|setting| setting.group == group);
+        let total = own().filter(|setting| !setting.buttons_only).count();
+        let changed = own().filter(|setting| self.modified.contains(&setting.key)).count();
+        (total > 0).then(|| resolved(&self.texts.section(changed, total)).into_owned())
     }
 
     /// How high an entry is with `row_w` to be in.
     fn entry_height(&self, entry: &Entry, font: &Font, row_w: f32) -> f32 {
         let z = self.zoom;
         match entry {
-            Entry::Heading(_) => 36.0 * z,
+            Entry::Heading(group) => {
+                let says = if self.section_says(group).is_some() { self.help_line(font) } else { 0.0 };
+                let over = if self.entries.first() == Some(entry) { OVER_FIRST } else { OVER_HEADING };
+                (over + space::INNER) * z + self.heading_line() + says
+            }
             Entry::Advanced(_) => 30.0 * z,
             Entry::Nothing => 96.0 * z,
-            Entry::Panel(i) => self.panel_height(*i, font, row_w),
+            Entry::Panel(i) => {
+                let [left, right] = self.edges(row_w);
+                self.panel_height(*i, font, (row_w - left - right).max(1.0))
+            }
             Entry::Row(i) => {
                 self.row_geo(*i, Rect::new(0.0, 0.0, row_w, 0.0), font)
                     .height
@@ -2664,6 +2767,7 @@ impl SettingsPage {
                 return;
             }
         }
+        let _time = SlowRender::scope("the settings", "measure");
         let mut tops = Vec::with_capacity(self.entries.len());
         let mut heights = Vec::with_capacity(self.entries.len());
         let mut row_at = HashMap::new();
@@ -2711,10 +2815,13 @@ impl SettingsPage {
             if y + h < top {
                 continue;
             }
-            out.push((
-                at,
-                Rect::new(frame.row_left, frame.rows.y + y - scroll, frame.row_w, h),
-            ));
+            let mut place = Rect::new(frame.row_left, frame.rows.y + y - scroll, frame.row_w, h);
+            if let Entry::Panel(_) = self.entries[at] {
+                let [left, right] = self.edges(frame.row_w);
+                place.x += left;
+                place.width = (place.width - left - right).max(1.0);
+            }
+            out.push((at, place));
         }
         out
     }
@@ -2749,6 +2856,10 @@ impl SettingsPage {
 }
 
 impl Widget for SettingsPage {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.node(bounds))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.use_theme(theme);
     }
@@ -2841,7 +2952,7 @@ impl Widget for SettingsPage {
                     ) && self.disabled_reason(&setting.key).is_none()
                 }),
                 Focus::Panel(at) => self.panels.get(*at).is_some_and(|slot| slot.content.accepts_text()),
-                Focus::None | Focus::Nav(_) | Focus::Part(..) => false,
+                Focus::None | Focus::Nav(_) | Focus::Part(..) | Focus::Around(_) => false,
             }
     }
 

@@ -92,6 +92,8 @@ pub enum Change {
     Server { edit: Box<WorkspaceEdit>, encoding: PositionEncodingKind },
     /// A file or folder gets another name or place, and what names it follows.
     Move { from: PathBuf, to: PathBuf },
+    /// A file with text goes away, if it still has this one.
+    Delete { path: PathBuf, before: String },
 }
 
 /// What came of a change.
@@ -100,6 +102,8 @@ pub struct Changed {
     pub files: Vec<PathBuf>,
     /// These also hold text that the person hasn't saved, so the change is only in the editor.
     pub not_saved: Vec<PathBuf>,
+    /// These were formatted, so their text isn't quite what the agent wrote.
+    pub formatted: Vec<PathBuf>,
 }
 
 /// Whoever has the project open. The tools ask from threads of their own and wait for the answer.
@@ -108,6 +112,14 @@ pub trait Project: Send + Sync {
 
     /// The text of a file as it is in the editor, or on the disk, with `\n` line endings.
     fn text(&self, path: &Path) -> Result<String, String>;
+
+    /// The agent was given the text of a file, so it knows what stands there now.
+    fn has_seen(&self, _path: &Path) {}
+
+    /// What others who work here at the same time have changed in a file since the agent has seen it. It is said once.
+    fn meanwhile(&self, _path: &Path) -> Option<String> {
+        None
+    }
 
     /// Files with text that isn't saved.
     fn unsaved(&self) -> Vec<PathBuf>;

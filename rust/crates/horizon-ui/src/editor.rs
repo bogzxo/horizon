@@ -3,17 +3,22 @@ mod completion;
 pub use blocks::{BlankRows, BlockSpace};
 mod annotations;
 mod gutter;
+mod heads;
 mod pulse;
 mod swatches;
 mod text_drag;
+mod peek;
 mod rooms;
 mod scroll_bars;
 mod scrub;
+pub use peek::{PeekAnswer, PeekPart, PeekPlace, PeekView};
 pub use rooms::{ROOM_MAX_SHARE, ROOM_OWNER};
 pub use scrub::{SCRUB_PUBLISHES_PER_SECOND, ScrubbedNumber};
 pub use annotations::{AgentHint, JumpMarker};
 pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
+pub use heads::LineHead;
 pub use horizon_syntax::HidlSwatch;
+pub use swatches::SwatchPick;
 use pulse::MatchPulse;
 mod caret;
 mod clipboard;
@@ -55,7 +60,9 @@ use horizon_syntax::{
 use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
+use crate::look::parts;
 use crate::scratch::{Digits, Scratch};
 use crate::{Cursor, EventCtx, Paint, Widget};
 
@@ -183,6 +190,8 @@ struct KeptPlace {
 }
 
 /// The range the wheel zooms the text of an editor within.
+/// How high a row of code is by itself, taken times the size of its text.
+pub const LINE_SPACING: f32 = 1.5;
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -201,6 +210,7 @@ pub struct CodeEditor {
     blocks: RefCell<blocks::Blocks>,
     annotations: annotations::Annotations,
     gutter: gutter::Gutter,
+    heads: heads::Heads,
     swatches: swatches::Swatches,
     room: rooms::Room,
     scrub: scrub::Scrub,
@@ -229,6 +239,8 @@ pub struct CodeEditor {
     /// once and not also as Rust.
     syntax: OnceCell<Syntax>,
     font_px: f32,
+    /// How high a row is, taken times the size of the text.
+    line_spacing: f32,
     /// The size the wheel zoomed to that the host has not taken.
     zoomed_font_px: Option<f32>,
     /// What a swipe has zoomed of the next pixel of font size.
@@ -512,6 +524,7 @@ impl CodeEditor {
             blocks: Default::default(),
             annotations: Default::default(),
             gutter: Default::default(),
+            heads: Default::default(),
             swatches: Default::default(),
             room: Default::default(),
             scrub: Default::default(),
@@ -543,6 +556,7 @@ impl CodeEditor {
             background_opacity: 0.16,
             syntax_error: RefCell::new(None),
             font_px: 14.0,
+            line_spacing: LINE_SPACING,
             zoomed_font_px: None,
             zoom_pixels: 0.0,
             scroll: Default::default(),
@@ -628,6 +642,7 @@ impl CodeEditor {
         let blocks = self.blocks.borrow().clone();
         let annotations = self.annotations.clone();
         let gutter = self.gutter.clone();
+        let heads = self.heads.clone();
         let doc = self.doc.clone();
         let (font, read_only, numbers, highlight, check, bg) = (
             self.font_px,
@@ -642,6 +657,7 @@ impl CodeEditor {
             e.blocks.replace(blocks);
             e.annotations = annotations;
             e.gutter = gutter;
+            e.heads = heads;
             e.doc = doc;
             e.font_px = font;
             e.read_only = read_only;
@@ -666,6 +682,24 @@ impl CodeEditor {
         let y = self.scroll.get().y;
         self.scroll_ease_y.set_offset(y, y);
         self.font_px = px;
+    }
+
+    #[must_use]
+    pub fn line_spacing(&self) -> f32 {
+        self.line_spacing
+    }
+
+    /// How high a row is, taken times the size of the text, from 1 to 3 and [`LINE_SPACING`] by itself. It is never lower than
+    /// the letters are. The view stays where it is, as with [`Self::set_font_size`].
+    pub fn set_line_spacing(&mut self, spacing: f32) {
+        let spacing = if spacing.is_finite() { spacing.clamp(1.0, 3.0) } else { LINE_SPACING };
+        if spacing == self.line_spacing {
+            return;
+        }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.line_spacing = spacing;
     }
 
     /// The next paint puts the text back to where it is in the view now, whatever comes in above it.
@@ -1742,7 +1776,7 @@ impl CodeEditor {
 
     /// The pitch of a row of text, what anything that lines up with the editor's rows has to use.
     pub fn effective_line_height(&self, font: &Font) -> f32 {
-        (self.font_px * 1.5)
+        (self.font_px * self.line_spacing)
             .round()
             .max(font.line_height(self.font_px).ceil())
     }
@@ -1840,6 +1874,10 @@ impl CodeEditor {
     pub fn sticky_lines(&self, first: usize) -> Vec<usize> {
         if !self.sticky_scroll || first == 0 {
             return Vec::new();
+        }
+        if self.has_heads() {
+            // Which file it is counts, and the scopes of an excerpt began before it.
+            return self.head_above(first).into_iter().collect();
         }
         self.ensure_syntax_folds();
         let mut headers = Vec::new();
@@ -3156,6 +3194,20 @@ impl CodeEditor {
 }
 
 impl Widget for CodeEditor {
+    /// The line of the caret, and which one that is. The text can be long, so it isn't all in here.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        const LONG: usize = 500;
+        let line = self.caret_position().line;
+        let shown: String = self.doc.line_at(line).chars().take(LONG).collect();
+        let role = if self.read_only { Role::Document } else { Role::MultilineTextInput };
+        let node = AccessNode::new(role, "", bounds);
+        Some(node.with_value(shown).placed(line, self.doc.line_count()))
+    }
+
+    fn keep_drag(&mut self) {
+        self.end_drag();
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         if !self.services.completions().is_empty() {
             self.editor_font(font);
@@ -3332,7 +3384,7 @@ impl Widget for CodeEditor {
             return Some(Cursor::Pointer);
         }
         if let Some((_, font)) = self.painted()
-            && self.gutter_cursor(bounds, &font, point)
+            && (self.head_name_at(bounds, &font, point).is_some() || self.gutter_cursor(bounds, &font, point))
         {
             return Some(Cursor::Pointer);
         }
@@ -3436,8 +3488,8 @@ impl Widget for CodeEditor {
         let telling = self
             .services
             .starts_to_tell(self.doc.version(), self.doc.caret().line);
-        ctx.canvas
-            .fill_rect(whole, self.background.unwrap_or(theme.window()));
+        let paper = self.background.unwrap_or(theme.window());
+        ctx.canvas.fill_rect(whole, paper);
         if let Some(ref img) = self.background_image
             && self.background_opacity > 0.001
         {
@@ -3464,9 +3516,6 @@ impl Widget for CodeEditor {
         }
         if !self.in_a_field {
             ctx.canvas.stroke_rect(whole, 0.0, 1.0, theme.line());
-        }
-        if bounds.y > whole.y {
-            ctx.canvas.fill_rect(Rect::new(whole.x, whole.y, gutter_w, bounds.y - whole.y), theme.panel());
         }
 
         let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
@@ -3513,10 +3562,6 @@ impl Widget for CodeEditor {
         let mut new_lens_hits: Vec<LensHitRect> = Vec::new();
 
         ctx.canvas.clipped(bounds, |canvas| {
-            // Full-height gutter background fill so short files never stop half-way down.
-            if gutter_w > 0.0 {
-                canvas.fill_rect(Rect::new(bounds.x, bounds.y, gutter_w, bounds.height), theme.panel());
-            }
             paint_rulers(
                 canvas,
                 &self.rulers,
@@ -3532,8 +3577,6 @@ impl Widget for CodeEditor {
                 let di = first_row + idx;
                 let y = bounds.y - scroll.y + di as f32 * row_h;
                 let line = vrow.line;
-
-                canvas.fill_rect(Rect::new(bounds.x, y, gutter_w, row_h), theme.panel());
 
                 if vrow.block.is_some() {
                     continue;
@@ -3576,6 +3619,15 @@ impl Widget for CodeEditor {
                     continue;
                 }
 
+                if let Some(head) = self.head_at(line) {
+                    let area = Rect::new(bounds.x, y, text_viewport.right() - bounds.x, row_h);
+                    self.paint_line_head(canvas, theme, area, origin_x, head);
+                    if self.doc.has_selection() && (sel_start.line..=sel_end.line).contains(&line) {
+                        canvas.fill_rect(area, theme.selection);
+                    }
+                    continue;
+                }
+
                 let has_error_diag = error_line == Some(line + 1)
                     || self.services.diagnostics().iter().any(|d| {
                         d.severity == horizon_tooling::DiagnosticSeverity::Error
@@ -3585,7 +3637,7 @@ impl Widget for CodeEditor {
                 let told = self.problem_text && error_line != Some(line + 1);
                 if line == caret.line && !self.in_a_field && (!has_error_diag || told) {
                     canvas.fill_rect(
-                        Rect::new(origin_x, y, text_viewport.width, row_h),
+                        Rect::new(bounds.x, y, gutter_w + text_viewport.width, row_h),
                         theme.ink().with_alpha(0.035),
                     );
                 }
@@ -3607,8 +3659,11 @@ impl Widget for CodeEditor {
                         theme.danger.with_alpha(0.95),
                     );
                 }
-                if let Some(color) = self.line_highlight_color(line) {
-                    canvas.fill_rect(Rect::new(origin_x, y, text_viewport.width, row_h), color);
+                let highlight = self.line_highlight(line);
+                if let Some(run) = highlight {
+                    let from = if run.number.is_some() { bounds.x } else { origin_x };
+                    let area = Rect::new(from, y, origin_x + text_viewport.width - from, row_h);
+                    canvas.fill_rect(area, run.color);
                 }
 
                 if self.line_numbers {
@@ -3659,10 +3714,10 @@ impl Widget for CodeEditor {
                     let gpx = self.gutter_px();
                     let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
                     let right = bounds.x + lanes.number_right;
-                    let ink = if line == caret.line {
-                        theme.ink()
-                    } else {
-                        theme.quiet()
+                    let ink = match highlight.and_then(|run| run.number) {
+                        Some(ink) => ink,
+                        None if line == caret.line => theme.ink(),
+                        None => theme.quiet(),
                     };
                     let mut number = |slot: u64, value: usize, right: f32| {
                         let digits = Digits::of(value);
@@ -3686,8 +3741,8 @@ impl Widget for CodeEditor {
                         if new > 0 {
                             number(0, new, right);
                         }
-                    } else {
-                        number(0, line + 1, right);
+                    } else if let Some(own) = self.number_of(line) {
+                        number(0, own, right);
                     }
                     // Whoever folds without letting the user fold shows it in a way of its own.
                     let is_collapsed = self.folding && self.is_collapsed_start(line);
@@ -4080,7 +4135,6 @@ impl Widget for CodeEditor {
                         end_x = self.paint_inline_hints(c, font, theme, line, end_x, y, row_h);
                         self.paint_line_values(
                             c,
-                            font,
                             theme,
                             line,
                             end_x,
@@ -4270,12 +4324,17 @@ impl Widget for CodeEditor {
         if let Some(rows) = vrows.get(top_rows..) {
             let headers = self.sticky_above(rows.iter().map(|row| row.line));
             ctx.canvas.clipped(bounds, |c| {
+                let band = Rect::new(bounds.x, bounds.y, text_clip_right - bounds.x, headers.len() as f32 * row_h);
+                if !headers.is_empty() {
+                    c.fill_rect(band, paper.with_alpha(1.0));
+                    parts::rule(c, theme, band.x, band.bottom(), band.width);
+                }
                 for (i, line) in headers.into_iter().enumerate() {
                     let y = bounds.y + i as f32 * row_h;
-                    c.fill_rect(
-                        Rect::new(bounds.x, y, text_clip_right - bounds.x, row_h),
-                        theme.panel(),
-                    );
+                    if let Some(head) = self.head_at(line) {
+                        self.paint_line_head(c, theme, Rect::new(band.x, y, band.width, row_h), origin_x, head);
+                        continue;
+                    }
                     if self.line_numbers {
                         // Below the numbers of the other lines.
                         let digits = Digits::of(line + 1);
@@ -4989,6 +5048,12 @@ impl CodeEditor {
                             }
                         }
 
+                        let is_plain = p.button == MouseButton::Left && event.modifiers == horizon_input::Modifiers::default();
+                        if is_plain && self.press_head(bounds, font, p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
                         let h = self.effective_line_height(font);
                         if let Some(&line) = self
                             .headers_on_top(bounds, font)
@@ -5048,7 +5113,8 @@ impl CodeEditor {
 
                         let dt_click = event.time - self.last_click_time;
                         let moved = (p.position - self.last_click_pos).length();
-                        if (0.0..0.4).contains(&dt_click) && moved < 6.0 {
+                        // A click that leads somewhere does so also right after another one, it chooses no word.
+                        if (0.0..0.4).contains(&dt_click) && moved < 6.0 && !leads {
                             self.click_count = (self.click_count % 3) + 1;
                         } else {
                             self.click_count = 1;

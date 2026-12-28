@@ -175,8 +175,7 @@ fn native_shell_reports_last_output_and_exit() {
         command: command.into(),
         args: args.into_iter().map(String::from).collect(),
         ..Default::default()
-    })
-    .unwrap();
+    });
     let start = Instant::now();
     let mut ctx = context();
     while w.ended_with().is_none() && start.elapsed() < Duration::from_secs(10) {

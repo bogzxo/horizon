@@ -182,7 +182,8 @@ fn keyed_page() -> SettingsPage {
             SettingKind::Choice,
             "What the bell does",
         )
-        .choices(["none", "visual", "audible"]),
+        // Four of them, since up to three short ones stand beside each other and open no list.
+        .choices(["none", "visual", "audible", "both"]),
         setting(
             "chord",
             "Terminal · Input",

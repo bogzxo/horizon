@@ -33,10 +33,15 @@ pub struct Said {
     pub is_secret: bool,
 }
 
-/// The part that shows this text.
-fn shows<'a>(part: &'a TreePart, text: &str) -> Option<&'a TreePart> {
-    let is_it = ["text", "label", "title"].iter().any(|name| matches!(part.property(name), Some(Value::String(shown)) if shown.trim() == text));
-    if is_it { Some(part) } else { part.children.iter().find_map(|child| shows(child, text)) }
+impl TreePart {
+    /// The words that somebody sees on it.
+    pub fn shown(&self) -> impl Iterator<Item = &str> {
+        let words = ["text", "label", "title", "placeholder"].into_iter().filter_map(|name| match self.property(name) {
+            Some(Value::String(words)) => Some(words.trim()),
+            _ => None,
+        });
+        words.filter(|words| !words.is_empty())
+    }
 }
 
 impl LayoutView {
@@ -75,12 +80,45 @@ impl LayoutView {
         self.names.iter().find(|(own, _)| own == name).map(|(_, id)| *id)
     }
 
-    /// The part with this name, or the first one that shows this text.
+    /// All parts, those around others first.
+    pub fn parts(&self) -> Vec<&TreePart> {
+        fn add<'a>(part: &'a TreePart, all: &mut Vec<&'a TreePart>) {
+            all.push(part);
+            part.children.iter().for_each(|child| add(child, all));
+        }
+        let mut all = Vec::new();
+        add(&self.tree.root, &mut all);
+        all
+    }
+
+    /// The part with this name, or the first one that shows this text. `remove#2` is the second of those, for the lines of
+    /// a list.
     pub fn find(&self, says: &str) -> Option<WidgetId> {
-        self.get(says).or_else(|| {
-            let at = shows(&self.tree.root, says)?.at;
-            self.places.iter().find(|(place, _)| *place == at).map(|(_, widget)| *widget)
-        })
+        let counted = || {
+            let (says, number) = says.rsplit_once('#')?;
+            self.meant(says).get(number.parse::<usize>().ok()?.checked_sub(1)?).copied()
+        };
+        self.meant(says).first().copied().or_else(counted)
+    }
+
+    /// The widgets with this name, or else those that show this text, in the order of the parts. Those around others come
+    /// first.
+    fn meant(&self, says: &str) -> Vec<WidgetId> {
+        fn add<'a>(part: &'a TreePart, above: &str, all: &mut Vec<(&'a TreePart, String)>) {
+            let path = format!("{above}/{}", part.key);
+            let at = all.len();
+            all.push((part, String::new()));
+            part.children.iter().for_each(|child| add(child, &path, all));
+            all[at].1 = path;
+        }
+        let mut all = Vec::new();
+        add(&self.tree.root, "", &mut all);
+        let of = |is_it: &dyn Fn(&TreePart) -> bool| -> Vec<WidgetId> {
+            let parts = all.iter().filter(|(part, _)| is_it(part));
+            parts.filter_map(|(_, path)| self.widgets.get(place_of(self.handles.get(path)?)?).copied()).collect()
+        };
+        let named = of(&|part| part.name.as_deref() == Some(says));
+        if named.is_empty() { of(&|part| part.shown().any(|words| words.eq_ignore_ascii_case(says))) } else { named }
     }
 
     /// What an action of a widget means to the game: nothing if the layout doesn't say anything of it.

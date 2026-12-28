@@ -1,7 +1,7 @@
 use super::{GalleryScene, Rng};
 use horizon::input::Phase;
 #[cfg(not(target_arch = "wasm32"))]
-use horizon::terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
+use horizon::terminal::host::TerminalProcessConfig;
 #[cfg(target_arch = "wasm32")]
 use horizon::terminal::program::{LineHost, LineProgram, LineWriter};
 use horizon::ui::terminal_widget::TerminalWidget;
@@ -23,7 +23,7 @@ use horizon::{
     },
 };
 
-fn caption(f: &mut Frame, line: &str) {
+pub fn caption(f: &mut Frame, line: &str) {
     let _ = f
         .ui_canvas
         .text(&Font::ui(), line, vec2(26., 86.), 18., Color::WHITE);
@@ -587,7 +587,7 @@ impl Panel {
             self.ui
                 .get_mut::<ArtPicker>(self.art)
                 .unwrap()
-                .set_entries(Vec::new());
+                .set_cards(Vec::new());
             self.status = format!("Skin load failed: {e}");
         }
     }
@@ -611,7 +611,7 @@ impl Panel {
         self.ui
             .get_mut::<ArtPicker>(self.art)
             .unwrap()
-            .set_entries(entries);
+            .set_cards(entries);
         skin.apply(&mut self.ui);
         self.status = format!("{pack} / {theme}   {count} previews   S skin   T theme");
         if self.drifters.is_empty() || self.pack == 0 {
@@ -931,17 +931,11 @@ impl Shell {
             } else {
                 std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
             };
-            term.set_shell_command("", &command);
-            match PtyTerminalProcess::spawn(TerminalProcessConfig {
+            term.spawn_process(TerminalProcessConfig {
                 command: command.clone(),
                 ..Default::default()
-            }) {
-                Ok(p) => {
-                    term.attach_process(p);
-                    command
-                }
-                Err(e) => format!("{command}: {e}"),
-            }
+            });
+            command
         };
         let id = ui.add(term);
         ui.set_focus(Some(id));

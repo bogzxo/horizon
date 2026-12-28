@@ -12,7 +12,7 @@ use horizon_layout::{Direction, Fill, Layout, Style};
 use crate::choices::{Column, Dropdown, ListBox, Table};
 use crate::compositor::{UiFit, UiModule};
 use crate::containers::Group;
-use crate::controls::{Button, Label, NumericBox, ProgressBar, Slider, Spacer, TextBox, Toggle};
+use crate::controls::{Breadcrumbs, Button, Label, NumericBox, ProgressBar, Slider, Spacer, TextBox, Toggle};
 use crate::design::DrawingPanel;
 use crate::dialogs::ColorPicker;
 use crate::forms::FormPanel;
@@ -59,7 +59,7 @@ pub use scripted::{
     ScriptedLayout, SharedOwner, read,
 };
 pub use view::{LayoutView, Said};
-pub use widgets::{Breadcrumbs, Ink as LayoutInk, RegionImage, Styled as LayoutStyled};
+pub use widgets::{Ink as LayoutInk, RegionImage, Styled as LayoutStyled};
 
 const MAX_INCLUDE_DEPTH: usize = 32;
 

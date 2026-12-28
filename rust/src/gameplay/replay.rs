@@ -231,6 +231,11 @@ impl GameplayHost {
         self.ring_mut().note_arrivals(world);
         self.note_end(world);
         let input = self.last_input().clone();
+        if self.fault().is_some() {
+            // A machine whose last call has failed can't be kept. What failed is known here, and is there again afterwards.
+            self.vm_mut().forget_fault();
+            self.vm_mut().finish_tick()?;
+        }
         let saved = self.capture(world)?;
         let sources = self.sources().to_vec();
         let newest = self.newest();

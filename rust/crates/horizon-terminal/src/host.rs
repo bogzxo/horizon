@@ -323,150 +323,81 @@ fn search_path(
     std::env::join_paths(folders.collect::<Vec<_>>()).ok()
 }
 
+/// The code that a program ends with that couldn't be started, as shells say it of a command they don't find.
+pub const NOT_STARTED: i32 = 127;
+
+/// What there is of a process once its thread has started it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Started {
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// The size that the pane has got since, which may be while the program still starts.
+    size: Option<portable_pty::PtySize>,
+}
+
 /// Native PTY-backed terminal process. Spawn is explicit; no shell is launched by this module.
+///
+/// A thread of its own opens the pty and starts the program, because Windows can take seconds for that on a busy PC.
+/// What is typed until then arrives when the program is there.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PtyTerminalProcess {
     bridge: InMemoryTerminalBridge,
     writer: Mutex<mpsc::Sender<Vec<u8>>>,
-    master: Arc<Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
-    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    started: Arc<Mutex<Started>>,
     shutdown: Arc<AtomicBool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PtyTerminalProcess {
-    pub fn spawn(config: TerminalProcessConfig) -> std::io::Result<Self> {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: config.rows.max(1),
-                cols: config.cols.max(2),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    /// Starts a program, and returns at once. One that can't be started says why on the screen and as a
+    /// [`TerminalEvent::Error`], and ends with [`NOT_STARTED`].
+    pub fn spawn(config: TerminalProcessConfig) -> Self {
+        Self::spawn_by(move |_| Ok(config))
+    }
 
-        let mut cmd = CommandBuilder::new(&config.command);
-        cmd.args(&config.args);
-        if let Some(cwd) = &config.cwd {
-            cmd.cwd(cwd);
-        }
-        let own = std::env::var_os("PATH");
-        let program = std::env::current_exe().ok();
-        if let Some(path) = search_path(
-            own.as_deref(),
-            cmd.get_env("PATH"),
-            program.as_deref().and_then(Path::parent),
-        ) {
-            cmd.env("PATH", path);
-        }
-        for (k, v) in &config.env {
-            match v {
-                Some(v) => cmd.env(k, v),
-                None => cmd.env_remove(k),
-            }
-        }
-
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
-        drop(pair.slave);
-
+    /// Starts the program that `make` names, which is asked on the thread of the process. So it may look for programs and
+    /// write files, and it can say an error to the bridge that doesn't keep the program from starting.
+    pub fn spawn_by(
+        make: impl FnOnce(&InMemoryTerminalBridge) -> std::io::Result<TerminalProcessConfig>
+        + Send
+        + 'static,
+    ) -> Self {
         let bridge = InMemoryTerminalBridge::new(4096, 256);
         let shutdown = Arc::new(AtomicBool::new(false));
-        let reading = Arc::new(Reading::default());
-        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
-        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
-        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
-        let bridge_for_reader = bridge.clone();
-        let shutdown_for_reader = Arc::clone(&shutdown);
-        let reading_for_reader = Arc::clone(&reading);
-        let answers = cfg!(windows).then(|| (writer_tx.clone(), config.cursor));
+        let started = Arc::new(Mutex::new(Started::default()));
+        let (writer, typed) = mpsc::channel();
+        let process = Self {
+            bridge: bridge.clone(),
+            writer: Mutex::new(writer.clone()),
+            started: Arc::clone(&started),
+            shutdown: Arc::clone(&shutdown),
+        };
         thread::spawn(move || {
-            let reader = FirstQuestions { reader, answers, read: 0 };
-            read_loop(
-                reader,
-                bridge_for_reader,
-                shutdown_for_reader,
-                reading_for_reader,
-            );
-        });
-
-        let bridge_for_writer = bridge.clone();
-        let mut writer = writer;
-        let writer_shutdown = Arc::clone(&shutdown);
-        thread::spawn(move || {
-            while !writer_shutdown.load(Ordering::Acquire) {
-                let chunk = match writer_rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(bytes) => bytes,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                if let Err(error) = writer.write_all(&chunk).and_then(|()| writer.flush()) {
-                    bridge_for_writer.push_event(TerminalEvent::Error(format!("input: {error}")));
-                    break;
+            let running = make(&bridge).and_then(|config| {
+                // It was let go before it was there.
+                if shutdown.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                let command = config.command.clone();
+                let running = start(config, &bridge, &started, &shutdown, writer, typed);
+                running.map(Some).map_err(|error| {
+                    std::io::Error::new(error.kind(), format!("{command} can't be started, {error}"))
+                })
+            });
+            match running {
+                Ok(Some(reading)) => wait_for_exit(&bridge, &started, &shutdown, &reading),
+                Ok(None) => {}
+                Err(error) => {
+                    if !shutdown.swap(true, Ordering::AcqRel) {
+                        bridge.push_output(format!("\x1b[31m{error}\x1b[0m\r\n").into_bytes());
+                        bridge.push_event(TerminalEvent::Error(error.to_string()));
+                        bridge.push_event(TerminalEvent::Exit(Some(NOT_STARTED)));
+                    }
                 }
             }
         });
-
-        let child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>> =
-            Arc::new(Mutex::new(child));
-        let child_for_wait = Arc::clone(&child);
-        let bridge_for_wait = bridge.clone();
-        let shutdown_for_wait = Arc::clone(&shutdown);
-        let reading_for_wait = Arc::clone(&reading);
-        thread::spawn(move || {
-            // wait for exit
-            let status = loop {
-                // Keep reaping even after the UI requested shutdown. Never wait on the UI thread.
-                let mut c = match child_for_wait.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                match c.try_wait() {
-                    Ok(Some(status)) => break status.exit_code() as i32,
-                    Ok(None) => {
-                        drop(c);
-                        thread::sleep(std::time::Duration::from_millis(20));
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                        if !shutdown_for_wait.swap(true, Ordering::AcqRel) {
-                            bridge_for_wait.push_event(TerminalEvent::Error(format!("wait: {e}")));
-                            bridge_for_wait.push_event(TerminalEvent::Exit(None));
-                        }
-                        return;
-                    }
-                }
-            };
-            // The program's last words are still on their way through the pty: the exit is said once
-            // they are read, so the pane has everything it wrote on the screen when it is told it ended
-            reading_for_wait.settle(&shutdown_for_wait);
-            if !shutdown_for_wait.swap(true, Ordering::AcqRel) {
-                bridge_for_wait.push_event(TerminalEvent::Exit(Some(status)));
-            }
-        });
-
-        Ok(Self {
-            bridge,
-            writer: Mutex::new(writer_tx),
-            master: Arc::new(Mutex::new(pair.master)),
-            child,
-            shutdown,
-        })
+        process
     }
 
     #[must_use]
@@ -475,24 +406,14 @@ impl PtyTerminalProcess {
     }
 
     pub fn poll(&self) -> std::io::Result<()> {
-        // Forward bridge input/resizes to PTY.
+        // What was typed goes before a new size, as Git Bash often loses the first key that comes after one.
         let input = self.bridge.drain_input();
         // Keys pressed in the window of a program that has ended have nowhere to go, which is no fault.
         if !input.is_empty() && self.is_running() {
             self.send_input(&input)?;
         }
         for (cols, rows) in self.bridge.drain_resizes() {
-            let m = self
-                .master
-                .lock()
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "master lock"))?;
-            m.resize(portable_pty::PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            self.resize(cols, rows)?;
         }
         if self.bridge.is_closed() {
             self.shutdown();
@@ -530,25 +451,25 @@ impl PtyTerminalProcess {
         self.send_input(payload.as_bytes())
     }
 
+    /// The size of the pane in cells. One that comes while the program starts is kept for it.
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
-        let m = self
-            .master
-            .lock()
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "master lock"))?;
-        m.resize(portable_pty::PtySize {
-            rows: rows.max(1),
-            cols: cols.max(2),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+        let mut started = self.started.lock().map_err(|_| other("master lock"))?;
+        let size = cells(cols, rows);
+        started.size = Some(size);
+        match &started.master {
+            Some(master) => master.resize(size).map_err(other),
+            None => Ok(()),
+        }
     }
 
     pub fn shutdown(&self) {
         if self.shutdown.swap(true, Ordering::Relaxed) {
             return;
         }
-        if let Ok(mut child) = self.child.lock() {
+        // The thread that is starting it sees afterwards that it isn't wanted any more.
+        if let Ok(mut started) = self.started.lock()
+            && let Some(child) = &mut started.child
+        {
             let _ = child.kill();
         }
         self.bridge.push_event(TerminalEvent::Exit(None));
@@ -557,6 +478,144 @@ impl PtyTerminalProcess {
     #[must_use]
     pub fn is_running(&self) -> bool {
         !self.shutdown.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn other(error: impl ToString) -> std::io::Error {
+    std::io::Error::other(error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cells(cols: u16, rows: u16) -> portable_pty::PtySize {
+    portable_pty::PtySize {
+        rows: rows.max(1),
+        cols: cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+/// Opens the pty, starts the program in it and the threads that read and write.
+#[cfg(not(target_arch = "wasm32"))]
+fn start(
+    config: TerminalProcessConfig,
+    bridge: &InMemoryTerminalBridge,
+    started: &Mutex<Started>,
+    shutdown: &Arc<AtomicBool>,
+    writer_tx: mpsc::Sender<Vec<u8>>,
+    typed: mpsc::Receiver<Vec<u8>>,
+) -> std::io::Result<Arc<Reading>> {
+    use portable_pty::{CommandBuilder, native_pty_system};
+    let wanted = started.lock().map_err(|_| other("master lock"))?.size;
+    let size = wanted.unwrap_or_else(|| cells(config.cols, config.rows));
+    let pair = native_pty_system().openpty(size).map_err(other)?;
+
+    let mut cmd = CommandBuilder::new(&config.command);
+    cmd.args(&config.args);
+    if let Some(cwd) = &config.cwd {
+        cmd.cwd(cwd);
+    }
+    let own = std::env::var_os("PATH");
+    let program = std::env::current_exe().ok();
+    if let Some(path) = search_path(
+        own.as_deref(),
+        cmd.get_env("PATH"),
+        program.as_deref().and_then(Path::parent),
+    ) {
+        cmd.env("PATH", path);
+    }
+    for (k, v) in &config.env {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        }
+    }
+
+    let reader = pair.master.try_clone_reader().map_err(other)?;
+    let mut writer = pair.master.take_writer().map_err(other)?;
+    let child = pair.slave.spawn_command(cmd).map_err(other)?;
+    drop(pair.slave);
+
+    {
+        let mut started = started.lock().map_err(|_| other("master lock"))?;
+        // The pane may have got another size meanwhile, or be gone.
+        if let Some(now) = started.size.filter(|now| *now != size) {
+            let _ = pair.master.resize(now);
+        }
+        let child = started.child.insert(child);
+        if shutdown.load(Ordering::Acquire) {
+            let _ = child.kill();
+        }
+        started.master = Some(pair.master);
+    }
+
+    let reading = Arc::new(Reading::default());
+    let answers = cfg!(windows).then_some((writer_tx, config.cursor));
+    let (to, over, read) = (bridge.clone(), Arc::clone(shutdown), Arc::clone(&reading));
+    thread::spawn(move || {
+        let reader = FirstQuestions { reader, answers, read: 0 };
+        read_loop(reader, to, over, read);
+    });
+
+    // What is typed goes to the pty from a thread of its own: a program that isn't reading its
+    // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
+    let (to, over) = (bridge.clone(), Arc::clone(shutdown));
+    thread::spawn(move || {
+        while !over.load(Ordering::Acquire) {
+            let chunk = match typed.recv_timeout(Duration::from_millis(100)) {
+                Ok(bytes) => bytes,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            if let Err(error) = writer.write_all(&chunk).and_then(|()| writer.flush()) {
+                to.push_event(TerminalEvent::Error(format!("input: {error}")));
+                break;
+            }
+        }
+    });
+    Ok(reading)
+}
+
+/// Waits for the end of the program and says it.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_exit(
+    bridge: &InMemoryTerminalBridge,
+    started: &Mutex<Started>,
+    shutdown: &AtomicBool,
+    reading: &Reading,
+) {
+    let status = loop {
+        // Keep reaping even after the UI requested shutdown. Never wait on the UI thread.
+        let Ok(mut started) = started.lock() else {
+            return;
+        };
+        let Some(child) = &mut started.child else {
+            return;
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => break status.exit_code() as i32,
+            Ok(None) => {
+                drop(started);
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if !shutdown.swap(true, Ordering::AcqRel) {
+                    bridge.push_event(TerminalEvent::Error(format!("wait: {e}")));
+                    bridge.push_event(TerminalEvent::Exit(None));
+                }
+                return;
+            }
+        }
+    };
+    // The program's last words are still on their way through the pty: the exit is said once
+    // they are read, so the pane has everything it wrote on the screen when it is told it ended
+    reading.settle(shutdown);
+    if !shutdown.swap(true, Ordering::AcqRel) {
+        bridge.push_event(TerminalEvent::Exit(Some(status)));
     }
 }
 
@@ -607,6 +666,10 @@ impl Drop for PtyTerminalProcess {
     /// leave its shell running.
     fn drop(&mut self) {
         self.shutdown();
+        // Windows closes a console only when all that is attached to it has gone, which can take seconds.
+        if let Some(master) = self.started.lock().ok().and_then(|mut started| started.master.take()) {
+            thread::spawn(move || drop(master));
+        }
     }
 }
 
@@ -777,8 +840,7 @@ mod tests {
                 // What is typed fits into one line beside the longest folder.
                 cols: 200,
                 ..Default::default()
-            })
-            .expect("a shell");
+            });
             Self {
                 process,
                 screen: crate::Terminal::new(200, 24),
@@ -863,13 +925,87 @@ mod tests {
             command: shell.to_owned(),
             args: vec![switch.to_owned(), line],
             ..Default::default()
-        })
-        .expect("a shell");
-        let (mut said, end) = (Vec::new(), Instant::now() + Duration::from_secs(20));
-        while !String::from_utf8_lossy(&said).contains("it is there") {
+        });
+        says(&process, "it is there");
+    }
+
+    /// Waits until the program has written that.
+    fn says(process: &PtyTerminalProcess, wanted: &str) {
+        let (mut said, end) = (Vec::new(), Instant::now() + Duration::from_secs(40));
+        while !String::from_utf8_lossy(&said).contains(wanted) {
             assert!(Instant::now() < end, "{}", String::from_utf8_lossy(&said));
             said.extend(process.bridge().drain_output().concat());
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// A shell that says how wide its window is and then waits, once `may_start` has let it.
+    fn held_back(may_start: mpsc::Receiver<()>) -> PtyTerminalProcess {
+        let (shell, arguments): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd.exe", &["/D", "/Q", "/K", "mode con"])
+        } else {
+            ("/bin/sh", &["-c", "stty size; exec /bin/sh"])
+        };
+        let config = TerminalProcessConfig {
+            command: shell.to_owned(),
+            args: arguments.iter().map(|&argument| argument.to_owned()).collect(),
+            ..Default::default()
+        };
+        PtyTerminalProcess::spawn_by(move |_| {
+            may_start.recv().map_err(other)?;
+            Ok(config)
+        })
+    }
+
+    #[test]
+    fn nobody_waits_for_a_program_to_start_and_nothing_typed_meanwhile_is_lost() {
+        let (go, may_start) = mpsc::channel();
+        // This returns although nothing has been started.
+        let process = held_back(may_start);
+        assert!(process.is_running());
+        let echo = if cfg!(windows) { "echo ty^ped\r" } else { "echo ty''ped\r" };
+        process.send_input(echo.as_bytes()).expect("it is kept");
+        let mut pane = process.bridge();
+        pane.resize(173, 24).expect("a pane");
+        process.poll().expect("it is kept");
+        assert_eq!(process.bridge().output_pending(), 0);
+        go.send(()).expect("the thread waits");
+        says(&process, "173");
+        says(&process, "typed");
+    }
+
+    #[test]
+    fn a_program_that_is_let_go_while_it_starts_does_not_run_on() {
+        let (go, may_start) = mpsc::channel();
+        let process = held_back(may_start);
+        let started = Arc::clone(&process.started);
+        drop(process);
+        go.send(()).expect("the thread waits");
+        let end = Instant::now() + Duration::from_secs(40);
+        while Arc::strong_count(&started) > 1 {
+            assert!(Instant::now() < end, "its thread still waits for it");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(started.lock().expect("nobody has it").child.is_none(), "it wasn't even started");
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_says_so_on_the_screen_and_ends() {
+        let process = PtyTerminalProcess::spawn(TerminalProcessConfig {
+            command: "no-such-program".to_owned(),
+            ..Default::default()
+        });
+        says(&process, "no-such-program can't be started");
+        let (mut events, end) = (Vec::new(), Instant::now() + Duration::from_secs(40));
+        while events.len() < 2 {
+            assert!(Instant::now() < end, "{events:?}");
+            events.extend(process.bridge().drain_events());
+            thread::sleep(Duration::from_millis(5));
+        }
+        let [TerminalEvent::Error(error), TerminalEvent::Exit(Some(NOT_STARTED))] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(error.starts_with("no-such-program can't be started, "), "{error}");
+        assert!(!process.is_running());
     }
 }

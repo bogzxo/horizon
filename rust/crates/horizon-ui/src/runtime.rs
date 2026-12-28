@@ -19,14 +19,16 @@
 //! with [`Widget::clips_children`], scroll them with [`Widget::child_offset`] and put room round them with
 //! [`Widget::child_insets`]; [`Widget::set_content_size`] tells a scrolling widget how large its content is.
 
+use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
-use crate::menus::ContextPopup;
+use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
 use crate::panels::{WindowPanel, window_action};
 use crate::skin::renderer::{SkinRenderer, SkinState};
 use crate::skin::{AssetResolver, SkinPack};
 use crate::theme::{self, Theme};
+use crate::tip::{DELAY, ENTRANCE, MARGIN, Said, Sheet, WARM};
 use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
 use crate::widget::{Action, Appearance, Cursor, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
@@ -120,6 +122,8 @@ struct Node {
     /// What a layout asks beyond the style, see [`Visual`]. Nothing until a program or a layout sets some.
     visual: Option<Box<Visual>>,
     tooltip: Option<String>,
+    /// What it is called for somebody who doesn't see it, see [`Ui::set_access_name`].
+    access_name: Option<String>,
     /// Whether the pointer can land on the node itself, see [`Widget::hit_test_visible`].
     hit_visible: bool,
     /// Runtime override matching C# `Panel.PreserveFocus`: pressing this node or any descendant
@@ -243,12 +247,18 @@ pub struct Ui {
     display_scale: f32,
     pub theme: Theme,
     pub font: Font,
+    /// The font of the interface when it was last looked at. As long as `font` is this one it follows [`Font::set_ui`].
+    usual_font: Font,
     last_pointer: Vec2,
     /// Hover help for a standalone tree (a compositor draws its own).
     tip: StandaloneTip,
     tooltip_dismiss_requested: bool,
     context_menu: Option<ContextPopup>,
     context_menu_actions: Vec<(WidgetId, String)>,
+    /// Alt went down and nothing else has happened since, so letting go of it is for the menu bar.
+    alt_alone: bool,
+    /// Who took the keyboard last, and who had it before.
+    focus_before: Option<(WidgetId, Option<WidgetId>)>,
     last_copied_text: Option<String>,
     /// Widgets put away with [`dismiss`](Self::dismiss), still painted while they leave, and the seconds they have left.
     leaving: Vec<(WidgetId, f32)>,
@@ -309,6 +319,8 @@ pub struct Ui {
     follow_system: bool,
     /// The theme before the system's appearance, a skin and the accessibility flags are applied to it.
     base_theme: Theme,
+    /// It stands in a control of another one and has that one's theme as it is.
+    is_inside: bool,
     /// What the last refresh made of `base_theme`, to tell a `theme` the program assigned itself.
     applied_theme: Theme,
     skin: Option<Arc<SkinPack>>,
@@ -380,12 +392,15 @@ impl Ui {
             scale: 1.0,
             display_scale: 1.,
             theme: Theme::default(),
-            font: Font::default(),
+            font: Font::ui(),
+            usual_font: Font::ui(),
             last_pointer: Vec2::ZERO,
             tip: StandaloneTip::default(),
             tooltip_dismiss_requested: false,
             context_menu: None,
             context_menu_actions: Vec::new(),
+            alt_alone: false,
+            focus_before: None,
             last_copied_text: None,
             leaving: Vec::new(),
             touch: false,
@@ -424,6 +439,7 @@ impl Ui {
             interpolating: false,
             follow_system: false,
             base_theme: Theme::default(),
+            is_inside: false,
             applied_theme: Theme::default(),
             skin: None,
             skin_renderer: None,
@@ -775,8 +791,7 @@ impl Ui {
     }
 
     /// Take a widget and everything inside it out of the tree. The actions it already emitted stay queued.
-    /// Puts a popup away the way C# does: a [`CommandPalette`](crate::menus::CommandPalette) is closed so it plays
-    /// its leave animation, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is
+    /// Puts a popup away: a [`CommandPalette`](crate::palette::CommandPalette) is closed and fades, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is
     /// removed once it has gone. Anything else, or with motion off, is removed now.
     pub fn dismiss(&mut self, id: WidgetId) {
         if !self.is_alive(id) {
@@ -784,7 +799,7 @@ impl Ui {
         }
         let mut wait = 0.0;
         if Appearance::motion_speed() > 0.0
-            && let Some(palette) = self.get_mut::<crate::menus::CommandPalette>(id)
+            && let Some(palette) = self.get_mut::<crate::palette::CommandPalette>(id)
         {
             palette.close();
             wait = 0.14;
@@ -801,6 +816,12 @@ impl Ui {
             self.leaving.push((id, wait));
         }
         self.invalidate();
+    }
+
+    /// Whether something that was [dismissed](Self::dismiss) can still be seen.
+    #[must_use]
+    pub fn is_dismissing(&self) -> bool {
+        !self.leaving.is_empty()
     }
 
     pub fn remove(&mut self, id: WidgetId) -> bool {
@@ -1159,55 +1180,87 @@ impl Ui {
     }
 
     /// Hover help for a tree that is not inside a compositor: after a short rest on a widget that has a
-    /// tooltip it fades in and rises 4px; a click, key, scroll or leaving the widget puts it away.
+    /// tooltip it fades in and rises 4px; a click, key, scroll or leaving the widget puts it away. The next one
+    /// comes at once, for somebody who goes along a row of icons.
     fn update_standalone_tip(&mut self, input: &InputState, dt: f32) {
-        const DELAY: f32 = 0.45;
-        const ENTRANCE: f32 = 0.12;
+        let dismiss = input.events().iter().any(Self::dismisses_tooltip);
+        let moved = input.mouse_delta != Vec2::ZERO;
+        if self.tip.is_of_focus {
+            // The keys that asked for it are still on their way.
+            if std::mem::take(&mut self.tip.is_new) || (!dismiss && !moved && self.focused == self.tip.id) {
+                self.raise_standalone_tip(dt);
+                return;
+            }
+            self.tip = StandaloneTip::default();
+            self.redraw = true;
+        }
         let hovered = self.hovered_tooltip_at(self.last_pointer);
         // The text is only copied when it is another one than what is up.
         let hovered = hovered.map(|(id, text)| {
             let same = self.tip.id == Some(id) && self.tip.text == *text;
             (id, (!same).then(|| text.into_owned()))
         });
-        let dismiss = input.events().iter().any(Self::dismisses_tooltip);
         let tip = &mut self.tip;
-        match hovered {
-            Some((id, text)) => {
-                if let Some(text) = text {
-                    *tip = StandaloneTip {
-                        id: Some(id),
-                        text,
-                        anchor: self.last_pointer,
-                        ..StandaloneTip::default()
-                    };
-                }
-                if dismiss {
-                    self.redraw |= tip.shown > 0.0;
-                    tip.dwell = 0.0;
-                    tip.dismissed = true;
-                    tip.shown = 0.0;
-                }
-                if !tip.dismissed {
-                    if tip.shown <= 0.0 && input.mouse_delta != Vec2::ZERO {
-                        tip.anchor = self.last_pointer;
-                    }
-                    tip.dwell += dt;
-                    if tip.dwell >= DELAY {
-                        tip.shown = (tip.shown + dt / ENTRANCE).min(1.0);
-                    }
-                    if tip.dwell < DELAY || tip.shown < 1.0 {
-                        self.redraw = true;
-                        self.redraw_after = Some(self.redraw_after.map_or(0.016, |a| a.min(0.016)));
-                    }
-                }
-            }
-            _ => {
-                if tip.id.is_some() {
-                    *tip = StandaloneTip::default();
-                    self.redraw = true;
-                }
-            }
+        let warm = if tip.shown > 0.0 { WARM } else { (tip.warm - dt).max(0.0) };
+        let Some((id, text)) = hovered else {
+            self.redraw |= tip.id.is_some();
+            *tip = StandaloneTip { warm, ..StandaloneTip::default() };
+            return;
+        };
+        if let Some(text) = text {
+            *tip = StandaloneTip {
+                id: Some(id),
+                text,
+                anchor: self.last_pointer,
+                dwell: if warm > 0.0 { DELAY } else { 0.0 },
+                ..StandaloneTip::default()
+            };
         }
+        if dismiss {
+            self.redraw |= tip.shown > 0.0;
+            (tip.dwell, tip.shown, tip.dismissed) = (0.0, 0.0, true);
+        }
+        if !tip.dismissed {
+            if tip.shown <= 0.0 && moved {
+                tip.anchor = self.last_pointer;
+            }
+            tip.dwell += dt;
+            self.raise_standalone_tip(dt);
+        }
+    }
+
+    /// Brings the tip up once it is due, and asks for the next frame until all of it is there.
+    fn raise_standalone_tip(&mut self, dt: f32) {
+        let tip = &mut self.tip;
+        if tip.dwell >= DELAY {
+            tip.shown = (tip.shown + dt / ENTRANCE).min(1.0);
+        }
+        if tip.dwell < DELAY || tip.shown < 1.0 {
+            self.redraw = true;
+            self.redraw_after = Some(self.redraw_after.map_or(0.016, |after| after.min(0.016)));
+        }
+    }
+
+    /// Shows the tooltip of what has the keyboard, for somebody who has no pointer on it. It goes with the next key. Returns whether
+    /// there is anything to say.
+    pub fn show_tip_of_focus(&mut self) -> bool {
+        let Some(id) = self.focused else { return false };
+        let mut found = Vec::new();
+        self.access_into(id, true, &mut found);
+        let Some(node) = found.first().map(with_the_keyboard) else { return false };
+        let text = node.tip();
+        if text.is_empty() {
+            return false;
+        }
+        let anchor = Vec2::new(node.bounds.x, node.bounds.bottom()) - TIP_OFFSET + Vec2::new(0.0, MARGIN);
+        self.tip = StandaloneTip { id: Some(id), text, anchor, dwell: DELAY, is_of_focus: true, is_new: true, ..StandaloneTip::default() };
+        self.redraw = true;
+        true
+    }
+
+    /// The text of the tooltip that is up.
+    pub fn tip_shown(&self) -> Option<&str> {
+        (self.tip.shown > 0.0).then_some(self.tip.text.as_str())
     }
 
     fn dismisses_tooltip(event: &Event) -> bool {
@@ -1244,28 +1297,22 @@ impl Ui {
     }
 
     /// The lines of the tip that is up, and the box around them, inside the window.
-    fn standalone_tip_box(&self) -> (horizon_graphics::TextLayout, Rect) {
+    fn standalone_tip_box(&self) -> (Sheet, Rect) {
         let tip = &self.tip;
         let view = self.viewport;
-        let margin = 8.0;
-        let room = (view.width - (margin + TIP_PAD.x) * 2.0).max(TIP_PX);
-        let text = crate::compositor::even_lines(&self.font, &tip.text, TIP_PX, room.min(320.0), room);
-        let size = text.size + TIP_PAD * 2.0;
-        let mut at = tip.anchor + Vec2::new(14.0, 22.0);
-        if at.x + size.x > view.right() - margin {
-            at.x = tip.anchor.x - size.x - margin;
+        let sheet = Sheet::new(&self.font, &tip.text, view.width, 1.0);
+        let size = sheet.size;
+        let mut at = tip.anchor + TIP_OFFSET;
+        if at.x + size.x > view.right() - MARGIN {
+            at.x = tip.anchor.x - size.x - MARGIN;
         }
-        if at.y + size.y > view.bottom() - margin {
+        if at.y + size.y > view.bottom() - MARGIN {
             at.y = tip.anchor.y - size.y - 10.0;
         }
-        at.x =
-            at.x.min(view.right() - margin - size.x)
-                .max(view.x + margin);
-        at.y =
-            at.y.min(view.bottom() - margin - size.y)
-                .max(view.y + margin);
+        at.x = at.x.min(view.right() - MARGIN - size.x).max(view.x + MARGIN);
+        at.y = at.y.min(view.bottom() - MARGIN - size.y).max(view.y + MARGIN);
         at.y += (1.0 - tip.shown) * 4.0;
-        (text, Rect::new(at.x.round(), at.y.round(), size.x, size.y))
+        (sheet, Rect::new(at.x.round(), at.y.round(), size.x, size.y))
     }
 
     fn paint_standalone_tip(&self, canvas: &mut Canvas) {
@@ -1276,12 +1323,12 @@ impl Ui {
         if tip.shown <= 0.0 || tip.text.is_empty() {
             return;
         }
-        let (text, rect) = self.standalone_tip_box();
+        let (sheet, rect) = self.standalone_tip_box();
         let t = tip.shown;
         let theme = &self.theme;
         canvas.with_opacity(t, |canvas| {
             crate::look::parts::lifted(canvas, theme, rect, theme.radius(crate::look::corner::BUTTON), theme.popup(), crate::theme::Elevation::E2);
-            canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, canvas.text_density(), theme.text);
+            sheet.draw(canvas, &self.font, theme, rect, canvas.text_density());
         });
     }
 
@@ -1455,7 +1502,10 @@ impl Ui {
         if let Some(menu) = &self.context_menu
             && self.is_visible_enabled(menu.owner)
         {
-            menu.paint(canvas, &self.font, &self.theme, self.viewport);
+            let owner = self.node(menu.owner).expect("a widget that is visible");
+            let mut ctx = self.paint_ctx(menu.owner, owner, canvas, &self.theme);
+            ctx.font = &self.font;
+            menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
         if let Some(after) = crate::widget::take_paint_wake() {
@@ -1503,6 +1553,7 @@ impl Ui {
             glass: None,
             visual: None,
             tooltip: None,
+            access_name: None,
             hit_visible: true,
             preserve_focus: false,
             laid: None,
@@ -2928,6 +2979,16 @@ impl Ui {
         self.set_focus(Some(id));
         self.focus_visible = true;
     }
+    /// Has the widget that holds the pointer keep what it has dragged so far ([`Widget::keep_drag`]). For before
+    /// [`cancel_capture`](Self::cancel_capture), when nobody said that it should go back.
+    pub fn keep_drag(&mut self) {
+        if let Some(id) = self.capture
+            && let Some(node) = self.node_mut(id)
+        {
+            node.widget.keep_drag();
+            self.invalidate();
+        }
+    }
     pub fn cancel_capture(&mut self) {
         self.close_context_menu();
         self.end_autoscroll();
@@ -3270,6 +3331,11 @@ impl Ui {
             self.actions.push_back((id, action));
         }
         let blur = ctx.wants_blur() && ctx.focused && self.focused == Some(id);
+        if ctx.hands_back_focus() && self.focused == Some(id) {
+            let before = self.focus_before.filter(|(taker, _)| *taker == id);
+            let before = before.and_then(|(_, before)| before);
+            self.change_focus(before.filter(|before| self.can_take_focus(*before)));
+        }
         let is_left = self.keys == Keys::OverAGame && !self.focus_visible && !self.accepts_text(id);
         if ctx.wants_focus() && !is_left && !self.preserves_focus(id) && self.can_take_focus(id) {
             self.change_focus(Some(id));
@@ -3310,6 +3376,7 @@ impl Ui {
         self.dismiss_hover_tip();
         self.close_context_menu();
         let old = std::mem::replace(&mut self.focused, next);
+        self.focus_before = next.map(|next| (next, old));
         self.invalidate();
         if let Some(id) = old {
             let mut out = FrameOutput::default();
@@ -3361,6 +3428,13 @@ impl Ui {
         }
         order.clear();
         self.scratch_order = order;
+        if let Some(mut open) = self.context_menu.take() {
+            if let Some(mut ctx) = self.make_ctx(open.owner) {
+                open.menu.tick(&mut ctx, dt);
+                out.redraw |= ctx.needs_redraw();
+            }
+            self.context_menu = Some(open);
+        }
     }
 
     /// Give one widget an event. Says whether it consumed it.
@@ -3422,8 +3496,24 @@ impl Ui {
         }
     }
 
+    /// Sees whether Alt is pressed and let go of with nothing in between.
+    fn note_alt(&mut self, event: &Event) {
+        match &event.event {
+            InputEvent::Key { key: Key::AltLeft, down, repeat } => {
+                let held = event.modifiers;
+                if *down && !repeat {
+                    self.alt_alone = !(held.control || held.shift || held.super_key);
+                }
+            }
+            InputEvent::Key { down: true, .. } | InputEvent::Scroll(_) | InputEvent::Focus(_) => self.alt_alone = false,
+            InputEvent::Pointer(p) if p.phase == Phase::Down => self.alt_alone = false,
+            _ => {}
+        }
+    }
+
     fn route_placed(&mut self, event: &Event, out: &mut FrameOutput) {
         out.captured = false;
+        self.note_alt(event);
         if Self::dismisses_tooltip(event) {
             self.dismiss_hover_tip();
         }
@@ -3856,23 +3946,11 @@ impl Ui {
                 self.dismiss_hover_tip();
                 self.navigator.clear_repeat();
                 self.arrow_held = false;
-                let hot = if keyboard {
-                    entries.iter().position(|entry| entry.enabled)
-                } else {
-                    None
+                let Some(menu) = InnerMenu::open_at(rows_of(entries), point) else {
+                    return false;
                 };
-                let mut menu = ContextPopup {
-                    owner,
-                    anchor: point,
-                    entries,
-                    hot,
-                    pressed: None,
-                    first: 0,
-                };
-                if let Some(row) = hot {
-                    menu.first = (row + 1).saturating_sub(menu.visible_rows(self.viewport));
-                }
-                self.context_menu = Some(menu);
+                let menu = if keyboard { menu.with_keys() } else { menu };
+                self.context_menu = Some(ContextPopup { owner, menu });
                 self.invalidate();
                 return true;
             }
@@ -3887,15 +3965,7 @@ impl Ui {
         }
     }
 
-    fn activate_context_menu(&mut self, row: usize, out: &mut FrameOutput) {
-        let Some(menu) = self.context_menu.as_ref() else {
-            return;
-        };
-        let Some(entry) = menu.entries.get(row).filter(|entry| entry.enabled) else {
-            return;
-        };
-        let (owner, id) = (menu.owner, entry.id.clone());
-        self.close_context_menu();
+    fn activate_context_menu(&mut self, owner: WidgetId, id: String, out: &mut FrameOutput) {
         let Some(mut ctx) = self.make_ctx(owner) else {
             return;
         };
@@ -3922,87 +3992,38 @@ impl Ui {
             self.close_context_menu();
             return false;
         }
-        let menu = self.context_menu.as_mut().unwrap();
-        let bounds = menu.bounds(self.viewport, &self.font);
-        let count = menu.visible_rows(self.viewport);
+        let is_press = matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down);
         match &event.event {
-            InputEvent::Pointer(p) => {
-                self.last_pointer = p.position;
-                let row = menu
-                    .row_at(bounds, p.position, count)
-                    .filter(|&i| menu.entries[i].enabled);
-                match p.phase {
-                    Phase::Down if !bounds.contains(p.position) => {
-                        self.close_context_menu();
-                        self.blocked_releases.push((p.kind, p.id, p.button));
-                    }
-                    Phase::Down if p.button == horizon_input::MouseButton::Left => {
-                        menu.pressed = row;
-                        menu.hot = row;
-                        self.invalidate();
-                    }
-                    Phase::Move => {
-                        if menu.hot != row {
-                            menu.hot = row;
-                            self.invalidate();
-                        }
-                    }
-                    Phase::Up if p.button == horizon_input::MouseButton::Left => {
-                        if let Some(row) =
-                            menu.pressed.take().filter(|pressed| Some(*pressed) == row)
-                        {
-                            self.activate_context_menu(row, out);
-                        }
-                    }
-                    Phase::Cancel => self.close_context_menu(),
-                    _ => {}
-                }
-            }
-            InputEvent::MouseMotion(point) => {
-                self.last_pointer = *point;
-                let row = menu
-                    .row_at(bounds, *point, count)
-                    .filter(|&i| menu.entries[i].enabled);
-                if menu.hot != row {
-                    menu.hot = row;
-                    self.invalidate();
-                }
-            }
-            InputEvent::Scroll(scroll) => {
-                let delta = scroll.delta.y;
-                let first = if delta < 0.0 {
-                    (menu.first + 1).min(menu.entries.len() - count)
-                } else if delta > 0.0 {
-                    menu.first.saturating_sub(1)
-                } else {
-                    menu.first
-                };
-                if first != menu.first {
-                    menu.first = first;
-                    menu.hot = None;
-                    self.invalidate();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => match key {
-                Key::Up | Key::Down => {
-                    menu.step(*key == Key::Up, count);
-                    self.invalidate();
-                }
-                Key::Enter | Key::KeypadEnter => {
-                    if let Some(row) = menu.hot {
-                        self.activate_context_menu(row, out);
-                    }
-                }
-                Key::Escape => self.close_context_menu(),
-                _ => {}
-            },
-            InputEvent::Focus(_) => {
+            InputEvent::Pointer(p) => self.last_pointer = p.position,
+            InputEvent::MouseMotion(point) => self.last_pointer = *point,
+            _ => {}
+        }
+        let Some(mut ctx) = self.make_ctx(owner) else {
+            return false;
+        };
+        ctx.font = self.font.clone();
+        let menu = &mut self.context_menu.as_mut().expect("a menu that is open").menu;
+        let answer = menu.event(&mut ctx, event);
+        if ctx.needs_redraw() {
+            self.invalidate();
+        }
+        match answer {
+            MenuAnswer::Open => return true,
+            MenuAnswer::Passed => {
                 self.close_context_menu();
                 return false;
             }
-            _ => {}
+            MenuAnswer::Closed => self.close_context_menu(),
+            MenuAnswer::Picked(id) => {
+                self.close_context_menu();
+                self.activate_context_menu(owner, id, out);
+            }
+        }
+        // Whoever is below the menu doesn't get the end of a press that was the menu's.
+        if let InputEvent::Pointer(p) = &event.event
+            && is_press
+        {
+            self.blocked_releases.push((p.kind, p.id, p.button));
         }
         true
     }
@@ -4200,7 +4221,8 @@ impl Ui {
             return true;
         }
         // Shortcuts come before the keyboard, once for a press, so they work with a text box focused.
-        if down && self.dispatch_shortcut(event, out) {
+        let is_alt_alone = !down && key == Key::AltLeft && std::mem::take(&mut self.alt_alone);
+        if (down || is_alt_alone) && self.dispatch_shortcut(event, out) {
             return true;
         }
         // Not even a button that the mouse holds down, which elsewhere would get the key.
@@ -4666,6 +4688,10 @@ impl Ui {
     /// Set the theme the UI is built on. A skin, the system's appearance and the accessibility flags are applied
     /// over it, so [`theme`](Self::theme) can differ from what was given.
     pub fn set_theme(&mut self, theme: Theme) {
+        if self.font.id() == self.usual_font.id() {
+            self.usual_font = Font::ui();
+            self.font = self.usual_font.clone();
+        }
         self.base_theme = theme;
         self.refresh_theme();
     }
@@ -4775,7 +4801,26 @@ impl Ui {
     }
 
     /// Build `theme` again from the base theme, the skin and the appearance.
+    /// Takes the theme of the control that it stands in, as that has it on the screen. See [`crate::pane`].
+    pub(crate) fn follow(&mut self, theme: &Theme, appearance: Appearance) {
+        if self.is_inside && self.base_theme == *theme && self.appearance == appearance {
+            return;
+        }
+        self.is_inside = true;
+        self.appearance = appearance;
+        self.base_theme = *theme;
+        self.refresh_theme();
+    }
+
+    /// The help for what is under the pointer, for a host that shows it.
+    pub(crate) fn help_at(&self, point: Vec2) -> Option<String> {
+        self.hovered_tooltip_at(point).map(|(_, text)| text.into_owned())
+    }
+
     fn refresh_theme(&mut self) {
+        if self.is_inside {
+            return self.spread_theme(self.base_theme);
+        }
         let mut theme = self.base_theme;
         if self.follow_system {
             if let Some(dark) = self.appearance.dark {
@@ -4799,6 +4844,10 @@ impl Ui {
         if theme.metrics.font_size.is_some() {
             theme = theme.with_font(&self.font);
         }
+        self.spread_theme(theme);
+    }
+
+    fn spread_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.applied_theme = theme;
         let _language = self.sync_locale();
@@ -5369,6 +5418,59 @@ impl Ui {
 
     // ---- tooltips, hit testing, overlays ------------------------------------------------------------------------
 
+    /// What can be seen now, as data: what each widget that is shown [says of itself](Widget::access_node), with what is in it. A
+    /// widget that says nothing is left out, and what is in it stands in its place.
+    #[must_use]
+    pub fn access_tree(&self) -> Vec<AccessNode> {
+        let mut found = Vec::new();
+        for &root in &self.roots {
+            self.access_into(root, true, &mut found);
+        }
+        found
+    }
+
+    fn access_into(&self, id: WidgetId, is_on: bool, found: &mut Vec<AccessNode>) {
+        let Some(node) = self.node(id).filter(|node| self.node_shown(node)) else {
+            return;
+        };
+        let is_on = is_on && node.enabled && node.widget.subtree_interactive();
+        let mut inside = Vec::new();
+        if node.widget.shows_children() {
+            for (at, &child) in node.children.iter().enumerate() {
+                if node.widget.child_shown(at) {
+                    self.access_into(child, is_on, &mut inside);
+                }
+            }
+        }
+        let Some(mut own) = node.widget.access_node(node.bounds) else {
+            found.append(&mut inside);
+            return;
+        };
+        own.is_disabled |= !is_on;
+        if self.focused == Some(id) && !self.keyboard_elsewhere {
+            own.is_focused = true;
+        } else {
+            own.lose_focus();
+        }
+        if let Some(name) = &node.access_name {
+            own.name.clone_from(name);
+        }
+        // An icon is called what its help says.
+        if let Some(tip) = self.tooltip(id) {
+            let said = Said::of(tip);
+            if own.name.is_empty() {
+                (own.name, own.description) = (said.name.to_owned(), said.rest());
+            } else if own.description.is_empty() && own.name != said.name {
+                own.description = [said.name, &said.rest()].join("\n").trim_end().to_owned();
+            }
+            if own.keys.is_empty() {
+                said.keys.clone_into(&mut own.keys);
+            }
+        }
+        own.children.append(&mut inside);
+        found.push(own);
+    }
+
     /// The help text of a widget: what was set for it with [`set_tooltip`](Self::set_tooltip), else what the
     /// widget says itself.
     pub fn tooltip(&self, id: WidgetId) -> Option<&str> {
@@ -5424,6 +5526,14 @@ impl Ui {
         node.widget
             .prepare_measure(node.font.as_ref().unwrap_or(&shared));
         self.invalidate();
+    }
+
+    /// What a widget is called in the [`access_tree`](Self::access_tree), where it can't know that itself: a list by what is in it, a
+    /// field by the words beside it. `None` takes it away again.
+    pub fn set_access_name(&mut self, id: WidgetId, name: Option<&str>) {
+        if let Some(node) = self.node_mut(id) {
+            node.access_name = name.map(str::to_owned);
+        }
     }
 
     /// Give a widget help text, `None` to take it away (what the widget says itself shows again).
@@ -6472,8 +6582,10 @@ mod tests {
         };
         let on_list = ui.bounds(list).unwrap().center();
         click(&mut ui, on_list);
-        let popup = ui.overlay_rect(list).expect("the list is open");
-        let entry = Vec2::new(popup.center().x, popup.bottom() - 2.);
+        // Without the shadow around it, and with the edge around its entries.
+        let popup = |ui: &Ui| ui.node(list).and_then(|node| node.widget.overlay_hit_bounds(node.bounds, ui.viewport));
+        let place = popup(&ui).expect("the list is open");
+        let entry = Vec2::new(place.center().x, place.bottom() - crate::look::space::GAP);
         assert!(ui.bounds(button).unwrap().contains(entry), "the button isn't under the entry");
         let said = click(&mut ui, entry);
         assert!(ui.overlay_rect(list).is_none(), "the list is still open");
@@ -6482,6 +6594,18 @@ mod tests {
         // The next click is the button's again.
         let said = click(&mut ui, entry);
         assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
+        // A press beside the open list only puts it away, it chooses nothing and presses nothing.
+        click(&mut ui, on_list);
+        let beside = Vec2::new(place.center().x, place.bottom() + 40.);
+        assert!(popup(&ui).is_some() && ui.bounds(button).unwrap().contains(beside));
+        let said = click(&mut ui, beside);
+        assert!(popup(&ui).is_none(), "the list is still open");
+        assert!(!said.iter().any(|(_, what)| matches!(what, Action::Pressed | Action::Selected(_))), "{said:?}");
+        // It doesn't stay open either when the keyboard goes elsewhere without a press.
+        click(&mut ui, on_list);
+        assert!(popup(&ui).is_some());
+        ui.set_focus(Some(button));
+        assert!(popup(&ui).is_none(), "the list is still open");
     }
 
     #[test]
@@ -6910,9 +7034,9 @@ mod tests {
                 shown: 1.0,
                 ..StandaloneTip::default()
             };
-            let (text, area) = ui.standalone_tip_box();
-            assert_eq!(text.lines.len(), lines);
-            assert!(text.size.x <= 320.0 && area.size() == text.size + TIP_PAD * 2.0);
+            let (sheet, area) = ui.standalone_tip_box();
+            assert_eq!(sheet.lines(), lines);
+            assert!(area.width <= 345.0 && area.size() == sheet.size);
             assert!(bounds.contains(area.min()) && bounds.contains(area.max()), "{area:?} is inside the window");
         }
     }
@@ -6992,7 +7116,7 @@ mod tests {
             ui.draw(&mut canvas, scale);
             let mut plain = Canvas::new();
             plain.set_pixel_scale(scale);
-            plain.text(&ui.font, text, ui.standalone_tip_box().1.min() + TIP_PAD, TIP_PX, Color::WHITE);
+            plain.text(&ui.font, text, ui.standalone_tip_box().1.min() + crate::tip::PADDING, crate::look::text::SIDE, Color::WHITE);
             let (drawn, letters) = (quads(&canvas), quads(&plain));
             assert!(letters.len() >= text.len());
             assert!(drawn.windows(letters.len()).any(|part| part == letters), "at {scale}\n{letters:?}\n{drawn:?}");
@@ -7023,10 +7147,8 @@ mod tests {
         ui.update(&input, bounds, 0.01);
         assert_eq!(ui.hovered(), Some(id));
         assert_eq!(ui.tip.text, "Right");
-        assert_eq!(ui.tip.shown, 0.0);
+        assert!(ui.tip.shown > 0.0, "the next one comes at once");
         input.end_frame();
-        ui.update(&input, bounds, 0.60);
-        assert!(ui.tip.shown > 0.0);
 
         input.push(InputEvent::Pointer(Pointer::mouse(
             Phase::Down,
@@ -7063,6 +7185,39 @@ mod tests {
         assert_eq!(ui.tip.shown, 0.0);
     }
 
+    /// Somebody who has no pointer on an icon asks with the keyboard what it is.
+    #[test]
+    fn the_tip_of_what_has_the_keyboard_stays_until_the_next_key() {
+        use crate::controls::{Tool, Toolbar};
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let mut ui = Ui::new();
+        assert!(!ui.show_tip_of_focus(), "nothing has the keyboard");
+        let search = Tool::new("search", "").with_tip("Search in Files (Ctrl+Shift+F)");
+        let back = Tool::new("back", "Step Back").with_keys("Alt+F10").off_because("It keeps no past");
+        let id = fill_widget(&mut ui, Toolbar::new(vec![search, back]), bounds);
+        ui.set_keyboard_focus(Some(id));
+        let mut input = InputState::default();
+        ui.update(&input, bounds, 0.01);
+        assert!(ui.show_tip_of_focus());
+        // The keys that asked for it come in the same frame.
+        input.push(InputEvent::key(Key::I, true));
+        ui.update(&input, bounds, 0.2);
+        assert_eq!(ui.tip_shown(), Some("Search in Files (Ctrl+Shift+F)"));
+        input.end_frame();
+        ui.update(&input, bounds, 5.0);
+        assert!(ui.tip_shown().is_some());
+        input.push(InputEvent::key(Key::B, true));
+        ui.update(&input, bounds, 0.01);
+        assert_eq!(ui.tip_shown(), None);
+
+        let tree = ui.access_tree();
+        let button = |name: &str| tree.iter().find_map(|node| node.find(crate::accessibility::Role::Button, name)).expect(name);
+        assert_eq!(button("Search in Files").keys, "Ctrl+Shift+F");
+        let back = button("Step Back");
+        assert!(back.is_disabled);
+        assert_eq!(back.tip(), "Step Back (Alt+F10)\nIt keeps no past");
+    }
+
     fn menu_pointer(ui: &mut Ui, phase: Phase, button: horizon_input::MouseButton, point: Vec2) {
         ui.route_event_for_test(&Event {
             time: 1.0,
@@ -7088,7 +7243,7 @@ mod tests {
         menu_pointer(&mut ui, Phase::Down, MouseButton::Right, corner);
         let popup = ui.context_menu.as_ref().unwrap();
         assert_eq!(popup.owner, id);
-        let card = popup.bounds(view, &ui.font);
+        let card = popup.menu.bounds(view).unwrap();
         assert_eq!(card.intersection(view), Some(card));
         menu_pointer(&mut ui, Phase::Up, MouseButton::Right, corner);
         let first = Vec2::new(card.x + 20.0, card.y + 20.0);
@@ -7114,7 +7269,7 @@ mod tests {
             },
             mouse: corner,
         });
-        assert_eq!(ui.context_menu.as_ref().unwrap().hot, Some(1));
+        // The first row is off, so the keyboard begins at the second one.
         ui.route_event_for_test(&key_event(Key::Down, true, false));
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
         assert_eq!(
@@ -7142,23 +7297,11 @@ mod tests {
         let id = fill_widget(&mut ui, text, view);
         let point = ui.bounds(id).unwrap().center();
         menu_pointer(&mut ui, Phase::Down, MouseButton::Right, point);
-        let entries = &ui.context_menu.as_ref().unwrap().entries;
-        assert_eq!(
-            entries
-                .iter()
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>(),
-            ["cut", "copy", "paste", "select-all"]
-        );
-        assert!(entries.iter().all(|entry| entry.enabled));
-        assert_eq!(
-            entries[1].shortcut.as_deref(),
-            Some(if cfg!(target_os = "macos") {
-                "Cmd+C"
-            } else {
-                "Ctrl+C"
-            })
-        );
+        let entries = ui.context_menu.as_ref().unwrap().menu.entries();
+        assert_eq!(entries.labels(), ["Cut", "Copy", "Paste", "Select All"]);
+        let rows: Vec<_> = entries.model().items.iter().filter(|item| item.is_row()).collect();
+        assert!(rows.iter().all(|row| row.enabled));
+        assert_eq!(rows[1].shortcut, if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" });
         menu_pointer(&mut ui, Phase::Up, MouseButton::Right, point);
         ui.route_event_for_test(&key_event(Key::Down, true, false));
         ui.route_event_for_test(&key_event(Key::Down, true, false));
@@ -7173,9 +7316,9 @@ mod tests {
         assert_eq!(ui.get_mut::<TextBox>(id).unwrap().text(), " beta");
         ui.get_mut::<TextBox>(id).unwrap().set_read_only(true);
         ui.route_event_for_test(&key_event(Key::Menu, true, false));
-        let entries = &ui.context_menu.as_ref().unwrap().entries;
-        assert!(!entries[0].enabled && !entries[1].enabled && !entries[2].enabled);
-        assert!(entries[3].enabled);
+        let entries = ui.context_menu.as_ref().unwrap().menu.entries();
+        let rows = entries.model().items.iter().filter(|item| item.is_row());
+        assert_eq!(rows.map(|row| row.enabled).collect::<Vec<_>>(), [false, false, false, true]);
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
         ui.route_event_for_test(&key_event(Key::Menu, true, false));
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
@@ -7232,9 +7375,15 @@ mod tests {
     }
 }
 
-/// The size of a tip's letters and the room around them.
-const TIP_PX: f32 = 12.5;
-const TIP_PAD: Vec2 = Vec2::new(10.0, 8.0);
+/// How far from the pointer a tip sits.
+const TIP_OFFSET: Vec2 = Vec2::new(14.0, 22.0);
+
+/// The part of a control that the keyboard is on: the row of a list, the button of a bar.
+fn with_the_keyboard(node: &AccessNode) -> &AccessNode {
+    let inside = |node: &AccessNode| node.is_focused || node.children.iter().any(|child| child.is_focused);
+    let next = node.children.iter().find(|child| inside(child)).or_else(|| node.children.iter().find(|child| child.is_selected));
+    next.map_or(node, with_the_keyboard)
+}
 
 /// What a standalone tree keeps for its hover help.
 #[derive(Default)]
@@ -7245,4 +7394,9 @@ struct StandaloneTip {
     dwell: f32,
     shown: f32,
     dismissed: bool,
+    /// As long as this lasts, in seconds, the tip of something else comes at once.
+    warm: f32,
+    /// Somebody asked for the one of what has the keyboard.
+    is_of_focus: bool,
+    is_new: bool,
 }

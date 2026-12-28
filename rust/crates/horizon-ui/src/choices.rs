@@ -1,5 +1,7 @@
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{Face, Icon, OFF, corner, height, line, parts, text};
 use crate::scratch::Scratch;
+use crate::theme::Tone;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
@@ -1738,6 +1740,14 @@ pub struct TabItem<T = String> {
     pub slanted: bool,
     /// What is in it isn't saved yet. Only a [`TabFace`](crate::lists::TabFace) shows it.
     pub unsaved: bool,
+    /// A word behind the title, such as which version of a file it shows or how many problems there are. Tabs of files and tabs
+    /// that are only a word have it.
+    pub note: String,
+    /// What the note means, quiet unless it is said.
+    pub note_tone: Tone,
+    /// A dot before the title in a color for how what is in it stands, such as green for a command that passed. Only
+    /// [`look::tabs::STATES`](crate::look::tabs::STATES) shows it.
+    pub dot: Option<Tone>,
 }
 
 impl<T> TabItem<T> {
@@ -1750,7 +1760,20 @@ impl<T> TabItem<T> {
             disabled: false,
             slanted: false,
             unsaved: false,
+            note: String::new(),
+            note_tone: Tone::Neutral,
+            dot: None,
         }
+    }
+
+    pub fn with_dot(mut self, dot: Option<Tone>) -> Self {
+        self.dot = dot;
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
     }
 
     pub fn with_unsaved(mut self, unsaved: bool) -> Self {
@@ -2032,6 +2055,12 @@ impl<T> TabStrip<T> {
 
     pub fn tabs_mut(&mut self) -> &mut [TabItem<T>] {
         &mut self.tabs
+    }
+
+    /// Shows other tabs, for a program that keeps them itself. How far the row is scrolled along stays as it was.
+    pub fn set_tabs(&mut self, tabs: Vec<TabItem<T>>, active: Option<usize>) {
+        self.active = active.filter(|active| *active < tabs.len());
+        self.tabs = tabs;
     }
 
     pub fn len(&self) -> usize {
@@ -3102,6 +3131,8 @@ pub struct SegmentedControl {
     hovered: Option<usize>,
     thumb_spring: horizon_tween::UISpring,
     font_px: f32,
+    /// What is chosen with it.
+    name: String,
 }
 
 impl SegmentedControl {
@@ -3116,7 +3147,23 @@ impl SegmentedControl {
             hovered: None,
             thumb_spring: horizon_tween::UISpring::new(0.0),
             font_px: text::NAME,
+            name: String::new(),
         }
+    }
+
+    /// What is chosen with it, for whoever can't see where it stands.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Other items, of which `selected` is the chosen one from the start.
+    pub fn set_items(&mut self, items: Vec<SegmentedItem>, selected: usize) {
+        self.items = items;
+        self.hovered = None;
+        self.set_selected(selected);
+        self.thumb_spring.snap(self.selected as f32);
     }
 
     /// Creates a label-only segmented control from string slices.
@@ -3137,6 +3184,15 @@ impl SegmentedControl {
         self.set_selected(index);
         self.thumb_spring.snap(self.selected as f32);
         self
+    }
+
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    #[must_use]
+    pub const fn is_compact(&self) -> bool {
+        self.compact
     }
 
     #[must_use]
@@ -3204,6 +3260,16 @@ impl SegmentedControl {
 }
 
 impl crate::Widget for SegmentedControl {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let all = self.items.len();
+        let places = self.cell_rects(bounds, &Font::ui());
+        let items = self.items.iter().zip(places.iter()).enumerate().map(|(index, (item, place))| {
+            let (name, tip) = if item.label.is_empty() { (&item.tooltip, "") } else { (&item.label, item.tooltip.as_str()) };
+            AccessNode::new(Role::RadioButton, name.as_str(), *place).describing(tip).checked(index == self.selected).placed(index, all)
+        });
+        Some(AccessNode::new(Role::Group, self.name.as_str(), bounds).with_children(items))
+    }
+
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
         Some(crate::Cursor::Pointer)
     }

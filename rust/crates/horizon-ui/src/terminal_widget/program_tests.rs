@@ -387,3 +387,30 @@ fn a_program_sets_the_clipboard_only_when_allowed() {
     pane.tick(&mut ctx, 0.016);
     assert_eq!(ctx.take_clipboard().as_deref(), Some("hi"), "allowed");
 }
+
+/// Git Bash often loses the first key after a new size, so it gets one before the first letter that means nothing at a prompt. A
+/// program that runs in it gets none, and neither does another shell.
+#[cfg(windows)]
+#[test]
+fn git_bash_has_a_key_to_lose_after_a_new_size() {
+    const PROMPT: &[u8] = b"\x1b]133;A\x07$ \x1b]133;B\x07";
+    let typed = |command: &str, said: &[u8], waits: f32| {
+        let mut pane = TerminalWidget::new(40, 6);
+        let bridge = horizon_terminal::host::InMemoryTerminalBridge::new(64, 64);
+        pane.set_shell_command("", command);
+        pane.attach_bridge(bridge.clone());
+        pane.feed(said);
+        pane.resize_transport(50, 6);
+        pane.tick(&mut context(true), waits);
+        pane.type_text("t");
+        pane.type_text("r");
+        String::from_utf8(bridge.drain_input()).expect("letters")
+    };
+    let git = "C:\\Program Files\\Git\\bin\\bash.exe";
+    assert_eq!(typed(git, PROMPT, 1.0), "\0tr");
+    assert_eq!(typed(git, PROMPT, 0.01), "\0t\0r", "the size may still be on its way");
+    assert_eq!(typed(git, &[PROMPT, b"\x1b]133;C\x07"].concat(), 1.0), "tr", "a program runs");
+    assert_eq!(typed(git, b"$ ", 1.0), "tr", "nobody knows whether it is a prompt");
+    assert_eq!(typed("C:\\Windows\\System32\\bash.exe", PROMPT, 1.0), "tr", "that one is Linux");
+    assert_eq!(typed("powershell.exe", PROMPT, 1.0), "tr");
+}

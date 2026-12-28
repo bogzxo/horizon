@@ -6,8 +6,8 @@ use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, tur
 
 use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
 use crate::{
-    ByHand, Carry, Doubt, MappedBy, Mapping, MappingState, Motion, MotionError, Way, at_rest, carry_over, hang_together, known_by_place,
-    mirrored, read,
+    ByHand, Came, Carry, Doubt, MappedBy, Mapping, MappingState, Motion, MotionError, Way, at_rest, carry_over, hang_together,
+    known_by_place, mirrored, moved_bones, read,
 };
 
 /// Numbers that look like chance and are the same in every run.
@@ -1385,6 +1385,151 @@ fn real_models_are_known() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Puts a lid and a jaw with a lip on the head, and a bone on which the whole person hangs. Their axes point anywhere too.
+fn with_a_face(mut rig: Rig, head: &str, build: Build) -> Rig {
+    let mut dice = Dice(build.seed * 0x51_7CC1 + 5);
+    let head = joint_named(&rig, head);
+    let mut last = [head, head, head];
+    for (number, (name, on, at)) in
+        [("Lid", 0, Vec3::new(0.03, 0.05, 0.08)), ("Jaw", 1, Vec3::new(0.0, -0.02, 0.02)), ("Lip", 2, Vec3::new(0.0, -0.04, 0.1))].into_iter().enumerate()
+    {
+        let places = at_rest(&rig.joints);
+        let at = Vec3::from(places[head].translation) + build.turned * at * build.size;
+        let place = Affine3A::from_rotation_translation(build.turned * dice.turn(), at);
+        let rest = Placement::of(&(places[last[on]].inverse() * place));
+        rig.joints.push(Joint { name: name.into(), parent: Some(last[on] as u32), rest });
+        last[(number + 1).min(2)] = rig.joints.len() - 1;
+    }
+    rig.joints.iter_mut().for_each(|joint| joint.parent = Some(joint.parent.map_or(0, |parent| parent + 1)));
+    rig.joints.insert(0, Joint { name: "Armature".into(), parent: None, rest: Placement::IDENTITY });
+    rig
+}
+
+/// A clip in which nothing of the body moves. The lid is shut for 50 ms, the jaw opens, and the lip goes out on a curve.
+fn a_face_moves(rig: &Rig) -> Clip {
+    let at = |name: &str| joint_named(rig, name);
+    let rest = |name: &str| rig.joints[at(name)].rest;
+    let turned = |name: &str, x: f32| (rest(name).rotation * Quat::from_rotation_x(x)).normalize();
+    let lid = Keys {
+        between: Between::Linear,
+        times: vec![0.0, 0.41, 0.45, 0.5, 0.6, 2.0],
+        values: [0.0, 0.0, 0.7, 0.7, 0.0, 0.0].map(|x| turned("Lid", x)).to_vec(),
+    };
+    let jaw = Keys { between: Between::Step, times: vec![0.0, 0.8, 1.4], values: [0.0, 0.4, 0.1].map(|x| turned("Jaw", x)).to_vec() };
+    let lip = rest("Lip").translation;
+    let out = lip + lip.normalize() * lip.length() * 0.2;
+    let lip = Keys { between: Between::Cubic, times: vec![0.0, 1.0, 2.0], values: vec![Vec3::ZERO, lip, Vec3::ZERO, Vec3::ZERO, out, Vec3::ZERO, Vec3::ZERO, lip, Vec3::ZERO] };
+    let away = Keys { between: Between::Linear, times: vec![0.0, 2.0], values: vec![Vec3::ZERO, Vec3::Z * 3.0] };
+    let tracks = vec![
+        (at("Armature") as u32, Track::Translation(away)),
+        (at("Lid") as u32, Track::Rotation(lid)),
+        (at("Jaw") as u32, Track::Rotation(jaw)),
+        (at("Lip") as u32, Track::Translation(lip)),
+    ];
+    Clip { name: "Talk".into(), seconds: 2.0, tracks }
+}
+
+#[test]
+fn a_face_moves_as_in_the_file_down_to_a_blink() {
+    let from = motion(with_a_face(person(USUAL, unreal), "head", USUAL));
+    let body = Body::of(&from.rig);
+    let clip = a_face_moves(&from.rig);
+    // On the same skeleton nothing at all is lost, also not between two frames.
+    let carried = carry_over(&from, &body, &clip, &from, &body, &Carry::default()).unwrap();
+    let (mut wanted, mut is) = (vec![], vec![]);
+    for time in (0..=400).map(|step| step as f32 * 0.005) {
+        from.rig.sample(&clip, time, &mut wanted);
+        from.rig.sample(&carried, time, &mut is);
+        for name in ["Lid", "Jaw", "Lip"] {
+            let at = joint_named(&from.rig, name);
+            let (turned, moved) = (is[at].rotation.angle_between(wanted[at].rotation), is[at].translation.distance(wanted[at].translation));
+            assert!(turned < 0.002 && moved < 0.0002, "{name} is off by {turned} and {moved} after {time} s");
+        }
+    }
+    // What carries the whole person belongs to the way over the ground, which the hips have already.
+    assert!(!carried.tracks.iter().any(|(joint, _)| *joint as usize == joint_named(&from.rig, "Armature")));
+
+    // Backwards the jaw jumps at the same moments.
+    let how = Carry { part: Some([1.6, 0.2]), ..Carry::default() };
+    let carried = carry_over(&from, &body, &clip, &from, &body, &how).unwrap();
+    for time in (0..140).map(|step| step as f32 * 0.01 + 0.003) {
+        from.rig.sample(&clip, 1.6 - time, &mut wanted);
+        from.rig.sample(&carried, time, &mut is);
+        let jaw = joint_named(&from.rig, "Jaw");
+        let turned = is[jaw].rotation.angle_between(wanted[jaw].rotation);
+        assert!(turned < 0.002, "backwards the jaw is off by {turned} after {time} s");
+    }
+}
+
+#[test]
+fn a_face_with_other_axes_and_of_another_size_moves_the_same() {
+    let from = motion(with_a_face(person(USUAL, unreal), "head", USUAL));
+    let body = Body::of(&from.rig);
+    let clip = a_face_moves(&from.rig);
+    let turned = Quat::from_rotation_x(FRAC_PI_2);
+    let build = Build { seed: 3, turned, size: 100.0, ..USUAL };
+    let to = motion(with_a_face(person(build, mixamo), &mixamo(Role::Head), build));
+    let own = Body::of(&to.rig);
+    let carried = carry_over(&from, &body, &clip, &to, &own, &Carry::default()).unwrap();
+    let head = |rig: &Rig, body: &Body, clip: &Clip, time: f32, name: &str| {
+        let places = places(rig, clip, time);
+        Vec3::from(places[joint_named(rig, name)].translation) - Vec3::from(places[body.get(Role::Head).unwrap()].translation)
+    };
+    for time in [0.0, 0.47, 0.9, 1.0, 1.5, 2.0] {
+        for name in ["Lid", "Jaw", "Lip"] {
+            let wanted = head(&from.rig, &body, &clip, time, name);
+            let is = turned.inverse() * head(&to.rig, &own, &carried, time, name) / 100.0;
+            assert!(is.distance(wanted) < 0.0005, "{name} is at {is} from the head and not at {wanted} after {time} s");
+        }
+    }
+    // Without a name nobody knows which bone is meant, and what a file doesn't move stays out of the clip.
+    let mut other = to.clone();
+    let lid = joint_named(&other.rig, "Lid");
+    other.rig.joints[lid].name = "Other".into();
+    let carried = carry_over(&from, &body, &clip, &other, &own, &Carry::default()).unwrap();
+    assert!(!carried.tracks.iter().any(|(joint, _)| *joint as usize == lid));
+}
+
+#[test]
+fn bones_that_do_not_come_along_are_named() {
+    let from = motion(with_a_face(person(USUAL, unreal), "head", USUAL));
+    let body = Body::of(&from.rig);
+    let mut clip = a_face_moves(&from.rig);
+    let to = motion(with_a_face(person(USUAL, mixamo), &mixamo(Role::Head), USUAL));
+    let own = Body::of(&to.rig);
+    // Three of the face, and what carries the person.
+    assert_eq!(moved_bones(&from, &body, &clip, &to, &own), Came { along: 4, left: vec![] });
+    assert_eq!(moved_bones(&from, &body, &clip, &to, &own).says(4), None);
+    // Without a face the same clip loses it, and says so. Keys of the pose at rest count for nothing.
+    let bare = motion(person(USUAL, mixamo));
+    let hand = body.get(Role::Hand(Side::Left)).unwrap();
+    let still = Keys { between: Between::Linear, times: vec![0.0, 1.0], values: vec![from.rig.joints[hand].rest.rotation; 2] };
+    clip.tracks.push((hand as u32, Track::Rotation(still)));
+    let came = moved_bones(&from, &body, &clip, &bare, &Body::of(&bare.rig));
+    assert_eq!(came.says(4).unwrap(), "1 of 4 moved bones came along, without Lid, Jaw and Lip");
+    assert_eq!(came.says(1).unwrap(), "1 of 4 moved bones came along, without Lid and 2 more");
+    // Nor does the end of a bone count that the clip holds still in another pose, but one that moves does.
+    let mut ends = motion(person(USUAL, unreal));
+    let head = body.get(Role::Head).unwrap() as u32;
+    let mut end = Joint { name: "head_leaf".into(), parent: Some(head), ..ends.rig.joints[head as usize].clone() };
+    end.rest.rotation = Quat::IDENTITY;
+    ends.rig.joints.push(end);
+    ends.stance.push(*ends.stance.last().unwrap());
+    let ends_of = |turns: [f32; 2]| {
+        let values = turns.map(Quat::from_rotation_x).to_vec();
+        let keys = Keys { between: Between::Linear, times: vec![0.0, 1.0], values };
+        let clip = Clip { tracks: vec![(ends.rig.joints.len() as u32 - 1, Track::Rotation(keys))], ..clip.clone() };
+        moved_bones(&ends, &Body::of(&ends.rig), &clip, &bare, &Body::of(&bare.rig)).left
+    };
+    assert_eq!(ends_of([0.1, 0.1]), Vec::<String>::new());
+    assert_eq!(ends_of([0.1, 0.3]), ["head_leaf"]);
+    // A whole body comes along, although the backs have another number of joints.
+    let from = motion(person(Build { spine: 5, ..USUAL }, unreal));
+    let body = Body::of(&from.rig);
+    let clip = self::clip(&from.rig, &body, 1.0, |time| Vec3::Y * 0.1 * time, swings);
+    assert_eq!(moved_bones(&from, &body, &clip, &bare, &Body::of(&bare.rig)).left, Vec::<String>::new());
 }
 
 /// Reads real files: `HORIZON_CLIPS` is a folder with any number of them, and `HORIZON_FIGURE` the figure they are for.

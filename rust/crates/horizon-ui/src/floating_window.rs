@@ -134,6 +134,8 @@ pub struct FloatingWindow {
     body_padding: f32,
     footer: Vec<FooterButton>,
     closable: bool,
+    /// The contents have a head of their own.
+    bare: bool,
     dismiss_outside: bool,
     modified: bool,
     confirm_close: bool,
@@ -171,6 +173,7 @@ impl FloatingWindow {
             body_padding: space::EDGE,
             footer: Vec::new(),
             closable: true,
+            bare: false,
             dismiss_outside: true,
             modified: false,
             confirm_close: false,
@@ -260,6 +263,15 @@ impl FloatingWindow {
     #[must_use]
     pub fn with_closable(mut self, closable: bool) -> Self {
         self.closable = closable;
+        self
+    }
+
+    /// The contents fill the whole card and paint its head themselves, with a cross if they want one, for which the host then
+    /// closes the window. The card can still be moved by a press up there that the contents leave, and Escape closes it.
+    #[must_use]
+    pub fn with_own_head(mut self) -> Self {
+        self.bare = true;
+        self.body_padding = 0.0;
         self
     }
 
@@ -375,7 +387,7 @@ impl FloatingWindow {
             Some(height) => height,
             // A body that measures nothing (one that only grows) gets all there is.
             None if content.is_finite() && content >= 1.0 => {
-                content + WINDOW_HEADER_H + self.footer_height() + self.body_padding * 2.0
+                content + self.header_height() + self.footer_height() + self.body_padding * 2.0
             }
             None => most,
         };
@@ -391,6 +403,10 @@ impl FloatingWindow {
             width,
             height,
         )
+    }
+
+    fn header_height(&self) -> f32 {
+        if self.bare { 0.0 } else { WINDOW_HEADER_H }
     }
 
     fn footer_height(&self) -> f32 {
@@ -426,7 +442,7 @@ impl FloatingWindow {
     }
 
     fn part_at(&self, bounds: Rect, point: Vec2) -> Option<Part> {
-        if self.closable && Self::close_rect(self.card(bounds)).contains(point) {
+        if self.closable && !self.bare && Self::close_rect(self.card(bounds)).contains(point) {
             return Some(Part::Close);
         }
         (0..self.footer.len())
@@ -565,7 +581,7 @@ impl Widget for FloatingWindow {
         let pad = self.body_padding;
         let insets = Insets::new(
             card.x + pad,
-            card.y + WINDOW_HEADER_H + pad,
+            card.y + self.header_height() + pad,
             bounds.width - card.right() + pad,
             bounds.height - card.bottom() + self.footer_height() + pad,
         );
@@ -613,7 +629,9 @@ impl Widget for FloatingWindow {
         let round = theme.popup_radius(corner::FLOAT);
         ctx.canvas.with_opacity(surface, |canvas| {
             parts::lifted(canvas, theme, card, round, theme.popup(), Elevation::E4);
-            parts::rule(canvas, theme, card.x, header.bottom() - line::THIN, card.width);
+            if !self.bare {
+                parts::rule(canvas, theme, card.x, header.bottom() - line::THIN, card.width);
+            }
         });
         if content <= 0.0 {
             return;
@@ -626,6 +644,9 @@ impl Widget for FloatingWindow {
         };
         let font = ctx.font;
         ctx.canvas.with_opacity(content, |canvas| {
+            if self.bare {
+                return;
+            }
             if let Some(sign) = Icon::named(&self.icon) {
                 parts::sign(canvas, Rect::new(x, header.y, icon::USUAL, header.height), sign, icon::USUAL, theme.quiet());
                 x += icon::USUAL + space::INNER;

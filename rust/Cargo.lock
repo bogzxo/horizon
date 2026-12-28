@@ -2044,9 +2044,11 @@ name = "hidl-compiler"
 version = "0.1.0"
 dependencies = [
  "cranelift-entity",
+ "heck",
  "hidl-syntax",
  "rayon",
  "smallvec",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2355,12 +2357,15 @@ dependencies = [
 name = "horizon-bridge"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "glam 0.34.3",
  "horizon-graphics",
  "horizon-input",
+ "interprocess",
  "serde",
  "serde_json",
  "tokio",
+ "widestring",
 ]
 
 [[package]]
@@ -2713,6 +2718,8 @@ dependencies = [
  "horizon-text",
  "horizon-tooling",
  "horizon-tween",
+ "horizon-ui",
+ "imara-diff",
  "mundy",
  "nucleo-matcher",
  "raw-window-handle",
@@ -2871,6 +2878,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "imara-diff"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f01d462f766df78ab820dd06f5eb700233c51f0f4c2e846520eaf4ba6aa5c5c"
+dependencies = [
+ "hashbrown 0.15.5",
+ "memchr",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2924,8 +2941,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3224ab05fe77e9d2dc7bb73963d0f6fdcac2df6cbc2f40d4fae55920193a7e3b"
 dependencies = [
  "doctest-file",
+ "futures-core",
  "libc",
  "recvmsg",
+ "tokio",
  "widestring",
  "windows-sys 0.61.2",
 ]

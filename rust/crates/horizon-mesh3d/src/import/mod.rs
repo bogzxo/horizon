@@ -326,7 +326,9 @@ const LEAF: f32 = 0.6;
 
 /// How much light comes through a material whose file doesn't say it. What has holes and two sides is a leaf, unless it is metal like
 /// the wire of a fence. Its picture has to have the holes, as some programs write that they cut out for every wall. Needles are often
-/// triangles without holes, and there only the name is left to go by. It can be set as `Material3D::translucency` where this guesses wrong.
+/// triangles without holes, and there only the name is left to go by. Hair has holes and two sides as well, and light through it would
+/// make it grey, so a name that says hair is none, unless it says a plant too, like maidenhair fern. It can be set as
+/// `Material3D::translucency` where this guesses wrong.
 fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
     if !material.two_sided || material.unlit || material.opacity < 1.0 {
         return 0.0;
@@ -339,8 +341,9 @@ fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
         let picture = material.base_color_map.and_then(|map| images.get(map));
         material.alpha_cutout > 0.0 && picture.is_some_and(gltf_reader::has_holes)
     };
+    let hair = || named(&["hair", "lash", "beard", "fur"]) || name.replace("brown", "").contains("brow");
     let leaf = named(&["leaf", "leaves", "foliage", "needle", "twig", "fern"])
-        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !is_metal(material, images));
+        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !hair() && !is_metal(material, images));
     if leaf { LEAF } else { 0.0 }
 }
 

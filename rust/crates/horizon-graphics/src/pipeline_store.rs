@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Names a folder for this and goes before the one of the program. For tests, `shader_store` uses it too.
-const SETTING: &str = "HORIZON_SHADERS";
+pub(crate) const SETTING: &str = "HORIZON_SHADERS";
 const KIND: &str = "pipelines";
 /// Goes up when the file is put together in another way.
 const VERSION: &str = "wgpu 31.0.1, 1";

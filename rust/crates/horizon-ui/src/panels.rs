@@ -1522,7 +1522,7 @@ impl Widget for TitleBar {
                 if let Some(image) = &self.icon_image {
                     let size = image.size();
                     let fitted =
-                        crate::display::ImageFit::Contain.fit_rect(size, area, Origin::Center);
+                        crate::image_view::ImageFit::Contain.fit_rect(size, area, Origin::Center);
                     ctx.canvas.image(image, fitted, tint);
                 } else {
                     // Not read from a file: it may be a sprite the skin has under that name.
@@ -2052,7 +2052,7 @@ impl StatusBar {
         if self.text_scale > 0.0 {
             TEXT_PX * self.text_scale
         } else {
-            TEXT_PX * 0.95 * self.skin_text
+            text::SIDE * self.skin_text
         }
     }
 
@@ -2140,7 +2140,7 @@ impl StatusBar {
 impl Widget for StatusBar {
     fn theme_changed(&mut self, theme: &Theme) {
         // Worked out from the base each time, never from what it was, so it cannot compound.
-        self.skin_text = theme.text_ratio(TEXT_PX * 0.95, crate::theme::TextRole::Caption);
+        self.skin_text = theme.text_ratio(text::SMALL, crate::theme::TextRole::Caption);
     }
 
     fn tooltip(&self) -> Option<&str> {
@@ -3557,6 +3557,8 @@ pub struct Collapsible {
     pub says: String,
     /// The colour of the title and the arrow, or the theme's ink.
     pub title_color: Option<Color>,
+    /// A thin line over the header, for one that stands below another.
+    pub rule: bool,
     /// A backdrop behind the lot.
     pub backdrop: Panel,
     /// How much bigger or smaller than a control's the skin writes the title, derived from
@@ -3584,6 +3586,7 @@ impl Collapsible {
             header_height: 0.0,
             text_scale: 0.0,
             title_color: None,
+            rule: false,
             backdrop: Panel::new(),
             skin_text: 1.0,
             row: Density::Comfortable.row(),
@@ -3596,6 +3599,13 @@ impl Collapsible {
             changed: false,
             header_cache: std::cell::Cell::new(0.0),
         }
+    }
+
+    /// With a thin line over its header.
+    #[must_use]
+    pub fn with_rule(mut self) -> Self {
+        self.rule = true;
+        self
     }
 
     #[must_use]
@@ -3750,6 +3760,9 @@ impl Widget for Collapsible {
         if header.is_empty() {
             return;
         }
+        if self.rule {
+            parts::rule(ctx.canvas, &theme, header.x, header.y, header.width);
+        }
         let lit = ctx.enabled && ctx.hovered && self.hover_header;
         // Always there, see-through when not lit, so that the quads after it don't shift.
         ctx.canvas.rounded_rect(header, theme.radius(corner::FIELD), theme.ink().with_alpha(if lit { 0.045 } else { 0.0 }));
@@ -3868,8 +3881,10 @@ impl Widget for Collapsible {
 // ---------------------------------------------------------------------------
 
 mod drag;
+mod frame;
 pub(crate) use drag::TabDrag;
 pub use drag::{TabEvent, TabTearEvent};
+pub use frame::{FrameLook, WindowFrame};
 /// A row of tab titles over pages, one page showing at a time. Click a tab (or Left/Right,
 /// Ctrl+Tab, Ctrl+PageUp/PageDown while focused) to show its page; every change emits
 /// [`Action::Selected`] with the tab's index. The selected tab has an accent underline.

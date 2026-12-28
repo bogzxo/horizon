@@ -49,13 +49,16 @@ icons! {
     }
     usual {
         DOWN "chevron_down", RIGHT "chevron_right", LEFT "chevron_left", SEARCH "search", ADD "add", CLOSE "close", CHECK "check", PLAY "play",
-        PAUSE "debug_pause", STOP "debug_stop", STEP "debug_step_over", BACK "debug_step_back", CONTINUE "debug_continue",
-        MORE "ellipsis", GEAR "settings_gear", WARNING "warning", SAVE "save", FILE "file", FOLDER "folder", LAYERS "layers", RECORD "record",
+        PAUSE "debug_pause", STOP "debug_stop", STEP "debug_step_over", BACK "debug_step_back", CONTINUE "debug_continue", STEP_INTO "debug_step_into", STEP_OUT "debug_step_out",
+        REVERSE "debug_reverse_continue", AGAIN "debug_restart", HEAT "flame", STOP_POINT "debug_breakpoint_data",
+        MORE "ellipsis", GEAR "settings_gear", WARNING "warning", SAVE "save", FILE "file", FOLDER "folder", LAYERS "layers", RECORD "record", KEYS "record_keys",
         RESET "discard", TRASH "trash", EDIT "edit", OPEN "go_to_file", LIST "list_flat", CARDS "gripper",
         DOCK "sign_in", DASH "dash", ERROR "error", UP "chevron_up", ARROW_LEFT "arrow_left", ARROW_RIGHT "arrow_right",
         ARROW_UP "arrow_up", ARROW_DOWN "arrow_down", FILES "files", GIT "source_control", AGENT "robot", OUTLINE "list_tree",
         DEBUG "debug_alt", TESTS "beaker", EXTENSIONS "extensions", CODE "code", PACKAGE "package", TERMINAL "terminal",
-        SPLIT "split_horizontal", PREVIEW "open_preview", OWN_WINDOW "link_external", WHOLE "screen_full", USUAL "screen_normal", INFO "info", FILTER "filter", HINT "lightbulb",
+        SPLIT "split_horizontal", PREVIEW "open_preview", OWN_WINDOW "link_external", WHOLE "screen_full", USUAL "screen_normal", INFO "info", FILTER "filter", HINT "lightbulb", COLOR "symbol_color", CALCULATION "symbol_operator",
+        REFRESH "refresh", SYNC "sync", BRANCH "git_branch", MERGE "git_merge", COMMIT "git_commit", REPOSITORY "repo", ARCHIVE "archive", COPY "copy",
+        CLOCK "clock", RING "circle_outline",
     }
 }
 

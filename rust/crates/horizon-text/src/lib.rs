@@ -1750,6 +1750,13 @@ impl TextDocument {
         );
         self.note_edit(range.start_line, range.old_end_line, range.new_end_line);
     }
+    /// Takes the last step back as if it had never been made, so [`redo`](Self::redo) doesn't bring it again.
+    pub fn forget_last_step(&mut self) {
+        if !self.undo.is_empty() {
+            self.undo();
+            self.redo.pop();
+        }
+    }
     pub fn redo(&mut self) {
         self.group_recorded = false;
         let Some(step) = self.redo.pop() else {

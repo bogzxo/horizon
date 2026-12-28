@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use horizon_terminal as vt;
-use horizon_terminal::line_syntax::BlockTracker;
+use horizon_terminal::line_syntax::{BlockTracker, last_used_row};
 
 use super::{
     CommandBlock, MouseMode, SourceEvent, SourceGraphics, TermAttrs, TermCell, TermColor,
@@ -384,6 +384,10 @@ impl TerminalSource for EmulatorSource {
 
     fn marks_seen(&self) -> bool {
         self.tracker.marks_seen()
+    }
+
+    fn last_used_row(&self) -> usize {
+        last_used_row(&self.terminal)
     }
 
     fn at_prompt(&self) -> bool {

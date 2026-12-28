@@ -1,5 +1,5 @@
 //! Painting the settings page and finding where each of its controls is (`SettingRow`'s controls and `SettingsPage`'s
-//! search, chips and sections down the left). Only the rows in sight are painted.
+//! search and sections down the left). Only the rows in sight are painted.
 use super::model::*;
 use super::page::*;
 use super::said::{localized, resolved};
@@ -7,7 +7,7 @@ use super::search;
 use crate::Paint;
 use crate::commands::format_key_stroke;
 use crate::look::parts::{self, Face};
-use crate::look::{Icon, OFF, State, Variant, control, corner, icon, line};
+use crate::look::{Icon, OFF, State, Variant, control, corner, icon, line, space};
 use crate::theme::Theme;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -206,13 +206,14 @@ impl SettingsPage {
             });
         }
         let shown = self.sections_shown();
+        let counts = self.counts();
         for (part, run, groups) in self.nav_runs() {
             let folded = self.collapsed_parts.contains(&part);
             items.push(NavItem {
                 chrome: Chrome::NavPart(part.clone(), run),
                 label: part.clone(),
                 indent: false,
-                count: self.groups_count(&groups),
+                count: self.groups_count(&counts, &groups),
                 lit: false,
                 folded: Some(folded),
             });
@@ -232,7 +233,7 @@ impl SettingsPage {
                     chrome: Chrome::NavLink(group.clone()),
                     label,
                     indent: true,
-                    count: 0,
+                    count: counts.get(group.as_str()).copied().unwrap_or(0),
                     lit: self.current_group.as_deref() == Some(group.as_str())
                         && !self.query.only_common,
                     folded: None,
@@ -246,41 +247,34 @@ impl SettingsPage {
         30.0 * self.zoom
     }
 
-    /// The places of the nav items in screen space, scrolled.
-    pub(super) fn nav_rects(&self, nav: Rect, count: usize) -> Vec<Rect> {
+    /// The places of the nav items in screen space, scrolled. A part stands a little away from what is above it.
+    pub(super) fn nav_rects(&self, nav: Rect, items: &[NavItem]) -> Vec<Rect> {
         let h = self.nav_item_height();
-        (0..count)
-            .map(|i| Rect::new(nav.x, nav.y + i as f32 * h - self.nav_scroll, nav.width, h))
-            .collect()
+        let mut y = nav.y - self.nav_scroll;
+        let place = |item: &NavItem| {
+            if item.folded.is_some() {
+                y += space::INNER * self.zoom;
+            }
+            let place = Rect::new(nav.x, y, nav.width, h);
+            y += h;
+            place
+        };
+        items.iter().map(place).collect()
     }
 
     pub(super) fn nav_total(&self) -> f32 {
-        self.nav_items().len() as f32 * self.nav_item_height()
+        let from = Rect::new(0.0, self.nav_scroll, 0.0, 0.0);
+        self.nav_rects(from, &self.nav_items()).last().map_or(0.0, |last| last.bottom())
     }
 
-    /// The chips under the search and where they are.
-    pub(super) fn chip_rects(&self, area: Rect, font: &Font) -> Vec<(Chrome, String, bool, Rect)> {
-        let z = self.zoom;
-        let mut x = area.x;
-        let mut out = Vec::new();
-        for (chrome, label, on) in self.chips() {
-            let w = font.measure(&label, self.help_px()).x + 24.0 * z;
-            out.push((chrome, label, on, Rect::new(x, area.y, w, area.height)));
-            x += w + 6.0 * z;
-        }
-        out
+    fn button_width(&self, label: &str, font: &Font) -> f32 {
+        (font.measure(&resolved(label), self.body_px()).x + 24.0 * self.zoom).max(84.0 * self.zoom)
     }
 
-    /// Where the reset-all text is at the end of the chips' line.
-    pub(super) fn reset_all_rect(&self, area: Rect, font: &Font) -> Option<Rect> {
-        if self.modified.is_empty() {
-            return None;
-        }
-        let w = font
-            .measure(&resolved(&self.texts.reset_all), self.help_px())
-            .x
-            + 12.0 * self.zoom;
-        Some(Rect::new(area.right() - w, area.y, w, area.height))
+    /// How wide the buttons of a row are together.
+    pub(super) fn buttons_width(&self, setting: &UiSetting, font: &Font) -> f32 {
+        let gaps = setting.buttons.len().saturating_sub(1) as f32 * space::NEAR * self.zoom;
+        setting.buttons.iter().map(|label| self.button_width(label, font)).sum::<f32>() + gaps
     }
 
     /// The buttons at the end of a row's controls, how wide each is.
@@ -291,9 +285,9 @@ impl SettingsPage {
         let mut x = ctl.x;
         let mut out = Vec::new();
         for label in &setting.buttons {
-            let w = (font.measure(&resolved(label), self.body_px()).x + 24.0 * z).max(84.0 * z);
+            let w = self.button_width(label, font);
             out.push(Rect::new(x, y, w, h));
-            x += w + 6.0 * z;
+            x += w + space::NEAR * z;
         }
         out
     }
@@ -319,7 +313,7 @@ impl SettingsPage {
         let mut parts: Vec<(Target, Rect)> = Vec::new();
         let title = Rect::new(
             rect.x + geo.pad_x,
-            rect.y + geo.pad_y,
+            geo.top,
             geo.text_w,
             geo.block.title_h,
         );
@@ -354,6 +348,8 @@ impl SettingsPage {
             (ctl.height - h - self.row_gap()).max(h)
         };
         let main = Rect::new(ctl.x, ctl.y, ctl.width, main_h.min(ctl.height));
+        let own = self.own_width(setting, font).filter(|_| !self.compact_rows);
+        let wide = own.unwrap_or(main.width).min(main.width);
         let editing = self.editor.as_ref().filter(|e| e.setting == index);
         match setting.kind {
             SettingKind::Flag => {
@@ -364,7 +360,13 @@ impl SettingsPage {
                 ));
             }
             SettingKind::Choice => {
-                parts.push((Target::Dropdown, Rect::new(main.x, main.y, main.width, h)))
+                if self.segments(setting).is_some() {
+                    let one = wide / setting.choices.len() as f32;
+                    let place = |at: usize| Rect::new(main.x + at as f32 * one, main.y, one, h);
+                    parts.extend((0..setting.choices.len()).map(|at| (Target::Segment(at), place(at))));
+                } else {
+                    parts.push((Target::Dropdown, Rect::new(main.x, main.y, wide, h)));
+                }
             }
             SettingKind::Number | SettingKind::Whole => {
                 if setting.slider && setting.most > setting.least {
@@ -374,29 +376,28 @@ impl SettingsPage {
                         Rect::new(
                             main.x + said + 8.0 * z,
                             main.y,
-                            (main.width - said - 8.0 * z).max(1.0),
+                            (wide - said - 8.0 * z).max(1.0),
                             h,
                         ),
                     ));
                 } else {
-                    let w = main.width.min(200.0 * z);
-                    parts.push((Target::Number, Rect::new(main.x, main.y, w, h)));
+                    parts.push((Target::Number, Rect::new(main.x, main.y, wide, h)));
                 }
             }
             SettingKind::Text | SettingKind::Secret => {
-                parts.push((Target::Text, Rect::new(main.x, main.y, main.width, h)));
+                parts.push((Target::Text, Rect::new(main.x, main.y, wide, h)));
             }
             SettingKind::Shortcut => {
                 let has = matches!(self.values.get(&setting.key), Some(Value::String(s)) if !s.is_empty());
                 let clear = if has { h } else { 0.0 };
                 parts.push((
                     Target::Shortcut,
-                    Rect::new(main.x, main.y, (main.width - clear - 4.0 * z).max(1.0), h),
+                    Rect::new(main.x, main.y, (wide - clear - 4.0 * z).max(1.0), h),
                 ));
                 if has {
                     parts.push((
                         Target::ShortcutClear,
-                        Rect::new(main.right() - h, main.y, h, h),
+                        Rect::new(main.x + wide - h, main.y, h, h),
                     ));
                 }
             }
@@ -430,16 +431,16 @@ impl SettingsPage {
             }
             SettingKind::Cards => {
                 let (cols, w) = self.card_grid(setting, main.width);
-                let gap = self.row_gap();
+                let gap = self.card_gap(setting);
                 for at in 0..setting.choices.len() {
                     let (col, line) = (at % cols, at / cols);
                     parts.push((
                         Target::Card(at),
                         Rect::new(
                             main.x + col as f32 * (w + gap),
-                            main.y + line as f32 * (self.card_height() + gap),
+                            main.y + line as f32 * (self.card_height(setting) + gap),
                             w,
-                            self.card_height(),
+                            self.card_height(setting),
                         ),
                     ));
                 }
@@ -519,7 +520,7 @@ impl SettingsPage {
         if let Some(label) = &geo.block.action {
             // On a line of its own under the status
             let help_px = self.help_px();
-            let line_h = font.line_height(help_px);
+            let line_h = self.help_line(font);
             let lines =
                 geo.block.help.len() + geo.block.choice_lines.len() + geo.block.status_lines.len();
             let w = (font.measure(label, help_px).x + 20.0 * z).min(geo.text_w.max(40.0));
@@ -583,27 +584,7 @@ impl SettingsPage {
         let px = self.body_px();
         let help_px = self.help_px();
 
-        // The title row
-        if let Some(title) = frame.title {
-            put_left(
-                ctx.canvas,
-                parts::bold(),
-                &resolved(&self.title),
-                title,
-                px * 1.25,
-                theme.ink(),
-            );
-            let close = Rect::new(
-                title.right() - title.height,
-                title.y,
-                title.height,
-                title.height,
-            );
-            if self.hover_chrome == Some(Chrome::Close) {
-                icon_ground(ctx.canvas, theme, close, z);
-            }
-            sign(ctx.canvas, close, Icon::CLOSE, z, theme.quiet());
-        }
+        self.paint_around(ctx);
 
         // The search
         let search = frame.search;
@@ -615,34 +596,13 @@ impl SettingsPage {
             searching_focus,
             1.0,
         );
-        let found = self.found_text();
+        let lens = Rect::new(search.x + space::INNER * z, search.y, icon::USUAL * z, search.height);
+        parts::sign(ctx.canvas, lens, Icon::SEARCH, icon::USUAL * z, theme.quiet());
         let (filter, clear) = self.search_buttons(search);
-        let clear_w = filter.width + clear.map_or(0.0, |r| r.width);
-        let found_w = if found.is_empty() {
-            0.0
-        } else {
-            font.measure(&found, help_px).x + 14.0 * z
-        };
-        let inner = Rect::new(
-            search.x + 10.0 * z,
-            search.y,
-            (search.width - 20.0 * z - clear_w - found_w).max(1.0),
-            search.height,
-        );
+        let inner = self.search_words(search);
         if self.search.is_empty() {
-            let placeholder = if self.common.is_empty() {
-                &self.texts.search_placeholder
-            } else {
-                &self.texts.search_placeholder_common
-            };
-            put_left(
-                ctx.canvas,
-                font,
-                &resolved(placeholder),
-                inner,
-                px,
-                theme.quiet(),
-            );
+            let hint = resolved(&self.texts.search_placeholder);
+            parts::word(ctx.canvas, font, inner, &hint, px, theme.quiet());
         } else {
             self.paint_line(
                 ctx.canvas,
@@ -655,14 +615,9 @@ impl SettingsPage {
                 1.0,
             );
         }
-        if found_w > 0.0 {
-            let r = Rect::new(
-                search.right() - clear_w - found_w - 4.0 * z,
-                search.y,
-                found_w,
-                search.height,
-            );
-            put_right(ctx.canvas, font, &found, r, help_px, theme.quiet());
+        if let Some((found, wide)) = self.found_beside(search) {
+            let place = Rect::new(inner.right(), search.y, wide - space::NEAR * z, search.height);
+            put_right(ctx.canvas, font, &found, place, help_px, theme.quiet());
         }
         if let Some(r) = clear {
             if self.hover_chrome == Some(Chrome::SearchClear) {
@@ -682,26 +637,6 @@ impl SettingsPage {
             theme.quiet()
         };
         sign(ctx.canvas, filter, Icon::FILTER, z, ink);
-
-        // The chips
-        if let Some(area) = frame.chips {
-            for (chrome, label, on, r) in self.chip_rects(area, font) {
-                let hot = self.hover_chrome.as_ref() == Some(&chrome);
-                let ink = chip(ctx.canvas, theme, r, on, hot, 1.0);
-                put_center(ctx.canvas, font, &label, r, help_px, ink);
-            }
-            if let Some(r) = self.reset_all_rect(area, font) {
-                let hot = self.hover_chrome == Some(Chrome::ResetAll);
-                put_center(
-                    ctx.canvas,
-                    font,
-                    &resolved(&self.texts.reset_all),
-                    r,
-                    help_px,
-                    if hot { theme.ink() } else { theme.quiet() },
-                );
-            }
-        }
 
         if let Some(nav) = frame.nav {
             self.paint_nav(ctx, nav);
@@ -770,13 +705,16 @@ impl SettingsPage {
         let font = ctx.font;
         let theme = ctx.theme;
         let z = self.zoom;
-        let px = self.body_px() * 0.95;
+        let px = self.body_px();
         let items = self.nav_items();
-        let rects = self.nav_rects(nav, items.len());
+        let rects = self.nav_rects(nav, &items);
         let focused_stop = match &self.focus {
             stop @ (Focus::Nav(_) | Focus::Part(..)) if ctx.focused => Some(stop.clone()),
             _ => None,
         };
+        let side = Rect::new(nav.right(), nav.y - space::NEAR * z, line::THIN, nav.height + space::NEAR * z);
+        let side = Rect { height: side.height + self.frame(ctx.bounds).links.map_or(0.0, |links| links.height), ..side };
+        ctx.canvas.fill_rect(side, theme.line());
         ctx.canvas.clipped(nav, |c| {
             for (item, r) in items.iter().zip(&rects) {
                 if r.bottom() < nav.y || r.y > nav.bottom() {
@@ -793,45 +731,22 @@ impl SettingsPage {
                     let round = theme.radius(corner::FIELD);
                     c.stroke_rect(*r, round, line::THIN, theme.accent);
                 }
-                let indent = if item.indent { 18.0 * z } else { 0.0 };
-                let mut label = Rect::new(
-                    r.x + 10.0 * z + indent,
-                    r.y,
-                    (r.width - 20.0 * z - indent).max(1.0),
-                    r.height,
-                );
-                if let Some(folded) = item.folded {
-                    chevron(
-                        c,
-                        Rect::new(r.x + 2.0 * z, r.y, 16.0 * z, r.height),
-                        !folded,
-                        z,
-                        theme.quiet(),
-                    );
-                    label.x += 12.0 * z;
-                    label.width = (label.width - 12.0 * z).max(1.0);
-                }
-                let count = if item.count > 0 {
-                    item.count.to_string()
-                } else {
-                    String::new()
-                };
-                if !count.is_empty() {
-                    let w = font.measure(&count, px).x + 12.0 * z;
-                    let place = Rect::new(r.right() - w, r.y, w, r.height);
-                    put_left(c, font, &count, place, px, theme.chosen_ink());
-                    label.width = (label.width - w).max(1.0);
-                }
                 let is_part = item.folded.is_some();
-                let color = if item.lit {
-                    theme.chosen_ink()
-                } else if is_part {
-                    theme.ink()
-                } else {
-                    theme.quiet()
-                };
+                let edge = space::EDGE * z;
+                let indent = if item.indent { space::STEP * z } else { 0.0 };
+                let mut room = Rect::new(r.x + edge + indent, r.y, (r.width - edge * 2.0 - indent).max(1.0), r.height);
+                if item.count > 0 {
+                    let from = parts::word_at_end(c, parts::bold(), room, &item.count.to_string(), px, theme.chosen_ink());
+                    room.width = (from - room.x - space::NEAR * z).max(1.0);
+                }
+                let ink = if item.lit || is_part { theme.ink() } else { theme.quiet() };
                 let font = if is_part { parts::bold() } else { font };
-                put_left(c, font, &item.label, label, px, color);
+                let end = parts::word(c, font, room, &item.label, px, ink);
+                // Every part can be folded, but only one that is or that somebody looks at says so.
+                if let Some(folded) = item.folded.filter(|folded| *folded || hot || keyed) {
+                    let place = Rect::new(end + space::TIGHT * z, r.y, icon::USUAL * z, r.height);
+                    chevron(c, place, !folded, z, theme.quiet());
+                }
             }
         });
     }
@@ -844,6 +759,7 @@ impl SettingsPage {
         let visible = self.visible_entries(ctx.bounds, font);
         let focused = ctx.focused;
         let view = (ctx.viewport, ctx.scale);
+        let [left, _] = self.edges(frame.row_w);
         ctx.canvas.clipped(clip, |c| {
             for (at, rect) in &visible {
                 match &self.entries[*at] {
@@ -855,7 +771,7 @@ impl SettingsPage {
                         parts::row(c, theme, *rect, false, f32::from(hot));
                         chevron(
                             c,
-                            Rect::new(rect.x + 6.0 * z, rect.y, 18.0 * z, rect.height),
+                            Rect::new(rect.x + left - 20.0 * z, rect.y, 18.0 * z, rect.height),
                             open,
                             z,
                             theme.quiet(),
@@ -865,9 +781,9 @@ impl SettingsPage {
                             font,
                             &resolved(&self.texts.advanced),
                             Rect::new(
-                                rect.x + 28.0 * z,
+                                rect.x + left,
                                 rect.y,
-                                rect.width - 28.0 * z,
+                                rect.width - left,
                                 rect.height,
                             ),
                             self.body_px(),
@@ -945,40 +861,27 @@ impl SettingsPage {
 
     fn paint_heading(&self, c: &mut Canvas, theme: &Theme, group: &str, rect: Rect) {
         let z = self.zoom;
-        let px = self.body_px() * 1.2;
+        let [left, right] = self.edges(rect.width);
         let title = self.group_title(group);
-        let mut text = Rect::new(
-            rect.x + 4.0 * z,
-            rect.y + 6.0 * z,
-            rect.width - 8.0 * z,
-            rect.height - 6.0 * z,
-        );
-        if self.collapsible_sections {
-            chevron(
-                c,
-                Rect::new(text.x, text.y, 18.0 * z, text.height),
-                !self.folded.contains(group),
-                z,
-                theme.quiet(),
-            );
-            text.x += 22.0 * z;
-            text.width -= 22.0 * z;
-        }
-        let shown = if title.contains(" · ") {
+        // Among the found ones it matters what of, else the sections down the left say it.
+        let shown = if self.query.searching {
             title.replace(" · ", "  ›  ")
         } else {
-            title
+            title.rsplit(" · ").next().unwrap_or_default().to_owned()
         };
-        put_left(c, parts::bold(), &shown, text, px, theme.ink());
-        c.fill_rect(
-            Rect::new(
-                rect.x,
-                rect.bottom() - line::THIN,
-                (rect.width - 16.0).max(0.0),
-                line::THIN,
-            ),
-            theme.line(),
-        );
+        let (says, line) = (self.section_says(group), self.help_line(&Font::ui()));
+        // From below, as there is less above the first one.
+        let high = self.heading_line() + if says.is_some() { line } else { 0.0 };
+        let name = Rect::new(rect.x + left, rect.bottom() - space::INNER * z - high, (rect.width - left - right).max(1.0), self.heading_line());
+        if self.collapsible_sections {
+            let place = Rect::new(name.x - 20.0 * z, name.y, 18.0 * z, name.height);
+            chevron(c, place, !self.folded.contains(group), z, theme.quiet());
+        }
+        parts::word(c, parts::bold(), name, &resolved(&shown), self.heading_px(), theme.ink());
+        if let Some(says) = says {
+            let below = Rect::new(name.x, name.bottom(), name.width, line);
+            parts::word(c, &Font::ui(), below, &says, self.help_px(), theme.quiet());
+        }
     }
 
     fn paint_row(
@@ -1005,12 +908,7 @@ impl SettingsPage {
         };
         let px = self.body_px();
         let help_px = self.help_px();
-        let row = Rect::new(
-            rect.x,
-            rect.y,
-            rect.width,
-            (rect.height - self.row_gap() * 0.5).max(1.0),
-        );
+        let row = rect;
 
         let hovered = self.hover.is_some_and(|(h, _)| h == at);
         parts::row(c, theme, row, false, f32::from(hovered));
@@ -1029,8 +927,8 @@ impl SettingsPage {
         if modified {
             // The dot that a changed value has everywhere.
             let dot = Vec2::new(
-                rect.x + geo.pad_x * 0.5,
-                rect.y + geo.pad_y + geo.block.title_h * 0.5,
+                rect.x + geo.pad_x - space::GAP * z,
+                geo.top + geo.block.title_h * 0.5,
             );
             c.circle(dot, control::DOT * z, theme.accent);
         }
@@ -1042,7 +940,7 @@ impl SettingsPage {
         // The name, lit where the search found it, then what it was found by and a note
         let title = Rect::new(
             rect.x + geo.pad_x,
-            rect.y + geo.pad_y,
+            geo.top,
             geo.text_w,
             geo.block.title_h,
         );
@@ -1076,8 +974,9 @@ impl SettingsPage {
         }
 
         // Its sentence and the lines under it
-        let line_h = font.line_height(help_px);
-        let mut y = title.bottom();
+        let line_h = self.help_line(font);
+        // A line is higher than its letters, which stand in its middle.
+        let mut y = title.bottom() + ((line_h - font.line_height(help_px)) * 0.5).floor();
         let block = &geo.block;
         for range in &block.help {
             let text = &block.help_text[range.clone()];
@@ -1118,6 +1017,10 @@ impl SettingsPage {
         }
 
         for (target, r) in &parts {
+            // A changed value has its dot, and how to take it back is there once somebody is at the row.
+            if *target == Target::Reset && !hovered && !row_focused {
+                continue;
+            }
             let hot = self.hover == Some((at, *target));
             self.paint_part(
                 c,
@@ -1153,15 +1056,7 @@ impl SettingsPage {
                 theme.quiet(),
             );
         }
-        c.fill_rect(
-            Rect::new(
-                row.x + 4.0 * z,
-                rect.bottom() - 1.0,
-                (row.width - 4.0 * z - 16.0).max(0.0),
-                1.0,
-            ),
-            theme.line(),
-        );
+        c.fill_rect(Rect::new(rect.x, rect.bottom() - line::THIN, rect.width, line::THIN), theme.faint_line());
     }
 
     fn paint_title(
@@ -1188,36 +1083,17 @@ impl SettingsPage {
             );
             return;
         }
-        let mut x = rect.x;
         let mut from = 0;
-        let paint = |c: &mut Canvas, text: &str, lit: bool, x: &mut f32| {
-            if text.is_empty() {
-                return;
-            }
-            put(
-                c,
-                font,
-                text,
-                Vec2::new(*x, ty),
-                px,
-                faded(
-                    if lit {
-                        theme.chosen_ink()
-                    } else {
-                        theme.ink()
-                    },
-                    dim,
-                ),
-                rect,
-            );
-            *x += font.measure(text, px).x;
+        let mut paint = |until: usize, ink: Color| {
+            let x = rect.x + font.offset_of(title, from, px);
+            put(c, font, &title[from..until], Vec2::new(x, ty), px, faded(ink, dim), rect);
+            from = until;
         };
         for range in &ranges {
-            paint(c, &title[from..range.start], false, &mut x);
-            paint(c, &title[range.clone()], true, &mut x);
-            from = range.end;
+            paint(range.start, theme.ink());
+            paint(range.end, theme.chosen_ink());
         }
-        paint(c, &title[from..], false, &mut x);
+        paint(title.len(), theme.ink());
     }
 
     /// What the page shows for a value in a setting's text field.
@@ -1230,10 +1106,24 @@ impl SettingsPage {
                     text.clone()
                 }
             }
-            Some(Value::Number(n)) => trim_number(*n as f32, 3),
+            Some(Value::Number(n)) => setting.number_text(*n as f32),
             Some(Value::Null) | None => String::new(),
             Some(other) => horizon_hidl::write_value(other),
         }
+    }
+
+    /// Where the text of a field stands: at its left, and that of a number at its right, before its unit.
+    pub(super) fn typed_area(&self, index: usize, target: Target, field: Rect, typed: &str, font: &Font) -> Rect {
+        let pad = space::INNER * self.zoom;
+        let mut area = Rect::new(field.x + pad, field.y, (field.width - pad * 2.0).max(1.0), field.height);
+        if target == Target::Number {
+            area.width = (area.width - self.unit_width(&self.settings[index], font)).max(1.0);
+            let wide = font.offset_of(typed, typed.len(), self.body_px()) + line::MARK;
+            let free = (area.width - wide).max(0.0);
+            area.x += free;
+            area.width -= free;
+        }
+        area
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1269,6 +1159,18 @@ impl SettingsPage {
                 c.with_opacity(dim, |c| {
                     parts::switch_at(c, theme, r, [on, on], State::over(hot));
                 });
+            }
+            Target::Segment(at) => {
+                // The first one paints them all.
+                let Some(names) = self.segments(setting).filter(|_| at == 0) else { return };
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let area = Rect::new(r.x, r.y, r.width * names.len() as f32, r.height);
+                let chosen = value.and_then(Value::as_str).and_then(|now| setting.choices.iter().position(|choice| choice.eq_ignore_ascii_case(now)));
+                let pointed = self.hover.and_then(|(entry, target)| match target {
+                    Target::Segment(at) if self.entries.get(entry) == Some(&Entry::Row(index)) => Some(at),
+                    _ => None,
+                });
+                c.with_opacity(dim, |c| parts::segments_at(c, font, theme, area, &names, [chosen, pointed], px));
             }
             Target::Dropdown => {
                 let open = self.dropdown.as_ref().is_some_and(|d| d.setting == index);
@@ -1323,13 +1225,17 @@ impl SettingsPage {
                         dim,
                     );
                 }
-                let inner = Rect::new(r.x + 8.0 * z, r.y, (r.width - 16.0 * z).max(1.0), r.height);
+                if target == Target::Number && !setting.unit.is_empty() {
+                    let place = Rect::new(r.x, r.y, (r.width - space::INNER * z).max(1.0), r.height);
+                    put_right(c, font, &setting.unit, place, px, faded(theme.quiet(), dim));
+                }
                 if editing_this && let Some(e) = editing {
                     let line = match target {
                         Target::Component(i) => e.fields.get(i),
                         _ => e.fields.first(),
                     };
                     if let Some(line) = line {
+                        let inner = self.typed_area(index, target, r, line.text(), font);
                         self.paint_line(c, font, theme, line, inner, px, caret, dim);
                     }
                     return;
@@ -1338,10 +1244,11 @@ impl SettingsPage {
                     (Target::Component(i), Some(Value::Vector(v))) => {
                         trim_number(v.get(i).copied().unwrap_or(0.0), 3)
                     }
-                    (Target::Number, Some(Value::Number(n))) => trim_number(*n as f32, 3),
+                    (Target::Number, Some(Value::Number(n))) => setting.number_text(*n as f32),
                     (Target::Component(_), _) | (Target::Number, _) => String::new(),
                     _ => self.text_shown(setting),
                 };
+                let inner = self.typed_area(index, target, r, &shown, font);
                 if shown.is_empty() && target == Target::Text && !setting.placeholder.is_empty() {
                     put_left(
                         c,
@@ -1353,30 +1260,6 @@ impl SettingsPage {
                     );
                 } else {
                     put_left(c, font, &shown, inner, px, faded(theme.ink(), dim));
-                }
-                if target == Target::Number {
-                    // What it can be and its unit, dim before the box
-                    let range = if setting.most > setting.least {
-                        format!(
-                            "{}-{}",
-                            trim_number(setting.least, 2),
-                            trim_number(setting.most, 2)
-                        )
-                    } else {
-                        String::new()
-                    };
-                    let said_text = [range, setting.unit.clone()]
-                        .into_iter()
-                        .filter(|p| !p.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let label = Rect::new(
-                        control.x,
-                        r.y,
-                        (r.x - control.x - 8.0 * z).max(1.0),
-                        r.height,
-                    );
-                    put_right(c, font, &said_text, label, help_px, faded(theme.quiet(), dim));
                 }
             }
             Target::Slider => {
@@ -1510,6 +1393,17 @@ impl SettingsPage {
                 c.rounded_rect(r, radius, faded(ground, cdim));
                 if on {
                     c.stroke_rect(r, radius, line::MARK, faded(theme.accent, cdim));
+                }
+                if let Some(color) = setting.choice_colors.get(at) {
+                    let side = control::SWATCH * z;
+                    let inner = Rect::new(r.x + space::INNER * z, r.y, (r.width - space::INNER * 2.0 * z).max(1.0), r.height);
+                    let swatch = Rect::new(inner.x, r.y + (r.height - side) * 0.5, side, side);
+                    c.rounded_rect(swatch, theme.radius(corner::FIELD), faded(*color, cdim));
+                    c.stroke_rect(swatch, theme.radius(corner::FIELD), line::THIN, faded(theme.line(), cdim));
+                    let words = Rect { x: inner.x + side + space::INNER * z, width: (inner.width - side - space::INNER * z).max(1.0), ..inner };
+                    let name = setting.label_at(Some(at), &choice);
+                    parts::word(c, font, words, &resolved(&name), px, faded(theme.ink(), cdim));
+                    return;
                 }
                 let mut text = inset(r, self.card_inset());
                 let parsed_swatch = parse_swatch_color(&choice);

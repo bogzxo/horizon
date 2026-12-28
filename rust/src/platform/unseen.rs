@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::render::{Film, Until};
-use super::{GameEngine, Presenter, RunError};
+use super::{GameEngine, Presenter, RunError, gpu_probe};
 use crate::Scene;
 use crate::capture::{Capture, CaptureError, Sink};
 
@@ -21,6 +21,8 @@ pub struct UnseenFrame {
     pub file: PathBuf,
     /// Pixels.
     pub size: [u32; 2],
+    /// The interface has the room of a window of this size, at a scale of 1.
+    pub as_window: bool,
     /// In 2D, the middle of the frame and how much larger everything is, for somebody who doesn't look through the camera of the
     /// game.
     pub flat: Option<(glam::Vec2, f32)>,
@@ -137,9 +139,9 @@ impl GameEngine {
     }
 
     fn draw_unseen(&mut self, presenter: &mut Option<Presenter>, wanted: Wanted) -> Result<(), RunError> {
-        let size = match &wanted {
-            Wanted::Frame(frame, _) => frame.size,
-            Wanted::Trial(trial, _) => trial.size,
+        let (size, as_window) = match &wanted {
+            Wanted::Frame(frame, _) => (frame.size, frame.as_window),
+            Wanted::Trial(trial, _) => (trial.size, false),
         };
         let refuse = |wanted: Wanted, why: String| match wanted {
             Wanted::Frame(_, done) => done(Err(why)),
@@ -167,11 +169,12 @@ impl GameEngine {
             refuse(wanted, format!("a frame can't have {}x{} pixels, each side has 1 to {most}", size[0], size[1]));
             return Ok(());
         }
+        // The interface takes as much of the frame at every size as it does at 1080p.
+        let scale = if as_window { 1.0 } else { size[1] as f32 / 1080.0 };
         if self.physical != size {
             presenter.resize(size);
-            // The interface takes as much of the frame at every size as it does at 1080p.
-            self.resize(size, size[1] as f32 / 1080.0);
         }
+        self.resize(size, scale);
         match wanted {
             Wanted::Frame(frame, done) => {
                 let drawn = self.draw_unseen_frame(presenter, &frame);
@@ -277,6 +280,8 @@ impl GameEngine {
                 film.engine.tick_still();
                 film.settle(Until::Whole)?;
                 film.smooth(&mut vec![])?;
+                // The 3D renderer times its own steps. Without one a frame is timed from its first command to its last.
+                film.presenter.probe = Some(gpu_probe::Probe::of_trial(&film.presenter.gpu));
                 let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
                 let mut steps = std::collections::BTreeMap::<String, f32>::new();
                 for _ in 0..frames {
@@ -289,14 +294,18 @@ impl GameEngine {
                     if let Some(why) = film.presenter.device_lost() {
                         return Err(RunError::DeviceLost(why));
                     }
+                    let whole = film.presenter.probe.as_mut().and_then(|probe| probe.frame_ms(&film.presenter.gpu));
                     #[cfg(feature = "nanite")]
                     if let Some(stats) = film.engine.resources.get::<crate::render3d::Stats3D>().filter(|stats| !stats.gpu_ms.is_empty()) {
                         gpu.push(stats.gpu_ms.iter().map(|(_, ms)| ms).sum());
                         for (name, ms) in &stats.gpu_ms {
                             *steps.entry((*name).to_owned()).or_default() += ms;
                         }
+                        continue;
                     }
+                    gpu.extend(whole.map(|ms| ms as f32));
                 }
+                film.presenter.probe = None;
                 let measured = gpu.len().max(1) as f32;
                 let mut steps: Vec<_> = steps.into_iter().map(|(name, ms)| (name, ms / measured)).collect();
                 steps.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -308,7 +317,8 @@ impl GameEngine {
                 });
                 #[cfg(not(feature = "nanite"))]
                 let counts: Option<Vec<_>> = None;
-                let draw_calls = film.engine.diagnostics.snapshot().counters.map_or(0, |counters| counters.draw_calls as u32);
+                let drawn = &film.presenter.stats;
+                let draw_calls = (drawn.world_draws.draw_calls + drawn.ui_draws.draw_calls) as u32;
                 Ok(UnseenTimes { gpu: spread(gpu), cpu: spread(cpu).unwrap_or_default(), steps, counts: counts.unwrap_or_default(), draw_calls })
             },
         );

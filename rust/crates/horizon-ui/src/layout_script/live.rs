@@ -7,9 +7,10 @@
 //! on its way in and out, and the control only ever sees y down.
 
 use super::*;
-use crate::display::{Badge, Graph, Icon, ImageView, Meter, Readout, SegmentBar};
+use crate::display::{Badge, Graph, Icon, Meter, Readout, SegmentBar};
 use crate::dock_widget::DockHost;
 use crate::forms::{FormField, FormKind, FormValue};
+use crate::image_view::ImageView;
 use crate::lists::TabStripView;
 use crate::look::text;
 use crate::notices::NotificationFeed;
@@ -714,7 +715,7 @@ impl LayoutHost<'_, '_, '_> {
                     let image =
                         horizon_graphics::Image::decode(&bytes, horizon_graphics::Filter::Linear)
                             .map_err(|error| format!("can't read '{file}': {error}"))?;
-                    control_mut::<ImageView>(self.ui, id)?.image = Some(image);
+                    control_mut::<ImageView>(self.ui, id)?.set_image(Some(image));
                 }
                 _ => return Ok(false),
             }

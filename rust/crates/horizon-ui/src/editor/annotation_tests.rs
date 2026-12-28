@@ -975,6 +975,29 @@ fn another_size_of_the_text_leaves_the_caret_where_it_is() {
     }
 }
 
+#[test]
+fn rows_stand_as_far_apart_as_was_asked_for_and_the_caret_stays_where_it_is() {
+    let mut ed = CodeEditor::new("some words\n".repeat(300));
+    ed.document_mut().move_to(TextPosition::new(150, 4), false);
+    paint(&ed, view());
+    let font = ed.painted().expect("a painted editor").1;
+    let usual = ed.effective_line_height(&font);
+    assert_eq!(usual, (ed.font_size() * LINE_SPACING).round());
+    ed.set_scroll_pixels(142. * usual);
+    paint(&ed, view());
+    let before = caret_from_top(&ed);
+    for spacing in [1.8, 1.3, 2.4, LINE_SPACING] {
+        ed.set_line_spacing(spacing);
+        paint(&ed, view());
+        assert_eq!(ed.effective_line_height(&font), (ed.font_size() * spacing).round());
+        assert!((caret_from_top(&ed) - before).abs() < 1., "{spacing}");
+    }
+    ed.set_line_spacing(0.2);
+    assert!(ed.effective_line_height(&font) >= font.line_height(ed.font_size()), "no row is cut off");
+    ed.set_line_spacing(f32::NAN);
+    assert_eq!(ed.effective_line_height(&font), usual);
+}
+
 /// With word wrap every line is walked over, and lines this short are one row there too, so both have to say the same.
 #[test]
 fn rows_are_found_without_a_walk_over_every_line() {

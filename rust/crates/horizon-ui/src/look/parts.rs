@@ -2,23 +2,36 @@
 //!
 //! Each takes the area it has and asks the theme for its colors. None of them knows where it is, or what a click on it does.
 
-use std::sync::LazyLock;
+use std::sync::{PoisonError, RwLock};
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::draw_list::Draw2D;
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::{Canvas, Font, Image};
+use horizon_syntax::SyntaxSpan;
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
 use crate::containers::SplitAxis;
-use crate::rich_text::{TextTrimming, trim_text};
+use crate::rich_text::{TextTrimming, syntax_color, trim_text};
 use crate::settings::LineEdit;
 use crate::theme::{Elevation, Theme, towards};
 
 /// The font of a title.
 pub fn bold() -> &'static Font {
-    static BOLD: LazyLock<Font> = LazyLock::new(|| Font::ui().semibold());
-    &BOLD
+    /// One for each font that the interface had, with that font, so that nobody who draws with it needs a copy. They stay, as
+    /// somebody only tries out a few.
+    static BOLD: RwLock<Vec<(Font, &'static Font)>> = RwLock::new(Vec::new());
+    let usual = Font::ui();
+    let known = |all: &[(Font, &'static Font)]| all.iter().find(|(of, _)| of.id() == usual.id()).map(|(_, bold)| *bold);
+    if let Some(bold) = known(&BOLD.read().unwrap_or_else(PoisonError::into_inner)) {
+        return bold;
+    }
+    let mut all = BOLD.write().unwrap_or_else(PoisonError::into_inner);
+    known(&all).unwrap_or_else(|| {
+        let bold: &'static Font = Box::leak(Box::new(usual.semibold()));
+        all.push((usual.clone(), bold));
+        bold
+    })
 }
 
 /// `text` cut to `width` with dots behind it, all of it if it fits.
@@ -31,9 +44,76 @@ pub fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
     }
 }
 
+/// `said` in lines of at most `width`, one without words for no text. A break in it stays one, and a word that is wider than a
+/// line goes on in the next.
+#[must_use]
+pub fn wrap(font: &Font, said: &str, px: f32, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in said.lines() {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let longer = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || font.measure(&longer, px).x <= width {
+                line = longer;
+            } else {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+            }
+            while font.measure(&line, px).x > width {
+                let ends = line.char_indices().map(|(at, letter)| at + letter.len_utf8());
+                let fits = ends.take_while(|&end| font.measure(&line[..end], px).x <= width);
+                let first = line.chars().next().map_or(0, char::len_utf8);
+                let cut = fits.last().unwrap_or(first);
+                if cut >= line.len() {
+                    break;
+                }
+                let rest = line.split_off(cut);
+                lines.push(std::mem::replace(&mut line, rest));
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// The same with at most `most` lines, of which the last ends with dots where there is more.
+#[must_use]
+pub fn wrap_some(font: &Font, said: &str, px: f32, width: f32, most: usize) -> Vec<String> {
+    // Nobody reads the end of a long text in a few lines, so it isn't measured either.
+    let letters = (width / px * 5.0) as usize * (most + 1);
+    let short: String = said.chars().take(letters.max(1)).collect();
+    let mut lines = wrap(font, &short, px, width);
+    if lines.len() > most {
+        let mut last = lines.split_off(most.saturating_sub(1)).join(" ");
+        // It never fits, not even if what is left of it were short enough.
+        last.push('\u{2026}');
+        if font.measure(&last, px).x > width {
+            last = fit(font, &last, px, width);
+        }
+        lines.push(last);
+        lines.truncate(most);
+    }
+    lines
+}
+
 /// Where a line of text begins that stands in the middle of an area.
 fn top(font: &Font, area: Rect, px: f32) -> f32 {
     area.center().y - font.line_height(px) * 0.5
+}
+
+/// `area` moved so that a text in its middle stands on the same line as `beside` in the middle of the area before, each a font
+/// and a size. The middle of a small text is higher than that, by up to a pixel.
+#[must_use]
+pub fn level(area: Rect, (font, px): (&Font, f32), beside: (&Font, f32)) -> Rect {
+    let base = |font: &Font, px: f32| font.ascent(px) - font.line_height(px) * 0.5;
+    let down = base(beside.0, beside.1) - base(font, px);
+    Rect::new(area.x, area.y + down, area.width, area.height)
 }
 
 /// A text at the left of `area`, cut where it doesn't fit. Answers with where it ends.
@@ -43,7 +123,75 @@ pub fn word(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, i
     area.x + font.measure(&said, px).x
 }
 
-/// The same at the right. Answers with where it begins.
+/// A line of code in the colors of `spans`, which begin and end at bytes of it. Where it ends.
+pub fn code(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    code: &str,
+    spans: &[SyntaxSpan],
+    px: f32,
+) -> f32 {
+    let parts = spans
+        .iter()
+        .map(|span| (span.start, span.start + span.length, syntax_color(t, span.kind)));
+    in_colors(canvas, font, area, code, px, t.ink(), parts)
+}
+
+/// A word that was looked for: the letters in `marks`, each a start and a length in bytes, have the color of what is chosen.
+/// Where it ends.
+#[expect(clippy::too_many_arguments, reason = "a word and what was found in it")]
+pub fn found(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    said: &str,
+    marks: &[(usize, usize)],
+    px: f32,
+    ink: Color,
+) -> f32 {
+    let parts = marks.iter().map(|&(start, many)| (start, start + many, t.chosen_ink()));
+    in_colors(canvas, font, area, said, px, ink, parts)
+}
+
+/// A text that is cut to its room, with some parts of it in colors of their own.
+fn in_colors(
+    canvas: &mut Canvas,
+    font: &Font,
+    area: Rect,
+    said: &str,
+    px: f32,
+    ink: Color,
+    parts: impl Iterator<Item = (usize, usize, Color)>,
+) -> f32 {
+    let shown = fit(font, said, px, area.width);
+    // What stands behind the letters that were kept are the dots.
+    let kept = if shown == said {
+        said.len()
+    } else {
+        shown.trim_end_matches('\u{2026}').len()
+    };
+    let y = top(font, area, px);
+    let mut from = 0;
+    let mut write = |until: usize, ink: Color| {
+        let until = until.min(shown.len());
+        if let Some(part) = shown.get(from..until).filter(|part| !part.is_empty()) {
+            let x = area.x + font.offset_of(&shown, from, px);
+            canvas.text(font, part, Vec2::new(x, y), px, ink);
+            from = until;
+        }
+    };
+    for (start, end, color) in parts {
+        write(start.min(kept), ink);
+        write(end.min(kept), color);
+    }
+    write(shown.len(), ink);
+    area.x + font.measure(&shown, px).x
+}
+
+/// A text at the right of `area`, cut where it doesn't fit. Answers with where it begins.
 pub fn word_at_end(
     canvas: &mut Canvas,
     font: &Font,
@@ -239,6 +387,8 @@ pub enum Joins {
 #[derive(Clone, Copy, Debug)]
 pub struct Face<'a> {
     pub icon: Option<Icon>,
+    /// A color in the place of an icon.
+    pub swatch: Option<Color>,
     pub text: &'a str,
     /// The keys that do the same.
     pub keys: &'a str,
@@ -250,6 +400,8 @@ pub struct Face<'a> {
     /// The size and the color of the icon, where they aren't those of the text.
     pub icon_px: Option<f32>,
     pub icon_ink: Option<Color>,
+    /// The color of the text where it stands for something, such as a side of a merge.
+    pub ink: Option<Color>,
 }
 
 impl Default for Face<'_> {
@@ -263,6 +415,7 @@ impl<'a> Face<'a> {
     pub const fn text(text: &'a str) -> Self {
         Self {
             icon: None,
+            swatch: None,
             text,
             keys: "",
             opens: false,
@@ -270,6 +423,7 @@ impl<'a> Face<'a> {
             px: text::NAME,
             icon_px: None,
             icon_ink: None,
+            ink: None,
         }
     }
 
@@ -308,6 +462,12 @@ impl<'a> Face<'a> {
         self
     }
 
+    #[must_use]
+    pub const fn with_ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
     /// A size of the table for the size its text has.
     fn sized(self, size: f32) -> f32 {
         if self.px == text::NAME {
@@ -338,6 +498,7 @@ impl<'a> Face<'a> {
             } else {
                 0.0
             },
+            if self.swatch.is_some() { control::SWATCH } else { 0.0 },
             font.measure(self.text, self.px).x,
             self.keys_width(font),
             if self.opens {
@@ -405,6 +566,12 @@ impl<'a> Face<'a> {
                 icon_ink,
             );
             x += side + near;
+        }
+        if let Some(color) = self.swatch {
+            let place = Rect::new(x, (row.center().y - control::SWATCH * 0.5).round(), control::SWATCH, control::SWATCH);
+            canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
+            canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
+            x += control::SWATCH + near;
         }
         let arrow = self.sized(icon::ARROW);
         let behind = self.keys_width(font) + if self.opens { arrow + near } else { 0.0 };
@@ -483,7 +650,7 @@ pub fn button(
         canvas,
         &variant.font(font),
         if face.is_icon() { area } else { room },
-        faded(ink),
+        faded(face.ink.unwrap_or(ink)),
         Vec2::splat(0.5),
     );
 }
@@ -497,6 +664,45 @@ pub fn button_ground(canvas: &mut Canvas, t: &Theme, area: Rect, joins: Joins, f
         Joins::Right => [round, 0.0],
     };
     canvas.rounded_rect_corners(area, [left, right, right, left], fill);
+}
+
+/// The words of what is dragged, beside the pointer and inside of `room`.
+pub fn held_words(canvas: &mut Canvas, t: &Theme, room: Rect, at: Vec2, high: f32, says: &str) {
+    let font = Font::ui();
+    let wide = font.measure(says, text::NAME).x + space::NEAR * 2.0;
+    let x = (at.x + space::EDGE).min(room.right() - wide).max(room.x);
+    let chip = Rect::new(x, at.y + space::GAP, wide, high);
+    plate(canvas, t, chip);
+    word_in_middle(canvas, &font, chip, says, text::NAME, t.ink());
+}
+
+/// How much of the ink of a text the darker checks have.
+const CHECKS: f32 = 0.07;
+
+/// The checks behind an image that can be seen through, four across.
+pub fn see_through(canvas: &mut Canvas, t: &Theme, area: Rect) {
+    let dark = t.text.with_alpha(CHECKS);
+    canvas.fill_rect(area, t.field());
+    let side = area.width.max(area.height) / 4.0;
+    let (across, down) = ((area.width / side).ceil() as u32, (area.height / side).ceil() as u32);
+    for (x, y) in (0..down).flat_map(|y| (0..across).map(move |x| (x, y))) {
+        if (x + y) % 2 == 1 {
+            let corner = area.min() + Vec2::new(x as f32, y as f32) * side;
+            let size = Vec2::splat(side).min(area.max() - corner);
+            canvas.fill_rect(Rect::from_min_size(corner, size), dark);
+        }
+    }
+}
+
+/// An image as large as fits into `area`, in its middle. A small one is enlarged by whole numbers, so that its pixels stay even.
+pub fn image_in(canvas: &mut Canvas, area: Rect, image: &Image) {
+    let size = image.size();
+    if size.min_element() <= 0.0 {
+        return;
+    }
+    let fits = (area.width / size.x).min(area.height / size.y);
+    let size = size * if fits > 1.0 { fits.floor() } else { fits };
+    canvas.image(image, Rect::from_center_size(area.center(), size), Color::WHITE);
 }
 
 /// Where something is typed or chosen. One that shows what holds without anybody having set it is only a thin line.
@@ -812,13 +1018,18 @@ pub fn share_at(area: Rect, x: f32) -> f32 {
 
 /// The head of a panel with its title, cut off before `right`, where its buttons begin. Answers with where the title ends.
 pub fn head(canvas: &mut Canvas, t: &Theme, area: Rect, title: &str, right: f32) -> f32 {
+    head_in(canvas, area, title, right, t.ink())
+}
+
+/// The same with another ink, for a title that says how something is.
+pub fn head_in(canvas: &mut Canvas, area: Rect, title: &str, right: f32, ink: Color) -> f32 {
     let room = Rect::new(
         area.x + space::EDGE,
         area.y,
         (right - area.x - space::EDGE).max(0.0),
         area.height,
     );
-    word(canvas, bold(), room, title, text::NAME, t.ink())
+    word(canvas, bold(), room, title, text::NAME, ink)
 }
 
 /// A tab: its name, and a line below the chosen one. In a group that isn't in use that line is gray.
@@ -868,6 +1079,28 @@ pub fn segments(
     chosen: Option<usize>,
     pointer: Option<Vec2>,
 ) {
+    let wide = area.width / names.len().max(1) as f32;
+    let pointed = pointer
+        .filter(|point| area.contains(*point))
+        .map(|point| ((point.x - area.x) / wide) as usize);
+    // As large as there is room for all of them.
+    let has_room = names
+        .iter()
+        .all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide);
+    let px = if has_room { text::NAME } else { text::SIDE };
+    segments_at(canvas, font, t, area, names, [chosen, pointed], px);
+}
+
+/// The same in a size of the caller's, with the place that is chosen and the one the pointer is over.
+pub fn segments_at(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    names: &[&str],
+    [chosen, pointed]: [Option<usize>; 2],
+    px: f32,
+) {
     canvas.rounded_rect(area, t.radius(corner::BUTTON), t.field());
     let wide = area.width / names.len().max(1) as f32;
     let one = |at: usize| Rect::new(area.x + at as f32 * wide, area.y, wide, area.height);
@@ -880,20 +1113,10 @@ pub fn segments(
     }
     for (index, name) in names.iter().enumerate() {
         let place = one(index);
-        let is_chosen = chosen == Some(index);
-        let ink = if is_chosen || pointer.is_some_and(|point| place.contains(point)) {
+        let ink = if [chosen, pointed].contains(&Some(index)) {
             t.ink()
         } else {
             t.quiet()
-        };
-        // As large as there is room for all of them.
-        let px = if names
-            .iter()
-            .all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide)
-        {
-            text::NAME
-        } else {
-            text::SIDE
         };
         word_in_middle(canvas, font, place, name, px, ink);
     }
@@ -903,6 +1126,39 @@ pub fn segments(
 #[must_use]
 pub fn tab_width(name: &str) -> f32 {
     bold().measure(name, text::NAME).x.ceil()
+}
+
+/// How far the stripes of an empty place are apart, and how wide each is.
+const STRIPES: [f32; 2] = [14.0, 5.0];
+
+/// A shade for a row that has nothing of its own to show, less than that of a row under the pointer.
+#[must_use]
+pub fn faint_shade(t: &Theme) -> Color {
+    t.ink().with_alpha(if t.is_dark() { 0.027 } else { 0.055 })
+}
+
+/// Slanted stripes, which say that nothing is here. They are fast to `place` and not to the window. Only what is in `view` is drawn.
+pub fn stripes(canvas: &mut Canvas, t: &Theme, place: Rect, view: Rect) {
+    let Some(shown) = place.intersection(view) else {
+        return;
+    };
+    if shown.width <= 0.0 || shown.height <= 0.0 {
+        return;
+    }
+    let [apart, wide] = STRIPES;
+    canvas.clipped(shown, |canvas| {
+        // Every stripe goes up to the right. Its foot is at the bottom of what is shown.
+        let bottom = shown.bottom();
+        let offset = (bottom - place.y).rem_euclid(apart);
+        let mut x = shown.x - shown.height - offset;
+        while x < shown.right() + wide {
+            // Longer than the row is high at both ends, or the clipped corners would show.
+            let foot = Vec2::new(x - wide, bottom + wide);
+            let head = Vec2::new(x + shown.height + wide, shown.y - wide);
+            canvas.line(foot, head, wide, faint_shade(t));
+            x += apart;
+        }
+    });
 }
 
 /// The ground of what floats over a scene.
@@ -1096,11 +1352,123 @@ pub fn stretch(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, ink: Col
     word(canvas, font, words, said, text::SMALL, t.ink());
 }
 
+/// How far somebody is in something that has steps: a bar for each of them, green once it is done.
+pub fn steps(canvas: &mut Canvas, t: &Theme, area: Rect, done: usize, of: usize) {
+    let count = of.max(1) as f32;
+    let wide = (area.width - space::TIGHT * (count - 1.0)) / count;
+    for at in 0..of {
+        let x = area.x + at as f32 * (wide + space::TIGHT);
+        let ink = if at < done { t.go() } else { t.line() };
+        canvas.rounded_rect(
+            Rect::new(x, area.y, wide, area.height),
+            area.height * 0.5,
+            ink,
+        );
+    }
+}
+
+/// The light of an evening behind the lower edge of an empty page, such as a start screen. It is there to be felt and not to be
+/// seen, and text on it reads as it does without it.
+pub fn evening(canvas: &mut Canvas, t: &Theme, area: Rect) {
+    let size = Vec2::new(area.width, area.height);
+    let core = Rect::from_center_size(
+        area.min() + size * Vec2::new(0.26, 1.1),
+        size * Vec2::new(0.36, 0.08),
+    );
+    let strength = if t.is_dark() { 0.2 } else { 0.1 };
+    canvas.shadow(
+        core,
+        core.height * 0.5,
+        size.min_element() * 0.26,
+        t.danger.with_alpha(strength),
+    );
+}
+
+/// What stands at the end of an [`entry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind<'a> {
+    Nothing,
+    /// The keys that do the same.
+    Keys(&'a str),
+    /// How it is with it, such as up to date.
+    Says(&'a str),
+}
+
+/// One thing to do in a short list on open ground, as a start screen or the menu of a game has them: its icon, what it does,
+/// and at the end its keys or how it is with it. Under the pointer its ground reaches a little beyond `area`, so that the icons
+/// stand in line with what is above them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all of it is in every line of such a list"
+)]
+pub fn entry(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    (icon, ink): (Icon, Color),
+    name: &str,
+    behind: Behind<'_>,
+    state: State,
+) {
+    let glow = match state {
+        State::Over => 1.0,
+        State::Pressed => 2.0,
+        State::Rest | State::Off => 0.0,
+    };
+    row(
+        canvas,
+        t,
+        area.inset(Insets::symmetric(-space::INNER, 0.0)),
+        false,
+        glow,
+    );
+    let faded = if state == State::Off { OFF } else { 1.0 };
+    let side = icon::USUAL;
+    sign(
+        canvas,
+        Rect::new(area.x, area.y, side, area.height),
+        icon,
+        side,
+        ink.with_alpha(ink.a * faded),
+    );
+    let mut words = Rect::from_corners(Vec2::new(area.x + side + space::EDGE, area.y), area.max());
+    let end = match behind {
+        Behind::Nothing => words.right(),
+        Behind::Keys(said) => {
+            keys(canvas, font, t, words.right(), words.center().y, said).x - space::GAP
+        }
+        Behind::Says(said) => {
+            word_at_end(canvas, font, words, said, text::SIDE, t.quiet()) - space::GAP
+        }
+    };
+    words.width = (end - words.x).max(0.0);
+    let ink = t.ink();
+    word(
+        canvas,
+        font,
+        words,
+        name,
+        text::NAME,
+        ink.with_alpha(ink.a * faded),
+    );
+}
+
 /// Takes the corners off something that was drawn as a rectangle, with the color of what it lies on.
 pub fn round_off(canvas: &mut Canvas, area: Rect, radius: f32, ground: Color) {
     // So wide that it reaches into the corner from the round line on.
     let wide = (radius * 0.5).ceil();
     canvas.stroke_rect(area.expand(wide), radius + wide, wide, ground);
+}
+
+/// The round mark of how something stands, filled or only a ring.
+pub fn point(canvas: &mut Canvas, at: Vec2, ink: Color, is_filled: bool) {
+    if is_filled {
+        canvas.circle(at, control::POINT, ink);
+    } else {
+        let ring = Rect::from_center_size(at, Vec2::splat(control::POINT * 2.0));
+        canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
+    }
 }
 
 /// Dots that say somebody has set this and it isn't what holds by itself.

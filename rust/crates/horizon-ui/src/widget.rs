@@ -312,6 +312,7 @@ pub struct EventCtx {
     consumed: bool,
     pub(crate) text_focus: bool,
     request_focus: Option<bool>,
+    hands_back_focus: bool,
     capture: Option<bool>,
     redraw: bool,
     smooth: bool,
@@ -345,6 +346,7 @@ impl EventCtx {
             consumed: false,
             text_focus: false,
             request_focus: None,
+            hands_back_focus: false,
             capture: None,
             redraw: false,
             smooth: false,
@@ -373,6 +375,15 @@ impl EventCtx {
     /// Does not clear navigation selection or another widget's focus.
     pub fn blur(&mut self) {
         self.request_focus = Some(false);
+    }
+
+    /// Gives the keyboard to the widget that had it before this one took it, for a menu that is put away.
+    pub fn hand_back_focus(&mut self) {
+        self.hands_back_focus = true;
+    }
+
+    pub(crate) fn hands_back_focus(&self) -> bool {
+        self.hands_back_focus
     }
 
     pub(crate) fn wants_blur(&self) -> bool {
@@ -469,12 +480,13 @@ impl EventCtx {
 
     /// Takes what a hosted child asked for during a call (see [`EventCtx::nested`]) as if this widget had
     /// asked for it: its actions go out in order, a wish for the keyboard or the pointer (or to let either go)
-    /// is this widget's, and its redraw, relayout, timer, clipboard text and caret area carry over. Says
+    /// is this widget's, and its redraw, relayout, smooth frames, timer, clipboard text and caret area carry over. Says
     /// whether the child consumed the event. A release this widget has already asked to keep as a capture
     /// is not undone by the child.
     pub fn absorb(&mut self, mut child: EventCtx) -> bool {
         self.actions.append(&mut child.actions);
         self.consumed |= child.consumed;
+        self.hands_back_focus |= child.hands_back_focus;
         match child.request_focus {
             Some(true) => self.request_focus = Some(true),
             Some(false) if self.request_focus != Some(true) => self.request_focus = Some(false),
@@ -487,6 +499,7 @@ impl EventCtx {
         }
         self.redraw |= child.redraw;
         self.relayout |= child.relayout;
+        self.smooth |= child.smooth;
         if let Some(after) = child.redraw_after {
             self.redraw_after(after);
         }
@@ -510,11 +523,14 @@ impl EventCtx {
         (result, consumed)
     }
 
-    pub(crate) fn take_actions(&mut self) -> Vec<Action> {
+    /// What a hosted child asked for so far, taken out of its context before [`absorb`](EventCtx::absorb), for a widget that
+    /// answers to some of it itself. What should go out of this widget is said again with [`emit`](EventCtx::emit).
+    pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }
 
-    pub(crate) fn consumed(&self) -> bool {
+    /// Whether the event has been taken, so that nothing else gets it.
+    pub fn consumed(&self) -> bool {
         self.consumed
     }
 
@@ -654,7 +670,7 @@ pub trait Widget: std::any::Any {
     /// A key press, offered once to every shown, enabled widget before the focused widget has it (inside the
     /// modal widget while there is one, the front widgets first), for accelerators that work wherever the
     /// keyboard is, a menu bar's shortcuts. [`EventCtx::consume`] it to end the pass and keep the press from the
-    /// focused widget. Called for key presses only.
+    /// focused widget. Besides presses it gets the moment Alt is let go of, if nothing else happened while it was held.
     fn shortcut(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
     /// What the pointer looks like at `point` while it is over the widget (or over a child that says nothing),
     /// `None` for what the parent says, in the end the ordinary arrow.
@@ -831,4 +847,12 @@ pub trait Widget: std::any::Any {
     }
     /// How large the children are together, before [`child_offset`](Self::child_offset), set after every layout.
     fn set_content_size(&mut self, _size: glam::Vec2) {}
+    /// The pointer is about to be taken away while the widget drags something. What it has reached stays as it is, as if the button
+    /// had been let go there. Without this the [`Phase::Cancel`](horizon_input::Phase::Cancel) that follows takes it back.
+    fn keep_drag(&mut self) {}
+    /// What the widget is, what it is called and what it holds, for a screen reader or a test, with the parts of it that can be used by
+    /// themselves. The widgets in it say it for themselves. `None` for one that is only there for how the others stand.
+    fn access_node(&self, _bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        None
+    }
 }

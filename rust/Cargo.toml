@@ -161,6 +161,8 @@ effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighti
 # Web sockets for games with `uses: [net]`. In a browser the page's own ones do the work.
 network = ["scripting", "hidl-std/links"]
 gamepad = ["horizon-input/hardware"]
+# The views of a tool, with fields, buttons and long lists. No game needs them, so nothing else turns them on.
+tool-controls = ["horizon-ui/tool-controls"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
 nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-terrain", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
 # Builds the window test of the 3D scene as a program, for macOS.

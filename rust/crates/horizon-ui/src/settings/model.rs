@@ -1,5 +1,6 @@
 //! What a setting is: its description (`UiSetting`), the words a settings page says (`SettingsTexts`) and how a value
 //! is checked and said. Port of `UISetting`, `SettingsTexts` and `SettingValues`.
+use horizon_core::Color;
 use horizon_hidl::{Value, write_value};
 
 /// What sets a setting, `UIFormKind` of Horizon.UI.
@@ -90,6 +91,16 @@ pub struct UiSetting {
     pub choice_card_columns: usize,
     /// How many components a `Vec` has, two when zero.
     pub components: usize,
+    /// The colors of the choices, by their order. With them cards are small, each with its color and its name.
+    pub choice_colors: Vec<Color>,
+    /// What a number is taken times to be read and typed, one when zero. A share of 0.8 with 100 is 80, and `unit` says "%".
+    pub shown_times: f32,
+    /// The value `depends_on` has to have for the row to do anything, for one that isn't a switch.
+    pub depends_value: String,
+    /// It is only right on this computer or only for whoever uses it, so [`SettingsPage::values_to_take_along`] leaves it out.
+    ///
+    /// [`SettingsPage::values_to_take_along`]: super::page::SettingsPage::values_to_take_along
+    pub stays_here: bool,
 }
 
 impl UiSetting {
@@ -133,6 +144,21 @@ impl UiSetting {
         self.unit = unit.into();
         self
     }
+    /// A number that is read and typed in another unit than the one it is kept in: `shown(100.0, "%")` for a share, and
+    /// `shown(1000.0, "ms")` for seconds. The range and the step stay in the unit it is kept in.
+    pub fn shown(mut self, times: f32, unit: impl Into<String>) -> Self {
+        self.shown_times = times;
+        self.unit(unit)
+    }
+    pub fn choice_colors(mut self, colors: impl IntoIterator<Item = Color>) -> Self {
+        self.choice_colors = colors.into_iter().collect();
+        self
+    }
+    /// The row only does something while the choice `key` is `value`, and is faint while it is another one.
+    pub fn depends_on_value(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.depends_value = value.into();
+        self.depends_on(key)
+    }
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
         self
@@ -164,6 +190,11 @@ impl UiSetting {
     pub fn pair_placeholders(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.key_placeholder = key.into();
         self.value_placeholder = value.into();
+        self
+    }
+    /// For a folder, the name of a device and the like. A `Secret` stays here anyway.
+    pub fn stays_here(mut self) -> Self {
+        self.stays_here = true;
         self
     }
     pub fn read_only(mut self) -> Self {
@@ -202,6 +233,28 @@ impl UiSetting {
     pub fn help_at(&self, at: Option<usize>) -> &str {
         at.and_then(|at| self.choice_help.get(at))
             .map_or("", String::as_str)
+    }
+
+    fn times(&self) -> f32 {
+        if self.shown_times > 0.0 { self.shown_times } else { 1.0 }
+    }
+    /// A number that is kept as it is read, in the unit the row shows.
+    pub fn as_shown(&self, kept: f32) -> f32 {
+        kept * self.times()
+    }
+    /// A number that was typed as it is kept.
+    pub fn as_kept(&self, shown: f64) -> f64 {
+        if self.shown_times > 0.0 {
+            // What a person types has few places, and so has what is written into a file.
+            (shown / f64::from(self.shown_times) * 1e6).round() / 1e6
+        } else {
+            shown
+        }
+    }
+    /// How a number is written in a field, without its unit.
+    pub fn number_text(&self, kept: f32) -> String {
+        let places = if self.times() >= 10.0 { 1 } else { 3 };
+        trim_number(self.as_shown(kept), places)
     }
 
     /// How many components a vector setting has.
@@ -461,9 +514,27 @@ pub fn values_same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// A value in a few words for a list of settings: the label of a choice, `on` and `off`, a number with its unit, and a short
+/// text as it is. Nothing for a secret, an empty value and what has more than one part.
+#[must_use]
+pub fn in_words(setting: &UiSetting, value: &Value) -> String {
+    const LONG: usize = 40;
+    match value {
+        _ if setting.kind == SettingKind::Secret => String::new(),
+        Value::Bool(is_on) => if *is_on { "on" } else { "off" }.to_owned(),
+        Value::Number(number) => said(setting, *number as f32),
+        Value::String(text) if matches!(setting.kind, SettingKind::Choice | SettingKind::Cards) => setting.label_of(text),
+        Value::String(text) if text.chars().count() <= LONG => text.trim().to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// How a slider's number is written, a share as a percentage, seconds as milliseconds under one, and anything else as
 /// it is with its unit after (`SettingRow.Said`).
 pub fn said(setting: &UiSetting, number: f32) -> String {
+    if setting.shown_times > 0.0 {
+        return format!("{} {}", setting.number_text(number), setting.unit);
+    }
     if setting.unit == "s" {
         return if number < 1.0 {
             format!("{:.0} ms", number * 1000.0)
@@ -523,7 +594,6 @@ pub fn in_part(group: &str, part: &str) -> bool {
 pub struct SettingsTexts {
     pub title: String,
     pub search_placeholder: String,
-    pub search_placeholder_common: String,
     pub commonly_used: String,
     pub filter_common: String,
     pub reset_to_default: String,
@@ -540,8 +610,11 @@ pub struct SettingsTexts {
     pub filter: String,
     pub filter_tooltip: String,
     pub filter_modified: String,
-    pub chip_modified: String,
-    pub chip_all: String,
+    /// How many settings a section has, and how many of them aren't as they come.
+    pub section_one: String,
+    pub section_many: String,
+    pub differs_one: String,
+    pub differs_many: String,
     pub filter_id: String,
     pub filter_section: String,
     pub clear_tooltip: String,
@@ -580,8 +653,7 @@ impl Default for SettingsTexts {
         let s = |text: &str| text.to_owned();
         Self {
             title: s("Settings"),
-            search_placeholder: s("Search settings (@modified, @id:, @section:)"),
-            search_placeholder_common: s("Search settings (@common, @modified, @id:, @section:)"),
+            search_placeholder: s("Search the settings"),
             commonly_used: s("Commonly used"),
             filter_common: s("Commonly used settings"),
             reset_to_default: s(RESET_TO_DEFAULT),
@@ -598,8 +670,10 @@ impl Default for SettingsTexts {
             filter: s("Filter"),
             filter_tooltip: s("Filter settings"),
             filter_modified: s("Modified settings"),
-            chip_modified: s("Modified {count}"),
-            chip_all: s("All"),
+            section_one: s("{count} setting"),
+            section_many: s("{count} settings"),
+            differs_one: s("{count} of {total} differs from the default"),
+            differs_many: s("{count} of {total} differ from the default"),
             filter_id: s("Setting by ID"),
             filter_section: s("Settings in a section"),
             clear_tooltip: s("Clear the search"),
@@ -646,6 +720,15 @@ impl SettingsTexts {
     pub fn counted(one: &str, many: &str, count: usize, filled: &[(&str, &str)]) -> String {
         let text = Self::fill(if count == 1 { one } else { many }, filled);
         Self::fill(&text, &[("count", &count.to_string())])
+    }
+
+    /// What the head of a section says of its `total` settings, of which `changed` aren't as they come.
+    pub fn section(&self, changed: usize, total: usize) -> String {
+        if changed == 0 {
+            return Self::counted(&self.section_one, &self.section_many, total, &[]);
+        }
+        let filled = [("total", &*total.to_string())];
+        Self::counted(&self.differs_one, &self.differs_many, changed, &filled)
     }
 
     /// How many a search found, "3 settings found".

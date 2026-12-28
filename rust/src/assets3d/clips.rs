@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 
 use horizon_hidl::Value;
-use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over};
+use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over, moved_bones};
 
 use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
@@ -36,8 +36,8 @@ use crate::rig3d::{self, RigFile};
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
 /// ground as well as feet. In 3 bones are known by where they lie as well, and limbs beside the body hang on it. In 4 the file
-/// of a clip can have a rig beside it. In 5 a foot with its heel up stands on its toes.
-pub(super) const CARRIED: u32 = 5;
+/// of a clip can have a rig beside it. In 5 a foot with its heel up stands on its toes. In 6 the bones of a face come along.
+pub(super) const CARRIED: u32 = 6;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
@@ -257,10 +257,12 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
         let made = motion.as_ref().map_err(Clone::clone).and_then(|(motion, body)| {
             let from = motion.rig.clips.iter().find(|from| clip.from.is_empty() || from.name == clip.from);
             let from = from.ok_or_else(|| format!("{} has no clip {}", clip.file, clip.from))?;
-            carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())
+            let made = carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())?;
+            Ok((made, moved_bones(motion, body, from, &to, &own).says(usize::MAX)))
         });
         match made {
-            Ok(mut made) => {
+            Ok((mut made, lost)) => {
+                model.warnings.extend(lost.map(|lost| format!("The clip {} from {}: {lost}.", clip.name, clip.file)));
                 made.name.clone_from(&clip.name);
                 // One of the list counts for more than one of the model.
                 model.clips.retain(|own| own.name != made.name);

@@ -99,11 +99,11 @@ impl horizon::ui::skin::AssetResolver for Art {
 pub fn entries(
     pack: &horizon::ui::skin::SkinPack,
     renderer: &horizon::ui::skin::SkinRenderer,
-) -> Result<Vec<horizon::ui::pickers::ArtEntry>, String> {
+) -> Result<Vec<horizon::ui::lists::Card>, String> {
     use horizon::{
         atlas::SpriteSheetDefinition,
         ui::{
-            pickers::ArtEntry,
+            lists::Card,
             skin::{AssetResolver, SkinState},
         },
     };
@@ -122,7 +122,8 @@ pub fn entries(
         .into_iter()
         .filter_map(|name| {
             let sprite = renderer.resolve(&name, SkinState::Normal)?;
-            Some(ArtEntry::sprite(name, sprite.image.clone()).with_source(sprite.source))
+            let size = format!("{} \u{d7} {}", sprite.source.width, sprite.source.height);
+            Some(Card::new(name).that_says(size).with_image(sprite.image.clone()).with_source(sprite.source))
         })
         .collect())
 }

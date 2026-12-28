@@ -128,9 +128,10 @@ impl CodeEditor {
 #[cfg(test)]
 mod tests {
     use horizon_graphics::Font;
+    use horizon_input::{Event, InputEvent, MouseButton, Phase, Pointer};
 
     use super::*;
-    use crate::Widget;
+    use crate::{Action, EventCtx, Widget};
 
     fn held() -> Modifiers {
         Modifiers { control: !cfg!(target_os = "macos"), super_key: cfg!(target_os = "macos"), ..Modifiers::default() }
@@ -193,6 +194,26 @@ mod tests {
         assert_eq!(click(page, Language::Markdown, "docs", held()).as_deref(), Some("code.open:docs/guide.md"));
         assert_eq!(click(page, Language::Markdown, "more", held()), None);
         assert_eq!(click("import a from './two';", Language::TypeScript, "two", held()).as_deref(), Some(GO_TO_DEFINITION));
+    }
+
+    #[test]
+    fn a_click_with_the_key_right_after_another_one_leads_there_too() {
+        let mut editor = painted("one two", Language::Rust);
+        let (bounds, at) = (Rect::new(0.0, 0.0, 900.0, 300.0), over(&editor, 1));
+        let mut said = Vec::new();
+        for (time, phase, modifiers) in [
+            (1.0, Phase::Down, Modifiers::default()),
+            (1.1, Phase::Up, Modifiers::default()),
+            (1.2, Phase::Down, held()),
+            (1.3, Phase::Up, held()),
+        ] {
+            let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::mono());
+            let event = InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left));
+            editor.event(&mut ctx, &Event { time, event, modifiers, mouse: at });
+            said.extend(ctx.take_actions());
+        }
+        assert!(said.iter().any(|action| matches!(action, Action::Custom(raw) if raw == GO_TO_DEFINITION)), "{said:?}");
+        assert!(!editor.document().has_selection(), "no word is chosen");
     }
 
     #[test]

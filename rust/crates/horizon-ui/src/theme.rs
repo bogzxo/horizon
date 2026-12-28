@@ -465,9 +465,15 @@ impl Theme {
         }
     }
 
-    /// Behind everything, no brighter than a panel on a dark theme and no brighter on a light one.
+    /// What somebody works on lies on this, such as the text of an editor. On a dark theme it is darker than a panel, on a
+    /// light one it is the paper, which is brighter than one.
     #[must_use]
     pub fn window(&self) -> Color {
+        if self.is_dark() { self.deeper() } else { self.background }
+    }
+
+    /// Darker than a panel, on any theme.
+    fn deeper(&self) -> Color {
         let surf = self.surface.with_alpha(1.0);
         let bg = self.background.with_alpha(1.0);
         let color = if self.is_dark() {
@@ -730,7 +736,7 @@ impl Theme {
     /// What something is typed or chosen in, and the track of a slider. It lies a little deeper than a panel.
     #[must_use]
     pub fn field(&self) -> Color {
-        towards(self.window().with_alpha(1.0), self.surface.with_alpha(1.0), 0.35).with_alpha(self.surface.a)
+        towards(self.deeper().with_alpha(1.0), self.surface.with_alpha(1.0), 0.35).with_alpha(self.surface.a)
     }
 }
 
@@ -1382,16 +1388,15 @@ pub fn ensure_contrast(color: Color, background: Color, target: f32) -> Color {
         Color::WHITE
     };
     let mut t = 0.05f32;
-    let mut best = color;
-    while t <= 0.95 {
+    while t < 1.0 {
         let candidate = towards(color.with_alpha(1.0), away, t).with_alpha(color.a);
         if contrast_ratio(composite(candidate, background), bg) >= target {
             return candidate;
         }
-        best = candidate;
         t += 0.05;
     }
-    best
+    // On a ground in the middle nothing less than black or white itself can be read.
+    away.with_alpha(color.a)
 }
 
 #[cfg(test)]
@@ -1692,9 +1697,10 @@ mod tests {
         for ground in [acrylic.field(), acrylic.card(), acrylic.filled()] {
             assert!(ground.b > ground.r, "a cool theme has no warm ground, {ground:?}");
         }
-        // On paper nothing is brighter than the paper, so what stands out is darker.
+        // On a light theme the text of an editor has the paper as it is, and what stands out of a panel is darker than it.
         for theme in [Theme::light(), Theme::solstice_light()] {
-            for ground in [theme.window(), theme.field(), theme.card(), theme.filled()] {
+            assert_eq!(theme.window(), theme.background);
+            for ground in [theme.field(), theme.card(), theme.filled()] {
                 assert!(relative_luminance(ground) < relative_luminance(theme.surface));
             }
         }

@@ -835,8 +835,8 @@ pub struct GameplayHost {
     states: States,
     /// The test that runs in the scene.
     test: Option<SceneTest>,
-    /// While a line from outside runs, the scripts without it, and the value that it had, see `outside.rs`.
-    outside: Option<Vec<ScriptSource>>,
+    /// Whether a line from outside runs, and the value that it had, see `outside.rs`.
+    outside: bool,
     outside_said: Option<String>,
     #[cfg(feature = "nanite")]
     space: Space,
@@ -1630,7 +1630,7 @@ impl GameplayHost {
             reloads,
             states: States::default(),
             test: None,
-            outside: None,
+            outside: false,
             outside_said: None,
             #[cfg(feature = "nanite")]
             space,
@@ -2936,7 +2936,7 @@ impl GameplayHost {
         if self.everything {
             self.forget_what_is_known();
         }
-        let changed = self.find_touched();
+        let changed = self.find_touched(world);
         for (n, &id) in changed.iter().enumerate() {
             self.state.views.fetch_ahead(&changed, n, self.vm.heap());
             if !world.contains(id) {

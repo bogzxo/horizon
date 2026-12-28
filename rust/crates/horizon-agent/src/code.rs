@@ -11,15 +11,15 @@ use horizon_tooling::lsp_client::Answer as Reply;
 use horizon_tooling::lsp_encoding::byte_to_column;
 use horizon_tooling::{CodeAction, HierarchyItem, PendingRequest, Place, Symbol};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::answer::{Lines, short};
+use crate::answer::{Lines, MOST_TEXT, short};
 use crate::edit::{Replacement, replace};
 use crate::files::{Files, Hit, glob, listed, numbered, write_hits};
 use crate::outline::{Reader, Source};
-use crate::{Answer, Cancel, Change, Changed, Level, NewText, NoServer, Problem, Project, Served};
+use crate::{Answer, Cancel, Change, Changed, Level, NewText, NoServer, Part, Problem, Project, Served};
 
 /// How long a language server may take for one answer.
 const FOR_AN_ANSWER: Duration = Duration::from_secs(15);
@@ -27,6 +27,13 @@ const FOR_AN_ANSWER: Duration = Duration::from_secs(15);
 const FOR_A_START: Duration = Duration::from_secs(20);
 /// How long to wait for the problems of a changed file.
 const FOR_A_CHECK: Duration = Duration::from_secs(10);
+/// The most files that are opened in language servers to know the problems of a project, and the most kinds of files.
+const MOST_LOOKED_AT: usize = 30;
+const MOST_KINDS: usize = 5;
+/// The most characters of an answer with several files. It is larger than others, because it takes the place of many of them.
+const MOST_READ: usize = 48_000;
+/// The most files that are named because they had no room in it.
+const MOST_LEFT: usize = 30;
 /// How long a server may take to say that a check begins.
 const FOR_MORE_WORK: Duration = Duration::from_millis(250);
 /// How far a name may stand from the line that was given, because lines move with edits.
@@ -37,6 +44,8 @@ pub struct Code {
     project: Arc<dyn Project>,
     files: Arc<Files>,
     offered: Mutex<Offered>,
+    /// Why files weren't checked, each reason as it was said once.
+    reasons: Mutex<HashSet<String>>,
 }
 
 /// Repairs as they were listed, so that one can be chosen by its number.
@@ -126,7 +135,9 @@ struct Outline {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
-    path: String,
+    path: Option<String>,
+    #[serde(default, deserialize_with = "one_or_more")]
+    paths: Vec<String>,
     from: Option<usize>,
     lines: Option<usize>,
 }
@@ -146,6 +157,8 @@ struct Edit {
     #[serde(default)]
     edits: Vec<Replacement>,
     content: Option<String>,
+    #[serde(default)]
+    delete: bool,
 }
 
 #[derive(Deserialize)]
@@ -169,6 +182,20 @@ struct QuickFix {
 pub fn arguments<T: DeserializeOwned>(given: Value) -> Result<T, String> {
     let given = if given.is_null() { Value::Object(serde_json::Map::new()) } else { given };
     serde_json::from_value(given).map_err(|why| format!("The arguments don't fit: {why}."))
+}
+
+/// Reads a list of texts whose only one may stand there without the brackets, because models leave them out.
+pub fn one_or_more<'de, D: Deserializer<'de>>(given: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "a text or a list of texts")]
+    enum Given {
+        One(String),
+        More(Vec<String>),
+    }
+    Ok(match Given::deserialize(given)? {
+        Given::One(one) => vec![one],
+        Given::More(all) => all,
+    })
 }
 
 /// Waits until something is so, `false` when it isn't in time.
@@ -297,7 +324,7 @@ fn count_of(count: usize, one: &str) -> String {
 impl Code {
     #[must_use]
     pub fn new(project: Arc<dyn Project>, files: Arc<Files>) -> Self {
-        Self { project, files, offered: Mutex::default() }
+        Self { project, files, offered: Mutex::default(), reasons: Mutex::default() }
     }
 
     /// Runs one of the tools for code. None for a tool that isn't one.
@@ -355,10 +382,7 @@ impl Code {
                 Err(why) => notes.push(why.to_string()),
             }
         } else {
-            let running = self.project.servers();
-            if running.is_empty() {
-                notes.push("No language server runs yet. Ask for a file, then the one for its language starts.".to_owned());
-            }
+            notes = self.look_at_all(path.as_deref(), cancel);
         }
         let least = match asked.severity.unwrap_or(Severity::Warning) {
             Severity::Error => Level::Error,
@@ -380,6 +404,66 @@ impl Code {
         self.write_problems(found.iter().collect(), &mut lines);
         notes.iter().for_each(|note| lines.note(note));
         Ok(lines.finish("Ask with a path or a larger limit."))
+    }
+
+    /// Lets the language servers look at the files below a folder or of the whole project, since most of them only know those that
+    /// are open. Gives what has to be said about it: a list without problems isn't worth much while half of the files are missing.
+    fn look_at_all(&self, folder: Option<&Path>, cancel: &Cancel) -> Vec<String> {
+        let folders = self.project.folders();
+        let roots = folder.map_or_else(|| folders.all().to_vec(), |folder| vec![folder.to_path_buf()]);
+        let mut kinds: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+        for path in roots.iter().flat_map(|root| crate::files::below(root)).filter(|path| Reader::for_file(path).is_some()) {
+            let kind = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            kinds.entry(kind).or_default().push(path);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(_, files)| std::cmp::Reverse(files.len()));
+        kinds.truncate(MOST_KINDS);
+        let mut notes: Vec<String> = Vec::new();
+        let mut looked = Vec::new();
+        let mut room = MOST_LOOKED_AT;
+        let count = kinds.len();
+        for (at, (kind, files)) in kinds.into_iter().enumerate() {
+            // Each kind that is still to come gets a few as well.
+            let part = room.saturating_sub((count - at - 1) * 3).min(files.len());
+            let mut had = 0;
+            for path in files.iter().take(part) {
+                if cancel.is_stopped() {
+                    return notes;
+                }
+                let why = match self.project.server(path) {
+                    Ok(served) if had == 0 => match self.settle(&served, path, cancel) {
+                        Ok(note) => {
+                            notes.extend(note);
+                            None
+                        }
+                        Err(why) => Some(why),
+                    },
+                    Ok(_) => None,
+                    Err(NoServer::NotKnown) => break,
+                    Err(why) => Some(why.to_string()),
+                };
+                if let Some(why) = why {
+                    if !notes.contains(&why) {
+                        notes.push(why);
+                    }
+                    break;
+                }
+                had += 1;
+                looked.push(path.clone());
+            }
+            room -= had;
+            if had > 0 && had < files.len() {
+                notes.push(format!("Of {} files with .{kind} {had} were looked at. build checks all of the project.", files.len()));
+            }
+        }
+        if looked.is_empty() && notes.is_empty() {
+            notes.push("There is no language server for the files here. build may check them.".to_owned());
+        }
+        if !until(FOR_A_CHECK, cancel, || looked.iter().all(|path| self.project.is_checked(path))) {
+            notes.push("Some files aren't checked yet, so ask again in a moment.".to_owned());
+        }
+        notes
     }
 
     /// The problems, errors first. Of several in one line only the first is shown, the others mostly follow from it.
@@ -439,7 +523,9 @@ impl Code {
             lines.note("The language server isn't done with it, so ask for problems in a moment.");
         }
         if let Some(why) = unknown {
-            lines.note(&format!("Not checked. {why}"));
+            // It is the same for every file of that kind, so one time is enough.
+            let is_new = self.reasons.lock().unwrap_or_else(PoisonError::into_inner).insert(why.clone());
+            lines.note(&if is_new { format!("Not checked. {why} If the project is built, build finds its errors all the same.") } else { "Not checked.".to_owned() });
         }
         lines.finish("Ask for problems.")
     }
@@ -448,6 +534,10 @@ impl Code {
         if !changed.not_saved.is_empty() {
             let names: Vec<String> = changed.not_saved.iter().map(|path| self.show(path)).collect();
             said.push_str(&format!("\nThe person has unsaved text in {}, so the change is in the editor and not on the disk yet.", names.join(", ")));
+        }
+        if !changed.formatted.is_empty() {
+            let names: Vec<String> = changed.formatted.iter().map(|path| self.show(path)).collect();
+            said.push_str(&format!("\n{} was formatted as on every save, so read it again before you change it further.", names.join(", ")));
         }
     }
 
@@ -698,9 +788,85 @@ impl Code {
 
     fn read(&self, asked: &Read) -> Result<Answer, String> {
         let folders = self.project.folders();
-        let path = folders.resolve(&asked.path)?;
+        let given: Vec<&String> = asked.path.iter().chain(&asked.paths).collect();
+        let (from, lines) = (asked.from.unwrap_or(1), asked.lines.unwrap_or(usize::MAX).max(1));
+        match given.as_slice() {
+            [] => return Err("Which file? Give path, or paths for several.".to_owned()),
+            [path] if !path.contains(['*', '?', '{', '[']) || folders.resolve(path).is_ok() => return self.read_one(&folders.resolve(path)?, from, lines),
+            _ => {}
+        }
+        let mut wanted: Vec<PathBuf> = Vec::new();
+        let mut said = String::new();
+        let mut aside = Vec::new();
+        for path in given {
+            let found = match folders.resolve(path) {
+                Ok(found) => vec![found],
+                Err(_) if path.contains(['*', '?', '{', '[']) => {
+                    let files = glob(path)?;
+                    folders.all().iter().flat_map(|root| crate::files::below(root)).filter(|file| files.is_match(folders.show(file))).collect()
+                }
+                Err(why) => {
+                    aside.push(why);
+                    continue;
+                }
+            };
+            if found.is_empty() {
+                aside.push(format!("No file is named {path}."));
+            }
+            for file in found {
+                if !wanted.contains(&file) {
+                    wanted.push(file);
+                }
+            }
+        }
+        let (mut full, mut no_text) = (Vec::new(), Vec::new());
+        for path in &wanted {
+            let shown = folders.show(path);
+            if path.is_dir() {
+                said.push_str(&format!("== {}\n\n", listed(path, &shown)));
+                continue;
+            }
+            if full.len() >= MOST_LEFT {
+                full.push(shown);
+                continue;
+            }
+            let Ok(text) = self.project.text(path) else {
+                no_text.push(shown);
+                continue;
+            };
+            let count = text.lines().count();
+            let room = MOST_READ.saturating_sub(said.len());
+            // One that has no room is left out whole, because half a file only leads to another question.
+            let text = numbered(&text, from, lines, MOST_READ);
+            if text.len() > room && !said.is_empty() {
+                full.push(format!("{shown} ({count} lines)"));
+                continue;
+            }
+            self.project.has_seen(path);
+            said.push_str(&format!("== {shown}, {count} {}\n{text}\n\n", if count == 1 { "line" } else { "lines" }));
+        }
+        let some = |names: &[String]| {
+            let more = names.len().saturating_sub(MOST_LEFT);
+            names[..names.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }
+        };
+        if !no_text.is_empty() {
+            aside.push(format!("Not text, so ask for an image by itself: {}.", some(&no_text)));
+        }
+        if !full.is_empty() {
+            aside.push(format!("No room for {}. Ask for them in another call.", some(&full)));
+        }
+        if said.is_empty() {
+            return Err(aside.join("\n"));
+        }
+        said.push_str(&aside.join("\n"));
+        Ok(Answer { parts: vec![Part::Text(said.trim_end().to_owned())], failed: false })
+    }
+
+    fn read_one(&self, path: &Path, from: usize, lines: usize) -> Result<Answer, String> {
+        let folders = self.project.folders();
+        let shown = folders.show(path);
         if path.is_dir() {
-            return Ok(Answer::text(listed(&path, &folders.show(&path))));
+            return Ok(Answer::text(listed(path, &shown)));
         }
         let extension = path.extension().map(|it| it.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let image = match extension.as_str() {
@@ -711,14 +877,15 @@ impl Code {
             _ => None,
         };
         if let Some(mime) = image {
-            let bytes = std::fs::read(&path).map_err(|why| format!("{} can't be read: {why}", asked.path))?;
+            let bytes = std::fs::read(path).map_err(|why| format!("{shown} can't be read: {why}"))?;
             if bytes.len() > 4 << 20 {
-                return Err(format!("{} has {} MB, that is too much for a model to look at.", asked.path, bytes.len() >> 20));
+                return Err(format!("{shown} has {} MB, that is too much for a model to look at.", bytes.len() >> 20));
             }
-            return Ok(Answer::text(folders.show(&path)).with_image(mime, &bytes));
+            return Ok(Answer::text(shown).with_image(mime, &bytes));
         }
-        let text = self.project.text(&path)?;
-        Ok(Answer::text(numbered(&text, asked.from.unwrap_or(1), asked.lines.unwrap_or(300).clamp(1, 2_000))))
+        self.project.has_seen(path);
+        let text = self.project.text(path)?;
+        Ok(Answer::text(numbered(&text, from, lines, MOST_TEXT - 200)))
     }
 
     fn search(&self, asked: &Search, cancel: &Cancel) -> Result<String, String> {
@@ -756,7 +923,18 @@ impl Code {
         }
         let is_there = path.exists();
         let shown = self.show(&path);
+        if let Some(changed) = is_there.then(|| self.project.meanwhile(&path)).flatten() {
+            return Err(format!("{changed}\nNothing was changed. Send it again if it still fits, and leave the work of the others as it is."));
+        }
         let old = if is_there { Some(self.project.text(&path)?) } else { None };
+        if asked.delete {
+            let Some(before) = old else { return Err(format!("{shown} isn't there.")) };
+            if asked.content.is_some() || !asked.edits.is_empty() {
+                return Err("Give delete alone, without edits or content. Nothing was changed.".to_owned());
+            }
+            self.project.change(Change::Delete { path, before })?;
+            return Ok(format!("Deleted {shown}. If something used it, ask for problems in a moment."));
+        }
         let (text, said) = match (&asked.content, &old) {
             (Some(_), _) if !asked.edits.is_empty() => return Err("Give edits or content, not both. Nothing was changed.".to_owned()),
             (Some(content), Some(old)) => {

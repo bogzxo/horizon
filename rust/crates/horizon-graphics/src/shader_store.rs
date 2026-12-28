@@ -51,8 +51,11 @@ static BROUGHT: LazyLock<Shaders> = LazyLock::new(|| {
 });
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
-/// From here on compiled shaders are kept in `folder`. Only the first call of a program counts.
+/// From here on compiled shaders are kept in `folder`, or in the one that `HORIZON_SHADERS` names. Only the first call of a
+/// program counts.
 pub fn keep_in(folder: PathBuf) {
+    let named = std::env::var_os(crate::pipeline_store::SETTING).filter(|named| !named.is_empty());
+    let folder = named.map_or(folder, PathBuf::from);
     if FOLDER.set(folder.clone()).is_err() || fs::create_dir_all(&folder).is_err() {
         return;
     }

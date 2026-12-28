@@ -39,6 +39,9 @@ pub struct Run {
     pub read: Vec<String>,
     /// Ticks between two rows of what is read. Without it there is one row, at the end.
     pub every: Option<u32>,
+    /// Ticks after which there is a row and a frame too, beside those at the end.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<u32>,
     /// The game stops as soon as this expression is true.
     pub until: Option<String>,
     /// Frames of what happens.
@@ -47,7 +50,7 @@ pub struct Run {
 
 /// Something that is pressed or said, `at` so many ticks after the first one of the [`Run`]. One of the last fields says what.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Press {
     pub at: u32,
     /// Ticks for which it is held. One without it.
@@ -70,7 +73,7 @@ pub struct Press {
     /// `left` without it, or `right` or `middle`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub button: Option<String>,
-    /// An entity by its name, or what a button of a layout says.
+    /// An entity by its name, or a part of a layout by its name or by what it shows. `remove#2` is the second one of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub click_on: Option<String>,
     /// Pixels of the frame that was drawn last. With `click` the pointer drags to it.
@@ -85,11 +88,14 @@ pub struct Press {
 }
 
 /// Frames are written as `frame_00000.png` and so on into `folder`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Film {
     pub folder: String,
     /// Pixels.
     pub size: [u32; 2],
+    /// The interface has the room of a window of this size. Otherwise it is as large in the frame as in a window of 1920 by 1080.
+    #[serde(default)]
+    pub as_window: bool,
     /// Ticks from one frame to the next. The first one is drawn before the first tick, and without this field only one is, at the
     /// end.
     #[serde(default)]
@@ -147,6 +153,9 @@ impl Run {
             && self.ticks / every >= MOST_FRAMES
         {
             return Some(format!("that would be {} frames, {MOST_FRAMES} are possible", self.ticks / every + 1));
+        }
+        if self.looks.len() as u32 >= MOST_FRAMES {
+            return Some(format!("those are {} looks, {MOST_FRAMES} are possible", self.looks.len()));
         }
         if self.ticks == 0 && !self.events.is_empty() {
             return Some("nothing is pressed in a run without ticks".into());
@@ -206,7 +215,7 @@ mod tests {
         let late = Press { at: 10, key: Some("Space".into()), ..Press::default() };
         assert!(press(late).unwrap().contains("only 10 ticks"));
         assert!(Run { ticks: MOST_TICKS + 1, ..Run::default() }.refuses().is_some());
-        let film = Film { folder: String::new(), size: [64, 64], every: Some(1), look: None, view: None };
+        let film = Film { folder: String::new(), size: [64, 64], every: Some(1), ..Film::default() };
         assert!(Run { ticks: MOST_FRAMES, film: Some(film), ..Run::default() }.refuses().unwrap().contains("601 frames"));
     }
 }

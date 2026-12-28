@@ -1986,9 +1986,11 @@ fn a_slider_dragged_past_either_end_stops_at_that_end() {
 fn escape_takes_back_what_a_drag_changed() {
     use horizon_ui::controls::{NumericBox, Slider};
     let mut rig = Rig::new(Slider::new(0.0, 100.0, 20.0), vec2(200.0, 24.0));
+    // The knob stays on the track at both ends, so its way is a little shorter than the slider.
     let along = |rig: &Rig, along: f32| {
         let bounds = rig.bounds();
-        vec2(bounds.x + bounds.width * along, bounds.center().y)
+        let x = horizon_ui::look::parts::slider_x(bounds, along);
+        vec2(x, bounds.center().y)
     };
     let value = |rig: &Rig| rig.ui.get::<Slider>(rig.id).expect("slider").value;
     rig.press(along(&rig, 0.5));

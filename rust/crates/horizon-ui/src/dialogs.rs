@@ -10,20 +10,35 @@ use horizon_input::{
 
 use horizon_tween::UISpring;
 
+use crate::accessibility::{AccessNode, Role};
+use crate::controls::{self, crumbs, paint_crumbs};
 use crate::look::{Face, Icon, OFF, State, Variant, corner, files, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::skin::renderer::SkinState;
 use crate::theme::{Elevation, TextRole};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Theme, Widget};
 
+mod color_picker;
+pub use color_picker::ColorPicker;
+
 const SCRIM_ALPHA: f32 = 0.46;
-const DIALOG_DEFAULT_WIDTH: f32 = 460.0;
+const DIALOG_DEFAULT_WIDTH: f32 = 540.0;
 /// The room around what a dialog says, between its parts and between its buttons.
 const DIALOG_PAD: f32 = space::STEP;
 const DIALOG_GAP: f32 = space::EDGE;
 const BUTTON_GAP: f32 = space::INNER;
 /// The narrowest a button of a dialog is, so that a short answer is as easy to hit as a long one.
 const BUTTON_W: f32 = 84.0;
+/// The key that gives the usual answer, as it stands on its button.
+const ENTER: &str = "Enter";
+/// The room around code on its ground.
+const CODE_PAD: f32 = space::GAP;
+const SCROLL_W: f32 = 6.0;
+/// A line of a list of facts, and the most of its width that what belongs to the name takes.
+const FACT_ROW: f32 = 24.0;
+const FACT_SHARE: f32 = 0.6;
+/// The sentences of a dialog are a little weaker than its title and its buttons.
+const WORDS_STRENGTH: f32 = 0.86;
 const SHAKE_DURATION: f32 = 0.34;
 // How the card comes and goes, as UIDialog.cs has it: the shade fades in over 0.16 s and a plain card over 0.18 s;
 // a sheet, a palette and a popover come on springs; every kind goes out on one
@@ -80,42 +95,9 @@ fn paint_button(ctx: &mut Paint<'_>, area: Rect, face: Face<'_>, variant: Varian
     }
 }
 
-fn draw_checkerboard(canvas: &mut Canvas, area: Rect, cell: f32, alpha: f32) {
-    if area.is_empty() || cell <= 0.0 {
-        return;
-    }
-    let light = Color::rgba(0.82, 0.82, 0.84, alpha);
-    let dark = Color::rgba(0.54, 0.54, 0.58, alpha);
-    canvas.clipped(area, |c| {
-        c.fill_rect(area, light);
-        let mut row = 0usize;
-        let mut y = area.y;
-        while y < area.bottom() {
-            let h = cell.min(area.bottom() - y);
-            let mut x = area.x + if row % 2 == 1 { cell } else { 0.0 };
-            while x < area.right() {
-                let w = cell.min(area.right() - x);
-                c.fill_rect(Rect::new(x, y, w, h), dark);
-                x += cell * 2.0;
-            }
-            y += cell;
-            row += 1;
-        }
-    });
-}
-
-fn draw_left_text(canvas: &mut Canvas, font: &Font, text: &str, rect: Rect, px: f32, color: Color) {
-    if text.is_empty() || rect.is_empty() {
-        return;
-    }
-    let size = font.measure(text, px);
-    let pos = Vec2::new(rect.x, rect.y + (rect.height - size.y).max(0.0) * 0.5);
-    canvas.clipped(rect, |c| {
-        let _ = c.text(font, text, pos, px, color);
-    });
-}
-
-fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
+/// `text` in lines that are no wider than `max_width`.
+#[must_use]
+pub fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -134,9 +116,13 @@ fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
             } else {
                 format!("{current} {word}")
             };
-            if !current.is_empty() && font.measure(&candidate, px).x > limit {
-                lines.push(current);
-                current = word.to_string();
+            if font.measure(&candidate, px).x > limit {
+                if !current.is_empty() {
+                    lines.push(current);
+                }
+                let mut pieces = break_word(font, word, px, limit);
+                current = pieces.pop().unwrap_or_default();
+                lines.append(&mut pieces);
             } else {
                 current = candidate;
             }
@@ -146,6 +132,84 @@ fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
         }
     }
     lines
+}
+
+/// The lines of code or of a path, letter by letter, where a line that is too long goes on in the next.
+pub(crate) fn wrap_code(font: &Font, code: &str, px: f32, max_width: f32) -> Vec<String> {
+    let code = code.trim_end();
+    if code.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_width.max(40.0);
+    code.lines().flat_map(|line| break_word(font, line, px, limit)).collect()
+}
+
+/// Something without spaces in pieces that fit, cut behind a mark such as the one between two folders if there is one near
+/// the end of a piece.
+fn break_word(font: &Font, word: &str, px: f32, limit: f32) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while font.measure(rest, px).x > limit {
+        // The most letters that fit, at least one.
+        let ends: Vec<usize> = rest.char_indices().skip(1).map(|(at, _)| at).collect();
+        let fit = ends.partition_point(|end| font.measure(&rest[..*end], px).x <= limit).max(1);
+        let Some(mut end) = ends.get(fit - 1).copied() else { break };
+        let mark = rest[..end].rfind(['/', '\\', '-', '_', '.', ' ', '&', '?', '=']).map(|at| at + 1);
+        if let Some(mark) = mark.filter(|mark| *mark > end / 2) {
+            end = mark;
+        }
+        pieces.push(rest[..end].to_owned());
+        rest = &rest[end..];
+    }
+    pieces.push(rest.to_owned());
+    pieces
+}
+
+/// How far a turn of the wheel goes, up is positive.
+fn wheel_pixels(scroll: &Scroll) -> f32 {
+    scroll.delta.y
+        * match scroll.unit {
+            ScrollUnit::Pixels => 1.0,
+            ScrollUnit::Lines => 40.0,
+            ScrollUnit::Pages => 200.0,
+        }
+}
+
+/// The most room a dialog takes in `container`.
+fn room_in(container: Rect) -> Vec2 {
+    Vec2::new((container.width - 24.0).max(240.0), (container.height - 24.0).max(120.0))
+}
+
+/// Who asks, for the head of a card.
+#[derive(Clone, Debug)]
+struct Asker {
+    icon: Icon,
+    name: String,
+    what: String,
+}
+
+/// How the parts of a card lie, from its upper left corner.
+struct Laid {
+    size: Vec2,
+    /// How high the head with the one who asks is.
+    head: f32,
+    heading: Vec<String>,
+    lines: Vec<String>,
+    code: Vec<String>,
+    /// Where the list of facts begins, from the beginning of the text.
+    facts: Option<f32>,
+    /// Where the text begins, how high it is and how much of that is seen.
+    text: f32,
+    text_high: f32,
+    seen: f32,
+    /// Where the widgets of the body go.
+    body: f32,
+    /// Where the line over the buttons is.
+    foot: f32,
+    /// How wide each button is, in the order of the choices.
+    buttons: Vec<f32>,
+    /// More than one if the buttons stand below each other.
+    rows: usize,
 }
 
 fn is_left_pointer_down(event: &Event) -> Option<Vec2> {
@@ -637,13 +701,15 @@ impl std::fmt::Debug for DialogValidator {
     }
 }
 
-/// One choice button along the bottom of a [`Dialog`].
-///
-/// Mirrors C# `DialogChoice`.
+/// One answer to a [`Dialog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogChoice {
     pub label: String,
+    /// It runs foreign code or can't be undone. The first answer being so makes the last one the usual one, and none of
+    /// the buttons stands out.
     pub risky: bool,
+    /// It answers nothing but shows more about the question, so it stands apart from the others.
+    pub aside: bool,
     pub enabled: bool,
 }
 
@@ -652,12 +718,19 @@ impl DialogChoice {
         Self {
             label: label.into(),
             risky: false,
+            aside: false,
             enabled: true,
         }
     }
 
     pub fn risky(mut self, risky: bool) -> Self {
         self.risky = risky;
+        self
+    }
+
+    #[must_use]
+    pub fn aside(mut self) -> Self {
+        self.aside = true;
         self
     }
 
@@ -683,18 +756,30 @@ pub enum DialogOutcome {
     Cancelled,
 }
 
-/// Modal/sheet/popup message & confirmation dialog widget.
+/// A question with its answers, or something to know with one button.
 ///
-/// Mirrors C# `UIDialog`:
-/// - Choice `0` is primary (unless `risky` is true, in which case focus starts on the last/safe choice).
-/// - Buttons appear right-aligned with choice `0` rightmost (`Cancel`, `Don't save`, `Save`).
-/// - `Escape` selects the last choice (Cancel) and closes.
-/// - `Enter` / `Space` activates the currently focused button.
-/// - `Popup` mode supports `place_at` anchoring and `dismiss_on_outside_press`.
+/// - The answer that Enter gives stands at the right and has the key on it. It is the first one, in the accent. If the
+///   first one is [`risky`](DialogChoice::risky) it is the last one, and no button stands out.
+/// - Escape gives the last answer, which is the one that changes nothing. Of three answers and more it stands alone at the
+///   left, as does what is [`aside`](DialogChoice::aside). If every answer changes something, Escape gives none, see
+///   [`that_can_be_left`](Self::that_can_be_left).
+/// - Left, Right and Tab go through the buttons, Enter and Space press the one that has the keyboard.
+/// - A command, a path or an address goes into [`with_code`](Self::with_code), which shows all of it.
+/// - More text than there is room for scrolls, and buttons that don't fit beside each other stand below each other.
+/// - A popup is put beside something with [`place_at`](Self::place_at) and goes with a press outside of it.
 #[derive(Clone, Debug)]
 pub struct Dialog {
+    /// Who asks, when it isn't the program itself.
+    asker: Option<Asker>,
     heading: String,
     message: String,
+    /// What is shown letter by letter on a ground of its own: a command, a path, an address.
+    code: String,
+    facts: Vec<(String, String)>,
+    /// How far the text is scrolled, which only one has that doesn't fit.
+    scrolled: f32,
+    /// Escape closes it without an answer.
+    can_be_left: bool,
     choices: Vec<DialogChoice>,
     choice_validators: Vec<Option<DialogValidator>>,
     mode: DialogMode,
@@ -744,8 +829,13 @@ impl Dialog {
         let focused_button = default_dialog_focus(&choices);
         let choice_validators = vec![None; choices.len()];
         Self {
+            asker: None,
             heading: heading.into(),
             message: message.into(),
+            code: String::new(),
+            facts: Vec::new(),
+            scrolled: 0.0,
+            can_be_left: false,
             choices,
             choice_validators,
             mode: DialogMode::Modal,
@@ -929,6 +1019,38 @@ impl Dialog {
         self
     }
 
+    /// Says in a head of its own who asks, for a question that isn't the program's: the name of an extension, and `what` it is. So
+    /// nobody takes it for a question of the program.
+    #[must_use]
+    pub fn asked_by(mut self, icon: Icon, name: impl Into<String>, what: impl Into<String>) -> Self {
+        self.asker = Some(Asker { icon, name: name.into(), what: what.into() });
+        self
+    }
+
+    /// Shows `code` below the message, letter by letter on a ground of its own: the command that would run, the address that
+    /// would open. Its lines stay as they are, and a long one goes on in the next.
+    #[must_use]
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+
+    /// Lists names with what belongs to them below the text, such as the settings that would change and what they become. Names are
+    /// on the left and the rest is on the right, and a long list scrolls while the buttons stay in sight.
+    #[must_use]
+    pub fn with_facts(mut self, facts: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.facts = facts.into_iter().collect();
+        self
+    }
+
+    /// Lets Escape close the question without an answer, for one whose answers all change something. The last answer isn't
+    /// the one that changes nothing then.
+    #[must_use]
+    pub fn that_can_be_left(mut self) -> Self {
+        self.can_be_left = true;
+        self
+    }
+
     /// Room for what goes between the text and the buttons, for a dialog of settings made out of a question (the
     /// C# `UIDialog.Body`): the card grows to hold a slot of this size, [`body_rect`](Self::body_rect) says
     /// where it is, and the widgets of the body are put there. Zero for no body.
@@ -955,18 +1077,14 @@ impl Dialog {
             return Rect::ZERO;
         }
         let card = self.card_rect(font, container);
+        let laid = self.lay(font, room_in(container));
         let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
-        let mut y = card.y + DIALOG_PAD + font.line_height(self.heading_px()) + DIALOG_GAP;
-        let lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
-        if !lines.is_empty() {
-            y += lines.len() as f32 * font.line_height(self.text_px()) + DIALOG_GAP;
-        }
         let width = if self.body_size.x > 0.0 {
             self.body_size.x.min(inner_w)
         } else {
             inner_w
         };
-        Rect::new(card.x + DIALOG_PAD, y, width, self.body_size.y)
+        Rect::new(card.x + DIALOG_PAD, card.y + laid.body, width, self.body_size.y)
     }
 
     pub fn place_at(&mut self, point: Vec2, line_height: f32) {
@@ -986,6 +1104,21 @@ impl Dialog {
 
     pub fn set_message(&mut self, message: impl Into<String>) {
         self.message = message.into();
+    }
+
+    /// What [`with_facts`](Self::with_facts) was given.
+    pub fn facts(&self) -> &[(String, String)] {
+        &self.facts
+    }
+
+    /// What [`with_code`](Self::with_code) was given.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// How far the text is scrolled, zero for one that fits.
+    pub fn scrolled(&self) -> f32 {
+        self.scrolled
     }
 
     pub fn choices(&self) -> &[DialogChoice] {
@@ -1027,6 +1160,7 @@ impl Dialog {
         self.pressed_button = None;
         self.hovered_button = None;
         self.focused_button = default_dialog_focus(&self.choices);
+        self.scrolled = 0.0;
     }
 
     /// Take the dialog down without picking anything (the C# `Close`): it goes the way a picked one does.
@@ -1290,7 +1424,7 @@ impl Dialog {
             return None;
         }
         let last = self.choices.len().saturating_sub(1);
-        if self.choices.get(last).is_some_and(|c| c.enabled) {
+        if !self.can_be_left && self.choices.get(last).is_some_and(|c| c.enabled) {
             return self.pick(last);
         }
         self.finish();
@@ -1298,37 +1432,107 @@ impl Dialog {
         self.outcome.clone()
     }
 
-    fn card_size(&self, font: &Font, max_width: f32) -> Vec2 {
-        let width = self.card_width.min(max_width.max(220.0));
-        // A body wider than the card makes it wider, so the text wraps to the width it has in the end
-        let width = width.max((self.body_size.x + DIALOG_PAD * 2.0).min(max_width.max(width)));
-        let inner_w = (width - DIALOG_PAD * 2.0).max(120.0);
-        let title_h = font.line_height(self.heading_px());
-        let msg_lines = wrap_lines(font, &self.message, self.text_px(), inner_w);
-        let msg_h = if msg_lines.is_empty() {
+    /// The buttons from the right to the left: the usual answer, the others in their order, and at the end what stands apart.
+    fn order(&self) -> Vec<usize> {
+        let usual = default_dialog_focus(&self.choices);
+        let others = |aside: bool| (0..self.choices.len()).filter(move |at| *at != usual && self.is_aside(*at) == aside);
+        std::iter::once(usual).chain(others(false)).chain(others(true)).collect()
+    }
+
+    /// Whether a button stands at the left edge, away from the answers.
+    fn is_aside(&self, at: usize) -> bool {
+        let last = self.choices.len().saturating_sub(1);
+        let gives_up = at == last && last > 1 && !self.can_be_left;
+        self.choices[at].aside || (gives_up && default_dialog_focus(&self.choices) != last)
+    }
+
+    fn variant_of(&self, at: usize) -> Variant {
+        if self.primary_button() == Some(at) { Variant::Primary } else { Variant::Secondary }
+    }
+
+    /// What a button has on it. The usual answer has the key that gives it.
+    fn face_of(&self, at: usize) -> Face<'_> {
+        let face = Face::text(&self.choices[at].label).at(self.text_px());
+        if at == default_dialog_focus(&self.choices) { face.with_keys(ENTER) } else { face }
+    }
+
+    fn code_font(&self) -> Font {
+        Font::mono()
+    }
+
+    fn code_px(&self) -> f32 {
+        self.scaled(text::SIDE)
+    }
+
+    fn fact_high(&self) -> f32 {
+        self.scaled(FACT_ROW)
+    }
+
+    /// Lays the card out for a place that is `room` large.
+    fn lay(&self, font: &Font, room: Vec2) -> Laid {
+        let most = room.x.max(220.0);
+        let buttons: Vec<f32> = (0..self.choices.len())
+            .map(|at| parts::button_width(font, self.face_of(at), self.variant_of(at)).max(BUTTON_W))
+            .collect();
+        let row = buttons.iter().sum::<f32>() + buttons.len().saturating_sub(1) as f32 * BUTTON_GAP;
+        // A body or buttons wider than the card make it wider, so the text wraps to the width it has in the end.
+        let width = self.card_width.max(self.body_size.x.max(row) + DIALOG_PAD * 2.0).min(most);
+        let inner = (width - DIALOG_PAD * 2.0).max(40.0);
+        let rows = if row > inner { buttons.len() } else { 1 };
+        let foot = height::FOOT + (rows - 1) as f32 * (height::BUTTON + BUTTON_GAP);
+
+        let heading = wrap_lines(&font.semibold(), &self.heading, self.heading_px(), inner);
+        let lines = wrap_lines(font, &self.message, self.text_px(), inner);
+        let code = wrap_code(&self.code_font(), &self.code, self.code_px(), inner - CODE_PAD * 2.0);
+        let words = lines.len() as f32 * font.line_height(self.text_px());
+        let block = if code.is_empty() {
             0.0
         } else {
-            msg_lines.len() as f32 * font.line_height(self.text_px()) + DIALOG_GAP
+            code.len() as f32 * self.code_font().line_height(self.code_px()) + CODE_PAD * 2.0
         };
-        let buttons_w: f32 = self
-            .choices
-            .iter()
-            .map(|c| (font.measure(&c.label, self.text_px()).x + 28.0).max(80.0))
-            .sum::<f32>()
-            + self.choices.len().saturating_sub(1) as f32 * BUTTON_GAP;
-        let width = width.max((buttons_w + DIALOG_PAD * 2.0).min(max_width.max(width)));
-        // The body is a row of the card like the others, a gap away from them
-        let body_h = if self.body_size.y > 0.0 {
-            self.body_size.y + DIALOG_GAP
+        let between = if words > 0.0 && block > 0.0 { DIALOG_GAP } else { 0.0 };
+        let above = words + between + block;
+        let facts = (!self.facts.is_empty()).then_some(if above > 0.0 { above + DIALOG_GAP } else { 0.0 });
+        let text_high = facts.map_or(above, |from| from + self.facts.len() as f32 * self.fact_high());
+
+        let head = if self.asker.is_some() { self.scaled(height::HEAD) } else { 0.0 };
+        let mut y = head + DIALOG_PAD + heading.len() as f32 * font.line_height(self.heading_px());
+        if !heading.is_empty() && text_high > 0.0 {
+            y += space::INNER;
+        }
+        let text = y;
+        let below = DIALOG_PAD + foot + if self.body_size.y > 0.0 { self.body_size.y + DIALOG_GAP } else { 0.0 };
+        // At least two lines, or nobody would see that it scrolls.
+        let seen = text_high.min((room.y - y - below).max(font.line_height(self.text_px()) * 2.0));
+        y += seen;
+        let body = if self.body_size.y > 0.0 {
+            y += DIALOG_GAP;
+            let body = y;
+            y += self.body_size.y;
+            body
         } else {
-            0.0
+            y
         };
-        let height = DIALOG_PAD * 2.0 + title_h + msg_h + body_h + DIALOG_GAP + height::BUTTON;
-        Vec2::new(width, height)
+        y += DIALOG_PAD;
+        Laid { size: Vec2::new(width, y + foot), head, heading, lines, code, facts, text, text_high, seen, body, foot: y, buttons, rows }
+    }
+
+    /// The most that the text can be scrolled in `container`.
+    fn scroll_room(&self, font: &Font, container: Rect) -> f32 {
+        let laid = self.lay(font, room_in(container));
+        (laid.text_high - laid.seen).max(0.0)
+    }
+
+    /// Scrolls the text, whether there was anything to scroll.
+    fn scroll_by(&mut self, font: &Font, container: Rect, by: f32) -> bool {
+        let to = (self.scrolled + by).clamp(0.0, self.scroll_room(font, container));
+        let moved = to != self.scrolled;
+        self.scrolled = to;
+        moved
     }
 
     pub fn card_rect(&self, font: &Font, container: Rect) -> Rect {
-        let size = self.card_size(font, (container.width - 24.0).max(240.0));
+        let size = self.lay(font, room_in(container)).size;
         let shake_x = self.shake_offset_x();
         let mut rect = match self.mode {
             DialogMode::Modal => Rect::new(
@@ -1370,60 +1574,57 @@ impl Dialog {
         rect
     }
 
+    /// Where the button of each choice is, in the order of the choices.
     pub fn button_rects(&self, font: &Font, container: Rect) -> Vec<Rect> {
         let card = self.card_rect(font, container);
-        let y = card.bottom() - DIALOG_PAD - height::BUTTON;
-        let mut right_x = card.right() - DIALOG_PAD;
+        let laid = self.lay(font, room_in(container));
         let mut rects = vec![Rect::ZERO; self.choices.len()];
-        // Choice 0 is rightmost; last choice (Cancel) is leftmost.
-        for (i, choice) in self.choices.iter().enumerate() {
-            let w = (font.semibold().measure(&choice.label, self.text_px()).x + space::EDGE * 2.0).max(BUTTON_W);
-            let x = right_x - w;
-            rects[i] = Rect::new(x, y, w, height::BUTTON);
-            right_x = x - BUTTON_GAP;
+        let (left, mut right) = (card.x + DIALOG_PAD, card.right() - DIALOG_PAD);
+        let mut y = card.y + laid.foot + (height::FOOT - height::BUTTON) * 0.5;
+        if laid.rows > 1 {
+            for at in self.order() {
+                rects[at] = Rect::new(left, y, right - left, height::BUTTON);
+                y += height::BUTTON + BUTTON_GAP;
+            }
+            return rects;
+        }
+        let mut order = self.order();
+        let mut x = left;
+        while let Some(at) = order.pop_if(|at| self.is_aside(*at)) {
+            rects[at] = Rect::new(x, y, laid.buttons[at], height::BUTTON);
+            x += laid.buttons[at] + BUTTON_GAP;
+        }
+        for at in order {
+            rects[at] = Rect::new(right - laid.buttons[at], y, laid.buttons[at], height::BUTTON);
+            right -= laid.buttons[at] + BUTTON_GAP;
         }
         rects
     }
 
-    /// The button Tab goes to from the focused one without going round: visually left to right is the last
-    /// choice to the first, so forward is toward index 0. `None` at the end, or with nothing to go to.
+    /// The button Tab goes to from the focused one without going round: forward is to the right. `None` at the end, or
+    /// with nothing to go to.
     fn ring_step(&self, forward: bool) -> Option<usize> {
-        let len = self.choices.len();
+        let order = self.order();
+        let here = order.iter().position(|at| *at == self.focused_button)?;
+        let is_on = |at: &&usize| self.choices[**at].enabled;
         if forward {
-            (0..self.focused_button.min(len))
-                .rev()
-                .find(|i| self.choices[*i].enabled)
+            order[..here].iter().rev().find(is_on).copied()
         } else {
-            (self.focused_button.saturating_add(1)..len).find(|i| self.choices[*i].enabled)
+            order[here + 1..].iter().find(is_on).copied()
         }
     }
 
-    /// The button the buttons are come into by Tab in one direction: the one a walk that way starts at, the
-    /// leftmost (the last choice) going forward and the rightmost going back.
+    /// The button the buttons are come into by Tab in one direction: the one a walk that way starts at, the leftmost going
+    /// forward and the rightmost going back.
     fn ring_start(&self, forward: bool) -> Option<usize> {
-        if forward {
-            self.choices.iter().rposition(|c| c.enabled)
-        } else {
-            self.choices.iter().position(|c| c.enabled)
-        }
+        let order = self.order();
+        let is_on = |at: &&usize| self.choices[**at].enabled;
+        if forward { order.iter().rev().find(is_on).copied() } else { order.iter().find(is_on).copied() }
     }
 
     fn cycle_focus(&mut self, forward: bool) {
-        if self.choices.is_empty() {
-            return;
-        }
-        // Visual left-to-right order is (len-1)..=0, so "forward" moves visually right (index - 1).
-        let len = self.choices.len();
-        for step in 1..=len {
-            let idx = if forward {
-                (self.focused_button + len - (step % len)) % len
-            } else {
-                (self.focused_button + step) % len
-            };
-            if self.choices[idx].enabled {
-                self.focused_button = idx;
-                return;
-            }
+        if let Some(next) = self.ring_step(forward).or_else(|| self.ring_start(forward)) {
+            self.focused_button = next;
         }
     }
 
@@ -1504,54 +1705,111 @@ impl Dialog {
     fn paint_card(&self, ctx: &mut Paint<'_>, container: Rect) {
         let t = ctx.theme;
         let card = self.card_rect(ctx.font, container);
+        let laid = self.lay(ctx.font, room_in(container));
         paint_ground(ctx, card);
 
-        let inner_x = card.x + DIALOG_PAD;
-        let inner_w = (card.width - DIALOG_PAD * 2.0).max(40.0);
-        let mut cursor_y = card.y + DIALOG_PAD;
-
-        let _ = ctx.canvas.text(
-            &ctx.font.semibold(),
-            &self.heading,
-            Vec2::new(inner_x, cursor_y),
-            self.heading_px(),
-            t.text,
-        );
-        cursor_y += ctx.font.line_height(self.heading_px()) + DIALOG_GAP;
-
-        let msg_lines = wrap_lines(ctx.font, &self.message, self.text_px(), inner_w);
-        if !msg_lines.is_empty() {
-            let line_h = ctx.font.line_height(self.text_px());
-            let msg_color = t.quiet();
-            for line in &msg_lines {
-                if !line.is_empty() {
-                    let _ = ctx.canvas.text(
-                        ctx.font,
-                        line,
-                        Vec2::new(inner_x, cursor_y),
-                        self.text_px(),
-                        msg_color,
-                    );
-                }
-                cursor_y += line_h;
-            }
+        let x = card.x + DIALOG_PAD;
+        let inner = (card.width - DIALOG_PAD * 2.0).max(40.0);
+        let bold = ctx.font.semibold();
+        if let Some(asker) = &self.asker {
+            self.paint_asker(ctx, asker, Rect::new(card.x, card.y, card.width, laid.head));
+        }
+        let mut y = card.y + laid.head + DIALOG_PAD;
+        for line in &laid.heading {
+            let _ = ctx.canvas.text(&bold, line, Vec2::new(x, y), self.heading_px(), t.ink());
+            y += ctx.font.line_height(self.heading_px());
         }
 
-        let primary = self.primary_button();
+        if laid.text_high > laid.seen + 0.5 {
+            // As far as the edge of the card, or a letter that leans is cut off.
+            let window = Rect::new(card.x, card.y + laid.text, card.width, laid.seen);
+            let scrolled = self.scrolled.min(laid.text_high - laid.seen);
+            let (font, code_font) = (ctx.font, self.code_font());
+            ctx.canvas.clipped(window, |canvas| self.paint_text(canvas, font, &code_font, t, &laid, x, window.y - scrolled, inner));
+            let long = (window.height * laid.seen / laid.text_high).max(24.0);
+            let at = window.y + (window.height - long) * scrolled / (laid.text_high - laid.seen);
+            let thumb = Rect::new(card.right() - SCROLL_W - space::HAIR, at, SCROLL_W, long);
+            parts::scroll(ctx.canvas, t, thumb, State::Rest);
+        } else {
+            self.paint_text(ctx.canvas, ctx.font, &self.code_font(), t, &laid, x, card.y + laid.text, inner);
+        }
+
+        parts::rule(ctx.canvas, t, card.x + line::THIN, card.y + laid.foot, card.width - line::THIN * 2.0);
         let rects = self.button_rects(ctx.font, container);
-        for (i, (choice, rect)) in self.choices.iter().zip(rects).enumerate() {
+        for (at, rect) in rects.into_iter().enumerate() {
             let state = match () {
-                () if self.pressed_button == Some(i) => State::Pressed,
-                () => State::over(self.hovered_button == Some(i)),
+                () if self.pressed_button == Some(at) => State::Pressed,
+                () => State::over(self.hovered_button == Some(at)),
             };
-            let variant = match () {
-                () if choice.risky => Variant::Danger,
-                () if primary == Some(i) => Variant::Primary,
-                () => Variant::Secondary,
-            };
-            let state = state.unless_off(!choice.enabled || !ctx.enabled);
-            let face = Face { px: self.text_px(), ..Face::text(&choice.label) };
-            paint_button(ctx, rect, face, variant, state, self.focused_button == i);
+            let state = state.unless_off(!self.choices[at].enabled || !ctx.enabled);
+            let variant = self.variant_of(at);
+            parts::button(ctx.canvas, ctx.font, t, rect, self.face_of(at), variant, state);
+            // The button in the accent is seen without a ring. Of buttons that look the same one has to say which it is.
+            let is_plain = variant != Variant::Primary && self.choices.len() > 1;
+            if self.focused_button == at && ctx.focused && (is_plain || ctx.focus_visible()) && state != State::Off {
+                parts::ring(ctx.canvas, t, rect, t.radius(corner::BUTTON));
+            }
+        }
+    }
+
+    /// Who asks: a sign, the name, and quietly what it is. A long name is cut and what it is stays.
+    fn paint_asker(&self, ctx: &mut Paint<'_>, asker: &Asker, head: Rect) {
+        let t = ctx.theme;
+        let (bold, px, quiet) = (ctx.font.semibold(), self.text_px(), self.scaled(text::SMALL));
+        let middle = head.center().y;
+        let mut x = head.x + DIALOG_PAD;
+        let right = head.right() - DIALOG_PAD;
+        let sign = self.scaled(icon::USUAL);
+        parts::sign(ctx.canvas, Rect::new(x, head.y, sign, head.height), asker.icon, sign, t.quiet());
+        x += sign + space::INNER;
+        let what = ctx.font.measure(&asker.what, quiet).x;
+        let name = parts::fit(&bold, &asker.name, px, (right - x - what - space::GAP).max(0.0));
+        let wide = bold.measure(&name, px).x;
+        let _ = ctx.canvas.text(&bold, &name, Vec2::new(x, middle - bold.line_height(px) / 2.0), px, t.ink());
+        x += wide + space::GAP;
+        let _ = ctx.canvas.text(ctx.font, &asker.what, Vec2::new(x, middle - ctx.font.line_height(quiet) / 2.0), quiet, t.quiet());
+        parts::rule(ctx.canvas, t, head.x + line::THIN, head.bottom(), head.width - line::THIN * 2.0);
+    }
+
+    /// The message and the code below it, from `y` on.
+    #[allow(clippy::too_many_arguments)] // all of it is where and how, for the two places that draw it
+    fn paint_text(&self, canvas: &mut Canvas, font: &Font, code_font: &Font, t: &Theme, laid: &Laid, x: f32, mut y: f32, inner: f32) {
+        if let Some(from) = laid.facts {
+            self.paint_facts(canvas, font, t, x, y + from, inner);
+        }
+        let ink = t.ink();
+        for line in &laid.lines {
+            let _ = canvas.text(font, line, Vec2::new(x, y), self.text_px(), ink.with_alpha(ink.a * WORDS_STRENGTH));
+            y += font.line_height(self.text_px());
+        }
+        if laid.code.is_empty() {
+            return;
+        }
+        if !laid.lines.is_empty() {
+            y += DIALOG_GAP;
+        }
+        let high = code_font.line_height(self.code_px());
+        let ground = Rect::new(x, y, inner, laid.code.len() as f32 * high + CODE_PAD * 2.0);
+        canvas.rounded_rect(ground, t.radius(corner::FIELD), t.field());
+        for (at, line) in laid.code.iter().enumerate() {
+            let from = Vec2::new(ground.x + CODE_PAD, ground.y + CODE_PAD + at as f32 * high);
+            let _ = canvas.text(code_font, line, from, self.code_px(), ink);
+        }
+    }
+
+    fn paint_facts(&self, canvas: &mut Canvas, font: &Font, t: &Theme, x: f32, y: f32, inner: f32) {
+        let (px, high) = (self.text_px(), self.fact_high());
+        for (at, (name, says)) in self.facts.iter().enumerate() {
+            let top = y + at as f32 * high;
+            if at > 0 {
+                parts::rule(canvas, t, x, top, inner);
+            }
+            let top = top + (high - font.line_height(px)) / 2.0;
+            let says = parts::fit(font, says, px, inner * FACT_SHARE);
+            let wide = font.measure(&says, px).x;
+            let name = parts::fit(font, name, px, inner - wide - DIALOG_GAP);
+            let _ = canvas.text(font, &name, Vec2::new(x, top), px, t.quiet());
+            let _ = canvas.text(font, &says, Vec2::new(x + inner - wide, top), px, t.ink());
         }
     }
 
@@ -1575,6 +1833,26 @@ fn default_dialog_focus(choices: &[DialogChoice]) -> usize {
 }
 
 impl Widget for Dialog {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        if !self.open {
+            return None;
+        }
+        let font = Font::ui();
+        let container = self.effective_container(bounds, Rect::ZERO);
+        let usual = default_dialog_focus(&self.choices);
+        let answers = self.choices.iter().zip(self.button_rects(&font, container)).enumerate().map(|(at, (choice, place))| {
+            AccessNode::new(Role::Button, &*choice.label, place)
+                .with_keys(if at == usual { ENTER } else { "" })
+                .disabled(!choice.enabled)
+        });
+        // Without a heading the text itself is what it is called.
+        let (name, says) = if self.heading.is_empty() { (&self.message, "") } else { (&self.heading, &*self.message) };
+        let node = AccessNode::new(Role::AlertDialog, &**name, self.card_rect(&font, container));
+        let facts = self.facts.iter().map(|(name, says)| AccessNode::new(Role::Row, &**name, Rect::ZERO).with_value(&**says));
+        let asker = self.asker.as_ref().map(|asker| format!("{}, {}. ", asker.name, asker.what)).unwrap_or_default();
+        Some(node.with_value(&*self.code).describing((asker + says).trim_end()).with_children(facts.chain(answers)))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.heading_base = theme.text_size(text::HEAD, TextRole::Heading);
         self.body_base = theme.text_size(text::NAME, TextRole::Body);
@@ -1587,7 +1865,7 @@ impl Widget for Dialog {
         if available.x > 0.0 && available.y > 0.0 {
             available
         } else {
-            self.card_size(font, self.card_width)
+            self.lay(font, Vec2::new(self.card_width, f32::INFINITY)).size
         }
     }
 
@@ -1743,6 +2021,16 @@ impl Widget for Dialog {
                     ctx.redraw();
                     ctx.consume();
                 }
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
+                    let line = ctx.font.line_height(self.text_px());
+                    let by = if matches!(key, Key::Up | Key::Down) { line * 2.0 } else { line * 8.0 };
+                    let by = if matches!(key, Key::Up | Key::PageUp) { -by } else { by };
+                    let font = ctx.font.clone();
+                    if self.scroll_by(&font, container, by) {
+                        ctx.redraw();
+                    }
+                    ctx.consume();
+                }
                 Key::Tab => {
                     let forward = !event.modifiers.shift;
                     match self.ring_step(forward) {
@@ -1825,8 +2113,12 @@ impl Widget for Dialog {
                     }
                 }
             }
-            InputEvent::Scroll(_) => {
-                if self.dims || self.card_rect(&ctx.font, container).contains(event.mouse) {
+            InputEvent::Scroll(scroll) => {
+                let is_over = self.card_rect(&ctx.font, container).contains(event.mouse);
+                if is_over && self.scroll_by(&ctx.font, container, -wheel_pixels(scroll)) {
+                    ctx.redraw();
+                }
+                if self.dims || is_over {
                     ctx.consume();
                 }
             }
@@ -2147,961 +2439,6 @@ pub fn classify_gamut(color: Color) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColorZone {
-    Shade,
-    Hue,
-    Alpha,
-    Intensity,
-    Original,
-    Hex,
-}
-
-/// Interactive HSVA/HDR color picker with pointer dragging, original swatch compare, and hex input.
-///
-/// Mirrors C# `ColorPicker`, adding an inline editable hex input field.
-#[derive(Clone, Debug)]
-pub struct ColorPicker {
-    hue: f32,
-    saturation: f32,
-    brightness: f32,
-    alpha: f32,
-    intensity: f32,
-    pub original: Option<Color>,
-    pub show_alpha: bool,
-    pub show_intensity: bool,
-    pub show_hex: bool,
-    pub enabled: bool,
-    hex_input: LineInput,
-    hex_focused: bool,
-    hex_invalid: bool,
-    held: Option<ColorZone>,
-    /// The factor of the text size the caller asked for, zero for the theme's alone.
-    text_scale: f32,
-    /// What the theme says, derived: the sizes at scale 1 of the readout, the label and the hex text.
-    readout_base: f32,
-    label_base: f32,
-    hex_base: f32,
-}
-
-impl Default for ColorPicker {
-    fn default() -> Self {
-        Self::new(Color::WHITE)
-    }
-}
-
-impl ColorPicker {
-    pub const DEFAULT_WIDTH: f32 = 360.0;
-    pub const MIN_INTENSITY: f32 = 1.0;
-    pub const MAX_INTENSITY: f32 = 4.0;
-    const SLIDER_H: f32 = 12.0;
-    const GAP: f32 = 10.0;
-    const COMPARE_W: f32 = 52.0;
-    const HEX_ROW_H: f32 = 28.0;
-    const HANDLE_R: f32 = 7.0;
-    const SLIDER_HANDLE: f32 = 16.0;
-    const HDR_READOUT_W: f32 = 70.0;
-    const CELL: f32 = 4.0;
-
-    pub fn new(color: Color) -> Self {
-        let mut picker = Self {
-            hue: 0.0,
-            saturation: 0.0,
-            brightness: 1.0,
-            alpha: 1.0,
-            intensity: Self::MIN_INTENSITY,
-            original: None,
-            show_alpha: true,
-            show_intensity: false,
-            show_hex: true,
-            enabled: true,
-            hex_input: LineInput::new(color_to_hex(color)),
-            hex_focused: false,
-            hex_invalid: false,
-            held: None,
-            text_scale: 0.0,
-            readout_base: 11.0,
-            label_base: 12.0,
-            hex_base: 13.0,
-        };
-        picker.hex_input.placeholder = "#RRGGBB".to_string();
-        picker.set_color(color);
-        picker
-    }
-
-    /// Make the text bigger or smaller by a factor of the size the theme says (1.0). Zero, or anything that is not a
-    /// positive number, is the theme's alone. What is set is kept as it is when the theme changes. The text stays
-    /// inside the rows it is in, which do not grow with it.
-    pub fn set_text_scale(&mut self, scale: f32) {
-        self.text_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            0.0
-        };
-    }
-
-    pub fn text_scale(&self) -> f32 {
-        self.text_scale
-    }
-
-    fn scaled(&self, px: f32, most: f32) -> f32 {
-        let px = if self.text_scale > 0.0 {
-            px * self.text_scale
-        } else {
-            px
-        };
-        px.min(most)
-    }
-
-    fn readout_px(&self) -> f32 {
-        self.scaled(self.readout_base, Self::SLIDER_HANDLE)
-    }
-
-    fn label_px(&self) -> f32 {
-        self.scaled(self.label_base, Self::HEX_ROW_H - 6.0)
-    }
-
-    fn hex_px(&self) -> f32 {
-        self.scaled(self.hex_base, Self::HEX_ROW_H - 6.0)
-    }
-
-    pub fn with_original(mut self, original: Option<Color>) -> Self {
-        self.original = original;
-        self
-    }
-
-    pub fn with_alpha(mut self, show_alpha: bool) -> Self {
-        self.show_alpha = show_alpha;
-        self
-    }
-
-    pub fn with_intensity(mut self, show_intensity: bool) -> Self {
-        self.show_intensity = show_intensity;
-        self
-    }
-
-    pub fn with_hex(mut self, show_hex: bool) -> Self {
-        self.show_hex = show_hex;
-        self
-    }
-
-    pub fn color(&self) -> Color {
-        let [r, g, b] = hsv_to_rgb(self.hue, self.saturation, self.brightness);
-        Color::rgba(
-            r * self.intensity,
-            g * self.intensity,
-            b * self.intensity,
-            self.alpha,
-        )
-    }
-
-    pub fn set_color(&mut self, color: Color) {
-        let cur = self.color();
-        let diff_sq = (color.r - cur.r).powi(2)
-            + (color.g - cur.g).powi(2)
-            + (color.b - cur.b).powi(2)
-            + (color.a - cur.a).powi(2);
-        if diff_sq >= 1e-7 {
-            let peak = color.r.max(color.g).max(color.b);
-            let (nr, ng, nb) = if peak.is_finite() && peak > 1.001 {
-                self.intensity = peak.clamp(Self::MIN_INTENSITY, Self::MAX_INTENSITY);
-                (color.r / peak, color.g / peak, color.b / peak)
-            } else {
-                self.intensity = Self::MIN_INTENSITY;
-                (color.r, color.g, color.b)
-            };
-            let (h, s, v) = rgb_to_hsv(nr, ng, nb);
-            if s > 0.0 && v > 0.0 {
-                self.hue = h;
-            }
-            self.saturation = s;
-            self.brightness = v;
-            self.alpha = color.a.clamp(0.0, 1.0);
-        }
-        self.sync_hex_from_color();
-    }
-
-    pub fn hue(&self) -> f32 {
-        self.hue
-    }
-
-    pub fn saturation(&self) -> f32 {
-        self.saturation
-    }
-
-    pub fn brightness(&self) -> f32 {
-        self.brightness
-    }
-
-    pub fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    pub fn intensity(&self) -> f32 {
-        self.intensity
-    }
-
-    /// Set the HDR exposure the picked colour is multiplied by, from 1 (SDR) to 4. A number that is not finite is
-    /// 1, one out of range the nearest end (C# `Intensity`, `intensity` in a layout).
-    pub fn set_intensity(&mut self, intensity: f32) {
-        self.intensity = if intensity.is_finite() {
-            intensity.clamp(Self::MIN_INTENSITY, Self::MAX_INTENSITY)
-        } else {
-            Self::MIN_INTENSITY
-        };
-        self.sync_hex_from_color();
-    }
-
-    pub fn hex(&self) -> String {
-        color_to_hex(self.color())
-    }
-
-    pub fn hex_text(&self) -> &str {
-        &self.hex_input.text
-    }
-
-    pub fn set_hex(&mut self, text: &str) -> bool {
-        if let Some(c) = color_from_hex(text) {
-            self.set_color(c);
-            self.hex_invalid = false;
-            true
-        } else {
-            self.hex_invalid = true;
-            false
-        }
-    }
-
-    pub fn is_dragging(&self) -> bool {
-        matches!(
-            self.held,
-            Some(ColorZone::Shade | ColorZone::Hue | ColorZone::Alpha | ColorZone::Intensity)
-        )
-    }
-
-    pub fn is_hex_focused(&self) -> bool {
-        self.hex_focused
-    }
-
-    pub fn is_hex_invalid(&self) -> bool {
-        self.hex_invalid
-    }
-
-    pub fn gamut_label(&self) -> &'static str {
-        classify_gamut(self.color())
-    }
-
-    fn shows_hdr_row(&self) -> bool {
-        self.show_intensity
-            || self.intensity > 1.001
-            || self.original.is_some_and(|o| o.r.max(o.g).max(o.b) > 1.001)
-    }
-
-    fn slider_count(&self) -> usize {
-        1 + usize::from(self.show_alpha) + usize::from(self.shows_hdr_row())
-    }
-
-    fn sliders_height(&self) -> f32 {
-        let count = self.slider_count() as f32;
-        Self::SLIDER_H * count + Self::GAP * (count - 1.0)
-    }
-
-    fn band_height(&self) -> f32 {
-        self.sliders_height().max(28.0)
-    }
-
-    fn footer_height(&self) -> f32 {
-        let hex_h = if self.show_hex {
-            Self::GAP + Self::HEX_ROW_H
-        } else {
-            0.0
-        };
-        Self::GAP + self.band_height() + hex_h
-    }
-
-    pub fn shade_bounds(&self, bounds: Rect) -> Rect {
-        let h = (bounds.height - self.footer_height()).max(40.0);
-        Rect::new(bounds.x, bounds.y, bounds.width.max(40.0), h)
-    }
-
-    fn band_rect(&self, bounds: Rect) -> Rect {
-        let shade = self.shade_bounds(bounds);
-        Rect::new(
-            bounds.x,
-            shade.bottom() + Self::GAP,
-            bounds.width,
-            self.band_height(),
-        )
-    }
-
-    fn sliders_rect(&self, bounds: Rect) -> Rect {
-        let band = self.band_rect(bounds);
-        let inset = Self::SLIDER_HANDLE * 0.5;
-        let w = (band.width - Self::COMPARE_W - Self::GAP - inset * 2.0).max(24.0);
-        Rect::new(band.x + inset, band.y, w, band.height)
-    }
-
-    pub fn hue_bounds(&self, bounds: Rect) -> Rect {
-        let sliders = self.sliders_rect(bounds);
-        let top = sliders.center().y - self.sliders_height() * 0.5;
-        Rect::new(sliders.x, top, sliders.width, Self::SLIDER_H)
-    }
-
-    pub fn alpha_bounds(&self, bounds: Rect) -> Option<Rect> {
-        if !self.show_alpha {
-            return None;
-        }
-        let hue = self.hue_bounds(bounds);
-        Some(Rect::new(
-            hue.x,
-            hue.bottom() + Self::GAP,
-            hue.width,
-            Self::SLIDER_H,
-        ))
-    }
-
-    pub fn intensity_bounds(&self, bounds: Rect) -> Option<Rect> {
-        if !self.shows_hdr_row() {
-            return None;
-        }
-        let above = self
-            .alpha_bounds(bounds)
-            .unwrap_or_else(|| self.hue_bounds(bounds));
-        let w = (above.width - Self::HDR_READOUT_W).max(Self::SLIDER_H);
-        Some(Rect::new(
-            above.x,
-            above.bottom() + Self::GAP,
-            w,
-            Self::SLIDER_H,
-        ))
-    }
-
-    pub fn swatch_bounds(&self, bounds: Rect) -> Rect {
-        let band = self.band_rect(bounds);
-        Rect::new(
-            (band.right() - Self::COMPARE_W).max(band.x),
-            band.y,
-            Self::COMPARE_W.min(band.width),
-            band.height,
-        )
-    }
-
-    pub fn original_bounds(&self, bounds: Rect) -> Option<Rect> {
-        self.original?;
-        let swatch = self.swatch_bounds(bounds);
-        Some(Rect::new(
-            swatch.center().x,
-            swatch.y,
-            swatch.width * 0.5,
-            swatch.height,
-        ))
-    }
-
-    /// The part of the hex row the text is typed in, after its label.
-    fn hex_box(&self, bounds: Rect) -> Option<Rect> {
-        self.hex_bounds(bounds)
-            .map(|r| Rect::new(r.x + 40.0, r.y, (r.width - 40.0).max(40.0), r.height))
-    }
-
-    /// Where the caret of the hex field is while it has the keyboard, for the input method.
-    fn ime_area(&self, bounds: Rect, font: &Font) -> Option<Rect> {
-        if !self.hex_focused {
-            return None;
-        }
-        let hex_box = self.hex_box(bounds)?;
-        Some(self.hex_input.caret_rect(hex_box, font, self.hex_px()))
-    }
-
-    pub fn hex_bounds(&self, bounds: Rect) -> Option<Rect> {
-        if !self.show_hex {
-            return None;
-        }
-        let band = self.band_rect(bounds);
-        Some(Rect::new(
-            bounds.x,
-            band.bottom() + Self::GAP,
-            bounds.width,
-            Self::HEX_ROW_H,
-        ))
-    }
-
-    fn sync_hex_from_color(&mut self) {
-        self.hex_input.set_text(self.hex());
-        self.hex_invalid = false;
-    }
-
-    fn update_from_pointer(&mut self, bounds: Rect, pos: Vec2) -> bool {
-        let before = self.color();
-        let hue_before = self.hue;
-        match self.held {
-            Some(ColorZone::Shade) => {
-                let shade = self.shade_bounds(bounds);
-                self.saturation = if shade.width > 0.0 {
-                    ((pos.x - shade.x) / shade.width).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                self.brightness = if shade.height > 0.0 {
-                    (1.0 - (pos.y - shade.y) / shade.height).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-            }
-            Some(ColorZone::Hue) => {
-                let hue = self.hue_bounds(bounds);
-                self.hue = if hue.width > 0.0 {
-                    ((pos.x - hue.x) / hue.width).clamp(0.0, 0.999)
-                } else {
-                    0.0
-                };
-            }
-            Some(ColorZone::Alpha) => {
-                if let Some(alpha) = self.alpha_bounds(bounds) {
-                    self.alpha = if alpha.width > 0.0 {
-                        ((pos.x - alpha.x) / alpha.width).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                }
-            }
-            Some(ColorZone::Intensity) => {
-                if let Some(hdr) = self.intensity_bounds(bounds) {
-                    let t = if hdr.width > 0.0 {
-                        ((pos.x - hdr.x) / hdr.width).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    self.intensity =
-                        Self::MIN_INTENSITY + t * (Self::MAX_INTENSITY - Self::MIN_INTENSITY);
-                }
-            }
-            Some(ColorZone::Original) => {
-                if let Some(orig) = self.original {
-                    self.set_color(orig);
-                }
-            }
-            _ => return false,
-        }
-        let changed = self.color() != before || self.hue != hue_before;
-        if changed {
-            self.sync_hex_from_color();
-        }
-        changed
-    }
-}
-
-impl Widget for ColorPicker {
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.readout_base = theme.text_size(11.0, TextRole::Caption);
-        self.label_base = theme.text_size(12.0, TextRole::Caption);
-        self.hex_base = theme.text_size(13.0, TextRole::Body);
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        let mut h = 230.0;
-        if self.shows_hdr_row() {
-            h += Self::SLIDER_H + Self::GAP;
-        }
-        if self.show_hex {
-            h += Self::HEX_ROW_H + Self::GAP;
-        }
-        Vec2::new(Self::DEFAULT_WIDTH, h)
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let t = ctx.theme;
-        let alpha_tint = if self.enabled && ctx.enabled {
-            1.0
-        } else {
-            0.45
-        };
-        let solid = hsv_to_rgb(self.hue, self.saturation, self.brightness);
-        let solid_col = Color::rgba(solid[0], solid[1], solid[2], alpha_tint);
-        let edge = if t.border.a > 0.0 {
-            t.border
-        } else {
-            t.text.with_alpha(0.25)
-        };
-
-        // 1. 2D Saturation/Brightness field (Y-down: top = brightness 1.0, bottom = 0.0).
-        let shade = self.shade_bounds(ctx.bounds);
-        let cols = (shade.width / Self::CELL).ceil().max(1.0) as usize;
-        let rows = (shade.height / Self::CELL).ceil().max(1.0) as usize;
-        let cw = shade.width / cols as f32;
-        let ch = shade.height / rows as f32;
-        let inv_c = if cols <= 1 {
-            0.0
-        } else {
-            1.0 / (cols - 1) as f32
-        };
-        let inv_r = if rows <= 1 {
-            0.0
-        } else {
-            1.0 / (rows - 1) as f32
-        };
-        ctx.canvas.clipped(shade, |c| {
-            for r in 0..rows {
-                let v = if rows <= 1 {
-                    0.5
-                } else {
-                    1.0 - r as f32 * inv_r
-                };
-                let y = shade.y + r as f32 * ch;
-                for col_i in 0..cols {
-                    let s = if cols <= 1 { 0.5 } else { col_i as f32 * inv_c };
-                    let x = shade.x + col_i as f32 * cw;
-                    let [cr, cg, cb] = hsv_to_rgb(self.hue, s, v);
-                    c.fill_rect(
-                        Rect::new(x, y, cw + 0.5, ch + 0.5),
-                        Color::rgba(cr, cg, cb, alpha_tint),
-                    );
-                }
-            }
-        });
-        ctx.canvas.stroke_rect(shade, 4.0, 1.0, edge);
-
-        // Field handle.
-        let inset = (Self::HANDLE_R + 1.0).min(shade.width.min(shade.height) * 0.5);
-        let handle_pos = Vec2::new(
-            shade.x + inset + self.saturation * (shade.width - inset * 2.0).max(0.0),
-            shade.y + inset + (1.0 - self.brightness) * (shade.height - inset * 2.0).max(0.0),
-        );
-        ctx.canvas.circle(
-            handle_pos,
-            Self::HANDLE_R + 1.0,
-            Color::rgba(0.0, 0.0, 0.0, 0.45),
-        );
-        ctx.canvas.circle(handle_pos, Self::HANDLE_R, Color::WHITE);
-        ctx.canvas
-            .circle(handle_pos, (Self::HANDLE_R - 2.5).max(1.0), solid_col);
-
-        // 2. Hue slider.
-        let hue_r = self.hue_bounds(ctx.bounds);
-        let hue_cols = (hue_r.width / Self::CELL).ceil().max(1.0) as usize;
-        let hw = hue_r.width / hue_cols as f32;
-        let inv_h = if hue_cols <= 1 {
-            0.0
-        } else {
-            1.0 / (hue_cols - 1) as f32
-        };
-        ctx.canvas.clipped(hue_r, |c| {
-            for i in 0..hue_cols {
-                let h = if hue_cols <= 1 { 0.5 } else { i as f32 * inv_h };
-                let [hr, hg, hb] = hsv_to_rgb(h, 1.0, 1.0);
-                c.fill_rect(
-                    Rect::new(hue_r.x + i as f32 * hw, hue_r.y, hw + 0.5, hue_r.height),
-                    Color::rgba(hr, hg, hb, alpha_tint),
-                );
-            }
-        });
-        ctx.canvas.stroke_rect(hue_r, 3.0, 1.0, edge);
-        let [hr, hg, hb] = hsv_to_rgb(self.hue, 1.0, 1.0);
-        paint_slider_handle(
-            ctx.canvas,
-            hue_r,
-            self.hue,
-            Color::rgba(hr, hg, hb, alpha_tint),
-        );
-
-        // 3. Alpha slider.
-        if let Some(alpha_r) = self.alpha_bounds(ctx.bounds) {
-            draw_checkerboard(ctx.canvas, alpha_r, 5.0, alpha_tint);
-            ctx.canvas.gradient(
-                alpha_r,
-                3.0,
-                Color::rgba(solid[0], solid[1], solid[2], 0.0),
-                Color::rgba(solid[0], solid[1], solid[2], alpha_tint),
-                true,
-            );
-            ctx.canvas.stroke_rect(alpha_r, 3.0, 1.0, edge);
-            paint_slider_handle(
-                ctx.canvas,
-                alpha_r,
-                self.alpha,
-                Color::rgba(solid[0], solid[1], solid[2], self.alpha * alpha_tint),
-            );
-        }
-
-        // 4. Optional HDR intensity slider + gamut readout.
-        if let Some(hdr_r) = self.intensity_bounds(ctx.bounds) {
-            let start = Color::rgba(solid[0], solid[1], solid[2], alpha_tint);
-            let end = Color::rgba(
-                solid[0] * Self::MAX_INTENSITY,
-                solid[1] * Self::MAX_INTENSITY,
-                solid[2] * Self::MAX_INTENSITY,
-                alpha_tint,
-            );
-            ctx.canvas.gradient(hdr_r, 3.0, start, end, true);
-            ctx.canvas.stroke_rect(hdr_r, 3.0, 1.0, edge);
-            let t_int = (self.intensity - Self::MIN_INTENSITY)
-                / (Self::MAX_INTENSITY - Self::MIN_INTENSITY);
-            paint_slider_handle(
-                ctx.canvas,
-                hdr_r,
-                t_int,
-                self.color().with_alpha(alpha_tint),
-            );
-
-            let readout_r = Rect::new(
-                hdr_r.right() + 6.0,
-                hdr_r.y - 2.0,
-                Self::HDR_READOUT_W,
-                hdr_r.height + 4.0,
-            );
-            let label = format!("{} {:.1}x", self.gamut_label(), self.intensity);
-            let readout_col = if self.intensity > 1.001 {
-                t.accent
-            } else {
-                t.quiet()
-            };
-            draw_left_text(
-                ctx.canvas,
-                ctx.font,
-                &label,
-                readout_r,
-                self.readout_px(),
-                readout_col.with_alpha(readout_col.a * alpha_tint),
-            );
-        }
-
-        // 5. Swatch (current vs original).
-        let swatch = self.swatch_bounds(ctx.bounds);
-        draw_checkerboard(ctx.canvas, swatch, 6.0, alpha_tint);
-        let cur_col = self.color();
-        let cur_drawn = Color::rgba(cur_col.r, cur_col.g, cur_col.b, cur_col.a * alpha_tint);
-        if let Some(orig_r) = self.original_bounds(ctx.bounds) {
-            let now_r = Rect::new(swatch.x, swatch.y, swatch.width * 0.5, swatch.height);
-            ctx.canvas.fill_rect(now_r, cur_drawn);
-            if let Some(orig) = self.original {
-                ctx.canvas.fill_rect(
-                    orig_r,
-                    Color::rgba(orig.r, orig.g, orig.b, orig.a * alpha_tint),
-                );
-            }
-        } else {
-            ctx.canvas.fill_rect(swatch, cur_drawn);
-        }
-        ctx.canvas.stroke_rect(swatch, 3.0, 1.0, edge);
-
-        // 6. Hex input row.
-        if let Some(hex_r) = self.hex_bounds(ctx.bounds) {
-            let label_w = 34.0;
-            let label_r = Rect::new(hex_r.x, hex_r.y, label_w, hex_r.height);
-            draw_left_text(
-                ctx.canvas,
-                ctx.font,
-                "Hex",
-                label_r,
-                self.label_px(),
-                t.quiet(),
-            );
-            let box_r = Rect::new(
-                hex_r.x + label_w + 6.0,
-                hex_r.y,
-                (hex_r.width - label_w - 6.0).max(40.0),
-                hex_r.height,
-            );
-            let mut input = self.hex_input.clone();
-            input.paint(
-                ctx.canvas,
-                ctx.font,
-                t,
-                box_r,
-                self.hex_px(),
-                ctx.focused && self.hex_focused,
-                self.hex_invalid,
-            );
-        }
-
-        if ctx.focus_visible() && !self.hex_focused && self.enabled && ctx.enabled {
-            parts::ring(ctx.canvas, t, ctx.bounds, t.radius(corner::FIELD));
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !self.enabled || !ctx.enabled {
-            return;
-        }
-        let bounds = ctx.bounds;
-        match &event.event {
-            InputEvent::Pointer(p) => match p.phase {
-                Phase::Down if p.button == MouseButton::Left || p.kind != PointerKind::Mouse => {
-                    let reach = (Self::SLIDER_HANDLE - Self::SLIDER_H) * 0.5;
-                    let hex_box = self.hex_box(bounds);
-                    if let Some(hr) = hex_box {
-                        if hr.contains(p.position) {
-                            self.hex_focused = true;
-                            self.held = Some(ColorZone::Hex);
-                            self.hex_input.handle_pointer_down(
-                                hr,
-                                p.position,
-                                &ctx.font,
-                                self.hex_px(),
-                            );
-                            ctx.focus();
-                            // Capture so the release arrives even outside the picker.
-                            ctx.capture();
-                            ctx.redraw();
-                            ctx.consume();
-                            return;
-                        }
-                    }
-
-                    self.hex_focused = false;
-                    let zone = if self.shade_bounds(bounds).contains(p.position) {
-                        Some(ColorZone::Shade)
-                    } else if self.hue_bounds(bounds).expand(reach).contains(p.position) {
-                        Some(ColorZone::Hue)
-                    } else if self
-                        .alpha_bounds(bounds)
-                        .is_some_and(|r| r.expand(reach).contains(p.position))
-                    {
-                        Some(ColorZone::Alpha)
-                    } else if self
-                        .intensity_bounds(bounds)
-                        .is_some_and(|r| r.expand(reach).contains(p.position))
-                    {
-                        Some(ColorZone::Intensity)
-                    } else if self
-                        .original_bounds(bounds)
-                        .is_some_and(|r| r.contains(p.position))
-                    {
-                        Some(ColorZone::Original)
-                    } else {
-                        None
-                    };
-                    if let Some(z) = zone {
-                        self.held = Some(z);
-                        ctx.focus();
-                        ctx.capture();
-                        if self.update_from_pointer(bounds, p.position) {
-                            ctx.emit(Action::Changed);
-                        }
-                        ctx.redraw();
-                        ctx.consume();
-                    }
-                }
-                Phase::Move => {
-                    if self.held.is_some()
-                        && !matches!(self.held, Some(ColorZone::Original | ColorZone::Hex))
-                    {
-                        if self.update_from_pointer(bounds, p.position) {
-                            ctx.emit(Action::Changed);
-                        }
-                        ctx.redraw();
-                        ctx.consume();
-                    }
-                }
-                Phase::Up | Phase::Cancel => {
-                    if self.held.take().is_some() {
-                        ctx.release();
-                        ctx.redraw();
-                        ctx.consume();
-                    }
-                }
-                _ => {}
-            },
-            InputEvent::Text(_) | InputEvent::Paste(_) | InputEvent::Composition { .. }
-                if self.hex_focused =>
-            {
-                let outcome = self
-                    .hex_input
-                    .handle_event(ctx, event, |c| c == '#' || c.is_ascii_hexdigit());
-                if outcome == LineKeyOutcome::Composing {
-                    ctx.redraw();
-                    ctx.consume();
-                } else if outcome == LineKeyOutcome::Edited {
-                    let parsed = color_from_hex(&self.hex_input.text);
-                    if let Some(c) = parsed {
-                        self.hex_invalid = false;
-                        // Keep typed text intact while updating color channels.
-                        let saved = self.hex_input.text.clone();
-                        let caret = self.hex_input.caret;
-                        self.set_color(c);
-                        self.hex_input.text = saved;
-                        self.hex_input.caret = caret;
-                        ctx.emit(Action::Changed);
-                    } else {
-                        self.hex_invalid = !self.hex_input.text.trim().is_empty();
-                    }
-                    ctx.redraw();
-                    ctx.consume();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                if self.hex_focused {
-                    let outcome = self
-                        .hex_input
-                        .handle_event(ctx, event, |c| c == '#' || c.is_ascii_hexdigit());
-                    match outcome {
-                        LineKeyOutcome::Edited => {
-                            if let Some(c) = color_from_hex(&self.hex_input.text) {
-                                self.hex_invalid = false;
-                                let saved = self.hex_input.text.clone();
-                                let caret = self.hex_input.caret;
-                                self.set_color(c);
-                                self.hex_input.text = saved;
-                                self.hex_input.caret = caret;
-                                ctx.emit(Action::Changed);
-                            } else {
-                                self.hex_invalid = !self.hex_input.text.trim().is_empty();
-                            }
-                            ctx.redraw();
-                            ctx.consume();
-                        }
-                        LineKeyOutcome::Submitted => {
-                            if let Some(c) = color_from_hex(&self.hex_input.text) {
-                                self.set_color(c);
-                                self.hex_invalid = false;
-                                ctx.emit(Action::Changed);
-                                ctx.emit(Action::Submitted(self.hex()));
-                            } else {
-                                self.hex_invalid = true;
-                            }
-                            ctx.redraw();
-                            ctx.consume();
-                        }
-                        LineKeyOutcome::Cancelled => {
-                            self.sync_hex_from_color();
-                            self.hex_focused = false;
-                            ctx.redraw();
-                            ctx.consume();
-                        }
-                        LineKeyOutcome::Copied
-                        | LineKeyOutcome::Moved
-                        | LineKeyOutcome::Composing
-                        | LineKeyOutcome::None => {
-                            ctx.redraw();
-                            ctx.consume();
-                        }
-                    }
-                    return;
-                }
-
-                let step = 0.04;
-                let mut changed = false;
-                match key {
-                    Key::Left => {
-                        if event.modifiers.shift {
-                            self.hue = (self.hue - step).rem_euclid(1.0).min(0.999);
-                        } else if event.modifiers.alt && self.show_alpha {
-                            self.alpha = (self.alpha - step).clamp(0.0, 1.0);
-                        } else {
-                            self.saturation = (self.saturation - step).clamp(0.0, 1.0);
-                        }
-                        changed = true;
-                    }
-                    Key::Right => {
-                        if event.modifiers.shift {
-                            self.hue = (self.hue + step).rem_euclid(1.0).min(0.999);
-                        } else if event.modifiers.alt && self.show_alpha {
-                            self.alpha = (self.alpha + step).clamp(0.0, 1.0);
-                        } else {
-                            self.saturation = (self.saturation + step).clamp(0.0, 1.0);
-                        }
-                        changed = true;
-                    }
-                    Key::Up => {
-                        self.brightness = (self.brightness + step).clamp(0.0, 1.0);
-                        changed = true;
-                    }
-                    Key::Down => {
-                        self.brightness = (self.brightness - step).clamp(0.0, 1.0);
-                        changed = true;
-                    }
-                    Key::H if self.show_hex => {
-                        self.hex_focused = true;
-                        self.hex_input.select_all();
-                        ctx.redraw();
-                        ctx.consume();
-                    }
-                    Key::Enter | Key::KeypadEnter => {
-                        ctx.emit(Action::Submitted(self.hex()));
-                        ctx.consume();
-                    }
-                    Key::Escape => {
-                        ctx.emit(Action::Custom("color_picker.cancel".to_string()));
-                        ctx.consume();
-                    }
-                    _ => {}
-                }
-                if changed {
-                    self.sync_hex_from_color();
-                    ctx.emit(Action::Changed);
-                    ctx.redraw();
-                    ctx.consume();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn focusable(&self) -> bool {
-        self.enabled
-    }
-
-    fn accepts_text(&self) -> bool {
-        self.enabled && self.hex_focused
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if !self.enabled {
-            return None;
-        }
-        match self.held {
-            Some(ColorZone::Hex) => return Some(Cursor::Text),
-            Some(ColorZone::Shade) => return Some(Cursor::Crosshair),
-            Some(ColorZone::Original) => return Some(Cursor::Pointer),
-            Some(_) => return Some(Cursor::Grabbing),
-            None => {}
-        }
-        let reach = (Self::SLIDER_HANDLE - Self::SLIDER_H) * 0.5;
-        if self.hex_box(bounds).is_some_and(|r| r.contains(point)) {
-            Some(Cursor::Text)
-        } else if self.shade_bounds(bounds).contains(point) {
-            Some(Cursor::Crosshair)
-        } else if self.hue_bounds(bounds).expand(reach).contains(point)
-            || self
-                .alpha_bounds(bounds)
-                .is_some_and(|r| r.expand(reach).contains(point))
-            || self
-                .intensity_bounds(bounds)
-                .is_some_and(|r| r.expand(reach).contains(point))
-        {
-            Some(Cursor::Grab)
-        } else if self
-            .original_bounds(bounds)
-            .is_some_and(|r| r.contains(point))
-        {
-            Some(Cursor::Pointer)
-        } else {
-            None
-        }
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, _dt: f32) {
-        if !ctx.focused && self.hex_focused {
-            self.hex_focused = false;
-            ctx.redraw();
-        }
-        if self.enabled && self.hex_focused {
-            if let Some(area) = self.ime_area(ctx.bounds, &ctx.font) {
-                ctx.set_ime_area(area);
-            }
-        }
-    }
-}
-
-fn paint_slider_handle(canvas: &mut Canvas, slider: Rect, t: f32, fill: Color) {
-    let t = t.clamp(0.0, 1.0);
-    let center = Vec2::new(slider.x + t * slider.width, slider.center().y);
-    let r = ColorPicker::SLIDER_HANDLE * 0.5;
-    canvas.circle(center, r + 1.0, Color::rgba(0.0, 0.0, 0.0, 0.45));
-    canvas.circle(center, r, Color::WHITE);
-    canvas.circle(center, (r - 2.5).max(1.0), fill);
-}
-
 /// Modal or popup dialog hosting a [`ColorPicker`] with Apply / Cancel and Escape / Enter behavior.
 #[derive(Clone, Debug)]
 pub struct ColorPickerDialog {
@@ -3182,29 +2519,15 @@ impl ColorPickerDialog {
         self.open = false;
     }
 
-    /// Moves what Tab is on one stop on: the picker, its hex field when it has one, OK, Cancel, round.
+    /// Moves what Tab is on one stop on: the parts of the picker, OK, Cancel, round.
     fn step_focus(&mut self, backward: bool) {
-        let hex = usize::from(self.picker.show_hex);
-        let stops = 3 + hex;
-        let at = match self.focus_part {
-            0 if self.picker.hex_focused => 1,
-            0 => 0,
-            part => part + hex,
-        };
-        let next = if backward {
-            (at + stops - 1) % stops
-        } else {
-            (at + 1) % stops
-        };
-        self.picker.hex_focused = false;
-        match next {
-            0 => self.focus_part = 0,
-            1 if hex == 1 => {
-                self.focus_part = 0;
-                self.picker.hex_focused = true;
-                self.picker.hex_input.select_all();
-            }
-            stop => self.focus_part = stop - hex,
+        if self.focus_part == 0 && self.picker.step(backward, ColorPicker::DEFAULT_WIDTH) {
+            return;
+        }
+        self.picker.stop_typing();
+        self.focus_part = if backward { (self.focus_part + 2) % 3 } else { (self.focus_part + 1) % 3 };
+        if self.focus_part == 0 {
+            self.picker.focus_entered(backward);
         }
     }
 
@@ -3369,7 +2692,7 @@ impl Widget for ColorPickerDialog {
                     if let Some(idx) = hit_btn {
                         self.pressed_button = Some(idx);
                         self.focus_part = idx + 1;
-                        self.picker.hex_focused = false;
+                        self.picker.stop_typing();
                         ctx.focus();
                         ctx.capture();
                         ctx.redraw();
@@ -3523,8 +2846,8 @@ impl Widget for ColorPickerDialog {
         if !self.open {
             return;
         }
-        if !ctx.focused && self.picker.hex_focused {
-            self.picker.hex_focused = false;
+        if !ctx.focused && self.picker.accepts_text() {
+            self.picker.stop_typing();
             ctx.redraw();
         }
         if ctx.focused && self.picker.enabled {
@@ -5305,18 +4628,11 @@ impl FileChooser {
         }
     }
 
-    fn crumb_rects(&self, font: &Font, bar: Rect) -> Vec<Rect> {
-        let mut out = Vec::with_capacity(self.crumbs.len());
-        let mut x = bar.x + 6.0;
-        for c in &self.crumbs {
-            let w = (font.measure(&c.label, text::SIDE).x + space::EDGE).max(24.0);
-            if x + w > bar.right() - 28.0 {
-                break;
-            }
-            out.push(Rect::new(x, bar.y + 3.0, w, (bar.height - 6.0).max(16.0)));
-            x += w + 6.0;
-        }
-        out
+    /// Where the folders of the path are, with room at the end for a press that begins to type it.
+    fn crumb_pieces(&self, font: &Font, bar: Rect) -> Vec<controls::Crumb> {
+        let labels: Vec<_> = self.crumbs.iter().map(|crumb| &*crumb.label).collect();
+        let room = Rect::new(bar.x + space::TIGHT, bar.y, (bar.width - space::TIGHT - space::APART).max(0.0), bar.height);
+        crumbs(font, text::SIDE, &labels, room)
     }
 
     fn emit_outcome(&self, ctx: &mut EventCtx, outcome: FileOutcome) {
@@ -5547,14 +4863,9 @@ impl Widget for FileChooser {
             );
         } else {
             parts::field(ctx.canvas, t, lo.path_bar, true, State::Rest);
-            let crumb_rs = self.crumb_rects(ctx.font, lo.path_bar);
-            for (idx, r) in crumb_rs.iter().enumerate() {
-                parts::word_in_middle(ctx.canvas, ctx.font, *r, &self.crumbs[idx].label, text::SIDE, t.ink());
-                if idx + 1 < crumb_rs.len() {
-                    let between = Rect::new(r.right(), r.y, space::NEAR, r.height);
-                    parts::sign(ctx.canvas, between, Icon::RIGHT, icon::ARROW, t.quiet());
-                }
-            }
+            let labels: Vec<_> = self.crumbs.iter().map(|crumb| &*crumb.label).collect();
+            let shown = self.crumb_pieces(ctx.font, lo.path_bar);
+            paint_crumbs(ctx.canvas, ctx.font, t, text::SIDE, &labels, &shown, None);
         }
 
         // The places at the left stand on the ground of the dialog, the list has one of its own.
@@ -5751,8 +5062,8 @@ impl Widget for FileChooser {
             }
             if lo.path_bar.contains(pos) {
                 if !self.editing_path {
-                    let crumb_rs = self.crumb_rects(&ctx.font, lo.path_bar);
-                    if let Some(idx) = crumb_rs.iter().position(|r| r.contains(pos)) {
+                    let shown = self.crumb_pieces(&ctx.font, lo.path_bar);
+                    if let Some(idx) = shown.iter().find(|piece| piece.place.contains(pos)).and_then(|piece| piece.index) {
                         self.press_crumb(idx);
                         ctx.redraw();
                         ctx.consume();

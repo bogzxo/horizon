@@ -505,14 +505,14 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
     });
     t.settle(0.3);
     t.check("Kenney art picker lists the sheet", |s| {
-        s.picker().is_some_and(|p| p.filtered_indices().len() > 50)
+        s.picker().is_some_and(|p| p.shown().len() > 50)
     });
     t.click(|s| s.picker_at(vec2(60., 30.)));
     t.type_text("button_pill");
     t.wait();
     t.check("typing narrows the art list", |s| {
         s.picker().is_some_and(|p| {
-            p.filter() == "button_pill" && (1..=8).contains(&p.filtered_indices().len())
+            p.filter() == "button_pill" && (1..=8).contains(&p.shown().len())
         })
     });
     t.click(|s| s.picker_at(vec2(80., 108.)));

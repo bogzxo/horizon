@@ -4,16 +4,28 @@ use horizon_graphics::{Canvas, Font, WrapArea};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
 use crate::look::{Face, Icon, OFF, State, Variant, control, corner, height, icon, ink_on, line, parts, space, text, width};
 use crate::theme::{TextRole, Theme, Tone};
+use crate::units::Unit;
 use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
 
+mod breadcrumbs;
 mod button;
+mod rail;
+mod row_button;
+mod share_bar;
+mod text_area;
 mod toolbar;
 
+pub use breadcrumbs::{Breadcrumbs, Crumb, crumbs, paint_crumbs};
 pub use button::{Button, Shape};
-pub use toolbar::{Tool, Toolbar};
+pub use rail::{Rail, RailEntry};
+pub use row_button::{RowButton, RowFace};
+pub use share_bar::{Share, ShareBar};
+pub use text_area::TextArea;
+pub use toolbar::{Tool, ToolShape, Toolbar};
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
@@ -36,6 +48,8 @@ fn with_alpha(color: Color, a: f32) -> Color {
 }
 /// How wide the two arrows at the end of a [`NumericBox`] are.
 const STEPPERS: f32 = icon::USUAL + space::TIGHT + space::HAIR;
+/// How much room the magnifying glass takes in a field to search in.
+const FINDS: f32 = icon::USUAL + space::NEAR;
 /// How high a field is for text of `px`.
 fn field_height(font: &Font, px: f32) -> f32 {
     (font.line_height(px) + space::TIGHT * 2.0).ceil().max(height::BUTTON)
@@ -139,7 +153,7 @@ fn byte_to_grapheme_idx(bounds: &[usize], byte: usize) -> usize {
         Err(i) => i.saturating_sub(1),
     }
 }
-fn grapheme_len(text: &str) -> usize {
+pub(crate) fn grapheme_len(text: &str) -> usize {
     UnicodeSegmentation::graphemes(text, true).count()
 }
 fn byte_at_grapheme(text: &str, g: usize) -> usize {
@@ -1142,8 +1156,9 @@ pub struct TextBox {
     take_key: Option<Box<dyn FnMut(Key) -> bool>>,
     /// Optional Escape handler (C# OnEscapePressed parity). Return true if handled.
     on_escape_pressed: Option<Box<dyn FnMut() -> bool>>,
-    /// A search field: `Escape` empties it first, and only an empty one lets the key on to the window.
-    clear_on_escape: bool,
+    /// A field to search in, see [`Self::search`], and whether the pointer is on its cross.
+    searches: bool,
+    over_cross: bool,
     /// A secret (a password): drawn as a bullet a letter and never copied out. `text()` is still the text.
     secret: bool,
     /// The skin style the box is drawn with when the skin authored one (C# `Style`).
@@ -1155,6 +1170,10 @@ pub struct TextBox {
     tab_to: Option<Box<dyn Fn(i32) -> Option<crate::WidgetId>>>,
     /// How much of its right end belongs to what a [`NumericBox`] has there.
     room_at_end: f32,
+    /// Without a ground and a frame, for one in a line of something else.
+    is_bare: bool,
+    /// What is in it can't be used, such as a regular expression with a mistake. Its frame says so.
+    is_wrong: bool,
 }
 
 impl std::fmt::Debug for TextBox {
@@ -1203,22 +1222,44 @@ impl Clone for TextBox {
             take_key: None,
             on_escape_pressed: None,
             secret: self.secret,
-            clear_on_escape: self.clear_on_escape,
+            searches: self.searches,
+            over_cross: self.over_cross,
             style: self.style.clone(),
             read_only: self.read_only,
             tab_to: None,
             room_at_end: self.room_at_end,
+            is_bare: self.is_bare,
+            is_wrong: self.is_wrong,
         }
     }
 }
 
 impl TextBox {
-    /// Make this a search field: `Escape` empties a field that has text and is consumed, so that a window
-    /// around it closes only on the next press.
+    /// A field to search in, with a magnifying glass before the text and `hint` in it while it is empty. A cross at its
+    /// end and `Escape` empty it. Only with nothing in it does the key go on, so that a window around it closes with the
+    /// next press.
     #[must_use]
-    pub fn with_clear_on_escape(mut self, clear: bool) -> Self {
-        self.clear_on_escape = clear;
-        self
+    pub fn search(hint: impl Into<String>) -> Self {
+        let mut field = Self::new("");
+        field.placeholder = hint.into();
+        field.searches = true;
+        field
+    }
+    /// Where the cross of a field to search in is, once there is something to take away.
+    fn cross(&self, bounds: Rect) -> Option<Rect> {
+        let side = bounds.height.min(bounds.width * 0.5);
+        (self.searches && self.enabled && !self.read_only && !self.text.is_empty())
+            .then(|| Rect::new(bounds.right() - side, bounds.y, side, bounds.height))
+    }
+    /// Empties the field, which can be undone.
+    fn empty(&mut self, ctx: &mut EventCtx) {
+        self.push_undo();
+        self.text.clear();
+        self.caret = 0;
+        self.anchor = None;
+        self.scroll_x = 0.0;
+        ctx.emit(Action::Changed);
+        ctx.consume();
     }
 
     pub fn new(text: impl Into<String>) -> Self {
@@ -1253,12 +1294,28 @@ impl TextBox {
             take_key: None,
             on_escape_pressed: None,
             secret: false,
-            clear_on_escape: false,
+            searches: false,
+            over_cross: false,
             style: "textbox".to_owned(),
             read_only: false,
             tab_to: None,
             room_at_end: 0.0,
+            is_bare: false,
+            is_wrong: false,
         }
+    }
+    /// Says with the frame of the field that what is in it can't be used, or that it can again.
+    pub const fn set_wrong(&mut self, is_wrong: bool) {
+        self.is_wrong = is_wrong;
+    }
+    pub const fn is_wrong(&self) -> bool {
+        self.is_wrong
+    }
+    /// Only the text and the caret, for a line of something that has a ground of its own, such as the prompt of a console.
+    #[must_use]
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
     }
     /// Whether the text is only there to be read, selected and copied, nothing typed, pasted, cut
     /// or deleted (C# `ReadOnly`): a value somebody wants out of a properties panel (a path, a
@@ -1509,12 +1566,15 @@ impl TextBox {
                 left = left.max(button.right() + space::TIGHT);
             }
         }
-        Rect::new(
-            left,
-            bounds.y + space::NEAR,
-            (right - left).max(0.0),
-            (bounds.height - space::NEAR * 2.0).max(0.0),
-        )
+        if self.searches {
+            left += FINDS;
+        }
+        if let Some(cross) = self.cross(bounds) {
+            right = right.min(cross.x);
+        }
+        // One without a box of its own may be as low as a line of text.
+        let above = if self.is_bare { 0.0 } else { space::NEAR };
+        Rect::new(left, bounds.y + above, (right - left).max(0.0), (bounds.height - above * 2.0).max(0.0))
     }
     /// Make the text bigger or smaller by a factor of the default size (1.0). Zero, or anything that is not a
     /// positive number, is the default (C# `TextScale` zero is the skin's).
@@ -1780,7 +1840,8 @@ impl TextBox {
         let target = 0;
         self.move_caret(target, self.mods.shift);
     }
-    fn move_end(&mut self) {
+    /// The caret stands behind the text, with nothing selected.
+    pub(crate) fn move_end(&mut self) {
         let target = self.len();
         self.move_caret(target, self.mods.shift);
     }
@@ -1905,6 +1966,19 @@ impl TextBox {
     }
 }
 impl Widget for TextBox {
+    /// Its name is what it says while it is empty. A form gives it a better one.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let role = match (self.secret, self.searches) {
+            (true, _) => Role::PasswordInput,
+            (_, true) => Role::SearchInput,
+            _ => Role::TextInput,
+        };
+        // Nobody else in the room has to hear a password.
+        let value = if self.secret { "" } else { self.text.as_str() };
+        let node = AccessNode::new(role, &*self.placeholder, bounds).with_value(value).disabled(!self.enabled);
+        Some(if self.read_only { node.describing("read-only") } else { node })
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.body_px = theme.text_size(BASE_TEXT_PX, TextRole::Body);
     }
@@ -1959,7 +2033,8 @@ impl Widget for TextBox {
         self.tab_to.as_ref().and_then(|f| f(by))
     }
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<crate::Cursor> {
-        if self.enabled && self.button_bounds(bounds).contains(point) {
+        let is_on_cross = self.cross(bounds).is_some_and(|cross| cross.contains(point));
+        if is_on_cross || self.enabled && self.button_bounds(bounds).contains(point) {
             return Some(crate::Cursor::Pointer);
         }
         Some(crate::Cursor::Text)
@@ -1984,7 +2059,7 @@ impl Widget for TextBox {
             w + space::TIGHT
         } else {
             0.0
-        };
+        } + if self.searches { FINDS + h } else { 0.0 };
         Vec2::new((text_w + space::INNER * 2.0).clamp(width::FIELD[0], width::FIELD[1]) + button, h)
     }
 
@@ -2003,15 +2078,16 @@ impl Widget for TextBox {
             crate::skin::SurfaceState::Normal
         };
         let bounds = ctx.bounds;
-        let styled = crate::skin::semantic::paint_style(
-            ctx,
-            &self.style,
-            state,
-            bounds,
-            Color::WHITE,
-            Some(radius),
-            false,
-        );
+        let styled = self.is_bare
+            || crate::skin::semantic::paint_style(
+                ctx,
+                &self.style,
+                state,
+                bounds,
+                Color::WHITE,
+                Some(radius),
+                false,
+            );
         if !styled {
             let rest = State::over(ctx.hovered && !ctx.focused).unless_off(disabled);
             parts::field(ctx.canvas, ctx.theme, ctx.bounds, true, rest);
@@ -2026,6 +2102,9 @@ impl Widget for TextBox {
             if ring > 0.004 {
                 ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, with_alpha(ctx.theme.accent, ring));
             }
+            if self.is_wrong {
+                ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, ctx.theme.wrong());
+            }
         }
 
         if self.has_button() {
@@ -2037,6 +2116,14 @@ impl Widget for TextBox {
             parts::button(ctx.canvas, ctx.font, ctx.theme, face, words, Variant::Secondary, state.unless_off(disabled));
         }
         let inner = self.content_bounds(ctx.bounds);
+        if self.searches {
+            let find = Rect::new(inner.x - FINDS, bounds.y, icon::USUAL, bounds.height);
+            parts::sign(ctx.canvas, find, Icon::SEARCH, icon::USUAL, ctx.theme.quiet());
+        }
+        if let Some(cross) = self.cross(bounds) {
+            let ink = if ctx.hovered && self.over_cross { ctx.theme.ink() } else { ctx.theme.quiet() };
+            parts::sign(ctx.canvas, cross, Icon::CLOSE, icon::USUAL, ink);
+        }
         let px = self.text_px();
         let shown_text = self.shown_text();
         let layout = ctx.font.layout_shared(&shown_text, px, &Default::default());
@@ -2045,9 +2132,10 @@ impl Widget for TextBox {
         ctx.canvas.clipped(inner, |c| {
             let y = inner.y + (inner.height - ctx.font.line_height(px)).max(0.0) * 0.5;
             if self.text.is_empty() && !self.placeholder.is_empty() && self.composition.is_none() {
+                // A hint that is longer than the field says so, where a cut letter looked like a mistake.
                 let _ = c.text(
                     ctx.font,
-                    &shown(&self.placeholder),
+                    &parts::fit(ctx.font, &shown(&self.placeholder), px, inner.width),
                     Vec2::new(inner.x - self.scroll_x, y),
                     px,
                     ctx.theme.quiet(),
@@ -2152,6 +2240,20 @@ impl Widget for TextBox {
                     }
                 }
                 _ => {}
+            }
+        }
+        if let InputEvent::Pointer(p) = ev {
+            let over = self.cross(ctx.bounds).is_some_and(|cross| cross.contains(p.position));
+            if self.over_cross != over {
+                self.over_cross = over;
+                ctx.redraw();
+            }
+            if over && p.phase == Phase::Down && p.button == MouseButton::Left {
+                // The next search is typed right away.
+                ctx.focus();
+                self.cancel_composition();
+                self.empty(ctx);
+                return;
             }
         }
         match ev {
@@ -2416,17 +2518,11 @@ impl Widget for TextBox {
                             self.cancel_composition();
                             ctx.emit(Action::Changed);
                             ctx.consume();
-                        } else if self.clear_on_escape
+                        } else if self.searches
                             && !self.read_only
                             && !self.text.is_empty()
                         {
-                            self.push_undo();
-                            self.text.clear();
-                            self.caret = 0;
-                            self.anchor = None;
-                            self.scroll_x = 0.0;
-                            ctx.emit(Action::Changed);
-                            ctx.consume();
+                            self.empty(ctx);
                         }
                     }
                     _ => {
@@ -3118,6 +3214,8 @@ impl Widget for Slider {
     }
 }
 
+/// A number that is typed, dragged or stepped with the arrow keys. It can have a [`Unit`] behind it, see [`Self::with_unit`],
+/// and a slider before it, see [`Self::with_slider`].
 #[derive(Debug, Clone)]
 pub struct NumericBox {
     pub value: f64,
@@ -3132,6 +3230,10 @@ pub struct NumericBox {
     field: TextBox,
     drag: Option<(f32, f64, bool)>,
     editing: bool,
+    unit: Unit,
+    slides: Option<[f64; 2]>,
+    /// The value it had when somebody took the knob of the slider.
+    sliding: Option<f64>,
     // What the theme says, derived: the size of the text, the field inside has the same
     body_px: f32,
 }
@@ -3147,8 +3249,93 @@ impl NumericBox {
     pub fn set_style(&mut self, style: impl AsRef<str>) {
         self.field.set_style(style);
     }
-    /// Increment and decrement hit targets in UI coordinates.
+    /// The number is shown and typed in this unit, `value` stays the one of the program: 0.25 with [`Unit::PERCENT`] is 25 %.
+    /// The unit takes the place of the two arrows.
+    pub fn set_unit(&mut self, unit: Unit) {
+        self.unit = unit;
+        self.lay_out();
+    }
+    #[must_use]
+    pub fn with_unit(mut self, unit: Unit) -> Self {
+        self.set_unit(unit);
+        self
+    }
+    pub const fn unit(&self) -> Unit {
+        self.unit
+    }
+    /// A slider before the number goes from one of these values to the other. Whoever types can go further, as far as `min`
+    /// and `max` allow.
+    pub fn set_slider(&mut self, range: Option<[f64; 2]>) {
+        self.slides = range.filter(|[from, to]| from < to);
+        self.lay_out();
+    }
+    #[must_use]
+    pub fn with_slider(mut self, from: f64, to: f64) -> Self {
+        self.set_slider(Some([from, to]));
+        self
+    }
+    fn has_steppers(&self) -> bool {
+        self.unit == Unit::NONE && self.slides.is_none()
+    }
+    fn lay_out(&mut self) {
+        self.field.room_at_end = if self.has_steppers() {
+            STEPPERS
+        } else if self.unit.name.is_empty() {
+            0.0
+        } else {
+            icon::USUAL + space::NEAR
+        };
+        if !self.editing {
+            self.sync_text();
+        }
+    }
+    /// Where the number is, and the slider before it.
+    fn places(&self, bounds: Rect) -> (Option<Rect>, Rect) {
+        if self.slides.is_none() {
+            return (None, bounds);
+        }
+        let wide = width::NUMBER.min(bounds.width * 0.5);
+        let field = Rect::new(bounds.right() - wide, bounds.y, wide, bounds.height);
+        let track = Rect::new(bounds.x, bounds.y, (bounds.width - wide - space::GAP).max(0.0), bounds.height);
+        (Some(track), field)
+    }
+    /// The slider takes what belongs to it. Answers whether that was all of the event.
+    fn slide(&mut self, ctx: &mut EventCtx, track: Rect, event: &InputEvent) -> bool {
+        let (InputEvent::Pointer(p), Some([from, to])) = (event, self.slides) else { return false };
+        match p.phase {
+            Phase::Down if p.button == MouseButton::Left && track.contains(p.position) => {
+                self.sliding = Some(self.value);
+                ctx.focus();
+                ctx.capture();
+            }
+            Phase::Move if self.sliding.is_some() => {}
+            Phase::Up if self.sliding.take().is_some() => {
+                ctx.release();
+                ctx.consume();
+                return true;
+            }
+            Phase::Cancel if let Some(before) = self.sliding.take() => {
+                self.report(ctx, before);
+                self.sync_text();
+                ctx.release();
+                ctx.consume();
+                return true;
+            }
+            _ => return self.drag.is_none() && track.contains(p.position),
+        }
+        let at = f64::from(parts::share_at(track, p.position.x));
+        let value = self.unit.even(from + (to - from) * at, [from, to], !self.allow_decimals);
+        self.report(ctx, value);
+        self.editing = false;
+        self.sync_text();
+        ctx.consume();
+        true
+    }
+    /// Increment and decrement hit targets in UI coordinates. They have no size where a unit or a slider is.
     pub fn stepper_bounds(&self, bounds: Rect) -> (Rect, Rect) {
+        if !self.has_steppers() {
+            return (Rect::ZERO, Rect::ZERO);
+        }
         let wide = STEPPERS - space::HAIR;
         let high = (bounds.height * 0.5 - space::HAIR).max(0.0);
         let x = bounds.right() - STEPPERS;
@@ -3170,6 +3357,9 @@ impl NumericBox {
             enabled: true,
             field: TextBox::new(""),
             editing: false,
+            unit: Unit::NONE,
+            slides: None,
+            sliding: None,
             body_px: BASE_TEXT_PX,
         };
         n.field.room_at_end = STEPPERS;
@@ -3211,8 +3401,10 @@ impl NumericBox {
         };
         let mut text = if self.empty {
             String::new()
-        } else {
+        } else if self.unit.is_plain() {
             format!("{:.*}", precision, self.value)
+        } else {
+            self.unit.say(self.value)
         };
         if text.contains('.') {
             text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
@@ -3234,6 +3426,10 @@ impl NumericBox {
     }
     pub fn parse_value(&self, raw: &str) -> Option<f64> {
         let raw = raw.trim();
+        if self.unit != Unit::NONE {
+            let number = self.unit.number(raw).or_else(|| self.unit.number(&raw.replace(',', ".")));
+            return number.map(|number| self.clamp_value(number));
+        }
         let cleaned = if raw.contains('.') && self.allow_decimals {
             raw.replace(',', "")
         } else {
@@ -3271,7 +3467,7 @@ impl NumericBox {
         }
     }
     fn dragged_value(&self, start: f64, dx: f32, factor: f64) -> f64 {
-        let moved = start + f64::from(dx) * self.drag_step * 0.25 * factor;
+        let moved = start + f64::from(dx) * self.drag_step * 0.25 * factor * self.unit.one();
         let step = self.increment();
         self.clamp_value(if step > 0.0 {
             (moved / step).round() * step
@@ -3281,7 +3477,7 @@ impl NumericBox {
     }
     fn step_by(&mut self, dir: f64, ctx: &mut EventCtx) {
         let step = self.increment();
-        self.report(ctx, self.value + dir * if step > 0.0 { step } else { 1.0 });
+        self.report(ctx, self.value + dir * if step > 0.0 { step } else { self.unit.one() });
         self.editing = false;
         self.sync_text();
     }
@@ -3303,33 +3499,65 @@ impl Widget for NumericBox {
     }
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let t = text_size(font, self.text(), self.body_px);
-        Vec2::new(
-            (t.x + space::INNER * 2.0 + STEPPERS).max(width::NUMBER),
-            field_height(font, self.body_px),
-        )
+        let number = (t.x + space::INNER * 2.0 + self.field.room_at_end).max(width::NUMBER);
+        let track = if self.slides.is_some() { width::NUMBER + space::GAP } else { 0.0 };
+        Vec2::new(number + track, field_height(font, self.body_px))
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         let disabled = !self.enabled || !ctx.enabled;
         let (theme, bounds) = (ctx.theme, ctx.bounds);
         let state = if ctx.focused { State::Pressed } else { State::over(ctx.hovered) }.unless_off(disabled);
-        // The whole of it is one field, with the text in it and the two arrows at its end.
-        self.field.paint(ctx);
-        let (up, down) = self.stepper_bounds(bounds);
+        let (track, field) = self.places(bounds);
+        if let Some((track, [from, to])) = track.zip(self.slides) {
+            let share = (!self.empty).then(|| ((self.value - from) / (to - from)) as f32);
+            let state = if self.sliding.is_some() { State::Pressed } else { State::over(ctx.hovered) };
+            parts::slider(ctx.canvas, theme, track, share, state.unless_off(disabled));
+        }
+        // The rest of it is one field, with the text in it and its unit or the two arrows at its end.
+        self.field.paint(&mut Paint { canvas: &mut *ctx.canvas, bounds: field, ..*ctx });
         let quiet = theme.quiet();
+        if !self.has_steppers() {
+            let room = field.inset(Insets::symmetric(space::INNER, 0.0));
+            let ink = with_alpha(quiet, if disabled { quiet.a * OFF } else { quiet.a });
+            parts::word_at_end(ctx.canvas, ctx.font, room, self.unit.name, self.body_px, ink);
+            return;
+        }
+        let (up, down) = self.stepper_bounds(bounds);
         let ink = with_alpha(quiet, if state == State::Off { quiet.a * OFF } else { quiet.a });
         parts::sign(ctx.canvas, up, Icon::UP, icon::ARROW, ink);
         parts::sign(ctx.canvas, down, Icon::DOWN, icon::ARROW, ink);
     }
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.field.tick(ctx, dt);
+        ctx.forward(self.places(ctx.bounds).1, |child| self.field.tick(child, dt));
         if !ctx.focused && self.editing {
             self.commit(ctx);
         }
+    }
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<crate::Cursor> {
+        let (track, field) = self.places(bounds);
+        let (up, down) = self.stepper_bounds(bounds);
+        if track.is_some() && !field.contains(point) || up.contains(point) || down.contains(point) {
+            return Some(crate::Cursor::Pointer);
+        }
+        self.field.cursor(field, point)
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if !self.enabled || !ctx.enabled {
             return;
         }
+        let (track, field) = self.places(ctx.bounds);
+        if track.is_none_or(|track| !self.slide(ctx, track, &event.event)) {
+            ctx.forward(field, |child| self.type_number(child, event));
+        }
+    }
+    fn focusable(&self) -> bool {
+        self.enabled
+    }
+}
+
+impl NumericBox {
+    /// What the field with the number does with an event.
+    fn type_number(&mut self, ctx: &mut EventCtx, event: &Event) {
         let factor = if event.modifiers.shift {
             10.0
         } else if event.modifiers.control || event.modifiers.primary() || event.modifiers.alt {
@@ -3424,9 +3652,6 @@ impl Widget for NumericBox {
                 other => ctx.emit(other),
             }
         }
-    }
-    fn focusable(&self) -> bool {
-        self.enabled
     }
 }
 

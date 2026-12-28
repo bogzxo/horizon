@@ -47,6 +47,15 @@ impl Kind {
         matches!(self.sign, Sign::Own(Icon::SCENE | Icon::PREFAB, _))
     }
 
+    /// What it is, for whoever puts files of one kind together. `None` for a language with a logo of its own.
+    #[must_use]
+    pub const fn family(self) -> Option<Family> {
+        match self.sign {
+            Sign::Own(_, family) => Some(family),
+            Sign::Logo(..) => None,
+        }
+    }
+
     /// The color of its icon, which reads on a card and on a panel.
     #[must_use]
     pub fn color(self, theme: &Theme) -> Color {

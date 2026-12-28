@@ -129,6 +129,20 @@ impl SceneCommands {
     }
 }
 
+/// For a program that draws the frames of its engine itself, without a window, as one that films does.
+impl crate::GameEngine {
+    /// Whether the scene asked for the pixels of a frame.
+    pub fn wants_capture(&self) -> bool {
+        !self.scenes.commands.captures.is_empty()
+    }
+    /// Hands the frame that was drawn to everything that asked for one.
+    pub fn deliver_capture(&mut self, frame: &Capture) {
+        for sink in std::mem::take(&mut self.scenes.commands.captures) {
+            sink.deliver(frame.clone());
+        }
+    }
+}
+
 /// A picture, or a numbered series of them, taken when the program has run for
 /// `at` seconds. A series is numbered before the extension: `shot_000.png`.
 #[derive(Clone, Debug, PartialEq)]
