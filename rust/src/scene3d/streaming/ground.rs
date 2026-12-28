@@ -35,6 +35,7 @@ pub(super) struct Hillside {
     elevation: f32,
     grade: f32,
     wetness: f32,
+    hollow: f32,
     fold: Vec2,
 }
 
@@ -74,9 +75,22 @@ impl Land {
         // Collision, rock and tree limits use the actual carved slope.
         let grade = (uplift - thickness) * 6.0 * r * (1.0 - r) / 896.0
             + rise * 3.0 * spur * (1.0 - spur) / 532.0;
+        // Smaller cuts share the main channel at the foot. Higher on the
+        // flank their paths diverge. Fade the incision out on the valley floor
+        // where the water network takes over, and at the watershed.
+        let bend = noise(fold * Vec2::new(1.0, 0.62), 102.0, s ^ 407);
+        let flow = fold.x + 84.0 * (bend - 0.5);
+        let main = noise(Vec2::new(flow, fold.y * 0.28), 121.0, s ^ 89) - 0.5;
+        let cut = noise(Vec2::new(flow, fold.y * 0.31), 54.0, s ^ 409) - 0.5;
+        let split = smooth(0.08, 0.74, r);
+        let trunk = 1.0 - smooth(0.0, 0.21, (main + 0.19 * cut).abs());
+        let feeder = 1.0 - smooth(0.0, 0.165, (main + (0.19 + 1.26 * split) * cut).abs());
+        let depth = smooth(0.015, 0.27, r) * (1.0 - smooth(0.59, 0.99, r));
+        let hollow = depth * trunk.max(feeder * (1.0 - 0.47 * split));
+        let elevation = elevation - hollow * (7.0 + 19.0 * grade) * (1.21 - 0.72 * r);
         let rain = noise(p, 356.0, s ^ 53);
         let wetness = (0.65 - 0.48 * r + 0.56 * (rain - 0.5)).clamp(0.0, 1.0);
-        Hillside { p, seed: s, rain, elevation, grade, wetness, fold }
+        Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold }
     }
 
     /// Rise per meter along world X and Z, before carving channels and banks.
@@ -103,12 +117,7 @@ impl Land {
 impl Hillside {
     pub(super) fn height(&self) -> f32 {
         let p = self.p;
-        // Narrow tributary gullies cut across the flanks and taper at the divides.
-        let drainage = self.fold * Vec2::new(1.0, 0.39);
-        let bent = drainage + Vec2::X * (65.0 * (noise(p, 146.0, self.seed ^ 407) - 0.5));
-        let channel = (noise(bent, 166.0, self.seed ^ 89) - 0.5).abs();
-        let incised = 1.0 - smooth(0.0, 0.27, channel);
-        self.elevation - 37.0 * self.grade * incised
+        self.elevation
             + 10.0 * (noise(self.fold, 104.0, self.seed ^ 61) - 0.5)
             + 2.1 * (noise(p, 34.0, self.seed ^ 73) - 0.5)
     }
@@ -124,7 +133,7 @@ impl Hillside {
         let fringe = noise(p, 11.0, s ^ 75);
         let shelter = 0.15 * (self.wetness - 0.4) + 0.055 * smooth(0.14, 0.36, self.grade)
             - 0.12 * smooth(250.0, 435.0, self.elevation);
-        let border = 0.57 * hillside + 0.26 * stand + 0.17 * grove + shelter;
+        let border = 0.57 * hillside + 0.26 * stand + 0.17 * grove + shelter + 0.105 * self.hollow;
         let rim = border + 0.10 * (fringe - 0.5);
         let wood = smooth(0.43, 0.546, rim);
         let hollow = smooth(0.74, 0.93, 1.0 - grove + 0.16 * (0.5 - fringe));
