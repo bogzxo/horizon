@@ -2,7 +2,7 @@
 
 use bytemuck::Zeroable;
 use glam::{Mat4, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO, VIEW_TRAVEL_SHIFT};
+use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_CANOPY_LIGHT, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO, VIEW_TRAVEL_SHIFT};
 
 use crate::{Camera, Projection3D, View3D};
 
@@ -179,6 +179,11 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
     }
     if view.settings.coarser_leaves {
         flags |= VIEW_COARSER_LEAVES;
+    }
+    // The scene selects this after background pipeline creation has begun.
+    // Resolve and lighting read the same value, even on the very first frame.
+    if crate::trial::CANOPY_LIGHT.on() {
+        flags |= VIEW_CANOPY_LIGHT;
     }
     flags |= travel(view) << VIEW_TRAVEL_SHIFT;
     // Only the compute rasteriser can mix two levels.

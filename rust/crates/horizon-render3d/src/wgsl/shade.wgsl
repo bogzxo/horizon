@@ -319,7 +319,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let sky = plant_visibility(found.hit, s);
     // The ambient light passes through leaves. Geometric cover still determines the direct sun.
     var transmitted = sky;
-    if TRIAL_CANOPY_LIGHT != 0u && has_plant_sky(found.hit.instance) {
+    if (view.flags & VIEW_CANOPY_LIGHT) != 0u && has_plant_sky(found.hit.instance) {
         let alpha = instances[found.hit.instance].tint >> 24u;
         let density = stand_density(alpha);
         if alpha >= 128u {
