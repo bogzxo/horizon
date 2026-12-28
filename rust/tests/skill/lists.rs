@@ -74,7 +74,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "api-layouts-tools",
         "Layouts: elements for tools",
         &[
-            "tab_strip", "tree_view", "code_editor", "breadcrumbs", "drawing", "dock_workspace", "code", "color_picker", "menu_bar",
+            "text_area", "tab_strip", "tree_view", "code_editor", "breadcrumbs", "drawing", "dock_workspace", "code", "color_picker", "menu_bar",
             "status_bar", "title_bar",
         ],
     ),

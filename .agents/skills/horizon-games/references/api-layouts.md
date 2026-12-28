@@ -92,6 +92,10 @@ A button with a label, pressed by a click or the navigator. Can contain other el
 | `tone` | neutral, accent, success, warning, danger, info | the semantic color role (neutral, accent, success, warning, danger, info), resolved through the skin's palette |
 | `on_pressed` | text | Name passed to `on_pressed` of all behaviours in the scene when the element is pressed |
 
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_pressed` | none | called on press, as in `on_pressed: add()` |
+
 ## `toggle` in a layout
 
 A box that is ticked or isn't. A value without a name sets `label`.
@@ -105,6 +109,10 @@ A box that is ticked or isn't. A value without a name sets `label`.
 | `style` | text | which pair of the skin's art its box wears, the name less the _on and _off its two pieces end in |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | bool | called on toggle, `value` is the new state |
+
 ## `slider` in a layout
 
 A number between two ends, slid along.
@@ -114,10 +122,16 @@ A number between two ends, slid along.
 | `value` | number | where the handle is, between min and max |
 | `min` | number | the value at the left end |
 | `max` | number | the value at the right end |
+| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
 | `handle` | text | which piece of the skin's art the handle wears, the bar under it goes by style |
+| `label` | text | the words over it that say what goes in it |
 | `step` | number | what the value goes up and down in, 0 for anything in between |
 | `style` | text | which set of the skin's art the bar under the handle wears, the name less _frame and _fill |
 | `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | what it holds | called when the user changes the number, `value` is the new number |
 
 ## `progress_bar` in a layout
 
