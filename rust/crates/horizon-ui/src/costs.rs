@@ -118,10 +118,14 @@ pub fn take() -> Vec<Cost> {
 /// Notes that the caller wants another frame in so many seconds, if this thread counts.
 #[track_caller]
 pub fn asked(after: f32) {
+    asked_at(Location::caller(), after);
+}
+
+/// The same for a frame that somebody else is the reason for.
+pub(crate) fn asked_at(place: &'static Location<'static>, after: f32) {
     if !is_on() {
         return;
     }
-    let place = Location::caller();
     ASKERS.with_borrow_mut(|askers| {
         let (times, soonest) = askers.entry(place).or_insert((0, f32::INFINITY));
         *times += 1;
@@ -139,6 +143,25 @@ pub fn take_askers() -> Vec<Asker> {
     let mut askers: Vec<Asker> = askers.map(|(place, (times, soonest))| Asker { place, times, soonest }).collect();
     askers.sort_by(|a, b| b.times.cmp(&a.times).then(a.place.cmp(b.place)));
     askers
+}
+
+/// Counts again what was taken, for who counted something of its own in between.
+pub(crate) fn put_back(costs: Vec<Cost>, askers: Vec<Asker>) {
+    SUMS.with_borrow_mut(|sums| {
+        for cost in costs {
+            let sum = sums.entry((cost.kind, cost.work)).or_default();
+            sum.calls += cost.calls;
+            sum.time += cost.time;
+            sum.quads += cost.quads;
+        }
+    });
+    ASKERS.with_borrow_mut(|all| {
+        for asker in askers {
+            let (times, soonest) = all.entry(asker.place).or_insert((0, f32::INFINITY));
+            *times += asker.times;
+            *soonest = soonest.min(asker.soonest);
+        }
+    });
 }
 
 pub(crate) fn start() -> Option<Instant> {

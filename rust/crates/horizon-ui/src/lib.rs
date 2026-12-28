@@ -21,6 +21,7 @@
 
 pub mod accessibility;
 pub mod app_icon;
+pub mod at_rest;
 #[cfg(feature = "tool-controls")]
 pub mod chat;
 pub mod choices;

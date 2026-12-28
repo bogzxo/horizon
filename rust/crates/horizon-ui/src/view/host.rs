@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
+use std::panic::Location;
 use std::rc::Rc;
 
 use glam::Vec2;
@@ -14,6 +15,7 @@ use super::parts::{Ground, Hosted, Kind, Part, Parts};
 use super::places::{Place, layer_at};
 use super::{Ask, Said, Spot, ViewModel};
 use crate::accessibility::AccessNode;
+use crate::costs;
 use crate::details::Details;
 use crate::lists::{LineList, Taken};
 use crate::menus::{InnerMenu, MenuAnswer};
@@ -54,6 +56,8 @@ pub struct View<M: ViewModel> {
     wants_menu: Option<(&'static str, usize)>,
     /// The model may be another one than the parts show.
     pub(super) is_stale: bool,
+    /// Who borrowed it last, while it is counted who asks for frames.
+    stale_by: Option<&'static Location<'static>>,
     /// It had the keyboard when it was last asked to do something.
     pub(super) is_active: bool,
     /// How large it was at last.
@@ -81,8 +85,12 @@ impl<M: ViewModel> Deref for View<M> {
 }
 
 impl<M: ViewModel> DerefMut for View<M> {
+    #[track_caller]
     fn deref_mut(&mut self) -> &mut M {
         self.is_stale = true;
+        if costs::is_on() {
+            self.stale_by = Some(Location::caller());
+        }
         &mut self.model
     }
 }
@@ -108,6 +116,7 @@ impl<M: ViewModel> View<M> {
             carry: None,
             wants_menu: None,
             is_stale: true,
+            stale_by: None,
             is_active: false,
             size: Vec2::ZERO,
         };
@@ -1152,7 +1161,11 @@ impl<M: ViewModel> Widget for View<M> {
             self.is_stale |= self.model.sized(self.size);
         }
         self.is_stale |= self.model.passed(ctx, dt);
+        let stale_by = self.stale_by.take();
         if self.settle() {
+            if let Some(place) = stale_by {
+                costs::asked_at(place, 0.0);
+            }
             ctx.redraw();
         }
         self.run(ctx, |_, _| true, |widget, child| widget.tick(child, dt));
