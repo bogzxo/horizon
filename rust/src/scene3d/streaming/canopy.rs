@@ -30,16 +30,20 @@ impl Field {
         Self { origin: key.min(), columns: vec![Column::default(); (STEPS + 1).pow(2)] }
     }
 
-    pub fn cover(&mut self, p: Vec2, scale: f32, crown: super::CrownProfile, tint: u32) {
+    pub fn cover(&mut self, p: Vec2, scale: f32, yaw: f32, crown: &super::CrownProfile, tint: u32) {
         // A triangle needs three occupied corners. Sample the rim as well as
         // the centre, so a small crown keeps its outline at grazing angles.
         let core = (crown.radius * scale).max(STEP);
         let radius = core + STEP;
         let centre = p - self.origin;
+        let rotation = glam::Mat2::from_angle(yaw);
+        let to_grid = rotation * (4.5 / core);
+        let variation = noise(p, 2.0, 32541);
+        let filter = Vec3::new(0.76 + 0.41 * variation, 0.90 + 0.16 * variation, 1.0);
         let lo = ((centre - Vec2::splat(radius)) / STEP).ceil().as_uvec2();
         let hi = ((centre + Vec2::splat(radius)) / STEP).floor().as_uvec2();
         let [r, g, b, _] = tint.to_le_bytes();
-        let color = Vec3::from(crown.color) * Vec3::new(r as f32, g as f32, b as f32) / 255.0;
+        let color = filter * Vec3::from(crown.color) * Vec3::new(r as f32, g as f32, b as f32) / 255.0;
         let peak = scale * crown.height;
         for z in lo.y as usize..=(hi.y as usize).min(STEPS) {
             for x in lo.x as usize..=(hi.x as usize).min(STEPS) {
@@ -48,9 +52,25 @@ impl Field {
                 if distance >= radius * radius {
                     continue;
                 }
-                let q = (distance / (core * core)).min(1.0);
-                let level = if crown.pointed { 1.0 - q.sqrt() } else { (1.0 - q).sqrt() };
-                let top = peak * (0.29 + 0.71 * level);
+                let top = if crown.heights.is_empty() {
+                    let q = (distance / (core * core)).min(1.0);
+                    let level = if crown.pointed { 1.0 - q.sqrt() } else { (1.0 - q).sqrt() };
+                    peak * (0.29 + 0.71 * level)
+                } else {
+                    // Sample the closest point in the column to the trunk as well as
+                    // the centre. A sliver of foliage along the rim sits below its tip.
+                    let delta = point - p;
+                    let sample = |offset: Vec2| {
+                        let uv = (to_grid * offset + Vec2::splat(4.5)).floor().as_ivec2();
+                        if (0..9).contains(&uv.x) && (0..9).contains(&uv.y) {
+                            scale * crown.heights[(uv.y * 9 + uv.x) as usize]
+                        } else {
+                            0.0
+                        }
+                    };
+                    let closest = delta - delta.clamp(Vec2::splat(-STEP * 0.5), Vec2::splat(STEP * 0.5));
+                    sample(delta).max(sample(closest) * 0.62)
+                };
                 let column = &mut self.columns[z * (STEPS + 1) + x];
                 if top > column.top {
                     *column = Column { top, light: peak, color };
@@ -66,9 +86,9 @@ fn both_sides_of_a_border_sample_the_same_crowns() {
     let mut left = Field::new(Node { x: -1, z: 0, level: 0 });
     let mut right = Field::new(Node { x: 0, z: 0, level: 0 });
     for (i, x) in [-4.0, -1.0, 0.5, 2.0, 3.0].into_iter().enumerate() {
-        let crown = super::CrownProfile { radius: 4.5, height: 8.0, pointed: i % 2 == 0, color: [0.15, 0.3, 0.07] };
+        let crown = super::CrownProfile { heights: vec![], radius: 4.5, height: 8.0, pointed: i % 2 == 0, color: [0.15, 0.3, 0.07] };
         for field in [&mut left, &mut right] {
-            field.cover(Vec2::new(x, 22.0 * i as f32 + 1.0), 1.0, crown, u32::MAX);
+            field.cover(Vec2::new(x, 22.0 * i as f32 + 1.0), 1.0, 0.0, &crown, u32::MAX);
         }
     }
     let mut occupied = 0;
@@ -82,11 +102,28 @@ fn both_sides_of_a_border_sample_the_same_crowns() {
 
 #[cfg(test)]
 #[test]
+fn the_sampled_crown_turns_with_the_model() {
+    let mut crown = super::CrownProfile { heights: vec![0.0; 81], radius: 4.5, height: 8.0, pointed: false, color: [0.1; 3] };
+    crown.heights[4 * 9 + 6] = 8.0;
+    let key = Node { x: 0, z: 0, level: 0 };
+    let mut a = Field::new(key);
+    let mut b = Field::new(key);
+    let p = Vec2::splat(12.0);
+    a.cover(p, 1.0, 0.0, &crown, u32::MAX);
+    b.cover(p, 1.0, std::f32::consts::FRAC_PI_2, &crown, u32::MAX);
+    let east = 6 * (STEPS + 1) + 7;
+    let north = 5 * (STEPS + 1) + 6;
+    assert_eq!((a.columns[east].top, a.columns[north].top), (8.0, 0.0));
+    assert_eq!((b.columns[east].top, b.columns[north].top), (0.0, 8.0));
+}
+
+#[cfg(test)]
+#[test]
 fn a_small_tree_keeps_a_surface_between_samples() {
-    let crown = super::CrownProfile { radius: 1.0, height: 6.0, pointed: true, color: [0.05, 0.2, 0.02] };
+    let crown = super::CrownProfile { heights: vec![], radius: 1.0, height: 6.0, pointed: true, color: [0.05, 0.2, 0.02] };
     for x in [9.0, 9.5, 10.0] {
         let mut field = Field::new(Node { x: 0, z: 0, level: 0 });
-        field.cover(Vec2::new(x, 9.0), 1.0, crown, u32::MAX);
+        field.cover(Vec2::new(x, 9.0), 1.0, 0.0, &crown, u32::MAX);
         for z in [4, 5] {
             for i in [4, 5] {
                 let column = field.columns[z * (STEPS + 1) + i];
@@ -201,10 +238,12 @@ pub(super) fn build(
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
-            let shade = 0.54 + 0.46 * (top / column.light).min(1.0);
+            // The surface represents many leaves with different orientations and
+            // gaps. Its projected area receives less light than a solid roof.
+            let shade = 0.16 + 0.32 * (top / column.light).min(1.0);
             let leaf = column.color * (255.0 * shade);
             // The outer leaves of a column receive more light than its interior.
-            let shelter = 0.34 * (column.light - top).max(0.0);
+            let shelter = 0.52 * (column.light - top).max(0.0);
             let sky = super::visibility::sky(top, top + shelter, sample.x);
             colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, sky]);
         }
@@ -231,8 +270,7 @@ pub(super) fn build(
         return None;
     }
     for normal in &mut mesh.normals {
-        let face = normal.try_normalize().unwrap_or(Vec3::Y);
-        *normal = face.lerp(Vec3::Y, 0.25).normalize();
+        *normal = normal.try_normalize().unwrap_or(Vec3::Y);
     }
     mesh.colors = Some(colors);
     mesh.triangle_slots.resize(mesh.indices.len(), 0);

@@ -31,7 +31,13 @@ impl Vegetation {
         } else {
             (96., 640., 1280., 3., 96_000, 1., 2_000_000, 420.)
         };
-        let crowns = if amount > 1.5 { 2240.0 } else if amount >= 0.8 { 1984.0 } else { groups };
+        let crowns = if amount > 1.5 {
+            2240.0
+        } else if amount >= 0.8 {
+            1984.0
+        } else {
+            groups
+        };
         Self { individual, groups, crowns, canopy, brick_px, clusters, error, triangles, falloff }
     }
 

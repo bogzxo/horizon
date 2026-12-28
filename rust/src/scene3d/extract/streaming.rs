@@ -54,7 +54,18 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         instances.push(instance(templates[place.template].0, place));
         meshes.push(mesh);
     }
-    Prepared { heights, tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, surface_trees: cell.surface_trees, bushes: cell.bushes, triangles, instances }
+    Prepared {
+        heights,
+        tile: cell.tile,
+        ground,
+        meshes,
+        waters: cell.waters,
+        trees: cell.trees,
+        surface_trees: cell.surface_trees,
+        bushes: cell.bushes,
+        triangles,
+        instances,
+    }
 }
 
 struct Upload {
@@ -598,7 +609,9 @@ impl Extractor3D {
         let us = start.elapsed().as_micros();
         if let Some(log) = &mut r.log {
             let table = &self.materials;
-            let albedos = r.ground_runs.iter()
+            let albedos = r
+                .ground_runs
+                .iter()
                 .filter_map(|&(at, _)| self.slots[at].as_ref()?.materials)
                 .flat_map(|run| (0..4).filter_map(move |part| table.earth(run, part)))
                 .map(|id| table.materials[id as usize].base_color_map)

@@ -3,12 +3,15 @@ use super::*;
 use std::sync::OnceLock;
 
 /// Bounds and linear reflectance of the leafy part of a source model.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct CrownProfile {
     pub radius: f32,
     pub height: f32,
     pub pointed: bool,
     pub color: [f32; 3],
+    /// Highest leaf on a nine by nine grid in model space. Empty for a simple analytic crown.
+    #[serde(default)]
+    pub heights: Vec<f32>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -122,6 +125,8 @@ impl Biome {
                             || !m.crown.radius.is_finite()
                             || !m.crown.height.is_finite()
                             || !m.crown.color.iter().all(|v| v.is_finite())
+                            || !matches!(m.crown.heights.len(), 0 | 81)
+                            || !m.crown.heights.iter().all(|y| y.is_finite() && *y >= 0.0 && *y <= m.crown.height + 0.001)
                     })
             })
         {
@@ -311,7 +316,7 @@ impl Terrain {
                     for member in &self.biome.groups[stand.group].members {
                         let offset = turn * Vec3::from(member.offset);
                         let p = stand.spot + Vec2::new(offset.x, offset.z);
-                        field.cover(p, stand.scale * member.scale, member.crown, stand.tint);
+                        field.cover(p, stand.scale * member.scale, stand.yaw + member.yaw, &member.crown, stand.tint);
                     }
                 }
             }
