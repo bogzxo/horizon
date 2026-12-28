@@ -93,7 +93,8 @@ pub struct AccessNode {
     /// For what opens and closes.
     pub is_expanded: Option<bool>,
     pub is_disabled: bool,
-    /// It has the keyboard. The [`Ui`](crate::Ui) says so.
+    /// It has the keyboard. The [`Ui`](crate::Ui) says so. A part of a control says it as if the control had the keyboard, and the
+    /// [`Ui`](crate::Ui) takes that back while it hasn't.
     pub is_focused: bool,
     /// How deep it lies in a tree, 0 at the top.
     pub level: usize,
@@ -189,6 +190,12 @@ impl AccessNode {
             }
         }
         text
+    }
+
+    /// The keyboard is somewhere else.
+    pub(crate) fn lose_focus(&mut self) {
+        self.is_focused = false;
+        self.children.iter_mut().for_each(Self::lose_focus);
     }
 
     /// It and all that is in it, each before what is in it.

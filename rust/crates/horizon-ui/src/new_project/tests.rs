@@ -140,6 +140,9 @@ fn a_project_is_made_with_the_keyboard_alone() {
     rig.types("harbour");
     assert_eq!((rig.form.name(), rig.form.folder()), ("harbour", path("C:/work", "harbour").as_str()));
     rig.keys(&[Key::Down]);
+    assert_eq!(rig.form.chosen_type().map(|one| one.id.as_str()), Some("library"), "there is no other row, so the one beside it");
+    rig.bounds = LEAST;
+    rig.keys(&[Key::Up, Key::Down]);
     assert_eq!(rig.form.chosen_type().map(|one| one.id.as_str()), Some("web"), "the one below in a grid of two columns");
     rig.keys(&[Key::Up, Key::Enter]);
     let wanted = NewProject { language: "rs".to_owned(), project_type: "program".to_owned(), name: "harbour".to_owned(), folder: path("C:/work", "harbour") };

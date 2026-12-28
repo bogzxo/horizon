@@ -143,6 +143,8 @@ fn a_card_stands_beside_what_it_is_about_and_inside_of_the_window() {
         assert!(window.contains(place.min()) && place.right() <= window.right() && place.bottom() <= window.bottom(), "{place:?}");
         assert!(place.intersection(about).is_none(), "{place:?} covers {about:?}");
     }
+    let about = Rect::new(600., 300., 16., 16.);
+    assert!(FloatingCard::beside(about, size, window).x > about.right(), "there is room at the right, although there is more at the left");
     let small = Rect::new(0., 0., 200., 200.);
     assert_eq!(FloatingCard::beside(Rect::new(90., 90., 10., 10.), size, small).min(), Vec2::ZERO, "its title is always there");
 }

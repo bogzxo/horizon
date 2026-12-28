@@ -5398,7 +5398,11 @@ impl Ui {
             return;
         };
         own.is_disabled |= !is_on;
-        own.is_focused = self.focused == Some(id);
+        if self.focused == Some(id) {
+            own.is_focused = true;
+        } else {
+            own.lose_focus();
+        }
         if let Some(name) = &node.access_name {
             own.name.clone_from(name);
         }
