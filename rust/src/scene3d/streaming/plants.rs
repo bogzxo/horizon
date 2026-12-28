@@ -469,6 +469,9 @@ impl CellSource for Terrain {
     fn bushes(&self) -> u64 {
         self.biome.bushes
     }
+    fn rock_templates(&self) -> &[usize] {
+        &self.biome.cover.rocks
+    }
     fn plant_groups(&self) -> &[PlantGroup] {
         &self.biome.groups
     }

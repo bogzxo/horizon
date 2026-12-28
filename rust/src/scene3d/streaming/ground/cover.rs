@@ -107,9 +107,11 @@ impl Tile {
                     let Some(template) = choose(rocks, rand(14)) else { continue };
                     // Seat the block in this LOD's triangle. Large rocks protrude
                     // farther from the face and remain visible from the valley.
-                    let scale = (1.6 + f32::from(band) * 2.35) * (0.72 + 0.78 * rand(15));
-                    let pos = Vec3::new(p.x, y - scale * 0.16, p.y);
-                    out.push(rooted(template, pos, slope.clamp_length_max(1.0) * 0.33, rand(16), scale, site.trees));
+                    // Outcrops follow the face. Only the broken upper part
+                    // of the block emerges from it, even on a steep wall.
+                    let scale = (1.6 + f32::from(band) * 1.18) * (0.69 + 0.57 * rand(15));
+                    let pos = Vec3::new(p.x, y - scale * (0.19 + 0.11 * steep), p.y);
+                    out.push(rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees));
                 }
             }
         }

@@ -437,5 +437,18 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         // Bare ground has no clearcoat. Carry the shade separately from material AO.
         g.coat_roughness = s.stand * TRIAL_PLANT_SKY;
     }
-    fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);
+    var surface = weathered(GROUND, g, s, soaked, lost, 0.0);
+    var kind = GROUND;
+    if grass && meadow > 0.01 && surface.metallic == 0.0 {
+        // A stand of grass hides the reflecting surface below its tips.
+        // Mark only non-metallic meadow pixels in the G-buffer. Their
+        // otherwise empty metal channel carries the projected cover.
+        // The fourth coat nibble still describes the trees above them.
+        let mass = clamp(s.color.a, 0.0, 1.0);
+        let visible = 1.0 - resolved_grass(length(s.position), abs(dot(s.to_eye, s.normal)));
+        let dry = smoothstep(0.48, 0.84, surface.roughness);
+        surface.metallic = meadow * dry * visible * (0.62 + 0.38 * mass);
+        kind = GROUND | 8u;
+    }
+    fill(found.pixel, kind, surface, s.to_eye);
 }

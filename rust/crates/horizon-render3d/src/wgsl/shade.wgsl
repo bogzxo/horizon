@@ -389,6 +389,23 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.normal = surface.normal;
         s.color.a = surface.open;
     }
+    let user = instances[s.instance].user;
+    if kind == STANDARD && ((user & 0xffff8000u) == 0x8000u || (user & 0xffff8000u) == 0x53548000u)
+        && (instances[s.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        // A mossy stone scaled to a cliff block exposes bare mineral on
+        // its sides. Preserve the texture's relief, but limit the moss to
+        // sheltered upward faces instead of scaling the patch with the mesh.
+        let world = instances[s.instance].world;
+        let size = length(vec3<f32>(world[0].y, world[1].y, world[2].y));
+        let face = smoothstep(1.25, 2.8, size);
+        let moss = smoothstep(0.56, 0.98, s.normal.y) * (1.0 - smoothstep(1.2, 4.4, size));
+        let stone = face * (1.0 - moss);
+        let value = dot(g.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let mineral = 0.112 * value / (0.053 + value);
+        g.color = mix(g.color, vec3<f32>(mineral), stone);
+        g.roughness = max(g.roughness, 0.88 * stone);
+        g.metallic *= 1.0 - stone;
+    }
     let sky = plant_visibility(found.hit, s);
     // The ambient light passes through leaves. Geometric cover still determines the direct sun.
     var transmitted = sky;

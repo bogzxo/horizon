@@ -109,7 +109,8 @@ const STREAMED_TERRAIN: u32 = 1 << 11;
 // Bits 12 and 13 identify the streamed vegetation level for culling diagnostics.
 const VEGETATION_SHIFT: u32 = 12;
 const CANOPY_SURFACE: u32 = 1 << 14;
-const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | CANOPY_SURFACE | (3 << VEGETATION_SHIFT);
+const OUTCROP: u32 = 1 << 15;
+const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | CANOPY_SURFACE | OUTCROP | (3 << VEGETATION_SHIFT);
 
 impl Loaded {
     fn slot(&self, i: usize) -> usize {
@@ -606,7 +607,7 @@ impl Extractor3D {
                 }
             }
             if let Some(templates) = config.names.iter().map(|name| slots.get(name.as_str()).copied()).collect::<Option<Vec<_>>>() {
-                let models: Vec<_> = templates
+                let mut models: Vec<_> = templates
                     .iter()
                     .map(|&i| {
                         let triangles = self.slots[i]
@@ -620,6 +621,11 @@ impl Extractor3D {
                 if crate::render3d::trial::BRICK_COUNTS.on() {
                     for (template, (model, _)) in models.iter().enumerate() {
                         eprintln!("Brick template {template} {}", model.mesh);
+                    }
+                }
+                for &index in config.source.rock_templates() {
+                    if let Some((template, _)) = models.get_mut(index) {
+                        template.user |= OUTCROP;
                     }
                 }
                 r.crowns = crown_table(config, &models);
@@ -762,7 +768,8 @@ mod tests {
         let river = Arc::new(Water::default());
         let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
         let cell = Cell { tile: Some(tile), waters: vec![river.clone()], ..Example.load(key, Detail::Trees) };
-        let prepared = prepare(cell, &[(renderer.instances[template], 100)]);
+        let mut prepared = prepare(cell, &[(renderer.instances[template], 100)]);
+        prepared.instances[0].user |= OUTCROP;
         let pages = prepared.meshes[0].page_data.len() * 4;
         let groups = prepared.instances.len().div_ceil(64);
         r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, prepared)] });
@@ -779,6 +786,7 @@ mod tests {
         let level = |i: usize, renderer: &Extractor3D| (renderer.instances[i].user >> VEGETATION_SHIFT) & 3;
         assert_eq!(level(slot, &renderer), 0);
         assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
+        assert_ne!(renderer.instances[r.cells[&key].slot(0)].user & OUTCROP, 0);
         assert_eq!(level(r.fading.front().unwrap().outgoing[0].slot(0), &renderer), 3);
         assert_eq!(renderer.instances[slot].material_base, 17);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
@@ -792,6 +800,7 @@ mod tests {
         }
         assert_eq!(visible(&renderer), 194);
         assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
+        assert_ne!(renderer.instances[r.cells[&key].slot(0)].user & OUTCROP, 0);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
         let neighbour = Node { x: 0, ..key };
         r.install(&mut renderer, neighbour, Detail::Groups, Cell { waters: vec![river], ..Example.load(neighbour, Detail::Groups) });

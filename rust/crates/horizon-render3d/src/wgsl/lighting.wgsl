@@ -106,10 +106,23 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let layers = !PLAIN && !is_left_out(LEFT_LAYERS);
     if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
     let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
-    p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
+    // Ground | 8 carries unresolved grass cover instead of metallic.
+    let field = (packed & 15u) == 14u;
+    let metal = select(color.a, 0.0, field);
+    p.lit = lit_of(n, p.to_eye, color.rgb, metal, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
     if bulk {
         p.lit.reflected = vec3<f32>(0.0);
         p.lit.boost = vec3<f32>(0.0);
+    }
+    if field {
+        // A grazing ray crosses many stems. The ground seen through
+        // the gaps still has its own reflection. Blades with different
+        // orientations do not share a bright highlight from the sky.
+        let gaps = 1.0 - color.a;
+        let open = gaps * mix(gaps, 1.0, n_v);
+        let mirror = open + (1.0 - open) * (0.016 + 0.13 * n_v);
+        p.lit.reflected *= mirror;
+        p.lit.boost *= mirror;
     }
     // A leaf gives no more than it gets, so what comes through is at most what it doesn't send back.
     if leaf {
@@ -626,7 +639,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
     // Only generated ground stores stand density in place of clearcoat roughness.
     let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
-    let stand = select(0.0, p.coat_roughness, kind == 6u && (view.flags & VIEW_CANOPY_LIGHT) != 0u);
+    let stand = select(0.0, p.coat_roughness, (kind & 7u) == 6u && (view.flags & VIEW_CANOPY_LIGHT) != 0u);
     var seen: Seen;
     if is_left_out(LEFT_NEIGHBOURS) {
         // What the pixel says of itself.
