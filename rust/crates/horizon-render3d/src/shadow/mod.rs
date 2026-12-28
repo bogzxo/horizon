@@ -234,6 +234,10 @@ fn plant_shadow_scale(texel: f64, crowns: u32) -> f32 {
         1.0
     } else if crowns == 1 && texel < 0.5 {
         0.5
+    } else if crowns == 3 && texel <= 0.0625 {
+        // Four texels of error on levels zero to five. At the edge of
+        // that range a page spans eight metres and covers most of a tree.
+        0.25
     } else {
         // Keep ROOT_ERROR above the refinement threshold. Zero would
         // reject even the root and remove the caster altogether.
