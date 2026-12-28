@@ -279,7 +279,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 140] = [
+    const LOOPS: [&str; 142] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -296,6 +296,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var layer = 0u; layer < 6u; layer++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
         "while remaining != 0u {",
+        "while rows != 0u {",
+        "for (var i = start; i < start + count; i++) {",
         // The clusters of a leaf, whose count has 5 bits.
         "for (var i = 0u; i < found.count; i++) {",
         // At most one node from each of the 64 invocations.

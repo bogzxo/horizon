@@ -184,8 +184,8 @@ fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
     var rows = active_axes.y;
     while rows != 0u {
         let word = start + ((firstTrailingBit(rows) + wrap.y) & 31u);
-        if (draw_mask[mask + word / 4u][word % 4u] & columns) != 0u { return true; }
         rows &= rows - 1u;
+        if (draw_mask[mask + word / 4u][word % 4u] & columns) != 0u { return true; }
     }
     return false;
 }
