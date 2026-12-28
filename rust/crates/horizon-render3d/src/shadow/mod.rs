@@ -102,7 +102,7 @@ const VIRTUAL_PAGES: u32 = 92_160;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
 /// Per sun view, columns and rows for all casters and for static casters alone.
-const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32;
+const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32 + 12; // followed by a retry exponent per sun view, aligned to vec4
 const DRAW_WORDS: u32 = MASK_WORDS * 3 + STRIP_WORDS;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
 
@@ -155,7 +155,7 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 9216;
+const STATE_WORDS: u64 = 9216 + 4096; // one retry word per slot
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
 const S_OVERFLOW: u64 = 1;
@@ -487,6 +487,8 @@ pub struct Shadow {
     /// Exercise a frame with no discretionary draws. Zero in a scene means unlimited.
     #[cfg(test)]
     no_spare_draws: bool,
+    #[cfg(test)]
+    sway_pair_limit: u32,
     kit: Option<Kit>,
     cameras: Vec<CameraState>,
     locals: LocalViews,
@@ -782,6 +784,8 @@ impl Shadow {
         Self {
             #[cfg(test)]
             no_spare_draws: false,
+            #[cfg(test)]
+            sway_pair_limit: SWAY_PAIRS,
             kit: None,
             cameras: vec![],
             locals: LocalViews::new(),
@@ -1287,7 +1291,11 @@ impl Shadow {
         let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
         let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
         [shadows.page_limit, shadows.work_limit] = limits;
-        // Preserve coverage during recovery from a full list even without trial caps.
+        shadows.levels[0].pad[1] = SWAY_PAIRS;
+        #[cfg(test)]
+        {
+            shadows.levels[0].pad[1] = self.sway_pair_limit.min(SWAY_PAIRS);
+        }
         shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }
         #[cfg(test)]

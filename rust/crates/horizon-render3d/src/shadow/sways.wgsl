@@ -49,7 +49,7 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
 /// Gives a place to each slot whose plants are drawn in this frame.
 @compute @workgroup_size(64)
 fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x == 0u { slots[SWAY_COUNT].page = min(atomicLoad(&state[S_SWAY_PAIRS]), SWAY_PAIRS_CAP); }
+    if id.x == 0u { slots[SWAY_COUNT].page = min(atomicLoad(&state[S_SWAY_PAIRS]), sway_capacity()); }
     if id.x >= shadows.slots || !wants_place(id.x) { return; }
     var place = slots[SWAY_OF + id.x].page;
     if place == 0u {

@@ -97,4 +97,5 @@ fn cs_shadow_groups(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocat
     }
     let place = atomicAdd(&state[S_GROUPS], 1u);
     if place < GROUP_CAP { orders[O_GROUPS + place] = (aim << GROUP_SHIFT) | which; }
+    else { atomicOr(&state[S_LOST_VIEWS], 1u << min(aim, SUN_VIEWS)); }
 }

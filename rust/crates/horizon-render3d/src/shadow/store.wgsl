@@ -22,8 +22,8 @@ struct Group {
 const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 9216>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25964>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 13312>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25976>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -63,6 +63,9 @@ const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
 const S_HURRY = 506u;                 // the even part of a frame when the last hurry began
 const S_SEEN = 507u;                  // clusters that the culling run has listed
+const S_LOST_VIEWS = 508u;           // a bit per sun view and one for local lights
+const S_FIT = 509u;                  // pages that fit the busiest list at its last measured demand
+const S_ISOLATE = 510u;              // failed single slot + 1, served before any other page
 const S_MIXED = 512u;                 // a bit for each slot with a mover in what the atlas holds
 const S_SETTLED = 640u;               // movers that came to rest in this frame
 const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists on
@@ -82,6 +85,10 @@ const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from 
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
+// High bit for a dropped pair, low bits for coarser caster selection on an isolated retry.
+const S_RETRY = 9216u;
+const LOST_PAIR = 0x80000000u;
+fn lost_pair(slot: u32) { atomicOr(&state[S_RETRY + slot], LOST_PAIR); }
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
 const WORK_PAGE = 4u; const WORK_FAR = 3u;
 /// The most work in a frame of a scene that has just opened. The lists of pairs have room for about twice as many.
@@ -100,6 +107,7 @@ const M_STIRRED = 8640u;              // by a mover
 const M_SETTLED = 11520u;             // by a mover that came to rest
 const M_RESIDENT = 14400u;
 const M_STRIPS = 25920u;
+const M_RETRY = 25964u;
 const M_DRAWN = 17280u;               // these three are `draw_mask`
 const M_STILL = 20160u;
 const M_UNDER = 23040u;
@@ -162,7 +170,7 @@ const PAIR_SLOT = 19u; const PAIR_UNDER = 0x80000000u;
 const FAR_PAIRS = 655360u;
 const FIRST_TRIANGLE = 917504u; const LIST_TRIANGLES = 262144u;
 // And behind those the pairs with plants that sway, which are in the lists above too unless they only lean into the page.
-const SWAY_PAIRS = 1966080u; const SWAY_PAIRS_CAP = 524288u;
+const SWAY_PAIRS = 1966080u; fn sway_capacity() -> u32 { return shadows.levels[0].sway_capacity; }
 // Last come the opaque pairs whose clusters have few triangles, when they are drawn by themselves. A draw has the same number of
 // corners for each of its pairs, 372 for the largest cluster there can be, and a brick or two of a far plant need 12.
 const SHORT_PAIRS = 2490368u; const SHORT_PAIRS_CAP = 524288u;

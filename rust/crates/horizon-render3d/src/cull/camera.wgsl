@@ -4,6 +4,7 @@
 
 /// There is one view, so work items name it nowhere.
 fn enter(item: GpuWorkItem) -> GpuWorkItem { return item; }
+fn lost_aim() -> u32 { return 0u; }
 fn leave(item: GpuWorkItem) -> GpuWorkItem { return item; }
 
 /// Reverse-Z: the HZB keeps the FARTHEST (smallest) depth of each footprint.

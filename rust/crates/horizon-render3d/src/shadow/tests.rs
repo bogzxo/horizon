@@ -204,9 +204,8 @@ fn still_scene_draws_no_shadow_pages() {
     });
 }
 
-/// A full shadow list rejects its batch. Reissuing all of it every frame
-/// would keep even a stationary scene from settling. Wind samples the saved
-/// plant fields after the pages have been drawn.
+/// Pack a real list with swaying casters. Pages that lost no pair must
+/// survive the retry. Once settled, wind samples the saved plant fields.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_still_forest_recovers_from_a_full_shadow_list() {
@@ -218,26 +217,36 @@ fn a_still_forest_recovers_from_a_full_shadow_list() {
         world.views[0].cut = false;
         let mut models = meshes();
         models.push(plant::tree());
-        let mut tree = instance(models.len() as u32 - 1, Vec3::new(-1.0, 0.0, 6.0), Quat::IDENTITY, Vec3::ONE);
-        tree.flags |= crate::wind::tests::swaying(9, 0);
-        world.instances.push(tree);
+        for x in [-4.0, 0.0, 4.0] {
+            for z in [-3.0, 1.0, 5.0] {
+                let mut tree = instance(models.len() as u32 - 1, Vec3::new(x, 0.0, z), Quat::IDENTITY, Vec3::ONE);
+                tree.flags |= crate::wind::tests::swaying(9, 0);
+                world.instances.push(tree);
+            }
+        }
         world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 0.6, ..Default::default() };
         let mut rig = Rig::new(name, gpu, &models, world);
+        // Limit the writer and all its readers. The counters come from cs_expand.
+        rig.shadow.sway_pair_limit = 96;
         rig.draw();
-        let first = rig.drawn();
-        assert!(first > 32, "{name}: only {first} pages");
-        // Reproduce S_BUDGET and S_OVERFLOW after a full pair list without
-        // allocating millions of triangles. Recovery halves the batch.
-        rig.gpu.queue.write_buffer(&rig.pool().state, 0, bytemuck::cast_slice(&[32u32, 8]));
+        let state = rig.state();
+        let first = state[3];
+        assert_eq!(state[1], 64, "{name}: {} pairs for {} pages", state[770], first);
+        assert!(state[770] > rig.shadow.sway_pair_limit);
+        let resident = |rig: &Rig| read::<u32>(&rig.gpu, &rig.scene.shadow_table, 0, LOCAL_PAGES.into());
+        let kept = resident(&rig);
+        let count = kept.iter().filter(|&&slot| slot != 0).count() as u32;
+        assert!(count > 0 && count < first, "{name}: retained {count} of {first}");
         rig.draw();
-        let retry = rig.drawn();
-        assert!((1..=16).contains(&retry), "{name}: retried {retry} pages");
-        rig.hidden();
-        for _ in 0..32 {
+        let retry = rig.state()[3];
+        assert!((1..=state[509]).contains(&retry) && retry < first, "{name}: retried {retry} pages");
+        assert!(kept.iter().zip(resident(&rig)).all(|(&slot, now)| slot == 0 || slot == now));
+        for _ in 0..256 {
             rig.draw();
-            if rig.drawn() == 0 { break; }
+            if rig.state()[3] == 0 { break; }
         }
         assert_eq!(rig.drawn(), 0, "{name}: the camera never settled");
+        rig.hidden();
         let mut total = 0;
         for frame in 1..=60 {
             rig.world.wind.time = f64::from(frame) / 30.0;

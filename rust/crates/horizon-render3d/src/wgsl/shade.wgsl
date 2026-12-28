@@ -317,7 +317,18 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
                 let outside = smoothstep(0.12, 0.96, shell);
                 let upper = clamp(0.5 + 0.5 * radial.y, 0.0, 1.0);
                 let exposed = outside * (0.52 + 0.48 * upper);
-                result.color *= mix(1.0, 0.48 + 0.52 * exposed, distant_crown(s.position));
+                // Once the crown spans only a few pixels, a single lit tip
+                // should stand for the crown, not one fully exposed leaf.
+                let clip = view.view_proj * vec4<f32>(s.position, 1.0);
+                let projection = length(transpose(view.view_proj)[1].xyz) * view.viewport.y;
+                let diameter = radius * projection / max(k * clip.w, 0.0001);
+                let detail = smoothstep(2.0, 6.0, diameter);
+                let mean = normalize(vec3<f32>(0.0, 0.48, 0.0) - way);
+                let direction = mix(mean, result.normal, detail);
+                result.normal = direction / max(length(direction), 1.0e-6);
+                result.open = mix(0.56, result.open, detail);
+                result.color = mix(color.rgb * dye, result.color, detail);
+                result.color *= mix(1.0, 0.48 + 0.52 * mix(0.52, exposed, detail), distant_crown(s.position));
             }
         }
     }

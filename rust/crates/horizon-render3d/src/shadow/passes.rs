@@ -129,13 +129,13 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_answers", 1, PAGES, &[PLAIN, &[], &[], &[TABLE]]),
     compute(
         "cs_sizes",
-        4,
+        6,
         &[COMMON, VIEWS, STORE, include_str!("args.wgsl")],
         &[
             &[page_views(C), shadows(C), uniform_offset::<[u32; 4]>(2, C)],
             &[],
             &[storage_mut(2, C)],
-            &[STATE, ORDERS, ARGS],
+            &[STATE, ORDERS, ARGS, SLOTS, TABLE],
         ],
     ),
     indirect(

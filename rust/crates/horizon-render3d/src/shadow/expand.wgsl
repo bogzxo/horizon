@@ -189,7 +189,8 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
 }
 fn put_sway(at: u32, visible: u32, page: u32) {
     let slot = pages[page] - 1u;
-    if at < SWAY_PAIRS_CAP { pairs[SWAY_PAIRS + at] = visible | (slot << PAIR_SLOT); }
+    if at < sway_capacity() { pairs[SWAY_PAIRS + at] = visible | (slot << PAIR_SLOT); }
+    else { lost_pair(slot); }
     atomicOr(&state[S_SWAYS + slot / 32u], 1u << (slot % 32u));
 }
 fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool, moves: bool) {
@@ -197,7 +198,7 @@ fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool
     let cap = pairs_cap(bin);
     if at < cap {
         pairs[pairs_from(bin) + select(at, cap - 1u - at, under)] = visible | (slot << PAIR_SLOT) | select(0u, PAIR_UNDER, under);
-    }
+    } else { lost_pair(slot); }
     count_pair(slot, select(1u, WORK_FAR, bin >= 2u), rough, moves);
 }
 fn put_alone(alone: u32, at: u32, visible: u32, page: u32, rough: bool, moves: bool) {
@@ -206,7 +207,7 @@ fn put_alone(alone: u32, at: u32, visible: u32, page: u32, rough: bool, moves: b
     let cap = select(SHORT_PAIRS_CAP, INSIDE_PAIRS_CAP, inside);
     if at < cap {
         pairs[select(SHORT_PAIRS, INSIDE_PAIRS, inside) + select(at, cap - 1u - at, alone == ALONE_BOTH)] = visible | (slot << PAIR_SLOT);
-    }
+    } else { lost_pair(slot); }
     count_pair(slot, 1u, rough, moves);
 }
 /// Notes what a pair says about the page in this slot.

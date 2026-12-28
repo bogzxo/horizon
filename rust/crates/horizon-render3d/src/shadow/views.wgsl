@@ -25,7 +25,7 @@ struct SunLevel {                     // 32 bytes
     moved: vec2<i32>,                 // pages the window went since the last frame
     inside: vec2<i32>,                // this window's first page, counted from twice that of the next level
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
-    fixed_plants: u32, pad1: u32, pad2: u32,
+    fixed_plants: u32, sway_capacity: u32, pad2: u32,
 }
 /// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it. `source_radius` is below 0
 /// for a lamp that is on its way somewhere.
@@ -57,7 +57,7 @@ struct Shadows {
 @group(0) @binding(1) var<uniform> shadows: Shadows;
 /// Three masks with a bit a page: those drawn in this frame, those that want what is still, and those that want it in
 /// the atlas under the movers.
-@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2171>;
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2174>;
 const DRAWN_ANY = 0u; const DRAWN_STILL = 720u; const DRAWN_UNDER = 1440u;
 
 const FLAG_STRIPS = 128u;
@@ -193,7 +193,11 @@ fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
 fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
 
 /// Pages with half the texels each way are drawn from geometry with twice the error.
-fn lod_scale_of(aim: u32) -> f32 { return page_views[view_of_aim(aim)].lod_scale / f32(1u << level_of_aim(aim)); }
+fn lod_scale_of(aim: u32) -> f32 {
+    var shift = level_of_aim(aim);
+    if aim < SUN_VIEWS { shift = draw_mask[2171u + aim / 4u][aim % 4u]; }
+    return page_views[view_of_aim(aim)].lod_scale / f32(1u << shift);
+}
 
 /// Texels of an aim, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box
 /// that is wholly beside or behind what the view sees has no texels at all.

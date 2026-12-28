@@ -123,8 +123,12 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
     if slot.page != 0u {
         let page = slot.page - 1u;
         var is = slot.state & 255u;
-        // What was drawn from a list that was full lacks something.
-        var fresh = (is & SLOT_DRAWN) != 0u && known.overflow != 0u;
+        // Only mappings withdrawn by cs_sizes need to be tried again.
+        var fresh = (is & SLOT_DRAWN) != 0u && known.overflow != 0u && pages[page] == 0u;
+        if (is & SLOT_DRAWN) != 0u {
+            if fresh { atomicAnd(&state[S_RETRY + id.x], ~LOST_PAIR); }
+            else { atomicStore(&state[S_RETRY + id.x], 0u); }
+        }
         var wrong = false;
         if ((atomicLoad(&state[S_ROUGH + id.x / 32u]) >> (id.x % 32u)) & 1u) != 0u { is |= SLOT_ROUGH; }
         if ((atomicLoad(&state[S_MIXED + id.x / 32u]) >> (id.x % 32u)) & 1u) != 0u { is |= SLOT_MIXED; }
@@ -134,7 +138,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             if has(M_TOUCHED, page) || (shadows.flags & FLAG_FINER) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
             if has(M_STIRRED, page) { is |= SLOT_STALE | SLOT_STIRRED; }
             if has(M_SETTLED, page) { is &= ~SLOT_KEPT; }
-            fresh |= moved_on(view, page);
+            if moved_on(view, page) {
+                fresh = true;
+                atomicStore(&state[S_RETRY + id.x], 0u);
+            }
             let work = atomicLoad(&state[S_WORK + id.x * 2u]);
             if work != 0u {
                 atomicAdd(&state[S_KIND_WORK + kind_of_page(view, page)], work - 1u);
@@ -225,11 +232,16 @@ fn cs_plan() {
     atomicStore(&state[S_COARSER], bitcast<u32>(coarser_now));
     // When a list was full, fewer pages at a time are drawn until all fit.
     let budget = atomicLoad(&state[S_BUDGET]);
+    let fit = atomicLoad(&state[S_FIT]);
     if atomicLoad(&state[S_OVERFLOW]) != 0u {
-        atomicStore(&state[S_BUDGET], max(min(budget, shadows.page_limit) / 2u, 16u));
+        atomicStore(&state[S_BUDGET], max(1u, min(fit, budget - 1u)));
+    } else if budget == 0u || budget >= shadows.slots || fit == 0u {
+        atomicStore(&state[S_BUDGET], shadows.slots);
     } else {
-        atomicStore(&state[S_BUDGET], select(min(budget * 2u, shadows.slots), shadows.slots, budget == 0u));
+        // Grow only when the last successful batch left room.
+        atomicStore(&state[S_BUDGET], clamp(fit, budget, min(budget * 2u, shadows.slots)));
     }
+    atomicStore(&state[S_LOST_VIEWS], 0u);
     atomicStore(&state[S_OVERFLOW], 0u);
     for (var i = 0u; i < MOST_SLOTS / 32u; i++) {
         atomicStore(&state[S_ROUGH + i], 0u);
@@ -277,6 +289,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
     if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(at)] = 0u; }
     slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
+    atomicStore(&state[S_RETRY + at], 0u);
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
@@ -330,12 +343,16 @@ fn work_of(slot: Slot, at: u32) -> u32 {
 /// The most work a limit can ask for. With more than that there is none, and the sum over all slots still fits.
 const MOST_WORK = 524288u;
 /// How much of `cost_of` fits into a frame.
-fn frame_costs() -> u32 { return select(shadows.work_limit, page_budget(), shadows.work_limit > MOST_WORK); }
+fn recovering() -> bool { return atomicLoad(&state[S_BUDGET]) < shadows.slots; }
+fn frame_costs() -> u32 {
+    if recovering() { return max(1u, page_budget()); }
+    return select(shadows.work_limit, page_budget(), shadows.work_limit > MOST_WORK);
+}
 /// What a page takes of a frame. A cheap page counts as an even part of the frame, so this one number keeps the limit on
 /// pages as well. With a sum for each limit, which atomics hand out in orders of their own, a page has to be early in both.
 /// Of a thousand that wait hardly any is.
 fn cost_of(slot: Slot, at: u32) -> u32 {
-    if shadows.work_limit > MOST_WORK { return 1u; }
+    if recovering() || shadows.work_limit > MOST_WORK { return 1u; }
     let budget = clamp(page_budget(), 1u, MOST_SLOTS);
     return clamp(work_of(slot, at), (shadows.work_limit + budget - 1u) / budget, MOST_WORK);
 }
@@ -353,7 +370,9 @@ fn comes_later(page: u32) -> bool {
 }
 /// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait unless it only
 /// needs its movers, but in each frame it does it comes one step nearer, so everything has its turn.
-fn rank_of(slot: Slot) -> u32 {
+fn rank_of(slot: Slot, at: u32) -> u32 {
+    let single = atomicLoad(&state[S_ISOLATE]);
+    if single != 0u { return u32(single != at + 1u); }
     if view_of(slot.page - 1u) == SPARE { return SPARE_RANK; }
     let shows = pages[slot.page - 1u] != 0u;
     // What stands in for finer pages is read where a lamp gives little light. With only its movers to draw it comes after what gives more.
@@ -370,11 +389,8 @@ const MUST_DRAW = 32768u;
 fn needs_sun_page(page: u32) -> bool {
     let view = view_of(page);
     if view >= LEVELS || pages[page] != 0u { return false; }
-    // A hardware list that filled is different from a discretionary limit:
-    // the entire previous batch is invalid. Submit its coarsest coverage
-    // first, then subdivide it in batches that fit. Forcing the same full
-    // batch again here would invalidate every page on every frame.
-    if atomicLoad(&state[S_BUDGET]) < shadows.slots { return view + 1u == LEVELS; }
+    // No page can bypass a physical list limit, even at the coarsest level.
+    if recovering() { return false; }
     // Keep the requested texel size on visible surfaces. An intermediate
     // level may wait if its entire footprint already has a parent. When the
     // sun turns, the footprint can straddle several pages, so draw it now.
@@ -391,7 +407,7 @@ fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if shadows.fixed_budget != 0u && needs_sun_page(slot.page - 1u) {
         slots[id.x].state = slot.state | MUST_DRAW;
     }
-    let rank = rank_of(slot);
+    let rank = rank_of(slot, id.x);
     atomicAdd(&state[S_RANK_COUNT + rank], 1u);
     atomicAdd(&state[S_RANK_WORK + rank], cost_of(slot, id.x));
 }
@@ -423,7 +439,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
         var most = frame_costs();
         // An even part of what is left in each of the frames, unless the lists have just been full. While things move, as much
         // comes as is drawn, and the last frame would have to draw all of it. So no part is more than twice the first.
-        if shadows.finish_in != 0u && atomicLoad(&state[S_BUDGET]) >= shadows.page_limit {
+        if shadows.finish_in != 0u && !recovering() {
             var part = sum / shadows.finish_in + 1u;
             // Every group stores the same number, and none reads it in the frame that stores it.
             if shadows.finish_in >= HURRY_BEGINS { atomicStore(&state[S_HURRY], part); } else { part = min(part, 2u * atomicLoad(&state[S_HURRY])); }
@@ -441,13 +457,13 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
         if pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
         return;
     }
-    let rank = rank_of(slot);
+    let rank = rank_of(slot, id.x);
     // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
     // what moves may take half as much again.
-    let most = budget + select(0u, budget / 2u, shadows.fixed_budget != 1u && pages[page] != 0u && only_movers(slot));
+    let most = budget + select(0u, budget / 2u, !recovering() && shadows.fixed_budget != 1u && pages[page] != 0u && only_movers(slot));
     var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
     // The spare table is filled evenly, whatever else there is to do.
-    if rank == SPARE_RANK {
+    if rank == SPARE_RANK && !recovering() {
         let excess = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
         // The spare table must be complete when it rotates into view.
         late = excess;
@@ -456,6 +472,11 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
         if view >= SUN_VIEWS && pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
         return;
+    }
+    // Only an isolated failure can change caster detail. Successful pages
+    // stay cached at the chosen detail until their usual invalidation.
+    if view < SUN_VIEWS && budget == 1u {
+        atomicStore(&masks[M_RETRY + view], atomicLoad(&state[S_RETRY + id.x]) & ~LOST_PAIR);
     }
     let how = way_to_draw(slot, page);
     orders[O_DRAWN + atomicAdd(&state[S_DRAWN], 1u)] = id.x | (how.x << 12u);

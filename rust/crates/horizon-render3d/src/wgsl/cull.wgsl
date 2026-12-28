@@ -200,10 +200,10 @@ fn take_nodes(kind: u32, counter: u32) {
     if count != 0u { atomicMax(&next_args[counter].x, (min(places[kind] + count, QUEUE_CAP) + 7u) / 8u); }
 }
 fn put_node(region: u32, at: u32, item: GpuWorkItem) {
-    if at < QUEUE_CAP { work_queue[region * QUEUE_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_NODES); }
+    if at < QUEUE_CAP { work_queue[region * QUEUE_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_NODES | lost_aim()); }
 }
 fn put_cluster(pass_index: u32, at: u32, item: GpuWorkItem) {
-    if at < CLUSTER_CAP { cluster_queue[pass_index * CLUSTER_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_CLUSTERS); }
+    if at < CLUSTER_CAP { cluster_queue[pass_index * CLUSTER_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_CLUSTERS | lost_aim()); }
 }
 
 const DROP = 0xffffffffu;
@@ -676,7 +676,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     if kind == DROP { return; }
     if kind == CLUSTER_LATER { put_cluster(1u, places[kind] + place, item); return; }
     let visible = places[VISIBLE] + shown;
-    if visible >= VISIBLE_CAP { atomicOr(&counters[C_OVERFLOW], OVERFLOW_VISIBLE); return; }
+    if visible >= VISIBLE_CAP { atomicOr(&counters[C_OVERFLOW], OVERFLOW_VISIBLE | lost_aim()); return; }
     var at = places[kind] + place;
     if crowded {
         at = atomicAdd(&counters[C_RASTER + kind], 1u);

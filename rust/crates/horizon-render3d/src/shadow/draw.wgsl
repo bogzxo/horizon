@@ -299,6 +299,8 @@ fn cs_triangles(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     place += kept_from[kind];
     if place < LIST_TRIANGLES {
         pairs[triangles_from(kind * 2u + masked) + select(place, LIST_TRIANGLES - 1u - place, under)] = (pair << 7u) | local;
+    } else {
+        lost_pair((pairs[FAR_PAIRS + pair] & ~PAIR_UNDER) >> PAIR_SLOT);
     }
 }
 /// 0 for a triangle that can be drawn whole, 1 for one to be cut, NONE for one that doesn't touch the page.
