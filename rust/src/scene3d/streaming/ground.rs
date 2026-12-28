@@ -136,12 +136,12 @@ impl Land {
         }
         // The same fault breaks the lower flanks into shelves. A gradual
         // tread and a short riser meet with matching slopes at each join.
-        let flank = smooth(0.42, 0.53, grade) * smooth(0.26, 0.36, r);
+        let flank = smooth(0.45, 0.64, grade) * smooth(0.26, 0.36, r);
         if flank > 0.0 {
             let seam = noise(Vec2::new(flow, fold.y * 0.21), 23.0, s ^ 448) - 0.5;
             let bed_level = (elevation + 28.0 * (bed - 0.5) + 8.0 * cut + 4.0 * seam) / 15.0;
             let layer = bed_level - bed_level.floor();
-            let shelf = 9.7 * (smooth(0.39, 0.67, layer) - layer);
+            let shelf = 8.1 * (smooth(0.39, 0.67, layer) - layer);
             let groove = 1.0 - smooth(0.0, 0.18, (seam + 0.29 * cut).abs());
             mountain.rise += flank * (shelf - groove * (3.0 + 4.6 * hollow));
             mountain.runoff = mountain.runoff.max(flank * groove);
