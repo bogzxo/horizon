@@ -9,7 +9,7 @@ struct SkyInputs {                    // 80 bytes
     sun_color: vec3<f32>, intensity: f32,
     sin_radius: f32, sky_r: f32, sky_g: f32, sky_b: f32,   // the share of the sky's light that is left, by colour
     sun_share: vec3<f32>, closed: f32,                     // the same of the sun's own light, and how closed clouds have the sky
-    landscape: u32, pad0: u32, pad1: u32, pad2: u32,
+    landscape: u32, daylight: u32, pad1: u32, pad2: u32,
 }
 fn sky_share() -> vec3<f32> { return vec3<f32>(inputs.sky_r, inputs.sky_g, inputs.sky_b); }
 @group(0) @binding(0) var<uniform> inputs: SkyInputs;
@@ -262,7 +262,17 @@ fn cs_sky_light(@builtin(local_invocation_index) id: u32) {
     if id != 0u { return; }
 
     let above = outer();
-    let sun = above * sun_through(inputs.altitude, inputs.to_sun.y);
+    let path = sun_through(inputs.altitude, inputs.to_sun.y);
+    var sun = above * path;
+    if inputs.daylight != 0u && inputs.to_sun.y > 0.15 {
+        // A daylight white point for the direct beam. Remove most of the
+        // tint of the solar spectrum and its path through the air, keeping
+        // the illuminance and any colour the author gave the light. The
+        // cool diffuse sky supplies the rest. Leave sunrise and sunset warm.
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let white = inputs.sun_color * (dot(sun, luma) / max(dot(inputs.sun_color, luma), 1.0e-6));
+        sun = mix(sun, white, 0.91 * smoothstep(0.15, 0.57, inputs.to_sun.y));
+    }
     // The ground goes with the sky, as in the light of the probes, where both are one part.
     let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0) * sky_share() * (1.0 - closed())) * GROUND_ALBEDO / PI;
     // The squares of the basis functions' factors, times pi, 2 pi / 3 and pi / 4 for the cosine.
