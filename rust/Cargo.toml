@@ -98,6 +98,10 @@ opt-level = 2
 [profile.dev.package.parry3d]
 opt-level = 2
 
+# What stands between them and the world. Four of its tests go through minutes of a game and took 21 to 38 s each. Its checks stay on.
+[profile.dev.package.horizon-physics3d]
+opt-level = 2
+
 # Three tests that cut blocks out of each other and into pieces ran for more than a minute on a busy PC. Their checks stay on.
 [profile.dev.package.horizon-blockout3d]
 opt-level = 2
