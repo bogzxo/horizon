@@ -101,19 +101,42 @@ fn moved(s: Surface, by: vec3<f32>) -> Surface {
     return other;
 }
 
-// Average the footprint over its two axes. The longer axis alone would
-// erase all of the strands on a slope seen at a grazing angle.
+// A short ripple across each tuft, turning with its leading shoot.
+// Four overlapping circular windows hide the cell edges. Normalize
+// their squared weights so even the contrast is free of the grid.
+fn tuft_grain(place: vec2<f32>) -> vec3<f32> {
+    let p = 3.0 * place - 0.5;
+    let base = vec2<i32>(floor(p));
+    var total = vec3<f32>(0.0);
+    var power = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let cell = base + vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let r = p - vec2<f32>(cell);
+        let circle = max(0.0, 1.0 - 1.5 * dot(r, r));
+        let weight = circle * circle;
+        let seed = tuft_seed(cell);
+        let turn = 6.2831853 * seed.y;
+        let across = vec2<f32>(-sin(turn), cos(turn));
+        let phase = dot(r, across) * (10.0 + 8.0 * seed.x) + 6.2831853 * seed.z;
+        total += weight * vec3<f32>(0.34 * sin(phase), 0.92 * cos(phase) * across);
+        power += weight * weight;
+    }
+    return total * inverseSqrt(max(power, 0.001));
+}
+
+// The short, irregular edges of a stand remain visible between blades.
+// When the camera rises, fade the strands before they become subpixel.
 fn meadow_grain(place: vec2<f32>, pixel: f32, wind: vec2<f32>) -> vec3<f32> {
-    let level = log2(max(0.075, 1.6 * pixel));
+    let level = log2(clamp(1.45 * pixel, 0.018, 0.21));
     let scale = exp2(floor(level));
-    let along = aslant(place - wind) * vec2<f32>(1.0, 0.42);
-    // As the footprint grows, the coarser sample becomes the finer one
-    // exactly. No per-frame random numbers enter the antialiasing.
-    let small = patch_relief(along / scale);
-    let large = patch_relief(along / (2.0 * scale));
-    let tuft = mix(small, large, smoothstep(0.0, 1.0, fract(level)));
-    let slope = vec2<f32>(0.8 * tuft.y - 0.252 * tuft.z, 0.6 * tuft.y + 0.336 * tuft.z);
-    return vec3<f32>(tuft.x, slope) * (1.0 - smoothstep(1.4, 4.0, pixel));
+    let p = place - 0.16 * wind;
+    let small = patch_relief(p / scale);
+    let large = patch_relief(p / (2.0 * scale));
+    let fine = mix(small, large, smoothstep(0.0, 1.0, fract(level)));
+    let strands = 1.0 - smoothstep(0.031, 0.098, pixel);
+    var blades = vec3<f32>(0.0);
+    if strands > 0.0 { blades = tuft_grain(p); }
+    return mix(fine, blades, 0.42 * strands) * (1.0 - smoothstep(0.18, 0.54, pixel));
 }
 
 @compute @workgroup_size(8, 8)
@@ -242,43 +265,79 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let coarse_tuft = patch_relief(place * vec2<f32>(0.72, 0.46)) * (1.0 - smoothstep(0.32, 1.1, covers));
         let wave = carried(place, 0u, 0.45, 0.0, false).xz * (1.0 - smoothstep(2.0, 7.5, covers));
         let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
-        let grain = meadow_grain(place, pixel, wave * (0.48 + 0.33 * stand.x));
+        let grain = meadow_grain(place, pixel, wave);
         let mass = 0.67 * stand;
         let shape = coarse_tuft + vec3<f32>(mass.x, 0.8 * mass.y - 0.6 * mass.z, 0.6 * mass.y + 0.8 * mass.z);
         let gap = smoothstep(0.02, 0.41, -grain.x - 0.16 * shape.x);
-        let slope = shape.yz * 0.21 + grain.yz * 0.46 - wave * (0.78 + 0.46 * shape.x);
+        let slope = shape.yz * 0.21 + grain.yz * 0.46 - wave * (0.15 + 0.08 * shape.x);
         let value = 0.39 * shape.x + 0.86 * grain.x - 0.24 * gap;
         // Looking through the blades we see shaded roots and dead stems.
         // As the tufts thin out, the ground takes on the light of their tips.
-        let close = resolved_grass(length(s.position), abs(dot(s.normal, s.to_eye)));
+        let remaining = meadow_roots(length(s.position));
         let height = clamp(0.94 + 0.31 * stand.x, 0.78, 1.1);
-        let roots = close * (1.0 - exp(-1.48 * density * height));
-        let under = mix(stand_mean(density), vec3<f32>(0.18, 0.16, 0.12), roots);
+        // Shade needs overlapping shoots. As roots disappear, the gaps
+        // open up and a smaller fraction of what remains lies in shadow.
+        let overlap = remaining * sqrt(remaining);
+        let shade = overlap * (1.0 - exp(-2.65 * density * height));
+        let roots = remaining * shade;
+        let under = mix(stand_mean(density), vec3<f32>(0.106, 0.092, 0.076), roots);
         g.color *= mix(vec3<f32>(1.0), patches * under * max(0.21, 1.0 + density * value), meadow);
         g.occlusion *= 1.0 - meadow * (0.37 * density * gap + 0.29 * roots);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
     if terrain && stone > 0.01 {
-        // Tilt the beds into the hill and interrupt them with cross joints.
-        // Both scales use world metres, so they continue across changes of LOD.
+        // Two oblique fracture planes meet in broken facets. Project both
+        // through the hill so that even a vertical wall has detail. Keep
+        // their spacing in metres as the height grid changes resolution.
         let p = s.position + view.camera_pos;
-        let strike = vec3<f32>(0.8, 0.0, 0.6);
-        let dip = vec3<f32>(-0.17, 1.0, 0.09);
-        let across = vec3<f32>(-0.6, 0.0, 0.8);
-        let warp = hills(aslant(p.xz) / 39.0) - 0.5;
-        let beds = patch_relief(vec2<f32>(dot(p, strike) / 18.0, (dot(p, dip) + 7.0 * warp) / 4.5));
-        let joints = patch_relief(vec2<f32>(dot(p, across) / 2.6, dot(p, dip) / 9.0) + 1.7 * warp);
-        let broad = 1.0 - smoothstep(1.4, 6.0, covers);
-        let narrow = 1.0 - smoothstep(0.65, 2.5, covers);
-        let ledge = broad * (0.25 * beds.y * strike + beds.z * dip);
-        let chips = narrow * (joints.y * across + 0.29 * joints.z * dip);
-        let slope = 0.36 * ledge + 0.21 * chips;
+        let a = vec3<f32>(0.79, 0.37, 0.49);
+        let b = vec3<f32>(-0.57, 0.08, 0.82);
+        let c = cross(b, a);
+        let q = vec3<f32>(dot(a, p), dot(b, p), dot(c, p));
+        let weather = patch_relief((q.xy + q.z * vec2<f32>(0.31, -0.27)) / 38.0);
+        let bent = q + vec3<f32>(5.6, -4.7, 3.3) * weather.x;
+        let face = patch_relief(bent.xz / vec2<f32>(10.7, 8.3));
+        let flank = patch_relief((bent.yz + vec2<f32>(1.6, -2.3) * face.x) / vec2<f32>(6.1, 5.7));
+        let broad = 1.0 - smoothstep(2.1, 8.0, covers);
+        let fine = 1.0 - smoothstep(0.32, 1.8, covers);
+        let joint = face.x - flank.x;
+        let edge = 1.0 - smoothstep(0.0, 0.064 + 0.09 * covers, abs(joint));
+        let side = smoothstep(-0.07, 0.07, joint);
+        let planes = mix(b * flank.y + c * flank.z, a * face.y + c * face.z, side);
+        let apron = smoothstep(0.68, 0.91, s.normal.y);
+        let chips = patch_relief((q.xy + q.z * vec2<f32>(-0.74, 0.41)) / mix(1.75, 0.48, apron));
+        let chip = fine * (1.0 - apron * smoothstep(0.12, 0.55, covers));
+        let slope = 0.41 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z);
         normal -= stone * (slope - s.normal * dot(slope, s.normal));
-        let relief = 0.52 * broad * beds.x + 0.34 * narrow * joints.x;
-        let mineral = vec3<f32>(0.9, 0.94, 0.99) + warp * vec3<f32>(0.22, 0.14, 0.06);
+        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.19 * edge) + 0.32 * chip * chips.x;
+        let mineral = vec3<f32>(0.94, 0.96, 0.99) + weather.x * vec3<f32>(0.32, 0.2, 0.11);
         g.color *= mix(vec3<f32>(1.0), mineral * (1.0 + relief), stone);
         g.occlusion *= 1.0 + stone * min(relief, 0.0);
+    }
+    // Signed metres above the water follow the same triangles as the bed.
+    // The shelf of an inside bend therefore exposes more gravel than a cut bank.
+    if terrain && s.bank_height < 1.1 {
+        let height = s.bank_height;
+        let spread = min(0.36, 0.26 * covers);
+        let bars = hills(aslant(place) * 0.105);
+        let exposed = 1.0 - smoothstep(0.20 - spread, 0.42 + 0.32 * bars + spread, height);
+        let wet = 1.0 - smoothstep(0.015 - spread, 0.14 + 0.13 * bars + spread, height);
+        let bed = 1.0 - smoothstep(-1.5, -0.15, height);
+        let gravel = exposed * (1.0 - bed) * smoothstep(0.26, 0.63, bars) * smoothstep(0.63, 0.95, s.normal.y);
+        if gravel > TRACE {
+            let stones = patch_relief(aslant(place) / vec2<f32>(0.16, 0.105));
+            let detail = 1.0 - smoothstep(0.035, 0.16, covers);
+            let stone_height = detail * stones.x;
+            let color = vec3<f32>(0.17, 0.14, 0.105) * (1.0 + 0.68 * stone_height);
+            g.color = mix(g.color, color, gravel * 0.69);
+            let tilt = vec3<f32>(0.8 * stones.y - 0.6 * stones.z, 0.0, 0.6 * stones.y + 0.8 * stones.z);
+            normal -= tilt * (0.23 * gravel * detail);
+            g.occlusion *= 1.0 + 0.35 * gravel * min(0.0, stone_height);
+        }
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.48, 0.43, 0.39), wet);
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.31, 0.39, 0.45), bed);
+        g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
     }
     g.normal = normalize(normal);
     if terrain {

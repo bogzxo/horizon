@@ -189,6 +189,7 @@ struct Surface {
     color: vec4<f32>,                 // vertex colour times the instance's tint
     material_slot: u32, instance: u32, cluster: u32,
     stand: f32,                      // local stand density on streamed terrain
+    bank_height: f32,                // metres above the channel bed's waterline
 }
 /// The direction in which the camera looks at a point.
 fn sight(at: vec3<f32>) -> vec3<f32> {
@@ -239,7 +240,9 @@ fn surface_of(h: Hit) -> Surface {
     let tag = instances[h.instance].user;
     if ((tag & 0xfffffffeu) == 2048u || (tag & 0xffff0800u) == 0x53540800u) &&
         (instances[h.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
-        s.stand = (uvs * l.value).x;
+        let habitat = uvs * l.value;
+        s.stand = habitat.x;
+        s.bank_height = habitat.y;
         uvs = mat3x2<f32>(h.world[0].xz, h.world[1].xz, h.world[2].xz);
         s.uv = view.camera_pos.xz;
     }

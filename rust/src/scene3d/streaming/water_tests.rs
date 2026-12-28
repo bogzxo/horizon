@@ -61,6 +61,18 @@ fn inside_bends_have_a_shallow_shelf_and_both_banks_return_to_the_hillside() {
 }
 
 #[test]
+fn the_wet_edge_follows_the_carved_bed_only_on_the_shelf() {
+    for deposit in [0.0, 0.5, 1.0] {
+        for distance in [-23.0, -1.0, 0.0, 1.0, 9.0, 18.0, f32::INFINITY] {
+            let bank = Bank { distance, level: -75.0, depth: 15.0, deposit, ripple: 0.0 };
+            let height = bank.carve(-95.0);
+            let expected = if distance <= 9.0 { height - bank.level } else { 8.0 };
+            assert_eq!(bank.bank_height(height), expected);
+        }
+    }
+}
+
+#[test]
 fn a_mouth_rounds_only_where_the_surfaces_meet() {
     let bank = Bank { distance: 0.0, level: 4.0, depth: 4.0, deposit: 0.0, ripple: 0.0 };
     let lake = Bank { depth: 15.0, deposit: 1.0, ..bank };
@@ -71,6 +83,35 @@ fn a_mouth_rounds_only_where_the_surfaces_meet() {
     assert_eq!(bank.inlet(Bank { distance: 17.0, ..lake }).distance, 0.0);
     let hillside = |ripple| Bank { distance: 45.0 - ripple, ripple, ..bank }.carve(95.0);
     assert_eq!(hillside(-3.0), hillside(3.0));
+}
+
+#[test]
+fn all_sixty_four_surfaces_survive_a_change_of_cell_level() {
+    let mut network = Network::default();
+    for z in 0..8 {
+        for x in 0..8 {
+            network.add(Water {
+                position: Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * CELL,
+                size: Vec3::splat(24.0),
+                is_disc: true,
+                ..Water::default()
+            });
+        }
+    }
+    let parent = Node { x: 0, z: 0, level: 3 };
+    assert_eq!(network.mask(parent), u64::MAX);
+    assert_eq!(network.cells(parent).len(), 64);
+    let mut union = 0;
+    for child in parent.children() {
+        let mask = network.mask(child);
+        assert_eq!(mask.count_ones(), 16);
+        union |= mask;
+    }
+    assert_eq!(union, network.mask(parent));
+    assert_eq!(network.mask(Node { x: 7, z: 7, level: 0 }), 1 << 63);
+    // The last cell beyond the lake still receives valley slopes but has no water draw.
+    assert!(network.nearby.contains_key(&(8, 7)));
+    assert_eq!(network.mask(Node { x: 8, z: 7, level: 0 }), 0);
 }
 
 #[test]

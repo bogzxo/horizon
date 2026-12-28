@@ -78,15 +78,6 @@ const BENDS = vec2<f32>(4.0, 20.0);
 const EARTH_STEP = 4.0;
 const GIVES_UNLESS_GREY = 1.0; const GIVES_ALWAYS = 2.0;
 
-fn mixed(v: vec3<u32>) -> vec3<u32> {     // pcg3d, Jarzynski and Olano 2020
-    var a = v * 1664525u + 1013904223u;
-    a.x += a.y * a.z; a.y += a.z * a.x; a.z += a.x * a.y;
-    a ^= a >> vec3<u32>(16u);
-    a.x += a.y * a.z; a.y += a.z * a.x; a.z += a.x * a.y;
-    return a;
-}
-fn chances(v: vec3<u32>) -> vec3<f32> { return vec3<f32>(mixed(v) >> vec3<u32>(8u)) / 16777216.0; }
-
 struct Ground { height: f32, density: f32, tall: f32, stand: f32, normal: vec3<f32> }
 fn sample_at(at: vec2<i32>) -> vec4<f32> {
     let p = vec2<u32>(clamp(at, vec2<i32>(0), vec2<i32>(field.size) - 1));
@@ -530,7 +521,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     }
     it.kind = BLADE;
     // Clumps of a third of a metre have a height and a way to lean of their own, or a meadow looks mown.
-    let clump = chances(vec3<u32>(vec2<u32>(vec2<i32>(floor(root * 3.0))), 77u));
+    let clump = tuft_seed(vec2<i32>(floor(root * 3.0)));
     it.high = field.blade_height * (0.55 + 0.5 * b.x + 0.45 * clump.x) * alive * mix(0.5, 1.0, ground_here.density) * ground_here.tall;
     // Fine shoots grow between older clumps and a few long dry stems
     // protrude above the stand. The choice is fixed to each root.
@@ -543,7 +534,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         it.kind = SEED_HEAD;
         it.high *= 1.28 + 0.47 * clump.z;
     }
-    it.turn = b.y + clump.y * 0.6;
+    it.turn = select(b.y + clump.y * 0.6, clump.y + 0.19 * (b.y - 0.5), streamed);
     it.long = it.high * (0.2 + 0.6 * b.z * clump.z);
     if it.kind == SEED_HEAD { it.long *= 0.38; }
     // Those that stay cover for the ones that have gone, and none is thinner than about a pixel.

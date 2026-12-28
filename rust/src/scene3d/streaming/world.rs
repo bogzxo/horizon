@@ -16,6 +16,8 @@ pub struct Site {
     pub water: Option<f32>,
     /// Signed distance to the nearest shore in metres, positive on land.
     pub bank: f32,
+    /// Metres above the water surface on the carved shelf, eight on dry uplands.
+    pub bank_height: f32,
     pub trees: f32,
     pub bushes: f32,
     /// Moisture and light available to tall grass and shrubs on dry ground.
@@ -59,8 +61,10 @@ impl World {
         let bushes = ((shore.distance - 1.2) / 2.0).clamp(0.0, 1.0)
             * understory
             * (0.024 + 0.95 * wet + 0.88 * edge + 0.63 * thicket * thicket).min(1.0);
+        let height = shore.carve(hillside.height());
         Site {
-            height: shore.carve(hillside.height()),
+            height,
+            bank_height: shore.bank_height(height),
             slope,
             wetness,
             water: (shore.distance <= 0.0).then_some(shore.level),

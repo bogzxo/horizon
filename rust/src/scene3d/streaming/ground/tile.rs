@@ -1,5 +1,5 @@
 use super::super::{Detail, Node, Site, World, plants::noise};
-use super::{mesh::grid, smooth};
+use super::smooth;
 use crate::physics3d::ShapeKey;
 use crate::render3d::{
     grass::GrassField,
@@ -21,6 +21,7 @@ pub struct Tile {
     paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
     normals: Vec<Vec3>,
+    bank_height: Vec<f32>,
 }
 
 impl PartialEq for Tile {
@@ -32,13 +33,34 @@ impl PartialEq for Tile {
             && self.paint == other.paint
             && self.habitat == other.habitat
             && self.normals == other.normals
+            && self.bank_height == other.bank_height
             && self.grass.as_ref().map(|g| &g.samples) == other.grass.as_ref().map(|g| &g.samples)
     }
 }
 
-fn material(p: Vec2, site: Site, seed: u32) -> [u8; 4] {
+fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
+    let grade = site.slope.length();
+    let exposure = smooth(-65.0, 230.0, site.height);
+    let fracture = noise(p, 76.0, world.seed ^ 0x2019);
+    let weathered = 0.27 * (stone - 0.5) + 0.23 * (fracture - 0.5) + 0.12 * (exposure - 0.5);
+    let face = smooth(0.48, 0.85, grade + weathered);
+    // Loose stone accumulates below a ledge. Look uphill in world metres,
+    // including across tile boundaries, irrespective of the current grid.
+    if !(0.17..0.77).contains(&grade) || site.bank < 3.0 || stone < 0.18 {
+        return face;
+    }
+    let run = 11.0 + 14.0 * fracture;
+    let rise = world.height(p + site.slope * (run / grade)) - site.height;
+    let ledge = smooth(0.09, 0.43, rise / run - grade);
+    let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
+    let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.54 + 0.33 * exposure);
+    face + (1.0 - face) * scree
+}
+
+fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
+    let seed = world.seed;
     let stone = noise(p, 21.0, seed ^ 0x2001);
-    let rock = smooth(0.43, 0.83, site.slope.length() + (stone - 0.5) * 0.37);
+    let rock = rock_share(p, site, stone, world);
     let shore = 1.0 - smooth(0.0, 2.2 + stone * 2.8, site.bank);
     // Narrow worn strips split and fade on the flatter parts of open slopes.
     let trail = (noise(p, 38.0, seed ^ 0x20a7) + 0.09 * (stone - 0.5) - 0.5).abs();
@@ -74,13 +96,13 @@ fn stand_at(habitat: &[Vec2], stride: usize, x: usize, z: usize) -> u32 {
 }
 
 impl Tile {
-    /// A shore has 16 intervals per side even when its node covers several cells.
+    /// Large shore nodes retain extra intervals to resolve the waterline.
     pub fn shore(key: Node, template: usize, world: &World) -> Self {
         Self::new(key, Detail::Canopy, template, world)
     }
 
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
-        let part = grid(key, detail, |p| world.height(p));
+        let part = super::mesh::streamed_grid(key, detail, world);
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
@@ -116,17 +138,19 @@ impl Tile {
         });
         let mut samples = if grass.is_some() { vec![0; n * n + (n * n).div_ceil(32)] } else { vec![] };
         let mut normals = Vec::with_capacity(n * n);
+        let mut bank_height = Vec::with_capacity(n * n);
         for z in 0..n {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
                 let site = world.sample(p);
+                bank_height.push(site.bank_height);
                 if x % stride == 0 && z % stride == 0 {
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
                 // A coarse triangle spans several gullies. The normal and rock
                 // mask both come from the fine carved slope at its corners.
                 normals.push(Vec3::new(-site.slope.x, 1.0, -site.slope.y).normalize());
-                let color = material(p, site, world.seed);
+                let color = material(p, site, world);
                 paint.push(color);
                 if let Some(field) = &grass {
                     let growth = f32::from(color[3]) / 255.0;
@@ -156,6 +180,8 @@ impl Tile {
                     let a = normals[az * n + ax];
                     let b = normals[bz * n + bx];
                     normals[z * n + x] = a.lerp(b, t).normalize();
+                    let (low, high) = (bank_height[az * n + ax], bank_height[bz * n + bx]);
+                    bank_height[z * n + x] = low + (high - low) * t;
                     let (a, b) = (paint[az * n + ax], paint[bz * n + bx]);
                     let blend = |a: u8, b: u8| ((a as usize * (stride - offset) + b as usize * offset) / stride) as u8;
                     let i = z * n + x;
@@ -174,7 +200,7 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, detail, key, part, grass, shape, paint, habitat, normals }
+        Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
     }
 
     /// Tree density and biome, sampled at 17 by 17 points on every level.
@@ -206,7 +232,8 @@ impl Tile {
         for (uv, p) in mesh.uvs.iter_mut().zip(&mesh.positions) {
             let at = ((Vec2::new(p.x, p.z) - self.key.min()) / self.part.cell()).as_uvec2();
             let trees = stand_at(&self.habitat, stride, at.x as usize, at.y as usize);
-            *uv = Vec2::new(trees as f32 / 15.0, 0.0);
+            let index = at.y as usize * (stride * 16 + 1) + at.x as usize;
+            *uv = Vec2::new(trees as f32 / 15.0, self.bank_height[index]);
         }
         let options = CookOptions { finest_only: true, sdf_resolution: 0, ..Default::default() };
         nanite::cook(&mesh, &options, &SerialJobs).map(Arc::new)

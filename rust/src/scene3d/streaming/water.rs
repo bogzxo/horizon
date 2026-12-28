@@ -55,6 +55,13 @@ impl Bank {
         }
     }
 
+    // The dry shoulder can fall below the river again where it rejoins
+    // another valley. Stop the wet band before that transition.
+    pub fn bank_height(self, height: f32) -> f32 {
+        let above = (height - self.level).clamp(-16.0, 8.0);
+        above + (8.0 - above) * smooth((self.distance - 9.0) / 9.0)
+    }
+
     pub fn carve(self, relief: f32) -> f32 {
         let d = self.distance;
         if d >= VALLEY {
@@ -78,6 +85,9 @@ impl Bank {
 #[derive(Default)]
 pub(super) struct Network {
     water: Vec<Arc<Water>>,
+    // Surface ownership excludes the wider slope sampling margin. Each bit
+    // identifies a basin or tributary, shared by every cell it crosses.
+    surfaces: HashMap<(i32, i32), u64>,
     // Each cell stores only the sections within reach of its banks.
     nearby: HashMap<(i32, i32), Vec<(usize, usize)>>,
 }
@@ -205,6 +215,7 @@ impl Network {
 
     fn add(&mut self, water: Water) {
         let id = self.water.len();
+        let bit = 1u64.checked_shl(id as u32).expect("drainage exceeded the surface budget");
         let mut record = |a: Vec2, b: Vec2, r: f32, i: usize| {
             let margin = Vec2::splat(r + VALLEY + 2.0);
             let lo = ((a.min(b) - margin) / CELL).floor().as_ivec2();
@@ -212,6 +223,14 @@ impl Network {
             for z in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
                     self.nearby.entry((x, z)).or_default().push((id, i));
+                    let min = Vec2::new(x as f32, z as f32) * CELL;
+                    let max = min + Vec2::splat(CELL);
+                    // A section ends on the cell boundary. Its expanded
+                    // bounds also include the strip across that boundary.
+                    let gap = (min - a.max(b)).max(a.min(b) - max).max(Vec2::ZERO);
+                    if gap.length_squared() <= r * r {
+                        *self.surfaces.entry((x, z)).or_default() |= bit;
+                    }
                 }
             }
         };
@@ -225,21 +244,24 @@ impl Network {
         self.water.push(Arc::new(water));
     }
 
-    pub fn cells(&self, key: Node) -> Vec<Arc<Water>> {
-        let mut found = Vec::new();
+    pub fn mask(&self, key: Node) -> u64 {
+        let mut bits = 0;
         for z in key.z..key.z + (1 << key.level) {
             for x in key.x..key.x + (1 << key.level) {
-                if let Some(entries) = self.nearby.get(&(x, z)) {
-                    for &(id, _) in entries {
-                        if !found.contains(&id) {
-                            found.push(id);
-                        }
-                    }
-                }
+                bits |= self.surfaces.get(&(x, z)).copied().unwrap_or_default();
             }
         }
-        found.sort_unstable();
-        found.into_iter().map(|i| self.water[i].clone()).collect()
+        bits
+    }
+
+    pub fn cells(&self, key: Node) -> Vec<Arc<Water>> {
+        let mut bits = self.mask(key);
+        let mut found = Vec::with_capacity(bits.count_ones() as usize);
+        while bits != 0 {
+            found.push(self.water[bits.trailing_zeros() as usize].clone());
+            bits &= bits - 1;
+        }
+        found
     }
 
     pub fn bank(&self, p: Vec2, seed: u32) -> Bank {
