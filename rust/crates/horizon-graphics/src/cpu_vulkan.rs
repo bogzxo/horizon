@@ -1,27 +1,39 @@
 //! Keeps Mesa's Vulkan driver for the CPU, lavapipe, from ending the program. It is what a Linux computer without a Vulkan
 //! driver of its card draws with.
 //!
-//! lavapipe makes machine code with LLVM, for vectors as wide as the processor has them. With 256 bits, LLVM ends the whole
-//! program at the first 3D scene with "LLVM ERROR: Cannot emit physreg copy instruction". That was seen with Mesa 26.3.3 and
-//! LLVM 23.1.7. With 128 bits the same scene is drawn. Only Mesa's renderers for the CPU read the variable, so a graphics card
-//! draws as before.
+//! lavapipe makes machine code with LLVM. In a 3D scene, that code or LLVM itself ends the whole program with some versions:
+//!
+//! | Mesa | LLVM | Vectors | Optimizer | Result |
+//! | --- | --- | --- | --- | --- |
+//! | 26.3.3 | 23.1.7 | 256 bits | on | "LLVM ERROR: Cannot emit physreg copy instruction" |
+//! | 26.3.3 | 23.1.7 | 128 bits | on | drawn |
+//! | 25.2.8, of Ubuntu 24.04 | 20.1.2 | 256 bits | on | the same error, or a segmentation fault without mesh shaders |
+//! | 25.2.8, of Ubuntu 24.04 | 20.1.2 | 256 bits | off | segmentation fault |
+//! | 25.2.8, of Ubuntu 24.04 | 20.1.2 | 128 bits | on | segmentation fault, whatever the renderer does without |
+//! | 25.2.8, of Ubuntu 24.04 | 20.1.2 | 128 bits | off | drawn |
+//!
+//! So both are set, before Mesa is loaded and its version could be known. Only Mesa's renderers for the CPU read the variables, so
+//! a graphics card draws as before. With mesh shaders the 25.2.8 leaves out the ground, see [`Caps3D::that_work_on`].
+//!
+//! [`Caps3D::that_work_on`]: crate::Caps3D::that_work_on
 #![allow(unsafe_code)]
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
-const SETTING: &str = "LP_NATIVE_VECTOR_WIDTH";
+/// The width of the vectors in bits, and what LLVM leaves out.
+const SETTINGS: [(&str, &str); 2] = [("LP_NATIVE_VECTOR_WIDTH", "128"), ("GALLIVM_PERF", "nopt")];
 
-/// The width to set, or `None` where the user has set one.
-fn width(set: Option<OsString>) -> Option<&'static OsStr> {
-    set.is_none().then_some(OsStr::new("128"))
+/// Those to set. One that the user has set stays.
+fn missing(set: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = (&'static str, &'static str)> {
+    SETTINGS.into_iter().filter(move |(name, _)| set(name).is_none())
 }
 
 /// To be called first of all in `main`, before there is a second thread. What the program starts gets the setting too.
 pub fn limit_vector_width() {
-    if let Some(width) = width(std::env::var_os(SETTING)) {
+    for (name, value) in missing(|name| std::env::var_os(name)) {
         // SAFETY: Nobody else reads or changes the environment meanwhile, since this is the first line of `main` and there is no
         // other thread. `the_programs_call_it_first` checks that for the programs of the engine.
-        unsafe { std::env::set_var(SETTING, width) };
+        unsafe { std::env::set_var(name, value) };
     }
 }
 
@@ -30,11 +42,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vectors_have_128_bits_unless_the_user_says_otherwise() {
-        assert_eq!(width(None), Some(OsStr::new("128")));
-        for own in ["256", "128", ""] {
-            assert_eq!(width(Some(own.into())), None, "{own:?}");
-        }
+    fn what_the_user_has_set_stays() {
+        let names = |own: &str| missing(|name| (name == own).then(OsString::new)).map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(""), ["LP_NATIVE_VECTOR_WIDTH", "GALLIVM_PERF"]);
+        assert_eq!(names("LP_NATIVE_VECTOR_WIDTH"), ["GALLIVM_PERF"]);
+        assert_eq!(names("GALLIVM_PERF"), ["LP_NATIVE_VECTOR_WIDTH"]);
     }
 
     #[test]
