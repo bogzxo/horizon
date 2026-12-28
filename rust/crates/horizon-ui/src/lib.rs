@@ -39,6 +39,7 @@ pub mod dialogs;
 pub mod display;
 pub mod dock_widget;
 pub mod editor;
+pub mod floating_card;
 pub mod floating_window;
 pub mod layout_script;
 pub mod lists;
@@ -74,11 +75,13 @@ pub mod settings;
 pub mod shortcuts;
 pub mod skin;
 pub mod snippets;
+pub mod steps_card;
 pub mod time_graph;
 pub mod tooling;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};
+pub use floating_card::FloatingCard;
 pub use floating_window::{FloatingWindow, FooterButton, WindowSize, WindowStack};
 pub use look::Variant;
 pub use diff_view::{
@@ -91,6 +94,7 @@ pub use motion::{
 };
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
 pub use empty_state::EmptyState;
+pub use steps_card::{Step, StepsCard};
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
 pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};
 pub use theme::{Elevation, QuietChrome, Theme};
