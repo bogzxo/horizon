@@ -13,7 +13,7 @@ use horizon_input::{Key, Modifiers};
 
 use super::{BLINK, CommandBlock, EventCtx, LinkSpan, TerminalPalette, TerminalWidget};
 use crate::look::{Icon, height, icon, line, parts, space, text, width};
-use crate::theme::{Theme, Tone, towards};
+use crate::theme::{READABLE_CONTRAST, Theme, Tone, ensure_contrast, towards};
 
 /// Most completions the list shows at once.
 const VISIBLE_COMPLETION_ROWS: usize = 10;
@@ -530,9 +530,13 @@ impl TerminalWidget {
     /// stepped to. How many there are.
     pub fn find(&mut self, text: &str) -> usize {
         self.overlays.find_text = text.to_owned();
+        let had_one = self.overlays.find_at.is_some();
         self.run_find();
-        if let Some(last) = self.overlays.find_matches.len().checked_sub(1) {
-            self.step_find_to(last);
+        match self.overlays.find_matches.len().checked_sub(1) {
+            Some(last) => self.step_find_to(last),
+            // The match of the letters before is selected, and it isn't one any more.
+            None if had_one => self.clear_selection(),
+            None => {}
         }
         self.overlays.dirty = true;
         self.overlays.find_matches.len()
@@ -1562,7 +1566,7 @@ impl TerminalWidget {
             return;
         }
         let shown: String = text.chars().take(room).collect();
-        let dim = towards(palette.foreground, palette.background, 0.55);
+        let dim = ensure_contrast(towards(palette.foreground, palette.background, 0.55), palette.background, READABLE_CONTRAST);
         let at = Vec2::new(
             origin.x + column as f32 * cell.x,
             origin.y + row as f32 * cell.y,

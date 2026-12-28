@@ -1220,6 +1220,7 @@ fn apply_options_to_pane(pane: &mut TerminalWidget, options: &TerminalOptions) {
         smart_blocks: options.smart_blocks,
         shell_quoting: None,
     });
+    pane.set_line_spacing(options.line_spacing);
     pane.set_offers_agent(options.offers_agent);
     pane.set_allow_clipboard(options.allow_clipboard_write);
     pane.set_copy_on_select(options.copy_on_select);

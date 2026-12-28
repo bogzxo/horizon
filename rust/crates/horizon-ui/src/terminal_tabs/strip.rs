@@ -21,6 +21,9 @@ use crate::{Action, EventCtx, Paint, Widget};
 const DOUBLE_PRESS: f64 = 0.4;
 /// A command says that it runs once it has for this long, so that a short one doesn't change the words of its tab, in seconds.
 const RUNS_AFTER: f64 = 2.0;
+/// A tab that can't be told from another one takes the name of its command once that has run for this long, in seconds. Before that
+/// it would mostly have another name for a moment only.
+const NAMED_AFTER: f64 = 10.0;
 
 /// When the row of tabs is there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,6 +106,16 @@ fn id_of(id: TerminalTabId) -> String {
 
 fn tab_of(id: &str) -> Option<TerminalTabId> {
     id.parse().ok().map(TerminalTabId)
+}
+
+/// The program of a command and what it is told to do, `cargo run` of `cargo run --release`. `None` for a line that says less with its
+/// first words, such as one that begins with a path or a variable.
+fn first_words(command: &str) -> Option<String> {
+    let is_word = |word: &&str| word.len() <= 24 && word.chars().all(|ch| ch.is_alphanumeric() || "-_.:".contains(ch));
+    let mut words = command.split_whitespace();
+    let program = words.next().filter(is_word)?;
+    let told = words.next().filter(|word| is_word(word) && !word.starts_with('-'));
+    Some(told.map_or_else(|| program.to_owned(), |told| format!("{program} {told}")))
 }
 
 impl TerminalTabs {
@@ -210,12 +223,14 @@ impl TerminalTabs {
 
     /// Has the row say what the tabs are now.
     pub(super) fn sync_strip(&mut self) -> bool {
+        let names = self.names();
         let items: Vec<TabItem> = self
             .tabs
             .iter()
-            .map(|tab| {
+            .zip(names)
+            .map(|(tab, name)| {
                 let (tone, says) = self.standing_of(tab);
-                TabItem::new(id_of(tab.id), tab.title())
+                TabItem::new(id_of(tab.id), name)
                     .with_note(says)
                     .with_dot(Some(if tab.has_bell { Tone::Accent } else { tone }))
             })
@@ -236,6 +251,43 @@ impl TerminalTabs {
             self.strip.tools.set_tools(tools);
         }
         is_new || has_new_tools
+    }
+
+    /// What the row calls each tab. Shells are named after their folder, so several of one project would all be called the same.
+    /// Of those, one with a command that has been running for a while is called after that command, and the others get a number in
+    /// the order in which they were opened.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.tabs.iter().map(TerminalTab::title).collect();
+        let titles = names.clone();
+        for (at, title) in titles.iter().enumerate() {
+            let twins = || (0..titles.len()).filter(|other| titles[*other] == *title);
+            let tab = &self.tabs[at];
+            if twins().count() < 2 || tab.has_own_name() {
+                continue;
+            }
+            let runs = |tab: &TerminalTab| self.runs_for_a_while(tab);
+            if let Some(command) = runs(tab) {
+                names[at] = command;
+                continue;
+            }
+            let older = twins().filter(|other| self.tabs[*other].id.0 < tab.id.0 && runs(&self.tabs[*other]).is_none());
+            let place = older.count() + 1;
+            if place > 1 {
+                names[at] = format!("{title} {place}");
+            }
+        }
+        names
+    }
+
+    /// The first words of the command that a tab has been running for a while.
+    fn runs_for_a_while(&self, tab: &TerminalTab) -> Option<String> {
+        let pane = tab.active_pane()?;
+        let block = pane.newest_command()?;
+        let has_run = pane.block_duration(&block)?.as_secs_f64() >= NAMED_AFTER;
+        if pane.state_of(&block) != CommandState::Runs || !has_run {
+            return None;
+        }
+        first_words(&pane.command_of(&block))
     }
 
     /// Takes over what somebody did with the tabs of the row: another one in front, in another order, or closed.

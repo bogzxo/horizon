@@ -112,6 +112,8 @@ pub(super) struct Features {
     pub(super) smart: SmartBlockState,
     /// When each command began, as the host said the time then.
     pub(super) began: HashMap<BlockId, String>,
+    /// What those that ran tests came to.
+    pub(super) results: HashMap<BlockId, String>,
     pub(super) time: Option<HostTime>,
     /// When Enter was last pressed at a prompt.
     entered: Option<f64>,
@@ -150,6 +152,7 @@ impl Default for Features {
             smart_blocks: true,
             smart: SmartBlockState::new(),
             began: HashMap::new(),
+            results: HashMap::new(),
             time: None,
             entered: None,
             offers_agent: true,
@@ -563,6 +566,7 @@ impl TerminalWidget {
             if self.scrolled > 0 { scrollback } else { 0 },
         );
         if !force && self.features.key == Some(key) {
+            self.follow_what_runs();
             return;
         }
         self.features.key = Some(key);
@@ -589,12 +593,25 @@ impl TerminalWidget {
             .update_projection_by(&foldable, total, &id_of);
         self.features.smart.forget_before(trimmed as BlockId);
         self.features.began.retain(|id, _| *id >= trimmed);
+        self.features.results.retain(|id, _| *id >= trimmed);
         self.features.hidden = if self.features.smart_blocks {
             self.features.smart.hidden_ranges()
         } else {
             Vec::new()
         };
         self.features.blocks = blocks;
+    }
+
+    /// The command that runs goes down to the last row that it wrote. The shell says nothing while one writes, so the blocks are
+    /// not worked out again for it.
+    fn follow_what_runs(&mut self) {
+        let end = self.source.last_used_row();
+        if let Some(last) = self.features.blocks.last_mut()
+            && last.exit.is_none()
+            && last.output_row.is_some()
+        {
+            last.end_row = end.max(last.prompt_row);
+        }
     }
 
     /// Notes when the newest commands started (their output began) and finished (their exit was said).
@@ -629,6 +646,9 @@ impl TerminalWidget {
                 && smart.start_time(id).is_some()
             {
                 smart.record_finish(id, now);
+                if let Some(result) = self.tests_of(block) {
+                    self.features.results.insert(id, result);
+                }
             }
         }
     }

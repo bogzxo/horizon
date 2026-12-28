@@ -101,6 +101,12 @@ impl TerminalTab {
         "terminal".to_owned()
     }
 
+    /// Whether somebody or a task has named it or its pane.
+    pub(super) fn has_own_name(&self) -> bool {
+        let is_named = |name: Option<&str>| name.is_some_and(|name| !name.is_empty());
+        is_named(self.renamed.as_deref()) || is_named(self.active_pane().and_then(|pane| pane.pane_name()))
+    }
+
     /// The folder the active pane is in.
     #[must_use]
     pub fn active_cwd(&self) -> Option<String> {

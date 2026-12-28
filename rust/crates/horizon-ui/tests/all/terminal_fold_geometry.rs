@@ -47,6 +47,9 @@ fn context(bounds: Rect) -> EventCtx {
 /// stands free between the edge and the text.
 const GUTTER: f32 = 22.0;
 
+/// The room above the first row. It was 4 like that at the sides, and the first command stood close to the row of tabs.
+const ABOVE: f32 = 8.0;
+
 fn sized_bounds(widget: &TerminalWidget, columns: usize, rows: usize) -> Rect {
     let cell = widget.cell_size();
     let pad = 4.0;
@@ -59,7 +62,7 @@ fn sized_bounds(widget: &TerminalWidget, columns: usize, rows: usize) -> Rect {
         0.0,
         0.0,
         columns as f32 * cell.x + pad + gutter + pad,
-        rows as f32 * cell.y + 2.0 * pad,
+        rows as f32 * cell.y + ABOVE + pad,
     )
 }
 
@@ -73,7 +76,7 @@ fn cell_center(widget: &TerminalWidget, bounds: Rect, display_row: usize, column
     };
     Vec2::new(
         bounds.x + pad + gutter + (column as f32 + 0.5) * cell.x,
-        bounds.y + pad + (display_row as f32 + 0.5) * cell.y,
+        bounds.y + ABOVE + (display_row as f32 + 0.5) * cell.y,
     )
 }
 

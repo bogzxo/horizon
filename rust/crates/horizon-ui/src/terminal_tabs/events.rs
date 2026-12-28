@@ -2,7 +2,7 @@
 
 use horizon_terminal::intellisense::help::DEFAULT_TOOLS;
 use horizon_terminal::problems::links::TerminalLink;
-use horizon_terminal::settings::{NameSet, TerminalSettings};
+use horizon_terminal::settings::{DEFAULT_LINE_SPACING, NameSet, TerminalSettings};
 
 use super::tab::TerminalTabId;
 use super::tasks::TerminalProblem;
@@ -56,6 +56,8 @@ pub struct TerminalOptions {
     pub animations: bool,
     pub cursor_glide: f32,
     pub font_size: f32,
+    /// How far the rows are apart, see [`TerminalWidget::set_line_spacing`](crate::TerminalWidget::set_line_spacing).
+    pub line_spacing: f32,
     pub with_wsl: bool,
     pub close_on_exit: bool,
     pub restore_sessions: bool,
@@ -94,6 +96,7 @@ impl Default for TerminalOptions {
             animations: true,
             cursor_glide: 0.036,
             font_size: 13.5,
+            line_spacing: DEFAULT_LINE_SPACING,
             with_wsl: cfg!(windows),
             close_on_exit: true,
             restore_sessions: true,
@@ -132,6 +135,7 @@ impl TerminalOptions {
         } else {
             0.0
         };
+        self.line_spacing = settings.line_spacing;
         self.with_wsl = settings.wsl;
         self.close_on_exit = settings.close_on_exit;
         self.restore_sessions = settings.restore_sessions;

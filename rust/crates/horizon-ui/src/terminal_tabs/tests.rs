@@ -225,6 +225,42 @@ fn a_tab_says_how_its_last_command_stands() {
     assert!(row.nameless().is_empty(), "{row:?}");
 }
 
+/// Shells are named after their folder, and most people have several of them in one project.
+#[test]
+fn terminals_in_one_folder_can_be_told_apart() {
+    let now = Rc::new(Cell::new(100.0));
+    let clock = Rc::clone(&now);
+    let mut terminal = TerminalTabs::new();
+    terminal.set_time(move || clock.get(), || "10:31".to_owned());
+    let mut tabs = Vec::new();
+    for _ in 0..3 {
+        tabs.push(terminal.open_tab(None, Some("C:/games/yard"), false));
+        prints(&mut terminal, PROMPT);
+    }
+    let shown = |terminal: &mut TerminalTabs| {
+        tick(terminal);
+        let row = terminal.access_node(BOUNDS).expect("it says what it is");
+        row.walk().filter(|node| node.role == Role::Tab).map(|node| node.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut terminal), ["yard", "yard 2", "yard 3"]);
+
+    // One that runs something for a while is called after it, as long as it runs.
+    terminal.select_tab(tabs[1]);
+    prints(&mut terminal, "hidl run --watch\r\n\u{1b}]133;C\u{7}");
+    assert_eq!(shown(&mut terminal), ["yard", "yard 2", "yard 3"], "not for a short one");
+    now.set(100.0 + 14.0 * 60.0);
+    assert_eq!(shown(&mut terminal), ["yard", "hidl run", "yard 2"]);
+    prints(&mut terminal, &format!("\u{1b}]133;D;0\u{7}{PROMPT}"));
+    assert_eq!(shown(&mut terminal), ["yard", "yard 2", "yard 3"]);
+
+    // A name that somebody gave stays as it is, and so does one that no other tab has.
+    terminal.rename_tab(tabs[2], Some("yard".to_owned()));
+    assert_eq!(shown(&mut terminal), ["yard", "yard 2", "yard"]);
+    terminal.close_tab(tabs[0]);
+    terminal.close_tab(tabs[2]);
+    assert_eq!(shown(&mut terminal), ["yard"]);
+}
+
 #[test]
 fn a_command_runs_again_at_every_save_but_never_into_a_line_that_is_written() {
     let (mut terminal, tabs) = with_tabs(&["shell"]);

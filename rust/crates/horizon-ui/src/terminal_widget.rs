@@ -20,7 +20,8 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
 
@@ -33,10 +34,11 @@ use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Point
 
 use crate::accessibility::{AccessNode, Role};
 use crate::look::{Ink, State, parts};
-use crate::theme::{Theme, towards};
+use crate::theme::{READABLE_CONTRAST, Theme, ensure_contrast, towards};
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
 mod blocks;
+mod boxes;
 mod completer;
 mod emulator;
 mod features;
@@ -49,6 +51,7 @@ mod line;
 mod overlays;
 #[cfg(test)]
 mod program_tests;
+mod results;
 mod splits;
 mod transport;
 
@@ -83,6 +86,12 @@ pub const ACTION_TITLE: &str = "terminal.title";
 pub const ACTION_REQUEST_PREFIX: &str = "terminal.request:";
 
 const BLINK: f32 = 0.53;
+/// What words that a program wrote faint need against their ground.
+const DIM_CONTRAST: f32 = 3.0;
+/// How many inks are kept that were made readable.
+const MOST_INKS: usize = 4096;
+/// An ink, its ground and the contrast they need, as bits.
+type InkKey = [u32; 8];
 const CLICK_SECONDS: f64 = 0.35;
 const SCROLL_BAR_WIDTH: f32 = 6.0;
 const MIN_COLUMNS: usize = 2;
@@ -495,8 +504,7 @@ impl TermCell {
 /// Private-use icon glyphs and box drawing sit outside the cell-by-cell text run and are drawn a
 /// cell at a time so the grid holds whatever the font's advances are.
 fn is_symbol(ch: char) -> bool {
-    let c = u32::from(ch);
-    (0xE000..=0xF8FF).contains(&c)
+    matches!(ch, '\u{e000}'..='\u{f8ff}') || boxes::is_drawn(ch)
 }
 
 /// One row of cells.
@@ -712,6 +720,11 @@ pub trait TerminalSource: Any {
     /// Whether the shell has said any of its marks, which is when the blocks are the shell's.
     fn marks_seen(&self) -> bool {
         false
+    }
+    /// The last row of the whole that something is written on, at least that of the cursor. What a command that runs has written
+    /// goes down to there.
+    fn last_used_row(&self) -> usize {
+        self.scrollback_len() + self.cursor().y
     }
     /// Whether the shell is at its prompt waiting for a line, as its marks have it.
     fn at_prompt(&self) -> bool {
@@ -1355,7 +1368,7 @@ impl TerminalPalette {
         let white = if dark {
             towards(ink, ground, 0.18)
         } else {
-            towards(ground, ink, 0.3)
+            towards(ink, ground, 0.25)
         };
         let base = [
             black,
@@ -1371,7 +1384,7 @@ impl TerminalPalette {
         for (i, color) in base.iter().enumerate() {
             ansi[i] = *color;
             ansi[i + 8] = match i {
-                0 => towards(ground, ink, 0.45),
+                0 => ensure_contrast(towards(ground, ink, 0.45), ground, READABLE_CONTRAST),
                 7 => ink,
                 _ => towards(*color, ink, 0.3),
             };
@@ -1454,6 +1467,11 @@ pub struct TerminalWidget {
     font: Font,
     font_size: f32,
     padding: f32,
+    /// See [`readable`](Self::readable): what was worked out for an ink on a ground, and the last of them.
+    inks: RefCell<HashMap<InkKey, Color>>,
+    last_ink: StdCell<Option<(InkKey, Color)>>,
+    /// How high a row is, in lines of the font.
+    line_spacing: f32,
     palette: Option<TerminalPalette>,
     preferred: (usize, usize),
     metrics: StdCell<Option<Vec2>>,
@@ -1534,6 +1552,9 @@ impl TerminalWidget {
             font: Font::mono(),
             font_size: 14.0,
             padding: 4.0,
+            inks: RefCell::default(),
+            last_ink: StdCell::new(None),
+            line_spacing: 1.0,
             palette: None,
             preferred,
             metrics: StdCell::new(None),
@@ -1752,6 +1773,21 @@ impl TerminalWidget {
         self.font_size
     }
 
+    /// How far the rows are apart: 1 for as close as the font has them, 1.2 for a fifth more. The text is in the middle of its
+    /// row. Between 1 and 3.
+    pub fn set_line_spacing(&mut self, spacing: f32) {
+        let spacing = if spacing.is_finite() { spacing.clamp(1.0, 3.0) } else { 1.0 };
+        if self.line_spacing != spacing {
+            self.line_spacing = spacing;
+            self.metrics.set(None);
+        }
+    }
+
+    #[must_use]
+    pub fn line_spacing(&self) -> f32 {
+        self.line_spacing
+    }
+
     pub fn set_padding(&mut self, padding: f32) {
         self.padding = padding.clamp(0.0, 64.0);
     }
@@ -1793,7 +1829,7 @@ impl TerminalWidget {
         // The advance of a long run of M so that rounding in the layout doesn't skew a single one
         const PROBE: usize = 16;
         let width = self.font.measure(&"M".repeat(PROBE), self.font_size).x / PROBE as f32;
-        let height = self.font.line_height(self.font_size).round();
+        let height = (self.font.line_height(self.font_size) * self.line_spacing).round();
         let size = Vec2::new(
             if width.is_finite() && width > 0.0 {
                 width
@@ -1803,18 +1839,24 @@ impl TerminalWidget {
             if height.is_finite() && height > 0.0 {
                 height
             } else {
-                self.font_size * 1.2
+                self.font_size * 1.2 * self.line_spacing
             },
         );
         self.metrics.set(Some(size));
         size
     }
 
+    /// How far below the top of its row a line of text begins, so that it is in the middle of it.
+    fn text_top(&self) -> f32 {
+        let line = self.font.line_height(self.font_size).round();
+        if self.line_spacing > 1.0 && line.is_finite() { ((self.cell_size().y - line) * 0.5).floor().max(0.0) } else { 0.0 }
+    }
+
     /// Distance from the top of a cell to the baseline of the text in it, from the font.
     fn baseline(&self) -> f32 {
         let ascent = self.font.ascent(self.font_size);
         if ascent.is_finite() && ascent > 0.0 {
-            ascent.min(self.cell_size().y)
+            (self.text_top() + ascent).min(self.cell_size().y)
         } else {
             self.cell_size().y * 0.8
         }
@@ -1844,7 +1886,7 @@ impl TerminalWidget {
         let usable = Vec2::new(
             (bounds.width - self.left_inset() - self.padding - self.minimap_width(bounds.width))
                 .max(0.0),
-            (bounds.height - 2.0 * self.padding - self.ended_height()).max(0.0),
+            (bounds.height - self.above() - self.padding - self.ended_height()).max(0.0),
         );
         (
             ((usable.x / cell.x).floor() as usize).max(MIN_COLUMNS),
@@ -2082,7 +2124,12 @@ impl TerminalWidget {
     }
 
     fn origin(&self, bounds: Rect) -> Vec2 {
-        bounds.min() + Vec2::new(self.left_inset(), self.padding)
+        bounds.min() + Vec2::new(self.left_inset(), self.above())
+    }
+
+    /// The room above the first row. It is larger than that at the sides, since there is often a line or a row of tabs right above.
+    fn above(&self) -> f32 {
+        2.0 * self.padding
     }
 
     /// The cell under a point, clamped to the grid, as (column, row in the view).
@@ -2368,7 +2415,7 @@ impl TerminalWidget {
                         }
                     }
                     let cell_h = self.cell_size().y;
-                    let top = bounds.y + self.padding;
+                    let top = bounds.y + self.above();
                     let bottom = bounds.bottom() - self.padding;
                     self.edge_scroll = if pos.y < top {
                         (top - pos.y) / cell_h
@@ -2583,7 +2630,7 @@ impl Widget for TerminalWidget {
         Vec2::new(
             // The minimap takes its width from the cells, so the pane asks for it on top of them
             width + self.minimap_reserve_if_on(),
-            self.preferred.1 as f32 * cell.y + 2.0 * self.padding + self.ended_height(),
+            self.preferred.1 as f32 * cell.y + self.above() + self.padding + self.ended_height(),
         )
     }
 
@@ -2794,6 +2841,25 @@ impl TerminalWidget {
         }
     }
 
+    /// An ink that can be read on a ground. A program chooses its colors for the ground it knows, which is black for most, so its
+    /// gray would be lost on paper.
+    fn readable(&self, ink: Color, ground: Color, least: f32) -> Color {
+        let key = [ink.r, ink.g, ink.b, ink.a, ground.r, ground.g, ground.b, least].map(f32::to_bits);
+        if let Some((last, found)) = self.last_ink.get()
+            && last == key
+        {
+            return found;
+        }
+        let mut inks = self.inks.borrow_mut();
+        // A picture made of colored characters has very many.
+        if inks.len() >= MOST_INKS {
+            inks.clear();
+        }
+        let found = *inks.entry(key).or_insert_with(|| ensure_contrast(ink, ground, least));
+        self.last_ink.set(Some((key, found)));
+        found
+    }
+
     /// The ink and ground of a cell after inverse, reverse video and dim.
     fn colors(
         &self,
@@ -2819,12 +2885,15 @@ impl TerminalWidget {
         reverse: bool,
         blink_lit: bool,
     ) -> Face {
-        let (ink, ground) = self.colors(&cell.style, palette, reverse);
+        let (mut ink, ground) = self.colors(&cell.style, palette, reverse);
+        if !boxes::is_drawn(cell.ch) {
+            let is_dim = cell.style.has(TermAttrs::DIM);
+            ink = self.readable(ink, ground, if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST });
+        }
         let underline_color = match cell.style.underline_color {
             TermColor::Default => ink,
             other => palette.resolve(other, true),
         };
-        let _ = ground;
         Face {
             ink,
             bold: cell.style.has(TermAttrs::BOLD),
@@ -2995,6 +3064,7 @@ impl TerminalWidget {
         let layout = font.layout_at_caret(text, self.font_size, &TextOptions::default(), caret);
         // The slanted glyphs take the places of the upright ones, which the ligatures were cut for.
         let font = if italic { font.slanted() } else { font };
+        let at = at + Vec2::new(0.0, self.text_top());
         let draw = |canvas: &mut Canvas, shift: f32| {
             canvas.draw_text(
                 &font,
@@ -3045,7 +3115,8 @@ impl TerminalWidget {
         }
         if face.strike {
             // Through the middle of the lower-case letters, a third of the ascent over the baseline
-            line(canvas, top + self.baseline() * 0.68 - t * 0.5, face.ink);
+            let above = self.text_top();
+            line(canvas, top + above + (self.baseline() - above) * 0.68 - t * 0.5, face.ink);
         }
         if face.overline {
             line(canvas, top, face.ink);
@@ -3156,6 +3227,10 @@ impl TerminalWidget {
                             &face,
                             scale,
                         );
+                        let place = Rect::new(origin_x + col as f32 * cell.x, top, cell.x, cell.y);
+                        if boxes::paint(canvas, c.ch, place, face.ink, scale) {
+                            continue;
+                        }
                         if !c.is_continuation() && (c.ch != ' ' || !c.combining.is_empty()) {
                             // Nothing is in the buffer, what was has just been drawn.
                             buffer.push(c.ch);
@@ -3330,7 +3405,10 @@ impl TerminalWidget {
                         // The character under a block cursor in the ground's colour, so it reads
                         if let Some(row) = row {
                             let c = row.cell(cursor.x);
-                            if c.ch != ' ' && !c.is_continuation() {
+                            let ground = self.pane_background(palette, reverse);
+                            if boxes::paint(canvas, c.ch, box_, ground, scale) {
+                                // It fills its cell, so it is drawn and not written.
+                            } else if c.ch != ' ' && !c.is_continuation() {
                                 let mut text = self.run_text.take();
                                 text.clear();
                                 text.push(c.ch);
@@ -3339,7 +3417,7 @@ impl TerminalWidget {
                                     canvas,
                                     &text,
                                     box_.min(),
-                                    self.pane_background(palette, reverse),
+                                    ground,
                                     false,
                                     false,
                                     scale,
@@ -3409,7 +3487,7 @@ mod tests {
             10.0,
             20.0,
             columns as f32 * cell.x + 2.0 * w.padding,
-            rows as f32 * cell.y + 2.0 * w.padding,
+            rows as f32 * cell.y + w.above() + w.padding,
         )
     }
 
@@ -3908,7 +3986,7 @@ mod tests {
         let cell = w.cell_size();
         Vec2::new(
             b.x + w.padding + (column as f32 + 0.5) * cell.x,
-            b.y + w.padding + (row as f32 + 0.5) * cell.y,
+            b.y + w.above() + (row as f32 + 0.5) * cell.y,
         )
     }
 

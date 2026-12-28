@@ -93,6 +93,8 @@ struct Key {
     font: usize,
     px: u32,
     blocks: Option<(u64, u64, usize, usize, usize)>,
+    /// Where the newest block ends, which goes down while it writes.
+    end: usize,
     smart: u64,
     is_on: bool,
     /// The row of the block under the pointer.
@@ -134,7 +136,7 @@ pub(super) struct Folded {
 #[derive(Default)]
 pub(super) struct Layout {
     key: Option<Key>,
-    lines: Vec<(Rect, CommandState)>,
+    pub(super) lines: Vec<(Rect, CommandState)>,
     /// The ground of the block that has the plate.
     lit: Option<Rect>,
     pub(super) notes: Vec<Note>,
@@ -262,10 +264,11 @@ impl TerminalWidget {
                 .collect(),
             state @ (CommandState::Passed | CommandState::Failed(_)) => {
                 let took = took.map(duration_in_words);
-                let ended = match state {
+                // What the tests came to says more than the code that their program ends with.
+                let ended = self.features.results.get(&self.block_id(block)).cloned().or(match state {
                     CommandState::Failed(code) => Some(format!("ended with {code}")),
                     _ => None,
-                };
+                });
                 let all: Vec<&str> = [self.began_at(block), took.as_deref(), ended.as_deref()]
                     .into_iter()
                     .flatten()
@@ -460,6 +463,7 @@ impl TerminalWidget {
             font: self.font.id(),
             px: self.font_size.to_bits(),
             blocks: self.features.key,
+            end: self.features.blocks.last().map_or(0, |last| last.end_row),
             smart: self.features.smart.version(),
             is_on: self.features.smart_blocks,
             pointed: self.features.pointed,

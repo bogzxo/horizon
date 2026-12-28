@@ -153,6 +153,106 @@ fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
 }
 
 #[test]
+fn a_command_that_ran_tests_says_how_many_passed() {
+    let ran = "ok the_gate_opens\r\nok the_lamp_goes_out\r\n2 passed\r\n";
+    let failed = "test result: FAILED. 4 passed; 1 failed; 0 ignored\r\n";
+    let commands = [("hidl test", ran, Some(0)), ("cargo test", failed, Some(101)), ("cat log.txt", ran, Some(0)), ("cargo test", "error\r\n", Some(101))];
+    let (widget, ctx) = pane_with(&commands);
+    let said = words_at_the_right(&widget, ctx.bounds);
+    assert_eq!(said, ["10:31, 1.9 s, 2 passed", "10:31, 1.9 s, 1 failed, 4 passed", "10:31, 1.9 s", "10:31, 1.9 s, ended with 101"]);
+}
+
+/// The line at the left of the last block: from which row of the view to which, both in it.
+fn line_of_the_last(widget: &TerminalWidget, bounds: Rect) -> [usize; 2] {
+    let area = widget.with_blocks(bounds, |layout| layout.lines.last().map(|(area, _)| *area)).expect("a line");
+    let row_at = |y: f32| ((y - widget.origin(bounds).y) / widget.cell_size().y) as usize;
+    [row_at(area.y), row_at(area.bottom())]
+}
+
+#[test]
+fn the_line_of_a_command_that_runs_goes_down_with_what_it_writes() {
+    let (mut widget, mut ctx) = pane_with(&[("ls", "one\r\n", Some(0)), ("ping -t here", "", None)]);
+    let bounds = ctx.bounds;
+    let first = widget.blocks()[1].prompt_row;
+    assert_eq!(line_of_the_last(&widget, bounds), [first, first + 1]);
+    // The shell says nothing about any of it.
+    for count in 1..=5 {
+        widget.feed(format!("answer {count}\r\n").as_bytes());
+        widget.tick(&mut ctx, 0.016);
+        assert_eq!(line_of_the_last(&widget, bounds), [first, first + 1 + count]);
+    }
+    // And once it wrote more than there is room for, the line goes through the whole view.
+    for count in 0..60 {
+        widget.feed(format!("answer {count}\r\n").as_bytes());
+    }
+    widget.tick(&mut ctx, 0.016);
+    let rows = widget.source().rows();
+    assert_eq!(line_of_the_last(&widget, bounds), [0, rows - 1]);
+}
+
+#[test]
+fn what_a_program_writes_can_be_read_on_a_light_and_a_dark_ground() {
+    use crate::theme::{READABLE_CONTRAST, contrast_ratio};
+    let widget = TerminalWidget::new(80, 20);
+    let cell = |ch: char, fg: TermColor, bg: TermColor| {
+        let mut cell = TermCell { ch, ..TermCell::default() };
+        (cell.style.fg, cell.style.bg) = (fg, bg);
+        cell
+    };
+    for theme in [Theme::solstice_light(), Theme::solstice_dark(), Theme::light(), Theme::dark()] {
+        let palette = TerminalPalette::from_theme(&theme);
+        let ink_of = |ch, fg, bg| widget.face(&cell(ch, fg, bg), &palette, false, true).ink;
+        let grounds = [TermColor::Default, TermColor::Indexed(0), TermColor::Indexed(7), TermColor::Indexed(4), TermColor::Rgb(90, 90, 90)];
+        for ground in grounds {
+            let below = palette.resolve(ground, false);
+            for index in 0..=255 {
+                let ratio = contrast_ratio(ink_of('a', TermColor::Indexed(index), ground), below);
+                assert!(ratio >= READABLE_CONTRAST - 0.01, "{index} on {ground:?} has {ratio}");
+            }
+        }
+        // A program shades with these, and they are no words.
+        assert_eq!(ink_of('█', TermColor::Indexed(0), TermColor::Default), palette.ansi[0]);
+        // What reads well is left as it is.
+        assert_eq!(ink_of('a', TermColor::Default, TermColor::Default), palette.foreground);
+    }
+}
+
+#[test]
+fn a_search_that_finds_nothing_any_more_leaves_nothing_selected() {
+    let (mut widget, _) = pane_with(&[("echo there", "there\r\n", Some(0))]);
+    assert!(widget.find("the") > 0);
+    assert_eq!(widget.selected_text(), "the");
+    assert_eq!(widget.find("thex"), 0);
+    assert!(!widget.has_selection());
+    // What somebody selected with the mouse stays, also while nothing is found.
+    widget.select((0, 0), (2, 0));
+    assert_eq!(widget.find("nowhere"), 0);
+    assert!(widget.has_selection());
+}
+
+#[test]
+fn rows_further_apart_keep_their_text_in_the_middle_and_the_grid_fits() {
+    let (mut widget, mut ctx) = pane_with(&[("ls", "one\r\n", Some(0))]);
+    let (close, base, rows) = (widget.cell_size(), widget.baseline(), widget.source().rows());
+    widget.set_line_spacing(1.25);
+    let cell = widget.cell_size();
+    assert_eq!(cell, Vec2::new(close.x, (widget.font.line_height(widget.font_size) * 1.25).round()));
+    // The same room above the text as below it, but for a pixel that can't be halved.
+    let above = widget.text_top();
+    let below = cell.y - close.y - above;
+    assert!(above >= 1.0 && (below - above).abs() <= 1.0, "{above} above and {below} below");
+    assert_eq!(widget.baseline(), base + above);
+    widget.tick(&mut ctx, 0.016);
+    let fits = widget.source().rows();
+    assert!(fits < rows && fits as f32 * cell.y <= ctx.bounds.height);
+    // A press goes to the row that is seen there.
+    assert_eq!(widget.cell_at(ctx.bounds, cell_point(&widget, ctx.bounds, 3, 2)), (2, 3));
+    // Rows never lie over each other.
+    widget.set_line_spacing(0.5);
+    assert_eq!(widget.cell_size(), close);
+}
+
+#[test]
 fn the_plate_is_on_what_failed_last_until_somebody_points_at_another_command() {
     let (mut widget, mut ctx) = pane_with(&[("ls", "one\r\ntwo\r\n", Some(0)), ("make", "error\r\n", Some(2))]);
     let bounds = ctx.bounds;
@@ -202,7 +302,7 @@ fn sized(widget: &TerminalWidget, columns: usize, rows: usize) -> Rect {
         0.,
         0.,
         columns as f32 * cell.x + widget.left_inset() + widget.padding,
-        rows as f32 * cell.y + 2.0 * widget.padding,
+        rows as f32 * cell.y + widget.above() + widget.padding,
     )
 }
 

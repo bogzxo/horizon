@@ -37,6 +37,9 @@ pub const FILE: &str = "settings.hor";
 /// How long the cursor takes to glide to where it goes unless the settings say, in seconds.
 pub const DEFAULT_CURSOR_GLIDE: f32 = 0.036;
 
+/// How far the rows are apart unless the settings say, in lines of the font.
+pub const DEFAULT_LINE_SPACING: f32 = 1.2;
+
 /// The themes of the skin the terminals are drawn in when the program knows no better (`TerminalSettings.Themes` falls
 /// back to the choices the theme setting is described with).
 pub const DEFAULT_THEMES: [&str; 8] = [
@@ -147,10 +150,11 @@ impl TerminalSettingInfo {
 }
 
 /// The keys of every setting, in the order they are written.
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 29] = [
     "theme",
     "profile",
     "text_scale",
+    "line_spacing",
     "scale",
     "scrollback",
     "terminal_minimap",
@@ -305,6 +309,7 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             ),
         ),
         ranged(info("text_scale", Number, "0.16", zoom_help(mac)), 0.06, 0.6),
+        ranged(info("line_spacing", Number, "1.2", "How far the rows of a terminal are apart, 1 for as close as the font has them.".to_owned()), 1.0, 2.0),
         ranged(
             info("scale", Number, "1", "Dusk's interface size, how big the whole window is drawn, its title bar, tabs and bars, on top of the scale the system has for the screen. 1 for 100%. The terminals' text has its own size on top of it.".to_owned()),
             0.5,
@@ -464,6 +469,8 @@ pub struct TerminalSettings {
     pub profile: String,
     /// The scale of the terminals' text, Hack at 0.16 reads well at a window of 1600 by 900.
     pub text_scale: f32,
+    /// How far the rows are apart, in lines of the font.
+    pub line_spacing: f32,
     /// How big the window's own parts (the tabs, the bars) are drawn, Dusk's.
     pub scale: f32,
     /// How many rows every terminal keeps of what went off the top.
@@ -538,6 +545,7 @@ impl TerminalSettings {
             last_matched: None,
             profile: String::new(),
             text_scale: 0.16,
+            line_spacing: DEFAULT_LINE_SPACING,
             scale: 1.0,
             scrollback: 5000,
             minimap: false,
@@ -793,6 +801,7 @@ mod hidl_values {
             self.theme = text_of(values, "theme", &self.theme);
             self.profile = text_of(values, "profile", &self.profile);
             self.text_scale = number_of(values, "text_scale", self.text_scale).clamp(0.06, 0.6);
+            self.line_spacing = number_of(values, "line_spacing", self.line_spacing).clamp(1.0, 2.0);
             self.scale = number_of(values, "scale", self.scale).clamp(0.5, 3.0);
             self.scrollback = number_of(values, "scrollback", self.scrollback as f32).clamp(0.0, 100_000.0) as i32;
             self.minimap = flag_of(values, "terminal_minimap", self.minimap);
@@ -870,6 +879,7 @@ mod hidl_values {
                 "theme" => Value::String(self.theme.clone()),
                 "profile" => Value::String(self.profile.clone()),
                 "text_scale" => number(self.text_scale),
+                "line_spacing" => number(self.line_spacing),
                 "scale" => number(self.scale),
                 "scrollback" => Value::Number(f64::from(self.scrollback)),
                 "terminal_minimap" => Value::Bool(self.minimap),
