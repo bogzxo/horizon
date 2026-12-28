@@ -4,8 +4,7 @@ The examples belong to the game in [SKILL.md](../SKILL.md).
 
 ## Entities
 
-An entity has values, components, behaviours and child entities, separated by commas. Children move, turn, switch off and leave with
-their parent.
+An entity holds properties, components, behaviours, and child entities separated by commas. Children inherit parent transform, enable state, and destruction.
 
 ```hor file=prefabs/chest.prefab.hor
 prefab 3d
@@ -32,17 +31,16 @@ entity Chest {
 }
 ```
 
-- A component is its type, a name of your own and its values. Scripts use the name, so an entity can have two of a type.
-- A component or behaviour without values still has braces: `Chest chest {}`.
-- Two children, or a child and a component, can't share a name under one parent. A name that isn't a word has quotes: `entity "Left Arm" {}`.
-- Values are plain: numbers, `true`, `"text"`, vectors `(1, 2, 3)`, colors `0xff8800`, lists `[(1, 2), (3, 4)]`, maps `{ bread: 2 }`,
-  angles `90deg`, times `0.5s`, and names of enum cases, layers, tags and actions without quotes. No structs and no expressions.
-- What isn't written has its default. An unknown field is error T003, a wrong type T010, a missing file T019.
-- Rotate a child about its edge by giving it a parent at the hinge, as `Lid` does.
+- Declare each component as `Type name { ... }` so scripts reference it by `name` and an entity can hold multiple instances of the same type.
+- Always include braces even with no overrides (`Chest chest {}`).
+- Sibling children and components under one parent cannot share a name (quote non-identifier names like `entity "Left Arm" {}`).
+- Scene and prefab values must be plain literals: numbers, booleans, text, vectors `(1, 2, 3)`, hex colors `0xff8800`, lists, maps, angles `90deg`, durations `0.5s`, and unquoted enum/layer/tag/action names (no structs or expressions).
+- Omitted fields use defaults—unknown fields report `T003`, wrong types `T010`, and missing files `T019`.
+- Rotate a mesh around an edge by placing an empty pivot parent at the hinge (like `Lid` above).
 
 ## Instances
 
-`entity Name: prefabs.chest { … }` is the prefab with changes. `prefabs.chest` finds `chest.prefab.hor` in any folder.
+`entity Name: prefabs.chest { … }` instantiates `chest.prefab.hor` from any folder with local overrides.
 
 ```hor file=scenes/Cellar.scene.hor
 scene 3d
@@ -68,12 +66,12 @@ entity Empty: prefabs.chest {
 }
 ```
 
-- `loot.gold` changes a value of a component, `Lid.rotation` a value of a child, `environment.fog.density` one value of a group.
-- A new component or child is added as usual. `remove` takes one out. `tags` replaces the whole list of the prefab.
-- A group such as `fog` is a block inside of its component. Only an instance may write `environment.fog.density: 0.4`.
-- A prefab can be an instance of another prefab: `prefab 3d` and `entity Safe: prefabs.chest { loot.gold: 900 }`.
+- Override component fields like `loot.gold`, child properties like `Lid.rotation`, or grouped fields like `environment.fog.density` with dotted paths.
+- Add new components or children normally, drop inherited ones with `remove`, and note that overriding `tags` replaces the entire tag list.
+- Nested component groups such as `fog` are written as blocks inside component declarations and dotted paths only on instances.
+- Prefabs can inherit from other prefabs (`entity Safe: prefabs.chest { loot.gold: 900 }`).
 
-## Data on entities
+## Components, behaviours and markers
 
 ```hor file=scripts/Chest.hor
 namespace Coins;
@@ -115,13 +113,13 @@ behaviour Supply(team: Team = red) {
 }
 ```
 
-- A `component` holds data for others to read. A `behaviour` has code. Both take parameters that a scene sets.
-- `expects` names the components that have to be on the same entity. A scene without one is an error.
-- `for prefabs.chest` tells the checker what `me` has, and lets `spawn(prefabs.chest, …)` pass the parameters.
-- `world.query(chest)` finds entities by tag, `world.all(TeamStart)` by a `component` from a script, not by a behaviour. Its `entity` is what it is on.
-- `@fixed` before a component states that its entity never moves. The checker then reports whatever moves it (T024).
+- Use `component` for scene-configurable data and `behaviour` for entity logic.
+- `expects` requires sibling components on the same entity and fails `hidl check` if any are missing.
+- `for prefabs.chest` types `me` against that prefab and lets `spawn(prefabs.chest, …)` accept behaviour parameters.
+- `world.query(chest)` queries entities by tag, whereas `world.all(TeamStart)` queries script `component` instances (not behaviours) and exposes `.entity`.
+- `@fixed` on a component marks the entity immovable so `hidl check` flags any script moving it (`T024`).
 
-Add `chest` to the `tags` of the project before you use it:
+Declare `chest` in `project.hor` `tags` before using it:
 
 ```hor file=project.hor
 project {
