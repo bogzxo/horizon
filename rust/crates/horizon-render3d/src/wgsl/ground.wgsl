@@ -280,6 +280,30 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.color *= mix(vec3<f32>(1.0), mineral * (1.0 + relief), stone);
         g.occlusion *= 1.0 + stone * min(relief, 0.0);
     }
+    // Signed metres above the water follow the same triangles as the bed.
+    // The shelf of an inside bend therefore exposes more gravel than a cut bank.
+    if terrain && s.bank_height < 1.1 {
+        let height = s.bank_height;
+        let spread = min(0.36, 0.26 * covers);
+        let bars = hills(aslant(place) * 0.105);
+        let exposed = 1.0 - smoothstep(0.20 - spread, 0.42 + 0.32 * bars + spread, height);
+        let wet = 1.0 - smoothstep(0.015 - spread, 0.14 + 0.13 * bars + spread, height);
+        let bed = 1.0 - smoothstep(-1.5, -0.15, height);
+        let gravel = exposed * (1.0 - bed) * smoothstep(0.26, 0.63, bars) * smoothstep(0.63, 0.95, s.normal.y);
+        if gravel > TRACE {
+            let stones = patch_relief(aslant(place) / vec2<f32>(0.16, 0.105));
+            let detail = 1.0 - smoothstep(0.035, 0.16, covers);
+            let stone_height = detail * stones.x;
+            let color = vec3<f32>(0.17, 0.14, 0.105) * (1.0 + 0.68 * stone_height);
+            g.color = mix(g.color, color, gravel * 0.69);
+            let tilt = vec3<f32>(0.8 * stones.y - 0.6 * stones.z, 0.0, 0.6 * stones.y + 0.8 * stones.z);
+            normal -= tilt * (0.23 * gravel * detail);
+            g.occlusion *= 1.0 + 0.35 * gravel * min(0.0, stone_height);
+        }
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.48, 0.43, 0.39), wet);
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.31, 0.39, 0.45), bed);
+        g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
+    }
     g.normal = normalize(normal);
     if terrain { g.occlusion *= stand_sky(s.stand); }
     fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);

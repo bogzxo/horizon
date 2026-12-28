@@ -55,6 +55,13 @@ impl Bank {
         }
     }
 
+    // The dry shoulder can fall below the river again where it rejoins
+    // another valley. Stop the wet band before that transition.
+    pub fn bank_height(self, height: f32) -> f32 {
+        let above = (height - self.level).clamp(-16.0, 8.0);
+        above + (8.0 - above) * smooth((self.distance - 9.0) / 9.0)
+    }
+
     pub fn carve(self, relief: f32) -> f32 {
         let d = self.distance;
         if d >= VALLEY {

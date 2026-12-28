@@ -61,6 +61,18 @@ fn inside_bends_have_a_shallow_shelf_and_both_banks_return_to_the_hillside() {
 }
 
 #[test]
+fn the_wet_edge_follows_the_carved_bed_only_on_the_shelf() {
+    for deposit in [0.0, 0.5, 1.0] {
+        for distance in [-23.0, -1.0, 0.0, 1.0, 9.0, 18.0, f32::INFINITY] {
+            let bank = Bank { distance, level: -75.0, depth: 15.0, deposit, ripple: 0.0 };
+            let height = bank.carve(-95.0);
+            let expected = if distance <= 9.0 { height - bank.level } else { 8.0 };
+            assert_eq!(bank.bank_height(height), expected);
+        }
+    }
+}
+
+#[test]
 fn a_mouth_rounds_only_where_the_surfaces_meet() {
     let bank = Bank { distance: 0.0, level: 4.0, depth: 4.0, deposit: 0.0, ripple: 0.0 };
     let lake = Bank { depth: 15.0, deposit: 1.0, ..bank };

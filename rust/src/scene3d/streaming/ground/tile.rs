@@ -21,6 +21,7 @@ pub struct Tile {
     paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
     normals: Vec<Vec3>,
+    bank_height: Vec<f32>,
 }
 
 impl PartialEq for Tile {
@@ -32,6 +33,7 @@ impl PartialEq for Tile {
             && self.paint == other.paint
             && self.habitat == other.habitat
             && self.normals == other.normals
+            && self.bank_height == other.bank_height
             && self.grass.as_ref().map(|g| &g.samples) == other.grass.as_ref().map(|g| &g.samples)
     }
 }
@@ -116,10 +118,12 @@ impl Tile {
         });
         let mut samples = if grass.is_some() { vec![0; n * n + (n * n).div_ceil(32)] } else { vec![] };
         let mut normals = Vec::with_capacity(n * n);
+        let mut bank_height = Vec::with_capacity(n * n);
         for z in 0..n {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
                 let site = world.sample(p);
+                bank_height.push(site.bank_height);
                 if x % stride == 0 && z % stride == 0 {
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
@@ -156,6 +160,8 @@ impl Tile {
                     let a = normals[az * n + ax];
                     let b = normals[bz * n + bx];
                     normals[z * n + x] = a.lerp(b, t).normalize();
+                    let (low, high) = (bank_height[az * n + ax], bank_height[bz * n + bx]);
+                    bank_height[z * n + x] = low + (high - low) * t;
                     let (a, b) = (paint[az * n + ax], paint[bz * n + bx]);
                     let blend = |a: u8, b: u8| ((a as usize * (stride - offset) + b as usize * offset) / stride) as u8;
                     let i = z * n + x;
@@ -174,7 +180,7 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, detail, key, part, grass, shape, paint, habitat, normals }
+        Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
     }
 
     /// Tree density and biome, sampled at 17 by 17 points on every level.
@@ -206,7 +212,8 @@ impl Tile {
         for (uv, p) in mesh.uvs.iter_mut().zip(&mesh.positions) {
             let at = ((Vec2::new(p.x, p.z) - self.key.min()) / self.part.cell()).as_uvec2();
             let trees = stand_at(&self.habitat, stride, at.x as usize, at.y as usize);
-            *uv = Vec2::new(trees as f32 / 15.0, 0.0);
+            let index = at.y as usize * (stride * 16 + 1) + at.x as usize;
+            *uv = Vec2::new(trees as f32 / 15.0, self.bank_height[index]);
         }
         let options = CookOptions { finest_only: true, sdf_resolution: 0, ..Default::default() };
         nanite::cook(&mesh, &options, &SerialJobs).map(Arc::new)
