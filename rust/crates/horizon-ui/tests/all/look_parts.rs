@@ -83,7 +83,7 @@ fn what_holds_behind_a_word_makes_the_button_wider_and_is_only_written_once() {
 #[test]
 fn a_text_keeps_as_many_letters_as_there_is_room_for() {
     let font = Font::ui();
-    let fit = |text: &str, width: f32| parts::fit(&font, text, 13.0, width);
+    let fit = |text: &str, width: f32| parts::fit(&font, text, 13.0, width).into_owned();
     assert_eq!(fit("short", 200.0), "short");
     assert_eq!(fit("short", 0.0), "");
     for text in [
