@@ -2,28 +2,25 @@
 
 The examples belong to the game in [SKILL.md](../SKILL.md).
 
-## Order of a tick
+## Tick order
 
-A tick is a step of the game, 60 in a second unless `settings { tick_rate: … }` says otherwise. A frame may show several ticks or none.
+Ticks run at 60 Hz unless overridden by `settings { tick_rate: … }` (a rendered frame may run zero or multiple ticks):
 
-1. What happened since the last tick: `on ready` of new behaviours, then `on_contact`, `on_hit`, `on_pressed`, `on_break` and the like.
-2. Functions whose `await` is over continue.
+1. Queued events since the previous tick: `on ready` for newly spawned behaviours, then `on_contact`, `on_hit`, `on_pressed`, `on_break`, and similar callbacks.
+2. Resumed functions whose `await` completed.
 3. `on enable` and `on disable`.
-4. `on fixed_tick(dt)`: read the input, set velocities, move things.
-5. Spawned entities appear and get `on ready`. Destroyed ones get `on destroy` and are gone.
-6. Physics and animation.
-7. `on tick(dt)`: everything has moved. For a camera that follows, or a name above a head.
+4. `on fixed_tick(dt)` for input, velocities, and simulation movement.
+5. Deferred `spawn` (runs `on ready`) and `destroy` (runs `on destroy`).
+6. Physics and animation stepping.
+7. `on tick(dt)` after physics, for follow cameras and world-space labels.
 
-`spawn` puts the entity into step 5, so `world.query` finds it in the next tick: `await 1fr` before you count what you spawned.
+- Because `spawn` commits in step 5, `await 1fr` before `world.query` finds newly spawned entities.
+- Behaviours initialize in scene order (parent before child), so `await 1fr` in `on ready` before accessing entities declared later in the scene.
+- Additional hooks are `on quit` for up to 1 s before exit, `on reload(old)` after hot reload, and `on change health(old)` on reassignment to a new value.
 
-Behaviours run in the order of the scene, a parent before its children. In `on ready` those below don't exist yet: `await 1fr` before you use
-one of them. More hooks: `on quit` (up to one second before the game ends),
-`on reload(old)` (after the script was saved in the running game), `on change health(old)` (after each assignment of a new value).
+## Waiting and tasks
 
-## Waiting
-
-Every function of a behaviour can wait. The game goes on, only this function stands still. It ends when the entity is destroyed
-whose script called it.
+Any behaviour function can `await` without blocking the game, and its suspension cancels automatically if the owning entity is destroyed.
 
 ```hor file=prefabs/turret.prefab.hor
 prefab 3d
@@ -98,15 +95,13 @@ behaviour Bolt(velocity: vec3 = (0, 0, 0)) for prefabs.bolt {
 }
 ```
 
-- An `async func` runs beside its caller and returns a `Task` with `running`, `paused` and `stop()`. Keep the task in a variable
-  if it has to be stopped or must not run twice.
-- A plain `func` that waits makes its caller wait as well.
-- `await all(a(), b())` waits for both, `await race(a(), b())` for the first, `try await a() within 2s else null` for two seconds.
-  `within` always needs its `else`.
-- To measure how long something takes, add up `this.played += dt * 1s` in `on fixed_tick(dt)`, with `var played: duration = 0s`. It stands still with the game.
-- `await 1fr` waits a tick. Write `while !this.is_ready { await 1fr; }` for a condition that nothing else reports.
+- `async func` runs concurrently and returns a `Task` with `running`, `paused`, and `stop()` (store it in a `var` when it must be stopped or deduplicated).
+- A plain `func` containing `await` suspends its caller until completion.
+- Combine tasks with `await all(a(), b())`, `await race(a(), b())`, and `try await a() within 2s else null` (`within` always requires `else`).
+- Accumulate pausable elapsed game time via `this.played += dt * 1s` in `on fixed_tick(dt)` (`var played: duration = 0s`).
+- Poll custom conditions across ticks with `while !this.is_ready { await 1fr; }`.
 
-## Something that happens once
+## One-shot and edge triggers
 
 ```hor file=scripts/Trap.hor
 namespace Coins;
@@ -133,40 +128,31 @@ behaviour Trap(reach: f32 = 1.5) {
 }
 ```
 
-`once condition { … }` runs the first time that the condition is true, `when condition { … }` each time that it becomes true. They
-replace a `bool` that remembers it, and are the safe way to call a function that waits from `fixed_tick`.
+- `once cond { … }` fires the first time `cond` is true, and `when cond { … }` fires on every false-to-true edge—use them to trigger async functions safely from `fixed_tick`.
 
-## Moving values
+## Tweens
 
-`tween(field, to: value, time: 300ms, ease: out_back)` moves a field of an entity, of a component or of `this`: a number, vector,
-angle, color or time. It returns a task, so `await` waits for its end. A second tween of the same field ends the first. `ease` is
-`linear`, or `in_`, `out_` or `in_out_` with `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic`, `bounce`.
+- `tween(field, to: value, time: 300ms, ease: out_back)` animates a numeric, vector, angle, color, or duration field on an entity, component, or `this` and returns a `Task`.
+- Starting a second tween on the same field cancels the first.
+- Easing options are `linear`, or `in_`, `out_`, `in_out_` combined with `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic`, or `bounce`.
 
-## Members
+## Member visibility and entity access
 
-Fields, functions and parameters of a behaviour are public, unlike those of a class. `public:` only marks what others are meant to use. Write `this.` in front of them,
-and leave it out in a `component` or `struct`.
+- Behaviour parameters, fields, and functions are public by default (`public:` is documentary only).
+- Prefix behaviour members with `this.` inside the behaviour, and omit `this.` in `component` and `struct`.
 
-## What a script reaches
-
-| Name | What it is |
+| Expression | Accesses |
 | --- | --- |
-| `me.position`, `me.world_position` | Relative to the parent, and in the world. `me.position.x += 1` works, a copy `let at = me.position` doesn't move it |
-| `me.transform.forward`, `.right`, `.up` | Directions of the entity in 3D |
-| `me.body`, `me.Lid`, `me.Lid.Panel` | A component or a direct child by its name, and the way to a deeper one |
-| `nodes.Panel` | Any entity below `me` whose name is there once |
-| `scene.Hero` | An entity at the top of the scene |
-| `other.hero?.coins` | A component of an entity from a contact, a ray or a query. `?.` where it may not be there |
-| `me.enabled = false` | Switches an entity off with everything below it |
+| `me.position`, `me.world_position` | Local and world position (`me.position.x += 1` mutates; copying to `let at = me.position` does not) |
+| `me.transform.forward`, `.right`, `.up` | Entity basis vectors in 3D |
+| `me.body`, `me.Lid`, `me.Lid.Panel` | Component or direct/nested child by name |
+| `nodes.Panel` | Unique descendant entity under `me` |
+| `scene.Hero` | Root entity in the active scene |
+| `other.hero?.coins` | Component on an entity from a contact, raycast, or query (`?.` if optional) |
+| `me.enabled = false` | Disables the entity and all descendants |
 
-Only behaviours and scene tests know `me`, `nodes`, `scene`, `world`, `prefabs` and `input`. Pass what a function of a file needs, as in
-`func hurt(who: Entity, by: int)`. `destroy`, `change_scene(scenes.Main)`, `tween`, `play_sound`, `save`, `load`, `physics3d`, `weather`
-and `environment` work everywhere.
-
-A destroyed entity in a variable has `enabled` false and ignores changes. `scene.Hero` is then `null`:
-ask `if scene.Hero != null { … }`, or write `scene.Hero?.hero.coins ?? 0`.
-
-Write the enum's name in a comparison with a value of another behaviour: `scene.Game.night.phase == Phase.caught`. `this.phase == caught` is
-enough for one's own.
-
-The component and function lists: [api-3d-scripts.md](api-3d-scripts.md), [api-2d-scripts.md](api-2d-scripts.md).
+- Only behaviours and `@scene` tests have `me`, `nodes`, `scene`, `world`, `prefabs`, and `input` in scope (pass entities as parameters to standalone functions).
+- `destroy`, `change_scene(scenes.Main)`, `tween`, `play_sound`, `save`, `load`, `physics3d`, `weather`, and `environment` work from any function.
+- A destroyed entity reference reports `enabled == false` and ignores writes, while `scene.Hero` becomes `null` (guard with `if scene.Hero != null` or `scene.Hero?.hero.coins ?? 0`).
+- Prefix enum variants when comparing against another behaviour's field (`scene.Game.night.phase == Phase.caught`), while bare `caught` works on `this.phase`.
+- Script API references: [api-3d-scripts.md](api-3d-scripts.md) and [api-2d-scripts.md](api-2d-scripts.md).
