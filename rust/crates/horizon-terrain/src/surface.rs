@@ -36,6 +36,33 @@ impl Heights {
 }
 
 impl Part {
+    /// Sample the normal halo as well as the visible surface without allocating full terrain tiles.
+    pub fn sample(area: Area, cell: f32, mut height: impl FnMut(Vec2) -> f32) -> Self {
+        assert!(cell > 0.0 && cell.is_finite());
+        let halo = area.grown(1);
+        let mut values = Vec::with_capacity(halo.count());
+        for z in halo.min.y..halo.max.y {
+            for x in halo.min.x..halo.max.x {
+                values.push(height(IVec2::new(x, z).as_vec2() * cell));
+            }
+        }
+        Self { area, cell, heights: values.into() }
+    }
+
+    /// Interpolate the same diagonal used by the surface and the height field collider.
+    pub fn surface_at(&self, point: Vec2) -> Option<(f32, Vec2)> {
+        let p = point / self.cell - self.area.min.as_vec2();
+        let high = (self.area.size() - IVec2::ONE).as_vec2();
+        if !p.is_finite() || p.min_element() < 0.0 || p.cmpgt(high).any() || high.min_element() < 1.0 {
+            return None;
+        }
+        let base = p.floor().min(high - 1.0);
+        let (x, z) = (base.x as usize, base.y as usize);
+        let corners = [self.at(z, x), self.at(z, x+1), self.at(z+1, x), self.at(z+1, x+1)];
+        let (height, slope) = crate::on_cell(corners, p - base);
+        Some((height, slope / self.cell))
+    }
+
     pub fn cell(&self) -> f32 {
         self.cell
     }

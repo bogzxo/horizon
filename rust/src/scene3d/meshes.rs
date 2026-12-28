@@ -361,6 +361,9 @@ impl Entry {
 pub(super) struct MeshTable {
     library: Option<Meshes3D>,
     entries: Vec<Entry>,
+    // Worker meshes use handles from the top down. Retire only after the last fade.
+    streamed: Vec<Option<(u64, Arc<dyn MeshAsset>)>>,
+    spare: Vec<usize>,
     by_key: HashMap<Key, u32>,
     seen: Option<u64>,
     /// Of the frame being made.
@@ -457,7 +460,7 @@ impl MeshTable {
             outdated: false,
             effort: None,
         };
-        let at = if self.entries.len() < MOST {
+        let at = if self.entries.len() + self.streamed.len() < MOST {
             self.entries.push(fresh(1));
             self.entries.len() - 1
         } else {
@@ -481,6 +484,31 @@ impl MeshTable {
         if let (1, None, Some(library)) = (entry.users, entry.ticket, &self.library) {
             let changed = entry.poll(&mut *library.lock(), self.epoch);
             self.version = self.version.wrapping_add(u32::from(changed));
+        }
+    }
+
+    /// Register a worker-cooked mesh in the same frame as its instances.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn streamed(&mut self, mesh: Arc<dyn MeshAsset>) -> Option<MeshHandle> {
+        let record = Some((self.epoch, mesh));
+        let at = if let Some(at) = self.spare.pop() {
+            self.streamed[at] = record;
+            at
+        } else {
+            if self.entries.len() + self.streamed.len() >= MOST {
+                return None;
+            }
+            self.streamed.push(record);
+            self.streamed.len() - 1
+        };
+        Some(MeshHandle((MOST - 1 - at) as u32))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn release_streamed(&mut self, handle: MeshHandle) {
+        let at = MOST - 1 - handle.0 as usize;
+        if self.streamed[at].take().is_some() {
+            self.spare.push(at);
         }
     }
 
@@ -582,6 +610,11 @@ impl MeshTable {
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.
     pub fn send(&self, taken: u64, into: &mut Vec<(MeshHandle, Arc<dyn MeshAsset>)>) {
+        for (at, entry) in self.streamed.iter().enumerate() {
+            if let Some((epoch, mesh)) = entry && *epoch > taken {
+                into.push((MeshHandle((MOST - 1 - at) as u32), mesh.clone()));
+            }
+        }
         for (at, entry) in self.entries.iter().enumerate() {
             if let Some(ready) = entry.ready.as_ref().filter(|_| entry.announced > taken) {
                 into.push((MeshHandle(at as u32), ready.mesh.clone()));

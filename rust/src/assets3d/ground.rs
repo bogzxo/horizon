@@ -11,7 +11,7 @@ use crate::terrain::Part;
 const SKIRT: f32 = 4.0;
 
 /// The surface of a piece, with a skirt around it. It lies where it does in the terrain, in metres from its middle.
-pub(super) fn mesh_of(part: &Part) -> TriMesh {
+pub(crate) fn mesh_of(part: &Part) -> TriMesh {
     let surface = part.surface();
     let (mut positions, mut normals, mut indices) = (surface.positions, surface.normals, surface.triangles);
     let (wide, deep) = (part.area().size().x as u32, part.area().size().y as u32);
