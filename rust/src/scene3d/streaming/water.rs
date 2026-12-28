@@ -241,8 +241,8 @@ impl Network {
                 let turn = curvature(i) * (1.0 - t) + curvature(i + 1) * t;
                 let inside = (turn * a.along.lerp(b.along, t).perp_dot(lateral) * 4.0).clamp(-1.0, 1.0);
                 let deposit = (0.11 + 0.79 * bars + 0.43 * inside + 0.18 * rough).clamp(0.0, 1.0);
-                let width = (a.half + (b.half - a.half) * t - MARGIN + rough * 5.8 + wrack * 1.8
-                    - 4.5 * smooth((deposit - 0.52) / 0.45)).max(5.0);
+                let width =
+                    (a.half + (b.half - a.half) * t - MARGIN + rough * 5.8 + wrack * 1.8 - 4.5 * smooth((deposit - 0.52) / 0.45)).max(5.0);
                 let end = (cuts.last().unwrap().gone - cuts[0].gone).min(60.0);
                 let inlet = (end - a.gone - (b.gone - a.gone) * t).max(0.0) / end.max(0.01);
                 let head = (cuts[0].middle.xz() - p).dot(cuts[0].along) + 4.0;
@@ -258,8 +258,8 @@ impl Network {
                 }
             } else {
                 let r = water.size.x * 0.5;
-                let edge = r * (0.53 + 0.32 * noise(p, r * 0.6, seed ^ 511) + 0.12 * noise(p, 92.0, seed ^ 333))
-                    + rough * 8.0 + wrack * 2.0;
+                let edge =
+                    r * (0.53 + 0.32 * noise(p, r * 0.6, seed ^ 511) + 0.12 * noise(p, 92.0, seed ^ 333)) + rough * 8.0 + wrack * 2.0;
                 Bank { distance: p.distance(water.position.xz()) - edge.min(r - 2.0), level: water.position.y, depth: 15.0, deposit: bars }
             };
             if here.distance < best.distance {

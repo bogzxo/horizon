@@ -100,7 +100,13 @@ impl Crown {
     }
 }
 
-pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile, stands: Option<&Field>) -> Option<(Placement, Arc<NaniteMesh>)> {
+pub(super) fn build(
+    key: Node,
+    template: usize,
+    world: &World,
+    tile: &Tile,
+    stands: Option<&Field>,
+) -> Option<(Placement, Arc<NaniteMesh>)> {
     let n = if stands.is_some() { STEPS } else { 32 };
     let width = key.size() / n as f32;
     let stride = n + 1;
@@ -112,9 +118,13 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile, stan
     let start = (key.min() / spacing).floor().as_ivec2() - glam::IVec2::ONE;
     let end = ((key.min() + Vec2::splat(key.size())) / spacing).floor().as_ivec2() + glam::IVec2::ONE;
     let cols = (end.x - start.x + 1) as usize;
-    let crowns: Vec<_> = if stands.is_some() { Vec::new() } else { (start.y..=end.y)
-        .flat_map(|j| (start.x..=end.x).map(move |i| Crown::new(Vec2::new(i as f32, j as f32) * spacing, spacing, seed)))
-        .collect() };
+    let crowns: Vec<_> = if stands.is_some() {
+        Vec::new()
+    } else {
+        (start.y..=end.y)
+            .flat_map(|j| (start.x..=end.x).map(move |i| Crown::new(Vec2::new(i as f32, j as f32) * spacing, spacing, seed)))
+            .collect()
+    };
     // Evaluate density and biome on the same grid as the terrain.
     let field = tile.habitat();
     for z in 0..=n {
@@ -129,33 +139,32 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile, stan
             let column = if let Some(stands) = stands {
                 stands.columns[z * stride + x]
             } else {
-            if sample.x <= 0.01 {
-                continue;
-            }
-            let base = (p / spacing).floor().as_ivec2() - start;
-            let first = (base.y as usize - 1) * cols + base.x as usize - 1;
-            let mut top = 0.0;
-            let mut hue = 0.0;
-            for j in 0..3 {
-                let row = first + j * cols;
-                for crown in &crowns[row..row + 3] {
-                    if crown.threshold > sample.x * 1.19 {
-                        continue;
-                    }
-                    let share = 1.0 - p.distance_squared(crown.centre) / crown.radius_sq;
-                    if share <= 0.0 {
-                        continue;
-                    }
-                    let h = 1.6 + crown.height * share.sqrt();
-                    if h > top {
-                        top = h;
-                        hue = crown.hue;
+                if sample.x <= 0.01 {
+                    continue;
+                }
+                let base = (p / spacing).floor().as_ivec2() - start;
+                let first = (base.y as usize - 1) * cols + base.x as usize - 1;
+                let mut top = 0.0;
+                let mut hue = 0.0;
+                for j in 0..3 {
+                    let row = first + j * cols;
+                    for crown in &crowns[row..row + 3] {
+                        if crown.threshold > sample.x * 1.19 {
+                            continue;
+                        }
+                        let share = 1.0 - p.distance_squared(crown.centre) / crown.radius_sq;
+                        if share <= 0.0 {
+                            continue;
+                        }
+                        let h = 1.6 + crown.height * share.sqrt();
+                        if h > top {
+                            top = h;
+                            hue = crown.hue;
+                        }
                     }
                 }
-            }
-            let color = Vec3::new(0.036 + 0.055 * hue, 0.069 + 0.038 * hue, 0.016 + 0.009 * hue)
-                * (1.0 - 0.39 * sample.y);
-            Column { top, light: 10.3, color }
+                let color = Vec3::new(0.036 + 0.055 * hue, 0.069 + 0.038 * hue, 0.016 + 0.009 * hue) * (1.0 - 0.39 * sample.y);
+                Column { top, light: 10.3, color }
             };
             let top = column.top;
             if top <= 0.0 || world.network.bank(p, seed).distance < 3.0 {

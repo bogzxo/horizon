@@ -13,13 +13,15 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         trees,
         groups: vec![PlantGroup {
             template: 2,
-            members: (0..10).map(|i| Member {
-                template: 1,
-                offset: [i as f32 - 4.5, 0.0, 0.5],
-                yaw: 0.4,
-                scale: 1.0,
-                crown: CrownProfile { radius: 2.0, height: 8.0, pointed: false, color: [0.05, 0.08, 0.03] },
-            }).collect(),
+            members: (0..10)
+                .map(|i| Member {
+                    template: 1,
+                    offset: [i as f32 - 4.5, 0.0, 0.5],
+                    yaw: 0.4,
+                    scale: 1.0,
+                    crown: CrownProfile { radius: 2.0, height: 8.0, pointed: false, color: [0.05, 0.08, 0.03] },
+                })
+                .collect(),
         }],
         canopy: 3,
         terrain: 0,

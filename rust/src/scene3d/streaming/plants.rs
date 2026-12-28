@@ -98,14 +98,20 @@ impl Biome {
             || self.canopy >= n
             || !self.cover.valid(n)
             || self.terrain >= n
-            || self.shrubs.iter().any(|s| {
-                s.template >= n || s.proxy >= n || !s.height.is_finite() || s.height <= 0.0 || !(0.0..=1.0).contains(&s.moisture)
-            })
+            || self
+                .shrubs
+                .iter()
+                .any(|s| s.template >= n || s.proxy >= n || !s.height.is_finite() || s.height <= 0.0 || !(0.0..=1.0).contains(&s.moisture))
             || self.groups.iter().any(|g| {
-                g.template >= n || g.members.len() != members || g.members.iter().any(|m| {
-                    m.template >= n || !(m.crown.radius > 0.0 && m.crown.height > 0.0) ||
-                    !m.crown.radius.is_finite() || !m.crown.height.is_finite() || !m.crown.color.iter().all(|v| v.is_finite())
-                })
+                g.template >= n
+                    || g.members.len() != members
+                    || g.members.iter().any(|m| {
+                        m.template >= n
+                            || !(m.crown.radius > 0.0 && m.crown.height > 0.0)
+                            || !m.crown.radius.is_finite()
+                            || !m.crown.height.is_finite()
+                            || !m.crown.color.iter().all(|v| v.is_finite())
+                    })
             })
         {
             return Err("invalid terrain or plant templates");
@@ -283,8 +289,7 @@ impl Terrain {
             for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
                 let entry = self.stands(Node { x, z, level: 0 });
                 for stand in &entry.get().unwrap().groups {
-                    if (stand.spot - key.min()).clamp(Vec2::ZERO, Vec2::splat(CELL))
-                        .distance_squared(stand.spot - key.min()) > 32.0 * 32.0
+                    if (stand.spot - key.min()).clamp(Vec2::ZERO, Vec2::splat(CELL)).distance_squared(stand.spot - key.min()) > 32.0 * 32.0
                     {
                         continue;
                     }
