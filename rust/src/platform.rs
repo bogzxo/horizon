@@ -3479,6 +3479,7 @@ impl<S: Scene> Host<S> {
             happened.overflow = stats.overflow;
             happened.clusters = stats.clusters_hardware + stats.clusters_software;
             happened.brick_triangles = stats.triangles_of_cubes;
+            happened.vegetation = stats.vegetation_clusters;
             let water = stats.water;
             happened.water = [water.visible, water.omitted, water.wave_layers, water.unsimulated, water.ring_limit];
             happened.probe_faces = stats.light_probe_faces;

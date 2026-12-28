@@ -301,6 +301,8 @@ pub const C_REQUESTS: u32 = 43;
 pub const C_TRIANGLES: u32 = 44;
 /// Those of them that stand for cubes.
 pub const C_CUBES: u32 = 45;
+/// Visible vegetation clusters by streaming level. Words 48 through 58 belong to culling diagnostics.
+pub const C_VEGETATION: u32 = 60;
 pub const BIN_OPAQUE: u32 = 0;
 pub const BIN_MASKED: u32 = 1;
 pub const BIN_SOFTWARE: u32 = 2;

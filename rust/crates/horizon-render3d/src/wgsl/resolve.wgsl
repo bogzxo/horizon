@@ -202,7 +202,7 @@ const TRIAL_PLANT_SKY = 0.0;
 fn has_plant_sky(instance: u32) -> bool {
     let user = instances[instance].user;
     return (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u &&
-        ((user & 0xfffffffeu) == 1024u || (user & 0xffff0400u) == 0x53540400u);
+        ((user & 0xffffcffeu) == 1024u || (user & 0xffff0400u) == 0x53540400u);
 }
 
 fn plant_visibility(h: Hit, s: Surface) -> f32 {

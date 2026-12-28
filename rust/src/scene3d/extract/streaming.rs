@@ -88,7 +88,9 @@ struct Fade {
 // Bit 0 belongs to the material. Bit 10 says that the tint carries baked occlusion.
 const BAKED_AO: u32 = 1 << 10;
 const STREAMED_TERRAIN: u32 = 1 << 11;
-const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN;
+// Bits 12 and 13 identify the streamed vegetation level for culling diagnostics.
+const VEGETATION_SHIFT: u32 = 12;
+const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | (3 << VEGETATION_SHIFT);
 
 impl Loaded {
     fn slot(&self, i: usize) -> usize {
@@ -115,6 +117,9 @@ impl Loaded {
             let mut instance = renderer.instances[at];
             if incoming {
                 instance.flags |= INSTANCE_VISIBLE;
+                if instance.user & STREAMED_TERRAIN == 0 {
+                    instance.user |= (1 + self.kind as u32) << VEGETATION_SHIFT;
+                }
             }
             let masked = if instance.user & 0xffff0000 == 0x53540000 {
                 instance.user & 512 != 0
@@ -675,6 +680,10 @@ mod tests {
         renderer.instances[template].material_base = 17;
         r.upload_until(&mut renderer, || true);
         let slot = r.cells[&key].slot(193);
+        let level = |i: usize, renderer: &Extractor3D| (renderer.instances[i].user >> VEGETATION_SHIFT) & 3;
+        assert_eq!(level(slot, &renderer), 0);
+        assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
+        assert_eq!(level(r.fading.front().unwrap().outgoing[0].slot(0), &renderer), 3);
         assert_eq!(renderer.instances[slot].material_base, 17);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
         r.ground_runs.push((template, 17));
@@ -686,6 +695,7 @@ mod tests {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
         }
         assert_eq!(visible(&renderer), 194);
+        assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
         let neighbour = Node { x: 0, ..key };
         r.install(&mut renderer, neighbour, Detail::Groups, Cell { waters: vec![river], ..Example.load(neighbour, Detail::Groups) });

@@ -603,6 +603,12 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         atomicAdd(&counters[C_TRIANGLES], triangles);
         if of_cubes { atomicAdd(&counters[C_CUBES], triangles); }
     }
+    if view.glow.z > 0.0 {
+        let level = (instances[item.instance].user >> 12u) & 3u;
+        if level != 0u && (instances[item.instance].flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
+            atomicAdd(&counters[C_VEGETATION + level - 1u], 1u);
+        }
+    }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
     raster_list[kind * VISIBLE_CAP + at] = visible;
 }

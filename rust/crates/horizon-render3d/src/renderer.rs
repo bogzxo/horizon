@@ -414,6 +414,7 @@ impl Render3D {
             uniform.clouds = clouds;
             let brick_limit = self.pressure.brick_limit(crate::trial::CUBE_PX.get());
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
+            uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
             uniform.weather = weather;
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -638,6 +639,7 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
     stats.clusters_first = 0;
     stats.triangles = 0;
     stats.triangles_of_cubes = 0;
+    stats.vegetation_clusters = [0; 3];
     stats.overflow = 0;
     for counters in views {
         let at = |slot: u32| counters[slot as usize];
@@ -650,6 +652,9 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
         stats.clusters_first += (BIN_OPAQUE..=BIN_SOFTWARE).map(|bin| at(C_RASTER_P1 + bin)).sum::<u32>();
         stats.triangles += at(C_TRIANGLES);
         stats.triangles_of_cubes += at(C_CUBES);
+        for (i, count) in stats.vegetation_clusters.iter_mut().enumerate() {
+            *count += at(C_VEGETATION + i as u32);
+        }
         stats.overflow |= at(C_OVERFLOW);
     }
 }
@@ -1696,6 +1701,18 @@ mod tests {
         // Those who don't sort them get each of them.
         assert_eq!(joined(&[5..6, 0..1], 100).collect::<Vec<_>>(), [5..6, 0..1]);
         assert_eq!(joined(&[], 6).count(), 0);
+    }
+
+    #[test]
+    fn vegetation_counts_follow_views_and_reset_between_frames() {
+        let mut stats = Stats3D::default();
+        let mut counters = [0; COUNTER_WORDS as usize];
+        let first = C_VEGETATION as usize;
+        counters[first..first + 3].copy_from_slice(&[14, 32, 5]);
+        read_counters(&mut stats, [&counters, &counters].into_iter());
+        assert_eq!(stats.vegetation_clusters, [28, 64, 10]);
+        read_counters(&mut stats, std::iter::empty());
+        assert_eq!(stats.vegetation_clusters, [0; 3]);
     }
 
     #[test]

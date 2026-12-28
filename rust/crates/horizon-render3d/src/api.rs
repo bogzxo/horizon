@@ -718,6 +718,8 @@ pub struct Stats3D {
     pub triangles: u32,
     /// Those of them that stand for the cubes of far plants, six for each brick of 64 cells.
     pub triangles_of_cubes: u32,
+    /// Drawn clusters of individual plants, groups and canopy in views with culling counts on.
+    pub vegetation_clusters: [u32; 3],
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::lod_distance`.
     pub error_px: f32,
@@ -789,6 +791,7 @@ impl Default for Stats3D {
             clusters_first: 0,
             triangles: 0,
             triangles_of_cubes: 0,
+            vegetation_clusters: [0; 3],
             error_px: 0.0,
             over_budget: false,
             water: Default::default(),

@@ -31,6 +31,7 @@ pub(crate) struct Happened {
     pub(crate) overflow: u32,
     pub(crate) clusters: u32,
     pub(crate) brick_triangles: u32,
+    pub(crate) vegetation: [u32; 3],
     pub(crate) water: [u32; 5],
     pub(crate) probe_faces: u32,
     /// The card's part of a frame two or three before this one, 0 when nobody measures it.
@@ -181,19 +182,20 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
         let _ = write!(text, ",{}_ms", stage.name());
     }
     text.push_str(",step_ms,later_ms,ticks,buffers,buffer_kib,textures,heaps,making_ms,pipelines");
-    text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms,overflow,clusters,brick_triangles,water_surfaces,water_omitted,wave_tables,water_still,water_grid_limit\n");
+    text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms,overflow,clusters,brick_triangles,water_surfaces,water_omitted,wave_tables,water_still,water_grid_limit,near_clusters,group_clusters,canopy_clusters\n");
     for (report, happened) in rows {
         let FrameReport { frame, since_last_ms, interval_ms, total_ms, cpu_ms, wait_ms, .. } = report;
         let _ = write!(text, "{frame},{since_last_ms:.3},{interval_ms:.3},{total_ms:.3},{cpu_ms:.3},{wait_ms:.3}");
         for stage in FrameStage::ALL {
             let _ = write!(text, ",{:.3}", report.stage(stage));
         }
-        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, clusters, brick_triangles, water } = happened;
+        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, clusters, brick_triangles, vegetation, water } = happened;
+        let [near, groups, canopy] = vegetation;
         let [surfaces, omitted, waves, still, grid_limit] = water;
         let shadows_waiting = u8::from(*shadows_waiting);
         let _ = write!(text, ",{:.3},{:.3},{ticks},{},{}", step * 1e3, later * 1e3, made.buffers, made.buffer_bytes >> 10);
         let _ = write!(text, ",{},{},{:.3},{pipelines}", made.textures, made.heaps, made.nanos as f64 / 1e6);
-        let _ = writeln!(text, ",{pages_resident},{pages_missing},{shadows_waiting},{triangles},{probe_faces},{card_ms:.3},{overflow},{clusters},{brick_triangles},{surfaces},{omitted},{waves},{still},{grid_limit}");
+        let _ = writeln!(text, ",{pages_resident},{pages_missing},{shadows_waiting},{triangles},{probe_faces},{card_ms:.3},{overflow},{clusters},{brick_triangles},{surfaces},{omitted},{waves},{still},{grid_limit},{near},{groups},{canopy}");
     }
     text
 }
