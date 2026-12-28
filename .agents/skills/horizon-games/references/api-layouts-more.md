@@ -2,7 +2,7 @@
 
 ## `scroll` in a layout
 
-A panel that scrolls when there is more than fits. Other parts can stand in it.
+A panel that scrolls when there is more than fits. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ A line somebody types into.
 | `secret` | bool | whether a dot is shown for each letter, as for a password, and nothing of it is copied or kept |
 | `style` | text | which piece of the skin's art the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `number_box` in a layout
 
@@ -73,7 +73,7 @@ A number, dragged across or typed.
 | `precision` | number | how many digits after the point its number is written with |
 | `step` | number | what the value goes up and down in, 0 for anything in between |
 | `style` | text | which piece of the skin's art the text in the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `list` in a layout
 
@@ -88,7 +88,7 @@ A list of texts in a box, one chosen.
 | `rows` | number | how many rows are in sight at once, the rest scroll |
 | `style` | text | a piece of the skin's art to draw behind the rows, nothing for the plain box of a field |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `dropdown` in a layout
 
@@ -103,7 +103,7 @@ One of a list, which drops down.
 | `options` | list | what it can be set to, in the order it steps through them |
 | `style` | text | which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame) |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `selector` in a layout
 
@@ -117,11 +117,11 @@ One of a few options, stepped through with arrows.
 | `options` | list | what it can be set to, in the order it steps through them |
 | `style` | text | which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame) |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `tabs` in a layout
 
-Pages with a strip of tabs along the top. Other parts can stand in it.
+Pages with a strip of tabs along the top. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -137,11 +137,11 @@ Pages with a strip of tabs along the top. Other parts can stand in it.
 | `tabs` | list | the names of the tabs, in order, one page for each, the children of the tabs being the pages |
 | `template` | text | a layout file every item (or page of tabs) the program adds is made from, for what it only knows about when it runs (a row per save game) |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `collapsible` in a layout
 
-A stack under a bar with a title, which folds it away. Other parts can stand in it.
+A stack under a bar with a title, which folds it away. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -164,7 +164,7 @@ A stack under a bar with a title, which folds it away. Other parts can stand in 
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
 | `title` | text | what the bar over it says |
 | `title_color` | color | the color of the title and the arrow, nothing for the skin's |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
 
 ## `readout` in a layout
 
@@ -219,7 +219,7 @@ One bar cut up by how much of a whole things are.
 
 ## `badge` in a layout
 
-A few letters or a number in a small rounded box. A value without a name is its `text`.
+A few letters or a number in a small rounded box. A value without a name sets `text`.
 
 | | Type | |
 | --- | --- | --- |
@@ -255,7 +255,7 @@ The last few numbers of something as a small line chart.
 
 ## `window` in a layout
 
-A floating window with a title bar, close button and resize grip. Other parts can stand in it.
+A floating window with a title bar, close button and resize grip. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -269,7 +269,7 @@ A floating window with a title bar, close button and resize grip. Other parts ca
 
 ## `form` in a layout
 
-Names on the left and something to fill in on the right, row by row. Other parts can stand in it.
+Names on the left and something to fill in on the right, row by row. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |

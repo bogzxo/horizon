@@ -2,149 +2,149 @@
 
 ## `Animator3D`
 
-Plays the animations of the model in the mesh beside it.
+Plays animations of the model in the mesh of the same entity.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `clip` | text | `""` | The animation, by its name in the file of the model. One that isn't there leaves the model at rest. Setting it changes the animation at once. |
-| `speed` | float | `1` | 1 is as it was made, 2 is twice as fast, below 0 goes backwards. |
-| `loop` | bool | `true` | Begins again at its end. Off, it keeps the last pose and `on_finished` is called. |
-| `playing` | bool | `true` | Off, it holds the pose it has. |
-| `time` | float | | Seconds since the animation began. Setting it jumps there, and `0` begins again. |
-| `play(clip: text, fade?: duration, sync?: bool)` |  | | Changes to an animation. The one it has already goes on, so a script may say this in each tick. Another one takes over within `fade`, or at once without it. With `sync` it goes on where the one before is in its round, as from a walk to a run. |
-| `stop()` |  | | Holds the pose it has. `playing = true` goes on from there. |
-| `animation_event(name: text): Task<bool>` |  | | Waits until an animation comes past an event of this name, as in `await guard.animator.animation_event("arm_up")`. An event is a moment of a clip that has a name in the list beside the model, `figure.clips.hor` for `figure.glb`. `await` gives `false` if none can come any more, because another animation has taken over or the entity is gone. |
-| `blend` | text | `""` | A second animation that is mixed into the first and keeps step with it, such as a run into a walk. Both should begin with the same foot. `play` empties it. |
-| `blend_weight` | float | `0` | How much of `blend` there is, from 0 to 1. |
-| `root_motion` | bool | `false` | For an animation that walks away from where it began: keeps the model at its entity, and `root_motion_delta` says how far it went. |
-| `root_motion_delta` | vec3 | | Only to read. Metres that the animation went over the ground in the last tick, seen from its entity. Only with `root_motion`. |
-| `play_layer(bone: text, clip: text, fade?: duration, loop?: bool)` |  | | Plays an animation on one bone and everything that hangs on it, over what the rest does, such as a wave while walking. One that doesn't `loop` ends by itself, and `on_finished` is called. |
-| `stop_layer(bone: text, fade?: duration)` |  | | Ends within `fade` what `play_layer` began. |
-| `rotate_bone(bone: text, by: quat)` |  | | Turns a bone beside what the animation does, about the axes of the model: X to its right, Y up. It stays so until another `rotate_bone` or `release_bone`. |
-| `look_at(bone: text, place: vec3, weight?: float)` |  | | Turns a bone, such as a head, to a place in the world, as far as a neck goes. `weight` is how much, up to 1. Call it again when the place moves. |
-| `ik_to(bone: text, place: vec3, ik_weight?: float)` |  | | Holds a bone, such as a hand, at a place in the world. The two bones above it bend for that. Call it again when the place moves. |
-| `release_bone(bone: text)` |  | | Ends `rotate_bone`, `look_at` and `ik_to` of a bone, within a moment. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `clip` | text | `""` | Name of the animation in the model file. An unknown name shows the rest pose. Setting it changes the animation immediately. |
+| `speed` | float | `1` | 1 is the original speed, 2 is twice as fast, negative values play backwards. |
+| `loop` | bool | `true` | Repeats the animation. If off, it keeps the last pose and calls `on_finished`. |
+| `playing` | bool | `true` | If off, the current pose is held. |
+| `time` | float | | Time since the start of the animation in seconds. Set it to seek, `0` to restart. |
+| `play(clip: text, fade?: duration, sync?: bool)` |  | | Changes the animation. Has no effect if it is already playing, so it can be called in every tick. Blends within `fade`, or changes immediately without it. With `sync`, the new animation continues at the same point of the cycle, for example from walking to running. |
+| `stop()` |  | | Pauses at the current pose. Resume with `playing = true`. |
+| `animation_event(name: text): Task<bool>` |  | | Waits for an event of an animation, for example `await guard.animator.animation_event("arm_up")`. Events are named times of a clip, listed in `figure.clips.hor` for `figure.glb`. Returns `false` if the event can no longer occur because another animation started or the entity was removed. |
+| `blend` | text | `""` | A second animation blended with the first and kept in step with it, for example running with walking. Both should start with the same foot. `play` clears it. |
+| `blend_weight` | float | `0` | Weight of `blend`, from 0 to 1. |
+| `root_motion` | bool | `false` | For animations that move away from their start: keeps the model at its entity and reports the movement in `root_motion_delta`. |
+| `root_motion_delta` | vec3 | | Only to read. Ground movement of the animation in the last tick in meters, relative to its entity. Requires `root_motion`. |
+| `play_layer(bone: text, clip: text, fade?: duration, loop?: bool)` |  | | Plays an animation on a bone and its children over the main animation, for example waving while walking. Without `loop`, it ends automatically and calls `on_finished`. |
+| `stop_layer(bone: text, fade?: duration)` |  | | Ends the animation started by `play_layer` within `fade`. |
+| `rotate_bone(bone: text, by: quat)` |  | | Rotates a bone in addition to the animation, around the axes of the model: X to its right, Y up. Stays until the next `rotate_bone` or `release_bone`. |
+| `look_at(bone: text, place: vec3, weight?: float)` |  | | Rotates a bone, for example the head, towards a world position within natural limits. `weight` is 0 to 1. Call it again when the position changes. |
+| `ik_to(bone: text, place: vec3, ik_weight?: float)` |  | | Holds a bone, for example a hand, at a world position. The two bones above it bend accordingly. Call it again when the position changes. |
+| `release_bone(bone: text)` |  | | Ends `rotate_bone`, `look_at` and `ik_to` of a bone, with a short blend. |
 
 ## `Locomotion3D`
 
-Walks a figure: it picks the clips that go with how fast its `CharacterBody3D` really moves and where, turns the model, keeps it on its feet when something pushes it, and carries out orders such as `walk_to`. It stands beside the `CharacterBody3D`, with the model on the same entity or below it. A script that sets the `velocity` of the body needs nothing else.
+Controls a walking figure: selects clips for the actual movement of its `CharacterBody3D`, rotates the model, keeps balance when pushed and runs orders, for example `walk_to`. Belongs on the entity of the `CharacterBody3D`, with the model on the same entity or below it. A script only has to set the `velocity` of the body.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `idle_clip` | text | `""` | The clip for standing. Empty takes one with a usual name, such as `Idle` or `Idle_Loop`, as for all of these. How fast and which way a clip goes is seen from its feet. |
-| `walk_clip` | text | `""` | The clip for walking ahead. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `idle_clip` | text | `""` | The clip for standing. If this or another clip field is empty, common names are searched, for example `Idle` or `Idle_Loop`. Speed and direction are read from the foot movement. |
+| `walk_clip` | text | `""` | The clip for walking forward. |
 | `run_clip` | text | `""` | The clip for running. |
-| `sprint_clip` | text | `""` | The clip for running as fast as it can. |
-| `walk_back_clip` | text | `""` | The clip for walking backwards. Without one the clip for walking ahead is played backwards. |
-| `step_left_clip` | text | `""` | The clip for walking to the left while looking ahead. Without one the legs turn into the way and the trunk stays. |
-| `step_right_clip` | text | `""` | The clip for walking to the right while looking ahead. |
+| `sprint_clip` | text | `""` | The clip for sprinting. |
+| `walk_back_clip` | text | `""` | The clip for walking backward. By default, the clip for walking forward is played in reverse. |
+| `step_left_clip` | text | `""` | The clip for walking left while facing forward. By default, only the legs turn into the direction of movement. |
+| `step_right_clip` | text | `""` | The clip for walking right while facing forward. |
 | `crouch_clip` | text | `""` | The clip for standing crouched. |
 | `crouch_walk_clip` | text | `""` | The clip for walking crouched. |
-| `jump_clip` | text | `""` | The clip for going up in the air. |
-| `fall_clip` | text | `""` | The clip for coming down again. |
-| `walk_speed` | float | `1.5` | Metres a second at which `walk_to` goes. |
-| `run_speed` | float | `4.5` | Metres a second at which `run_to` goes. |
-| `acceleration` | float | `10` | How quickly it gets faster and slower on such a way, in metres a second for each second. |
-| `turn_speed` | angle | `540deg` | How far it turns in a second at most to where it goes or looks. With `0deg` a script turns it. |
-| `balance` | float | `0.5` | How sure-footed it is when something pushes it, from 0 for somebody who falls as soon as a step is needed, to 1. |
-| `can_trip` | bool | `false` | Whether it trips over loose things in its way. It sees the edge of a kerb and steps over it, unless it sprints, or runs and has just turned or looks elsewhere. Never on stairs and slopes. |
-| `crouching` | bool | `false` | Whether it stands and walks crouched. |
-| `state` | standing, moving, stumbling, down | | Only to read. What it does. `standing` may turn on the spot. `moving` is on its way or in the air, whether an order, a script or a push does that. `stumbling` takes steps against falling over, or runs on bent over after it has tripped. `down` lies or gets up, and the `state` of its `Ragdoll3D` says which. Whether an order still goes on is told by `running` of its task. |
-| `walk_to(place: place, facing?: place, within?: float): Task<bool>` |  | | Goes straight to a place in the world or to an entity, also to one that moves, until it is at most `within` metres away. Without that it is 0.1, or 1 from somebody with a `CharacterBody3D`. It looks at `facing` on its way, or where it goes, also when that entity has left the game. `await` gives `true` once it is there, or `false` if something is in the way for a second, it falls, the entity that it goes to leaves the game, or another order takes over. |
-| `run_to(place: place, facing?: place, within?: float): Task<bool>` |  | | The same at `run_speed`. |
-| `turn_to(place: place, time?: duration): Task<bool>` |  | | Turns on the spot to a place in the world or to an entity, with steps. `time` says how long it takes. |
-| `play(clip: text, fade?: duration): Task<bool>` |  | | Plays a clip of the model once, and changes to it within `fade`. `await` waits for its end. |
-| `animation_event(name: text): Task<bool>` |  | | Waits until the model it walks with comes past an event of this name, as in `await guard.animation_event("arm_up")` after `guard.play("Shout")`. It is the `animation_event` of the `Animator3D` there, which also says when it gives `false`. |
-| `stumble(toward: place, strength?: float): Task<bool>` |  | | Loses its balance toward a place and catches itself with a few steps. Only the direction to the place counts. With a `strength` of 1 it only just does, and with 0 it hardly has to step. 0.5 without it. |
-| `trip(toward?: place): Task<bool>` |  | | Catches a foot on nothing. Somebody who walks catches themselves with a few steps, one who runs goes on bent over, and one who stands does it toward a place, or ahead. |
-| `fall(): Task<bool>` |  | | Falls over, if its model has a `Ragdoll3D`. `await` waits until it lies there. |
-| `get_up(): Task<bool>` |  | | Gets up again. `await` waits until it stands. |
-| `stop()` |  | | Ends the order it has, and stands. |
-| `face(place?: place)` |  | | Keeps the body turned to a place or an entity from now on, also while it goes somewhere else. Without one it looks where it goes again. |
-| `look_at(place?: place)` |  | | The same with the head alone, as far as a neck can. At an entity that has a head it looks into the face. |
-| `apply_impulse(impulse: vec3, at?: vec3)` |  | | Pushes it, in newton seconds, at a place in the world or at its chest. The limbs there give way, and it sways, takes a few steps, or falls if its model has a `Ragdoll3D`. How much it bears goes by `balance` and the `mass` of the `Ragdoll3D`. |
+| `jump_clip` | text | `""` | The clip for jumping up. |
+| `fall_clip` | text | `""` | The clip for falling. |
+| `walk_speed` | float | `1.5` | Speed of `walk_to` in m/s. |
+| `run_speed` | float | `4.5` | Speed of `run_to` in m/s. |
+| `acceleration` | float | `10` | Acceleration and deceleration in m/s². |
+| `turn_speed` | angle | `540deg` | Maximum turning speed towards its direction or target. With `0deg`, a script controls the rotation. |
+| `balance` | float | `0.5` | Balance when pushed, from 0 (falls when a step would be needed) to 1. |
+| `can_trip` | bool | `false` | Whether it can trip over loose objects. It steps over the edges of curbs, except when sprinting, or when running after a turn or while looking elsewhere. Never on stairs and slopes. |
+| `crouching` | bool | `false` | Whether it is crouched. |
+| `state` | standing, moving, stumbling, down | | Only to read. The current state. `standing` includes turning in place. `moving` includes jumps and movement by orders, scripts or pushes. `stumbling` takes steps to keep its balance. `down` is lying or getting up, see `state` of its `Ragdoll3D`. Use `running` of its task to check whether an order is still active. |
+| `walk_to(place: place, facing?: place, within?: float): Task<bool>` |  | | Moves in a straight line to a world position or an entity, following it if it moves, until it is at most `within` meters away. The default is 0.1, or 1 for an entity with a `CharacterBody3D`. Looks at `facing`, or in the direction of movement. `await` returns `true` on arrival, or `false` if it is blocked for a second, falls, the target is removed or another order starts. |
+| `run_to(place: place, facing?: place, within?: float): Task<bool>` |  | | Same as `walk_to`, at `run_speed`. |
+| `turn_to(place: place, time?: duration): Task<bool>` |  | | Turns in place towards a world position or an entity. `time` is the duration. |
+| `play(clip: text, fade?: duration): Task<bool>` |  | | Plays a clip of the model once, blending within `fade`. `await` waits for its end. |
+| `animation_event(name: text): Task<bool>` |  | | Waits for an event of the current animation, for example `await guard.animation_event("arm_up")` after `guard.play("Shout")`. Same as `animation_event` of the `Animator3D`, including when it returns `false`. |
+| `stumble(toward: place, strength?: float): Task<bool>` |  | | Loses its balance towards a position and catches itself with a few steps. Only the direction matters. `strength` is 0 to 1, where 1 is just before falling. The default is 0.5. |
+| `trip(toward?: place): Task<bool>` |  | | Trips without an obstacle. A walking figure catches itself with a few steps, a running one continues bent over, and a standing one stumbles towards a position or forward. |
+| `fall(): Task<bool>` |  | | Falls over if its model has a `Ragdoll3D`. `await` waits until it is lying. |
+| `get_up(): Task<bool>` |  | | Gets up. `await` waits until it is standing. |
+| `stop()` |  | | Cancels the current order and stands still. |
+| `face(place?: place)` |  | | Keeps the body turned towards a position or an entity, also while moving. Without an argument, it faces its direction of movement again. |
+| `look_at(place?: place)` |  | | Same as `face`, but only for the head, within natural limits. Looks at the face of an entity with a head. |
+| `apply_impulse(impulse: vec3, at?: vec3)` |  | | Applies an impulse in newton seconds at a world position or at the chest. The figure sways, takes a few steps, or falls if its model has a `Ragdoll3D`, depending on `balance` and the `mass` of the `Ragdoll3D`. |
 
 ## `FootPlacement3D`
 
-Puts the feet of the animated model beside it on the ground that is there: each on its own step of a stair, and flat on a slope. It also takes the jerk out of the steps of a `CharacterBody3D` above it.
+Places the feet of the animated model on the ground, for example on stairs and slopes. Also smooths the steps of the `CharacterBody3D` above it.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `left` | text | `""` | The bone of the left ankle, by its name in the file of the model. Without one it is looked for by the usual names, such as `LeftFoot` or `foot_l`. |
-| `right` | text | `""` | The bone of the right ankle. |
-| `max_offset` | float | `0.4` | Metres above and below its own height in which it looks for the ground. |
-| `speed` | float | `15` | How fast a foot finds its height. Half of it takes twice as long. |
-| `slope_weight` | float | `1` | How much a foot is laid on a slope, from 0 to 1. |
-| `layer` | layers | `all` | The layers of the colliders it stands on. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `left` | text | `""` | Name of the left ankle bone in the model file. By default, common names are searched, for example `LeftFoot` or `foot_l`. |
+| `right` | text | `""` | Name of the right ankle bone. |
+| `max_offset` | float | `0.4` | Search distance for the ground above and below its own height, in meters. |
+| `speed` | float | `15` | Speed at which a foot adapts to the ground. Half the value takes twice as long. |
+| `slope_weight` | float | `1` | How much a foot is aligned with slopes, from 0 to 1. |
+| `layer` | layers | `all` | Collision layers of the ground. |
 
 ## `Ragdoll3D`
 
-Lets the model beside it go limp and fall, with the bones it has. It goes on from the pose and the speed of the `Animator3D`. A `CharacterBody3D` on it or above it goes along on the ground.
+Turns the model into a ragdoll that falls, starting with the pose and speed of the `Animator3D`. A `CharacterBody3D` on the entity or above it follows on the ground.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `active` | bool | `false` | Whether it falls or lies. Off, the animation takes over again from the way it lies. |
-| `fade` | float | `0.4` | Seconds in which the animation takes over. |
-| `up_from_back` | text | `""` | The clip with which it gets up after it lay on its back. In its first frame the figure lies on its back, and it is planted where the figure lies. Without one the animation takes over at once. |
-| `up_from_front` | text | `""` | The same for one that lay on its belly. |
-| `mass` | float | `70` | Kilograms of all of it. |
-| `motor_strength` | float | `0` | How hard it tries to keep the pose of its animation while it falls, from 0 for limp to 1 for stiff. |
-| `settle_strength` | float | `0.25` | How hard it holds the pose it had when it went limp, from 0 to 1. Its muscles give way within `settle_time` seconds, so that it goes down at its knees and hips instead of dropping like a sack. |
-| `settle_time` | float | `0.5` | Seconds in which its muscles give way. |
-| `brace_strength` | float | `0.2` | How hard it reaches for the ground with its arms while it falls, from 0 for not at all to 1. |
-| `buckle_strength` | float | `0.2` | How hard its knees and hips bend when it goes limp while it stands. With 0 somebody who is pushed over falls stiffly like a board, and with 1 their legs fold up so fast that the feet leave the ground. |
-| `damping` | float | `8` | How quickly its joints stop turning. With less of it the arms and legs fly about. |
-| `max_angular_velocity` | float | `10` | How fast a limb turns at most when it goes limp, in radians a second. The clip may have moved it faster. |
-| `friction` | float | `0.6` | How much it holds on to what it lies on. 0 slides like on ice. |
-| `layer` | layers | `[1]` | The layers its parts are on while it is limp. |
-| `mask` | layers | `all` | The layers its parts touch. |
-| `state` | up, falling, lying, rising | | Only to read. What it does. `up` moves by its animation. `falling` is limp, and `lying` once it has been still for a moment. `rising` gets up with one of its two clips, and the character goes along with that clip and takes no steps of its own. |
-| `face_up` | bool | | Only to read. Whether it is limp with its front to the sky, for the animation with which it gets up. |
-| `apply_impulse(impulse: vec3, at?: vec3)` |  | | Gives it an impulse, at a point in the world such as where a shot hit, or in its middle. All of it goes along, and the parts near that point most. It counts only while it is limp. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `active` | bool | `false` | Whether the ragdoll is active. If off, the animation takes over from the current pose. |
+| `fade` | float | `0.4` | Blend time to the animation in seconds. |
+| `up_from_back` | text | `""` | The clip for getting up from the back. Its first frame must show the figure on its back. Without a clip, the animation takes over immediately. |
+| `up_from_front` | text | `""` | The clip for getting up from the front. |
+| `mass` | float | `70` | Total mass in kilograms. |
+| `motor_strength` | float | `0` | How strongly it keeps the pose of its animation while falling, from 0 (limp) to 1 (stiff). |
+| `settle_strength` | float | `0.25` | How strongly it holds its last pose at the start, from 0 to 1. Fades within `settle_time` seconds, so the figure collapses at the knees and hips. |
+| `settle_time` | float | `0.5` | Time in seconds until its muscles have relaxed. |
+| `brace_strength` | float | `0.2` | How strongly it reaches for the ground with its arms while falling, from 0 to 1. |
+| `buckle_strength` | float | `0.2` | How strongly knees and hips bend when it collapses while standing. With 0 it falls stiffly, with 1 the legs fold so fast that the feet leave the ground. |
+| `damping` | float | `8` | Damping of the joints. Lower values make arms and legs swing more. |
+| `max_angular_velocity` | float | `10` | Maximum angular speed of a limb at the start, in radians per second. The clip may have been faster. |
+| `friction` | float | `0.6` | Friction with the ground. 0 is like ice. |
+| `layer` | layers | `[1]` | Collision layers of its parts while the ragdoll is active. |
+| `mask` | layers | `all` | The layers its parts collide with. |
+| `state` | up, falling, lying, rising | | Only to read. The current state. `up` is animated, `falling` is active, `lying` is active and at rest, `rising` plays one of the clips for getting up. The character moves with that clip. |
+| `face_up` | bool | | Only to read. Whether it lies on its back, to select the clip for getting up. |
+| `apply_impulse(impulse: vec3, at?: vec3)` |  | | Applies an impulse at a world position, for example of a shot, or at its center. Parts near that position are affected most. Only has an effect while the ragdoll is active. |
 
 ## `BoneAttachment3D`
 
-Lets its entity follow a bone of the model on an entity above it, as a hat follows the head.
+Attaches its entity to a bone of the model on a parent entity, for example a hat to the head.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `bone` | text | `""` | The bone, by its name in the file of the model. Without one of that name the entity stays where it is. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `bone` | text | `""` | Name of the bone in the model file. If it isn't found, the entity doesn't move. |
 
 ## `NavMesh3D`
 
-The ground on which each `NavMeshAgent3D` in this box finds its path. The entity is the middle of the box, which doesn't turn with it. The ground is every collider that stands still, and a body at rest is an obstacle. When a wall breaks, a door opens or water rises, the paths change with it. Somebody larger than `radius` and `height` needs a `NavMesh3D` of their own.
+The walkable area for every `NavMeshAgent3D` in this box. The entity is the center of the box, which doesn't rotate with it. Static colliders are ground, and bodies at rest are obstacles. Paths update when walls break, doors open or water rises. Agents larger than `radius` and `height` require their own `NavMesh3D`.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `size` | vec3 | `(60, 12, 60)` | Metres from one side to the other. It has to be high enough for every floor in it. |
-| `radius` | float | `0.4` | Metres from the middle of an agent to its side. They keep that far from walls. |
-| `height` | float | `1.8` | Metres an agent needs above the ground. |
-| `step_height` | float | `0.35` | Metres. The highest step they take. It should be the one of their `CharacterBody3D`. |
-| `slope_limit` | angle | `46deg` | The steepest ground they walk on. It should be the one of their `CharacterBody3D`. |
-| `wade_depth` | float | `0.6` | Metres of water in which they still walk. They go around what is deeper. With 0 they go around all water. |
-| `layer` | layers | `all` | The layers of the colliders that are ground or obstacles. |
-| `path(from: vec3, to: vec3): Task<list<vec3>?>` |  | | Finds the shortest path between two places in the world, as in `await scene.Ground.nav_mesh.path(me.world_position, to: goal)`. The list ends with the goal, and the place it begins at isn't in it. `null` if no path leads there. Right after a scene begins it waits until the ground is ready. |
-| `nearest(position: vec3, within: float): vec3?` |  | | The place on the ground that is nearest to this one, at most `within` metres away. `null` if there is none, and also right after a scene begins, as long as the ground isn't ready. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `size` | vec3 | `(60, 12, 60)` | Size in meters. Must be high enough to include every floor. |
+| `radius` | float | `0.4` | Radius of an agent in meters. Agents keep this distance from walls. |
+| `height` | float | `1.8` | Height of an agent in meters. |
+| `step_height` | float | `0.35` | Maximum step height in meters. Should match the `CharacterBody3D` of the agents. |
+| `slope_limit` | angle | `46deg` | Maximum slope. Should match the `CharacterBody3D` of the agents. |
+| `wade_depth` | float | `0.6` | Maximum water depth for walking, in meters. Agents avoid deeper water. With 0, they avoid all water. |
+| `layer` | layers | `all` | Collision layers of ground and obstacles. |
+| `path(from: vec3, to: vec3): Task<list<vec3>?>` |  | | Finds the shortest path between two world positions, for example `await scene.Ground.nav_mesh.path(me.world_position, to: goal)`. The list includes the goal, but not the start. `null` if there is no path. After a scene starts, it waits until the navigation mesh is ready. |
+| `nearest(position: vec3, within: float): vec3?` |  | | The nearest walkable position, at most `within` meters away. `null` if there is none, or if the navigation mesh isn't ready yet after a scene starts. |
 
 ## `NavMeshAgent3D`
 
-Lets a figure move by itself to where a script sends it, by a path of the `NavMesh3D` it is in. It belongs beside the `CharacterBody3D`, sets its `velocity` while it moves and lets it fall. Without a body it is moved over the ground, which costs less, runs into nothing and never falls.
+Moves a figure to a target along a path of its `NavMesh3D`. Belongs on the entity of the `CharacterBody3D`, whose `velocity` it sets while moving. Without a body, it is moved over the ground directly, which is faster but has no collisions or falling.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `speed` | float | `3.5` | Metres a second. |
-| `acceleration` | float | `12` | How quickly it gets faster and slower, in metres a second for each second. |
-| `turn_speed` | angle | `540deg` | How far it turns in a second towards where it goes. With 0 it doesn't turn by itself, for a figure that looks at its enemy while it goes around. |
-| `avoidance` | bool | `true` | Whether it goes around other `NavMeshAgent3D` that move or stand in its way. |
-| `state` | standing, moving, stuck | | Only to read. What it does. `standing` has no goal, or is there. `stuck` means that no path leads to its goal, or that it no longer comes nearer. It stays that until the next `move_to` or `stop`. |
-| `goal` | vec3? | | Only to read. Where it is going. `null` when it isn't moving. |
-| `move_to(position: vec3, within?: float): Task<bool>` |  | | Goes to a place in the world, as in `await me.agent.move_to(scene.Player.world_position, within: 1.5)`. `await` waits for it and gives `true` once it is at most `within` metres away, or `false` if it can't get there, `stop` was called or it was sent somewhere else. Without `within` it goes as near as it can stand. It can be called in every tick with a goal that moves. |
-| `follow(path: Path3D, repeat?: bool): Task<bool>` |  | | Goes along a `Path3D` of the scene, as in `me.agent.follow(scene.Round.path, repeat: true)`. It begins at the point of it that is nearest. `await` gives `true` at its end. With `repeat` it goes round and round on a `closed` one, turns back at the ends of another one, and never gives `true`. |
-| `stop()` |  | | Stops where it is. Who waits for its `move_to` or `follow` gets `false`. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `speed` | float | `3.5` | Speed in m/s. |
+| `acceleration` | float | `12` | Acceleration and deceleration in m/s². |
+| `turn_speed` | angle | `540deg` | Maximum turning speed towards its direction. With 0, it doesn't turn automatically, for example to keep facing an enemy. |
+| `avoidance` | bool | `true` | Whether it avoids other `NavMeshAgent3D`. |
+| `state` | standing, moving, stuck | | Only to read. The current state. `standing` has no goal or has reached it. `stuck` has no path or makes no progress, until the next `move_to` or `stop`. |
+| `goal` | vec3? | | Only to read. The current goal, or `null` if it isn't moving. |
+| `move_to(position: vec3, within?: float): Task<bool>` |  | | Moves to a world position, for example `await me.agent.move_to(scene.Player.world_position, within: 1.5)`. `await` returns `true` when it is at most `within` meters away, or `false` if it can't get there, is stopped or gets another goal. Without `within`, it moves as close as possible. Can be called in every tick for a moving goal. |
+| `follow(path: Path3D, repeat?: bool): Task<bool>` |  | | Moves along a `Path3D` of the scene, for example `me.agent.follow(scene.Round.path, repeat: true)`. Starts at the nearest point. `await` returns `true` at the end. With `repeat`, it loops on a `closed` path, turns around at the ends of an open one, and never returns `true`. |
+| `stop()` |  | | Stops. A waiting `move_to` or `follow` returns `false`. |
