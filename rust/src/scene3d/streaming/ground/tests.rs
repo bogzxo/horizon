@@ -63,6 +63,7 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     assert_eq!(tile.habitat(), coarse.habitat());
     assert!(coarse.grass.is_none());
     let distant = coarse.mesh();
+    let colors = distant.colors.as_ref().expect("streamed terrain layer weights");
     let groups = Tile::new(key, Detail::Groups, 0, &source);
     let tufts = groups.grass.as_ref().unwrap();
     let blades = tile.grass.as_ref().unwrap();
@@ -70,7 +71,7 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     for i in 0..17 * 17 {
         let j = (i / 17 * 65 + i % 17) * 4;
         assert_eq!(tufts.samples[i] >> 16, blades.samples[j] >> 16);
-        assert_eq!(distant.colors[i][3], (tufts.samples[i] >> 16) as u8);
+        assert_eq!(colors[i][3], (tufts.samples[i] >> 16) as u8);
         let p = distant.positions[i].xz();
         let slope = source.sample(p).slope;
         let normal = Vec3::new(-slope.x, 1.0, -slope.y).normalize();
