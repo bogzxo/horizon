@@ -2,21 +2,22 @@
 //!
 //! One [`View`] is all of the panel. Its first line has the names of the pages, the way to the folder, a field to search in and a slider
 //! for the size of the cards, which stand beside each other with [`Parts::along`]. The cards are only made when they are drawn, so there
-//! may be a hundred thousand of them. The log takes what is new in a [`LogFeed`], and the lanes show who worked when.
+//! may be a hundred thousand of them. The places of the meadow are a list with columns, whose titles stay above it. The log takes what is
+//! new in a [`LogFeed`], and the lanes show who worked when.
 
 use std::rc::Rc;
 
 use horizon::graphics::Filter;
 use horizon::prelude::*;
 use horizon_ui::controls::{Breadcrumbs, Tool};
-use horizon_ui::lists::{Card, CardSource};
+use horizon_ui::lists::{Card, CardSource, LineCell, LineSign, LineSource, LineTool, ListLine};
 use horizon_ui::log_view::{LogFeed, LogView};
 use horizon_ui::look::{Family, Icon, Ink, height};
 use horizon_ui::prelude::*;
 use horizon_ui::sprite_sheet::{SheetClip, SpriteSheetView};
 use horizon_ui::theme::Tone;
 use horizon_ui::time_lanes::{Lane, Limit, Stretch, TimeLanes};
-use horizon_ui::view::{Asks, Cards, Field, Parts, Said, View, ViewModel};
+use horizon_ui::view::{Asks, Cards, Field, Parts, Rows, Said, View, ViewModel};
 
 use crate::{Control, GalleryScene};
 
@@ -26,6 +27,7 @@ const SEARCH: &str = "search";
 const SIZE: &str = "size";
 const KINDS: &str = "kinds";
 const BODY: &str = "body";
+const PLACES: &str = "places";
 
 /// The time of a frame in the example.
 const FRAME: f32 = 25.0;
@@ -37,12 +39,14 @@ const STEPS: u32 = 6;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Files,
+    Places,
     Sheet,
     Log,
     Frame,
 }
 
-const NAMES: [(Page, &str); 4] = [(Page::Files, "Files"), (Page::Sheet, "Sheet"), (Page::Log, "Log"), (Page::Frame, "Frame")];
+const NAMES: [(Page, &str); 5] =
+    [(Page::Files, "Files"), (Page::Places, "Places"), (Page::Sheet, "Sheet"), (Page::Log, "Log"), (Page::Frame, "Frame")];
 
 /// A firefly on its way: `at` is how far its wings are, from 0 to 1.
 fn firefly(x: u32, y: u32, at: f32, hue: f32) -> [u8; 4] {
@@ -95,11 +99,46 @@ impl CardSource for Files {
     }
 }
 
+/// Where something is in the meadow. A line is made when it comes into sight.
+struct Places {
+    chosen: Option<usize>,
+}
+
+/// What a place is for, with its icon and its color.
+const KINDS_OF_PLACE: [(&str, Icon, [u8; 3]); 3] =
+    [("Lantern", Icon::LIGHT, [236, 186, 92]), ("Pond", Icon::WATER, [98, 164, 226]), ("Burrow", Icon::MARKER, [186, 142, 214])];
+
+impl LineSource for Places {
+    fn count(&self) -> usize {
+        10_000
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        let (kind, icon, color) = KINDS_OF_PLACE[at % KINDS_OF_PLACE.len()];
+        let is_in_water = at % 7 == 3;
+        let tags = [("night", at % 2 == 0), ("quiet", at % 3 == 0)];
+        let tags = tags.into_iter().filter(|(_, is_there)| *is_there).map(|(tag, _)| (tag.to_owned(), Ink::default()));
+        ListLine {
+            sign: Some(LineSign::Disc(icon, color)),
+            name: format!("{kind} {}", at + 1),
+            is_selected: self.chosen == Some(at),
+            tools: is_in_water.then(|| LineTool::new(Icon::CHECK, "Move it to the shore")).into_iter().collect(),
+            cells: vec![
+                if is_in_water { LineCell::new("Under water").in_tone(Tone::Warning) } else { LineCell::default() },
+                LineCell::default().with_labels(tags.collect()),
+                LineCell::new(format!("{}, {}", at % 100, at / 100)),
+            ],
+            ..ListLine::default()
+        }
+    }
+}
+
 struct Dock {
     page: Page,
     search: String,
     size: f32,
     chosen: Option<usize>,
+    place: Option<usize>,
     files: Rc<Files>,
     images: Rc<[Image]>,
     sheet: Option<Image>,
@@ -123,6 +162,7 @@ impl Dock {
             search: String::new(),
             size: 0.5,
             chosen: Some(1),
+            place: Some(3),
             files: Rc::new(Files { left: Vec::new(), images: Rc::clone(&images) }),
             images,
             sheet: sheet(),
@@ -183,13 +223,18 @@ impl ViewModel for Dock {
                 let kind = |name: &str, tone: Option<Tone>| Tool::choice(name, name, self.log.only() == tone);
                 parts.tools(KINDS, vec![kind("All", None), kind("Warnings", Some(Tone::Warning)), kind("Errors", Some(Tone::Danger))]);
             }
-            Page::Sheet | Page::Frame => {}
+            Page::Places | Page::Sheet | Page::Frame => {}
         }
         parts.below();
         match self.page {
             Page::Files => {
                 let files = Rc::clone(&self.files) as Rc<dyn CardSource>;
                 parts.cards(BODY, Cards::new(files).chosen(self.chosen).sized(self.size).empty("No firefly has that name"));
+            }
+            Page::Places => {
+                let places = Rc::new(Places { chosen: self.place });
+                let columns = [("Problem", 0.22), ("Tags", 0.2), ("Position", 0.2)];
+                parts.list(PLACES, Rows::new(places).chosen(self.place).columns("Place", &columns));
             }
             Page::Sheet => parts.own("sheet", None, SpriteSheetView::new, |view| view.show(self.sheet.as_ref(), self.clip, false)),
             Page::Log => {
@@ -215,6 +260,7 @@ impl ViewModel for Dock {
             (SEARCH, Said::Typed(text)) => self.find(text),
             (SIZE, Said::Slid(size)) => self.size = size,
             (BODY, Said::Chose(at)) => self.chosen = at,
+            (PLACES, Said::Chose(at)) => self.place = at,
             ("sheet", Said::Own(Action::Selected(first))) => {
                 self.clip.first = first as u32;
                 self.clip.count = self.clip.count.min(STEPS - self.clip.first);

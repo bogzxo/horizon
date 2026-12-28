@@ -38,7 +38,7 @@ impl<M: ViewModel> View<M> {
                     .extend(hosted.said_aloud(part, title, area, has_keyboard));
             }
         }
-        all
+        all.with_children(self.menu.as_ref().and_then(|menu| menu.access_node(bounds)))
     }
 }
 

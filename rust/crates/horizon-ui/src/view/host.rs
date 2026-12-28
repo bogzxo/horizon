@@ -47,7 +47,7 @@ pub struct View<M: ViewModel> {
     last_field: Option<Spot>,
     /// What was pressed and has the pointer until it is let go.
     pub(super) held: Option<Spot>,
-    menu: Option<InnerMenu<M::Pick>>,
+    pub(super) menu: Option<InnerMenu<M::Pick>>,
     /// The part that the menu is about.
     pub(super) menu_of: Option<&'static str>,
     /// The line that goes with the pointer.
