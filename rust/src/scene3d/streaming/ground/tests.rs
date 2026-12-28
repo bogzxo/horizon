@@ -1,0 +1,123 @@
+use super::super::{CELL, Cell, CellSource, Detail, Node, Streaming3D, World};
+use super::{ActiveGround, Cover, Tile};
+use crate::components3d::{Terrain3D, TerrainLayer3D};
+use crate::physics3d::{Filter, Physics3D, TerrainCollider3D};
+use glam::{Vec2, Vec3, Vec3Swizzles};
+use std::sync::Arc;
+
+struct Empty;
+impl CellSource for Empty {
+    fn roots(&self) -> Vec<Node> {
+        vec![]
+    }
+    fn count(&self) -> u64 {
+        0
+    }
+    fn load(&self, _: Node, _: Detail) -> Cell {
+        Cell::default()
+    }
+}
+
+#[test]
+fn collision_and_ground_queries_follow_the_published_cell() {
+    let mut scene = crate::scene::World::new();
+    let owner = scene.spawn("Ground");
+    scene.add(owner, Terrain3D { vertex_colors: true, ..Default::default() });
+    scene.add(owner, TerrainLayer3D::default());
+    let active = ActiveGround::default();
+    scene.resources.insert(Streaming3D { active: active.clone(), names: vec![], source: Arc::new(Empty) });
+    scene.fixed_update(1.0 / 60.0);
+    let key = Node { x: -1, z: 0, level: 0 };
+    let world = World::new(12, 4831);
+    let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
+    let p = Vec2::new(-32.7, 55.6);
+    assert!(active.surface(p).is_none());
+    active.replace(&[], std::iter::once((owner, tile.clone())));
+    scene.fixed_update(1.0 / 60.0);
+    let (y, _) = world.surface(p, Detail::Trees);
+    assert_eq!(active.surface(p), tile.part.surface_at(p));
+    let from = Vec3::new(p.x, y + 12.0, p.y);
+    let physics = scene.resources.get::<Physics3D>().unwrap();
+    let hit = physics.raycast(from, Vec3::NEG_Y, 24.0, Filter::default()).unwrap();
+    assert_eq!(hit.entity, owner);
+    assert!((hit.point.y - y).abs() < 0.001);
+    assert!(Terrain3D::under(&scene, owner, hit.point).is_some());
+    assert!(Terrain3D::asked(&scene, owner).is_some());
+    active.replace(&[key], std::iter::empty());
+    scene.fixed_update(1.0 / 60.0);
+    assert!(active.surface(p).is_none());
+    assert_eq!(scene.entity(owner).unwrap().components::<TerrainCollider3D>().count(), 0);
+}
+
+#[test]
+fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
+    let source = World::new(12, 4831);
+    let key = Node { x: -2, z: -3, level: 0 };
+    let tile = Tile::new(key, Detail::Trees, 0, &source);
+    let mesh = tile.mesh();
+    let field = tile.grass.as_ref().unwrap();
+    let n = field.size[0] as usize;
+    for i in 0..n * n {
+        let p = mesh.positions[i];
+        let y = field.low + (field.samples[i] & 65535) as f32 / 65535.0 * field.range;
+        assert!((y - p.y).abs() <= field.range / 65535.0 + 0.0001);
+        assert!((source.surface(p.xz(), Detail::Trees).0 - p.y).abs() < 0.0001);
+        let (x, z) = (i % n, i / n);
+        if x + 1 < n && z + 1 < n {
+            assert_eq!((field.samples[n * n + i / 32] >> (i % 32)) & 1, u32::from(tile.part.is_rising(z, x)));
+        }
+        let weights = tile.shares(p.xz()).unwrap();
+        assert!((weights.iter().sum::<f32>() - 1.0).abs() < 0.00001);
+    }
+    let cooked = tile.cook().unwrap();
+    assert_eq!(cooked.header.source_triangles, mesh.indices.len() as u64);
+    assert!(!cooked.pages.is_empty());
+    let cover = Cover { flowers: vec![1, 2], grass: Some(3), fern: Some(4), deadwood: Some(5), rocks: vec![6], ..Default::default() };
+    let scatter = |tile: &Tile| {
+        let mut out = vec![];
+        tile.scatter(&cover, &source, &mut out);
+        out
+    };
+    let first = scatter(&tile);
+    assert!(!first.is_empty());
+    assert_eq!(first, scatter(&Tile::new(key, Detail::Trees, 0, &source)));
+}
+
+#[test]
+fn carved_beds_cross_cell_edges_and_terminate_in_lakes() {
+    for seed in [0, 73, 4831] {
+        let source = World::new(80, seed);
+        let waters = source.network.cells(Node { x: -40, z: -40, level: 7 });
+        let mut crossings = 0;
+        for river in &waters {
+            let Some(cuts) = &river.river else { continue };
+            for pair in cuts.windows(2) {
+                let [from, to] = [pair[0].middle, pair[1].middle];
+                assert!(from.y >= to.y);
+                let p = from.xz();
+                if pair[0].gone < 64.0 {
+                    continue;
+                }
+                let line = (p / CELL).round() * CELL;
+                let delta = (p - line).abs();
+                if delta.min_element() > 0.001 {
+                    continue;
+                }
+                let edge = if delta.x < delta.y { Vec2::new(line.x, p.y) } else { Vec2::new(p.x, line.y) };
+                let fine = source.surface(edge, Detail::Trees).0;
+                let coarse = source.surface(edge, Detail::Groups).0;
+                assert!((fine - coarse).abs() < 0.0001);
+                let site = source.sample(edge);
+                assert!(site.water.is_some_and(|level| fine <= level + 0.001));
+                crossings += 1;
+            }
+            let end = cuts.last().unwrap().middle;
+            assert!(
+                waters
+                    .iter()
+                    .any(|lake| lake.is_disc && lake.position.y == end.y && lake.position.xz().distance(end.xz()) < lake.size.x * 0.5)
+            );
+        }
+        assert!(crossings > 0);
+    }
+}

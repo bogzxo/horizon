@@ -37,6 +37,8 @@ pub struct TerrainHeights3D {
     waiting: BTreeSet<EntityId>,
     left: VecDeque<ShapeKey>,
     rivers: Rivers,
+    #[cfg(not(target_arch = "wasm32"))]
+    streamed: Option<StreamedBody>,
 }
 
 /// The rivers of a world, and where they dig.
@@ -371,7 +373,13 @@ fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
 /// Gives every terrain with heights a collider for each of its pieces, and changes those whose heights have. It costs what has
 /// changed.
 pub(super) fn update(world: &mut World) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if world.resources.get::<crate::scene3d::streaming::Streaming3D>().is_some() {
+        world.resources.get_or_default::<TerrainHeights3D>();
+    }
     let Some(mut all) = world.resources.get_mut::<TerrainHeights3D>().map(std::mem::take) else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    all.update_streamed(world);
     all.dig(world);
     let ids = all.to_look_at(world);
     for id in ids {
@@ -468,6 +476,8 @@ impl TerrainHeights3D {
             return;
         }
         let used: HashSet<ShapeKey> = self.bodies.values().flat_map(|body| body.keys.values().copied()).collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let used = used.into_iter().chain(self.streamed.iter().flat_map(|body| body.keys.values().copied())).collect::<HashSet<_>>();
         let gone = left.len() - LEFT;
         let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
         for key in left.drain(..gone).filter(|key| !used.contains(key)) {
@@ -476,8 +486,56 @@ impl TerrainHeights3D {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct StreamedBody {
+    owner: EntityId,
+    version: u64,
+    keys: BTreeMap<(i32, i32), ShapeKey>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TerrainHeights3D {
+    /// The next physics tick consumes only fully published cells. No rays or
+    /// height resampling are needed, even after a teleport.
+    fn update_streamed(&mut self, world: &mut World) {
+        let Some(stream) = world.resources.get::<crate::scene3d::streaming::Streaming3D>() else {
+            if let Some(old) = self.streamed.take() {
+                set(world, old.owner, &BTreeMap::new(), 1.0);
+                self.left.extend(old.keys.into_values());
+            }
+            return;
+        };
+        let Some(physics) = world.resources.get::<Physics3D>() else { return };
+        let seen = self.streamed.as_ref().filter(|_| self.done.1 == physics.shapes().losses()).map(|old| (old.owner, old.version));
+        let Some((owner, version, tiles)) = stream.active.collision(seen) else { return };
+        let Some(matrix) = world.world_matrix(owner) else { return };
+        if matrix.matrix3 != glam::Mat3::IDENTITY { return; }
+        let mut keys = BTreeMap::new();
+        let cell = tiles.first().map_or(1.0, |tile| tile.part.cell());
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
+        for tile in tiles {
+            if physics.shapes().get(tile.shape).is_none() {
+                physics.shapes_mut().insert(tile.shape, ShapeData::Heights(tile.part.clone()));
+            }
+            keys.insert((tile.key.x, tile.key.z), tile.shape);
+        }
+        if let Some(old) = self.streamed.take() {
+            if old.owner != owner { set(world, old.owner, &BTreeMap::new(), 1.0); }
+            for (position, key) in old.keys {
+                if keys.get(&position) != Some(&key) { self.left.push_back(key); }
+            }
+        }
+        set_at(world, owner, &keys, cell, -matrix.translation);
+        self.streamed = Some(StreamedBody { owner, version, keys });
+    }
+}
+
 /// Makes the colliders of an entity these ones.
 fn set(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32) {
+    set_at(world, id, keys, cell, Vec3::ZERO);
+}
+
+fn set_at(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32, origin: Vec3) {
     let Some(entity) = world.entity(id) else { return };
     let kind = TypeId::of::<TerrainCollider3D>();
     let mut there: BTreeMap<(i32, i32), (ComponentId, TerrainCollider3D)> = BTreeMap::new();
@@ -490,7 +548,7 @@ fn set(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, c
     }
     let collider = |(x, z): (i32, i32), geometry| {
         let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
-        TerrainCollider3D { geometry, offset: Vec3::new(middle.x, 0.0, middle.y) * cell, piece: IVec2::new(x, z), layer: 1 }
+        TerrainCollider3D { geometry, offset: origin + Vec3::new(middle.x, 0.0, middle.y) * cell, piece: IVec2::new(x, z), layer: 1 }
     };
     for (piece, key) in keys {
         let new = collider(*piece, *key);
