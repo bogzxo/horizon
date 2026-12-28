@@ -5994,6 +5994,20 @@ mod tests {
         }
     }
 
+    /// The keyboard goes somewhere else while the caret is on its way, as when a key opens the command palette.
+    #[test]
+    fn a_glide_ends_also_when_the_caret_is_no_longer_painted() {
+        let mut ed = CodeEditor::new("one two three");
+        frame(&mut ed);
+        ed.document_mut().set_caret(TextPosition::new(0, 7), TextPosition::new(0, 7));
+        frame(&mut ed);
+        assert!(ed.caret_look.gliding(), "it is on its way");
+        for _ in 0..6 {
+            ed.tick(&mut EventCtx::new(bounds(), bounds(), false, false, false, true, Font::mono()), 0.016);
+        }
+        assert!(!ed.caret_look.gliding(), "nothing keeps the window awake");
+    }
+
     #[test]
     fn the_strip_of_marks_has_a_cursor_with_wrapped_lines() {
         let mut ed = CodeEditor::new("one\ntwo\nthree");
