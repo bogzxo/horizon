@@ -425,7 +425,8 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
     // The spare table is filled evenly, whatever else there is to do.
     if rank == SPARE_RANK {
-        late = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
+        let excess = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
+        late = excess || (shadows.fixed_budget != 0u && late);
     }
     if late {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }

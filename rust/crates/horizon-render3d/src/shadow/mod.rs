@@ -1125,6 +1125,7 @@ impl Shadow {
         if forgotten || !sun {
             state.clip = SunClip::default();
         }
+        let had_plane = state.clip.has_plane();
         let mut comes = false;
         if sun {
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position, crate::trial::WHOLE_SHADOWS.on());
@@ -1278,7 +1279,11 @@ impl Shadow {
         }
         let preset = [settings.shadow_page_limit, settings.shadow_work_limit];
         let caps = [crate::trial::SUN_PAGES.get() as u32, crate::trial::SUN_WORK.get() as u32];
-        let (limits, fixed) = page_limits(preset, caps, streamed, whole);
+        // A steady sun crosses its depth anchor during an ordinary drive. Mark every
+        // level again, but service parents first under the same limits as any move.
+        let shifted = comes && had_plane && !ctx.view.cut && !ctx.targets.capture && !crate::trial::WHOLE_SHADOWS.on();
+        let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
+        let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
         [shadows.page_limit, shadows.work_limit] = limits;
         shadows.fixed_budget = u32::from(fixed);
         if fixed { shadows.finish_in = 0; }
