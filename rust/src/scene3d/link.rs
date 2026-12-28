@@ -231,6 +231,13 @@ pub struct WorldFrame3D {
     pub(super) light: Option<Arc<dyn LightStore>>,
 }
 
+impl WorldFrame3D {
+    /// Whether it is the view of an editor, see [`Extractor3D::rest_when_still`](super::Extractor3D::rest_when_still).
+    pub(crate) fn rests(&self) -> bool {
+        self.link.rests.load(Ordering::Acquire)
+    }
+}
+
 impl Deref for WorldFrame3D {
     type Target = RenderWorld3D;
     fn deref(&self) -> &RenderWorld3D {

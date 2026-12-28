@@ -1085,6 +1085,11 @@ impl Presenter {
             status.error = error;
             status.last_request = id;
         }
+        // An editor goes on without its viewport. A game would stay black.
+        #[cfg(feature = "nanite")]
+        if self.scene3d.is_none() && engine.frame().world3d.as_ref().is_some_and(|world| !world.rests()) {
+            self.gpu.can_draw_3d()?;
+        }
         let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
         // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
