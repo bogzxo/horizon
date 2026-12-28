@@ -61,7 +61,7 @@ component SoundPlace {
     /// What is heard here.
     @asset("sound") file: text = "",
     /// About how many seconds until it is heard again.
-    @range(1, 600) every: float = 8,
+    every: float in 1 to 600 = 8,
 }
 
 /// Plays the sound now and then, never quite in step.
@@ -80,7 +80,7 @@ behaviour SoundPlaceRule() {
 @marker(icon: signpost, color: 0x69C28E, shape: volume)
 component Checkpoint {
     /// They are passed in this order.
-    @range(1, 99) order: int = 1,
+    order: int in 1 to 99 = 1,
 }
 
 /// From now on whoever plays goes on here after losing. One that comes before the last doesn't count any more.

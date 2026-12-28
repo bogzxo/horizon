@@ -201,12 +201,12 @@ entity CoinFar : prefabs.coin {
 
 // Hit points carried by anything that can be hurt.
 component Health {
-    @range(1, 99) max: int = 3,
+    max: int in 1 to 99 = 3,
     current: int = 3
 }
 
 // Drives the player prefab. The body, sprite and the Muzzle child come from the prefab.
-behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: f32 = 72) for prefabs.player {
+behaviour PlayerController(speed: f32 in 10 to 600 = 180, jump: f32 = 72) for prefabs.player {
     expects { body: CharacterBody2D, sprite: Sprite2D }
     var ticks: int = 0;
 

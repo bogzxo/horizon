@@ -13,7 +13,7 @@ fn kind_at(spans: &[SyntaxSpan], line: &str, text: &str) -> SyntaxKind {
 fn packaged_hidl_highlights_schema_and_script_tokens() {
     let registry = LanguageRegistry::new();
     let source = [
-        "@range(0, 90deg) component Spinner {",
+        "@tag(0, 90deg) component Spinner {",
         "    type: Rect, timeline: [0xa99bff, 0b10, 0o17, 12fr, 72px, 1.25e-2ms],",
         "    label: $\"Rate {{literal}} {me.clock.read()}\", width: nodes.body.width",
         "}",
@@ -22,7 +22,7 @@ fn packaged_hidl_highlights_schema_and_script_tokens() {
         let mut highlight = registry.textmate_for_file(file, None).unwrap();
         let spans = highlight.read_lines(&source);
         for (line, word, kind) in [
-            (0, "@range", SyntaxKind::Directive),
+            (0, "@tag", SyntaxKind::Directive),
             (0, "component", SyntaxKind::Keyword),
             (0, "Spinner", SyntaxKind::Type),
             (0, "90deg", SyntaxKind::Number),
@@ -47,6 +47,25 @@ fn packaged_hidl_highlights_schema_and_script_tokens() {
                 "{file} {word}"
             );
         }
+    }
+}
+
+/// `to` belongs to the language between two values, and is a name everywhere else.
+#[test]
+fn to_has_the_colour_of_the_language_between_the_ends_of_a_range() {
+    let registry = LanguageRegistry::new();
+    let mut highlight = registry.textmate_for_file("a.hor", None).unwrap();
+    let source = [
+        "    current: int in 0 to max = max,",
+        "    for i in (a) to -b {",
+        "    let to = from;",
+        "    walk(to, 3);",
+        "    return to (3);",
+    ];
+    let spans = highlight.read_lines(&source);
+    for (line, is_word) in [(0, true), (1, true), (2, false), (3, false), (4, false)] {
+        let kind = kind_at(&spans[line], source[line], "to");
+        assert_eq!(kind == SyntaxKind::Control, is_word, "{} is {kind:?}", source[line]);
     }
 }
 
