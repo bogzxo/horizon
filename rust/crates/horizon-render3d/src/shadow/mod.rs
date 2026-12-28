@@ -273,14 +273,8 @@ struct Shadows {
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
     if whole { return ([u32::MAX; 2], false); }
     let limit = |value| if value == 0 { u32::MAX } else { value };
-    let mut limits = preset.map(limit);
-    let fixed = streamed && caps != [0; 2];
-    if fixed {
-        for (value, cap) in limits.iter_mut().zip(caps) {
-            *value = (*value).min(limit(cap));
-        }
-    }
-    (limits, fixed)
+    if streamed { return (caps.map(limit), caps != [0; 2]); }
+    (preset.map(limit), false)
 }
 
 const FLAG_SUN: u32 = 1;
@@ -944,14 +938,13 @@ impl Shadow {
         let (Some(kit), gpu) = (&self.kit, ctx.gpu) else { return };
         let (state, slots) = (&kit.pool.state, &kit.pool.slots);
         let places = kit.pool.slot_count() as usize;
-        let settings = &ctx.view.settings;
         let known = format!(
             "{} views, {} missing geometry pages, local lights {}, limit per frame: {} pages, {} work units",
             self.scratch.shadows.view_count,
             missing,
             if self.locals.is_late() { "late" } else { "in place" },
-            settings.shadow_page_limit,
-            settings.shadow_work_limit
+            self.scratch.shadows.page_limit,
+            self.scratch.shadows.work_limit
         );
         // Whichever arrives last writes the line.
         let both = Arc::new(Mutex::new((vec![], vec![])));
@@ -1290,7 +1283,7 @@ impl Shadow {
         let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
         let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
         [shadows.page_limit, shadows.work_limit] = limits;
-        // In a streamed view even the preset budget needs a resident fallback.
+        // Preserve coverage during recovery from a full list even without trial caps.
         shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }
         #[cfg(test)]
