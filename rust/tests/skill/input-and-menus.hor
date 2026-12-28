@@ -1,0 +1,10 @@
+namespace Coins;
+
+@scene(scenes.Menu)
+test "the menu shows the volume and the key" {
+    await 2fr;
+    assert abs(scene.Menu.menu.volume - 0.8) < 0.001;
+    assert "Space" in scene.Menu.menu.jump_key;
+    scene.Menu.menu.on_changed("volume", 0.5);
+    assert settings.volume == 0.5;
+}

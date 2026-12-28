@@ -1,0 +1,15 @@
+namespace Coins;
+
+@scene(scenes.Main)
+test "the cutscene plays once and gives the controls back" {
+    spawn(prefabs.arrival, at: vec3(0, 0.5, 0));
+    await 200ms;
+    assert cutscene.playing;
+    assert !scene.View.camera.active;
+    await 6s;
+    assert !cutscene.playing;
+    assert scene.View.camera.active;
+    input.press(move_y);
+    await 1s;
+    assert scene.Hero.position.z < -3;
+}
