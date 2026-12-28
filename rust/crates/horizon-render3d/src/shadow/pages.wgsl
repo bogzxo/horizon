@@ -134,7 +134,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             if has(M_TOUCHED, page) || (shadows.flags & FLAG_FINER) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
             if has(M_STIRRED, page) { is |= SLOT_STALE | SLOT_STIRRED; }
             if has(M_SETTLED, page) { is &= ~SLOT_KEPT; }
-            fresh |= moved_on(view, page);
+            if moved_on(view, page) {
+                fresh = true;
+                atomicStore(&state[S_RETRY + id.x], 0u);
+            }
             let work = atomicLoad(&state[S_WORK + id.x * 2u]);
             if work != 0u {
                 atomicAdd(&state[S_KIND_WORK + kind_of_page(view, page)], work - 1u);
@@ -277,6 +280,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
     if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(at)] = 0u; }
     slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
+    atomicStore(&state[S_RETRY + at], 0u);
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
@@ -305,9 +309,12 @@ fn cs_under(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
 }
 
 /// Whether a slot has to be drawn for this camera.
-fn waits(slot: Slot) -> bool {
+fn waits(slot: Slot, at: u32) -> bool {
     if slot.page == 0u || (slot.state & SLOT_STALE) == 0u || slot.used != shadows.frame { return false; }
     let view = view_of(slot.page - 1u);
+    // A page above the limit even on its own must not block every other
+    // request. Spread the most expensive retries over successive frames.
+    if shadows.fixed_budget != 0u && atomicLoad(&state[S_RETRY + at]) == 6u && (shadows.frame + at) % 32u != 0u { return false; }
     // In the spare table a page is drawn once. What moved there since then waits until somebody can see it.
     return view != NOT_A_PAGE && (view != SPARE || pages[slot.page - 1u] == 0u);
 }
@@ -328,7 +335,7 @@ fn work_of(slot: Slot, at: u32) -> u32 {
     return movers + atomicLoad(&state[S_KIND_WORK + kind]) / count;
 }
 /// The most work a limit can ask for. With more than that there is none, and the sum over all slots still fits.
-const MOST_WORK = 524288u;
+const MOST_WORK = MOST_SHADOW_WORK;
 /// How much of `cost_of` fits into a frame.
 fn frame_costs() -> u32 { return select(shadows.work_limit, page_budget(), shadows.work_limit > MOST_WORK); }
 /// What a page takes of a frame. A cheap page counts as an even part of the frame, so this one number keeps the limit on
@@ -336,6 +343,7 @@ fn frame_costs() -> u32 { return select(shadows.work_limit, page_budget(), shado
 /// Of a thousand that wait hardly any is.
 fn cost_of(slot: Slot, at: u32) -> u32 {
     if shadows.work_limit > MOST_WORK { return 1u; }
+    if shadows.fixed_budget != 0u && atomicLoad(&state[S_RETRY + at]) != 0u { return shadows.work_limit; }
     let budget = clamp(page_budget(), 1u, MOST_SLOTS);
     return clamp(work_of(slot, at), (shadows.work_limit + budget - 1u) / budget, MOST_WORK);
 }
@@ -367,7 +375,7 @@ fn rank_of(slot: Slot) -> u32 {
 fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shadows.slots { return; }
     let slot = slots[id.x];
-    if !waits(slot) || comes_later(slot.page - 1u) { return; }
+    if !waits(slot, id.x) || comes_later(slot.page - 1u) { return; }
     let rank = rank_of(slot);
     atomicAdd(&state[S_RANK_COUNT + rank], 1u);
     atomicAdd(&state[S_RANK_WORK + rank], cost_of(slot, id.x));
@@ -411,7 +419,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     let budget = workgroupUniformLoad(&asked_for).budget;
     if id.x >= shadows.slots { return; }
     let slot = slots[id.x];
-    if !waits(slot) { return; }
+    if !waits(slot, id.x) { return; }
     let page = slot.page - 1u;
     let view = view_of(page);
     if comes_later(page) {
@@ -422,7 +430,9 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
     // what moves may take half as much again.
     let most = budget + select(0u, budget / 2u, shadows.fixed_budget == 0u && pages[page] != 0u && only_movers(slot));
-    var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
+    let cost = cost_of(slot, id.x);
+    let before = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost);
+    var late = before >= most || (shadows.fixed_budget != 0u && before != 0u && before + cost > most);
     // The spare table is filled evenly, whatever else there is to do.
     if rank == SPARE_RANK {
         let excess = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
@@ -432,6 +442,10 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
         if view >= SUN_VIEWS && pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
         return;
+    }
+    if shadows.fixed_budget != 0u && view < SUN_VIEWS {
+        let retry = atomicLoad(&state[S_RETRY + id.x]);
+        atomicMax(&masks[M_RETRY + view], max(1u, retry) - 1u);
     }
     let how = way_to_draw(slot, page);
     orders[O_DRAWN + atomicAdd(&state[S_DRAWN], 1u)] = id.x | (how.x << 12u);

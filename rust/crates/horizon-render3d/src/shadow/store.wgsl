@@ -22,8 +22,8 @@ struct Group {
 const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 9216>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25964>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 13312>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25976>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -82,6 +82,10 @@ const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from 
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
+// One word per slot. Retry a rejected batch one page at a time before changing its caster detail.
+const S_RETRY = 9216u;
+const MOST_SHADOW_WORK = 524288u;
+const M_RETRY = 25964u;
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
 const WORK_PAGE = 4u; const WORK_FAR = 3u;
 /// The most work in a frame of a scene that has just opened. The lists of pairs have room for about twice as many.

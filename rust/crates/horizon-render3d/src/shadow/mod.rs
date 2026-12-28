@@ -102,7 +102,8 @@ const VIRTUAL_PAGES: u32 = 92_160;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
 /// Per sun view, columns and rows for all casters and for static casters alone.
-const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32;
+// One retry exponent per sun view after the strip masks, aligned to vec4.
+const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32 + 12;
 const DRAW_WORDS: u32 = MASK_WORDS * 3 + STRIP_WORDS;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
 
@@ -155,7 +156,7 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 9216;
+const STATE_WORDS: u64 = 9216 + 4096;
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
 /// First spare word after C_CUBES. Cleared with the view, even on frames when the atlas rests.
@@ -1397,7 +1398,6 @@ impl Shadow {
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
         let mask = u64::from(DRAW_WORDS) * 4;
         encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
-        encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         let requests = u64::from(C_REQUESTS) * 4;
         encoder.copy_buffer_to_buffer(&scene.counters, requests, &pool.counters, requests, 4);
         for args in &scene.node_args {
@@ -1430,6 +1430,7 @@ impl Shadow {
         run.size(4);
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
+        encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
         ctx.part("shadow pages: clusters");
