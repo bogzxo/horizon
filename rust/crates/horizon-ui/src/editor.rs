@@ -57,6 +57,7 @@ use horizon_syntax::{
 use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
 use crate::look::parts;
 use crate::scratch::{Digits, Scratch};
@@ -3159,6 +3160,19 @@ impl CodeEditor {
 }
 
 impl Widget for CodeEditor {
+    /// The line of the caret, and which one that is. The text can be long, so it isn't all in here.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        const LONG: usize = 500;
+        let line = self.caret_position().line;
+        let shown: String = self.doc.line_at(line).chars().take(LONG).collect();
+        let node = AccessNode::new(Role::MultilineTextInput, "", bounds);
+        Some(node.with_value(shown).placed(line, self.doc.line_count()))
+    }
+
+    fn keep_drag(&mut self) {
+        self.end_drag();
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         if !self.services.completions().is_empty() {
             self.editor_font(font);

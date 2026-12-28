@@ -9,7 +9,7 @@ use horizon_terminal::sessions::SessionPane;
 use super::TerminalTabs;
 use super::events::TerminalEvent;
 use super::tab::{TerminalTab, TerminalTabId};
-use crate::accessibility::{AccessNode, Role};
+use crate::accessibility::AccessNode;
 use crate::choices::{TabItem, TabStrip};
 use crate::controls::{Tool, Toolbar};
 use crate::look::{Icon, height, parts, space, tabs};
@@ -423,16 +423,8 @@ impl TerminalTabs {
     /// The row as data: the tabs with how each stands, and the buttons.
     pub(super) fn strip_nodes(&self, bar: Rect) -> Vec<AccessNode> {
         let places = self.strip.places(&Font::ui(), bar);
-        let count = self.tabs.len();
-        let tabs = self.strip.tabs.tabs().iter().enumerate().map(|(at, tab)| {
-            let area = self.strip.tabs.tab_bounds(&Font::ui(), places[0], at);
-            AccessNode::new(Role::Tab, tab.label.clone(), area)
-                .with_value(tab.note.clone())
-                .selected(self.strip.tabs.active() == Some(at))
-                .placed(at, count)
-        });
-        let list = AccessNode::new(Role::TabList, "Terminals", places[0]).with_children(tabs);
-        let mut nodes = vec![list];
+        let list = self.strip.tabs.access_node(places[0]);
+        let mut nodes: Vec<_> = list.into_iter().map(|list| AccessNode { name: "Terminals".to_owned(), ..list }).collect();
         nodes.extend(self.strip.add.access_node(places[1]));
         nodes.extend(self.strip.tools.access_node(places[2]));
         nodes

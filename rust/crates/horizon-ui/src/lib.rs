@@ -53,6 +53,8 @@ pub mod panels;
 pub mod terminal_tabs;
 pub mod terminal_widget;
 pub mod tree_widget;
+#[cfg(feature = "tool-controls")]
+pub mod workbench;
 
 pub mod containers;
 pub mod design;

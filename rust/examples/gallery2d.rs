@@ -51,6 +51,9 @@ mod catalog;
 mod check_skins;
 #[path = "gallery2d/checks/ui_text.rs"]
 mod check_text;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/documents.rs"]
+mod documents;
 #[path = "gallery2d/dungeon.rs"]
 mod dungeon;
 #[path = "gallery2d/examples2d.rs"]
@@ -510,8 +513,10 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::Shell => Box::new(workbench::Shell::new()),
         #[cfg(feature = "tool-controls")]
         SceneKind::Terminals => Box::new(terminals::Terminals::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Documents => Box::new(documents::Documents::new()),
         #[cfg(not(feature = "tool-controls"))]
-        SceneKind::Terminals => Box::new(unsupported::UnsupportedScene::new(
+        SceneKind::Terminals | SceneKind::Documents => Box::new(unsupported::UnsupportedScene::new(
             test.name,
             "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
         )),

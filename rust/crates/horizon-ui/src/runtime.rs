@@ -2924,6 +2924,16 @@ impl Ui {
         self.set_focus(Some(id));
         self.focus_visible = true;
     }
+    /// Has the widget that holds the pointer keep what it has dragged so far ([`Widget::keep_drag`]). For before
+    /// [`cancel_capture`](Self::cancel_capture), when nobody said that it should go back.
+    pub fn keep_drag(&mut self) {
+        if let Some(id) = self.capture
+            && let Some(node) = self.node_mut(id)
+        {
+            node.widget.keep_drag();
+            self.invalidate();
+        }
+    }
     pub fn cancel_capture(&mut self) {
         self.close_context_menu();
         self.end_autoscroll();
@@ -5394,7 +5404,7 @@ impl Ui {
             return;
         };
         own.is_disabled |= !is_on;
-        own.is_focused = self.focused == Some(id);
+        own.is_focused = self.focused == Some(id) && !self.keyboard_elsewhere;
         if let Some(name) = &node.access_name {
             own.name.clone_from(name);
         }
