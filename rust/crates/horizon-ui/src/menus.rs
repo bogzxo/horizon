@@ -1156,8 +1156,8 @@ impl MenuBar {
             return false;
         };
         self.open_menu(menu);
+        // The pointer isn't captured. No button is held that would let go of it again, and Escape would only do that.
         ctx.focus();
-        ctx.capture();
         ctx.redraw();
         true
     }
