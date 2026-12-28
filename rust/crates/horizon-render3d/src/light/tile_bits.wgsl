@@ -27,6 +27,7 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
+const TRIAL_FOREST_TILES = 2u;
 const TRIAL_CLOUD_TILES = 0u;
 // One receiver per 2 by 2 square. The second word is free in a view without lamps.
 var<workgroup> cloud_light: array<f32, 16>;
@@ -294,7 +295,9 @@ fn cs_tile_bits(
     let sun = environment.sun_direction;
     var own_places: array<vec2<f32>, 4>;
     var look: SunLook;
-    let sun_alone = EACH_ASKS || TRIAL_SUN_TILES == 0u;
+    let outdoor = (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+    let strips = select(0u, TRIAL_FOREST_TILES, outdoor && TRIAL_SUN_TILES == 0u);
+    let sun_alone = EACH_ASKS || (TRIAL_SUN_TILES == 0u && strips == 0u);
     let sun_shines = (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && !is_left_out(LEFT_SUN_SHADOW);
     var sun_hides = false;
     if TRIAL_HIDDEN_SUN != 0u && !EACH_ASKS && sun_shines {
@@ -313,7 +316,10 @@ fn cs_tile_bits(
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
             own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
-            if !sun_alone && TRIAL_SUN_TILES == 2u {
+            if !sun_alone && strips == 2u {
+                let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
+                look = sun_search(mine.position, sunny, sun, environment.sun_cos_radius, own_places, 1u, which);
+            } else if !sun_alone && TRIAL_SUN_TILES == 2u {
                 let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
                 look.can_be = sun_first(mine.position, sunny, sun, environment.sun_cos_radius, own_places, which);
             } else {

@@ -22,7 +22,7 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
     let leaf = is_leaf(pixel) && !is_left_out(LEFT_LAYERS);
     let noise = shadow_noise(pixel, 0u);
     let sun = environment.sun_direction;
-    if TRIAL_LEAF_BITS == 0u && leaf && (environment.flags & 4u) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && dot(normal, sun) > 0.0
+    if TRIAL_LEAF_BITS == 0u && !forest_sun() && leaf && (environment.flags & 4u) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && dot(normal, sun) > 0.0
         && !is_left_out(LEFT_SUN_SHADOW) {
         _ = sun_shadow(position, -normal, sun, environment.sun_cos_radius, noise);
     }

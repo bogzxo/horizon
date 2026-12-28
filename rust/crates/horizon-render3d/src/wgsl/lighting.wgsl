@@ -38,6 +38,11 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
 const TRIAL_SHARED_SUN = 0u;
+const TRIAL_FOREST_BITS = 1u;
+const TRIAL_FOREST_SUN = 1u;
+fn forest_sun() -> bool {
+    return TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+}
 const TRIAL_CLOUD_TILES = 0u;
 
 fn cloud_light_at(pixel: vec2<u32>, position: vec3<f32>, sun: vec3<f32>) -> f32 {
@@ -187,14 +192,24 @@ fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let more = (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
+    let sun_only = TRIAL_FOREST_BITS != 0u && froxel.light_count == 0u &&
+        (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+    let more = !sun_only && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
     let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, more);
     let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, more);
     let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, more);
     let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, more);
-    let count = count_bits(a.first, b.first, c.first, d.first);
     let pixels = vec4<f32>(a.pixels, b.pixels, c.pixels, d.pixels);
-    var seen = Seen(count, count, dot(pixels, vec4<f32>(1.0)), step(vec4<f32>(3.5), pixels), vec2<f32>(0.0));
+    var seen: Seen;
+    seen.pixels = dot(pixels, vec4<f32>(1.0));
+    seen.whole = step(vec4<f32>(3.5), pixels);
+    if sun_only {
+        // Rim and centre both count in units of one fully lit pixel. No lamp reads a Count here.
+        seen.rim.x = f32(sun_hits(a) + sun_hits(b) + sun_hits(c) + sun_hits(d)) / f32(SUN_BITS);
+    } else {
+        seen.first = count_bits(a.first, b.first, c.first, d.first);
+        seen.second = seen.first;
+    }
     // The shadow search already uses the angular size of the sun and the
     // blocker distance. Round off the 4 by 4 footprint where even one of
     // its 64 samples makes a bright square in deep shade. Only count taps
@@ -206,7 +221,7 @@ fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
         let bottom = four_at(at, vec2<i32>(0, 3), middle, slope, off, false);
         let bits = (sun_hits(left) + sun_hits(right)) + (sun_hits(top) + sun_hits(bottom));
         let samples = left.pixels + right.pixels + top.pixels + bottom.pixels;
-        seen.rim = vec2<f32>(f32(bits) / f32(SUN_BITS), samples) * (0.55 * ground);
+        seen.rim += vec2<f32>(f32(bits) / f32(SUN_BITS), samples) * (0.55 * ground);
     }
     if more { seen.second = count_bits(a.second, b.second, c.second, d.second); }
     return seen;
@@ -343,7 +358,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
         let shadows = (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW);
-        if TRIAL_SHARED_SUN != 0u {
+        if TRIAL_SHARED_SUN != 0u || forest_sun() {
             // A facing surface reflects the sun. Only the opposite side of a
             // leaf transmits it. Their cloud and distant shadow are the same.
             let behind = -dot(p.lit.normal, to_sun);
@@ -352,7 +367,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 var open = 1.0;
                 if shadows {
                     var pages = sun_open(seen);
-                    if through && TRIAL_LEAF_BITS == 0u { pages = sun_behind(p, noise); }
+                    if through && TRIAL_LEAF_BITS == 0u && !forest_sun() { pages = sun_behind(p, noise); }
                     open = distant_sun(pages, p.position, view.camera_pos, p.crown, to_sun.y);
                 }
                 if open > 0.0 {

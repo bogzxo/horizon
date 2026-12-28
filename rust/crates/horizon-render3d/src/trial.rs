@@ -231,6 +231,27 @@ pub static SUN_DRIFT: Switch = Switch::new(
     1.0,
     "TRIAL_SUN_DRIFT",
 );
+pub static FOREST_SUN: Switch = Switch::new(
+    "forest_sun",
+    "Streamed daylight up to quality. Use one set of sun bits for reflection and leaf transmission",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_FOREST_SUN",
+);
+pub static FOREST_TILES: Switch = Switch::new(
+    "forest_tiles",
+    "Streamed daylight up to quality. Skip the filter in unanimous tiles with a full search at 1 or one search tap and the centre at 2",
+    [0.0, 2.0, 1.0],
+    2.0,
+    "TRIAL_FOREST_TILES",
+);
+pub static FOREST_BITS: Switch = Switch::new(
+    "forest_bits",
+    "Streamed daylight without lamps up to quality. Count the sun samples directly without preparing lamp masks",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_FOREST_BITS",
+);
 pub static SUN_STRIPS: Switch = Switch::new(
     "sun_strips",
     "Cull sun casters against the rows and columns drawn this frame. 0 scans the old per-level masks",
@@ -1142,7 +1163,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 pub static ALL: [&Switch; 149] = [
     &TREE_PX, &GROVE_PX, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
-    &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
+    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
