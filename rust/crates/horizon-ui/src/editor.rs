@@ -188,6 +188,8 @@ struct KeptPlace {
 /// The range the wheel zooms the text of an editor within.
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
+/// How high a row of code is by itself, taken times the size of its text.
+pub const LINE_SPACING: f32 = 1.5;
 
 pub struct CodeEditor {
     pub read_only: bool,
@@ -235,6 +237,8 @@ pub struct CodeEditor {
     /// The size the wheel zoomed to that the host has not taken.
     zoomed_font_px: Option<f32>,
     /// What a swipe has zoomed of the next pixel of font size.
+    /// How high a row is, taken times the size of the text.
+    line_spacing: f32,
     zoom_pixels: f32,
     scroll: std::cell::Cell<Vec2>,
     scroll_ease_y: crate::motion::SmoothScroll,
@@ -550,6 +554,7 @@ impl CodeEditor {
             zoom_pixels: 0.0,
             scroll: Default::default(),
             reveal_pending: false,
+            line_spacing: LINE_SPACING,
             reveal_below: 0.,
             reveal_margin: 0.,
             revealed: None,
@@ -677,6 +682,24 @@ impl CodeEditor {
         if kept.is_none_or(|kept| kept.scroll != self.scroll.get())
             && let Some((bounds, font)) = self.painted()
         {
+    #[must_use]
+    pub fn line_spacing(&self) -> f32 {
+        self.line_spacing
+    }
+
+    /// How high a row is, taken times the size of the text, from 1 to 3 and [`LINE_SPACING`] by itself. It is never lower than
+    /// the letters are. The view stays where it is, as with [`Self::set_font_size`].
+    pub fn set_line_spacing(&mut self, spacing: f32) {
+        let spacing = if spacing.is_finite() { spacing.clamp(1.0, 3.0) } else { LINE_SPACING };
+        if spacing == self.line_spacing {
+            return;
+        }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.line_spacing = spacing;
+    }
+
             self.kept_place.set(Some(self.place_to_keep(bounds, &font)));
         }
     }
@@ -1745,7 +1768,7 @@ impl CodeEditor {
 
     /// The pitch of a row of text, what anything that lines up with the editor's rows has to use.
     pub fn effective_line_height(&self, font: &Font) -> f32 {
-        (self.font_px * 1.5)
+        (self.font_px * self.line_spacing)
             .round()
             .max(font.line_height(self.font_px).ceil())
     }

@@ -246,6 +246,8 @@ pub struct Ui {
     display_scale: f32,
     pub theme: Theme,
     pub font: Font,
+    /// The font of the interface when it was last looked at. As long as `font` is this one it follows [`Font::set_ui`].
+    usual_font: Font,
     last_pointer: Vec2,
     /// Hover help for a standalone tree (a compositor draws its own).
     tip: StandaloneTip,
@@ -387,7 +389,8 @@ impl Ui {
             scale: 1.0,
             display_scale: 1.,
             theme: Theme::default(),
-            font: Font::default(),
+            font: Font::ui(),
+            usual_font: Font::ui(),
             last_pointer: Vec2::ZERO,
             tip: StandaloneTip::default(),
             tooltip_dismiss_requested: false,
@@ -4627,6 +4630,10 @@ impl Ui {
     /// Set the theme the UI is built on. A skin, the system's appearance and the accessibility flags are applied
     /// over it, so [`theme`](Self::theme) can differ from what was given.
     pub fn set_theme(&mut self, theme: Theme) {
+        if self.font.id() == self.usual_font.id() {
+            self.usual_font = Font::ui();
+            self.font = self.usual_font.clone();
+        }
         self.base_theme = theme;
         self.refresh_theme();
     }

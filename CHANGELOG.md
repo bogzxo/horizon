@@ -53,6 +53,20 @@ What a game or a program has to change when it takes a new version of the engine
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
 - **A program for a terminal can be worked out on the thread that starts it.** `spawn_by` and `spawn_process_by` take a function in place of a `TerminalProcessConfig`, which may look for the program and write files.
 - **`settings::SettingsPage` can be a window of its own.** It has a head with whom the settings are for (`set_scopes`), a foot that says whether they are kept (`set_foot`, `say_in_foot`), and links below its sections. Each section says how many of its settings differ from the default. A row can have buttons and a mark behind its name, and `order_parts` says which part stands first.
+- **A setting is shown as people say it.** `UiSetting::shown(100.0, "%")` shows and takes a share as percent, `choice_colors` makes a small card with its color for each choice, and `depends_on_value` lets a row belong to one choice of another setting.
+- **Settings go to another computer.** `SettingsPage::values_to_take_along` gives what somebody changed, without passwords and without rows that `stays_here`, and `changes_by` says what such values would change before anything is done.
+- **`Dialog::with_facts` lists names with what belongs to them** below the text of a question. A long list scrolls and the buttons stay in sight.
+- **`Font::set_ui` puts another font in place of Inter** for everything that asks for `Font::ui()`. A `Ui` takes it with its next theme, unless its `font` was set to one of its own.
+- **`CodeEditor::set_line_spacing`** says how far lines are apart, and the caret and the view stay where they are.
+- **`EmptyState` can have several buttons.** `with_button` adds one, `Action::Selected` says which was pressed, `button_places` where they are, and `paint_at` asks how each looks. In a low panel it goes without its icon.
+- **`FloatingCard` is a card that floats over a view** and stays open while somebody works in what is below it, such as a preview. Its child is its content, `note` is a line below that, and its edges at the left and below make it larger. It leaves the keyboard where it is.
+- **`StepsCard` leads through something in steps,** such as a first lesson: what is done, what is due with a sentence on how, and a button.
+- **`PublishForm` is the form to publish a game or a program with:** where it goes, what is in it, and what keeps it from being made.
+- **`PickList` is the list that opens at a button or a field:** signs, checks and thumbnails before the names, headings, buttons at the end of a row, and up to three columns. It opens where there is room and says how many entries have none.
+- **`Rail` is the column of icons that switches the views of a window.** It is one control for the keyboard and a screen reader, in place of a button for each icon, and `Shape::Rail` of `Button` is gone.
+- **A line of a `CodeEditor` can stand for the head of an excerpt.** `set_line_heads` gives the file, what it is and the number of its first line, so that parts of many files are read and edited as one text.
+- **`SegmentedControl` can change its choices** with `set_items`, show only their icons with `set_compact`, and has a name for a screen reader. `TableView::as_page` is a table that is the whole of a document.
+- **Menus, questions, the settings and `ProjectForm` say what they are** to a screen reader and to `Ui::access_tree`, with every row, its value and its keys.
 - **`shortcuts::ShortcutsPage`** shows which keys a program's commands have, where they count and whose they are. It finds a command by its keys, takes new ones as they are pressed, and asks before they are taken from another command. What is wanted comes out of `take_events`, and the program keeps it.
 - `FloatingWindow::with_own_head` leaves the whole card to its contents, for a page that has a head of its own.
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).

@@ -2,7 +2,7 @@
 //!
 //! Each takes the area it has and asks the theme for its colors. None of them knows where it is, or what a click on it does.
 
-use std::sync::LazyLock;
+use std::sync::{PoisonError, RwLock};
 
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
@@ -18,8 +18,20 @@ use crate::theme::{Elevation, Theme, towards};
 
 /// The font of a title.
 pub fn bold() -> &'static Font {
-    static BOLD: LazyLock<Font> = LazyLock::new(|| Font::ui().semibold());
-    &BOLD
+    /// One for each font that the interface had, with that font, so that nobody who draws with it needs a copy. They stay, as
+    /// somebody only tries out a few.
+    static BOLD: RwLock<Vec<(Font, &'static Font)>> = RwLock::new(Vec::new());
+    let usual = Font::ui();
+    let known = |all: &[(Font, &'static Font)]| all.iter().find(|(of, _)| of.id() == usual.id()).map(|(_, bold)| *bold);
+    if let Some(bold) = known(&BOLD.read().unwrap_or_else(PoisonError::into_inner)) {
+        return bold;
+    }
+    let mut all = BOLD.write().unwrap_or_else(PoisonError::into_inner);
+    known(&all).unwrap_or_else(|| {
+        let bold: &'static Font = Box::leak(Box::new(usual.semibold()));
+        all.push((usual.clone(), bold));
+        bold
+    })
 }
 
 /// `text` cut to `width` with dots behind it, all of it if it fits.
