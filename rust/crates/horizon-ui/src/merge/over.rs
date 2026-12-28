@@ -436,10 +436,11 @@ impl Over<'_> {
                 _ => AccessNode::new(Role::Button, does, place),
             }
         };
-        let spots = self.spots().into_iter();
-        let is_of_card = |spot: &Spot| matches!(spot, Spot::Take(at, _) if self.card == Some(*at));
-        let (own, others): (Vec<_>, Vec<_>) = spots.partition(|(spot, _)| is_of_card(spot));
-        let card = self.card().zip(self.card).map(|(card, at)| {
+        // The buttons of the card come first. Those over the sides do the same and stand beside it.
+        let mut own = self.spots();
+        let card = self.card().zip(self.card);
+        let others = own.split_off(card.as_ref().map_or(0, |(card, _)| card.buttons.len()));
+        let card = card.map(|(card, at)| {
             let values = self.blocks[at].values.as_ref();
             let values = values.map_or(&[][..], |values| &values.list);
             let [mine, theirs, before] = self.sides;

@@ -245,7 +245,10 @@ fn what_is_read_stays_where_it_is() {
     assert_eq!(shown.top(45), before);
 
     // Another line is chosen, and what stood above it is gone. The line that was pressed stays below the pointer.
+    shown.list().scroll_lines(3.0);
+    shown.frame();
     let below = shown.top(47);
+    assert!(below < BOUNDS.height, "{below}");
     let same = Rc::new(Tests((0..60).collect()));
     shown
         .list()

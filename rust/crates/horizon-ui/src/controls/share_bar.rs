@@ -60,8 +60,8 @@ impl ShareBar {
             // What there is little of is seen beside what there is much of.
             let wide = (bar.width * share.value / whole).max(bar.height);
             let gap = if x > bar.x { space::HAIR } else { 0.0 };
-            let left = (bar.right() - x - gap).max(0.0);
-            let place = Rect::new(x + gap, bar.y, (wide - gap).min(left), bar.height);
+            let begin = (x + gap).min(bar.right());
+            let place = Rect::new(begin, bar.y, (wide - gap).min(bar.right() - begin), bar.height);
             x += wide;
             (share, place)
         })
