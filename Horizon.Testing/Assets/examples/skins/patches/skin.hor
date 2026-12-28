@@ -1,0 +1,23 @@
+// The Patches skin, wood and moss, for the tests and the gallery. It inherits from Blocks, which is where its icons are
+// from and what the art of the components is called, and says only what it does differently.
+//
+// The theme "night" has no art of its own. It names the art it is drawn in with art.
+
+let skin = {
+    inherit: "../blocks/skin.hor",
+    title: "Patches",
+    sprites: "sprites.hor",
+    theme: "wood",
+    font: { dir: "Assets/fonts/cascadia_mono/", file: "cascadia_mono.ttf", size: 55 },
+
+    art_scale: 3,
+    text_color: (0.98, 0.95, 0.88, 1.0),
+    panel_color: (0.3, 0.19, 0.12, 1.0),
+    button_padding: (14, 9),
+
+    themes: {
+        wood: { accent_color: (0.86, 0.66, 0.47, 1.0) },
+        moss: { accent_color: (0.71, 0.83, 0.52, 1.0), panel_color: (0.2, 0.28, 0.14, 1.0) },
+        night: { art: "moss", accent_color: (0.6, 0.7, 0.95, 1.0), panel_color: (0.09, 0.11, 0.16, 1.0) }
+    }
+};

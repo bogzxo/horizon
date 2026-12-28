@@ -4,6 +4,7 @@
 //! prompt it is a console, for a debugger as well as for a game.
 
 mod events;
+mod feed;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,8 @@ use horizon_input::Event;
 use horizon_syntax::{Highlighter, Language, SyntaxSpan};
 use horizon_terminal::problems::links;
 pub use horizon_terminal::problems::links::TerminalLink;
+
+pub use feed::{LogFeed, Told};
 
 use crate::controls::TextBox;
 use crate::look::{Icon, Ink, State, icon, line, parts, space, text};
@@ -41,6 +44,8 @@ pub struct LogLine {
     pub language: Option<Language>,
     /// It was typed at the prompt, which stands before it.
     pub is_asked: bool,
+    /// What stands before it in a log that has [`LogView::with_signs`].
+    pub sign: Option<Icon>,
 }
 
 impl LogLine {
@@ -54,6 +59,12 @@ impl LogLine {
     #[must_use]
     pub fn in_ink(mut self, ink: impl Into<Ink>) -> Self {
         self.ink = Some(ink.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn with_sign(mut self, sign: Icon) -> Self {
+        self.sign = Some(sign);
         self
     }
 
@@ -155,7 +166,10 @@ pub struct LogView {
     folders: Option<Vec<String>>,
     over_link: Option<Lead>,
     can_clear: bool,
+    has_signs: bool,
     last_press: (f64, u32),
+    /// What it has of the feed that it shows.
+    fed: feed::Fed,
 }
 
 impl LogView {
@@ -183,7 +197,9 @@ impl LogView {
             folders: None,
             over_link: None,
             can_clear: false,
+            has_signs: false,
             last_press: (f64::NEG_INFINITY, 0),
+            fed: feed::Fed::default(),
         };
         view.set_code_font(Font::mono());
         view
@@ -219,11 +235,20 @@ impl LogView {
         self
     }
 
+    /// Has room before its lines for the signs of those that have one.
+    #[must_use]
+    pub const fn with_signs(mut self) -> Self {
+        self.has_signs = true;
+        self
+    }
+
     /// Makes links of the addresses in the text and of the files that are there, looked for in `folders`. The ways that
     /// compilers write a line and a column after a file are known.
     pub fn set_folders(&mut self, folders: Vec<String>) {
-        self.folders = Some(folders);
-        self.over_link = None;
+        if self.folders.as_ref() != Some(&folders) {
+            self.folders = Some(folders);
+            self.over_link = None;
+        }
     }
 
     /// Where the link under the pointer leads.
@@ -454,7 +479,11 @@ impl LogView {
 
     /// Where the text is.
     fn inside(&self, bounds: Rect) -> Rect {
-        let led = if self.prompt.is_some() { LED } else { 0.0 };
+        let led = match (self.has_signs, self.prompt.is_some()) {
+            (true, _) => icon::USUAL + space::INNER,
+            (false, true) => LED,
+            (false, false) => 0.0,
+        };
         let x = bounds.x + space::EDGE + led;
         Rect::new(
             x,
@@ -693,6 +722,14 @@ impl Widget for LogView {
                 }
                 if at == 0 && kept.line.is_asked {
                     self.paint_sign(canvas, t, inside.x, y);
+                }
+                if at == 0
+                    && let Some(sign) = kept.line.sign.filter(|_| self.has_signs)
+                {
+                    let x = inside.x - space::INNER - icon::USUAL;
+                    let place = Rect::new(x, y, icon::USUAL, self.high);
+                    let ink = kept.line.ink.map_or_else(|| t.quiet(), |ink| t.ink_by(ink));
+                    parts::sign(canvas, place, sign, icon::USUAL, ink);
                 }
                 let place = Rect::new(inside.x, y, inside.width, self.high);
                 self.paint_row(canvas, t, number, at, place);

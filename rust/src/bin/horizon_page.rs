@@ -73,6 +73,7 @@ mod page {
             engine.resources.insert(Meshes3D::new(service));
         }
         engine.resources.insert(StartWithRenderer3D::default());
+        game::take_loading_screen(&mut engine, &game.assets);
         #[cfg(feature = "audio")]
         {
             use horizon::sound::{AudioConfig, GameEngineAudioExt};

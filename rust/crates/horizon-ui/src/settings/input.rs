@@ -4,7 +4,6 @@
 //! number, Enter starts typing or opens a choice, `/` and Ctrl+F go to the search and Ctrl+Left to the sections.
 use super::model::*;
 use super::page::*;
-use super::said::resolved;
 use crate::commands::{CaretReach, KeyChord, KeyStroke, format_chord};
 use crate::{Action, EventCtx, Widget};
 use glam::Vec2;
@@ -244,7 +243,6 @@ impl SettingsPage {
             return Hit::Chrome(chrome);
         }
         let frame = self.frame(bounds);
-        let z = self.zoom;
         if frame.search.contains(at) {
             let (filter, clear) = self.search_buttons(frame.search);
             if filter.contains(at) {
@@ -278,18 +276,7 @@ impl SettingsPage {
                         part: self.part_at(*index, rect, font, at),
                     },
                     Entry::Nothing => {
-                        let line = Rect::new(rect.x, rect.y + 24.0 * z, rect.width, 28.0 * z);
-                        let w = font
-                            .measure(&resolved(&self.texts.clear_search), self.help_px())
-                            .x
-                            + 28.0 * z;
-                        let button = Rect::new(
-                            rect.x + (rect.width - w) * 0.5,
-                            line.bottom() + 8.0 * z,
-                            w,
-                            28.0 * z,
-                        );
-                        if button.contains(at) {
+                        if self.nothing_places(rect, font).1.contains(at) {
                             Hit::Chrome(Chrome::SearchClear)
                         } else {
                             Hit::Entry { entry, part: None }

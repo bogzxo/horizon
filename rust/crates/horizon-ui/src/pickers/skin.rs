@@ -117,24 +117,26 @@ impl SkinPicker {
         picker
     }
 
+    /// A picker for the skin the engine ships, Flat with its eight themes.
     pub fn with_default_presets() -> Self {
+        let themes = [
+            "horizon",
+            "dark",
+            "graphite",
+            "light",
+            "midnight",
+            "slate",
+            "sunset",
+            "visual_studio",
+        ];
         Self::new(vec![
-            SkinOption::new(
-                "horizon_graphite",
-                "Horizon Graphite",
-                vec!["Dark".into(), "Midnight".into(), "Light".into()],
-            )
-            .with_usual_theme("Dark")
-            .with_swatches(vec![
-                Color::rgb8(15, 17, 22),
-                Color::rgb8(24, 25, 32),
-                Color::rgb8(86, 156, 255),
-            ]),
-            SkinOption::new("dead_revolver", "Dead Revolver", Vec::new()).with_swatches(vec![
-                Color::rgb8(24, 20, 34),
-                Color::rgb8(46, 38, 62),
-                Color::rgb8(255, 176, 64),
-            ]),
+            SkinOption::new("flat", "Flat", themes.map(str::to_owned).to_vec())
+                .with_usual_theme("horizon")
+                .with_swatches(vec![
+                    Color::rgb8(15, 17, 22),
+                    Color::rgb8(24, 25, 32),
+                    Color::rgb8(86, 156, 255),
+                ]),
         ])
     }
 

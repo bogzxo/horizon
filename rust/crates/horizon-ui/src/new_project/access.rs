@@ -9,8 +9,8 @@ impl ProjectForm {
         let button = |name: &str| AccessNode::new(Role::Button, name, area);
         Some(match part {
             Part::Close => button("Close"),
-            Part::Back => button("Back to the languages"),
-            Part::Search => AccessNode::new(Role::SearchInput, "Search languages and projects", area).with_value(self.search.text()),
+            Part::Back => button("Back"),
+            Part::Search => AccessNode::new(Role::SearchInput, "Search languages, project types and stacks", area).with_value(self.search.text()),
             Part::Row(at) => {
                 let found = self.found.get(at)?;
                 let language = &self.languages[found.language];
@@ -30,6 +30,7 @@ impl ProjectForm {
                     .placed(at, types.len())
             }
             Part::Name => AccessNode::new(Role::TextInput, "Name", area).with_value(self.name.text()),
+            Part::Word => AccessNode::new(Role::TextInput, "Identifier", area).with_value(self.word.text()),
             Part::Folder => {
                 AccessNode::new(Role::TextInput, "Folder", area).with_value(self.folder.text()).describing(&*self.place.says)
             }
@@ -50,7 +51,7 @@ impl ProjectForm {
             }
             // The option says which one it is.
             Part::OptionName(..) => return None,
-            Part::Copy => button("Copy the commands"),
+            Part::Copy => button("Copy Commands"),
             Part::Output => button("Show Output"),
             Part::Cancel => button(self.cancel_says()),
             Part::Create => button(self.create_says()).disabled(!self.can_create()),

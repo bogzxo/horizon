@@ -4,7 +4,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 
-use super::{OptionValue, Part, ProjectForm, ProjectLanguage, ProjectType, Thumbnail};
+use super::{OptionValue, Part, ProjectForm, ProjectLanguage, ProjectType, SaysOf, Thumbnail};
 use crate::dialogs::{wrap_code, wrap_lines};
 use crate::fuzzy::fuzzy_runs;
 use crate::lists::cover;
@@ -31,6 +31,10 @@ const ASIDE_WIDTH: [f32; 2] = [260.0, 392.0];
 const LABEL: f32 = 92.0;
 const FACT: f32 = 66.0;
 const FIELD: [f32; 2] = [180.0, 380.0];
+/// The line below the name, for the word that files and code have for it. It keeps its room, so that nothing jumps while a name
+/// is typed.
+const WORD: f32 = height::BADGE + space::TIGHT;
+const WORD_SAYS: &str = "Identifier";
 /// A line of text in the panel at the right.
 const LINE: f32 = 20.0;
 const CODE_LINE: f32 = 19.0;
@@ -47,6 +51,8 @@ pub(super) struct Places {
     title: Rect,
     aside: Rect,
     fields: Rect,
+    /// Before the word for files and code.
+    word_says: Option<Rect>,
     /// Below the folder, or beside it, how it is with it.
     says: Rect,
     /// A tool that isn't there, or why it didn't work.
@@ -84,7 +90,7 @@ impl ProjectForm {
 
     pub(super) fn create_says(&self) -> &'static str {
         let loads = self.chosen_type().is_some_and(|one| one.download.is_some());
-        if loads { "Download and Create" } else { "Create and Open" }
+        if loads { "Download and Create" } else { "Create" }
     }
 
     fn create_face(&self) -> Face<'static> {
@@ -141,7 +147,7 @@ impl ProjectForm {
         } else if self.used == 0 {
             vec![("All", self.found.len())]
         } else {
-            vec![("Used last", self.used), ("All", self.found.len().saturating_sub(self.used))]
+            vec![("Recent", self.used), ("All", self.found.len().saturating_sub(self.used))]
         };
         let columns = if self.is_searching() { 1 } else { MOST_COLUMNS };
         self.place_grid(places, groups.into_iter().map(|(name, count)| (name.to_owned(), count)).collect(), (COLUMNS[0], columns, ROW), Part::Row);
@@ -193,14 +199,25 @@ impl ProjectForm {
         }
         let refuses = !self.place.says.is_empty() && self.place.refuses;
         let rows = if refuses { 3.0 } else { 2.0 };
-        let high = rows * (height::BUTTON + space::NEAR) + space::EDGE * 2.0 - space::NEAR;
+        let high = rows * (height::BUTTON + space::NEAR) + space::EDGE * 2.0 - space::NEAR * 2.0 + WORD;
         let fields = Rect::new(main.x, bottom - high, main.width, high);
         places.fields = fields;
         let browse = Self::button_wide(font, Face::text("Browse..."), Variant::Secondary);
         let x = fields.x + EDGE + LABEL;
         let room = (fields.right() - EDGE - x - browse - space::GAP).clamp(0.0, FIELD[1]).max(FIELD[0].min(fields.width * 0.4));
-        let row = |at: f32| Rect::new(x, fields.y + space::EDGE + at * (height::BUTTON + space::NEAR), room, height::BUTTON);
+        // Between the name and the rest is the line with the word.
+        let row = |at: f32| {
+            let down = if at > 0.0 { WORD - space::NEAR + at * (height::BUTTON + space::NEAR) } else { 0.0 };
+            Rect::new(x, fields.y + space::EDGE + down, room, height::BUTTON)
+        };
         places.parts.push((Part::Name, row(0.0)));
+        if self.shows_word() {
+            let says = font.measure(WORD_SAYS, text::SMALL).x.ceil();
+            let line = Rect::new(x + space::INNER, row(0.0).bottom() + space::HAIR, says, height::BADGE);
+            let from = line.right() + space::TIGHT;
+            places.word_says = Some(line);
+            places.parts.push((Part::Word, Rect::new(from, line.y, (row(0.0).right() - from).max(0.0), line.height)));
+        }
         places.parts.push((Part::Folder, row(1.0)));
         let button = Rect::new(row(1.0).right() + space::GAP, row(1.0).y, browse, height::BUTTON);
         places.parts.push((Part::Browse, button));
@@ -424,7 +441,7 @@ impl ProjectForm {
             }
             if self.found.is_empty() {
                 let area = Rect::new(places.list.x + EDGE, places.list.y, places.list.width - EDGE * 2.0, ROW);
-                let says = format!("Nothing is called {}. Escape shows all languages.", self.search.text().trim());
+                let says = format!("No results for {}. Press Esc to clear.", self.search.text().trim());
                 parts::word(canvas, font, area, &says, text::NAME, theme.quiet());
             }
         });
@@ -448,13 +465,24 @@ impl ProjectForm {
         let field = match part {
             Part::Search => &self.search,
             Part::Name => &self.name,
+            Part::Word => &self.word,
             Part::Folder => &self.folder,
             _ => match self.line_of(part).and_then(|id| self.lines.get(id)) {
                 Some(line) => line,
                 None => return,
             },
         };
-        let refuses = part == Part::Folder && self.place.refuses;
+        let is_meant = match self.place.of {
+            SaysOf::Folder => part == Part::Folder,
+            SaysOf::Name => part == Part::Name,
+            SaysOf::Word => part == Part::Word,
+        };
+        let refuses = is_meant && self.place.refuses;
+        if part == Part::Word {
+            let has_keyboard = ctx.focused && self.has_keyboard == part && self.progress.is_none();
+            let state = if has_keyboard { State::Pressed } else { State::over(over == Some(part)) };
+            parts::field(ctx.canvas, ctx.theme, area, false, state);
+        }
         field.paint(&mut Paint {
             canvas: &mut *ctx.canvas,
             bounds: area,
@@ -544,6 +572,10 @@ impl ProjectForm {
                 parts::word(ctx.canvas, font, label, name, text::NAME, theme.quiet());
                 self.draw_field(ctx, places, part, over);
             }
+        }
+        if let Some(area) = places.word_says {
+            parts::word(ctx.canvas, font, area, WORD_SAYS, text::SMALL, theme.quiet());
+            self.draw_field(ctx, places, Part::Word, over);
         }
         parts::word(ctx.canvas, font, places.says, &self.place.says, text::SIDE, theme.ink_of(self.place.tone));
     }
@@ -692,14 +724,14 @@ impl ProjectForm {
         if let Some(one) = self.chosen_type() {
             let says = match &one.download {
                 _ if self.progress.is_some() || self.failed.is_some() => "",
-                Some(_) => "Nothing is loaded before you press the button",
-                None if one.later.is_empty() => "Nothing is downloaded",
-                None => "Nothing is downloaded now",
+                Some(_) => "The download starts with Create",
+                None if one.later.is_empty() => "No downloads",
+                None => "No downloads during creation",
             };
             parts::word(ctx.canvas, font, Rect::new(x, foot.y, (end - x).max(0.0), foot.height), says, text::SIDE, theme.quiet());
             return;
         }
-        for (keys, says) in [("\u{2191}", ""), ("\u{2193}", "choose"), ("Enter", "go on")] {
+        for (keys, says) in [("\u{2191}", ""), ("\u{2193}", "navigate"), ("Enter", "select")] {
             let wide = parts::keys_width(font, keys);
             parts::keys(ctx.canvas, font, theme, x + wide, foot.center().y, keys);
             x += wide + space::NEAR;

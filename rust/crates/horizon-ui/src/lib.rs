@@ -21,6 +21,7 @@
 
 pub mod accessibility;
 pub mod app_icon;
+pub mod at_rest;
 #[cfg(feature = "tool-controls")]
 pub mod chat;
 pub mod choices;
@@ -40,6 +41,7 @@ pub mod visual;
 pub mod widget;
 
 pub mod controls;
+pub mod costs;
 pub mod dialogs;
 pub mod display;
 pub mod dock_widget;
@@ -104,7 +106,13 @@ pub mod over_code;
 #[cfg(feature = "tool-controls")]
 pub mod overlay;
 #[cfg(feature = "tool-controls")]
+pub mod sprite_sheet;
+#[cfg(feature = "tool-controls")]
+pub mod time_lanes;
+#[cfg(feature = "tool-controls")]
 pub mod value_tip;
+#[cfg(feature = "tool-controls")]
+pub mod start_page;
 #[cfg(feature = "tool-controls")]
 pub mod view;
 #[cfg(feature = "tool-controls")]

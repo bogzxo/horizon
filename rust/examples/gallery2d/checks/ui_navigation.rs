@@ -708,13 +708,13 @@ pub fn scene() -> impl GalleryScene {
             ui.set_focus(Some(clan));
         }
     });
-    script.paste("Dead Revolvers\nsecond line is dropped");
+    script.paste("Paper Lanterns\nsecond line is dropped");
     script.check(
         "paste: a text box takes the first line of what is pasted",
         |s| {
             s.ui()
                 .get::<TextBox>(s.clan)
-                .is_some_and(|t| t.text() == "Dead Revolvers")
+                .is_some_and(|t| t.text() == "Paper Lanterns")
         },
     );
     script.run(|s| {

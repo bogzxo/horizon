@@ -1209,11 +1209,14 @@ mod device_3d {
         std::fs::write(&broken, &whole[..64 << 10]).unwrap();
         assert_eq!(crate::dxc::first_usable([broken.clone()]), Some(broken.clone()));
         for dxc in [None, Some(broken.as_path())] {
-            let instance = GraphicsDevice::windows_instance(dxc, GraphicsDevice::flags_3d());
+            let instance = GraphicsDevice::windows_instance_3d(dxc);
             pollster::block_on(async {
                 let (gpu, caps) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
                 assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);
                 assert_eq!(caps.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
+                // Flat games go on without it, and one in 3D says which file it is.
+                let why = gpu.can_draw_3d().unwrap_err().to_string();
+                assert!(why.starts_with("Can't draw 3D. dxcompiler.dll is missing or damaged. It belongs in "), "{why}");
                 assert!(!gpu.device.features().intersects(wgpu::Features::all_experimental_mask()));
                 draws(&gpu).await;
             });

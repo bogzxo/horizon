@@ -695,6 +695,32 @@ fn a_script_shakes_bursts_and_pushes_and_again_after_going_back() {
     assert_eq!(state(&game).2, seen.2);
 }
 
+/// `on ready` runs at the end of the tick that spawns an entity, before it has a body.
+#[test]
+fn a_spawned_body_takes_what_on_ready_gives_it() {
+    let prefab = |entity: &str| format!("prefab 2d\nentity {entity}").into_bytes();
+    let mut game = Game::with(
+        PROJECT,
+        "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { spawn(prefabs.stone); spawn(prefabs.walker); } }
+}
+behaviour Kicked { on ready { me.body.apply_impulse(vec2(60.0, 0.0)); } }
+behaviour Walks { on ready { me.body.velocity = vec2(30.0, 0.0); } }",
+        "entity Probe { Probe probe {} }",
+        None,
+        vec![
+            ("prefabs/stone.prefab.hor", prefab("Stone { Kicked kicked {}, RigidBody2D body { mass: 2, gravity_scale: 0, box_size: (8, 8) } }")),
+            ("prefabs/walker.prefab.hor", prefab("Walker { position: (0, 100), Walks walks {}, CharacterBody2D body {} }")),
+        ],
+    );
+    game.steps(62);
+    for name in ["Stone", "Walker"] {
+        let x = game.world.transform(game.entity(name)).unwrap().position.x;
+        assert!((25.0..32.0).contains(&x), "{name} has gone {x} in a second");
+    }
+}
+
 #[test]
 fn an_emitter_throws_what_its_scene_says_once() {
     let mut game = Game::new(

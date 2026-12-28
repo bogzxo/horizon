@@ -1,0 +1,10 @@
+namespace Coins;
+
+@scene(scenes.Main)
+test "a turret fires at the hero" {
+    spawn(prefabs.turret, at: vec3(5, 0.6, 0));
+    await 1s;
+    let hits = physics3d.overlap(vec3(5, 0.6, 0), 1);
+    assert hits.length > 0;
+    await 5s;
+}

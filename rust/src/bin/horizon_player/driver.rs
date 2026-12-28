@@ -121,7 +121,7 @@ impl Driver {
         let mut answers = Vec::new();
         if !self.is_ready {
             #[cfg(feature = "nanite")]
-            let loads = engine.is_loading_models();
+            let loads = engine.loads_models();
             #[cfg(not(feature = "nanite"))]
             let loads = false;
             self.is_ready = engine.scenes.world().is_some() && !loads;

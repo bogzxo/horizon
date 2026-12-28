@@ -66,7 +66,8 @@ impl Snap {
     }
 
     /// The middle of one also keeps to a side of another. That is right for a layout, where everything is a line of the page. In a
-    /// room it would put half of a cupboard into the wall.
+    /// room it would put half of a cupboard into the wall. Only the middle of what it is [`inside`](Self::inside) of is for middles,
+    /// or a side that is pulled across a page would hang there.
     #[must_use]
     pub const fn mixed(mut self) -> Self {
         self.mixes = true;
@@ -104,16 +105,28 @@ impl Snap {
     #[must_use]
     pub fn meet(&self, axis: usize, lines: &[Line], by: Vec3, within: f32) -> Option<Meeting> {
         let own = |line: Line| line.of(self.own, axis) + by[axis];
-        let is_a_pair = |own: Line, their: Line| self.mixes || (own == Line::Middle) == (their == Line::Middle);
+        let is_a_pair = |other: usize, own: Line, their: Line| {
+            let mixes = self.mixes && (their != Line::Middle || other < self.others.len());
+            mixes || (own == Line::Middle) == (their == Line::Middle)
+        };
         let ways = self.near(axis, by).flat_map(|(other, span)| {
             let pairs = lines.iter().flat_map(|own| Line::ALL.map(|their| (*own, their)));
-            pairs.filter(move |(own, their)| is_a_pair(*own, *their)).map(move |(line, their)| {
+            pairs.filter(move |(own, their)| is_a_pair(other, *own, *their)).map(move |(line, their)| {
                 let at = their.of(span, axis);
                 (at - own(line), Meeting { by: by[axis] + at - own(line), at, other })
             })
         });
         let near = ways.filter(|(shift, _)| shift.abs() <= within);
         near.min_by(|a, b| a.0.abs().total_cmp(&b.0.abs())).map(|(_, meeting)| meeting)
+    }
+
+    /// The side of a neighbour across `axis` that is at most `within` from `at`, for one side of it that is pulled there alone.
+    #[must_use]
+    pub fn side(&self, axis: usize, at: f32, within: f32) -> Option<Meeting> {
+        let sides = self.near(axis, Vec3::ZERO).flat_map(|(other, span)| {
+            [Line::Low, Line::High].map(|line| Meeting { by: line.of(span, axis) - at, at: line.of(span, axis), other })
+        });
+        sides.filter(|side| side.by.abs() <= within).min_by(|a, b| a.by.abs().total_cmp(&b.by.abs()))
     }
 
     /// How far it goes along `axis` when the pointer asks for `by`: to a line of a neighbour or of the grid, whichever is nearer.
@@ -205,6 +218,18 @@ mod tests {
         let snap = beside();
         assert_eq!(snap.meet(0, &[Line::High], Vec3::X * 19.0, 2.0).map(|meeting| meeting.at), Some(30.0));
         assert_eq!(snap.meet(0, &[Line::Low], Vec3::X * 19.0, 2.0), None);
+    }
+
+    #[test]
+    fn a_side_that_is_pulled_alone_stops_at_the_nearer_side_and_not_at_a_middle() {
+        let snap = beside();
+        let to = |at: f32| snap.side(0, at, 2.0);
+        assert_eq!(to(29.0), Some(Meeting { by: 1.0, at: 30.0, other: 0 }));
+        assert_eq!(to(51.5).map(|side| side.at), Some(50.0));
+        assert_eq!(to(40.5), None, "the middle of the other is at 40");
+        assert_eq!(to(27.0), None);
+        let far = Snap::new(block(0.0, 0.0, 10.0, 10.0), vec![block(30.0, 500.0, 20.0, 20.0)]).within(2.0);
+        assert_eq!(far.side(0, 29.0, 2.0), None);
     }
 
     #[test]

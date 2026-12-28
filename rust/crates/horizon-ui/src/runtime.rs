@@ -21,6 +21,7 @@
 
 use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
+use crate::costs::{self, Work};
 use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
@@ -30,7 +31,7 @@ use crate::skin::{AssetResolver, SkinPack};
 use crate::theme::{self, Theme};
 use crate::tip::{DELAY, ENTRANCE, MARGIN, Said, Sheet, WARM};
 use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
-use crate::widget::{Action, Appearance, Cursor, EventCtx, Paint, SkinGuard, SkinScope, Widget};
+use crate::widget::{Action, Appearance, Cursor, Drawing, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::effects::GlassParams;
@@ -308,6 +309,8 @@ pub struct Ui {
     /// Widgets that may have changed what they report (a program held them mutably, they asked for a redraw), to
     /// be compared with what they reported the last time.
     touched: Vec<WidgetId>,
+    /// Those of them that a layout went over and that still wait for the tick in which they ask to be drawn.
+    behind: Vec<WidgetId>,
     hidden_layers: HashSet<String>,
     /// Counts every change that can alter what is painted, for caches of painted output to compare.
     generation: u64,
@@ -430,6 +433,7 @@ impl Ui {
             resizing: None,
             grip_hover: None,
             touched: Vec::new(),
+            behind: Vec::new(),
             hidden_layers: HashSet::new(),
             generation: 0,
             appearance: Appearance::default(),
@@ -554,6 +558,7 @@ impl Ui {
         None
     }
 
+    #[track_caller]
     pub fn set_style(&mut self, id: WidgetId, style: Style) {
         if let Some(node) = self.node_mut(id) {
             node.style = style;
@@ -598,6 +603,7 @@ impl Ui {
         self.node(id).map(|n| &n.style)
     }
 
+    #[track_caller]
     pub fn style_mut(&mut self, id: WidgetId) -> Option<&mut Style> {
         self.invalidate();
         self.queue_style_check(id);
@@ -609,6 +615,7 @@ impl Ui {
         self.node(id).map(|n| n.bounds)
     }
 
+    #[track_caller]
     pub fn set_visible(&mut self, id: WidgetId, visible: bool) {
         if !visible && self.subtree_has_hover_tip(id) {
             self.dismiss_hover_tip();
@@ -641,6 +648,7 @@ impl Ui {
     }
 
     /// Sets group opacity `[0.0, 1.0]` applied to this node and its entire descendant subtree.
+    #[track_caller]
     pub fn set_opacity(&mut self, id: WidgetId, opacity: f32) {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -910,6 +918,7 @@ impl Ui {
         self.measure_cache.get_mut().clear();
         self.dirty = Invalidation::new();
         self.touched.clear();
+        self.behind.clear();
         self.style_touched.clear();
         self.invalidate();
     }
@@ -1012,17 +1021,27 @@ impl Ui {
             .is_some_and(|n| n.widget.accepts_scroll_in(n.bounds))
     }
 
+    /// Whether the next frame has to be drawn: something asked for it, or the program changed a widget that says so itself, see
+    /// [`Widget::wants_drawing`].
     pub fn needs_redraw(&self) -> bool {
-        self.redraw
+        self.redraw || self.touched.iter().chain(&self.behind).any(|id| self.waits_for_tick(*id))
+    }
+
+    /// One that is hidden has no tick, and is drawn when it appears.
+    fn waits_for_tick(&self, id: WidgetId) -> bool {
+        self.node(id).is_some_and(|node| node.widget.wants_drawing()) && self.is_shown(id)
     }
 
     /// Ask for the next frame to be drawn.
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.invalidate();
     }
 
     /// Ask the host for the next display-paced frame.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -1079,11 +1098,13 @@ impl Ui {
 
     /// Give the keyboard to a widget, or take it from all with `None`. Refuses what cannot take it, which
     /// includes anything outside the modal widget that is up.
+    #[track_caller]
     pub fn set_focus(&mut self, id: Option<WidgetId>) {
         self.set_navigation_selection(id);
         self.set_keyboard_focus(id);
     }
     /// Move text input focus without changing the navigation target.
+    #[track_caller]
     pub fn set_keyboard_focus(&mut self, id: Option<WidgetId>) {
         match id {
             Some(id) if self.is_focusable(id) && self.in_modal_scope(id) => {
@@ -1104,6 +1125,7 @@ impl Ui {
             .filter(|id| self.is_focusable(*id) && self.in_modal_scope(*id))
     }
 
+    #[track_caller]
     pub fn set_navigation_selection(&mut self, id: Option<WidgetId>) {
         if id.is_none_or(|id| self.is_focusable(id) && self.in_modal_scope(id)) {
             self.navigation_selection = id;
@@ -1288,6 +1310,10 @@ impl Ui {
 
     fn dismiss_hover_tip(&mut self) {
         self.tooltip_dismiss_requested = true;
+        // The keys that asked for this one are still on their way.
+        if self.tip.is_new {
+            return;
+        }
         if self.tip.shown > 0.0 {
             self.invalidate();
         }
@@ -1347,6 +1373,12 @@ impl Ui {
     }
 
     pub(crate) fn update_prepared(&mut self, input: &InputState, viewport: Rect, dt: f32) {
+        let started = costs::start();
+        self.take_frame(input, viewport, dt);
+        costs::stop(started, || "update", Work::Step, 0);
+    }
+
+    fn take_frame(&mut self, input: &InputState, viewport: Rect, dt: f32) {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         let before = (self.focused, self.hovered, self.capture);
@@ -1461,6 +1493,14 @@ impl Ui {
 
     /// Paint the tree, then the popups and overlays of its widgets on top of everything.
     pub fn draw(&mut self, canvas: &mut Canvas, scale: f32) {
+        let (started, before) = (costs::start(), canvas.len());
+        let drawing = Drawing::begin();
+        drawing.end(self.draw_tree(canvas, scale));
+        costs::stop(started, || "draw", Work::Step, canvas.len() - before);
+    }
+
+    /// Says in how many seconds a control wants to be painted again that asked for it while it painted.
+    fn draw_tree(&mut self, canvas: &mut Canvas, scale: f32) -> Option<f32> {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         self.set_scales(scale, self.display_scale);
@@ -1508,9 +1548,11 @@ impl Ui {
             menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
-        if let Some(after) = crate::widget::take_paint_wake() {
+        let wake = crate::widget::take_paint_wake();
+        if let Some(after) = wake {
             self.redraw_after = Some(self.redraw_after.map_or(after, |a| a.min(after)));
         }
+        wake
     }
 
     // ---- storage ------------------------------------------------------------------------------------------------
@@ -1760,6 +1802,12 @@ impl Ui {
     }
 
     fn layout(&mut self, viewport: Rect) {
+        let started = costs::start();
+        self.lay_out(viewport);
+        costs::stop(started, || "layout", Work::Step, 0);
+    }
+
+    fn lay_out(&mut self, viewport: Rect) {
         self.sync_theme();
         if self.laid_viewport != Some(viewport)
             || self
@@ -1805,6 +1853,12 @@ impl Ui {
                 self.dirty.set_boundary(id, boundary);
             }
         }
+        let mut behind = std::mem::take(&mut self.behind);
+        behind.extend(&self.touched);
+        behind.sort_unstable();
+        behind.dedup();
+        behind.retain(|id| self.waits_for_tick(*id));
+        self.behind = behind;
         self.touched.sort_unstable();
         for index in 0..self.touched.len() {
             let id = self.touched[index];
@@ -1856,6 +1910,13 @@ impl Ui {
         }
     }
 
+    fn measure_widget(&self, node: &Node, available: Vec2) -> Vec2 {
+        let started = costs::start();
+        let size = node.widget.measure(self.font_of(node), available);
+        costs::stop(started, || node.widget.kind_name(), Work::Measure, 0);
+        size
+    }
+
     /// What `id`'s widget reports for its layout now.
     /// `intrinsic` is what it measured already, when that is known.
     fn report_layout(
@@ -1866,7 +1927,7 @@ impl Ui {
     ) -> Option<Laid> {
         let node = self.node(id)?;
         let intrinsic =
-            intrinsic.unwrap_or_else(|| node.widget.measure(self.font_of(node), inner_available));
+            intrinsic.unwrap_or_else(|| self.measure_widget(node, inner_available));
         Some(Laid {
             inner_available,
             intrinsic,
@@ -1940,14 +2001,14 @@ impl Ui {
             }
         }
         let mut inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-        let mut intrinsic = node.widget.measure(self.font_of(node), inner_available);
+        let mut intrinsic = self.measure_widget(node, inner_available);
         // Font-dependent chrome (e.g. a collapsible header) becomes known
         // during measure. Use it on the first pass, including through a skin.
         let measured_insets = node.widget.child_insets();
         if measured_insets != insets {
             style.padding = node.style.padding + measured_insets;
             inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-            intrinsic = node.widget.measure(self.font_of(node), inner_available);
+            intrinsic = self.measure_widget(node, inner_available);
         }
         let show_children = node.widget.shows_children();
         let mut items = Scratch::<Item>::new();
@@ -2412,7 +2473,10 @@ impl Ui {
                     } else {
                         self.frame_fraction
                     };
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_between(&mut ctx, fraction);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Paint, drawn);
                     if let Some(glow) = visual.and_then(|v| v.glow(theme)) {
                         ctx.canvas.fill_rect(node.bounds, glow);
                     }
@@ -2553,7 +2617,10 @@ impl Ui {
                         self.mark_glass(ctx.canvas, glass, area);
                     }
                     let _surface = crate::SurfaceContext::enter(self.surface_context(id));
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_overlay(&mut ctx);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Overlay, drawn);
                 })
             })
         });
@@ -3422,7 +3489,9 @@ impl Ui {
             };
             ctx.focused &= !self.keyboard_elsewhere;
             if let Some(node) = self.node_mut(id) {
+                let started = costs::start();
                 node.widget.tick(&mut ctx, dt);
+                costs::stop(started, || node.widget.kind_name(), Work::Tick, 0);
             }
             self.finish_ctx(id, &mut ctx, out);
         }
@@ -3443,7 +3512,9 @@ impl Ui {
             return false;
         };
         if let Some(node) = self.node_mut(id) {
+            let started = costs::start();
             node.widget.event(&mut ctx, event);
+            costs::stop(started, || node.widget.kind_name(), Work::Event, 0);
         }
         self.finish_ctx(id, &mut ctx, out)
     }
@@ -4408,7 +4479,9 @@ impl Ui {
     // ---- invalidation -------------------------------------------------------------------------------------------
 
     /// Say that what is painted may differ now, which asks for a frame and bumps [`generation`](Self::generation).
+    #[track_caller]
     pub fn invalidate(&mut self) {
+        costs::asked(0.0);
         self.redraw = true;
         self.generation = self.generation.wrapping_add(1);
     }
@@ -5653,6 +5726,81 @@ mod tests {
     use horizon_input::{Event, InputEvent, Key, Modifiers, Phase, Pointer, PointerKind};
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn a_widget_that_the_program_changed_asks_for_its_frame_itself() {
+        struct Sign {
+            text: u32,
+            is_new: bool,
+            ticks: u32,
+        }
+        impl Widget for Sign {
+            fn measure(&self, _: &Font, _: Vec2) -> Vec2 {
+                Vec2::new(40.0, 20.0)
+            }
+            fn paint(&self, _: &mut Paint<'_>) {}
+            fn wants_drawing(&self) -> bool {
+                self.is_new
+            }
+            fn tick(&mut self, ctx: &mut EventCtx, _: f32) {
+                self.ticks += 1;
+                if std::mem::take(&mut self.is_new) {
+                    ctx.redraw();
+                }
+            }
+        }
+        let mut ui = Ui::new();
+        let id = ui.add(Sign { text: 0, is_new: false, ticks: 0 });
+        let room = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let write = |ui: &mut Ui, text: u32| {
+            let sign = ui.get_mut::<Sign>(id).unwrap();
+            sign.is_new |= sign.text != text;
+            sign.text = text;
+        };
+        let update = |ui: &mut Ui| {
+            ui.update(&InputState::default(), room, 0.016);
+        };
+        let draw = |ui: &mut Ui| ui.draw(&mut Canvas::new(), 1.0);
+        for _ in 0..2 {
+            update(&mut ui);
+            draw(&mut ui);
+        }
+        assert!(!ui.needs_redraw(), "nothing happens, so nothing is drawn");
+
+        // The program looks at it and leaves it as it is.
+        write(&mut ui, 0);
+        assert!(!ui.needs_redraw());
+
+        // It changes after the tick of this frame, so the frame isn't enough, however often the places are worked out before the next one.
+        update(&mut ui);
+        write(&mut ui, 1);
+        assert!(ui.needs_redraw());
+        draw(&mut ui);
+        assert!(ui.needs_redraw(), "it had no tick since");
+        ui.prepare_layout(room);
+        assert!(ui.needs_redraw());
+        update(&mut ui);
+        assert!(ui.needs_redraw(), "it asked in its tick");
+        draw(&mut ui);
+        assert!(!ui.needs_redraw(), "one more frame, and then none");
+
+        // One that is hidden has no tick, so it would ask for ever.
+        ui.set_visible(id, false);
+        update(&mut ui);
+        draw(&mut ui);
+        write(&mut ui, 2);
+        assert!(!ui.needs_redraw());
+        ui.set_visible(id, true);
+        update(&mut ui);
+        draw(&mut ui);
+        assert!(!ui.needs_redraw() && !ui.get::<Sign>(id).unwrap().is_new);
+
+        write(&mut ui, 3);
+        ui.remove(id);
+        update(&mut ui);
+        draw(&mut ui);
+        assert!(!ui.needs_redraw(), "it is gone");
+    }
 
     #[test]
     fn window_drag_follows_pointer_but_later_layout_still_interpolates() {

@@ -13,6 +13,12 @@ use crate::look::line;
 
 /// The points of a round thing.
 const ROUND: usize = 32;
+/// The left outline of a figure from its foot to its neck, as shares of its height: how far up, and how far beside the middle.
+const FIGURE: [(f32, f32); 5] = [(0.0, 0.05), (0.46, 0.085), (0.60, 0.145), (0.79, 0.125), (0.83, 0.05)];
+/// The middle of its head and how large that is.
+const HEAD: [f32; 2] = [0.925, 0.07];
+/// A figure is drawn from this height on in logical pixels. From far away or from above it would be only a dot.
+const SMALLEST: f32 = 9.0;
 /// Logical pixels from a bone within which a click means it, and within which two of them are equally near.
 const NEAR_BONE: f32 = 14.0;
 const SAME: f32 = 5.0;
@@ -36,6 +42,10 @@ pub enum Form {
     Bone { from: Vec3, to: Vec3 },
     /// As large everywhere, `size` in logical pixels.
     Dot { at: Vec3, size: f32 },
+    /// Somebody who stands there, to see whether there is room for one.
+    Figure { foot: Vec3, tall: f32 },
+    /// An arrow that lies in the scene. `side` is as long as half of its head is wide.
+    Arrow { from: Vec3, to: Vec3, side: Vec3 },
 }
 
 /// A shape, how it is drawn and what the program knows it by.
@@ -109,6 +119,14 @@ impl Shape {
             Form::Dot { at, size } => {
                 let away = sight.on_screen(*at)?.distance(point);
                 (away < size.max(NEAR)).then(|| (0.0, sight.depth(*at)))
+            }
+            Form::Figure { foot, tall } => {
+                let (away, _, from, to) = near_line(sight, point, *foot, *foot + Vec3::Y * *tall, NEAR)?;
+                Some((away, sight.depth(from.lerp(to, 0.5))))
+            }
+            Form::Arrow { from, to, .. } => {
+                let (away, share, ..) = near_line(sight, point, *from, *to, NEAR)?;
+                Some((away, sight.depth(from.lerp(*to, share))))
             }
         }
     }
@@ -186,6 +204,24 @@ impl Shape {
                 }
                 if let Some((width, ink)) = self.line {
                     canvas.stroke_circle(at, *size, width, ink);
+                }
+            }
+            Form::Figure { foot, tall } => {
+                let Some(head) = figure(sight, *foot, *tall, points) else { return };
+                if let Some(ink) = self.fill {
+                    canvas.fill_polygon(points, ink);
+                    canvas.circle(head.0, head.1, ink);
+                }
+                if let Some((width, ink)) = self.line {
+                    canvas.stroke_polyline(points, width, ink, true);
+                }
+            }
+            Form::Arrow { from, to, side } => {
+                let (Some((width, ink)), Some(())) = (self.line, project(sight, &[*from, *to], points)) else { return };
+                canvas.line(points[0], points[1], width, ink);
+                let back = *to - (*to - *from).normalize_or_zero() * side.length() * 1.8;
+                if project(sight, &[*to, back + *side, back - *side], points).is_some() {
+                    canvas.fill_convex_polygon(points, ink);
                 }
             }
         }
@@ -310,6 +346,21 @@ fn stroke<D: Draw2D>(canvas: &mut D, sight: &impl Sight, places: &[Vec3], is_clo
     }
 }
 
+/// The outline of somebody who stands at `foot`, and the middle and the radius of the head.
+fn figure(sight: &impl Sight, foot: Vec3, tall: f32, points: &mut Vec<Vec2>) -> Option<(Vec2, f32)> {
+    let (low, high) = (sight.on_screen(foot)?, sight.on_screen(foot + Vec3::Y * tall)?);
+    let long = low.distance(high);
+    if long < SMALLEST {
+        return None;
+    }
+    let up = high - low;
+    let at = |along: f32, beside: f32| low + up * along + up.perp() * beside;
+    points.clear();
+    points.extend(FIGURE.map(|(along, beside)| at(along, beside)));
+    points.extend(FIGURE.iter().rev().map(|(along, beside)| at(*along, -beside)));
+    Some((at(HEAD[0], 0.0), long * HEAD[1]))
+}
+
 /// The outline of a capsule in the window, which has no dents: the circles around both ends, and the lines that touch them.
 fn outline(sight: &impl Sight, ends: [Vec3; 2], radius: f32, points: &mut Vec<Vec2>) -> Option<()> {
     let circle = |end: Vec3| Some((sight.on_screen(end)?, radius / sight.per_pixel(end)));
@@ -403,6 +454,32 @@ mod tests {
         assert!(under(0.2, 0.74).is_empty());
         assert_eq!(under(1.5, 0.0), [2]);
         assert!(under(1.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn a_figure_is_as_tall_as_it_is_said_to_be_and_left_out_from_afar() {
+        let mut points = vec![];
+        let head = figure(&SIGHT, Vec3::ZERO, 1.8, &mut points).expect("somebody");
+        let (top, foot) = (head.0.y - head.1, points[0].y);
+        assert!((foot - top - 180.0).abs() < 2.0, "{foot} {top}");
+        assert!(figure(&SIGHT, Vec3::ZERO, 0.05, &mut points).is_none());
+    }
+
+    #[test]
+    fn an_arrow_is_hit_on_its_line_and_drawn_only_in_front_of_the_camera() {
+        let arrow = |z: f32| {
+            let at = Vec3::Z * z;
+            Shape::new(Form::Arrow { from: at, to: at + Vec3::X, side: Vec3::Y * 0.1 }).of(1).lined(2.0, Color::WHITE)
+        };
+        let shapes: Shapes = [arrow(0.0)].into_iter().collect();
+        assert_eq!(shapes.under(&SIGHT, SIGHT.point(Vec2::new(0.5, 0.0))), [1]);
+        assert!(shapes.under(&SIGHT, SIGHT.point(Vec2::new(0.5, 0.3))).is_empty());
+        let is_drawn = |z: f32| {
+            let mut list = DrawList::default();
+            [arrow(z)].into_iter().collect::<Shapes>().paint(&mut list, &Behind);
+            !list.is_empty()
+        };
+        assert!(is_drawn(-1.0) && !is_drawn(1.0));
     }
 
     #[test]

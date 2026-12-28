@@ -36,8 +36,8 @@ const WANTED: &[&str] = &[
     "arrow_left",
     "arrow_right",
     "heart",
-    "xbox_a",
-    "ps_cross",
+    "pad_a",
+    "pad_cross",
     "key_w",
     "mouse_left",
 ];
@@ -188,17 +188,8 @@ pub fn scene() -> impl GalleryScene {
     }
     let mut script = Script::<Skins>::new("UI skins");
     let fs = crate::art::Art;
-    for name in [
-        "adventure",
-        "dead_revolver",
-        "dragon",
-        "flat",
-        "ink",
-        "kenney",
-        "retro_windows",
-        "scifi",
-    ] {
-        let path = format!("Assets/uix/{name}/skin.hor");
+    for name in crate::art::PACKS {
+        let path = crate::art::skin_path(name);
         let pack = match SkinPack::load(&path, &fs) {
             Ok(p) => p,
             Err(e) => {

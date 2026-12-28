@@ -94,7 +94,7 @@ impl CheckState for Parts {
                 .get_mut::<SkinPicker>(id)
                 .and_then(SkinPicker::take_request)
         {
-            let path = format!("Assets/uix/{}/skin.hor", request.skin);
+            let path = crate::art::skin_path(&request.skin);
             match request.apply(&mut self.game, &path, &crate::art::Art) {
                 Ok(()) => self.applied = Some(request.skin),
                 Err(e) => self.error = Some(e.to_string()),
@@ -120,8 +120,8 @@ impl Parts {
     }
     fn configure_selector(&mut self) -> Result<(), String> {
         let mut options = Vec::new();
-        for name in crate::workbench::PACKS {
-            let path = format!("Assets/uix/{name}/skin.hor");
+        for name in crate::art::PACKS {
+            let path = crate::art::skin_path(name);
             let pack = horizon_ui::skin::SkinPack::load(&path, &crate::art::Art)
                 .map_err(|e| e.to_string())?;
             let themes = pack.theme_names().map(str::to_owned).collect();
@@ -130,7 +130,7 @@ impl Parts {
             options.push(opt);
         }
         let mut picker = SkinPicker::new(options);
-        picker.set_selection("kenney", Some("blue"));
+        picker.set_selection("blocks", Some("blue"));
         picker.commit();
         let ui = self.ui_mut();
         let id = ui.add(picker);
@@ -495,7 +495,11 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
         s.field_button().x > s.ui().bounds(s.field).unwrap().center().x
     });
     t.run(|s| {
-        match Skin::load_themed("Assets/uix/kenney/skin.hor", &crate::art::Art, Some("blue")) {
+        match Skin::load_themed(
+            &crate::art::skin_path("blocks"),
+            &crate::art::Art,
+            Some("blue"),
+        ) {
             Ok(skin) => {
                 skin.apply(s.ui_mut());
                 s.open_picker();
@@ -504,7 +508,7 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
         }
     });
     t.settle(0.3);
-    t.check("Kenney art picker lists the sheet", |s| {
+    t.check("art picker lists the sheet", |s| {
         s.picker().is_some_and(|p| p.shown().len() > 50)
     });
     t.click(|s| s.picker_at(vec2(60., 30.)));
@@ -567,9 +571,9 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
     t.wait();
     t.check("picker lists all packs and the current theme", |s| {
         s.selector().is_some_and(|p| {
-            p.skins.options().len() == crate::workbench::PACKS.len()
+            p.skins.options().len() == crate::art::PACKS.len()
                 && p.selected_skin()
-                    .is_some_and(|o| o.name == "kenney" && p.skins.value() == o.title)
+                    .is_some_and(|o| o.name == "blocks" && p.skins.value() == o.title)
                 && p.selected_theme() == Some("blue")
         })
     });
@@ -580,7 +584,7 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
         |s| {
             s.selector().is_some_and(|p| {
                 p.selected_skin().is_some_and(|o| {
-                    o.name != "kenney"
+                    o.name != "blocks"
                         && s.applied.as_ref() == Some(&o.name)
                         && s.game.skin().is_some()
                         && p.skins.value() == o.title
@@ -593,8 +597,8 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
             })
         },
     );
-    let packs = crate::workbench::PACKS;
-    let initial = packs.iter().position(|name| *name == "kenney").unwrap();
+    let packs = crate::art::PACKS;
+    let initial = packs.iter().position(|name| *name == "blocks").unwrap();
     for step in 2..=packs.len() {
         let expected = packs[(initial + step) % packs.len()];
         t.press(Key::Right);
@@ -620,21 +624,21 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
             }
         }
     });
-    t.check("unknown skin leaves Kenney selected", |s| {
+    t.check("unknown skin leaves Blocks selected", |s| {
         s.error.is_none()
             && s.selector().is_some_and(|p| {
                 p.selected_skin()
-                    .is_some_and(|choice| choice.name == "kenney")
+                    .is_some_and(|choice| choice.name == "blocks")
             })
     });
     if let Ok(pack) =
-        horizon_ui::skin::SkinPack::load("Assets/uix/kenney/skin.hor", &crate::art::Art)
+        horizon_ui::skin::SkinPack::load(&crate::art::skin_path("blocks"), &crate::art::Art)
     {
         let themes: Vec<_> = pack.theme_names().map(str::to_owned).collect();
         let initial = themes
             .iter()
             .position(|theme| Some(theme) == pack.theme_name.as_ref());
-        t.check("Kenney declares a usual theme and alternatives", {
+        t.check("Blocks declares a usual theme and alternatives", {
             let valid = initial.is_some() && themes.len() > 1;
             move |_| valid
         });
@@ -654,10 +658,14 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
             }
         }
     } else {
-        t.check("Kenney theme list loaded", |_| false);
+        t.check("Blocks theme list loaded", |_| false);
     }
     t.run(|s| {
-        match Skin::load_themed("Assets/uix/kenney/skin.hor", &crate::art::Art, Some("red")) {
+        match Skin::load_themed(
+            &crate::art::skin_path("blocks"),
+            &crate::art::Art,
+            Some("red"),
+        ) {
             Ok(skin) => {
                 skin.apply(&mut s.game);
                 let theme = s.game.skin().and_then(|pack| pack.theme_name.clone());
@@ -665,7 +673,7 @@ let dragged = compositor.panel({ parent: parts, size: vec(220, 30), color: vec(0
                     s.ui_mut()
                         .get_mut::<SkinPicker>(id)
                         .unwrap()
-                        .set_selection("kenney", theme.as_deref());
+                        .set_selection("blocks", theme.as_deref());
                 }
             }
             Err(e) => s.error = Some(e.to_string()),

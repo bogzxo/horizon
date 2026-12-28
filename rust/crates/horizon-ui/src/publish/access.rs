@@ -18,7 +18,7 @@ impl PublishForm {
                     .placed(at, self.places.len())
                     .disabled(self.is_running())
             }
-            Part::Folder => AccessNode::new(Role::TextInput, "Into the folder", area).with_value(self.folder.text()),
+            Part::Folder => AccessNode::new(Role::TextInput, "Output Folder", area).with_value(self.folder.text()),
             Part::Browse => button("Browse"),
             Part::Choice(at) => {
                 let choice = self.choices.get(at)?;
@@ -57,7 +57,7 @@ impl PublishForm {
         }
         if let super::Package::Is { says, parts } = &self.package {
             let parts = parts.iter().map(|part| row(&part.name, &part.says, places.right));
-            nodes.push(AccessNode::new(Role::Group, "In the package", places.right).with_value(&**says).with_children(parts));
+            nodes.push(AccessNode::new(Role::Group, "Package Contents", places.right).with_value(&**says).with_children(parts));
         }
         AccessNode::new(Role::Dialog, self.title(), bounds).with_value(&*self.about).with_children(nodes)
     }

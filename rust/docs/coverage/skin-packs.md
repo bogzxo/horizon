@@ -24,7 +24,7 @@ Comparison of C# `Horizon.Tests/UI/UISkinPackTests.cs` (19 tests), `Horizon.UI/S
 
 ## Shipped-Asset Checks vs General Loader Rules
 
-- `Every_sprite_of_a_skin_lies_inside_of_its_picture_with_borders_that_fit` and `A_skin_has_its_credits_next_to_it` are repository-asset checks under `Horizon/Assets/uix`, not general `.hor` format restrictions.
+- `Every_sprite_of_a_skin_lies_inside_of_its_picture_with_borders_that_fit` and `A_skin_has_its_credits_next_to_it` are checks of the skins in the repository, `Horizon/Assets/uix` and `Horizon.Testing/Assets/examples/skins`, not general `.hor` format restrictions.
 - `SpriteSheetDefinition::load_from_source_with_bytes` accepts extra keys (`template`, `alias`, `trimmed`, `rotated`, `mirror`, `tile`) and does not reject oversized/negative borders or out-of-bounds rectangles at parse time.
 - At draw time, `draw_nine_slice` clamps negative and oversized borders to source and destination extents so no negative rects are emitted.
 
@@ -34,9 +34,9 @@ All 19 tests in `Horizon.Tests/UI/UISkinPackTests.cs` are covered across `crates
 
 | C# Method | Rust Test(s) | Status |
 | :--- | :--- | :--- |
-| `There_are_the_skins_that_were_asked_for` | `skin_pack::there_are_the_skins_that_were_asked_for` | exact |
+| `There_are_the_skins_that_were_asked_for` | `skin_pack::the_engine_ships_the_flat_skin_and_no_art` | changed (the engine ships only the flat skin, the skins with art are small ones for the tests) |
 | `A_skin_says_what_it_is_called_and_which_theme_is_its_usual_one` | `skin_pack::a_skin_says_what_it_is_called_and_which_theme_is_its_usual_one`, `skin_pack_reference::flat_theme_titles_and_usual_first_order_are_distinct` | exact |
-| `A_skin_has_its_credits_next_to_it` | `skin_pack::a_skin_has_its_credits_next_to_it` | exact |
+| `A_skin_has_its_credits_next_to_it` | `skin_pack::a_skin_with_art_has_its_credits_next_to_it` | exact |
 | `The_themes_of_a_skin_are_the_themes_of_its_art` | `skin_pack::the_themes_of_a_skin_are_the_themes_of_its_art` | exact |
 | `The_flat_skin_has_its_themes_in_files_the_usual_one_first` | `skin_pack::the_flat_skin_has_its_themes_in_files_the_usual_one_first`, `skin_pack_reference::flat_theme_titles_and_usual_first_order_are_distinct` | exact |
 | `Visual_Studios_theme_has_its_own_terminal_colours_and_the_rest_work_theirs_out` | `skin_pack::visual_studios_theme_has_its_own_terminal_colours_and_the_rest_work_theirs_out`, `skin_pack_reference::visual_studio_terminal_has_all_sixteen_named_colors_and_campbell_magenta` | exact |
@@ -47,10 +47,10 @@ All 19 tests in `Horizon.Tests/UI/UISkinPackTests.cs` are covered across `crates
 | `A_skin_with_art_has_everything_the_components_ask_for_in_every_theme` | `skin_pack::a_skin_with_art_has_everything_the_components_ask_for_in_every_theme` | exact |
 | `Every_sprite_of_a_skin_lies_inside_of_its_picture_with_borders_that_fit` | `skin_pack::every_sprite_of_a_skin_lies_inside_of_its_picture_with_borders_that_fit` | exact |
 | `A_pack_borrows_what_it_hasnt_got_at_the_size_that_art_was_drawn_for` | `skin_pack::a_pack_borrows_what_it_hasnt_got_at_the_size_that_art_was_drawn_for` | exact |
-| `The_high_resolution_pack_brings_icons_of_its_own` | `skin_pack::the_high_resolution_pack_brings_icons_of_its_own`, `skin_pack_reference::scifi_smooth_flag_uses_linear_filtering_while_pixel_skins_stay_nearest` | exact |
+| `The_high_resolution_pack_brings_icons_of_its_own` | `skin_pack::the_high_resolution_pack_brings_icons_of_its_own`, `skin_pack_reference::smooth_flag_uses_linear_filtering_while_pixel_skins_stay_nearest` | exact |
 | `A_sprite_says_what_to_write_on_it_in_when_its_face_is_not_the_colour_of_the_rest` | `skin_pack::a_sprite_says_what_to_write_on_it_in_when_its_face_is_not_the_colour_of_the_rest` | exact |
-| `A_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one` | `skin_pack::a_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one`, `skin_pack_reference::kenney_and_dead_revolver_layers_render_distinct_pixel_data` | exact |
-| `The_sakura_theme_is_a_layer_of_every_themed_file_of_dead_revolver` | `skin_pack::the_sakura_theme_is_a_layer_of_every_themed_file_of_dead_revolver`, `skin_pack_reference::kenney_and_dead_revolver_layers_render_distinct_pixel_data` | exact |
+| `A_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one` | `skin_pack::a_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one`, `skin_pack_reference::the_layers_of_two_themes_render_distinct_pixel_data` | exact |
+| A theme is a layer of every themed file of a skin | `skin_pack::a_theme_is_a_layer_of_every_themed_file_of_a_skin`, `skin_pack_reference::the_layers_of_two_themes_render_distinct_pixel_data` | exact |
 | `A_sheet_that_falls_back_on_itself_says_so` | `skin_pack_reference::sheet_self_inheritance_and_malformed_fields_fail_cleanly` | exact |
 | `The_overlay_and_the_editor_have_their_layouts` | `skin_pack::the_overlay_and_the_editor_have_their_layouts` | exact |
 

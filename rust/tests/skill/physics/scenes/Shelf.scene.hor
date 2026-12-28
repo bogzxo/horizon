@@ -1,0 +1,13 @@
+scene 3d
+entity Floor {
+    position: (0, -0.5, 0),
+    layer: world,
+    PrototypeBlock3D block { size: (40, 1, 40) },
+}
+entity View {
+    position: (0, 7, 14),
+    rotation: (-25, 0, 0),
+    Camera3D camera {},
+}
+entity Strong: prefabs.bomb { position: (0, 3, 0), Bomb bomb { velocity: (0, 0, -5), strength: 50 } }
+entity Weak: prefabs.bomb { position: (15, 5, 0) }

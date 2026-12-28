@@ -1276,7 +1276,7 @@ fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
 #[test]
 fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     let script = include_str!("../examples/storm/scripts/Storm.hor").replace("namespace Storm;", "");
-    let of_a_second = "calm: 1, gusts: 1, first_drops: 1, full_rain: 1, easing_off: 1, sun: 1, share: 0.5";
+    let of_a_second = "calm: 1s, gusts: 1s, first_drops: 1s, full_rain: 1s, easing_off: 1s, sun: 1s, share: 0.5";
     let scene = |weather: &str, storm: &str| format!("entity Sky {{ Environment3D environment {{ {weather} }}, Storm probe {{ {storm} }} }}");
     let told = |game: &Game| {
         let now = game.world.resources.get::<WeatherNow>().unwrap();
@@ -1330,7 +1330,7 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     assert_eq!(game.host.take_output(), "");
 
     // One that begins in the rain has it from its first tick on, on ground that is wet already.
-    let mut game = Game::new(&script, &scene("weather: { rain: 1 }", &format!("begins: full_rain, easing_off: 0, {}", "full_rain: 1, sun: 1, share: 0.5")));
+    let mut game = Game::new(&script, &scene("weather: { rain: 1 }", &format!("begins: full_rain, easing_off: 0s, {}", "full_rain: 1s, sun: 1s, share: 0.5")));
     (0..2).for_each(|_| game.step());
     let there = game.world.resources.get::<WeatherNow>().unwrap().outside();
     assert_eq!((there.rain, there.wetness, there.puddles), (1.0, 1.0, 1.0));
@@ -3117,6 +3117,44 @@ behaviour Probe {
         game.host.rewind_to_tick(&mut game.world, 1).unwrap();
         assert_eq!(run(&mut game), seen, "after going back");
     }
+}
+
+/// `on ready` runs at the end of the tick that spawns an entity, before physics has a body for it.
+#[test]
+fn a_spawned_body_takes_what_on_ready_gives_it() {
+    const SCRIPT: &str = "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { spawn(prefabs.ball); spawn(prefabs.stone); spawn(prefabs.walker); spawn(prefabs.figure); }
+    }
+}
+behaviour Thrown { on ready { me.body.velocity = vec3(6.0, 0.0, 0.0); } }
+behaviour Kicked { on ready { me.body.apply_impulse(vec3(12.0, 0.0, 0.0)); } }
+behaviour Limp { on ready { me.ragdoll.active = true; me.ragdoll.apply_impulse(vec3(0.0, 0.0, 200.0)); } }";
+    let mut files = Files::scene(SCRIPT, "entity Probe { Probe probe {} }");
+    for (name, entity) in [
+        ("ball", "Ball { position: (0, 5, 0), Thrown thrown {}, RigidBody3D body { gravity_scale: 0 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("stone", "Stone { position: (0, 8, 0), Kicked kicked {}, RigidBody3D body { gravity_scale: 0, mass: 2 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("walker", "Walker { position: (0, 11, 0), Thrown thrown {}, CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 } }"),
+        ("figure", "Figure { position: (0, 0, 20), Limp limp {}, Mesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll {} }"),
+    ] {
+        files.0.insert(format!("prefabs/{name}.prefab.hor"), format!("prefab 3d\nentity {entity}").into_bytes());
+    }
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    let model = AssetPath::new("assets/models/doll.glb");
+    (0..5).for_each(|_| game.step());
+    // The model of the figure comes later, and until then it keeps its push.
+    provide_rig(&mut game.world, &model, Some(&Arc::new(doll())));
+    (0..57).for_each(|_| game.step());
+    for name in ["Ball", "Stone", "Walker"] {
+        let x = game.at(name).x;
+        assert!((5.5..6.5).contains(&x), "{name} has gone {x} m in a second");
+    }
+    let mut parts = vec![];
+    let figure = game.entity("Figure");
+    assert!(game.world.resources.get::<Physics3D>().unwrap().ragdoll(figure, &mut parts), "it is limp");
+    assert!(parts[0].position.z > 20.3, "{:?}", parts[0]);
 }
 
 /// `me.Left.Hat` is the way down to an entity, `nodes.Hat` finds a name that is there once. Both cost what a field
