@@ -876,7 +876,7 @@ impl CardGrid {
     fn paint_card(&self, canvas: &mut Canvas, font: &Font, t: &Theme, card: &Card, spot: Spot) {
         let Spot { mut area, ground, is_list, is_chosen, is_over, has_keys } = spot;
         let face = card.face(is_chosen, is_over);
-        let badge = |canvas: &mut Canvas, end: f32| {
+        let badge = |canvas: &mut Canvas, area: Rect, end: f32| {
             if let Some(badge) = &card.badge {
                 let its = badge_place(font, &badge.says, area, end, is_list);
                 parts::badge(canvas, font, t, its.right(), its.y, &badge.says);
@@ -887,7 +887,7 @@ impl CardGrid {
                 area = Rect::new(area.x + space::STEP, area.y, (area.width - space::STEP).max(0.0), area.height);
             }
             let end = face.paint_row(canvas, font, t, area, &card.place, |canvas, spot| card.paint_art(canvas, t, spot, spot));
-            return badge(canvas, end);
+            return badge(canvas, area, end);
         }
         let picture = face.paint(canvas, font, t, area);
         match &card.image {
@@ -899,7 +899,7 @@ impl CardGrid {
             let corner = Rect::new(picture.x + space::NEAR, picture.y + space::NEAR, icon::USUAL, icon::USUAL);
             parts::sign(canvas, corner, Icon::WARNING, icon::USUAL, t.held());
         }
-        badge(canvas, picture.right());
+        badge(canvas, area, picture.right());
         if is_chosen && has_keys {
             parts::ring(canvas, t, picture.expand(line::MARK), t.radius(corner::BUTTON) + line::MARK);
         }

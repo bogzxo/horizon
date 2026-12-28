@@ -44,7 +44,9 @@ impl SheetClip {
     /// How many frames are beside and below each other in an image of this size.
     #[must_use]
     pub const fn grid(&self, [wide, high]: [u32; 2]) -> [u32; 2] {
-        let across = |size: u32, cell: u32| if cell == 0 || size < cell { 1 } else { size / cell };
+        const fn across(size: u32, cell: u32) -> u32 {
+            if cell == 0 || size < cell { 1 } else { size / cell }
+        }
         [across(wide, self.cell[0]), across(high, self.cell[1])]
     }
 
