@@ -2955,7 +2955,10 @@ impl GameEngine {
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
         let meshes = self.resources.get::<crate::scene3d::Meshes3D>();
-        let shapes = asked.zip(meshes).map(|(asked, meshes)| meshes.prepare_collisions(&layer.world, asked.is_none()));
+        let shapes = asked.zip(meshes).map(|(asked, meshes)| {
+            // What isn't cut by then wouldn't break in the first ticks.
+            meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
+        });
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.shapes = shapes;
         }
@@ -3051,10 +3054,16 @@ impl GameEngine {
         done
     }
 
-    /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.
+    /// Asks for what can break in the scenes, and says whether that or a model is still being read or cooked, as far as the last frame
+    /// has asked for it. For whoever holds the game for as long: nothing collides with a model before that, and nothing breaks.
     #[cfg(feature = "nanite")]
-    pub fn is_loading_models(&self) -> bool {
-        self.scenes.layers.iter().any(|layer| layer.scene3d.is_loading_models())
+    pub fn loads_models(&mut self) -> bool {
+        let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() else { return false };
+        let mut loads = false;
+        for layer in &mut self.scenes.layers {
+            loads |= meshes.provide_pieces(&mut layer.world) > 0 || layer.scene3d.is_loading_models();
+        }
+        loads
     }
 
     /// The entity a pick in the engine's own view hit, unless it is gone.

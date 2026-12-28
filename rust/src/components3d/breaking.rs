@@ -269,6 +269,11 @@ impl Pieces3D {
         self.things.is_empty()
     }
 
+    /// How many things aren't cut yet, as far as somebody has [looked](Self::wanted). Equal ones count once.
+    pub(crate) fn uncut(&self) -> usize {
+        self.made.iter().filter(|made| made.cooked.is_none()).count()
+    }
+
     /// What an entity breaks into, once somebody has looked.
     pub(crate) fn of(&self, id: EntityId) -> Option<&Arc<PiecesOf>> {
         self.things.get(&id).map(|thing| &thing.pieces)

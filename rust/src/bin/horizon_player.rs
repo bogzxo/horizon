@@ -1040,7 +1040,7 @@ fn wait_for_models(engine: &mut GameEngine) {
     loop {
         // A frame asks for the models it would show.
         engine.tick(0.0);
-        if !engine.is_loading_models() || engine.exiting() {
+        if !engine.loads_models() || engine.exiting() {
             break;
         }
         if began.elapsed() > LONGEST {

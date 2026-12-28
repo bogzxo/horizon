@@ -111,6 +111,10 @@ pub trait MeshLibrary3D: Send {
     fn prepare_collisions(&mut self, _world: &World, _starts: bool) -> usize {
         0
     }
+    /// Has what can break in a world cut, and says how many things aren't yet. Nothing breaks before that.
+    fn provide_pieces(&mut self, _world: &mut World) -> usize {
+        0
+    }
 }
 
 impl MeshLibrary3D for CookService {
@@ -195,6 +199,10 @@ impl MeshLibrary3D for CookService {
     fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
         CookService::prepare_collisions(self, world, starts)
     }
+
+    fn provide_pieces(&mut self, world: &mut World) -> usize {
+        CookService::provide_pieces(self, world)
+    }
 }
 
 /// The library all scenes of an engine share. Put it into `GameEngine::resources`, and every world with an
@@ -224,6 +232,10 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::prepare_collisions`].
     pub fn prepare_collisions(&self, world: &World, starts: bool) -> usize {
         self.lock().prepare_collisions(world, starts)
+    }
+    /// See [`MeshLibrary3D::provide_pieces`].
+    pub fn provide_pieces(&self, world: &mut World) -> usize {
+        self.lock().provide_pieces(world)
     }
     /// See [`MeshLibrary3D::changed`].
     pub fn changed(&self, file: &AssetPath) {
