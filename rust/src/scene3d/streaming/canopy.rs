@@ -8,6 +8,74 @@ use crate::render3d::nanite::{
 use glam::{Affine3, Vec2, Vec3};
 use std::sync::Arc;
 
+const STEPS: usize = 64;
+const STEP: f32 = super::CELL / STEPS as f32;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Column {
+    top: f32,
+    light: f32,
+    color: Vec3,
+}
+
+/// Rasterise the original trees into two metre columns on the worker. A tile
+/// only retains the cooked surface. Adjacent tiles read the same border trees.
+pub(super) struct Field {
+    origin: Vec2,
+    columns: Vec<Column>,
+}
+
+impl Field {
+    pub fn new(key: Node) -> Self {
+        Self { origin: key.min(), columns: vec![Column::default(); (STEPS + 1).pow(2)] }
+    }
+
+    pub fn cover(&mut self, p: Vec2, scale: f32, crown: super::CrownProfile, tint: u32) {
+        let radius = (crown.radius * scale + 0.4 * STEP).max(STEP * 1.4);
+        let centre = p - self.origin;
+        let lo = ((centre - Vec2::splat(radius)) / STEP).ceil().as_uvec2();
+        let hi = ((centre + Vec2::splat(radius)) / STEP).floor().as_uvec2();
+        let [r, g, b, _] = tint.to_le_bytes();
+        let color = Vec3::from(crown.color) * Vec3::new(r as f32, g as f32, b as f32) / 255.0;
+        let peak = scale * crown.height;
+        for z in lo.y as usize..=(hi.y as usize).min(STEPS) {
+            for x in lo.x as usize..=(hi.x as usize).min(STEPS) {
+                let point = self.origin + Vec2::new(x as f32, z as f32) * STEP;
+                let q = point.distance_squared(p) / (radius * radius);
+                if q >= 1.0 {
+                    continue;
+                }
+                let level = if crown.pointed { 1.0 - q.sqrt() } else { (1.0 - q).sqrt() };
+                let top = peak * (0.19 + 0.81 * level);
+                let column = &mut self.columns[z * (STEPS + 1) + x];
+                if top > column.top {
+                    *column = Column { top, light: peak, color };
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn both_sides_of_a_border_sample_the_same_crowns() {
+    let mut left = Field::new(Node { x: -1, z: 0, level: 0 });
+    let mut right = Field::new(Node { x: 0, z: 0, level: 0 });
+    for (i, x) in [-4.0, -1.0, 0.5, 2.0, 3.0].into_iter().enumerate() {
+        let crown = super::CrownProfile { radius: 4.5, height: 8.0, pointed: i % 2 == 0, color: [0.15, 0.3, 0.07] };
+        for field in [&mut left, &mut right] {
+            field.cover(Vec2::new(x, 22.0 * i as f32 + 1.0), 1.0, crown, u32::MAX);
+        }
+    }
+    let mut occupied = 0;
+    for row in 0..=STEPS {
+        let i = row * (STEPS + 1);
+        assert_eq!(left.columns[i + STEPS], right.columns[i]);
+        occupied += usize::from(right.columns[i].top > 0.0);
+    }
+    assert!(occupied >= 10);
+}
+
 // A crown overlaps several height samples. Evaluate its seed once, then compare
 // only the nine neighbouring crowns at each point of the canopy.
 struct Crown {
@@ -32,8 +100,8 @@ impl Crown {
     }
 }
 
-pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> Option<(Placement, Arc<NaniteMesh>)> {
-    let n = if key.level == 0 { 64usize } else { 32 };
+pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile, stands: Option<&Field>) -> Option<(Placement, Arc<NaniteMesh>)> {
+    let n = if stands.is_some() { STEPS } else { 32 };
     let width = key.size() / n as f32;
     let stride = n + 1;
     let mut mesh = TriMesh { slots: vec![MaterialSlot::opaque("Canopy")], ..Default::default() };
@@ -44,9 +112,9 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
     let start = (key.min() / spacing).floor().as_ivec2() - glam::IVec2::ONE;
     let end = ((key.min() + Vec2::splat(key.size())) / spacing).floor().as_ivec2() + glam::IVec2::ONE;
     let cols = (end.x - start.x + 1) as usize;
-    let crowns: Vec<_> = (start.y..=end.y)
+    let crowns: Vec<_> = if stands.is_some() { Vec::new() } else { (start.y..=end.y)
         .flat_map(|j| (start.x..=end.x).map(move |i| Crown::new(Vec2::new(i as f32, j as f32) * spacing, spacing, seed)))
-        .collect();
+        .collect() };
     // Evaluate density and biome on the same grid as the terrain.
     let field = tile.habitat();
     for z in 0..=n {
@@ -58,6 +126,9 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
             let i = q.y as usize * 17 + q.x as usize;
             let f = t - q;
             let sample = field[i].lerp(field[i + 1], f.x).lerp(field[i + 17].lerp(field[i + 18], f.x), f.y);
+            let column = if let Some(stands) = stands {
+                stands.columns[z * stride + x]
+            } else {
             if sample.x <= 0.01 {
                 continue;
             }
@@ -82,6 +153,11 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
                     }
                 }
             }
+            let color = Vec3::new(0.036 + 0.055 * hue, 0.069 + 0.038 * hue, 0.016 + 0.009 * hue)
+                * (1.0 - 0.39 * sample.y);
+            Column { top, light: 10.3, color }
+            };
+            let top = column.top;
             if top <= 0.0 || world.network.bank(p, seed).distance < 3.0 {
                 continue;
             }
@@ -90,9 +166,9 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
-            let shade = (0.45 + 0.55 * (top / 9.0).min(1.0)) * (1.0 - 0.31 * sample.y);
-            let leaf = Vec3::new(45.0 + 71.0 * hue, 83.0 + 47.0 * hue, 15.0 + 15.0 * hue) * shade;
-            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(top, 10.3, sample.x)]);
+            let shade = 0.42 + 0.58 * (top / column.light).min(1.0);
+            let leaf = column.color * (255.0 * shade);
+            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(top, column.light, sample.x)]);
         }
     }
     for z in 0..n {

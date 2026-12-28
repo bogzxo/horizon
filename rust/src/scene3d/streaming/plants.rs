@@ -2,8 +2,18 @@
 use super::*;
 use std::sync::OnceLock;
 
+/// Bounds and linear reflectance of the leafy part of a source model.
+#[derive(Clone, Copy, Deserialize)]
+pub struct CrownProfile {
+    pub radius: f32,
+    pub height: f32,
+    pub pointed: bool,
+    pub color: [f32; 3],
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Member {
+    pub crown: CrownProfile,
     pub template: usize,
     pub offset: [f32; 3],
     pub yaw: f32,
@@ -25,15 +35,6 @@ pub struct Shrub {
     pub moisture: f32,
 }
 
-/// A triangular patch with legs of 128 m. Its local origin is the right angle.
-#[derive(Clone, Deserialize)]
-pub struct Patch {
-    pub template: usize,
-    pub density: f32,
-    pub mix: f32,
-    pub level: u8,
-}
-
 #[derive(Clone, Deserialize)]
 pub struct Biome {
     #[serde(default)]
@@ -43,7 +44,7 @@ pub struct Biome {
     pub side: i32,
     pub trees: u64,
     pub groups: Vec<PlantGroup>,
-    pub patches: Vec<Patch>,
+    pub canopy: usize,
     pub terrain: usize,
     #[serde(default)]
     pub shrubs: Vec<Shrub>,
@@ -51,7 +52,31 @@ pub struct Biome {
     pub bushes: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Stand {
+    spot: Vec2,
+    group: usize,
+    yaw: f32,
+    scale: f32,
+    tint: u32,
+}
+
+struct Stands {
+    groups: Vec<Stand>,
+    // Resume the same random sequence when placing the bushes underneath.
+    state: u32,
+}
+
+// Cache nearby centres only. A neighbour can contribute to a crown along any
+// of the four edges. The order of eviction never changes the resulting mesh.
+#[derive(Default)]
+struct Centres {
+    known: HashMap<Node, Arc<OnceLock<Stands>>>,
+    age: std::collections::VecDeque<Node>,
+}
+
 struct Terrain {
+    centres: Mutex<Centres>,
     biome: Biome,
     world: OnceLock<World>,
     counts: OnceLock<[Vec<u64>; 2]>,
@@ -70,14 +95,18 @@ impl Biome {
             || self.trees == 0
             || members == 0
             || !self.trees.is_multiple_of(members as u64)
-            || self.patches.is_empty()
+            || self.canopy >= n
             || !self.cover.valid(n)
             || self.terrain >= n
             || self.shrubs.iter().any(|s| {
                 s.template >= n || s.proxy >= n || !s.height.is_finite() || s.height <= 0.0 || !(0.0..=1.0).contains(&s.moisture)
             })
-            || self.patches.iter().any(|p| p.template >= n)
-            || self.groups.iter().any(|g| g.template >= n || g.members.len() != members || g.members.iter().any(|m| m.template >= n))
+            || self.groups.iter().any(|g| {
+                g.template >= n || g.members.len() != members || g.members.iter().any(|m| {
+                    m.template >= n || !(m.crown.radius > 0.0 && m.crown.height > 0.0) ||
+                    !m.crown.radius.is_finite() || !m.crown.height.is_finite() || !m.crown.color.iter().all(|v| v.is_finite())
+                })
+            })
         {
             return Err("invalid terrain or plant templates");
         }
@@ -93,6 +122,7 @@ impl Biome {
             names: self.names.clone(),
             source: Arc::new(Terrain {
                 biome: self,
+                centres: Mutex::default(),
                 world: OnceLock::new(),
                 counts: OnceLock::new(),
                 comparison: ring("HORIZON_COMPARE_CELL"),
@@ -205,7 +235,25 @@ impl Terrain {
         sum(d, d) + sum(0, 0) - sum(d, 0) - sum(0, d)
     }
 
-    fn grow(&self, key: Node, detail: Detail, out: &mut Cell) {
+    fn stands(&self, key: Node) -> Arc<OnceLock<Stands>> {
+        let entry = {
+            let mut cache = self.centres.lock().unwrap();
+            if let Some(known) = cache.known.get(&key) {
+                known.clone()
+            } else {
+                if cache.age.len() == 4096 {
+                    let oldest = cache.age.pop_front().unwrap();
+                    cache.known.remove(&oldest);
+                }
+                cache.age.push_back(key);
+                cache.known.entry(key).or_default().clone()
+            }
+        };
+        entry.get_or_init(|| self.scatter(key));
+        entry
+    }
+
+    fn scatter(&self, key: Node) -> Stands {
         let b = &self.biome;
         let mut state = seed(key.x, key.z, b.seed ^ 91);
         let mut rand = || {
@@ -214,15 +262,59 @@ impl Terrain {
         };
         let base = key.min();
         let world = self.world();
-        for _ in 0..self.groups(key) {
+        let count = self.groups(key);
+        let mut groups = Vec::with_capacity(count as usize);
+        for _ in 0..count {
             let spot = site(world, base, &mut rand, |s| s.trees);
             let f = (world.land.biome(spot) + (rand() - 0.5) * 0.64).clamp(0.0, 0.99999);
-            let group = &b.groups[(f * b.groups.len() as f32) as usize];
+            let group = (f * b.groups.len() as f32) as usize;
             let yaw = rand() * std::f32::consts::TAU;
             let scale = 0.78 + 0.35 * rand();
+            let tint = u32::from_le_bytes([(197.0 + rand() * 58.0) as u8, (215.0 + rand() * 40.0) as u8, 208, 255]);
+            groups.push(Stand { spot, group, yaw, scale, tint });
+        }
+        Stands { groups, state }
+    }
+
+    fn crown_field(&self, key: Node) -> super::canopy::Field {
+        let mut field = super::canopy::Field::new(key);
+        let half = self.biome.side / 2;
+        for z in (key.z - 1).max(-half)..=(key.z + 1).min(half - 1) {
+            for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
+                let entry = self.stands(Node { x, z, level: 0 });
+                for stand in &entry.get().unwrap().groups {
+                    if (stand.spot - key.min()).clamp(Vec2::ZERO, Vec2::splat(CELL))
+                        .distance_squared(stand.spot - key.min()) > 32.0 * 32.0
+                    {
+                        continue;
+                    }
+                    let turn = Mat3::from_rotation_y(stand.yaw) * stand.scale;
+                    for member in &self.biome.groups[stand.group].members {
+                        let offset = turn * Vec3::from(member.offset);
+                        let p = stand.spot + Vec2::new(offset.x, offset.z);
+                        field.cover(p, stand.scale * member.scale, member.crown, stand.tint);
+                    }
+                }
+            }
+        }
+        field
+    }
+
+    fn grow(&self, key: Node, detail: Detail, out: &mut Cell) {
+        let b = &self.biome;
+        let base = key.min();
+        let world = self.world();
+        let entry = self.stands(key);
+        let stands = entry.get().unwrap();
+        let mut state = stands.state;
+        let mut rand = || {
+            state = state.wrapping_add(0x9e3779b9);
+            unit(hash(state))
+        };
+        for &Stand { spot, group, yaw, scale, tint } in &stands.groups {
+            let group = &b.groups[group];
             let (y, grad) = world.surface(spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
-            let tint = u32::from_le_bytes([(197.0 + rand() * 58.0) as u8, (215.0 + rand() * 40.0) as u8, 208, 255]);
             let tint = super::visibility::tint(tint, world.sample(spot).trees);
             if detail == Detail::Groups {
                 out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
@@ -332,7 +424,8 @@ impl CellSource for Terrain {
             && let Some(tile) = &cell.tile
         {
             if cell.trees > 0 {
-                cell.proxy = super::canopy::build(key, b.patches[0].template, world, tile);
+                let field = (key.level == 0).then(|| self.crown_field(key));
+                cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref());
             }
             return cell;
         }
