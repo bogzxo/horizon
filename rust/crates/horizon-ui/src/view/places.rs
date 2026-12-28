@@ -1,0 +1,334 @@
+//! Where the parts of a view are, and how they are drawn.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use glam::Vec2;
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Font};
+
+use super::parts::{Hosted, Kind, Part};
+use super::{View, ViewModel};
+use crate::look::{corner, height, line, parts, space, text};
+use crate::{Paint, Widget};
+
+/// The words before the fields.
+const LABEL: f32 = 44.0;
+/// A field gets at least this much, however many buttons are beside it.
+const FIELD: f32 = 40.0;
+
+/// Where a part is.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Place {
+    pub(super) whole: Rect,
+    /// The place of each of its widgets.
+    pub(super) hosted: Vec<Rect>,
+    /// The lines of its words, and where the first one begins.
+    lines: Vec<Range<usize>>,
+    words: Vec2,
+}
+
+fn high() -> f32 {
+    Font::ui().line_height(text::SIDE).ceil()
+}
+
+/// The room between two parts.
+fn gap(above: Option<&Kind>, below: &Kind) -> f32 {
+    match (above, below) {
+        (Some(Kind::Rule), Kind::List) => space::NEAR,
+        (Some(Kind::Rule), _) | (Some(_), Kind::Rule) => space::GAP,
+        (None, Kind::Tools) | (Some(_), Kind::Tools) | (Some(Kind::Tools), Kind::List) => {
+            space::HAIR
+        }
+        (None | Some(Kind::Head(_)), Kind::List | Kind::Own(_) | Kind::Head(_)) => 0.0,
+        (None, _) => space::INNER,
+        (Some(Kind::Field { .. }), Kind::Field { .. }) => space::NEAR,
+        (Some(Kind::Head(_)), _) => space::TIGHT,
+        (Some(Kind::Words(..)), Kind::Words(..)) => space::TIGHT,
+        _ => space::GAP,
+    }
+}
+
+fn bar_of(part: &Part) -> Option<&crate::controls::Toolbar> {
+    part.hosted.iter().find_map(|hosted| match hosted {
+        Hosted::Bar(bar) => Some(bar),
+        _ => None,
+    })
+}
+
+/// How large the buttons of a part are where they have `wide`.
+fn bar_size(part: &Part, wide: f32) -> Vec2 {
+    match bar_of(part) {
+        Some(bar) if !bar.tools().is_empty() => {
+            bar.measure(&Font::ui(), Vec2::new(wide, height::BUTTON))
+        }
+        _ => Vec2::ZERO,
+    }
+}
+
+/// A bar at the right end of a line, in its middle. The line ends before it then.
+fn at_end(part: &Part, line: &mut Rect) -> Rect {
+    let size = bar_size(part, f32::INFINITY);
+    let bar = Rect::new(
+        line.right() - size.x,
+        line.center().y - size.y * 0.5,
+        size.x,
+        size.y,
+    );
+    line.width = (line.width - size.x).max(0.0);
+    bar
+}
+
+/// Where a part is that begins at `y`, and how high it is. One that has the room that is left has `rest`.
+fn place(part: &Part, bounds: Rect, y: f32, rest: f32) -> Place {
+    let inner = Rect::new(
+        bounds.x + space::EDGE,
+        y,
+        (bounds.width - space::EDGE * 2.0).max(0.0),
+        0.0,
+    );
+    let mut lines = Vec::new();
+    let (whole, hosted) = match &part.kind {
+        Kind::Head(_) => {
+            let whole = Rect::new(bounds.x, y, bounds.width, height::HEAD);
+            let mut line = Rect::new(
+                whole.x,
+                y,
+                (whole.width - space::NEAR).max(0.0),
+                whole.height,
+            );
+            (whole, vec![at_end(part, &mut line)])
+        }
+        Kind::Field { label, .. } => {
+            let mut line = Rect::new(inner.x, y, inner.width, height::BUTTON);
+            let whole = Rect::new(bounds.x, y, bounds.width, line.height);
+            let bar = at_end(part, &mut line);
+            if bar.width > 0.0 {
+                line.width -= space::TIGHT;
+            }
+            if !label.is_empty() {
+                line.x += LABEL;
+                line.width -= LABEL;
+            }
+            line.width = line.width.max(FIELD);
+            (whole, vec![line, bar])
+        }
+        Kind::Tools => {
+            let wide = (bounds.width - space::NEAR * 2.0).max(0.0);
+            let whole = Rect::new(bounds.x + space::NEAR, y, wide, bar_size(part, wide).y);
+            (whole, vec![whole])
+        }
+        Kind::Words(said, _) => return words(part, said, inner),
+        Kind::Card(said) => {
+            let room = (inner.width - space::GAP * 2.0).max(0.0);
+            lines = Font::ui().wrap(said, text::SIDE, room);
+            let words = lines.len() as f32 * high();
+            let size = bar_size(part, room);
+            let whole = Rect::new(inner.x, y, inner.width, words + size.y + space::GAP * 3.0);
+            let bar = Rect::new(
+                whole.x + space::GAP,
+                whole.bottom() - space::GAP - size.y,
+                room,
+                size.y,
+            );
+            (whole, vec![bar])
+        }
+        Kind::List => {
+            let whole = Rect::new(bounds.x, y, bounds.width, rest);
+            (whole, vec![whole])
+        }
+        Kind::Rule => {
+            let whole = Rect::new(bounds.x, y, bounds.width, line::THIN);
+            (whole, Vec::new())
+        }
+        Kind::Own(high) => {
+            let whole = Rect::new(bounds.x, y, bounds.width, high.unwrap_or(rest));
+            (whole, vec![whole])
+        }
+    };
+    let words = whole.min();
+    Place {
+        whole,
+        hosted,
+        lines,
+        words,
+    }
+}
+
+/// Words with their buttons, in the middle beside each other. `inner` is as wide as both may be together.
+fn words(part: &Part, said: &str, inner: Rect) -> Place {
+    let size = bar_size(part, f32::INFINITY);
+    let beside = inner.width - space::GAP - size.x;
+    // Words that would have less room than their buttons stand above them.
+    let is_beside = size.x > 0.0 && beside >= size.x;
+    let room = if is_beside { beside } else { inner.width };
+    let lines = Font::ui().wrap(said, text::SIDE, room);
+    let words = lines.len() as f32 * high();
+    let mut whole = Rect::new(inner.x, inner.y, inner.width, words);
+    let mut corner = inner.min();
+    let mut bar = Rect::new(inner.x, inner.y, 0.0, 0.0);
+    if is_beside {
+        whole.height = words.max(size.y);
+        corner.y += ((whole.height - words) * 0.5).round();
+        let widths = lines
+            .iter()
+            .map(|line| Font::ui().measure(&said[line.clone()], text::SIDE).x);
+        let from = inner.x + widths.fold(0.0, f32::max) + space::GAP;
+        let last = inner.right() - size.x;
+        // Buttons that nearly reach the edge would look as if they missed it.
+        let x = if last - from < size.x { last } else { from };
+        bar = Rect::new(x, whole.center().y - size.y * 0.5, size.x, size.y);
+    } else if size.x > 0.0 {
+        let size = bar_size(part, inner.width);
+        bar = Rect::new(inner.x, whole.bottom() + space::TIGHT, inner.width, size.y);
+        whole.height += space::TIGHT + size.y;
+    }
+    Place {
+        whole,
+        hosted: vec![bar],
+        lines,
+        words: corner,
+    }
+}
+
+const fn takes_the_rest(kind: &Kind) -> bool {
+    matches!(kind, Kind::List | Kind::Own(None))
+}
+
+/// The places of all parts.
+fn places(parts: &[Part], bounds: Rect) -> Vec<Place> {
+    let gaps: Vec<f32> = (0..parts.len())
+        .map(|at| {
+            gap(
+                at.checked_sub(1).map(|above| &parts[above].kind),
+                &parts[at].kind,
+            )
+        })
+        .collect();
+    let takers = parts
+        .iter()
+        .filter(|part| takes_the_rest(&part.kind))
+        .count();
+    let taken: f32 = parts
+        .iter()
+        .filter(|part| !takes_the_rest(&part.kind))
+        .map(|part| place(part, bounds, 0.0, 0.0).whole.height)
+        .sum();
+    let left = bounds.height - taken - gaps.iter().sum::<f32>();
+    let share = (left / takers.max(1) as f32).max(0.0);
+    let mut y = bounds.y;
+    parts
+        .iter()
+        .zip(gaps)
+        .map(|(part, gap)| {
+            let place = place(part, bounds, y + gap, share);
+            y = place.whole.bottom();
+            place
+        })
+        .collect()
+}
+
+/// Words in the lines they were broken into.
+fn write(canvas: &mut Canvas, said: &str, lines: &[Range<usize>], corner: Vec2, ink: Color) {
+    for (at, range) in lines.iter().enumerate() {
+        let corner = corner + Vec2::new(0.0, at as f32 * high());
+        canvas.text(&Font::ui(), &said[range.clone()], corner, text::SIDE, ink);
+    }
+}
+
+impl<M: ViewModel> View<M> {
+    /// Where the parts are in `bounds`. It is worked out once until something changes.
+    pub(super) fn places(&self, bounds: Rect) -> Rc<Vec<Place>> {
+        let mut laid = self.laid.borrow_mut();
+        if let Some((of, places)) = &*laid
+            && *of == bounds
+        {
+            return Rc::clone(places);
+        }
+        let places = Rc::new(places(&self.parts, bounds));
+        *laid = Some((bounds, Rc::clone(&places)));
+        places
+    }
+
+    /// Where the widget of a part is, for what a program shows beside it.
+    pub fn place_of(&self, bounds: Rect, spot: super::Spot) -> Option<Rect> {
+        let places = self.places(bounds);
+        self.parts
+            .iter()
+            .zip(places.iter())
+            .find_map(|(part, place)| {
+                let at = part
+                    .hosted
+                    .iter()
+                    .position(|hosted| hosted.spot(part.name) == spot)?;
+                place.hosted.get(at).copied()
+            })
+    }
+
+    pub(super) fn paint_all(&self, ctx: &mut Paint<'_>) {
+        let (t, bounds) = (ctx.theme, ctx.bounds);
+        if self.has_ground {
+            ctx.canvas.fill_rect(bounds, t.panel());
+        }
+        let places = self.places(bounds);
+        let has_keyboard = self.spot();
+        let font = Font::ui();
+        for (part, place) in self.parts.iter().zip(places.iter()) {
+            self.paint_words(ctx, part, place);
+            for (hosted, &area) in part.hosted.iter().zip(&place.hosted) {
+                let is_code = matches!(part.kind, Kind::Field { is_code: true, .. });
+                let is_field = matches!(hosted, Hosted::Field(..));
+                let is_over = self.pointer.is_some_and(|point| area.contains(point));
+                hosted.widget().paint(&mut Paint {
+                    canvas: &mut *ctx.canvas,
+                    font: if is_code && is_field {
+                        &self.code
+                    } else {
+                        &font
+                    },
+                    bounds: area,
+                    hovered: ctx.hovered && is_over,
+                    focused: ctx.focused && has_keyboard == Some(hosted.spot(part.name)),
+                    ..*ctx
+                });
+            }
+        }
+    }
+
+    fn paint_words(&self, ctx: &mut Paint<'_>, part: &Part, place: &Place) {
+        let t = ctx.theme;
+        match &part.kind {
+            Kind::Head(title) => {
+                let end = place
+                    .hosted
+                    .first()
+                    .map_or(place.whole.right(), |bar| bar.x);
+                parts::head(ctx.canvas, t, place.whole, title, end - space::INNER);
+            }
+            Kind::Field { label, .. } if !label.is_empty() => {
+                let x = place.whole.x + space::EDGE;
+                let area = Rect::new(x, place.whole.y, LABEL, place.whole.height);
+                parts::word(ctx.canvas, &Font::ui(), area, label, text::SIDE, t.quiet());
+            }
+            Kind::Words(said, tone) => {
+                write(ctx.canvas, said, &place.lines, place.words, t.ink_of(*tone));
+            }
+            Kind::Card(said) => {
+                ctx.canvas
+                    .rounded_rect(place.whole, t.radius(corner::BUTTON), t.card());
+                let corner = place.whole.min() + Vec2::splat(space::GAP);
+                write(ctx.canvas, said, &place.lines, corner, t.ink());
+            }
+            Kind::Rule => {
+                parts::rule(
+                    ctx.canvas,
+                    t,
+                    place.whole.x,
+                    place.whole.y,
+                    place.whole.width,
+                );
+            }
+            _ => {}
+        }
+    }
+}

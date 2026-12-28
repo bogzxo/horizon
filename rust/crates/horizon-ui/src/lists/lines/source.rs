@@ -1,0 +1,76 @@
+//! Where the lines of a list come from.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::ListLine;
+
+/// So many lines are kept as they were made. A screen has fewer, so nothing that is in sight is made twice.
+const MOST_MADE: usize = 512;
+
+/// Where a [`LineList`](super::LineList) gets its lines from. It asks for those that are in sight, so there may be any number of
+/// them, and each may take some time, such as the one for the colors of its code.
+///
+/// The list keeps what it was given until it gets another source, so a source is something that stays as it is.
+pub trait LineSource {
+    fn count(&self) -> usize;
+
+    fn line(&self, at: usize) -> ListLine;
+
+    /// Whether the line is the head of a part. A list whose heads stand apart asks this of every line, so it has to be quick.
+    fn is_head(&self, at: usize) -> bool {
+        self.line(at).is_head
+    }
+
+    /// The line that the one at `at` belongs to, where the left arrow key goes.
+    fn parent(&self, at: usize) -> Option<usize> {
+        let depth = self.line(at).depth;
+        (0..at).rev().find(|&above| {
+            let above = self.line(above);
+            above.opens.is_some() && above.depth < depth
+        })
+    }
+}
+
+impl LineSource for Vec<ListLine> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        self.get(at).cloned().unwrap_or_default()
+    }
+
+    fn is_head(&self, at: usize) -> bool {
+        self.get(at).is_some_and(|line| line.is_head)
+    }
+
+    fn parent(&self, at: usize) -> Option<usize> {
+        let depth = self.get(at)?.depth;
+        self[..at]
+            .iter()
+            .rposition(|above| above.opens.is_some() && above.depth < depth)
+    }
+}
+
+/// The lines of a source that were made already.
+#[derive(Default)]
+pub(super) struct Made(HashMap<usize, Rc<ListLine>>);
+
+impl Made {
+    pub(super) fn line(&mut self, source: &dyn LineSource, at: usize) -> Rc<ListLine> {
+        if let Some(line) = self.0.get(&at) {
+            return Rc::clone(line);
+        }
+        if self.0.len() >= MOST_MADE {
+            self.0.clear();
+        }
+        let line = Rc::new(source.line(at));
+        self.0.insert(at, Rc::clone(&line));
+        line
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}

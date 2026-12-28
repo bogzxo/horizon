@@ -452,7 +452,11 @@ impl SelectorScene {
             ),
             (
                 self.csharp_label,
-                format!("Horizon.Testing/{}", test.cs_ref),
+                if test.cs_ref.is_empty() {
+                    "nothing, it is new".to_owned()
+                } else {
+                    format!("Horizon.Testing/{}", test.cs_ref)
+                },
             ),
             (self.command_label, catalog::how_to_start(test.id)),
         ];

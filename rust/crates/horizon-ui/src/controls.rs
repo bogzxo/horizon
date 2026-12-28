@@ -145,7 +145,7 @@ fn byte_to_grapheme_idx(bounds: &[usize], byte: usize) -> usize {
         Err(i) => i.saturating_sub(1),
     }
 }
-fn grapheme_len(text: &str) -> usize {
+pub(crate) fn grapheme_len(text: &str) -> usize {
     UnicodeSegmentation::graphemes(text, true).count()
 }
 fn byte_at_grapheme(text: &str, g: usize) -> usize {
@@ -1164,6 +1164,8 @@ pub struct TextBox {
     room_at_end: f32,
     /// Without a ground and a frame, for one in a line of something else.
     is_bare: bool,
+    /// What is in it can't be used, such as a regular expression with a mistake. Its frame says so.
+    is_wrong: bool,
 }
 
 impl std::fmt::Debug for TextBox {
@@ -1219,6 +1221,7 @@ impl Clone for TextBox {
             tab_to: None,
             room_at_end: self.room_at_end,
             is_bare: self.is_bare,
+            is_wrong: self.is_wrong,
         }
     }
 }
@@ -1290,7 +1293,15 @@ impl TextBox {
             tab_to: None,
             room_at_end: 0.0,
             is_bare: false,
+            is_wrong: false,
         }
+    }
+    /// Says with the frame of the field that what is in it can't be used, or that it can again.
+    pub const fn set_wrong(&mut self, is_wrong: bool) {
+        self.is_wrong = is_wrong;
+    }
+    pub const fn is_wrong(&self) -> bool {
+        self.is_wrong
     }
     /// Only the text and the caret, for a line of something that has a ground of its own, such as the prompt of a console.
     #[must_use]
@@ -2082,6 +2093,9 @@ impl Widget for TextBox {
             };
             if ring > 0.004 {
                 ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, with_alpha(ctx.theme.accent, ring));
+            }
+            if self.is_wrong {
+                ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, ctx.theme.wrong());
             }
         }
 
