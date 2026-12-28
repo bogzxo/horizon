@@ -9,6 +9,15 @@ use horizon_nanite::{NaniteMesh, PageSource};
 use super::*;
 use crate::InlineJobs;
 
+#[test]
+fn missing_by_pass_preserves_totals_and_ignores_prefetches() {
+    let list = [[4, 0], [REQUEST_AHEAD | 5, 0], [6, 0], [7, 0], [8, 0]];
+    let count = |camera| missing_by_pass(&list, camera, |page| page == 7);
+    assert_eq!(count(2), (3, 2));
+    assert_eq!(count(0), (3, 3));
+    assert_eq!(count(u32::MAX), (3, 0));
+}
+
 /// A mesh on a disk that has trouble with some of its pages.
 struct Troubled {
     mesh: NaniteMesh,

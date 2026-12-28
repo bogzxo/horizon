@@ -83,11 +83,22 @@ pub struct StreamStats {
     pub pages_resident: u32,
     /// Pages the last frame that reported asked for and that aren't there yet.
     pub pages_missing: u32,
+    /// Subset of missing pages whose first request was in the shadow pass.
+    pub shadow_geometry_missing: u32,
     /// Slots for pages beyond those in use and on their way: empty ones, those with pages nobody has looked at for some
     /// frames, and those the heap may still grow by. As of the last [`Streamer::count_free`].
     pub pages_free: u32,
     /// How many of those that the last frame asked for had been thrown out just before, see [`Residency::again`].
     pub pages_again: u32,
+}
+
+fn missing_by_pass(requests: &[[u32; 2]], camera: u32, resident: impl Fn(u32) -> bool) -> (u32, u32) {
+    let (camera, shadow) = requests.split_at((camera as usize).min(requests.len()));
+    let missing = |pages: &[[u32; 2]]| {
+        pages.iter().filter(|[page, _]| *page < REQUEST_AHEAD && !resident(*page)).count() as u32
+    };
+    let shaded = missing(shadow);
+    (missing(camera) + shaded, shaded)
 }
 
 struct Mesh {
@@ -652,8 +663,9 @@ impl Stream {
             has_all &= report.counters[C_REQUESTS as usize] <= REQUEST_CAP;
             let asked = report.counters[C_REQUESTS as usize].min(REQUEST_CAP) as usize;
             requests.extend_from_slice(&report.requests[..asked]);
-            stats.pages_missing =
-                report.requests[..asked].iter().filter(|[page, _]| *page < REQUEST_AHEAD && !residency.is_resident(*page)).count() as u32;
+            (stats.pages_missing, stats.shadow_geometry_missing) = missing_by_pass(
+                &report.requests[..asked], report.counters[C_CAMERA_REQUESTS as usize], |page| residency.is_resident(page),
+            );
         });
         for new in coming.iter_mut().filter(|new| new.seen.is_some() && !new.is_good && has_stamps && has_all) {
             let numbers = numbers(new.id);

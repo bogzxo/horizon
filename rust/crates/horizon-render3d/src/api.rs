@@ -779,6 +779,8 @@ pub struct Stats3D {
     pub water: crate::water::WaterStats,
     pub pages_resident: u32,
     pub pages_missing: u32,
+    /// Of the missing geometry pages, those first requested by a shadow.
+    pub shadow_geometry_missing: u32,
     /// Those that are missing can't come: the geometry heap is as large as it may get and full of what is in use, or none of them is
     /// being read, as after a fault. A single frame may say so in the middle of a load.
     pub pages_stuck: bool,
@@ -849,6 +851,7 @@ impl Default for Stats3D {
             water: Default::default(),
             pages_resident: 0,
             pages_missing: 0,
+            shadow_geometry_missing: 0,
             pages_stuck: false,
             overflow: 0,
             hardware: HardwareRaster::VertexPulling,

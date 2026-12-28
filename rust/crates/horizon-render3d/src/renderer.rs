@@ -261,6 +261,7 @@ impl Render3D {
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
         let is_short = Pressure::is_short([stream.pages_missing, stream.pages_again], stream.pages_free);
+        self.stats.shadow_geometry_missing = stream.shadow_geometry_missing;
         self.stats.pages_stuck = is_short || stream.pages_missing > 0 && !passes.stream.is_reading();
 
         self.firsts.clear();

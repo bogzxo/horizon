@@ -319,6 +319,8 @@ pub const C_REQUESTS: u32 = 43;
 pub const C_TRIANGLES: u32 = 44;
 /// Those of them that stand for cubes.
 pub const C_CUBES: u32 = 45;
+/// The length of the camera's request list before shadows append to it.
+pub const C_CAMERA_REQUESTS: u32 = 47;
 /// Visible vegetation clusters by streaming level. Words 48 through 58 belong to culling diagnostics.
 pub const C_VEGETATION: u32 = 60;
 pub const BIN_OPAQUE: u32 = 0;

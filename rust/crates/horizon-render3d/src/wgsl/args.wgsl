@@ -44,6 +44,8 @@ fn cs_make_args() {
         case 2u: { node_args_even[C_NODES_P2] = groups(counters[C_NODES_P2], QUEUE_CAP, 8u); }
         case 3u: { frame_args.clusters[1] = groups(counters[C_CLUSTERS + 1u], CLUSTER_CAP, 64u); }
         default: {
+            // Shadows append requests after both camera passes.
+            counters[C_CAMERA_REQUESTS] = counters[C_REQUESTS];
             frame_args.draws[2] = draw(BIN_OPAQUE, counters[C_RASTER_P1 + BIN_OPAQUE]);
             frame_args.draws[3] = draw(BIN_MASKED, counters[C_RASTER_P1 + BIN_MASKED]);
             frame_args.software = rows(listed(BIN_SOFTWARE, counters[C_RASTER_P1 + BIN_SOFTWARE]));
