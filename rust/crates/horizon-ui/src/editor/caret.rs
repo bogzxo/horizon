@@ -134,11 +134,9 @@ impl CaretLook {
             if wanted != self.to.get() {
                 self.from.set(self.drawn.get());
                 self.to.set(wanted);
-                self.time.set(0.0);
+                self.time.set(self.tick.get().min(self.glide));
             }
-            let time = (self.time.get() + self.tick.get()).min(self.glide);
-            self.time.set(time);
-            let t = 1.0 - time / self.glide;
+            let t = 1.0 - (self.time.get() / self.glide).min(1.0);
             self.drawn
                 .set(self.from.get().lerp(self.to.get(), 1.0 - t * t * t));
         }
@@ -156,8 +154,11 @@ impl CaretLook {
         self.glide > 0.0 && self.seen.get() && self.time.get() < self.glide
     }
 
+    /// Lets time pass. A glide goes on with it also while the caret isn't painted, because the keyboard went somewhere else or
+    /// the caret was scrolled away. Otherwise it would never end and keep the window awake.
     pub(super) fn set_tick(&self, dt: f32) {
         self.tick.set(dt.max(0.0));
+        self.time.set((self.time.get() + self.tick.get()).min(self.glide));
     }
 }
 
