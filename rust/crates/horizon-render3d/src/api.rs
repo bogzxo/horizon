@@ -88,9 +88,6 @@ pub struct RenderWorld3D {
     pub light_ids: Vec<u64>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
-    /// A mesh of the scene is still on its way. Light from a file was found with all of them in their places, so it isn't compared with a
-    /// scene that lacks some.
-    pub lacks_meshes: bool,
     pub grass: Vec<GrassField>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
@@ -142,7 +139,6 @@ impl RenderWorld3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
-        self.lacks_meshes = false;
         self.grass.clear();
         self.emitters.clear();
         self.bursts = false;

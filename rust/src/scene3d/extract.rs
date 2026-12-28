@@ -803,14 +803,12 @@ impl Extractor3D {
         let loading = self.is_loading();
         let gloom = weather.as_ref().map_or(0.0, |weather| gloom(weather.clouds, weather.rain));
         let _slow = SlowRender::scope("3D scene", "write down the frame");
-        let lacks_meshes = !self.light_probes.is_empty() && self.is_loading_models();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
             out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
-            out.lacks_meshes = lacks_meshes;
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
             out.splashes.extend_from_slice(&self.splashes.out);

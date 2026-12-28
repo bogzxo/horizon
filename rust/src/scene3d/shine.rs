@@ -193,15 +193,11 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
 
-    use super::super::meshes::{MeshLibrary3D, MeshState3D};
     use super::*;
-    use crate::assets3d::{CACHE_DIRECTORY, CookTicket, Keep, MeshSource};
+    use crate::assets3d::CACHE_DIRECTORY;
     use crate::components3d::OmniLight3D;
     use crate::core::threading::WorkScheduler;
-    use crate::render3d::nanite::PlantSway;
 
     /// A room with a door, a flame in it and a lamp outside. The quality is one without light probes.
     const ROOM: &str = r#"scene 3d
@@ -284,91 +280,6 @@ entity Room {
             drawn += u32::from(!extractor.is_loading());
         }
         faces
-    }
-
-    /// What was cooked, but the third mesh that was asked for only comes once it may, or turns out to be broken then.
-    struct Late {
-        cooked: CookService,
-        asked: Vec<CookTicket>,
-        comes: Arc<AtomicBool>,
-        is_broken: bool,
-    }
-
-    impl MeshLibrary3D for Late {
-        fn request(&mut self, source: MeshSource, plant: Option<PlantSway>) -> CookTicket {
-            let ticket = MeshLibrary3D::request(&mut self.cooked, source, plant);
-            self.asked.push(ticket);
-            ticket
-        }
-        fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
-            MeshLibrary3D::replace(&mut self.cooked, ticket, source, keep)
-        }
-        fn is_replacing(&self, ticket: CookTicket) -> bool {
-            MeshLibrary3D::is_replacing(&self.cooked, ticket)
-        }
-        fn state(&self, ticket: CookTicket) -> MeshState3D {
-            match (self.asked.get(2) == Some(&ticket), self.comes.load(Ordering::Relaxed)) {
-                (true, false) => MeshState3D::Waiting,
-                (true, true) if self.is_broken => MeshState3D::Failed("broken".into()),
-                _ => MeshLibrary3D::state(&self.cooked, ticket),
-            }
-        }
-        fn version(&self) -> u64 {
-            MeshLibrary3D::version(&self.cooked) + u64::from(self.comes.load(Ordering::Relaxed))
-        }
-        fn release(&mut self, ticket: CookTicket) {
-            MeshLibrary3D::release(&mut self.cooked, ticket);
-        }
-        fn light(&self) -> Option<Arc<dyn LightStore>> {
-            MeshLibrary3D::light(&self.cooked)
-        }
-    }
-
-    /// On a slow disk one wall may come long after the others. The finished light was drawn again as if it had gone, and whoever played
-    /// saw that light once the loading screen was over.
-    #[test]
-    #[ignore = "needs a GPU"]
-    fn a_wall_that_comes_late_leaves_the_finished_light_as_it_is() {
-        let kinds = [("DX12", GraphicsDevice::instance_3d()), ("Vulkan", vulkan())];
-        for ((kind, instance), is_broken) in kinds.iter().flat_map(|kind| [(kind, false), (kind, true)]) {
-            let (project, scenes) = Folder::with_scenes("late");
-            let light = finish_on(&|| card(instance), &scenes, project.service(), &mut |_| true);
-            assert_eq!(light.unlit, vec![]);
-            let (device, comes) = (card(instance).unwrap(), Arc::new(AtomicBool::new(false)));
-            let (mut extractor, mut renderer) = (Extractor3D::default(), SceneRenderer3D::on(&device));
-            let late = Late { cooked: project.service(), asked: vec![], comes: comes.clone(), is_broken };
-            extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(late)))));
-            let mut world = World::new();
-            each_document(&project.0, &["Room.scene.hor".into()], |_, read| world = read.unwrap());
-            let camera = Some(Camera { position: glam::Vec3::Y, ..Default::default() });
-            let view = ViewRequest3D { extent: [320, 180], camera, quality: Quality3D::Balanced, ..Default::default() };
-            let mut faces = |world: &World, frames: u32, waits: usize| {
-                let (mut faces, mut drawn, start) = (0, 0, Instant::now());
-                while drawn < frames {
-                    assert!(start.elapsed() < Duration::from_secs(60), "{:?} is left to load", extractor.left_to_load());
-                    let frame = extractor.extract(world, 1.0, std::slice::from_ref(&view));
-                    let mut encoder = device.encoder("a slow disk");
-                    renderer.draw(&mut encoder, &frame);
-                    device.submit(encoder);
-                    device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                    faces += renderer.render().stats().light_probe_faces;
-                    drawn += u32::from(extractor.left_to_load().0 == waits);
-                }
-                (faces, renderer.render().stats().light_probes)
-            };
-            let without = faces(&world, 60, 1);
-            comes.store(true, Ordering::Relaxed);
-            let whole = faces(&world, 150, 0);
-            println!("{kind}, broken {is_broken}: faces and probes without the wall {without:?}, and then {whole:?}");
-            assert!(without.1 > 0, "there are no probes, so this tells nothing");
-            assert_eq!(without.0, 0, "{kind}");
-            // Nobody waits for a mesh that can't come, and then the light is what it is without the wall.
-            assert_eq!(whole.0 > 0, is_broken, "{kind}: {} faces", whole.0);
-            // What goes from the whole scene is seen by the probes as before.
-            let wall = world.find("Left").unwrap();
-            world.destroy(wall);
-            assert!(faces(&world, 150, 0).0 > 0, "{kind}: no probe saw that a wall went");
-        }
     }
 
     /// A view that only draws when something changes, as an editor's.
