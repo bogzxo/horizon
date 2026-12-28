@@ -248,8 +248,14 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let gap = smoothstep(0.02, 0.41, -grain.x - 0.16 * shape.x);
         let slope = shape.yz * 0.21 + grain.yz * 0.46 - wave * (0.78 + 0.46 * shape.x);
         let value = 0.39 * shape.x + 0.86 * grain.x - 0.24 * gap;
-        g.color *= mix(vec3<f32>(1.0), patches * max(0.21, 1.0 + density * value), meadow);
-        g.occlusion *= 1.0 - 0.37 * density * meadow * gap;
+        // Looking through the blades we see shaded roots and dead stems.
+        // As the tufts thin out, the ground takes on the light of their tips.
+        let close = resolved_grass(length(s.position), abs(dot(s.normal, s.to_eye)));
+        let height = clamp(0.94 + 0.31 * stand.x, 0.78, 1.1);
+        let roots = close * (1.0 - exp(-1.48 * density * height));
+        let under = mix(stand_mean(density), vec3<f32>(0.18, 0.16, 0.12), roots);
+        g.color *= mix(vec3<f32>(1.0), patches * under * max(0.21, 1.0 + density * value), meadow);
+        g.occlusion *= 1.0 - meadow * (0.37 * density * gap + 0.29 * roots);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
@@ -275,5 +281,6 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.occlusion *= 1.0 + stone * min(relief, 0.0);
     }
     g.normal = normalize(normal);
+    if terrain { g.occlusion *= stand_sky(s.stand); }
     fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);
 }

@@ -37,30 +37,42 @@ fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
 /// Where `drift` is asked for a place in the world. Walls get other numbers than the floor below them.
 fn drift_at(here: vec3<f32>) -> vec2<f32> { return here.xz + here.y * vec2<f32>(0.6, 0.8); }
 
-// Short grasses dry out between the taller stands.
+// The ragged boundary between tall and short plants continues from the
+// roots into the terrain, even when the last mesh has gone.
 fn tall_meadow(place: vec2<f32>) -> f32 {
-    return smoothstep(0.18, 0.81, hills(aslant(place) / vec2<f32>(5.4, 8.2)));
+    let p = aslant(place);
+    let fray = hills(p * vec2<f32>(1.7, 0.92)) - 0.5;
+    return smoothstep(0.16, 0.84, hills(p / vec2<f32>(2.7, 4.6)) + 0.32 * fray);
 }
 
-// Ground and blades share the same bands of green and straw. The shorter
-// scales disappear before their period drops below a few pixels.
+// Dry stalks and olive leaves grow together. Fade the smallest changes
+// first so a distant hillside keeps the same mean colour.
 fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
     let p = aslant(place);
-    let broad = hills(p / vec2<f32>(47.0, 32.0)) - 0.5;
-    let growth = (hills(aslant(p) / vec2<f32>(4.8, 10.0) + 13.2 * broad) - 0.5)
-        * (1.0 - smoothstep(1.2, 3.5, covers));
-    let dry = (0.5 - tall_meadow(place)) * (1.0 - smoothstep(1.2, 4.0, covers));
-    // Dark green stands, olive grass and dry seed-bearing stems interleave
-    // on each slope. Keep the small bands in world space across all passes.
-    let band = (hills(p / vec2<f32>(1.6, 4.3) + 3.2 * growth) - 0.5) * (1.0 - smoothstep(0.37, 1.5, covers));
-    let straw = 0.43 * (0.74 - density) + 0.61 * dry + 0.49 * broad + 0.54 * band;
-    let flowers = smoothstep(0.18, 0.42, growth + 0.23 * band) * smoothstep(-0.09, 0.17, broad) * density;
-    let lush = vec3<f32>(0.28, 0.47, 0.53);
-    let olive = vec3<f32>(0.59, 0.67, 0.58);
-    let dry_tips = vec3<f32>(1.27, 0.94, 0.68);
-    let green = mix(lush, olive, smoothstep(-0.46, 0.04, straw));
-    let stems = mix(green, dry_tips, smoothstep(0.02, 0.52, straw));
-    return stems * (1.0 + 0.48 * growth + 0.19 * band) + vec3<f32>(0.38, 0.21, 0.17) * flowers;
+    let broad = hills(p / vec2<f32>(32.0, 21.0)) - 0.5;
+    let growth = (hills(aslant(p) / vec2<f32>(2.4, 5.2) + 8.2 * broad) - 0.5)
+        * (1.0 - smoothstep(0.7, 2.0, covers));
+    let band = (hills(p / vec2<f32>(0.53, 1.37) + 1.7 * growth) - 0.5)
+        * (1.0 - smoothstep(0.14, 0.53, covers));
+    let straw = 0.32 * (0.71 - density) + 0.36 * broad + 0.63 * growth + 0.53 * band;
+    let green = mix(vec3<f32>(0.48, 0.59, 0.56), vec3<f32>(0.68, 0.70, 0.61), smoothstep(-0.44, 0.02, straw));
+    let stems = mix(green, vec3<f32>(1.06, 0.88, 0.71), smoothstep(0.02, 0.43, straw));
+    return stems * (1.0 + 0.24 * band + 0.13 * growth);
+}
+
+// Fraction of the dense stand still resolved into blades. The same
+// distance law as the root draw, projected onto the line of sight.
+// At grazing angles even a few shoots can hide the ground. Looking
+// straight down we see the crown of the grass, not a bed of cut stalks.
+fn resolved_grass(distance: f32, steep: f32) -> f32 {
+    let roots = pow(min(6.4 / max(distance, 0.01), 1.0), 1.25);
+    return roots * (1.0 - smoothstep(0.18, 0.94, steep));
+}
+
+// Even a distant slope shows some of the shade between its blades.
+// This is the colour of the whole stand, averaged over tips and stems.
+fn stand_mean(density: f32) -> vec3<f32> {
+    return vec3<f32>(1.0) - density * vec3<f32>(0.23, 0.25, 0.28);
 }
 
 // Height and derivatives of a patch. Differentiating the interpolation

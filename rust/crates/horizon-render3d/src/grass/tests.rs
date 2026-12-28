@@ -18,13 +18,13 @@ fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
 }
 
 #[test]
-fn the_screen_space_tint_only_draws_close_to_streamed_blades() {
+fn streamed_grass_shades_its_roots_in_the_terrain_pass() {
     let mut field = GrassField { size: [65, 65], samples: vec![0; 65 * 65].into(), ..Default::default() };
     assert_eq!(field.ground_reach(1.0), 3.0);
     let vertices = field.samples.len();
     field.samples = vec![0; vertices + vertices.div_ceil(32)].into();
     for reach in [0.0, 1.0, 2.0] {
-        assert_eq!(field.ground_reach(reach) * field.reach, 22.0);
+        assert_eq!(field.ground_reach(reach), 0.0);
     }
 }
 
@@ -58,6 +58,99 @@ fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids
         assert!(field.in_view(&looking(eye, eye - Vec3::Z), SIZE));
         assert!(!field.in_view(&looking(eye, eye + Vec3::Z), SIZE));
     }
+}
+
+/// Look into a single streamed tile at ground level. Compare depth with
+/// the same bare tile so darkening the roots cannot fake blade coverage.
+#[test]
+#[ignore = "needs a GPU"]
+fn streamed_meadow_covers_the_ground() {
+    Rig::each(module_path!(), "streamed_meadow_covers_the_ground", |rig| {
+        let camera = looking(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 0.0, -5.8));
+        let settings = Settings3D { foliage: 1.0, gtao: false, bloom: false, taa: false, reflections: false, gi: GiMode::Sky, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        stage.world.environment = day(45.0, 60.0);
+        let mut tile = primitives::cuboid(Vec3::ONE);
+        tile.colors = Some(vec![[0, 0, 0, 255]; tile.positions.len()]);
+        tile.uvs.fill(Vec2::ZERO);
+        let mesh = stage.cook(&tile);
+        // Place the tile before appending its layer. Stage::place shares
+        // the index of the material and of the instance material slot.
+        let layer = stage.world.materials.len() as u32 + 1;
+        let ground = GpuMaterial {
+            flags: MATERIAL_VERTEX_MASK,
+            shader_class: CLASS_GROUND,
+            reserved: [layer as f32, -1.0, -1.0, -1.0],
+            ..Default::default()
+        };
+        stage.place(mesh, Vec3::NEG_Y * 0.5, Quat::IDENTITY, Vec3::new(128.0, 1.0, 128.0), ground);
+        stage.world.materials.push(earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.instances[0].user = 1 << 11;
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        assert_eq!((bare.params[bare.params.len() / 2 + SIZE[0] as usize / 2] >> 24) & 15, CLASS_GROUND);
+        let count = 65usize * 65;
+        let mut samples = vec![GrassField::sample(0.0, 1.0) | (2 << 24); count];
+        samples.resize(count + count.div_ceil(32), 0);
+        stage.world.grass.push(GrassField {
+            origin: Vec2::splat(-64.0),
+            size: [65; 2],
+            spacing: 2.0,
+            samples: samples.into(),
+            under: vec![0; count].into(),
+            earths: Arc::new([Earth { material: layer, tint: 0, gives: gives::COLOR }]),
+            blades: 225.0,
+            blade_height: 0.55,
+            blade_width: 0.014,
+            leaves: 0.25,
+            full: 7.0,
+            reach: 106.0,
+            patch_size: 8.0,
+            own: [0.58, 0.22],
+            root: [0.012, 0.026, 0.004],
+            tip: [0.175, 0.246, 0.043],
+            ..Default::default()
+        });
+        let shot = stage.shoot(&rig);
+        let start = SIZE[0] as usize * SIZE[1] as usize / 3;
+        let ground = bare.depth.iter().zip(&shot.depth).skip(start).filter(|(a, _)| **a > 0.0);
+        let visible = ground.clone().filter(|(a, b)| b > a).count();
+        let coverage = visible as f32 / ground.count() as f32;
+        println!("{} meadow coverage {coverage:.3}", rig.name);
+        // Project the same eight-metre square into each view. Uniform world
+        // samples prevent the near edge from dominating the grazing angle.
+        let measure = |camera: Camera, pixels: &[Vec3]| {
+            let [width, height] = SIZE.map(|n| n as f32);
+            let clip = crate::view::view_projection(&camera, width / height, Vec2::ZERO);
+            let mut sum = Vec3::ZERO;
+            for z in 0..128 {
+                for x in 0..128 {
+                    let p = Vec3::new((x as f32 + 0.5) / 16.0 - 4.0, 0.0, -6.0 - (z as f32 + 0.5) / 16.0);
+                    let ndc = clip.project_point3(p - camera.position);
+                    let i = (width * (0.5 + 0.5 * ndc.x)) as usize;
+                    let j = (height * (0.5 - 0.5 * ndc.y)) as usize;
+                    sum += pixels[i + j * SIZE[0] as usize];
+                }
+            }
+            sum / (128.0 * 128.0)
+        };
+        let mut colors = [measure(camera, &shot.hdr), Vec3::ZERO, Vec3::ZERO];
+        for (index, height, ahead) in [(1, 10.0, 10.0), (2, 30.0, 21.0)] {
+            let camera = looking(Vec3::Y * height, Vec3::NEG_Z * ahead);
+            stage.world.views[0].camera = camera;
+            stage.world.views[0].previous = camera;
+            stage.settle(&rig);
+            let frame = stage.shoot(&rig);
+            colors[index] = measure(camera, &frame.hdr);
+        }
+        let luma = colors.map(|color| color.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+        let low = luma.into_iter().fold(f32::INFINITY, f32::min);
+        let high = luma.into_iter().fold(0.0, f32::max);
+        println!("{} grass from 2, 10 and 30 m: {colors:.1?} luminance {luma:.1?}", rig.name);
+        // Count just the raised blades. The surface carries the rest.
+        assert!(coverage >= 0.75);
+        assert!(low > 0.0 && high <= 1.05 * low);
+    });
 }
 
 /// Past the furthest blade the raised silhouette must still change depth.
@@ -899,7 +992,7 @@ fn rings_leave_no_group_out() {
 /// The words that the card counts in, and the ones beside them.
 #[test]
 fn nothing_is_counted_before_the_first_bundle() {
-    let (_, parts) = corners();
+    let parts = blade_strips(&mut vec![], BENDS, 1);
     let all = nothing(&parts);
     assert!(all.iter().all(|args| args[1] == 0));
     assert_eq!(all[..3], all[6..9]);
@@ -936,16 +1029,19 @@ fn squares_go_outwards() {
 /// Each corner of a blade is there once, and its triangles are those of a strip.
 #[test]
 fn a_blade_shares_its_corners() {
-    let (corners, parts) = corners();
-    for (bends, part) in BENDS.into_iter().zip(parts) {
-        let each = bends * 2 + 3;
-        let own = &corners[part];
-        assert_eq!(own.len() as u32, BUNDLE * (bends * 2 + 1) * 3);
-        for (at, triangle) in own.chunks(3).enumerate() {
-            let (blade, step) = (at as u32 / (each - 2), at as u32 % (each - 2));
-            assert_eq!(triangle, [0, 1, 2].map(|corner| (blade * each + step + corner) as u16));
+    let mut corners = vec![];
+    for (detail, shoots) in [(BENDS, 1), (MEADOW_BENDS, SHOOTS)] {
+        let parts = blade_strips(&mut corners, detail, shoots);
+        for (bends, part) in detail.into_iter().zip(parts) {
+            let each = bends * 2 + 3;
+            let own = &corners[part];
+            assert_eq!(own.len() as u32, shoots * BUNDLE * (bends * 2 + 1) * 3);
+            for (at, triangle) in own.chunks(3).enumerate() {
+                let (blade, step) = (at as u32 / (each - 2), at as u32 % (each - 2));
+                assert_eq!(triangle, [0, 1, 2].map(|corner| (blade * each + step + corner) as u16));
+            }
+            assert_eq!(own.iter().max(), Some(&((shoots * BUNDLE * each - 1) as u16)));
         }
-        assert_eq!(own.iter().max(), Some(&((BUNDLE * each - 1) as u16)));
     }
 }
 

@@ -91,7 +91,7 @@ impl Tile {
                     axis.y = tilt * (axis.x * grade.x + axis.z * grade.y);
                 }
                 let transform = Affine3 { matrix3: basis, translation: Vec3::new(p.x, y - depth * scale, p.y) };
-                out.push(Placement { template, transform, tint: u32::MAX });
+                out.push(Placement { template, transform, tint: super::super::visibility::undergrowth(u32::MAX, site.trees) });
             }
         }
     }
