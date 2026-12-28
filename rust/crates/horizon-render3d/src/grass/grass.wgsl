@@ -34,7 +34,7 @@ struct Field {
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
     made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, the reach of the tint, and 1 if blades are kept
     eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective, and how much of a meadow stays behind the last blade
-    patches: vec4<f32>,               // patches to a metre, 0 for none, how much shorter the grass is between them, and how much drier
+    patches: vec4<f32>,               // patches to a metre, 0 for none, how much shorter and drier it is, and streamed tuft spacing
     bands: vec4<f32>,                 // metres to the last blade and to the last tuft of each scale
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
@@ -603,7 +603,7 @@ fn bends_of() -> u32 { return select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL ==
 // Two diverging fans stand for a clump. At each step they cover a wider
 // patch. Their roots stay on the terrain triangle as the camera moves.
 fn tuft_corner(vertex: u32, tier: u32) -> Blade {
-    let spacing = f32(1u << tier);
+    let spacing = field.patches.w * f32(1u << tier);
     let width = max(1u, u32(ceil(f32(field.size.x - 1u) * field.spacing / spacing)));
     let index = vertex / 6u;
     let cell = vec2<u32>(index % width, index / width);
@@ -856,7 +856,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     // so for ground that gives them its colour too: only its mean is in them, and its picture would show where they end.
     // Extend the low tufts through the end of the streamed blade range.
     // Fade well inside the 256 m near ring, before a field can leave the cut.
-    let meadow = max(field.eye.w, 0.72 * field.patches.w);
+    let meadow = max(field.eye.w, 0.72 * min(field.patches.w, 1.0));
     let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
     let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
     there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));

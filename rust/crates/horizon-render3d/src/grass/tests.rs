@@ -29,10 +29,26 @@ fn the_screen_space_tint_ends_before_the_near_cells_do() {
 }
 
 #[test]
+fn every_foliage_preset_retains_blades_and_three_scales_of_tufts() {
+    let field = GrassField { size: [17, 17], spacing: 8.0, reach: 106.0, samples: vec![0; 299].into(), ..Default::default() };
+    let mut last = [0.0; 4];
+    for foliage in [0.35, 0.6, 1.0, 2.5] {
+        let preset = Meadow::for_view(foliage);
+        let adjusted = preset.field(&field);
+        let bands = preset.bands(adjusted.reach * shorter(foliage));
+        assert!(bands.windows(2).all(|p| p[0] < p[1]));
+        assert!(bands.iter().zip(last).all(|(a, b)| *a > b));
+        assert!(adjusted.blades > 0.0);
+        last = bands;
+    }
+    assert_eq!(last, [106.0, 176.0, 344.0, TUFT_REACH]);
+}
+
+#[test]
 fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids() {
     let field = |size, spacing| GrassField { size: [size; 2], spacing, range: 0.0, ..Default::default() };
     for field in [field(65, 2.0), field(17, 8.0)] {
-        let above = |height| field.tufts(Vec3::new(64.0, height, 64.0), 106.0);
+        let above = |height| field.tufts(Vec3::new(64.0, height, 64.0), 106.0, Meadow::for_view(2.5));
         assert_eq!(above(100.0)[0], 6 * 128 * 128);
         assert_eq!(above(150.0), [6 * 128 * 128, 6 * 64 * 64, 0]);
         assert_eq!(above(300.0), [0, 6 * 64 * 64, 6 * 32 * 32]);
