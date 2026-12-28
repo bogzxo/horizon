@@ -1,22 +1,22 @@
 namespace Keys;
 
-/// Work for another thread. A page has none and does it all the same.
+/// Work for another thread. In a browser it runs on the only one there is.
 thread func double(value: int): int => value * 2;
 
-/// Prints a line whenever the game hears something else than the tick before, and now and then that it goes on.
-behaviour Listener() {
+/// Prints a line when the input is another one than in the tick before, and one every 20 ticks.
+behaviour Listener {
     var ticks: int = 0;
     var before: text = "";
 
     on ready {
-        print($"task {await double(21)}\n");
+        println($"task {await double(21)}");
     }
 
     on fixed_tick(dt) {
         this.ticks += 1;
         let now = $"x {input.axis(move_x)} y {input.axis(move_y)} jump {input.held(jump)}";
-        if (now != this.before) print($"tick {this.ticks} {now}\n");
+        if now != this.before { println($"tick {this.ticks} {now}"); }
         this.before = now;
-        if (this.ticks % 20 == 0) print($"at {this.ticks}\n");
+        if this.ticks % 20 == 0 { println($"at {this.ticks}"); }
     }
 }

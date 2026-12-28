@@ -6,7 +6,7 @@ group page {
         icon: "notebook",
         anchor: top,
         fill: horizontal,
-        menu_bar menu { },
+        menu_bar menu {},
     },
     stack body {
         anchor: center,
@@ -28,8 +28,8 @@ group page {
             items: [
                 "Try typing a new task above",
                 "Click 'Run background job' to see safe off-thread updates",
-                "Use File -> Clear to empty the list"
-                ],
+                "Use File -> Clear to empty the list",
+            ],
         },
     },
     status_bar status { anchor: bottom, fill: horizontal },
