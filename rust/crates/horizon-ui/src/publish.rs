@@ -191,6 +191,9 @@ impl Default for PublishForm {
 }
 
 impl PublishForm {
+    /// How high a window is in which all of a usual one can be seen.
+    pub const HEIGHT: f32 = 560.0;
+
     #[must_use]
     pub fn new() -> Self {
         let mut folder = TextBox::new("");
