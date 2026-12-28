@@ -1226,6 +1226,18 @@ impl<W: crate::Widget> crate::Widget for SkinnedSurface<W> {
     fn accepts_scroll(&self) -> bool {
         self.inner.accepts_scroll()
     }
+    fn accepts_scroll_in(&self, bounds: Rect) -> bool {
+        self.inner.accepts_scroll_in(bounds)
+    }
+    fn can_autoscroll_at(&self, bounds: Rect, point: glam::Vec2) -> (bool, bool) {
+        self.inner.can_autoscroll_at(bounds, point)
+    }
+    fn autoscroll_at(&mut self, bounds: Rect, anchor: glam::Vec2, delta_px: glam::Vec2) -> bool {
+        self.inner.autoscroll_at(bounds, anchor, delta_px)
+    }
+    fn scroll_area_hovered(&mut self, is_over: bool) -> bool {
+        self.inner.scroll_area_hovered(is_over)
+    }
     fn tooltip(&self) -> Option<&str> {
         self.inner.tooltip()
     }
