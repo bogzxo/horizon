@@ -11,6 +11,7 @@
 mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod debug;
+pub mod drive;
 mod frame_ring;
 pub mod game_agent;
 mod input;

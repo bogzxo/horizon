@@ -38,6 +38,7 @@ use crate::dap_session::{
     DebugState, ExceptionFilter, FileBreakpointStatus, LaunchOptions, RunInTerminalOutcome,
 };
 use crate::framing::{ContentLengthReader, ContentLengthWriter};
+use crate::joined_sessions::SERVES;
 
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
 pub const MAILBOX_LIMIT: usize = 4096;
@@ -259,12 +260,16 @@ impl DebugSession {
     /// Starts a debug adapter. An error when it cannot be started (not there, not a program).
     /// `terminate_debuggee_on_stop` is false for an externally started process that is left running
     /// when debugging ends. With [`PORT`] in an argument the adapter connects to that port of this machine and talks
-    /// over it. What comes out of its pipes is what the program writes, which has them from the adapter.
+    /// over it. What comes out of its pipes is what the program writes, which has them from the adapter. With [`SERVES`] the
+    /// adapter is a server.
     pub fn start(
         command: &str,
         arguments: &[String],
         terminate_debuggee_on_stop: bool,
     ) -> io::Result<Self> {
+        if arguments.iter().any(|argument| argument.contains(SERVES)) {
+            return Self::start_server(command, arguments, terminate_debuggee_on_stop);
+        }
         if arguments.iter().any(|argument| argument.contains(PORT)) {
             return Self::start_connecting(command, arguments, terminate_debuggee_on_stop);
         }
