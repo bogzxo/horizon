@@ -831,16 +831,20 @@ impl ProjectForm {
     }
 
     fn part_at(&self, at: Vec2) -> Option<Part> {
-        self.places(self.bounds).part_at(at).filter(|part| {
-            let is_free = self.progress.is_none() || matches!(part, Part::Cancel | Part::Output);
-            is_free && (*part != Part::Create || self.can_create())
-        })
+        self.places(self.bounds).part_at(at).filter(|part| self.is_free(*part))
+    }
+
+    fn is_free(&self, part: Part) -> bool {
+        let is_free = self.progress.is_none() || matches!(part, Part::Cancel | Part::Output);
+        is_free && (part != Part::Create || self.can_create())
     }
 
     fn on_pointer(&mut self, ctx: &mut EventCtx, event: &Event, pointer: &Pointer) -> bool {
         let at = pointer.position;
-        let was = self.pointer.replace(at).and_then(|at| self.part_at(at));
-        let part = self.part_at(at);
+        let before = self.pointer.replace(at);
+        let places = self.places(self.bounds);
+        let part_at = |at: Vec2| places.part_at(at).filter(|part| self.is_free(*part));
+        let (was, part) = (before.and_then(part_at), part_at(at));
         match pointer.phase {
             Phase::Move => {
                 let field = self.armed.filter(|part| self.is_field(*part)).or(part.filter(|part| self.is_field(*part)));

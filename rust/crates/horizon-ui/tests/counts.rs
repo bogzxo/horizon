@@ -23,7 +23,7 @@ use horizon_ui::lists::{LineList, ListLine};
 use horizon_ui::look::{Family, Icon};
 use horizon_ui::menus::{ContextMenu, MenuBar, MenuEntries};
 use horizon_ui::new_project::{ProjectForm, ProjectLanguage, ProjectType};
-use horizon_ui::publish::{PublishForm, PublishPlace};
+use horizon_ui::publish::{Package, PublishForm, PublishPlace};
 use horizon_ui::settings::{MemorySource, SettingKind, SettingsPage, UiSetting};
 use horizon_ui::start_page::{StartArt, StartCard, StartLine, StartPage, StartView};
 use horizon_ui::steps_card::{Step, StepsCard};
@@ -219,6 +219,8 @@ fn publish() -> PublishForm {
     let place = |name: &str| PublishPlace { id: name.to_owned(), name: name.to_owned(), says: "one folder".to_owned(), button: "Publish".to_owned(), ..PublishPlace::default() };
     form.set_places(["Windows", "Linux"].map(place).into());
     form.set_folder("D:\\Code\\dist");
+    // While it reads the files a bar moves in it.
+    form.set_package(Package::Is { says: "96 MB, 41 files".to_owned(), parts: Vec::new() });
     form
 }
 

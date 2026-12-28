@@ -523,16 +523,22 @@ impl PublishForm {
     }
 
     fn part_at(&self, at: Vec2) -> Option<Part> {
-        self.places(self.bounds).part_at(at).filter(|part| match part {
+        self.places(self.bounds).part_at(at).filter(|part| self.is_free(*part))
+    }
+
+    fn is_free(&self, part: Part) -> bool {
+        match part {
             Part::Cancel | Part::Close => true,
             Part::Publish => self.can_publish(),
             _ => !self.is_running(),
-        })
+        }
     }
 
     fn on_pointer(&mut self, ctx: &mut EventCtx, event: &Event, pointer: &Pointer) -> bool {
-        let was = self.pointer.replace(pointer.position).and_then(|at| self.part_at(at));
-        let part = self.part_at(pointer.position);
+        let before = self.pointer.replace(pointer.position);
+        let places = self.places(self.bounds);
+        let part_at = |at: Vec2| places.part_at(at).filter(|part| self.is_free(*part));
+        let (was, part) = (before.and_then(part_at), part_at(pointer.position));
         match pointer.phase {
             Phase::Move => {
                 if self.armed == Some(Part::Folder) || self.armed.is_none() && part == Some(Part::Folder) {
