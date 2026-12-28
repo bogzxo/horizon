@@ -252,7 +252,7 @@ impl Meadow {
         } else if foliage < 0.85 {
             Self { blades: 0.43, reach: 0.56, ends: [112.0, 224.0, 448.0], spacing: 1.0 }
         } else if foliage <= 1.0 {
-            Self { blades: 0.51, reach: 0.64, ends: [136.0, 272.0, 544.0], spacing: 0.8 }
+            Self { blades: 0.51, reach: 0.64, ends: [136.0, 272.0, 768.0], spacing: 0.8 }
         } else {
             Self { blades: 0.64, reach: 1.0, ends: [176.0, 344.0, TUFT_REACH], spacing: 0.5 }
         }
@@ -279,7 +279,7 @@ impl Meadow {
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
 /// End of the last tuft band on streamed terrain, in metres.
-pub const TUFT_REACH: f32 = 656.0;
+pub const TUFT_REACH: f32 = 896.0;
 /// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
 const FALL: f32 = 1.25;
 /// Up to how many times its reach the ground of a field has the colour of its grass, for a value of `far_ground` in
@@ -423,9 +423,11 @@ impl GrassField {
             if last <= 0.75 * bands[i] || first >= bands[i + 1] {
                 return 0;
             }
-            // Two tapering fans from each root. Twice the spacing in
-            // each direction leaves one quarter as many clumps.
-            let roots = ((high - low) / (meadow.spacing * (1 << i) as f32)).ceil().as_uvec2();
+            // The outer band uses whole metres to cover a wider area at
+            // similar cost. Keep the spacing in sync with tuft_corner.
+            let spacing = meadow.spacing * (1 << i) as f32;
+            let spacing = if i == 2 { spacing.ceil() } else { spacing };
+            let roots = ((high - low) / spacing).ceil().as_uvec2();
             roots.x.saturating_mul(roots.y).saturating_mul(6)
         })
     }

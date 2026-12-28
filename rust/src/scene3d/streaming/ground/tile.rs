@@ -42,8 +42,10 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     let grade = site.slope.length();
     let exposure = smooth(-65.0, 230.0, site.height);
     let fracture = noise(p, 76.0, world.seed ^ 0x2019);
-    let weathered = 0.27 * (stone - 0.5) + 0.23 * (fracture - 0.5) + 0.12 * (exposure - 0.5);
-    let face = smooth(0.48, 0.85, grade + weathered);
+    // Grass holds the slope to about 42 degrees. Broken ledges and
+    // exposures interrupt the transition without changing the height grid.
+    let weathered = 0.19 * (stone - 0.5) + 0.16 * (fracture - 0.5) + 0.08 * (exposure - 0.5);
+    let face = smooth(0.84, 1.21, grade + weathered);
     // Loose stone accumulates below a ledge. Look uphill in world metres,
     // including across tile boundaries, irrespective of the current grid.
     if !(0.17..0.77).contains(&grade) || site.bank < 3.0 || stone < 0.18 {
@@ -53,7 +55,7 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     let rise = world.height(p + site.slope * (run / grade)) - site.height;
     let ledge = smooth(0.09, 0.43, rise / run - grade);
     let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
-    let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.54 + 0.33 * exposure);
+    let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.21 + 0.16 * exposure);
     face + (1.0 - face) * scree
 }
 
@@ -73,8 +75,17 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     let litter = (1.0 - rock - soil) * smooth(0.12, 0.84, site.trees) * (0.73 + 0.27 * noise(p, 8.5, seed ^ 0x2023));
     // RGB blends the four materials. Alpha carries the very same density
     // that the blades and tuft meshes read, beyond the last tuft.
-    let density = smooth(0.02, 0.63, site.understory) * (1.0 - rock) * (1.0 - litter) * (1.0 - smooth(0.28, 0.8, soil));
-    [(255.0 * litter) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
+    // Roots fit on ledges too thin for the woody understory. A bare
+    // bank keeps its existing soil mask even where the river is steep.
+    let ledge = smooth(0.52, 0.76, site.slope.length()) * smooth(2.4, 8.0, site.bank);
+    let turf = ledge * (0.44 + 0.36 * site.wetness) * (1.0 - site.trees);
+    let growth = smooth(0.02, 0.63, site.understory.max(turf));
+    let density = growth * (1.0 - rock) * (1.0 - litter) * (1.0 - smooth(0.28, 0.8, soil));
+    // Damp patches under the canopy mix low green cover into the leaf
+    // litter. Keep blade density unchanged where moss replaces leaves.
+    let moss = smooth(0.46, 0.88, site.wetness) * smooth(0.48, 0.84, noise(p, 6.0, seed ^ 0x2024));
+    let leaves = litter * (1.0 - 0.61 * moss);
+    [(255.0 * leaves) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
 }
 
 fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
@@ -102,6 +113,16 @@ impl Tile {
     }
 
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
+        Self::with_sites(key, detail, template, world, |_, _| {})
+    }
+
+    pub(in crate::scene3d::streaming) fn with_sites(
+        key: Node,
+        detail: Detail,
+        template: usize,
+        world: &World,
+        mut visit: impl FnMut(Vec2, Site),
+    ) -> Self {
         let part = super::mesh::streamed_grid(key, detail, world);
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
@@ -145,6 +166,7 @@ impl Tile {
                 let site = world.sample(p);
                 bank_height.push(site.bank_height);
                 if x % stride == 0 && z % stride == 0 {
+                    visit(p, site);
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
                 // A coarse triangle spans several gullies. The normal and rock
@@ -256,5 +278,27 @@ impl Tile {
             d + (c - d) * (1.0 - f.x) + (b - d) * (1.0 - f.y)
         };
         Some([(1.0 - rgb.element_sum()).max(0.0), rgb.x, rgb.y, rgb.z])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_open_hills_keep_grass_up_to_the_rock_face() {
+        let world = World::new(8, 4831);
+        let p = Vec2::new(102.0, -174.0);
+        let mut site = world.sample(p);
+        site.trees = 0.0;
+        site.wetness = 0.18;
+        site.understory = 0.0;
+        site.bank = 100.0;
+        site.slope = Vec2::X * 0.8;
+        let [_, _, rock, blades] = material(p, site, &world);
+        assert!(rock < 100 && blades > 120);
+        site.slope = Vec2::X * 1.56;
+        let [_, _, rock, blades] = material(p, site, &world);
+        assert_eq!((rock, blades), (255, 0));
     }
 }

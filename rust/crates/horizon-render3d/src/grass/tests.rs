@@ -54,6 +54,12 @@ fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids
         assert_eq!(above(300.0), [0, 6 * 128 * 128, 6 * 64 * 64]);
         assert_eq!(above(TUFT_REACH - 0.1), [0, 0, 6 * 64 * 64]);
         assert_eq!(above(TUFT_REACH), [0; 3]);
+        // A 128 m tile uses 32 by 32 outer roots in Quality. The two
+        // fans remain past the original 544 m cutoff.
+        let quality = Meadow::for_view(1.0);
+        let far = |height| field.tufts(Vec3::new(64.0, height, 64.0), 68.0, quality);
+        assert_eq!(far(680.0), [0, 0, 6 * 32 * 32]);
+        assert_eq!(far(768.0), [0; 3]);
         let eye = Vec3::new(64.0, 12.0, 240.0);
         assert!(field.in_view(&looking(eye, eye - Vec3::Z), SIZE));
         assert!(!field.in_view(&looking(eye, eye + Vec3::Z), SIZE));
