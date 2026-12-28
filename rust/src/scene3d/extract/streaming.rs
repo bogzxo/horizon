@@ -177,7 +177,7 @@ impl Resident {
     fn new(config: &Streaming3D) -> Self {
         let log = std::env::var_os("HORIZON_STREAM_LOG").and_then(|file| {
             let mut out = BufWriter::new(std::fs::File::create(file).ok()?);
-            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations,cell_mesh_page_bytes,grass_cells,water_bodies,pending_changes,staged_cells").ok()?;
+            writeln!(out,"frame,x,y,z,world,singles,grouped,proxy,cells,instances,slots,missing64,cell_us,source_triangles,fading,world_bushes,loaded_bushes,distant_bushes,integrations,cell_mesh_page_bytes,grass_cells,water_bodies,pending_changes,staged_cells,textures_loading,textures_busy,texture_bytes,ground_albedos").ok()?;
             Some(out)
         });
         Self {
@@ -555,9 +555,16 @@ impl Extractor3D {
         }
         let us = start.elapsed().as_micros();
         if let Some(log) = &mut r.log {
+            let table = &self.materials;
+            let albedos = r.ground_runs.iter()
+                .filter_map(|&(at, _)| self.slots[at].as_ref()?.materials)
+                .flat_map(|run| (0..4).filter_map(move |part| table.earth(run, part)))
+                .map(|id| table.materials[id as usize].base_color_map)
+                .filter(|&handle| handle != 0)
+                .collect::<std::collections::BTreeSet<_>>();
             let _ = writeln!(
                 log,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 self.walks,
                 p.x,
                 p.y,
@@ -581,7 +588,11 @@ impl Extractor3D {
                 r.grass.len(),
                 r.waters.len(),
                 r.pending.len(),
-                r.current.as_ref().map_or(0, |u| u.staged.len())
+                r.current.as_ref().map_or(0, |u| u.staged.len()),
+                self.textures.loading(),
+                u8::from(self.textures.is_busy()),
+                self.textures.held(),
+                albedos.len()
             );
         }
         let result = own.map(|(id, now)| (id, r.camera.unwrap_or(now)));
