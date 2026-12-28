@@ -110,6 +110,8 @@ fn generation_scoped_scene_activation_and_retirement_stops_old_voices() {
     });
     engine.tick(0.016);
     engine.tick(0.016);
+    // A voice goes out over a twentieth of a second, because a cut would click.
+    engine.audio().unwrap().render_offline_frames(4800).unwrap();
     assert_eq!(
         mixer.playing(),
         0,
