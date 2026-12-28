@@ -2,7 +2,7 @@
 //!
 //! Each takes the area it has and asks the theme for its colors. None of them knows where it is, or what a click on it does.
 
-use std::sync::LazyLock;
+use std::sync::{PoisonError, RwLock};
 
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
@@ -18,8 +18,20 @@ use crate::theme::{Elevation, Theme, towards};
 
 /// The font of a title.
 pub fn bold() -> &'static Font {
-    static BOLD: LazyLock<Font> = LazyLock::new(|| Font::ui().semibold());
-    &BOLD
+    /// One for each font that the interface had, with that font, so that nobody who draws with it needs a copy. They stay, as
+    /// somebody only tries out a few.
+    static BOLD: RwLock<Vec<(Font, &'static Font)>> = RwLock::new(Vec::new());
+    let usual = Font::ui();
+    let known = |all: &[(Font, &'static Font)]| all.iter().find(|(of, _)| of.id() == usual.id()).map(|(_, bold)| *bold);
+    if let Some(bold) = known(&BOLD.read().unwrap_or_else(PoisonError::into_inner)) {
+        return bold;
+    }
+    let mut all = BOLD.write().unwrap_or_else(PoisonError::into_inner);
+    known(&all).unwrap_or_else(|| {
+        let bold: &'static Font = Box::leak(Box::new(usual.semibold()));
+        all.push((usual.clone(), bold));
+        bold
+    })
 }
 
 /// `text` cut to `width` with dots behind it, all of it if it fits.
@@ -93,6 +105,15 @@ pub fn wrap_some(font: &Font, said: &str, px: f32, width: f32, most: usize) -> V
 /// Where a line of text begins that stands in the middle of an area.
 fn top(font: &Font, area: Rect, px: f32) -> f32 {
     area.center().y - font.line_height(px) * 0.5
+}
+
+/// `area` moved so that a text in its middle stands on the same line as `beside` in the middle of the area before, each a font
+/// and a size. The middle of a small text is higher than that, by up to a pixel.
+#[must_use]
+pub fn level(area: Rect, (font, px): (&Font, f32), beside: (&Font, f32)) -> Rect {
+    let base = |font: &Font, px: f32| font.ascent(px) - font.line_height(px) * 0.5;
+    let down = base(beside.0, beside.1) - base(font, px);
+    Rect::new(area.x, area.y + down, area.width, area.height)
 }
 
 /// A text at the left of `area`, cut where it doesn't fit. Answers with where it ends.
@@ -948,13 +969,18 @@ pub fn share_at(area: Rect, x: f32) -> f32 {
 
 /// The head of a panel with its title, cut off before `right`, where its buttons begin. Answers with where the title ends.
 pub fn head(canvas: &mut Canvas, t: &Theme, area: Rect, title: &str, right: f32) -> f32 {
+    head_in(canvas, area, title, right, t.ink())
+}
+
+/// The same with another ink, for a title that says how something is.
+pub fn head_in(canvas: &mut Canvas, area: Rect, title: &str, right: f32, ink: Color) -> f32 {
     let room = Rect::new(
         area.x + space::EDGE,
         area.y,
         (right - area.x - space::EDGE).max(0.0),
         area.height,
     );
-    word(canvas, bold(), room, title, text::NAME, t.ink())
+    word(canvas, bold(), room, title, text::NAME, ink)
 }
 
 /// A tab: its name, and a line below the chosen one. In a group that isn't in use that line is gray.

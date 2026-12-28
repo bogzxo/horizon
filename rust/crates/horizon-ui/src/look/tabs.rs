@@ -29,6 +29,16 @@ pub const WORDS: TabFace = TabFace {
     paint: paint_word,
 };
 
+/// Tabs of what runs, such as terminals: a dot for how it stands, its name, and a few quiet words that say it.
+pub const STATES: TabFace = TabFace {
+    height: height::BAR,
+    gap: 0.0,
+    grows: false,
+    width: state_width,
+    close: file_close,
+    paint: paint_state,
+};
+
 /// Tabs of anything: a title, an icon by its name where it has one, a cross where it can be closed. This is what a strip has that
 /// nobody gave another look.
 pub const USUAL: TabFace = TabFace {
@@ -39,6 +49,9 @@ pub const USUAL: TabFace = TabFace {
     close: usual_close,
     paint: paint_usual,
 };
+
+/// How wide the dot of a state is.
+const DOT: f32 = 7.0;
 
 /// The narrowest one, so that a short title can be hit as well.
 const LEAST: f32 = 72.0;
@@ -103,28 +116,67 @@ fn paint_file(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
     let shows_cross = tab.is_closable
         && (tab.is_close_hovered || !tab.is_unsaved && (tab.is_active || tab.is_hovered));
     if shows_cross {
-        if tab.is_close_hovered {
-            canvas.rounded_rect(close, corner::FIELD, t.filled());
-        }
-        parts::sign(
-            canvas,
-            close,
-            Icon::CLOSE,
-            icon::USUAL,
-            if tab.is_close_hovered {
-                t.ink()
-            } else {
-                t.quiet()
-            },
-        );
+        paint_cross(canvas, t, close, tab.is_close_hovered);
     } else if tab.is_unsaved {
         parts::dot(canvas, t, close.center());
     }
     if tab.is_active {
-        canvas.fill_rect(
-            Rect::new(area.x, area.bottom() - line::MARK, area.width, line::MARK),
-            t.accent.with_alpha(1.0),
-        );
+        paint_front(canvas, t, area);
+    }
+}
+
+fn paint_cross(canvas: &mut Canvas, t: &Theme, place: Rect, is_hovered: bool) {
+    if is_hovered {
+        canvas.rounded_rect(place, corner::FIELD, t.filled());
+    }
+    let ink = if is_hovered { t.ink() } else { t.quiet() };
+    parts::sign(canvas, place, Icon::CLOSE, icon::USUAL, ink);
+}
+
+/// The line below the tab in front.
+fn paint_front(canvas: &mut Canvas, t: &Theme, tab: Rect) {
+    let line = Rect::new(tab.x, tab.bottom() - line::MARK, tab.width, line::MARK);
+    canvas.fill_rect(line, t.accent.with_alpha(1.0));
+}
+
+/// How much of a tab with a state is taken by all but its words.
+fn state_sides(tab: &TabShown<'_>) -> [f32; 2] {
+    let dot = tab.dot.map_or(0.0, |_| DOT + space::GAP);
+    let cross = if tab.is_closable { space::NEAR * 2.0 + CLOSE } else { space::EDGE };
+    [space::EDGE + dot, cross]
+}
+
+fn state_width(font: &Font, tab: &TabShown<'_>) -> f32 {
+    let [left, right] = state_sides(tab);
+    let note = if tab.note.is_empty() { 0.0 } else { space::GAP + font.measure(tab.note, text::SIDE).x.ceil() };
+    left + font.measure(tab.label, text::NAME).x.ceil() + note + right
+}
+
+fn paint_state(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) {
+    let area = tab.area;
+    let [left, right] = state_sides(tab);
+    if let Some(tone) = tab.dot {
+        let middle = area.center().y;
+        let dot = Rect::new(area.x + space::EDGE, middle - DOT * 0.5, DOT, DOT);
+        canvas.rounded_rect(dot, DOT * 0.5, t.ink_of(tone));
+    }
+    let ink = if tab.is_active || tab.is_hovered { t.ink() } else { t.quiet() };
+    let room = (area.width - left - right).max(0.0);
+    let note = if tab.note.is_empty() { 0.0 } else { font.measure(tab.note, text::SIDE).x.ceil() + space::GAP };
+    // A long name gives way to the words behind it, which change. Its start and its end say more than its middle.
+    let title = middle_cut(font, tab.label, text::NAME, (room - note).max(0.0) + line::THIN);
+    let name = Rect::new(area.x + left, area.y, room + line::THIN, area.height);
+    let end = parts::word(canvas, font, name, &title, text::NAME, ink);
+    if note > 0.0 {
+        let x = end + space::GAP;
+        let rest = Rect::new(x, area.y, (name.right() - x).max(0.0), area.height);
+        parts::word(canvas, font, rest, tab.note, text::SIDE, t.ink_of(tab.note_tone));
+    }
+    if tab.is_closable && (tab.is_close_hovered || tab.is_active || tab.is_hovered) {
+        paint_cross(canvas, t, file_close(area), tab.is_close_hovered);
+    }
+    if tab.is_active {
+        paint_front(canvas, t, area);
     }
 }
 
@@ -264,10 +316,7 @@ fn paint_usual(canvas: &mut Canvas, font: &Font, t: &Theme, tab: &TabShown<'_>) 
         }
     }
     if tab.is_active {
-        canvas.fill_rect(
-            Rect::new(area.x, area.bottom() - line::MARK, area.width, line::MARK),
-            t.accent.with_alpha(1.0),
-        );
+        paint_front(canvas, t, area);
     }
 }
 
@@ -284,6 +333,7 @@ mod tests {
             label: "Gate.hor",
             note: "",
             note_tone: Tone::Neutral,
+            dot: Some(Tone::Success),
             icon: "Gate.hor",
             is_active,
             is_closable: true,
@@ -294,7 +344,7 @@ mod tests {
             is_close_hovered: false,
             scale: 1.0,
         };
-        for face in [FILES, WORDS, USUAL] {
+        for face in [FILES, WORDS, STATES, USUAL] {
             assert_eq!(
                 (face.width)(&font, &shown(true)),
                 (face.width)(&font, &shown(false))

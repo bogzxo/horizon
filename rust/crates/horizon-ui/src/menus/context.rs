@@ -4,6 +4,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 
 use super::MenuBar;
+use crate::accessibility::AccessNode;
 use crate::commands::{MenuItemModel, MenuModel};
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
@@ -19,6 +20,7 @@ impl ContextMenu {
     pub fn new(menu: MenuModel) -> Self {
         let mut bar = MenuBar::new();
         bar.add_menu(menu);
+        bar.stands_at = Some(Rect::ZERO);
         Self { bar }
     }
 
@@ -27,15 +29,22 @@ impl ContextMenu {
         self.bar.controller.model.menus = vec![menu];
     }
 
-    /// Opens it with its corner at `point`.
+    /// Opens it with its corner at `point`, for the pointer: no row is lit yet.
     pub fn open_at(&mut self, point: Vec2) {
         self.open_beside(Rect::new(point.x, point.y, 0.0, 0.0));
     }
 
-    /// Opens it beneath `place`, or above it where there is no room.
+    /// The same beneath `place`, or above it where there is no room.
     pub fn open_beside(&mut self, place: Rect) {
         self.bar.stands_at = Some(place);
-        self.bar.open_menu(0);
+        self.bar.open_menu_pointer(0);
+    }
+
+    /// Lights the first row and shows the letters, if it was a key that opened it.
+    pub fn light_first(&mut self) {
+        if self.is_open() {
+            self.bar.open_menu(0);
+        }
     }
 
     #[must_use]
@@ -44,12 +53,15 @@ impl ContextMenu {
     }
 
     pub fn close(&mut self) {
-        self.bar.controller.close();
-        self.bar.open_panel.reset();
+        self.bar.close();
     }
 }
 
 impl Widget for ContextMenu {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        self.bar.menu_node(bounds, "Context menu")
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         self.bar.prepare_measure(font)
     }
@@ -153,6 +165,22 @@ impl<T> MenuEntries<T> {
         self.values.is_empty()
     }
 
+    /// A quiet line that says what the rows below it are about.
+    pub fn add_head(&mut self, label: impl Into<String>) {
+        self.model.add_item(MenuItemModel::head(label));
+    }
+
+    /// The rows, and what each stands for by its number less one.
+    #[must_use]
+    pub fn into_parts(self) -> (MenuModel, Vec<T>) {
+        (self.model, self.values)
+    }
+
+    #[must_use]
+    pub const fn model(&self) -> &MenuModel {
+        &self.model
+    }
+
     /// The labels from the top down, without the lines between them.
     #[must_use]
     pub fn labels(&self) -> Vec<&str> {
@@ -215,6 +243,13 @@ impl<T: Clone> InnerMenu<T> {
         let mut menu = ContextMenu::new(entries.model.clone());
         menu.open_beside(place);
         Some(Self { menu, entries })
+    }
+
+    /// Lights the first row and shows the letters, for one that a key opened.
+    #[must_use]
+    pub fn with_keys(mut self) -> Self {
+        self.menu.light_first();
+        self
     }
 
     #[must_use]

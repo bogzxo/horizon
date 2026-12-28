@@ -1,12 +1,17 @@
 //! What the controls say of themselves for somebody who doesn't see them.
 use horizon_core::Rect;
+use horizon_hidl::Value;
 use horizon_input::InputState;
 use horizon_ui::accessibility::Role;
+use horizon_ui::commands::{MenuItemModel, MenuModel};
 use horizon_ui::controls::{Button, TextBox};
+use horizon_ui::dialogs::{Dialog, DialogChoice};
 use horizon_ui::lists::{LineList, LineTool, ListLine};
 use horizon_ui::look::Icon;
+use horizon_ui::menus::{ContextMenu, MenuBar};
 use horizon_ui::panels::Panel;
-use horizon_ui::{Ui, WidgetId};
+use horizon_ui::settings::{MemorySource, PageButton, SettingKind, SettingsPage, UiSetting};
+use horizon_ui::{Ui, Widget, WidgetId};
 
 fn drawn(build: impl FnOnce(&mut Ui, WidgetId)) -> Ui {
     let mut ui = Ui::new();
@@ -67,4 +72,95 @@ fn a_list_says_its_lines_and_what_is_hidden_says_nothing() {
     assert!(file.is_selected && file.find(Role::Button, "Stage").is_some(), "{file:?}");
     assert!(all.iter().all(|node| node.find(Role::Button, "Gone").is_none()));
     assert!(all.iter().all(|node| node.nameless().is_empty()), "{all:?}");
+}
+
+const WINDOW: Rect = Rect::new(0.0, 0.0, 1200.0, 800.0);
+
+fn git_menu() -> MenuModel {
+    let mut inside = MenuModel::new("");
+    inside.add_item(MenuItemModel::action(3, "Rename..."));
+    let mut menu = MenuModel::new("&Git");
+    let mut pull = MenuItemModel::action(1, "&Pull");
+    pull.shortcut = "Ctrl+Shift+P".to_owned();
+    pull.end = "3 behind".to_owned();
+    menu.add_item(pull);
+    menu.add_separator();
+    let mut push = MenuItemModel::action(2, "Push");
+    (push.enabled, push.why) = (false, "nothing to push".to_owned());
+    menu.add_item(push);
+    menu.add_item(MenuItemModel::submenu("Branches", inside));
+    let mut blame = MenuItemModel::action(4, "Blame");
+    blame.checked = true;
+    menu.add_item(blame);
+    menu
+}
+
+#[test]
+fn a_menu_says_its_rows_with_their_keys_and_why_one_is_off() {
+    let mut bar = MenuBar::new();
+    bar.set_menus(vec![git_menu()]);
+    let place = Rect::new(0.0, 0.0, 600.0, 30.0);
+    let shut = bar.access_node(place).expect("the bar");
+    let title = shut.find(Role::MenuItem, "Git").expect("the title without the sign of its letter");
+    assert_eq!((title.is_expanded, title.children.len()), (Some(false), 0));
+    bar.open_menu(0);
+    let open = bar.access_node(place).expect("the bar");
+    assert!(open.nameless().iter().all(|node| node.role == Role::Menu), "{open:?}");
+    let pull = open.find(Role::MenuItem, "Pull").expect("a row");
+    assert_eq!((pull.keys.as_str(), pull.value.as_str(), pull.place), ("Ctrl+Shift+P", "3 behind", Some((0, 4))));
+    let push = open.find(Role::MenuItem, "Push").expect("a row that is off");
+    assert_eq!((push.is_disabled, push.description.as_str(), push.place), (true, "nothing to push", Some((1, 4))));
+    assert_eq!(open.find(Role::MenuItem, "Branches").expect("a menu inside").is_expanded, Some(false));
+    assert_eq!(open.find(Role::MenuItemCheckBox, "Blame").expect("a tick").is_checked, Some(true));
+
+    let mut menu = ContextMenu::new(git_menu());
+    assert!(menu.access_node(WINDOW).is_none(), "one that isn't open says nothing");
+    menu.open_at(glam::Vec2::new(40.0, 50.0));
+    let open = menu.access_node(WINDOW).expect("the menu");
+    assert_eq!((open.role, open.children.len()), (Role::Menu, 4));
+}
+
+#[test]
+fn a_question_says_what_it_is_about_and_which_answer_enter_gives() {
+    let answers = vec![DialogChoice::new("Delete").risky(true), DialogChoice::new("Keep")];
+    let dialog = Dialog::new("Delete the folder?", "It can't be brought back.", answers).with_code("D:/projects/yard");
+    let node = dialog.access_node(WINDOW).expect("the question");
+    assert_eq!((node.role, node.name.as_str()), (Role::AlertDialog, "Delete the folder?"));
+    assert_eq!((node.value.as_str(), node.description.as_str()), ("D:/projects/yard", "It can't be brought back."));
+    assert_eq!(node.find(Role::Button, "Keep").expect("an answer").keys, "Enter", "the careful one");
+    assert_eq!(node.find(Role::Button, "Delete").expect("an answer").keys, "");
+    let unnamed = Dialog::new("", "It works.", Vec::new()).access_node(WINDOW).expect("the message");
+    assert_eq!((unnamed.name.as_str(), unnamed.nameless().len()), ("It works.", 0));
+}
+
+#[test]
+fn a_page_of_settings_says_names_values_with_units_and_what_has_changed() {
+    let scale = UiSetting::new("scale", "UI Scale", SettingKind::Number, "How large everything is.").group("Look").range(0.5, 3.0);
+    let theme = UiSetting::new("theme", "Theme", SettingKind::Choice, "").group("Look").choices(["dark", "light"]);
+    let settings = vec![
+        scale.shown(100.0, "%"),
+        UiSetting::new("wrap", "Word Wrap", SettingKind::Flag, "Long lines go on below.").group("Look"),
+        theme.choice_labels(["Midnight", "Paper"]),
+        UiSetting::new("key", "Key", SettingKind::Secret, "").group("Look"),
+    ];
+    let defaults = vec![
+        ("scale".to_owned(), Value::Number(1.0)),
+        ("wrap".to_owned(), Value::Bool(true)),
+        ("theme".to_owned(), Value::String("dark".to_owned())),
+        ("key".to_owned(), Value::String("hush".to_owned())),
+    ];
+    let mut page = SettingsPage::new().with_source(MemorySource::new("test", settings, defaults));
+    page.show_close = true;
+    page.set_foot("Saved in settings.json", vec![PageButton::new("Open File")]);
+    assert!(page.enter("scale", Value::Number(1.25)));
+    let node = page.access_node(WINDOW).expect("the page");
+    assert!(node.nameless().is_empty(), "{node:?}");
+    assert_eq!(node.find(Role::SpinButton, "UI Scale").expect("a number").value, "125 %");
+    let wrap = node.find(Role::Switch, "Word Wrap").expect("a switch");
+    assert_eq!((wrap.is_checked, wrap.description.as_str()), (Some(true), "Long lines go on below."));
+    assert_eq!(node.find(Role::ComboBox, "Theme").expect("a choice").value, "Midnight");
+    assert_eq!(node.find(Role::PasswordInput, "Key").expect("a secret").value, "", "nobody in the room hears it");
+    assert_eq!(node.find(Role::TreeItem, "Look").expect("the section").value, "1 changed");
+    assert_eq!(node.find(Role::Status, "Saved in settings.json").map(|foot| foot.role), Some(Role::Status));
+    assert!(node.find(Role::Button, "Open File").is_some() && node.find(Role::Heading, "Look").is_some());
 }

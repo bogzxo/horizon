@@ -11,6 +11,7 @@ use horizon_docking::{
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, InputState, Key, Modifiers, MouseButton, Phase};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::containers::SplitAxis;
 use crate::look::parts::{self, Variant};
 use crate::look::{Density, Icon, State, corner, height, icon, line, space, text};
@@ -1301,6 +1302,10 @@ impl DockHost {
 }
 
 impl Widget for DockHost {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(AccessNode::new(Role::Group, "", bounds).with_children(self.pane_nodes()))
+    }
+
     fn uses_host_surface(&self) -> bool {
         true
     }
@@ -2999,6 +3004,27 @@ impl DockHost {
                 .entry(id.to_owned())
                 .or_insert_with(|| Self::new_pane_ui(theme, scales))
         })
+    }
+
+    /// The panes that are shown, each with its title and what is in its [`Ui`], as data.
+    pub(crate) fn pane_nodes(&self) -> Vec<AccessNode> {
+        let inner = self.inner.borrow();
+        let docked = inner.workspace.arranged_groups().iter();
+        let docked = docked.filter_map(|group| Some((group.active_pane_id.as_deref()?, group.body_rect)));
+        let floating = inner.workspace.arranged_floating().iter();
+        let floating = floating.map(|floating| (floating.pane_id.as_str(), floating.window_rect));
+        docked.chain(floating).map(|(id, area)| self.node_of(&inner, id, area)).collect()
+    }
+
+    /// One pane as data, wherever it is shown.
+    #[cfg(feature = "tool-controls")]
+    pub(crate) fn pane_node(&self, id: &str, area: Rect) -> AccessNode {
+        self.node_of(&self.inner.borrow(), id, area)
+    }
+
+    fn node_of(&self, inner: &Inner, id: &str, area: Rect) -> AccessNode {
+        let inside = inner.pane_uis.get(id).map(Ui::access_tree).unwrap_or_default();
+        AccessNode::new(Role::Group, Self::pane_title(&self.views.borrow(), id), area).with_children(inside)
     }
 
     /// Returns true when a pane has an embedded UI.

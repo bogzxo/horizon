@@ -34,6 +34,7 @@
 //! ```
 
 mod access;
+mod carry;
 mod host;
 mod parts;
 mod places;
@@ -41,10 +42,12 @@ mod places;
 use horizon_input::{Key, Modifiers};
 
 pub use host::View;
-pub use parts::{Field, Parts, Rows};
+pub use parts::{Area, Field, Parts, Rows};
 
-use crate::lists::{LinePart, Taken};
+use crate::details::DetailsEvent;
+use crate::lists::{Landing, LinePart, Taken};
 use crate::menus::MenuEntries;
+use crate::notices::Pressed;
 use crate::{Action, EventCtx};
 
 /// What somebody did with a part of a [`View`].
@@ -54,7 +57,7 @@ pub enum Said {
     Typed(String),
     /// Enter was pressed in a field.
     Entered,
-    /// A button was pressed, by its id.
+    /// A button was pressed, by its id. A row has none.
     Pressed(String),
     /// Another line of a list is chosen.
     Chose(Option<usize>),
@@ -64,8 +67,29 @@ pub enum Said {
     Switched(usize),
     /// An icon of a line, counted from the left.
     Tool(usize, usize),
+    /// The button at the end of a line, see [`Rows::offer`].
+    Offered(usize),
+    /// A text below the chosen line that leads somewhere, counted from the first text there. A button there is
+    /// [`Self::Pressed`].
+    Linked(usize),
+    /// Somebody types over a line, and this is the text so far. [`Rows::wrong`] says what is wrong with it.
+    Writing(String),
     /// Something else was typed over a line.
     Wrote(usize, String),
+    /// Something on a page of details.
+    Details(DetailsEvent),
+    /// Nobody types over a line any more, and it stays as it was.
+    GaveUp,
+    /// Up was pressed at the beginning of a text of several lines, or Down at its end, where the model brings back older texts with
+    /// that. After Up the caret goes to the beginning of the text that is there then, so that the same key goes on.
+    Left { is_up: bool },
+    /// A line goes with the pointer from here on, see [`ViewModel::carries`]. What the press before did wasn't meant, and the model
+    /// takes it back.
+    Lifted(usize),
+    /// What was dragged was let go over a line, or below the last one, where it lands. With `copies` it stays where it was, too.
+    Dropped { over: Option<usize>, copies: bool },
+    /// A choice of a notice was pressed, or it was closed. A press elsewhere closes one that asks.
+    Answered(Pressed),
     /// What a widget says that the model brought.
     Own(Action),
 }
@@ -74,9 +98,13 @@ pub enum Said {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     Field(&'static str),
+    /// A text of several lines.
+    Area(&'static str),
+    Row(&'static str),
     /// The buttons of a part, also those beside a field.
     Bar(&'static str),
     List(&'static str),
+    Notice(&'static str),
     Own(&'static str),
 }
 
@@ -88,7 +116,9 @@ pub struct Asks(Vec<Ask>);
 enum Ask {
     Keyboard(&'static str),
     Reveal(&'static str),
+    RevealAround(&'static str),
     Top(&'static str),
+    Scroll(&'static str, f32),
     Write(&'static str, usize, LinePart, String, String),
     Menu(&'static str, usize),
 }
@@ -104,9 +134,19 @@ impl Asks {
         self.0.push(Ask::Reveal(list));
     }
 
+    /// The same with what is around it, in the middle of the list if it was out of sight.
+    pub fn reveal_around(&mut self, list: &'static str) {
+        self.0.push(Ask::RevealAround(list));
+    }
+
     /// Scrolls a list to its beginning, for one with other lines than before.
     pub fn top(&mut self, list: &'static str) {
         self.0.push(Ask::Top(list));
+    }
+
+    /// Lets so many lines of a list go past, upwards with a negative number, while another part keeps the keyboard.
+    pub fn scroll(&mut self, list: &'static str, lines: f32) {
+        self.0.push(Ask::Scroll(list, lines));
     }
 
     /// Lets somebody type over a line, which begins with `text`. `hint` is there while nothing is.
@@ -122,10 +162,15 @@ impl Asks {
             .push(Ask::Write(list, at, part, text.into(), hint.into()));
     }
 
-    /// Opens the menu of a button below it, for one that has several things to choose from. The buttons of a part are counted from
-    /// 0. What is in it says [`ViewModel::menu`].
-    pub fn menu(&mut self, part: &'static str, button: usize) {
-        self.0.push(Ask::Menu(part, button));
+    fn writes_in(&self, list: &str) -> bool {
+        let is_it = |ask: &Ask| matches!(ask, Ask::Write(name, ..) if *name == list);
+        self.0.iter().any(is_it)
+    }
+
+    /// Opens the menu of a button or of a line below it, for one that has several things to choose from. They are counted from 0.
+    /// What is in it says [`ViewModel::menu`].
+    pub fn menu(&mut self, part: &'static str, at: usize) {
+        self.0.push(Ask::Menu(part, at));
     }
 }
 
@@ -151,9 +196,23 @@ pub trait ViewModel: 'static {
     /// Another part has the keyboard now, or had it last while the keyboard is elsewhere.
     fn reached(&mut self, _spot: Spot) {}
 
+    /// The caret of a text of several lines is in another line now, counted from 0.
+    fn caret_went(&mut self, _area: &'static str, _line: usize) {}
+
     /// What goes into a field instead of a text that was pasted. `takes_all` says whether it comes in place of all that was in
     /// it. A field takes the first line of what it gets.
     fn pasted(&mut self, _field: &'static str, _text: &str, _takes_all: bool) -> Option<String> {
+        None
+    }
+
+    /// What goes with the pointer when somebody drags a line, in a few words. `None` for a line that stays where it is.
+    fn carries(&self, _list: &'static str, _line: usize) -> Option<String> {
+        None
+    }
+
+    /// Where that lands when it is let go over a line, or below the last one. `None` where nothing would come of it. With `copies`
+    /// the key for a copy is held.
+    fn lands(&self, _list: &'static str, _over: Option<usize>, _copies: bool) -> Option<Landing> {
         None
     }
 
@@ -173,6 +232,11 @@ pub trait ViewModel: 'static {
 
     /// Time went by. True when there is something else to show.
     fn passed(&mut self, _ctx: &mut EventCtx, _dt: f32) -> bool {
+        false
+    }
+
+    /// Somebody pressed beside it, which a view that stands over the rest is told. True when that is for nothing else then.
+    fn pressed_beside(&mut self, _ctx: &mut EventCtx) -> bool {
         false
     }
 }

@@ -1,6 +1,9 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use horizon_input::{Key, Modifiers};
+
+use crate::theme::Tone;
 
 /// How a command's shortcut behaves relative to text input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,15 +604,21 @@ pub struct MenuItemModel {
     pub id: Option<u64>,
     pub label: String,
     pub shortcut: String,
+    /// A word at its end where it has no keys, for how things stand: the branch, how much there is to push.
+    pub end: String,
+    /// What that word is about, for its color.
+    pub end_tone: Tone,
+    /// Why it can't be used now. It is said in place of the keys while the row is lit.
+    pub why: String,
     pub icon: String,
     /// A dot of this color in place of an icon, for a menu of colors. A ring around it says that it is on.
     pub dot: Option<[u8; 3]>,
     pub enabled: bool,
-    /// Why it can't be picked, in a word or two. It stands where the keys were, while the pointer or the keyboard is on it.
-    pub why: String,
     pub checked: bool,
     pub visible: bool,
     pub is_separator: bool,
+    /// A quiet line that says what the rows below it are about. Nothing can be done with it.
+    pub is_head: bool,
     pub is_destructive: bool,
     pub palette_only: bool,
     pub submenu: Option<MenuModel>,
@@ -626,15 +635,19 @@ impl MenuItemModel {
         }
     }
 
-    /// It stays at its place and can't be picked, because of `why`.
-    pub fn turn_off(&mut self, why: impl Into<String>) {
-        self.enabled = false;
-        self.why = why.into();
-    }
-
     pub fn separator() -> Self {
         Self {
             is_separator: true,
+            visible: true,
+            ..Self::default()
+        }
+    }
+
+    /// What the rows below it are about.
+    pub fn head(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            is_head: true,
             visible: true,
             ..Self::default()
         }
@@ -652,6 +665,18 @@ impl MenuItemModel {
 
     pub fn is_shown(&self) -> bool {
         self.visible && !self.palette_only
+    }
+
+    /// Whether the pointer and the keyboard stop at it. They do where it is off as well, for the reason that it gives.
+    pub fn is_row(&self) -> bool {
+        !self.is_separator && self.is_shown() && (self.id.is_some() || self.submenu.is_some())
+    }
+
+    /// Turns it off for a reason, a few words without a full stop: "nothing to save".
+    pub fn off_because(&mut self, why: impl Into<String>) -> &mut Self {
+        self.enabled = false;
+        self.why = why.into();
+        self
     }
 
     pub fn can_pick(&self) -> bool {
@@ -723,6 +748,13 @@ impl MenuModel {
             .any(|it| !it.is_separator && it.is_shown())
     }
 
+    /// The letter that picks each row, and none for what is no row. No two have the same.
+    pub fn letters(&self) -> Vec<Option<MenuLetter>> {
+        letters_of(self.items.iter().enumerate().map(|(at, item)| {
+            (self.is_item_shown(at) && item.is_row()).then_some(item.label.as_str())
+        }))
+    }
+
     pub fn add_item(&mut self, item: MenuItemModel) {
         self.items.push(item);
     }
@@ -753,6 +785,106 @@ impl MenuModel {
         walk(self, "", &mut out);
         out
     }
+}
+
+/// What a menu shows of a label: one `&` marks the letter that chooses, two are one that is shown. Answers with where the marked
+/// letter is in the text as well.
+pub(crate) fn shown_label(authored: &str) -> (String, Option<usize>) {
+    crate::localization::with_text(authored, |authored| {
+        let mut shown = String::with_capacity(authored.len());
+        let mut marked = None;
+        let mut letters = authored.chars().peekable();
+        while let Some(letter) = letters.next() {
+            if letter != '&' {
+                shown.push(letter);
+            } else if letters.next_if_eq(&'&').is_some() {
+                shown.push('&');
+            } else if letters.peek().is_some() {
+                marked = marked.or(Some(shown.len()));
+            }
+        }
+        (shown, marked)
+    })
+}
+
+/// The letter that picks a row of a menu or a title of the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuLetter {
+    pub letter: char,
+    /// Where it stands in the text that is shown, in bytes.
+    pub at: usize,
+}
+
+/// A letter for each label. A `&` in a label decides, then the label that comes first has its first letter, then the first
+/// letter of another word, then any other. A label without one that is free has none.
+fn letters_of<'a>(labels: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<MenuLetter>> {
+    let labels: Vec<_> = labels.map(|label| label.map(shown_label)).collect();
+    let mut found: Vec<Option<MenuLetter>> = vec![None; labels.len()];
+    let mut taken = Vec::new();
+    for round in 0..4 {
+        for (label, found) in labels.iter().zip(&mut found) {
+            let (None, Some((text, marked))) = (*found, label) else {
+                continue;
+            };
+            let mut before = ' ';
+            let free = text.char_indices().find_map(|(at, letter)| {
+                let begins = !before.is_alphanumeric();
+                before = letter;
+                let is_asked = match round {
+                    0 => *marked == Some(at),
+                    1 => text[..at].chars().all(|before| !before.is_alphanumeric()),
+                    2 => begins,
+                    _ => true,
+                };
+                let letter = letter.to_ascii_lowercase();
+                let is_free = letter.is_ascii_lowercase() && !taken.contains(&letter);
+                (is_asked && is_free).then_some(MenuLetter { letter, at })
+            });
+            if let Some(free) = free {
+                taken.push(free.letter);
+                *found = Some(free);
+            }
+        }
+    }
+    // A long menu can still have rows without one, though others only have theirs from the middle of a word and could have
+    // another. The first letters only go to another row if it has none otherwise, and what an author marked always stays.
+    let is_marked = |label: &Option<(String, Option<usize>)>| label.as_ref().is_some_and(|(_, marked)| marked.is_some());
+    let begins: Vec<_> = found.iter().zip(&labels).map(|(found, label)| begins_with(label.as_ref(), *found)).collect();
+    for stays in [begins, labels.iter().map(is_marked).collect()] {
+        for row in 0..labels.len() {
+            if found[row].is_none() && labels[row].is_some() {
+                let mut tried = vec![false; labels.len()];
+                make_room(row, &labels, &stays, &mut found, &mut tried);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `found` is the first letter of its row, or the one that its author marked.
+fn begins_with(label: Option<&(String, Option<usize>)>, found: Option<MenuLetter>) -> bool {
+    let (Some((text, marked)), Some(found)) = (label, found) else { return false };
+    *marked == Some(found.at) || text[..found.at].chars().all(|before| !before.is_alphanumeric())
+}
+
+/// Gives `row` a letter that is free, or that of another row which can have another one.
+fn make_room(row: usize, labels: &[Option<(String, Option<usize>)>], stays: &[bool], found: &mut [Option<MenuLetter>], tried: &mut [bool]) -> bool {
+    tried[row] = true;
+    let Some((text, _)) = &labels[row] else { return false };
+    let letters = || text.char_indices().filter(|(_, letter)| letter.is_ascii_alphabetic()).map(|(at, letter)| MenuLetter { letter: letter.to_ascii_lowercase(), at });
+    let holder = |found: &[Option<MenuLetter>], letter: char| found.iter().position(|other| other.is_some_and(|other| other.letter == letter));
+    if let Some(free) = letters().find(|own| holder(found, own.letter).is_none()) {
+        found[row] = Some(free);
+        return true;
+    }
+    for own in letters() {
+        let Some(other) = holder(found, own.letter) else { continue };
+        if !stays[other] && !tried[other] && make_room(other, labels, stays, found, tried) {
+            found[row] = Some(own);
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Clone, Debug)]
@@ -955,15 +1087,10 @@ impl CommandRegistry {
             label: label.into(),
             shortcut: shortcut.to_string(),
             icon: icon.into(),
-            dot: None,
             enabled: true,
-            checked: false,
             visible: true,
-            is_separator: false,
             is_destructive: destructive,
-            palette_only: false,
-            submenu: None,
-            why: String::new(),
+            ..MenuItemModel::default()
         };
         self.group_mut(where_path)?.push(item);
         self.next_id += 1;
@@ -1096,16 +1223,61 @@ impl CommandRegistry {
             }
             menus.push(menu);
         }
-        MenuBarModel { menus }
+        MenuBarModel { menus, fold: None }
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuBarModel {
     pub menus: Vec<MenuModel>,
+    /// How many of the visible menus have a title on the bar. The others are in one more at the end, each as a menu of its own.
+    pub fold: Option<usize>,
 }
 
 impl MenuBarModel {
+    /// The number of the menu that the others are in for which there is no room.
+    pub fn more(&self) -> usize {
+        self.menus.len()
+    }
+
+    /// The menus that have a title on the bar, from the left.
+    pub fn on_bar(&self) -> Vec<usize> {
+        let mut titles = self.visible_menus();
+        if let Some(fold) = self.fold.filter(|fold| *fold < titles.len()) {
+            titles.truncate(fold);
+            titles.push(self.more());
+        }
+        titles
+    }
+
+    /// The menus that have none for want of room.
+    fn folded(&self) -> Vec<usize> {
+        let mut folded = self.visible_menus();
+        folded.drain(..self.fold.unwrap_or(folded.len()).min(folded.len()));
+        folded
+    }
+
+    /// A menu that can be opened from the bar, put together if it is [`more`](Self::more).
+    pub fn menu(&self, index: usize) -> Option<Cow<'_, MenuModel>> {
+        if index != self.more() {
+            let has_rows = |menu: &&MenuModel| menu.is_visible() && menu.items.iter().any(MenuItemModel::is_row);
+            return self.menus.get(index).filter(has_rows).map(Cow::Borrowed);
+        }
+        let mut more = MenuModel::new("");
+        for menu in self.folded() {
+            let menu = &self.menus[menu];
+            more.add_item(MenuItemModel::submenu(menu.title.clone(), menu.clone()));
+        }
+        (!more.items.is_empty()).then_some(Cow::Owned(more))
+    }
+
+    /// The letter that opens each of the visible menus together with Alt, beside its number.
+    pub fn title_letters(&self) -> Vec<(usize, Option<MenuLetter>)> {
+        let visible = self.visible_menus();
+        let letters = letters_of(visible.iter().map(|&menu| Some(self.menus[menu].title.as_str())));
+        visible.into_iter().zip(letters).collect()
+    }
+
     /// A command outside the model is a standalone binding. Within it, a hidden
     /// ancestor or disabled leaf must allow lower-priority bindings to win.
     pub fn can_pick(&self, id: u64) -> bool {
@@ -1319,6 +1491,8 @@ pub struct MenuPanelState {
     pub active_path: Vec<usize>,
     /// Selected item index per level (root + each open submenu level).
     pub keyed: Vec<Option<usize>>,
+    /// The letters that pick a row are underlined, since the keyboard is what the menu is used with. Only then they do.
+    pub shows_letters: bool,
 }
 
 impl MenuPanelState {
@@ -1326,6 +1500,7 @@ impl MenuPanelState {
         Self {
             active_path: Vec::new(),
             keyed: vec![None],
+            shows_letters: false,
         }
     }
 
@@ -1333,6 +1508,7 @@ impl MenuPanelState {
         self.active_path.clear();
         self.keyed.clear();
         self.keyed.push(None);
+        self.shows_letters = false;
     }
 
     fn keyed_at(&self, level: usize) -> Option<usize> {
@@ -1367,12 +1543,21 @@ impl MenuPanelState {
     }
 
     fn stops(menu: &MenuModel, index: usize) -> bool {
-        menu.items.get(index).is_some_and(|it| {
-            menu.is_item_shown(index)
-                && !it.is_separator
-                && it.enabled
-                && (it.id.is_some() || it.submenu.is_some())
-        })
+        menu.items.get(index).is_some_and(MenuItemModel::is_row)
+    }
+
+    /// Where the keyboard begins: the first row that can be used.
+    fn first(menu: &MenuModel) -> Option<usize> {
+        let usable = |at: &usize| Self::stops(menu, *at) && menu.items[*at].enabled;
+        (0..menu.items.len()).find(usable).or_else(|| Self::step(menu, None, 1))
+    }
+
+    /// Opens the menu in `row` of the innermost one that is open, with nothing chosen in it.
+    pub fn enter(&mut self, row: usize) {
+        let level = self.level();
+        self.set_keyed(level, Some(row));
+        self.active_path.push(row);
+        self.keyed.push(None);
     }
 
     fn step(menu: &MenuModel, from: Option<usize>, by: i32) -> Option<usize> {
@@ -1402,14 +1587,15 @@ impl MenuPanelState {
 
     pub fn key_first(&mut self, root: &MenuModel) {
         self.reset();
-        let idx = Self::step(root, None, 1);
-        self.set_keyed(0, idx);
+        self.shows_letters = true;
+        self.set_keyed(0, Self::first(root));
     }
 
     pub fn move_key(&mut self, root: &MenuModel, key: MenuKey) -> MenuKeyResult {
         let level = self.level();
         let menu = self.menu_at_path(root).clone();
         let current = self.keyed_at(level);
+        let had_letters = std::mem::replace(&mut self.shows_letters, true);
 
         match key {
             MenuKey::Down | MenuKey::Up => {
@@ -1433,27 +1619,27 @@ impl MenuPanelState {
                 MenuKeyResult::Handled
             }
             MenuKey::Letter(ch) => {
+                let ch = ch.to_ascii_lowercase();
+                let its = |letter: &Option<MenuLetter>| letter.is_some_and(|its| its.letter == ch);
+                if had_letters {
+                    let Some(row) = menu.letters().iter().position(its) else {
+                        return MenuKeyResult::Handled;
+                    };
+                    self.set_keyed(level, Some(row));
+                    return self.move_key(root, MenuKey::Enter);
+                }
+                // Nobody has seen a letter yet, so one goes to the next row that begins with it.
                 let count = menu.items.len();
-                if count == 0 {
-                    return MenuKeyResult::None;
+                let from = current.map_or(0, |row| row + 1);
+                let begins = |at: &usize| {
+                    let (label, _) = shown_label(&menu.items[*at].label);
+                    Self::stops(&menu, *at)
+                        && label.chars().next().is_some_and(|first| first.to_ascii_lowercase() == ch)
+                };
+                if let Some(row) = (0..count).map(|step| (from + step) % count).find(begins) {
+                    self.set_keyed(level, Some(row));
                 }
-                let start = current.map(|i| i as i32).unwrap_or(-1);
-                for step in 1..=count {
-                    let at = ((start + step as i32).rem_euclid(count as i32)) as usize;
-                    if !Self::stops(&menu, at) {
-                        continue;
-                    }
-                    let label = menu.items[at].label.trim_start_matches('&');
-                    if let Some(first) = label.chars().next() {
-                        if first.to_ascii_lowercase() == ch.to_ascii_lowercase() {
-                            self.active_path.truncate(level);
-                            self.keyed.truncate(level + 1);
-                            self.set_keyed(level, Some(at));
-                            return MenuKeyResult::Handled;
-                        }
-                    }
-                }
-                MenuKeyResult::None
+                MenuKeyResult::Handled
             }
             MenuKey::Right | MenuKey::Enter => {
                 let Some(idx) = current else {
@@ -1469,12 +1655,8 @@ impl MenuPanelState {
                 if item.enabled {
                     if let Some(sub) = &item.submenu {
                         // Open submenu and select its first item.
-                        self.active_path.truncate(level);
-                        self.active_path.push(idx);
-                        self.keyed.truncate(level + 1);
-                        self.keyed.push(None);
-                        let first = Self::step(sub, None, 1);
-                        self.set_keyed(level + 1, first);
+                        self.enter(idx);
+                        self.set_keyed(level + 1, Self::first(sub));
                         return MenuKeyResult::Handled;
                     }
                 }
@@ -1528,6 +1710,8 @@ pub struct MenuBarController {
     pub model: MenuBarModel,
     pub state: MenuBarState,
     pub panel: MenuPanelState,
+    /// The menu that was opened last, whether with the keyboard, and how it looked then.
+    opened: Option<(usize, bool, MenuPanelState)>,
 }
 
 impl MenuBarController {
@@ -1536,25 +1720,68 @@ impl MenuBarController {
             model,
             state: MenuBarState::default(),
             panel: MenuPanelState::root(),
+            opened: None,
         }
     }
 
+    /// Other menus, or the same ones with what they say now. A menu that is open stays open. An application can so wait with what its
+    /// rows depend on until one is opened: while nothing happened in it yet, it opens again with the new rows.
     pub fn set_model(&mut self, model: MenuBarModel) {
         self.model = model;
-        if let Some(open) = self.state.open {
-            if open >= self.model.menus.len() || !self.model.menus[open].is_visible() {
-                self.state.close();
-                self.panel.reset();
+        if let Some((index, by_keys, panel)) = self.opened.take()
+            && self.state.is_open()
+            && self.panel == panel
+        {
+            let is_there = if by_keys { self.open_with_keys(index) } else { self.open(index) };
+            if !is_there {
+                self.close();
             }
+            return;
+        }
+        let Some(open) = self.state.open else {
+            return;
+        };
+        let Some(menu) = self.model.menu(open) else {
+            self.close();
+            return;
+        };
+        // What was open inside of it may have gone.
+        let mut inner = &*menu;
+        let mut depth = 0;
+        while let Some(next) = self.panel.active_path.get(depth) {
+            match inner.items.get(*next).and_then(|item| item.submenu.as_ref()) {
+                Some(menu) => inner = menu,
+                None => break,
+            }
+            depth += 1;
+        }
+        self.panel.active_path.truncate(depth);
+        self.panel.keyed.truncate(depth + 1);
+    }
+
+    /// Says how many menus there is room for. One that is open closes if that changes, since its title moves.
+    pub fn set_fold(&mut self, fold: Option<usize>) {
+        if self.model.fold != fold {
+            self.model.fold = fold;
+            self.close();
         }
     }
 
+    /// Opens a menu. One without a title comes up inside the menu that it is in.
     pub fn open(&mut self, index: usize) -> bool {
-        if index >= self.model.menus.len() || !self.model.menus[index].is_visible() {
+        if index != self.model.more() && !self.model.menus.get(index).is_some_and(MenuModel::is_visible) {
             return false;
         }
-        self.state.open(index);
         self.panel.reset();
+        if let Some(row) = self.model.folded().iter().position(|menu| *menu == index) {
+            self.state.open(self.model.more());
+            self.panel.enter(row);
+        } else if self.model.menu(index).is_some() {
+            self.state.open(index);
+        } else {
+            return false;
+        }
+        self.opened = Some((index, false, self.panel.clone()));
         true
     }
 
@@ -1562,9 +1789,17 @@ impl MenuBarController {
         if !self.open(index) {
             return false;
         }
-        if let Some(menu) = self.model.menus.get(index) {
-            self.panel.key_first(menu);
+        let level = self.panel.level();
+        if level == 0 {
+            if let Some(menu) = self.model.menu(index) {
+                self.panel.key_first(&menu);
+            }
+        } else {
+            self.panel.shows_letters = true;
+            let first = MenuPanelState::first(&self.model.menus[index]);
+            self.panel.set_keyed(level, first);
         }
+        self.opened = Some((index, true, self.panel.clone()));
         true
     }
 
@@ -1574,7 +1809,7 @@ impl MenuBarController {
     }
 
     pub fn arm(&mut self) -> bool {
-        let Some(first) = self.model.menus.iter().position(|m| m.is_visible()) else {
+        let Some(first) = self.model.on_bar().first().copied() else {
             return false;
         };
         self.state.arm(first);
@@ -1582,66 +1817,19 @@ impl MenuBarController {
         true
     }
 
-    fn next_visible(&self, from: Option<usize>, dir: i32) -> Option<usize> {
-        let count = self.model.menus.len();
-        if count == 0 {
-            return None;
-        }
-        let start = match from {
-            Some(i) => i as i32,
-            None => {
-                if dir > 0 {
-                    -1
-                } else {
-                    count as i32
-                }
-            }
-        };
-        for step in 1..=count {
-            let at = ((start + dir * step as i32).rem_euclid(count as i32)) as usize;
-            if self.model.menus[at].is_visible() {
-                return Some(at);
-            }
-        }
-        None
+    /// The title at the right or the left of one, round the bar.
+    fn beside(&self, index: usize, dir: i32) -> Option<usize> {
+        let titles = self.model.on_bar();
+        let count = titles.len() as i32;
+        let at = titles.iter().position(|title| *title == index)? as i32;
+        titles.get((at + dir).rem_euclid(count) as usize).copied()
     }
 
-    pub fn mnemonic_of(title: &str) -> Option<char> {
-        let mut letters = title.chars().peekable();
-        while let Some(c) = letters.next() {
-            // Two are one that is shown.
-            if c == '&'
-                && letters.next_if_eq(&'&').is_none()
-                && let Some(marked) = letters.peek()
-            {
-                return Some(marked.to_ascii_lowercase());
-            }
-        }
-        title
-            .chars()
-            .find(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-    }
-
-    pub fn menu_for_mnemonic(&self, letter: char) -> Option<usize> {
+    /// The menu that a letter opens together with Alt.
+    pub fn menu_for_letter(&self, letter: char) -> Option<usize> {
         let letter = letter.to_ascii_lowercase();
-        let from = self.state.open;
-        let count = self.model.menus.len();
-        if count == 0 {
-            return None;
-        }
-        for step in 1..=count {
-            let base = from.map(|i| i as i32).unwrap_or(-1);
-            let at = ((base + step as i32).rem_euclid(count as i32)) as usize;
-            let menu = &self.model.menus[at];
-            if !menu.is_visible() {
-                continue;
-            }
-            if Self::mnemonic_of(&menu.title) == Some(letter) {
-                return Some(at);
-            }
-        }
-        None
+        let mut letters = self.model.title_letters().into_iter();
+        letters.find_map(|(menu, its)| (its?.letter == letter).then_some(menu))
     }
 
     /// Handle a menu-bar key while popup is active/armed. Returns picked command id if any.
@@ -1653,7 +1841,7 @@ impl MenuBarController {
             match key {
                 MenuKey::Left | MenuKey::Right => {
                     let dir = if matches!(key, MenuKey::Right) { 1 } else { -1 };
-                    if let Some(next) = self.next_visible(Some(self.state.hot), dir) {
+                    if let Some(next) = self.beside(self.state.hot, dir) {
                         self.state.hot = next;
                     }
                     (MenuKeyResult::Handled, None)
@@ -1664,7 +1852,7 @@ impl MenuBarController {
                     (MenuKeyResult::Handled, None)
                 }
                 MenuKey::Letter(ch) => {
-                    if let Some(index) = self.menu_for_mnemonic(ch) {
+                    if let Some(index) = self.menu_for_letter(ch) {
                         let _ = self.open_with_keys(index);
                         (MenuKeyResult::Handled, None)
                     } else {
@@ -1679,7 +1867,7 @@ impl MenuBarController {
             }
         } else {
             let open = self.state.open.unwrap_or(0);
-            let Some(menu) = self.model.menus.get(open).cloned() else {
+            let Some(menu) = self.model.menu(open).map(Cow::into_owned) else {
                 self.close();
                 return (MenuKeyResult::Close, None);
             };
@@ -1699,7 +1887,7 @@ impl MenuBarController {
                     } else {
                         -1
                     };
-                    if let Some(next) = self.next_visible(Some(open), dir) {
+                    if let Some(next) = self.beside(open, dir) {
                         let _ = self.open_with_keys(next);
                     }
                     (MenuKeyResult::Handled, None)
@@ -1985,6 +2173,18 @@ pub fn rank_match(text: &str, typed: &str) -> Option<i32> {
         return Some(5);
     }
     None
+}
+
+/// Whether a word of `text` begins with `typed`.
+fn begins_a_word(text: &str, typed: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = find_ignore_ascii_case(text, typed, from) {
+        if is_word_start(text, at) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
 }
 
 /// Whether somebody typed all of a row, which then comes before the longer ones that only begin with it.
@@ -2312,15 +2512,29 @@ impl RecentList {
 }
 
 /// Which of the `items` fit to what is `typed`, the best first. While nothing is typed those that were used last are the first, and
-/// all others keep their order. The heads of groups are there only then.
+/// all others keep their order. The heads of groups are there only then. A row is found by its name first, and after those by the
+/// beginnings of words behind it and of its group.
 #[must_use]
 pub fn rank_choices(items: &[Choice], typed: &str, recent: &[String]) -> Vec<usize> {
+    const BESIDE: i32 = 4;
     /// Scattered letters. They count only where nothing fits better.
     const LOOSE: i32 = 5;
     let typed = typed.trim();
     let used = |choice: &Choice| {
         let place = recent.iter().position(|id| *id == choice.id);
         place.unwrap_or(usize::MAX)
+    };
+    let mut group = "";
+    let mut groups = Vec::with_capacity(items.len());
+    for choice in items {
+        if choice.header {
+            group = &choice.text;
+        }
+        groups.push(group);
+    }
+    let is_beside = |words: &str, at: usize| {
+        let places = [words, &items[at].detail, groups[at]];
+        typed.split_whitespace().all(|word| places.iter().any(|text| begins_a_word(text, word)))
     };
     let (pinned, others): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&at| items[at].pinned);
     let mut found: Vec<_> = others
@@ -2330,8 +2544,14 @@ pub fn rank_choices(items: &[Choice], typed: &str, recent: &[String]) -> Vec<usi
             if typed.is_empty() {
                 return Some((false, 0, false, used(choice), at));
             }
+            if choice.header {
+                return None;
+            }
             let words = choice.display_text();
-            let rank = rank_match(&words, typed).filter(|_| !choice.header)?;
+            let rank = match rank_match(&words, typed) {
+                None | Some(LOOSE..) if is_beside(&words, at) => BESIDE,
+                rank => rank?,
+            };
             Some((choice.demoted, rank, !is_exact_match(&words, typed), used(choice), at))
         })
         .collect();
@@ -2529,7 +2749,7 @@ mod tests {
         recent.add_item(MenuItemModel {
             id: Some(12),
             label: "Two".into(),
-            enabled: false, // disabled action should be skipped by keyboard selection
+            enabled: false,
             visible: true,
             ..MenuItemModel::default()
         });
@@ -2572,7 +2792,11 @@ mod tests {
         assert_eq!(res, MenuKeyResult::Handled);
         let (res, _) = ctl.on_key(MenuKey::Right); // open submenu
         assert_eq!(res, MenuKeyResult::Handled);
-        // Down should skip disabled "Two" and land on "Three".
+        // Down goes to "Two" as well, whose reason can be read there, but Enter does nothing with it.
+        let (res, _) = ctl.on_key(MenuKey::Down);
+        assert_eq!(res, MenuKeyResult::Handled);
+        let (res, picked) = ctl.on_key(MenuKey::Enter);
+        assert!(picked.is_none() && ctl.state.is_open(), "{res:?}");
         let (res, _) = ctl.on_key(MenuKey::Down);
         assert_eq!(res, MenuKeyResult::Handled);
         let picked = ctl.panel.keyed_command(&ctl.model.menus[0]);
@@ -2626,6 +2850,28 @@ mod tests {
         assert_eq!(rank_choices(&rows, "sa", &recent), [3, 2, 1], "both begin with it");
         assert_eq!(rank_choices(&rows, "save", &recent), [2, 3, 1], "all of the name was typed");
         assert_eq!(rank_choices(&rows, "nothing of it", &recent), [1]);
+    }
+
+    #[test]
+    fn a_row_is_found_by_what_stands_beside_its_name() {
+        let head = |text: &str| Choice { header: true, ..Choice::new("", text) };
+        let row = |text: &str, detail: &str| Choice { detail: detail.to_owned(), ..Choice::new("", text) };
+        let rows = [
+            head("Build"),
+            row("all", "default  cargo check"),
+            row("docs", "cargo doc  in tools"),
+            head("Test"),
+            row("quick", "cargo test --lib"),
+            row("cards", "go test ./..."),
+        ];
+        assert_eq!(rank_choices(&rows, "cargo", &[]), [1, 2, 4], "the command");
+        assert_eq!(rank_choices(&rows, "build", &[]), [1, 2], "the group");
+        assert_eq!(rank_choices(&rows, "test cargo", &[]), [4], "both, each in its place");
+        assert_eq!(rank_choices(&rows, "ca", &[]), [5, 1, 2, 4], "one with such a name comes first");
+        assert_eq!(rank_choices(&rows, "argo", &[]), [0; 0], "the middle of a word is in too many");
+        let odd = [row("Zug", "\u{e9}\u{e9} \u{1f682} fahrt")];
+        assert_eq!(rank_choices(&odd, "fahrt", &[]), [0]);
+        assert_eq!(rank_choices(&odd, "\u{e9}", &[]), [0]);
     }
 
     #[test]

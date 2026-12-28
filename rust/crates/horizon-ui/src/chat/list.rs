@@ -12,7 +12,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use super::{host, said_by};
 use crate::accessibility::{AccessNode, Role};
 use crate::controls::{TextBox, Tool, Toolbar};
-use crate::lists::{LineList, LinePart, LineSign, LineTool, ListLine};
+use crate::lists::{LineList, LinePart, LineSign, LineTool, ListLine, Taken};
 use crate::look::{Icon, height, icon, parts, space};
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
@@ -158,7 +158,15 @@ pub struct ChatList {
     /// The chats whose line for those below them the person opened or folded.
     folds: HashMap<u64, bool>,
     list: LineList,
+    /// The lines as they were made, in which none is lit.
+    lines: Vec<ListLine>,
     entries: Vec<Entry>,
+    /// The chats that are chosen together, as long as they are more than one.
+    many: HashSet<u64>,
+    /// Where the chats begin that Shift takes.
+    many_from: Option<u64>,
+    /// The lines that are lit in the list.
+    lit: Vec<usize>,
     tools: Toolbar,
     search: Option<TextBox>,
     at: Spot,
@@ -178,12 +186,14 @@ impl ChatList {
     #[must_use]
     pub fn new() -> Self {
         let words = ChatWords::default();
+        let mut rows = LineList::new(&words.empty).with_heads_apart().with_wide_grounds().with_step(icon::ARROW);
+        rows.set_several(true);
         let mut list = Self {
-            list: LineList::new(&words.empty)
-                .with_heads_apart()
-                .with_wide_grounds()
-                .with_many()
-                .with_step(icon::ARROW),
+            list: rows,
+            lines: Vec::new(),
+            many: HashSet::new(),
+            many_from: None,
+            lit: Vec::new(),
             words,
             groups: Vec::new(),
             rows: Vec::new(),
@@ -251,8 +261,66 @@ impl ChatList {
     /// The chats that are chosen in the list, the ones a menu of the keyboard is for.
     #[must_use]
     pub fn chosen(&self) -> Vec<u64> {
-        let chosen = self.list.all_chosen();
-        chosen.into_iter().filter_map(|at| self.chat_at(at)).collect()
+        if self.many.is_empty() {
+            return self.list.chosen().and_then(|at| self.chat_at(at)).into_iter().collect();
+        }
+        let chats = (0..self.entries.len()).filter_map(|at| self.chat_at(at));
+        chats.filter(|id| self.many.contains(id)).collect()
+    }
+
+    /// Takes a chat along with the ones that are chosen, or leaves it out.
+    fn take_along(&mut self, id: u64) {
+        if self.many.is_empty() {
+            self.many.extend(self.many_from.or(self.shown));
+        }
+        if !self.many.remove(&id) {
+            self.many.insert(id);
+        }
+        self.many_from = Some(id);
+        if self.many.len() < 2 {
+            // The one that is left is chosen by itself.
+            let last = self.many.drain().next().map(Entry::Chat);
+            self.list.mark(self.entries.iter().position(|entry| Some(*entry) == last));
+        }
+    }
+
+    /// Chooses all chats from where Shift was first held to a line.
+    fn take_up_to(&mut self, to: usize) {
+        let from = self.many_from.or(self.shown).map(Entry::Chat);
+        let from = self.entries.iter().position(|entry| Some(*entry) == from).unwrap_or(to);
+        self.many = (from.min(to)..=from.max(to)).filter_map(|at| self.chat_at(at)).collect();
+        if self.many.len() < 2 {
+            self.many.clear();
+        }
+    }
+
+    /// Only one chat is chosen again. `false` if it was only one.
+    fn leave_many(&mut self) -> bool {
+        self.many_from = None;
+        !std::mem::take(&mut self.many).is_empty()
+    }
+
+    /// Lights the lines of what is chosen, if they aren't.
+    fn light(&mut self) {
+        let lit: Vec<usize> = if self.many.is_empty() {
+            self.list.chosen().into_iter().collect()
+        } else {
+            (0..self.entries.len()).filter(|at| self.chat_at(*at).is_some_and(|id| self.many.contains(&id))).collect()
+        };
+        if lit != self.lit {
+            self.show_lit(lit, Some);
+        }
+    }
+
+    fn show_lit(&mut self, lit: Vec<usize>, now: impl FnMut(usize) -> Option<usize>) {
+        let mut lines = self.lines.clone();
+        for at in &lit {
+            if let Some(line) = lines.get_mut(*at) {
+                line.is_selected = true;
+            }
+        }
+        self.lit = lit;
+        self.list.change_lines(lines, now);
     }
 
     /// The lines as they stand in the list, for what is drawn or opened beside them.
@@ -403,7 +471,7 @@ impl ChatList {
             entries.push(Entry::Group(group));
             lines.push(ListLine {
                 name: about.name.clone(),
-                tone: about.tone,
+                tone: Some(about.tone).filter(|tone| *tone != Tone::Neutral),
                 says: vec![(many.to_string(), Tone::Neutral)],
                 opens: Some(is_open),
                 is_head: true,
@@ -419,10 +487,16 @@ impl ChatList {
         let before = std::mem::replace(&mut self.entries, entries);
         let now: HashMap<Entry, usize> = self.entries.iter().enumerate().map(|(at, entry)| (*entry, at)).collect();
         self.list.set_empty(if self.is_search { &self.words.not_found } else { &self.words.empty });
-        self.list.change_lines(lines, |at| before.get(at).and_then(|entry| now.get(entry)).copied());
+        self.many.retain(|id| now.contains_key(&Entry::Chat(*id)));
+        if self.many.len() < 2 {
+            self.many.clear();
+        }
+        self.lines = lines;
+        self.show_lit(Vec::new(), |at| before.get(at).and_then(|entry| now.get(entry)).copied());
         if self.at != Spot::List || self.list.chosen().is_none() {
             self.mark_shown();
         }
+        self.light();
     }
 
     fn lay_row(
@@ -439,7 +513,7 @@ impl ChatList {
             sign: Some(LineSign::Dot(tone, is_filled)),
             name: row.name.clone(),
             says: vec![(row.when.clone(), Tone::Neutral)],
-            below: Some(row.says.clone()),
+            second: Some(row.says.clone()),
             high: Some(ROW[usize::from(depth > 0)]),
             depth: depth * 2,
             is_inner: depth > 0,
@@ -476,14 +550,16 @@ impl ChatList {
     }
 
     fn mark_shown(&mut self) {
-        if self.list.all_chosen().len() < 2 {
+        if self.many.is_empty() {
             self.list.mark(self.line_of_shown());
         }
     }
 
     /// The chat that is shown now is chosen and comes into view.
     fn show_shown(&mut self) {
+        self.leave_many();
         self.list.choose(self.line_of_shown());
+        self.light();
     }
 
     fn places(&self, bounds: Rect) -> Places {
@@ -552,7 +628,19 @@ impl ChatList {
                 let wanted = self.search.as_ref().map(|field| field.text().to_owned());
                 self.events.extend(wanted.map(ChatListEvent::Search));
             }
-            (Spot::List, Action::Selected(at)) => self.events.extend(self.chat_at(*at).map(ChatListEvent::Open)),
+            (Spot::List, Action::Selected(at)) => match (self.list.taken(), self.chat_at(*at)) {
+                (Taken::Also, chat) => {
+                    if let Some(id) = chat {
+                        self.take_along(id);
+                    }
+                }
+                (Taken::UpTo, _) => self.take_up_to(*at),
+                (_, chat) => {
+                    self.leave_many();
+                    self.many_from = chat;
+                    self.events.extend(chat.map(ChatListEvent::Open));
+                }
+            },
             (Spot::List, Action::Command(at)) => self.turn(*at as usize),
             (Spot::List, Action::Submitted(name)) => {
                 let name = name.trim();
@@ -590,6 +678,7 @@ impl ChatList {
         };
         let mut chosen = self.chosen();
         if !chosen.contains(&id) {
+            self.leave_many();
             self.list.mark(Some(line));
             chosen = vec![id];
         }
@@ -619,6 +708,7 @@ impl ChatList {
         let chosen = self.list.chosen().and_then(|at| Some((at, self.chat_at(at)?)));
         let asks_for_menu = key == Key::Menu || (key == Key::F10 && event.modifiers.shift);
         match (key, chosen) {
+            (Key::Escape, _) if self.leave_many() => {}
             _ if asks_for_menu => {
                 let Some(at) = self.list.chosen() else { return false };
                 let line = self.list.place(self.places(ctx.bounds).list, at);
@@ -646,11 +736,25 @@ impl ChatList {
                     self.list.choose(line);
                 }
             }
-            (Key::Escape, _) if self.is_searching() && self.list.all_chosen().len() < 2 => self.end_search(),
+            (Key::Escape, _) if self.is_searching() => self.end_search(),
+            (Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown, _) => return self.go(ctx, event),
             _ => return self.send(Spot::List, ctx, event),
         }
         self.tell(ctx);
         true
+    }
+
+    /// Goes to another line with a key. With Shift all chats up to there are chosen, without it only that one.
+    fn go(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let chat = |list: &Self| list.list.chosen().and_then(|at| list.chat_at(at));
+        if event.modifiers.shift {
+            self.many_from = self.many_from.or_else(|| chat(self));
+            return self.send(Spot::List, ctx, event);
+        }
+        self.leave_many();
+        let is_taken = self.send(Spot::List, ctx, event);
+        self.many_from = chat(self);
+        is_taken
     }
 
     fn pressed(&mut self, ctx: &mut EventCtx, event: &Event, point: Vec2, button: MouseButton) {
@@ -771,6 +875,7 @@ impl Widget for ChatList {
         if !self.list.is_editing() {
             self.renames = None;
         }
+        self.light();
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -818,6 +923,7 @@ impl Widget for ChatList {
             }
             _ => {}
         }
+        self.light();
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {

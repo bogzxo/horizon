@@ -32,6 +32,17 @@ pub trait LineSource {
         self.line(at).height(usual)
     }
 
+    /// Whether these are the lines of a text, which stand as close to each other as in an editor.
+    fn is_text(&self) -> bool {
+        false
+    }
+
+    /// Which line it is, whatever stands above it by then. A list that gets other lines leaves the one that is read where it is,
+    /// if its source knows that.
+    fn id(&self, _at: usize) -> Option<u64> {
+        None
+    }
+
     /// The line that the one at `at` belongs to, where the left arrow key goes.
     fn parent(&self, at: usize) -> Option<usize> {
         let depth = self.line(at).depth;
@@ -56,8 +67,7 @@ impl LineSource for Vec<ListLine> {
     }
 
     fn is_even(&self) -> bool {
-        self.iter()
-            .all(|line| line.high.is_none() && line.below.is_none())
+        self.iter().all(|line| line.high.is_none() && line.second.is_none())
     }
 
     fn height(&self, at: usize, usual: f32) -> f32 {

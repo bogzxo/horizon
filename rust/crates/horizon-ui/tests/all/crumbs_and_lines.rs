@@ -1,12 +1,14 @@
 //! The way to where one is, and a list of single lines.
 
+use std::rc::Rc;
+
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Breadcrumbs;
-use horizon_ui::lists::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
+use horizon_ui::lists::{LineGraph, LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
 use horizon_ui::look::{Family, Icon, Ink, files};
 use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Ui, Widget, WidgetId};
@@ -496,28 +498,33 @@ fn home_and_end_go_to_the_ends_of_a_list() {
     assert_eq!(shown.key(Key::Enter), [Action::Selected(0)]);
 }
 
-/// The name begins where it does with an icon of any other kind, and further in where something is drawn before it.
+/// The name begins where it does with an icon of any other kind, and further in where a graph is beside it.
 #[test]
-fn a_line_can_have_the_sign_of_a_file_and_room_before_it() {
+fn a_line_can_have_the_sign_of_a_file_and_a_graph_before_it() {
     let kind = files::kind_of(std::path::Path::new("Gate.hor")).0;
-    let line = |sign, inset| ListLine {
+    let line = |sign, lanes: Option<usize>| ListLine {
         name: "Gate.hor".into(),
         sign: Some(sign),
-        inset,
+        graph: lanes.map(|lanes| {
+            Rc::new(LineGraph {
+                lanes,
+                ..LineGraph::default()
+            })
+        }),
         value: Some(LineValue::new("a value that is much too long for its line")),
         ..ListLine::default()
     };
     let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
-    let is_cut_at = |sign, inset| {
+    let is_cut_at = |sign, lanes| {
         let mut list = LineList::new("");
-        list.set_lines(vec![line(sign, inset)]);
+        list.set_lines(vec![line(sign, lanes)]);
         assert_eq!(list.in_sight(bounds).count(), 1);
         list.tooltip_at(bounds, Vec2::new(100.0, 10.0)).is_some()
     };
-    assert!(is_cut_at(LineSign::File(kind), 0.0));
+    assert!(is_cut_at(LineSign::File(kind), None));
     assert!(is_cut_at(
         LineSign::Icon(Icon::FILE, Ink::Tone(Tone::Neutral)),
-        40.0
+        Some(3)
     ));
 }
 
@@ -525,7 +532,7 @@ fn a_line_can_have_the_sign_of_a_file_and_room_before_it() {
 fn chats() -> Vec<ListLine> {
     let two_rows = |name: &str, depth: usize| ListLine {
         name: name.to_owned(),
-        below: Some("reads Gate.hor".to_owned()),
+        second: Some("reads Gate.hor".to_owned()),
         says: vec![("4 min".to_owned(), Tone::Neutral)],
         sign: Some(LineSign::Dot(Tone::Info, true)),
         depth,
@@ -552,7 +559,6 @@ fn chats() -> Vec<ListLine> {
 
 fn chat_list() -> LineList {
     let mut list = LineList::new("No chat yet")
-        .with_many()
         .with_wide_grounds()
         .with_step(12.0);
     list.set_lines(chats());
@@ -603,45 +609,6 @@ fn a_line_that_stands_for_others_opens_wherever_it_is_pressed() {
 }
 
 #[test]
-fn several_lines_are_chosen_with_control_and_shift() {
-    let mut shown = Shown::new(chat_list(), 300.0, 400.0);
-    let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
-    let places = {
-        let list: &LineList = shown.ui.get(shown.id).unwrap();
-        [0, 1, 2, 3, 4].map(|at| list.place(bounds, at).center())
-    };
-    let all = |shown: &Shown| shown.ui.get::<LineList>(shown.id).unwrap().all_chosen();
-    shown.press(places[2]);
-    assert_eq!(all(&shown), [2]);
-
-    let is_mac = cfg!(target_os = "macos");
-    let primary = Modifiers { control: !is_mac, super_key: is_mac, ..Modifiers::default() };
-    shown.after(0.1, InputEvent::Modifiers(primary));
-    assert_eq!(shown.press(places[4]), [], "nothing else opens");
-    assert_eq!(all(&shown), [2, 4]);
-    shown.press(places[1]);
-    assert_eq!(all(&shown), [2, 4], "a line for others isn't one to choose");
-    shown.press(places[4]);
-    assert_eq!(all(&shown), [2]);
-    shown.after(0.1, InputEvent::Modifiers(Modifiers::default()));
-
-    shown.press(places[0]);
-    let shift = Modifiers { shift: true, ..Modifiers::default() };
-    shown.after(0.1, InputEvent::Modifiers(shift));
-    shown.press(places[3]);
-    assert_eq!(all(&shown), [0, 2, 3]);
-    shown.after(0.1, InputEvent::Modifiers(Modifiers::default()));
-
-    // What was chosen goes along when the lines change.
-    let list: &mut LineList = shown.ui.get_mut(shown.id).unwrap();
-    list.change_lines(chats().split_off(1), |at| at.checked_sub(1));
-    assert_eq!(list.all_chosen(), [1, 2]);
-    shown.ui.set_focus(Some(shown.id));
-    shown.key(Key::Escape);
-    assert!(all(&shown).len() < 2);
-}
-
-#[test]
 fn a_second_row_that_is_cut_is_in_the_tooltip() {
     let mut list = chat_list();
     let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
@@ -649,7 +616,7 @@ fn a_second_row_that_is_cut_is_in_the_tooltip() {
     assert_eq!(list.tooltip_at(bounds, first), None);
     let mut lines = chats();
     let long = "changes the script of the gate and of the bridge behind it, step 3 of 14";
-    lines[0].below = Some(long.to_owned());
+    lines[0].second = Some(long.to_owned());
     list.set_lines(lines);
     assert_eq!(list.tooltip_at(bounds, first), Some(format!("The gate\n{long}")));
 }

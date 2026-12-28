@@ -41,6 +41,7 @@ pub mod dialogs;
 pub mod display;
 pub mod dock_widget;
 pub mod editor;
+pub mod floating_card;
 pub mod floating_window;
 pub mod layout_script;
 pub mod lists;
@@ -51,13 +52,16 @@ pub mod menus;
 pub mod motion;
 pub mod palette;
 pub mod panels;
+#[cfg(feature = "tool-controls")]
+pub mod terminal_tabs;
 pub mod terminal_widget;
 pub mod tree_widget;
+#[cfg(feature = "tool-controls")]
+pub mod workbench;
 
 pub mod containers;
 pub mod design;
 pub mod diagnostics;
-pub mod diff_view;
 pub mod editor_services;
 pub mod file_browser;
 mod empty_state;
@@ -65,28 +69,41 @@ pub mod forms;
 pub mod fuzzy;
 pub mod keyboard;
 pub mod multibuffer;
+pub mod new_project;
 pub mod notices;
 pub mod pickers;
 pub mod platform;
 pub mod prelude;
+pub mod publish;
 pub mod recalled;
 pub mod rich_text;
 pub mod settings;
 pub mod shortcuts;
 pub mod skin;
 pub mod snippets;
+pub mod steps_card;
 pub mod time_graph;
 pub mod tooling;
 #[cfg(feature = "tool-controls")]
+pub mod details;
+#[cfg(feature = "tool-controls")]
+pub mod compare;
+#[cfg(feature = "tool-controls")]
+pub mod merge;
+#[cfg(feature = "tool-controls")]
+pub mod over_code;
+#[cfg(feature = "tool-controls")]
+pub mod value_tip;
+#[cfg(feature = "tool-controls")]
 pub mod view;
+#[cfg(feature = "tool-controls")]
+pub mod view_axes;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};
+pub use floating_card::FloatingCard;
 pub use floating_window::{FloatingWindow, FooterButton, WindowSize, WindowStack};
 pub use look::Variant;
-pub use diff_view::{
-    DiffHunkView, DiffLine, DiffLineKind, DiffMode, DiffSpan, SideBySideRow, paint_diff_rows,
-};
 pub use editor::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use motion::{
     MotionTokens, Presence, ScrollEase, SmoothScroll, cubic_bezier, ease_enter, ease_exit,
@@ -94,6 +111,7 @@ pub use motion::{
 };
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
 pub use empty_state::EmptyState;
+pub use steps_card::{Step, StepsCard};
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
 pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};
 pub use theme::{Elevation, QuietChrome, Theme};

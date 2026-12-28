@@ -102,6 +102,8 @@ pub mod width {
     pub const NUMBER: f32 = 96.0;
     /// A few sentences, so that no line of them is too long to read.
     pub const WORDS: f32 = 320.0;
+    /// A card with a preview of what is written beside it, where there is room.
+    pub const PREVIEW: f32 = 440.0;
     /// The list of everything that can be done or found.
     pub const PALETTE: f32 = 576.0;
 }

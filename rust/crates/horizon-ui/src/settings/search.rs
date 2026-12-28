@@ -25,12 +25,8 @@ const IN_SECTION: i32 = 5;
 const SQUASHED_TITLE: i32 = 50;
 const SQUASHED_KEY: i32 = 35;
 const SQUASHED_KEYWORDS: i32 = 25;
-// A name that's the whole of what was typed, for every word of it. A key or a keyword that's the whole of it run
-// together comes next, "word wrap" is wrap_code's wordwrap
-const WHOLE_TITLE: i32 = 100;
-const WHOLE_KEY: i32 = 90;
 /// What a row of the part the page is for has over the rest.
-pub const HOME: i32 = 50;
+const HOME: i32 = 10;
 
 /// What a typed search means.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,36 +221,25 @@ pub fn score_word(setting: &UiSetting, word: &str) -> i32 {
     }
 }
 
-/// How well every word typed goes with a setting, the words' scores together and more for a name that's all of them.
-pub fn score(setting: &UiSetting, words: &[String]) -> i32 {
-    let mut score: i32 = words.iter().map(|word| score_word(setting, word)).sum();
+/// Where every word typed is at least: 2 in what the setting is called, 1 in another word for it or one of its choices, and 0
+/// in what explains it.
+fn tier(setting: &UiSetting, words: &[String]) -> i32 {
     let whole = compact(&words.concat());
-    if words.is_empty() || whole.is_empty() {
-        return score;
+    if !whole.is_empty() && compact(&setting.title).contains(&whole) {
+        return 2;
     }
-    let count = words.len() as i32;
-    if compact(&setting.title) == whole {
-        score = score.max(WHOLE_TITLE * count);
-    } else if words.len() > 1
-        && (compact(&setting.key) == whole
-            || setting
-                .keywords
-                .split(' ')
-                .filter(|k| !k.is_empty())
-                .any(|keyword| compact(keyword) == whole))
-    {
-        score = score.max(WHOLE_KEY * count);
-    }
-    score
+    let of = |word: &String| match score_word(setting, word) {
+        SQUASHED_TITLE.. => 2,
+        IN_CHOICE.. => 1,
+        _ => 0,
+    };
+    words.iter().map(of).min().unwrap_or(0)
 }
 
-/// A row's score on a page, a row of the part it's for a little over the rest.
-pub fn row_score(setting: &UiSetting, words: &[String], home: Option<&str>, general: &str) -> i32 {
-    score(setting, words)
-        + match home {
-            Some(home) if part_of(&setting.group, general) == home => HOME,
-            _ => 0,
-        }
+/// A row's rank on a page by where the words are, a row of the part it's for before the rest.
+pub fn row_rank(setting: &UiSetting, words: &[String], home: Option<&str>, general: &str) -> i32 {
+    let is_home = home.is_some_and(|home| part_of(&setting.group, general) == home);
+    tier(setting, words) + if is_home { HOME } else { 0 }
 }
 
 // The keyword a word is in, the one it runs together when it's none of them alone, the word itself when it spans a few
@@ -290,18 +275,17 @@ pub fn found_by(setting: &UiSetting, words: &[String]) -> Option<String> {
     (!found.is_empty()).then(|| found.join(", "))
 }
 
-/// One setting the search leaves, with its score.
+/// One setting the search leaves, with its rank.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ranked {
     /// The index into the settings it was given.
     pub index: usize,
-    pub score: i32,
+    pub rank: i32,
 }
 
-/// The sections best first and the rows inside each by their own score, equal ones keeping the order they were made
-/// in. A section goes by its best row. `rows` is every setting that is showing with its section and score, in the
-/// order they were made in; `sections` is the sections in that order. With no words typed it's the order they were made
-/// in again.
+/// The sections in the order of the column down the left, those with a setting that is called so before those that only explain
+/// something with the word, and the same for the rows inside each. `rows` is every setting that is showing with its section and
+/// its rank, in the order they were made in; `sections` is the sections in that order.
 pub fn rank(
     sections: &[String],
     rows: &[(usize, &str, i32)],
@@ -328,9 +312,9 @@ pub fn rank(
         if searching_words {
             inside.sort_by(|a, b| b.1.2.cmp(&a.1.2).then(a.0.cmp(&b.0)));
         }
-        ranked_rows.extend(inside.into_iter().map(|(_, (index, _, score))| Ranked {
+        ranked_rows.extend(inside.into_iter().map(|(_, (index, _, rank))| Ranked {
             index: *index,
-            score: *score,
+            rank: *rank,
         }));
     }
     (

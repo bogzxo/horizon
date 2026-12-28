@@ -3,6 +3,7 @@ mod completion;
 pub use blocks::{BlankRows, BlockSpace};
 mod annotations;
 mod gutter;
+mod heads;
 mod pulse;
 mod swatches;
 mod text_drag;
@@ -15,6 +16,7 @@ pub use rooms::{ROOM_MAX_SHARE, ROOM_OWNER};
 pub use scrub::{SCRUB_PUBLISHES_PER_SECOND, ScrubbedNumber};
 pub use annotations::{AgentHint, JumpMarker};
 pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
+pub use heads::LineHead;
 pub use horizon_syntax::HidlSwatch;
 use pulse::MatchPulse;
 mod caret;
@@ -57,6 +59,7 @@ use horizon_syntax::{
 use horizon_text::{BoxCorner, Continues, PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
 use crate::look::parts;
 use crate::scratch::{Digits, Scratch};
@@ -186,6 +189,8 @@ struct KeptPlace {
 }
 
 /// The range the wheel zooms the text of an editor within.
+/// How high a row of code is by itself, taken times the size of its text.
+pub const LINE_SPACING: f32 = 1.5;
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -204,6 +209,7 @@ pub struct CodeEditor {
     blocks: RefCell<blocks::Blocks>,
     annotations: annotations::Annotations,
     gutter: gutter::Gutter,
+    heads: heads::Heads,
     swatches: swatches::Swatches,
     room: rooms::Room,
     scrub: scrub::Scrub,
@@ -232,6 +238,8 @@ pub struct CodeEditor {
     /// once and not also as Rust.
     syntax: OnceCell<Syntax>,
     font_px: f32,
+    /// How high a row is, taken times the size of the text.
+    line_spacing: f32,
     /// The size the wheel zoomed to that the host has not taken.
     zoomed_font_px: Option<f32>,
     /// What a swipe has zoomed of the next pixel of font size.
@@ -515,6 +523,7 @@ impl CodeEditor {
             blocks: Default::default(),
             annotations: Default::default(),
             gutter: Default::default(),
+            heads: Default::default(),
             swatches: Default::default(),
             room: Default::default(),
             scrub: Default::default(),
@@ -546,6 +555,7 @@ impl CodeEditor {
             background_opacity: 0.16,
             syntax_error: RefCell::new(None),
             font_px: 14.0,
+            line_spacing: LINE_SPACING,
             zoomed_font_px: None,
             zoom_pixels: 0.0,
             scroll: Default::default(),
@@ -631,6 +641,7 @@ impl CodeEditor {
         let blocks = self.blocks.borrow().clone();
         let annotations = self.annotations.clone();
         let gutter = self.gutter.clone();
+        let heads = self.heads.clone();
         let doc = self.doc.clone();
         let (font, read_only, numbers, highlight, check, bg) = (
             self.font_px,
@@ -645,6 +656,7 @@ impl CodeEditor {
             e.blocks.replace(blocks);
             e.annotations = annotations;
             e.gutter = gutter;
+            e.heads = heads;
             e.doc = doc;
             e.font_px = font;
             e.read_only = read_only;
@@ -669,6 +681,24 @@ impl CodeEditor {
         let y = self.scroll.get().y;
         self.scroll_ease_y.set_offset(y, y);
         self.font_px = px;
+    }
+
+    #[must_use]
+    pub fn line_spacing(&self) -> f32 {
+        self.line_spacing
+    }
+
+    /// How high a row is, taken times the size of the text, from 1 to 3 and [`LINE_SPACING`] by itself. It is never lower than
+    /// the letters are. The view stays where it is, as with [`Self::set_font_size`].
+    pub fn set_line_spacing(&mut self, spacing: f32) {
+        let spacing = if spacing.is_finite() { spacing.clamp(1.0, 3.0) } else { LINE_SPACING };
+        if spacing == self.line_spacing {
+            return;
+        }
+        self.keep_place();
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.line_spacing = spacing;
     }
 
     /// The next paint puts the text back to where it is in the view now, whatever comes in above it.
@@ -1745,7 +1775,7 @@ impl CodeEditor {
 
     /// The pitch of a row of text, what anything that lines up with the editor's rows has to use.
     pub fn effective_line_height(&self, font: &Font) -> f32 {
-        (self.font_px * 1.5)
+        (self.font_px * self.line_spacing)
             .round()
             .max(font.line_height(self.font_px).ceil())
     }
@@ -1843,6 +1873,10 @@ impl CodeEditor {
     pub fn sticky_lines(&self, first: usize) -> Vec<usize> {
         if !self.sticky_scroll || first == 0 {
             return Vec::new();
+        }
+        if self.has_heads() {
+            // Which file it is counts, and the scopes of an excerpt began before it.
+            return self.head_above(first).into_iter().collect();
         }
         self.ensure_syntax_folds();
         let mut headers = Vec::new();
@@ -3159,6 +3193,20 @@ impl CodeEditor {
 }
 
 impl Widget for CodeEditor {
+    /// The line of the caret, and which one that is. The text can be long, so it isn't all in here.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        const LONG: usize = 500;
+        let line = self.caret_position().line;
+        let shown: String = self.doc.line_at(line).chars().take(LONG).collect();
+        let role = if self.read_only { Role::Document } else { Role::MultilineTextInput };
+        let node = AccessNode::new(role, "", bounds);
+        Some(node.with_value(shown).placed(line, self.doc.line_count()))
+    }
+
+    fn keep_drag(&mut self) {
+        self.end_drag();
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         if !self.services.completions().is_empty() {
             self.editor_font(font);
@@ -3335,7 +3383,7 @@ impl Widget for CodeEditor {
             return Some(Cursor::Pointer);
         }
         if let Some((_, font)) = self.painted()
-            && self.gutter_cursor(bounds, &font, point)
+            && (self.head_name_at(bounds, &font, point).is_some() || self.gutter_cursor(bounds, &font, point))
         {
             return Some(Cursor::Pointer);
         }
@@ -3570,6 +3618,15 @@ impl Widget for CodeEditor {
                     continue;
                 }
 
+                if let Some(head) = self.head_at(line) {
+                    let area = Rect::new(bounds.x, y, text_viewport.right() - bounds.x, row_h);
+                    self.paint_line_head(canvas, theme, area, origin_x, head);
+                    if self.doc.has_selection() && (sel_start.line..=sel_end.line).contains(&line) {
+                        canvas.fill_rect(area, theme.selection);
+                    }
+                    continue;
+                }
+
                 let has_error_diag = error_line == Some(line + 1)
                     || self.services.diagnostics().iter().any(|d| {
                         d.severity == horizon_tooling::DiagnosticSeverity::Error
@@ -3683,8 +3740,8 @@ impl Widget for CodeEditor {
                         if new > 0 {
                             number(0, new, right);
                         }
-                    } else {
-                        number(0, line + 1, right);
+                    } else if let Some(own) = self.number_of(line) {
+                        number(0, own, right);
                     }
                     // Whoever folds without letting the user fold shows it in a way of its own.
                     let is_collapsed = self.folding && self.is_collapsed_start(line);
@@ -4273,6 +4330,10 @@ impl Widget for CodeEditor {
                 }
                 for (i, line) in headers.into_iter().enumerate() {
                     let y = bounds.y + i as f32 * row_h;
+                    if let Some(head) = self.head_at(line) {
+                        self.paint_line_head(c, theme, Rect::new(band.x, y, band.width, row_h), origin_x, head);
+                        continue;
+                    }
                     if self.line_numbers {
                         // Below the numbers of the other lines.
                         let digits = Digits::of(line + 1);
@@ -4986,6 +5047,12 @@ impl CodeEditor {
                             }
                         }
 
+                        let is_plain = p.button == MouseButton::Left && event.modifiers == horizon_input::Modifiers::default();
+                        if is_plain && self.press_head(bounds, font, p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
                         let h = self.effective_line_height(font);
                         if let Some(&line) = self
                             .headers_on_top(bounds, font)
