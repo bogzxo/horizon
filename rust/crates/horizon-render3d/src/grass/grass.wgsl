@@ -781,8 +781,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     // Fade well inside the 256 m near ring, before a field can leave the cut.
     let meadow = max(field.eye.w, 0.72 * field.patches.w);
     let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
-    let reach = select(field.made.z, min(field.made.z, 2.0), field.patches.w > 0.0);
-    let ends = smoothstep(mix(1.0, max(0.7 * reach, 1.0), meadow), max(reach, 1.001), far);
+    let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
     there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }

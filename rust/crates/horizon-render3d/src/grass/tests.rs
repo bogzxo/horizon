@@ -17,6 +17,17 @@ fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
     assert_eq!([0.0, 0.5, 1.0, 1.5, 2.0].map(tint_reach), [1.0, 3.0, 3.0, 4.5, 6.0]);
 }
 
+#[test]
+fn streamed_tufts_end_before_the_near_cells_do() {
+    let mut field = GrassField { size: [65, 65], samples: vec![0; 65 * 65].into(), ..Default::default() };
+    assert_eq!(field.ground_reach(1.0), 3.0);
+    let vertices = field.samples.len();
+    field.samples = vec![0; vertices + vertices.div_ceil(32)].into();
+    assert_eq!(field.ground_reach(0.0), 1.0);
+    assert_eq!(field.ground_reach(1.0), 2.0);
+    assert_eq!(field.ground_reach(2.0), 2.0);
+}
+
 /// Grass grows on one half of a plain and not on the other, stands still in a still view, and is gone with its field.
 #[test]
 #[ignore = "needs a GPU"]

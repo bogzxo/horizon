@@ -358,6 +358,13 @@ impl GrassField {
         n > 0 && (self.samples.len() as u64).checked_sub(n) == Some(n.div_ceil(32))
     }
 
+    // Streamed grass gives way to the same tuft pattern on the terrain
+    // before the near cells can leave the cut. Cull and shade to the same limit.
+    fn ground_reach(&self, far_ground: f32) -> f32 {
+        let reach = tint_reach(far_ground);
+        if self.has_diagonals() { reach.min(2.0) } else { reach }
+    }
+
     /// What it stands on, if that is known of every sample.
     fn known(&self) -> &[Earth] {
         let n = u64::from(self.size[0]) * u64::from(self.size[1]);
@@ -657,7 +664,7 @@ impl GpuField {
                 (field.leaves.clamp(0.0, 1.0) * crate::trial::LOW_LEAVES.get() * 8.0).round(),
                 // Fewer blades are wider, but not so much that they cover as much.
                 if amount < 1.0 { amount.max(0.02).powf(0.25) } else { amount },
-                tint_reach(crate::trial::FAR_GROUND.get()),
+                field.ground_reach(crate::trial::FAR_GROUND.get()),
                 0.0,
             ],
             eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
@@ -1131,7 +1138,7 @@ impl Grass {
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
         patches.resize_with(fields.len(), || None);
         let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
-        let tints = tint_reach(crate::trial::FAR_GROUND.get());
+        let far_ground = crate::trial::FAR_GROUND.get();
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
@@ -1140,6 +1147,7 @@ impl Grass {
         let eye = eye_of(camera, &fields);
         for (at, field) in fields.iter().enumerate() {
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
+            let tints = field.ground_reach(far_ground);
             let away = field.away(eye) - 8.0 * field.blade_height;
             if amount <= 0.0 {
                 patches[at] = None;

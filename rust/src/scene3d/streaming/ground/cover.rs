@@ -53,7 +53,9 @@ impl Tile {
                 let roll = rand(1013);
                 let patch = |size, key| noise(p, size, s ^ key);
                 let choose = |indices: &[usize], r: f32| indices.get((r * indices.len() as f32) as usize).copied();
-                let stone = smooth(0.38, 0.83, grade.length() + 0.42 * (patch(21.0, 0x2001) - 0.5));
+                // Placement follows the same triangle and layer weights the
+                // terrain shows, including the interpolated border samples.
+                let Some([_, _, soil, stone]) = self.shares(p) else { continue };
                 let bloom = smooth(0.53, 0.88, 0.64 * patch(15.0, 316) + 0.36 * patch(5.0, 317));
                 let (template, scale, depth, tilt) = if site.bank < -0.6 {
                     continue;
@@ -65,7 +67,7 @@ impl Tile {
                     }
                 } else if roll < stone * 0.57 {
                     (choose(&config.rocks, rand(604)), 0.62 + 2.6 * rand(603) * stone, 0.13, 0.6)
-                } else if grade.length() > 0.64 || site.water.is_some_and(|level| level >= y) {
+                } else if stone > 0.55 || soil > 0.58 || grade.length() > 0.64 || site.water.is_some_and(|level| level >= y) {
                     continue;
                 } else if site.trees > 0.52 {
                     if roll < 0.012 {
