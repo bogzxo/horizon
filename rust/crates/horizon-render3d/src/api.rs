@@ -771,6 +771,8 @@ pub struct Stats3D {
     pub vegetation_clusters: [u32; 3],
     /// Distinct atlas slots drawn per view, summed over the frame. A slot with a moving layer counts once.
     pub shadow_pages_drawn: u32,
+    /// Overflow flags from the shadow draw lists, separate from camera geometry.
+    pub shadow_overflow: u32,
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::lod_distance`.
     pub error_px: f32,
@@ -846,6 +848,7 @@ impl Default for Stats3D {
             triangles_of_cubes: 0,
             vegetation_clusters: [0; 3],
             shadow_pages_drawn: 0,
+            shadow_overflow: 0,
             error_px: 0.0,
             over_budget: false,
             water: Default::default(),

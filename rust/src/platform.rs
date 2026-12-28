@@ -3478,6 +3478,7 @@ impl<S: Scene> Host<S> {
             happened.shadows_waiting = stats.shadows_waiting;
             happened.triangles = stats.triangles;
             happened.overflow = stats.overflow;
+            happened.shadow_overflow = stats.shadow_overflow;
             happened.clusters = stats.clusters_hardware + stats.clusters_software;
             happened.brick_triangles = stats.triangles_of_cubes;
             happened.shadow_pages_drawn = stats.shadow_pages_drawn;

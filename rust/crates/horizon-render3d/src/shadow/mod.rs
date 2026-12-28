@@ -158,6 +158,10 @@ const ROW: u32 = 32_768;
 const STATE_WORDS: u64 = 9216;
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
+const S_OVERFLOW: u64 = 1;
+// Culling diagnostics occupy words 48 through 58.
+pub(crate) const C_SHADOW_OVERFLOW: u32 = 59;
+const _: () = assert!(C_SHADOW_OVERFLOW < horizon_nanite::gpu::C_VEGETATION);
 /// First spare word after C_CUBES. Cleared with the view, even on frames when the atlas rests.
 pub(crate) const C_SHADOW_PAGES: u32 = C_CUBES + 1;
 const _: () = assert!(C_SHADOW_PAGES < 48);
@@ -1436,6 +1440,9 @@ impl Shadow {
         run.size(4);
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
+        // The shadow draw lists are separate from the main visibility list.
+        // Capture their final overflow flags before next frame's recovery.
+        encoder.copy_buffer_to_buffer(&pool.state, S_OVERFLOW * 4, &scene.counters, u64::from(C_SHADOW_OVERFLOW) * 4, 4);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
         ctx.part("shadow pages: clusters");
