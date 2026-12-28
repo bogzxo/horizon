@@ -14,7 +14,7 @@ use horizon::ui::notices::NotificationFeed;
 use horizon::ui::platform::{AppearanceSubscription, DialogWakeCallback, PlatformAppearance};
 use horizon::ui::skin::AssetResolver;
 use horizon::ui::theme::Tone;
-use horizon::ui::{Action, Ui, WidgetId};
+use horizon::ui::{Action, Button, Ui, WidgetId};
 use horizon::{Frame, Scene, SceneContext, WakeHandle};
 use std::cell::Cell;
 use std::fmt::Write;
@@ -39,8 +39,9 @@ pub struct App {
     ui: Ui,
     view: Option<LayoutView>,
     calls: Vec<Call>,
-    /// The calls of the script that aren't through yet, or haven't been asked what became of them.
-    begun: Vec<TaskId>,
+    /// The calls of the script that aren't through yet, or haven't been asked what became of them, and the button of each that
+    /// was pressed for it.
+    begun: Vec<(TaskId, Option<WidgetId>)>,
     look: Look,
     asks: Asks,
     /// What went wrong, in a corner of the window.
@@ -161,10 +162,16 @@ impl App {
 
     /// Calls the scripts for what somebody has done to a part of the layout. False if the layout wants nothing done for it.
     fn answer(&mut self, widget: WidgetId, action: &Action) -> bool {
+        self.hear();
         let Some(view) = &mut self.view else { return false };
         let said = view.said(&self.ui, widget, action);
         let is_meant = !said.is_empty();
+        // A button whose function still waits, for an answer or a download, takes no press.
+        let button = self.ui.get::<Button>(widget).map(|_| widget);
         for said in said {
+            if button.is_some() && self.begun.iter().any(|(_, of)| *of == button) {
+                continue;
+            }
             for call in said.name.split(',').filter_map(|call| self.calls.get(call.parse::<usize>().ok()?)) {
                 if let (Some(property), Some(value)) = (&call.property, call.noted(&said)) {
                     view.note(widget, property, value);
@@ -172,7 +179,7 @@ impl App {
                 let args = call.args(&said);
                 let (name, function) = (name(&said, call), call.function.handle());
                 match self.lent.with(|vm| vm.start(name, function, &args)) {
-                    Ok(task) => self.begun.push(task),
+                    Ok(task) => self.begun.push((task, button)),
                     Err(why) => eprintln!("{why}"),
                 }
             }
@@ -185,7 +192,7 @@ impl App {
         let begun = &mut self.begun;
         let wrong = self.lent.with(|vm| {
             let mut wrong = vec![];
-            begun.retain(|&task| match vm.take_started(task) {
+            begun.retain(|&(task, _)| match vm.take_started(task) {
                 None => true,
                 Some(Ok(_)) => false,
                 Some(Err(why)) => {

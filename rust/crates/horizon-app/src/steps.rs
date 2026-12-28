@@ -7,6 +7,7 @@
 //! type Milk and honey    type a text into what has the keyboard
 //! key ctrl+a             press a key, or several at once
 //! wait 300               milliseconds
+//! scale 150              show the window as a display at 150 % does
 //! shot out/list.png      save what the window shows
 //! parts                  print what is in the window: the name of each part, what it is, what it shows and where it is
 //! say done               print a word
@@ -16,7 +17,7 @@
 //! A step that can't be done ends the program with the exit code 1.
 use crate::window::App;
 use horizon::input::{InputEvent, Key, Modifiers, MouseButton, parse_chord};
-use horizon::{GameEngine, Opened};
+use horizon::{GameEngine, Opened, WindowSize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -97,6 +98,18 @@ impl Steps {
             "wait" => {
                 let milliseconds = rest.parse().map_err(|_| "`wait` takes milliseconds, as in `wait 300`")?;
                 self.until = Some(Instant::now() + Duration::from_millis(milliseconds));
+            }
+            "scale" => {
+                let percent: f32 = rest.parse().map_err(|_| "`scale` takes percent, as in `scale 150`")?;
+                if !(50.0..=400.0).contains(&percent) {
+                    return Err("`scale` must be between 50 and 400".into());
+                }
+                let commands = &mut engine.scenes.commands;
+                let grows = percent / 100.0 / commands.interface_scale();
+                commands.set_interface_scale(percent / 100.0);
+                let size = engine.viewport().size() * engine.scale_factor() * grows;
+                let size = [size.x.round() as u32, size.y.round() as u32];
+                engine.scenes.commands.request_inner_size(WindowSize::Physical(size));
             }
             "shot" => engine.scenes.commands.capture_screenshot(rest),
             "parts" => print!("{}", engine.top_scene_mut::<App>().map(|app| app.parts()).unwrap_or_default()),
