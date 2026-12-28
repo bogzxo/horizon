@@ -229,8 +229,9 @@ pub trait ViewModel: 'static {
         None
     }
 
-    /// Where that lands when it is let go. `None` where nothing would come of it.
-    fn lands(&self, _list: &'static str, _over: Over) -> Option<Landing> {
+    /// Where that lands when it is let go over a line, or below the last one. `None` where nothing would come of it. With `copies`
+    /// the key for a copy is held.
+    fn lands(&self, _list: &'static str, _over: Option<usize>, _copies: bool) -> Option<Landing> {
         None
     }
 
