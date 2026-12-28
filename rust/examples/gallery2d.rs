@@ -109,6 +109,15 @@ mod tool_run;
 #[path = "gallery2d/tool_texts.rs"]
 mod tool_texts;
 #[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_canvas.rs"]
+mod tool_canvas;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_cards.rs"]
+mod tool_cards;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_start.rs"]
+mod tool_start;
+#[cfg(feature = "tool-controls")]
 #[path = "gallery2d/tool_views.rs"]
 mod tool_views;
 #[path = "gallery2d/ui_controls.rs"]
@@ -572,6 +581,12 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
             test.name,
         ),
         #[cfg(feature = "tool-controls")]
+        SceneKind::ToolCanvas => Box::new(tool_canvas::ToolCanvas::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolCards => Box::new(tool_cards::ToolCards::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolStart => Box::new(tool_start::ToolStart::new()),
+        #[cfg(feature = "tool-controls")]
         SceneKind::ToolViews => Box::new(tool_views::ToolViews::new()),
         #[cfg(feature = "tool-controls")]
         SceneKind::ChatViews => Box::new(chat_views::ChatViews::new()),
@@ -593,8 +608,11 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
             "Build the gallery with `--features nanite`, a game in 2D leaves the renderer for 3D out.",
         )),
         #[cfg(not(feature = "tool-controls"))]
-        SceneKind::ToolViews
-        | SceneKind::ChatViews
+        SceneKind::ChatViews
+        | SceneKind::ToolCanvas
+        | SceneKind::ToolCards
+        | SceneKind::ToolStart
+        | SceneKind::ToolViews
         | SceneKind::ToolTexts
         | SceneKind::ToolImages
         | SceneKind::ToolOverlay

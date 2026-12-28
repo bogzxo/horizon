@@ -71,6 +71,7 @@ mod terminal_transport;
 mod text_scale_reference;
 mod text_trim_reference;
 mod title_menu_geometry;
+mod tool_shapes;
 mod tooling_reference;
 mod tooling_transport;
 mod tooltips;

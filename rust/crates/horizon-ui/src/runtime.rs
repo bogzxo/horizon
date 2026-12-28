@@ -1275,6 +1275,10 @@ impl Ui {
 
     fn dismiss_hover_tip(&mut self) {
         self.tooltip_dismiss_requested = true;
+        // The keys that asked for this one are still on their way.
+        if self.tip.is_new {
+            return;
+        }
         if self.tip.shown > 0.0 {
             self.invalidate();
         }
