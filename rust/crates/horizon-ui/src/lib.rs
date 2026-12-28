@@ -40,6 +40,7 @@ pub mod visual;
 pub mod widget;
 
 pub mod controls;
+pub mod costs;
 pub mod dialogs;
 pub mod display;
 pub mod dock_widget;

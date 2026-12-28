@@ -21,6 +21,7 @@
 
 use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
+use crate::costs::{self, Work};
 use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
@@ -1334,6 +1335,12 @@ impl Ui {
     }
 
     pub(crate) fn update_prepared(&mut self, input: &InputState, viewport: Rect, dt: f32) {
+        let started = costs::start();
+        self.take_frame(input, viewport, dt);
+        costs::stop(started, || "update", Work::Step, 0);
+    }
+
+    fn take_frame(&mut self, input: &InputState, viewport: Rect, dt: f32) {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         let before = (self.focused, self.hovered, self.capture);
@@ -1448,6 +1455,12 @@ impl Ui {
 
     /// Paint the tree, then the popups and overlays of its widgets on top of everything.
     pub fn draw(&mut self, canvas: &mut Canvas, scale: f32) {
+        let (started, before) = (costs::start(), canvas.len());
+        self.draw_tree(canvas, scale);
+        costs::stop(started, || "draw", Work::Step, canvas.len() - before);
+    }
+
+    fn draw_tree(&mut self, canvas: &mut Canvas, scale: f32) {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         self.set_scales(scale, self.display_scale);
@@ -1747,6 +1760,12 @@ impl Ui {
     }
 
     fn layout(&mut self, viewport: Rect) {
+        let started = costs::start();
+        self.lay_out(viewport);
+        costs::stop(started, || "layout", Work::Step, 0);
+    }
+
+    fn lay_out(&mut self, viewport: Rect) {
         self.sync_theme();
         if self.laid_viewport != Some(viewport)
             || self
@@ -1843,6 +1862,13 @@ impl Ui {
         }
     }
 
+    fn measure_widget(&self, node: &Node, available: Vec2) -> Vec2 {
+        let started = costs::start();
+        let size = node.widget.measure(self.font_of(node), available);
+        costs::stop(started, || node.widget.kind_name(), Work::Measure, 0);
+        size
+    }
+
     /// What `id`'s widget reports for its layout now.
     /// `intrinsic` is what it measured already, when that is known.
     fn report_layout(
@@ -1853,7 +1879,7 @@ impl Ui {
     ) -> Option<Laid> {
         let node = self.node(id)?;
         let intrinsic =
-            intrinsic.unwrap_or_else(|| node.widget.measure(self.font_of(node), inner_available));
+            intrinsic.unwrap_or_else(|| self.measure_widget(node, inner_available));
         Some(Laid {
             inner_available,
             intrinsic,
@@ -1927,14 +1953,14 @@ impl Ui {
             }
         }
         let mut inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-        let mut intrinsic = node.widget.measure(self.font_of(node), inner_available);
+        let mut intrinsic = self.measure_widget(node, inner_available);
         // Font-dependent chrome (e.g. a collapsible header) becomes known
         // during measure. Use it on the first pass, including through a skin.
         let measured_insets = node.widget.child_insets();
         if measured_insets != insets {
             style.padding = node.style.padding + measured_insets;
             inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-            intrinsic = node.widget.measure(self.font_of(node), inner_available);
+            intrinsic = self.measure_widget(node, inner_available);
         }
         let show_children = node.widget.shows_children();
         let mut items = Scratch::<Item>::new();
@@ -2399,7 +2425,10 @@ impl Ui {
                     } else {
                         self.frame_fraction
                     };
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_between(&mut ctx, fraction);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Paint, drawn);
                     if let Some(glow) = visual.and_then(|v| v.glow(theme)) {
                         ctx.canvas.fill_rect(node.bounds, glow);
                     }
@@ -2540,7 +2569,10 @@ impl Ui {
                         self.mark_glass(ctx.canvas, glass, area);
                     }
                     let _surface = crate::SurfaceContext::enter(self.surface_context(id));
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_overlay(&mut ctx);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Overlay, drawn);
                 })
             })
         });
@@ -3409,7 +3441,9 @@ impl Ui {
             };
             ctx.focused &= !self.keyboard_elsewhere;
             if let Some(node) = self.node_mut(id) {
+                let started = costs::start();
                 node.widget.tick(&mut ctx, dt);
+                costs::stop(started, || node.widget.kind_name(), Work::Tick, 0);
             }
             self.finish_ctx(id, &mut ctx, out);
         }
@@ -3430,7 +3464,9 @@ impl Ui {
             return false;
         };
         if let Some(node) = self.node_mut(id) {
+            let started = costs::start();
             node.widget.event(&mut ctx, event);
+            costs::stop(started, || node.widget.kind_name(), Work::Event, 0);
         }
         self.finish_ctx(id, &mut ctx, out)
     }

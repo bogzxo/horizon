@@ -587,6 +587,10 @@ pub struct Presentation {
 /// `horizon_layout`, and says through the child hooks where they start, whether they show and whether they are cut
 /// off at its edge.
 pub trait Widget: std::any::Any {
+    /// The type of the control, which [`costs`](crate::costs) counts it under.
+    fn kind_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
     /// Consumers opt in once on attachment. Delivery precedes layout, tick and input.
     fn uses_host_surface(&self) -> bool {
         false
