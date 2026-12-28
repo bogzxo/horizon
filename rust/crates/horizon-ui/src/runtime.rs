@@ -257,6 +257,7 @@ pub struct Ui {
     tip: StandaloneTip,
     tooltip_dismiss_requested: bool,
     context_menu: Option<ContextPopup>,
+    menu_font: Option<Font>,
     context_menu_actions: Vec<(WidgetId, String)>,
     /// Alt went down and nothing else has happened since, so letting go of it is for the menu bar.
     alt_alone: bool,
@@ -404,6 +405,7 @@ impl Ui {
             tip: StandaloneTip::default(),
             tooltip_dismiss_requested: false,
             context_menu: None,
+            menu_font: None,
             context_menu_actions: Vec::new(),
             alt_alone: false,
             focus_before: None,
@@ -1590,7 +1592,7 @@ impl Ui {
         {
             let owner = self.node(menu.owner).expect("a widget that is visible");
             let mut ctx = self.paint_ctx(menu.owner, owner, canvas, &self.theme);
-            ctx.font = &self.font;
+            ctx.font = self.menu_font.as_ref().unwrap_or(&self.font);
             menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
@@ -4118,7 +4120,7 @@ impl Ui {
         let Some(mut ctx) = self.make_ctx(owner) else {
             return false;
         };
-        ctx.font = self.font.clone();
+        ctx.font = self.menu_font.as_ref().unwrap_or(&self.font).clone();
         let menu = &mut self.context_menu.as_mut().expect("a menu that is open").menu;
         let answer = menu.event(&mut ctx, event);
         if ctx.needs_redraw() {
@@ -5629,6 +5631,11 @@ impl Ui {
 
     fn font_of<'a>(&'a self, node: &'a Node) -> &'a Font {
         node.font.as_ref().unwrap_or(&self.font)
+    }
+
+    /// The font of context menus where `font` is one for code, `None` for `font`.
+    pub fn set_menu_font(&mut self, font: Option<Font>) {
+        self.menu_font = font;
     }
 
     /// Gives a widget a face of its own, as code needs one among other widgets. `None` for the one
@@ -7419,6 +7426,24 @@ mod tests {
             modifiers: Default::default(),
             mouse: point,
         });
+    }
+
+    #[test]
+    fn a_context_menu_has_the_font_of_menus_over_code() {
+        let drawn = |font: Font, menus: Option<Font>| {
+            let mut ui = Ui::new();
+            ui.font = font;
+            ui.set_menu_font(menus);
+            fill_widget(&mut ui, HoverAndMenu { consume_right: false }, Rect::new(0.0, 0.0, 900.0, 600.0));
+            menu_pointer(&mut ui, Phase::Down, horizon_input::MouseButton::Right, Vec2::new(40.0, 40.0));
+            let mut canvas = horizon_graphics::Canvas::new();
+            ui.draw(&mut canvas, 1.0);
+            canvas
+        };
+        let (code, all) = (Font::mono(), Font::ui());
+        let menu = drawn(code.clone(), Some(all.clone()));
+        assert!(menu.draws_the_same(&drawn(all, None)), "nothing but the menu has a text here");
+        assert!(!menu.draws_the_same(&drawn(code, None)));
     }
 
     #[test]

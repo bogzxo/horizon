@@ -304,7 +304,10 @@ fn kind_of(fonts: &Fonts, block: MarkdownBlock, wide: f32, before: Option<Code>)
         MarkdownBlock::Paragraph(text) => Kind::Words(words(&text, false, text::NAME, 0.0)),
         MarkdownBlock::ListItem { ordered, index, indent, text } => {
             let mark = if ordered { format!("{index}.") } else { "\u{2022}".to_owned() };
-            let words = words(&text, false, text::NAME, space::STEP * (indent.min(4) as f32 + 1.0));
+            // Numbers take the room of two digits at least, so that the texts from 1 to 99 begin below each other.
+            let number = || fonts.ui.measure(&mark, text::NAME).x.max(fonts.ui.measure("00.", text::NAME).x).ceil() + space::NEAR;
+            let own = if ordered { number() } else { space::STEP };
+            let words = words(&text, false, text::NAME, space::STEP * indent.min(4) as f32 + own);
             Kind::Words(Words { mark, ..words })
         }
         MarkdownBlock::Blockquote(text) => {
@@ -515,6 +518,21 @@ mod tests {
         assert_eq!(colored.collect::<Vec<_>>(), [true, true, false]);
         assert_eq!(code(text, 1).as_deref(), Some("let\ta = 1;"));
         assert_eq!(code(text, 0), None);
+    }
+
+    #[test]
+    fn the_number_of_an_entry_is_shown_whole() {
+        let fonts = fonts();
+        let said = Said::new(&fonts, "1. One.\n2. Two.\n10. Ten.\n1000. Many.\n- A point.", 600.0);
+        let entries: Vec<_> = said.blocks().iter().filter_map(|block| match &block.kind {
+            Kind::Words(words) if !words.mark.is_empty() => Some((words.mark.as_str(), words.indent)),
+            _ => None,
+        }).collect();
+        assert_eq!(entries.iter().map(|(mark, _)| *mark).collect::<Vec<_>>(), ["1.", "2.", "10.", "1000.", "\u{2022}"]);
+        for (mark, indent) in &entries {
+            assert_eq!(parts::fit(&fonts.ui, mark, text::NAME, indent - space::NEAR), *mark, "{mark} has {indent} px");
+        }
+        assert!(entries[0].1 == entries[2].1, "the texts of one list begin below each other: {entries:?}");
     }
 
     #[test]

@@ -39,7 +39,7 @@ impl Clone for Others {
 
 impl std::fmt::Debug for Others {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Other")
+        f.debug_struct("Others")
             .field("read", &self.map().len())
             .finish()
     }

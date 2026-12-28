@@ -198,7 +198,7 @@ fn a_game_that_goes_on_from_before_its_answer_loses_the_connection() {
 #[test]
 fn a_game_that_has_not_asked_for_the_network_has_none() {
     let refused = host(&PROJECT.replace("uses: [net]", ""), SCRIPT, "127.0.0.1:1").err().unwrap();
-    assert!(refused.contains("Write `uses: [net]` in project.hor"), "{refused}");
+    assert!(refused.contains("Add `uses: [net]` to project.hor"), "{refused}");
 }
 
 #[test]

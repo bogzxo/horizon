@@ -515,7 +515,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
     ComponentType::new(PHYSICS_BODY, || RigidBody2D::new(BodyKind::Dynamic))
         .category("Physics 2D")
         .choice(
-            "Type",
+            "Kind",
             SIMULATION_TYPES,
             |b| match b.kind {
                 BodyKind::Static => 0,
