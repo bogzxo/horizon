@@ -103,6 +103,7 @@ behaviour Bolt(velocity: vec3 = (0, 0, 0)) for prefabs.bolt {
 - A plain `func` that waits makes its caller wait as well.
 - `await all(a(), b())` waits for both, `await race(a(), b())` for the first, `try await a() within 2s else null` for two seconds.
   `within` always needs its `else`.
+- To measure how long something takes, add up `this.played += dt * 1s` in `on fixed_tick(dt)`, with `var played: duration = 0s`. It stands still with the game.
 - `await 1fr` waits a tick. Write `while !this.is_ready { await 1fr; }` for a condition that nothing else reports.
 
 ## Something that happens once

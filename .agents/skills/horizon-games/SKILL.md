@@ -21,7 +21,7 @@ A game is a folder of text files in HIDL. This skill covers scenes, components a
 | --- | --- |
 | `project.hor` | Name, first scene, and the project's `layers`, `tags` and `actions` |
 | `scenes/*.scene.hor` | The entities of a scene, `scene 3d` or `scene 2d` |
-| `prefabs/*.prefab.hor` | One entity and its children, to place or spawn many times |
+| `prefabs/*.prefab.hor` | One entity and its children, to place or spawn many times. A part that stands three times in a scene or prefab is one too |
 | `scripts/*.hor` | `behaviour` (logic), `component` (data), functions, tests |
 | `layouts/*.layout.hor` | HUD and menus, shown by a `CanvasLayer` |
 
@@ -172,7 +172,7 @@ label coins {
 - A `CharacterBody3D` doesn't fall by itself: the script adds gravity, as above. In 2D the `gravity` of the scene does it.
 - `spawn(prefabs.coin, at: place, worth: 5)` passes parameters of the prefab's behaviour and returns nothing. It takes effect at the end of the tick, and so does `destroy(me)`.
 - A sequence is one function with `await 2s`, `await tween(…)` or `await all(…)`, not a counter in `fixed_tick`. Never call a function that waits from `fixed_tick` without a condition: each tick starts another one. Use `once`, `when` or a `Task?`.
-- A layout reads the scene and changes nothing. Put rules into functions that take only values, so that a test needs no scene.
+- A layout reads the scene and changes nothing. Put rules into functions that take only values, so that a test needs no scene. Show the keys on the screen, those for walking too.
 - Values in scenes are plain: numbers, vectors, text, colors `0xff8800`, lists, names of enum cases. A script builds everything else.
 
 ## References
