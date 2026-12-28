@@ -1,6 +1,6 @@
-# Contributing to Horizon 2D for Rust
+# Contributing to Horizon
 
-The C# engine (`Horizon/`) and Horizon.UI (`Horizon.UI/`) in the parent directory define the intended behavior. Preserve familiar concepts in a Rust interface rather than translating line by line. Prefer small owned types, traits for behavior, explicit handles for long-lived objects, iterators, `Result` and `Option`. Keep dependencies narrow and each crate buildable on its own.
+This workspace is the engine. The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`) are its previous version and no longer define the behavior. Prefer small owned types, traits for behavior, explicit handles for long-lived objects, iterators, `Result` and `Option`. Keep dependencies narrow and each crate buildable on its own.
 
 ## Units and conventions
 
@@ -9,7 +9,7 @@ The C# engine (`Horizon/`) and Horizon.UI (`Horizon.UI/`) in the parent director
 - `horizon_core::Rect { x, y, width, height }` has `f32` fields. Constructors and queries: `Rect::new`, `min()`, `max()`, `size()`, `center()`, `right()`, `bottom()`, `contains(Vec2)`, `inset(Insets)`, `intersection(Rect) -> Option<Rect>`. An edge is inclusive at the top-left and exclusive at the bottom-right.
 - `Insets { left, top, right, bottom }` with `Insets::all(v)` and `Insets::symmetric(h, v)`.
 - `Color { r, g, b, a }` stores normalized straight-alpha `f32` channels: `Color::rgba`, `rgb8`, `rgba8`, `to_rgba8()`, `from_hex`, plus `WHITE`, `BLACK`, `TRANSPARENT`.
-- Rendering uses WebGPU with WGSL, the 0 to 1 depth range and no native-only extensions.
+- Rendering uses WebGPU with WGSL and the 0 to 1 depth range. Code that runs in the browser uses no native-only extensions.
 - `unsafe_code` is forbidden, except in modules made for it.
 
 ## Unsafe code
@@ -42,11 +42,11 @@ cargo check --workspace --lib --keep-going --message-format short
 cargo test -p horizon-NAME
 ```
 
-`scripts/verify.ps1` runs the same steps as a repeatable set. GPU tests are `#[ignore]` and opt-in; run them explicitly on a machine with an adapter. Verify behavior against the C# fixtures and tests (`Horizon.Tests`) where they exist, and say plainly in the change description what was not ported.
+`scripts/verify.ps1` runs the same steps as a repeatable set. GPU tests are `#[ignore]` and opt-in; run them explicitly on a machine with an adapter. The change description states what was tested and what was not.
 
-## Adding to the port
+## Adding a feature
 
-1. Find the C# source and decide which crate owns it ([PORTING.md](PORTING.md) has the map).
-2. Mirror the public concepts and names in idiomatic Rust (`Update(dt)` becomes a trait method, events become `Action`/`Event` values, `null` becomes `Option`).
-3. Return `Result` for fallible operations; do not panic on bad input from users, files or clocks.
-4. Update the relevant PORTING.md row when a gap closes or a new one is found.
+1. Decide which crate owns it. Code that more than one crate needs belongs in a lower crate, not in a copy.
+2. Return `Result` for operations that can fail. Do not panic on invalid input from users, files or clocks.
+3. Document new public types. If scripts can use them, add them to the schema of HIDL, from which the reference is generated.
+4. Add tests that run without a GPU where possible.
