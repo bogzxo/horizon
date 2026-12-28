@@ -65,7 +65,7 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
             mesh.uvs.push(offset / 4.0);
             let shade = (0.45 + 0.55 * (top / 9.0).min(1.0)) * (1.0 - 0.31 * sample.y);
             let leaf = Vec3::new(45.0 + 71.0 * hue, 83.0 + 47.0 * hue, 15.0 + 15.0 * hue) * shade;
-            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(top,10.3,sample.x)]);
+            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, super::visibility::sky(top, 10.3, sample.x)]);
         }
     }
     for z in 0..n {
@@ -96,5 +96,5 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
     mesh.triangle_slots.resize(mesh.indices.len(), 0);
     let options = CookOptions { finest_only: true, sdf_resolution: 0, ..Default::default() };
     let cooked = nanite::cook(&mesh, &options, &SerialJobs).ok()?;
-    Some((Placement { template, transform: Affine3::IDENTITY, tint: super::visibility::tint(u32::MAX,0.0) }, Arc::new(cooked)))
+    Some((Placement { template, transform: Affine3::IDENTITY, tint: super::visibility::tint(u32::MAX, 0.0) }, Arc::new(cooked)))
 }
