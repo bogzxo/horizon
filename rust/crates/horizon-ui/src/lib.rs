@@ -21,6 +21,7 @@
 
 pub mod accessibility;
 pub mod app_icon;
+pub mod at_rest;
 #[cfg(feature = "tool-controls")]
 pub mod chat;
 pub mod choices;
@@ -40,6 +41,7 @@ pub mod visual;
 pub mod widget;
 
 pub mod controls;
+pub mod costs;
 pub mod dialogs;
 pub mod display;
 pub mod dock_widget;

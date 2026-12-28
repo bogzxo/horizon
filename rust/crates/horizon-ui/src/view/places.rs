@@ -668,6 +668,10 @@ impl<M: ViewModel> View<M> {
     }
 
     pub(super) fn paint_all(&self, ctx: &mut Paint<'_>, fraction: f32) {
+        if self.is_stale {
+            // The program changed the model after this frame's tick, so the parts are still those of before.
+            ctx.redraw_after(0.0);
+        }
         let (t, bounds) = (ctx.theme, ctx.bounds);
         match self.ground {
             Ground::Panel => ctx.canvas.fill_rect(bounds, t.panel()),

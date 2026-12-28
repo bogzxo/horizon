@@ -21,6 +21,7 @@
 
 use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
+use crate::costs::{self, Work};
 use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
@@ -30,7 +31,7 @@ use crate::skin::{AssetResolver, SkinPack};
 use crate::theme::{self, Theme};
 use crate::tip::{DELAY, ENTRANCE, MARGIN, Said, Sheet, WARM};
 use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
-use crate::widget::{Action, Appearance, Cursor, EventCtx, Paint, SkinGuard, SkinScope, Widget};
+use crate::widget::{Action, Appearance, Cursor, Drawing, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::effects::GlassParams;
@@ -557,6 +558,7 @@ impl Ui {
         None
     }
 
+    #[track_caller]
     pub fn set_style(&mut self, id: WidgetId, style: Style) {
         if let Some(node) = self.node_mut(id) {
             node.style = style;
@@ -601,6 +603,7 @@ impl Ui {
         self.node(id).map(|n| &n.style)
     }
 
+    #[track_caller]
     pub fn style_mut(&mut self, id: WidgetId) -> Option<&mut Style> {
         self.invalidate();
         self.queue_style_check(id);
@@ -612,6 +615,7 @@ impl Ui {
         self.node(id).map(|n| n.bounds)
     }
 
+    #[track_caller]
     pub fn set_visible(&mut self, id: WidgetId, visible: bool) {
         if !visible && self.subtree_has_hover_tip(id) {
             self.dismiss_hover_tip();
@@ -644,6 +648,7 @@ impl Ui {
     }
 
     /// Sets group opacity `[0.0, 1.0]` applied to this node and its entire descendant subtree.
+    #[track_caller]
     pub fn set_opacity(&mut self, id: WidgetId, opacity: f32) {
         let clamped = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
@@ -1015,12 +1020,15 @@ impl Ui {
     }
 
     /// Ask for the next frame to be drawn.
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.invalidate();
     }
 
     /// Ask the host for the next display-paced frame.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -1077,11 +1085,13 @@ impl Ui {
 
     /// Give the keyboard to a widget, or take it from all with `None`. Refuses what cannot take it, which
     /// includes anything outside the modal widget that is up.
+    #[track_caller]
     pub fn set_focus(&mut self, id: Option<WidgetId>) {
         self.set_navigation_selection(id);
         self.set_keyboard_focus(id);
     }
     /// Move text input focus without changing the navigation target.
+    #[track_caller]
     pub fn set_keyboard_focus(&mut self, id: Option<WidgetId>) {
         match id {
             Some(id) if self.is_focusable(id) && self.in_modal_scope(id) => {
@@ -1102,6 +1112,7 @@ impl Ui {
             .filter(|id| self.is_focusable(*id) && self.in_modal_scope(*id))
     }
 
+    #[track_caller]
     pub fn set_navigation_selection(&mut self, id: Option<WidgetId>) {
         if id.is_none_or(|id| self.is_focusable(id) && self.in_modal_scope(id)) {
             self.navigation_selection = id;
@@ -1349,6 +1360,12 @@ impl Ui {
     }
 
     pub(crate) fn update_prepared(&mut self, input: &InputState, viewport: Rect, dt: f32) {
+        let started = costs::start();
+        self.take_frame(input, viewport, dt);
+        costs::stop(started, || "update", Work::Step, 0);
+    }
+
+    fn take_frame(&mut self, input: &InputState, viewport: Rect, dt: f32) {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         let before = (self.focused, self.hovered, self.capture);
@@ -1463,6 +1480,14 @@ impl Ui {
 
     /// Paint the tree, then the popups and overlays of its widgets on top of everything.
     pub fn draw(&mut self, canvas: &mut Canvas, scale: f32) {
+        let (started, before) = (costs::start(), canvas.len());
+        let drawing = Drawing::begin();
+        drawing.end(self.draw_tree(canvas, scale));
+        costs::stop(started, || "draw", Work::Step, canvas.len() - before);
+    }
+
+    /// Says in how many seconds a control wants to be painted again that asked for it while it painted.
+    fn draw_tree(&mut self, canvas: &mut Canvas, scale: f32) -> Option<f32> {
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         self.set_scales(scale, self.display_scale);
@@ -1510,9 +1535,11 @@ impl Ui {
             menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
-        if let Some(after) = crate::widget::take_paint_wake() {
+        let wake = crate::widget::take_paint_wake();
+        if let Some(after) = wake {
             self.redraw_after = Some(self.redraw_after.map_or(after, |a| a.min(after)));
         }
+        wake
     }
 
     // ---- storage ------------------------------------------------------------------------------------------------
@@ -1762,6 +1789,12 @@ impl Ui {
     }
 
     fn layout(&mut self, viewport: Rect) {
+        let started = costs::start();
+        self.lay_out(viewport);
+        costs::stop(started, || "layout", Work::Step, 0);
+    }
+
+    fn lay_out(&mut self, viewport: Rect) {
         self.sync_theme();
         if self.laid_viewport != Some(viewport)
             || self
@@ -1864,6 +1897,13 @@ impl Ui {
         }
     }
 
+    fn measure_widget(&self, node: &Node, available: Vec2) -> Vec2 {
+        let started = costs::start();
+        let size = node.widget.measure(self.font_of(node), available);
+        costs::stop(started, || node.widget.kind_name(), Work::Measure, 0);
+        size
+    }
+
     /// What `id`'s widget reports for its layout now.
     /// `intrinsic` is what it measured already, when that is known.
     fn report_layout(
@@ -1874,7 +1914,7 @@ impl Ui {
     ) -> Option<Laid> {
         let node = self.node(id)?;
         let intrinsic =
-            intrinsic.unwrap_or_else(|| node.widget.measure(self.font_of(node), inner_available));
+            intrinsic.unwrap_or_else(|| self.measure_widget(node, inner_available));
         Some(Laid {
             inner_available,
             intrinsic,
@@ -1948,14 +1988,14 @@ impl Ui {
             }
         }
         let mut inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-        let mut intrinsic = node.widget.measure(self.font_of(node), inner_available);
+        let mut intrinsic = self.measure_widget(node, inner_available);
         // Font-dependent chrome (e.g. a collapsible header) becomes known
         // during measure. Use it on the first pass, including through a skin.
         let measured_insets = node.widget.child_insets();
         if measured_insets != insets {
             style.padding = node.style.padding + measured_insets;
             inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-            intrinsic = node.widget.measure(self.font_of(node), inner_available);
+            intrinsic = self.measure_widget(node, inner_available);
         }
         let show_children = node.widget.shows_children();
         let mut items = Scratch::<Item>::new();
@@ -2420,7 +2460,10 @@ impl Ui {
                     } else {
                         self.frame_fraction
                     };
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_between(&mut ctx, fraction);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Paint, drawn);
                     if let Some(glow) = visual.and_then(|v| v.glow(theme)) {
                         ctx.canvas.fill_rect(node.bounds, glow);
                     }
@@ -2561,7 +2604,10 @@ impl Ui {
                         self.mark_glass(ctx.canvas, glass, area);
                     }
                     let _surface = crate::SurfaceContext::enter(self.surface_context(id));
+                    let (started, before) = (costs::start(), ctx.canvas.len());
                     node.widget.paint_overlay(&mut ctx);
+                    let drawn = ctx.canvas.len() - before;
+                    costs::stop(started, || node.widget.kind_name(), Work::Overlay, drawn);
                 })
             })
         });
@@ -3430,7 +3476,9 @@ impl Ui {
             };
             ctx.focused &= !self.keyboard_elsewhere;
             if let Some(node) = self.node_mut(id) {
+                let started = costs::start();
                 node.widget.tick(&mut ctx, dt);
+                costs::stop(started, || node.widget.kind_name(), Work::Tick, 0);
             }
             self.finish_ctx(id, &mut ctx, out);
         }
@@ -3451,7 +3499,9 @@ impl Ui {
             return false;
         };
         if let Some(node) = self.node_mut(id) {
+            let started = costs::start();
             node.widget.event(&mut ctx, event);
+            costs::stop(started, || node.widget.kind_name(), Work::Event, 0);
         }
         self.finish_ctx(id, &mut ctx, out)
     }
@@ -4416,7 +4466,9 @@ impl Ui {
     // ---- invalidation -------------------------------------------------------------------------------------------
 
     /// Say that what is painted may differ now, which asks for a frame and bumps [`generation`](Self::generation).
+    #[track_caller]
     pub fn invalidate(&mut self) {
+        costs::asked(0.0);
         self.redraw = true;
         self.generation = self.generation.wrapping_add(1);
     }

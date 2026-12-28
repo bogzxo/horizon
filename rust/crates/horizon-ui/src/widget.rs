@@ -71,10 +71,31 @@ thread_local! {
     static PAINT_APPEARANCE:std::cell::Cell<Option<Appearance>>=const{std::cell::Cell::new(None)};
     static PAINT_FOCUS_VISIBLE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     static PAINT_WAKE:std::cell::Cell<Option<f32>>=const{std::cell::Cell::new(None)};
+    /// How many trees are being drawn, one inside the other.
+    static DRAWING:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};
 }
 /// Takes the soonest frame a widget asked for while it was painted.
 pub(crate) fn take_paint_wake() -> Option<f32> {
     PAINT_WAKE.take()
+}
+/// While it lives a tree is drawn, which may be inside another one, as a pane is in the window. What was asked for in the one
+/// around it stays, and [`end`](Self::end) hands on what was asked for in this one. Nobody else tells the window of it.
+pub(crate) struct Drawing(Option<f32>);
+impl Drawing {
+    pub(crate) fn begin() -> Self {
+        let is_inside = DRAWING.replace(DRAWING.get() + 1) > 0;
+        Self(take_paint_wake().filter(|_| is_inside))
+    }
+    pub(crate) fn end(mut self, wake: Option<f32>) {
+        self.0 = self.0.into_iter().chain(wake).reduce(f32::min);
+    }
+}
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        let around = DRAWING.get() - 1;
+        DRAWING.set(around);
+        PAINT_WAKE.set(self.0.filter(|_| around > 0));
+    }
 }
 pub(crate) struct FocusVisibleGuard(bool);
 impl Drop for FocusVisibleGuard {
@@ -260,9 +281,11 @@ impl Paint<'_> {
     /// Asks for another frame `seconds` from now, for work a paint started and will find
     /// finished later, such as a picture being decoded on a thread. It is what
     /// [`EventCtx::redraw_after`] does, for the one place that has no `EventCtx`.
+    #[track_caller]
     pub fn redraw_after(&self, seconds: f32) {
         if seconds.is_finite() {
             let seconds = seconds.max(0.0);
+            crate::costs::asked(seconds);
             PAINT_WAKE.set(Some(PAINT_WAKE.get().map_or(seconds, |at| at.min(seconds))));
         }
     }
@@ -398,20 +421,26 @@ impl EventCtx {
         self.capture = Some(false);
     }
 
+    #[track_caller]
     pub fn redraw(&mut self) {
+        crate::costs::asked(0.0);
         self.redraw = true;
     }
 
     /// Say that the widget's size or the place of its children changed in a way the runtime cannot see from what
     /// the widget reports (its `measure`, insets, offset and which children it shows are looked at after every
     /// call that asked for a redraw). The widget, and what its size comes from, is laid out again.
+    #[track_caller]
     pub fn relayout(&mut self) {
+        crate::costs::asked(0.0);
         self.relayout = true;
         self.redraw = true;
     }
 
     /// Ask the host for the next display-paced frame. Renew while motion is active.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        crate::costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -430,12 +459,14 @@ impl EventCtx {
         self.smooth
     }
 
+    #[track_caller]
     pub fn redraw_after(&mut self, seconds: f32) {
         let seconds = if seconds.is_finite() && seconds > 0.0 {
             seconds
         } else {
             0.0
         };
+        crate::costs::asked(seconds);
         self.redraw_after = Some(match self.redraw_after {
             Some(current) => current.min(seconds),
             None => seconds,
@@ -596,6 +627,10 @@ pub struct Presentation {
 /// `horizon_layout`, and says through the child hooks where they start, whether they show and whether they are cut
 /// off at its edge.
 pub trait Widget: std::any::Any {
+    /// The type of the control, which [`costs`](crate::costs) counts it under.
+    fn kind_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
     /// Consumers opt in once on attachment. Delivery precedes layout, tick and input.
     fn uses_host_surface(&self) -> bool {
         false
