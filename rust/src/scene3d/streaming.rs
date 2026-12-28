@@ -91,6 +91,11 @@ pub trait CellSource: Send + Sync {
     fn bushes(&self) -> u64 {
         0
     }
+    /// Model-space crown profiles for the individual and grouped meshes.
+    /// Available during template binding, before any cells are loaded.
+    fn plant_groups(&self) -> &[PlantGroup] {
+        &[]
+    }
     fn load(&self, key: Node, detail: Detail) -> Cell;
     fn population(&self, key: Node) -> (u64, u64) {
         let cell = self.load(key, Detail::Canopy);

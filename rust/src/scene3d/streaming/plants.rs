@@ -461,6 +461,9 @@ impl CellSource for Terrain {
     fn bushes(&self) -> u64 {
         self.biome.bushes
     }
+    fn plant_groups(&self) -> &[PlantGroup] {
+        &self.biome.groups
+    }
     fn population(&self, key: Node) -> (u64, u64) {
         let trees = self.groups(key) * self.biome.groups[0].members.len() as u64;
         let bushes = self.amount(key, &self.counts.get_or_init(|| self.index())[1]);
