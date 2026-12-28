@@ -12,7 +12,7 @@ horizon-camera.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "hdr"] }
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
 unicode-script = "0.5"
