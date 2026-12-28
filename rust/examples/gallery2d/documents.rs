@@ -9,6 +9,7 @@ use horizon::ui::dock_widget::{DockHost, DockPaneView};
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::lists::{LineList, ListLine, TabStripView};
 use horizon::ui::log_view::{LogLine, LogView};
+use horizon::ui::panels::{FrameLook, WindowFrame};
 use horizon::ui::prelude::*;
 use horizon::ui::workbench::{SecondRow, TabDone, Workbench};
 
@@ -31,6 +32,8 @@ struct Group {
 pub struct Documents {
     ui: Ui,
     bench: WidgetId,
+    /// The frame that a window of its own could have, behind the workbench.
+    frame: WidgetId,
     files: WidgetId,
     log: WidgetId,
     /// The two editors in the middle, one for each group, and the text that is in each.
@@ -46,6 +49,11 @@ pub struct Documents {
 
 fn whole() -> Style {
     Style { fill: Fill::Both, anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), ..Default::default() }
+}
+
+/// A blue frame, with the light of glass on it or without.
+fn glass(is_glass: bool) -> FrameLook {
+    FrameLook::glass(Color::rgb(0.45, 0.72, 0.92), 80, is_glass, false, false)
 }
 
 /// The texts as rows of the list, those that are open marked with a dot.
@@ -79,11 +87,14 @@ impl Documents {
         let editors = [0, 1].map(|_| center.add(CodeEditor::new("")));
         bench.set_center_editor(editors[0]);
         let mut ui = Ui::new();
+        let frame = ui.add(WindowFrame::new(glass(true)));
+        ui.set_visible(frame, false);
         let bench = ui.add(bench);
         ui.set_focus(Some(bench));
         let mut page = Self {
             ui,
             bench,
+            frame,
             files,
             log,
             editors,
@@ -256,6 +267,13 @@ impl GalleryScene for Documents {
             self.is_light = !self.is_light;
             self.ui.set_theme(if self.is_light { Theme::solstice_light() } else { Theme::solstice_dark() });
         }
+        if ctx.input.pressed(Key::F5) {
+            let is_shown = self.ui.is_visible(self.frame);
+            let frame = self.ui.get_mut::<WindowFrame>(self.frame).expect("the frame");
+            let was_glass = frame.look().glass;
+            frame.set_look(glass(!is_shown || !was_glass));
+            self.ui.set_visible(self.frame, !is_shown || was_glass);
+        }
         self.arrange();
         let place = Style {
             size: (ctx.viewport.size() - vec2(40.0, 140.0)).max(vec2(100.0, 60.0)),
@@ -263,6 +281,13 @@ impl GalleryScene for Documents {
             fill: Fill::None,
             ..whole()
         };
+        let edge = WindowFrame::EDGE;
+        let around = Style {
+            size: place.size + vec2(edge * 2.0, WindowFrame::RAIL + edge),
+            position: place.position - vec2(edge, WindowFrame::RAIL),
+            ..place
+        };
+        self.ui.set_style(self.frame, around);
         self.ui.set_style(self.bench, place);
         self.ui.update(ctx.input, ctx.viewport, dt);
         self.hear();
@@ -274,6 +299,9 @@ impl GalleryScene for Documents {
     }
 
     fn controls(&self) -> Vec<Control> {
-        vec![Control { input: "F4", action: "dark or light" }]
+        vec![
+            Control { input: "F4", action: "dark or light" },
+            Control { input: "F5", action: "a frame of glass, one without, none" },
+        ]
     }
 }
