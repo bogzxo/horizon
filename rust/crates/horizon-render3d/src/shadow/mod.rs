@@ -154,6 +154,10 @@ const ROW: u32 = 32_768;
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
 const STATE_WORDS: u64 = 9216;
 const S_BOXES: u64 = 2;
+const S_DRAWN: u64 = 3;
+/// First spare word after C_CUBES. Cleared with the view, even on frames when the atlas rests.
+pub(crate) const C_SHADOW_PAGES: u32 = C_CUBES + 1;
+const _: () = assert!(C_SHADOW_PAGES < 48);
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
 const S_CALM: u64 = 504;
@@ -1365,6 +1369,7 @@ impl Shadow {
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
         let mask = u64::from(MASK_WORDS) * 3 * 4;
         encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
+        encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         let requests = u64::from(C_REQUESTS) * 4;
         encoder.copy_buffer_to_buffer(&scene.counters, requests, &pool.counters, requests, 4);
         for args in &scene.node_args {
