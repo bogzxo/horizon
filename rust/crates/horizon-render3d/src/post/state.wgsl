@@ -23,7 +23,7 @@ struct Adapted {
     exposure: f32,                    // times light gives the scene for the tone map
     mean: f32,                        // log2 of the luminance the eye is used to
     measured: f32,                    // log2 of the luminance of the last image
-    known: u32,
+    ground_gain: f32,                 // zero until the meter has its first reading
 }
 fn luminance(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
 /// How much of what is over the threshold a pixel can give at most, in whites. In the evening the shade of a lamp is five
@@ -42,8 +42,14 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
 // yellow as the channels roll over separately. Shape both ends in scene
 // light with a single scale for RGB. Keep zero black and allow the sun
 // and reflections much brighter than the metered sky to reach white.
-fn daylight_response(light: vec3<f32>, mode: u32, curve: u32) -> vec3<f32> {
-    if mode != 2u || curve != 2u { return light; }
+fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, gain: f32) -> vec3<f32> {
+    if mode != 2u || curve != 2u { return source; }
+    // Preserve the original sky exposure and chromaticity. This shoulder
+    // rises monotonically even at the full extra stop in the shadows.
+    let grey = mix(luminance(source), max(source.r, max(source.g, source.b)), 0.4);
+    let fraction = saturate((grey - 0.045) / (0.30 - 0.045));
+    let extra = max(gain, 1.0) - 1.0;
+    let light = source * ((1.0 + extra) / (1.0 + extra * fraction));
     let peak = max(light.r, max(light.g, light.b));
     let level = mix(dot(light, vec3<f32>(0.2126, 0.7152, 0.0722)), peak, 0.4);
     let low = level / 0.007;

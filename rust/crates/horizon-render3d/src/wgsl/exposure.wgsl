@@ -24,6 +24,7 @@ const HEADROOM = 3.0;
 // Three stops over grey put a daylit cloud at 239 on the ACES curve.
 // Leave more room above the last retained bin for silver edges and glints.
 const TRIAL_DAYLIGHT_STOPS = 1.65;
+const TRIAL_DAYLIGHT_LAND = 1.0;
 /// Below this mean, 4 cd/m² as in a dim room, a dark scene stays darker than grey, by this part of the stops it is below.
 const DIM = 2.0;
 const KEPT_DARK = 0.33;
@@ -60,7 +61,7 @@ fn cs_exposure_adapt() {
     if inputs.automatic == 0u {
         // A light meter shows the mean luminance times 100 / 12.5 (ISO 2720), so eight times that of the image.
         let mean = inputs.ev100 - 3.0;
-        counted.now = Adapted(GREY * exp2(inputs.bias - mean), mean, mean, 0u);
+        counted.now = Adapted(GREY * exp2(inputs.bias - mean), mean, mean, 0.0);
         return;
     }
     var now = counted.now;
@@ -73,10 +74,15 @@ fn cs_exposure_adapt() {
         var sum = 0.0;
         var weights = 0.0;
         var brightest = LOWEST;
+        var middle = 0.0;
         for (var i = 0u; i < BINS; i++) {
             let weight = max(min(before + bins[i], (1.0 - inputs.ignored) * total) - max(before, low * total), 0.0);
             sum += weight * (LOWEST + f32(i) * A_BIN);
             weights += weight;
+            // Use the middle fifth as the subject. The top of the
+            // histogram can be mostly sky in a backlit landscape.
+            let part = max(min(before + bins[i], 0.60 * total) - max(before, 0.40 * total), 0.0);
+            middle += part * (LOWEST + f32(i) * A_BIN);
             // The place within the bin where the brightest that counts lies. By whole bins the limit would jump by 0.38 stops, and
             // a sky that slowly gets brighter would dim the image each time.
             if weight > 0.0 {
@@ -92,7 +98,7 @@ fn cs_exposure_adapt() {
         // A camera leaving a wood can lose its TAA history in one step.
         // Keep the eye's history across that cut and limit its speed even
         // in a long frame. A new view still starts at its measured value.
-        let fresh = now.known == 0u || (inputs.cut != 0u && !daylight);
+        let fresh = now.ground_gain == 0.0 || (inputs.cut != 0u && !daylight);
         let left = select(exp(-rate * inputs.seconds), 0.0, fresh);
         var next = mix(right, now.mean, left);
         if daylight && !fresh {
@@ -100,7 +106,27 @@ fn cs_exposure_adapt() {
             next = clamp(next, now.mean - step, now.mean + step);
         }
         now.mean = next;
-        now.known = 1u;
+        var gain = 1.0;
+        if daylight && inputs.curve == 2u && TRIAL_DAYLIGHT_LAND > 0.0 {
+            // A small opening or a single bright lamp must not change the
+            // response. Count broad areas more than half a stop above grey,
+            // with a soft bin boundary as the sun crosses the view.
+            var bright = 0.0;
+            for (var i = 0u; i < BINS; i++) {
+                bright += bins[i] * saturate(LOWEST + f32(i) * A_BIN - right);
+            }
+            let contrast = right - middle / (0.20 * total);
+            let stops = smoothstep(0.11, 0.20, bright / total) * smoothstep(1.4, 2.2, contrast);
+            let wanted_gain = exp2(stops * TRIAL_DAYLIGHT_LAND);
+            gain = wanted_gain;
+            if !fresh {
+                // Smooth both directions. A long frame cannot open the
+                // meter more than a tenth of a stop.
+                let amount = 1.0 - exp(-min(inputs.seconds, 0.08) * 0.85);
+                gain = mix(now.ground_gain, wanted_gain, amount);
+            }
+        }
+        now.ground_gain = gain;
     }
     now.exposure = GREY * exp2(inputs.bias - now.mean - KEPT_DARK * max(DIM - now.mean, 0.0));
     counted.now = now;
