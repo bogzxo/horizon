@@ -85,12 +85,16 @@ fn cs_shadow_groups(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocat
     var found = all_of(aim);
     if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
     if !found.any { return; }
-    var meets = 0u;
-    for (var row = found.lo.y; row <= found.hi.y; row++) {
-        let bits = row_bits(aim, row, found.lo.x, found.hi.x);
-        meets |= draw_mask[mask + bits.x / 4u][bits.x % 4u] & bits.y;
+    if aim < SUN_VIEWS && (shadows.flags & FLAG_STRIPS) != 0u {
+        if !meets_strip(aim, mask, found) { return; }
+    } else {
+        var meets = 0u;
+        for (var row = found.lo.y; row <= found.hi.y; row++) {
+            let bits = row_bits(aim, row, found.lo.x, found.hi.x);
+            meets |= draw_mask[mask + bits.x / 4u][bits.x % 4u] & bits.y;
+        }
+        if meets == 0u { return; }
     }
-    if meets == 0u { return; }
     let place = atomicAdd(&state[S_GROUPS], 1u);
     if place < GROUP_CAP { orders[O_GROUPS + place] = (aim << GROUP_SHIFT) | which; }
 }

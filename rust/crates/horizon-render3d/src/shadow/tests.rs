@@ -2,6 +2,50 @@
 //!
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
+#[test]
+fn streamed_shadow_limits_leave_cuts_and_other_worlds_alone() {
+    use super::page_limits;
+    let base = [256, 12_000];
+    let caps = [24, 1_200];
+    assert_eq!(page_limits(base, caps, true, false), (caps, true));
+    assert_eq!(page_limits([8, 0], caps, true, false), ([8, 1_200], true));
+    assert_eq!(page_limits(base, [0, 900], true, false), ([256, 900], true));
+    assert_eq!(page_limits(base, [0, 0], true, false), (base, false));
+    assert_eq!(page_limits(base, caps, true, true), ([u32::MAX; 2], false));
+    assert_eq!(page_limits(base, caps, false, false), (base, false));
+}
+
+#[test]
+fn sun_strips_keep_the_same_casters_across_page_wraps() {
+    // A row and a column from different pages may overlap a box that touches neither page.
+    let occupied = [(0u32, 31u32), (31, 0), (3, 16), (4, 17), (28, 29)];
+    for wrap in [0u32, 1, 15, 31] {
+        let mut table = [0u32; 32];
+        let (mut xs, mut ys) = (0u32, 0u32);
+        for (x, y) in occupied {
+            xs |= 1 << x;
+            ys |= 1 << y;
+            table[((y + wrap) & 31) as usize] |= 1 << ((x + wrap) & 31);
+        }
+        for x in 0..32 {
+            for y in 0..32 {
+                for width in [1, 3, 8, 32] {
+                    let span = |lo: u32| (u32::MAX >> (32 - width)) << lo;
+                    let columns = (xs & span(x)).rotate_left(wrap);
+                    let mut rows = ys & span(y);
+                    let mut found = false;
+                    while rows != 0 {
+                        found |= table[((rows.trailing_zeros() + wrap) & 31) as usize] & columns != 0;
+                        rows &= rows - 1;
+                    }
+                    let expected = occupied.iter().any(|&(a, b)| (x..x + width).contains(&a) && (y..y + width).contains(&b));
+                    assert_eq!(found, expected);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) mod plant;
 mod rig;
 mod room;

@@ -27,6 +27,10 @@ const SUN_SHADOWS = 4u;
 const ALL_SUN = (1u << SUN_BITS) - 1u;
 /// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
 const TRIAL_LEAF_BITS = 0u;
+const TRIAL_FOREST_SUN = 1u;
+fn forest_sun() -> bool {
+    return TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+}
 /// The same for lamps, `leaf_lamps` there.
 const TRIAL_LEAF_LAMPS = 1u;
 /// Whether the places of a filter are projected together, `sun_once` in trial.rs.
@@ -211,6 +215,13 @@ const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
+    return sun_search(position, shading, direction, cos_radius, places, SUN_BITS, 0u);
+}
+
+// The short search keeps its centre sample and blocker estimate when a neighbouring pixel
+// disagrees. The subsequent edge filter still reads all four places on every such pixel.
+fn sun_search(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32,
+              places: array<vec2<f32>, 4>, count: u32, start: u32) -> SunLook {
     let normal = shadow_facing(shading, direction);
     if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false, SunReach(0.0, 0.0)); }
     var taps = places;
@@ -229,14 +240,14 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     if TRIAL_SUN_ONCE != 0u || sun_moves() {
         let around = sun_filter(search_level, position, normal, direction, search, push);
         reach = sun_reached(reach, middle);
-        for (var i = 0u; i < SUN_BITS; i++) {
+        for (var i = start; i < start + count; i++) {
             let gap = max(sun_filter_gap(around, taps[i], sun_guess(i, direction), position, normal, push, direction), 0.0);
             gaps += gap;
             found += select(0u, 1u, gap > 0.0);
             reach = sun_reached(reach, gap);
         }
     } else {
-        for (var i = 0u; i < SUN_BITS; i++) {
+        for (var i = start; i < start + count; i++) {
             let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
             gaps += gap;
             found += select(0u, 1u, gap > 0.0);
@@ -245,7 +256,7 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
     let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
-    let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
+    let dark = found == count + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
     return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05, reach);
 }
@@ -376,6 +387,6 @@ fn is_leaf(pixel: vec2<u32>) -> bool {
 /// The way a pixel looks when it asks for the sun. What comes through a leaf arrives on its other side, and on the side that is
 /// seen the sun gives it nothing then, so nobody misses the bits of that one.
 fn sunny_side(pixel: vec2<u32>, normal: vec3<f32>) -> vec3<f32> {
-    if TRIAL_LEAF_BITS == 0u || dot(normal, environment.sun_direction) <= 0.0 { return normal; }
+    if (TRIAL_LEAF_BITS == 0u && !forest_sun()) || dot(normal, environment.sun_direction) <= 0.0 { return normal; }
     return select(normal, -normal, is_leaf(pixel));
 }

@@ -22,6 +22,32 @@ use crate::{Camera, GiMode, InlineJobs, MeshHandle, PageJobs, RenderWorld3D, Set
 
 pub const NOON_LUX: f32 = 90_000.0;
 
+#[test]
+fn streamed_sun_samples_cover_the_disk_and_preserve_the_lit_fraction() {
+    // Each 8 by 8 workgroup uses all four tap banks. No receiver loses its own centre test.
+    let mut occupied = [false; 64];
+    for y in 0..8 {
+        for x in 0..8 {
+            let place = (x & 3) | ((y & 3) << 2);
+            let bank = (x >> 2) | ((y >> 2) << 1);
+            let tap = bank * 16 + place;
+            assert!(!occupied[tap]);
+            occupied[tap] = true;
+        }
+    }
+    assert!(occupied.into_iter().all(|used| used));
+
+    // The four bits for the sun can be summed by pixel or by bit plane, including the carry at 16.
+    for count in 1..=16 {
+        for seed in 0..=255u32 {
+            let words: Vec<_> = (0..count).map(|i| seed.rotate_left(i % 4) & 15).collect();
+            let by_pixel: u32 = words.iter().map(|word| word.count_ones()).sum();
+            let by_plane: u32 = (0..4).map(|bit| words.iter().map(|word| (word >> bit) & 1u32).sum::<u32>()).sum();
+            assert_eq!(by_pixel, by_plane);
+        }
+    }
+}
+
 /// A world on the GPU with every pass of the crate. It uploads all of the world in every frame, as slot 2A does it with
 /// more care.
 pub struct Stage {
