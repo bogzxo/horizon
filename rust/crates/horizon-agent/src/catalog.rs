@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::answer::short;
+use crate::reads::only_reads;
 
 /// How far a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -109,6 +110,8 @@ impl Tool {
             "run_tests" if yes("list") => Does::Look,
             "build" if word("what") == "export" => Does::Ask,
             "assets" if word("do") == "import" => Does::Ask,
+            // It goes as far as `play` with `read`.
+            "evaluate" if only_reads(word("code")) => Does::Run,
             "crash" if word("do") == "try_again" => Does::Run,
             "crash" if word("do") == "make_test" => Does::Change,
             "time_travel" if ["status", "who_changed", "trail", "states"].contains(&word("do")) => Does::Look,
@@ -145,10 +148,10 @@ impl Tool {
             "scene_edit" => format!("change the scene {}", or("scene", "in front")),
             "terrain" => format!("shape the terrain of {}", or("scene", "the scene in front")),
             "assets" => format!("import {}", or("path", "a file")),
-            "evaluate" => format!("run this in the game: {}", or("code", "nothing")),
+            "evaluate" => format!("run this line of HIDL: {}", or("code", "nothing")),
             "send_input" => "press keys and buttons in the game".to_owned(),
             "film" => "film the game".to_owned(),
-            "measure_frame" => format!("measure frames of {}", or("scene", "the game")),
+            "measure" => format!("measure where the time goes in {}", or("scene", "what runs")),
             "crash" if word("do").as_deref() == Some("make_test") => "write a test from a crash".to_owned(),
             "crash" => "run the game again up to a crash".to_owned(),
             "time_travel" => format!("take the game through time{}", of("do", ", ")),
@@ -178,13 +181,29 @@ mod tests {
     fn the_file_is_whole_and_each_input_is_an_object() {
         assert!(!instructions().is_empty());
         let names: Vec<_> = offered(true).map(|tool| tool.name.as_str()).collect();
-        assert_eq!((names.len(), offered(false).count()), (29, 15));
+        assert_eq!((names.len(), offered(false).count()), (30, 16));
         for tool in offered(true) {
             assert_eq!(names.iter().filter(|name| **name == tool.name).count(), 1, "{}", tool.name);
             assert_eq!(tool.input.get("type").and_then(Value::as_str), Some("object"), "{}", tool.name);
             // Claude Code cuts a description at 2 KB when it loads it later.
             assert!(tool.description.len() < 2_000 && tool.description.ends_with('.'), "{}", tool.name);
         }
+    }
+
+    /// Whoever may play the game may read its values, and is asked each time about a line that does more.
+    #[test]
+    fn a_line_that_only_reads_goes_no_further_than_playing() {
+        use crate::gate::{Gate, Mode, Verdict};
+        let tool = find("evaluate").expect("it is there");
+        let judges = |gate: &Gate, code: &str| gate.judge(tool, tool.does(json!({ "code": code }).as_object().expect("an object")));
+        let values = "[scene.Office.office.gold, scene.Ada.crew.paid]";
+        let judged = Gate::new(Mode::Judged, true);
+        assert_eq!([judges(&judged, values), judges(&judged, "scene.Ada.crew.pay(3)")], [Verdict::Go, Verdict::Ask { once: false }]);
+        let mut asks = Gate::new(Mode::Ask, true);
+        assert_eq!(judges(&asks, values), Verdict::Ask { once: true });
+        asks.allow(find("play").expect("it is there"), Does::Run);
+        assert_eq!([judges(&asks, values), judges(&asks, "gold = 3")], [Verdict::Go, Verdict::Ask { once: false }]);
+        assert!(matches!(judges(&Gate::new(Mode::Plan, true), values), Verdict::No(_)));
     }
 
     #[test]
@@ -194,7 +213,7 @@ mod tests {
         assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs", "delete": true })), "delete src/gate.rs");
         assert_eq!(wants("rename", json!({ "path": "a.rs", "name": "open", "new_name": "shut" })), "rename open to shut");
         assert_eq!(wants("run_tests", json!({ "path": "tests/gate.hor" })), "run the tests of tests/gate.hor");
-        assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this in the game: coins");
+        assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this line of HIDL: coins");
         for tool in offered(true).filter(|tool| tool.does(&Map::new()) != Does::Look) {
             assert!(!tool.wants(&Map::new()).contains('_'), "{}", tool.name);
         }
@@ -210,6 +229,7 @@ mod tests {
         assert_eq!(does("crash", json!({ "do": "try_again" })), Does::Run);
         assert_eq!(does("time_travel", json!({ "do": "who_changed" })), Does::Look);
         assert_eq!(does("time_travel", json!({ "do": "replay" })), Does::Run);
-        assert_eq!(does("evaluate", json!({ "code": "1" })), Does::Ask);
+        assert_eq!(does("evaluate", json!({ "code": "coins + 1" })), Does::Run);
+        assert_eq!(does("evaluate", json!({ "code": "heal(3)" })), Does::Ask);
     }
 }

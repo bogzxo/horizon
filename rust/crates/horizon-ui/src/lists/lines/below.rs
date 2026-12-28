@@ -284,7 +284,7 @@ impl LineList {
             space::NEAR,
             0.0,
             (list - space::NEAR * 2.0).max(0.0),
-            self.high,
+            self.high_of(below.at),
         );
         let from = self.words(line, below.at, false).x;
         *below.laid.borrow_mut() = Rc::new(Laid::of(&below.of, &below.bar, from, list));

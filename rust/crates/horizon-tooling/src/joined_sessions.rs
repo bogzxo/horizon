@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead as _, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
-use std::process::{ChildStdout, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -665,8 +665,7 @@ impl Hub {
 
 impl DebugSession {
     /// Starts an adapter that is a server and puts all of its sessions together to one.
-    pub(crate) fn start_server(command: &str, arguments: &[String], terminate: bool) -> io::Result<Self> {
-        let mut process = crate::process::hidden(command);
+    pub(crate) fn start_server(mut process: Command, arguments: &[String], terminate: bool) -> io::Result<Self> {
         // 0 lets the server choose a free port.
         process.args(arguments.iter().map(|argument| argument.replace(SERVES, "0")));
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());

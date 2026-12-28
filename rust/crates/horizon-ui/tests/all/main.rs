@@ -6,6 +6,8 @@
 
 mod access_tree;
 mod button_icons;
+mod chat_list;
+mod chat_parts;
 mod chooser_interaction;
 mod column_selection;
 mod completion_popup;

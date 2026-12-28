@@ -4,7 +4,7 @@
 //! ```ignore
 //! let mut tooling = ToolingService::new(ToolingConfig::default());
 //! tooling.enable_language(Box::new(NativeLanguage::new(LanguageServer::start(options, "pyright-langserver", &args))));
-//! tooling.enable_debug(Box::new(NativeDebug::new(DebugSession::start("netcoredbg", &["--interpreter=vscode".into()], true)?)));
+//! tooling.enable_debug(Box::new(NativeDebug::new(DebugSession::start("netcoredbg", &["--interpreter=vscode".into()], None, true)?)));
 //! let doc = tooling.attach("/work/main.py")?;      // the host maps `doc` to its CodeEditor
 //! // every frame:
 //! tooling.pump(now_ms, &mut editors);               // editors: impl EditorSet
@@ -211,16 +211,16 @@ impl ToolingService {
         self.enable_language(Box::new(NativeLanguage::new(server)))
     }
 
-    /// Starts a debug adapter as a process and uses it.
+    /// Starts a debug adapter as a process and uses it. It runs in `folder`, or without one in that of this program.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_debug_adapter(
         &mut self,
         command: &str,
         arguments: &[String],
+        folder: Option<&std::path::Path>,
         terminate_debuggee_on_stop: bool,
     ) -> std::io::Result<&mut DebugUi> {
-        let session =
-            horizon_tooling::DebugSession::start(command, arguments, terminate_debuggee_on_stop)?;
+        let session = horizon_tooling::DebugSession::start(command, arguments, folder, terminate_debuggee_on_stop)?;
         Ok(self.enable_debug(Box::new(NativeDebug::new(session))))
     }
 

@@ -1,9 +1,10 @@
 //! The way between a program that offers the tools and the one that has the project open.
 //!
-//! It is a pipe of the system that only the same user can open, so nothing listens on the network and no key lies on
-//! the disk. Each call has a connection of its own and goes one way at a time: a line with the question, then lines
-//! with the answer. An empty line every second says that the answer is still being made, and finds out when nobody
-//! waits for it any more.
+//! It is a pipe of the system that only the same user can open, so nothing listens on the network and no web page gets
+//! there. Every question carries a ticket, a secret word from the one who has the project open, who answers nothing without
+//! it. Each call has a connection of its own and goes one way at a time: a line with the question, then lines with the
+//! answer. An empty line every second says that the answer is still being made, and finds out when nobody waits for it
+//! any more.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -54,14 +55,14 @@ impl Cancel {
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
     /// Which project is open there.
-    Hello { ticket: Option<String>, folder: PathBuf },
-    Call { ticket: Option<String>, folder: PathBuf, tool: String, arguments: Map<String, Value> },
+    Hello { ticket: String, folder: PathBuf },
+    Call { ticket: String, folder: PathBuf, tool: String, arguments: Map<String, Value> },
 }
 
 /// What is open at the other end.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
-    /// The folder that was asked about is open there.
+    /// The ticket is a good one, and the folder that was asked about is open there. Nothing else is said if not.
     pub open: bool,
     /// The project has a game.
     pub game: bool,
@@ -82,9 +83,9 @@ enum Said {
 
 /// Whoever has the project open.
 pub trait Answers: Send + Sync + 'static {
-    fn hello(&self, ticket: Option<&str>, folder: &Path) -> Hello;
+    fn hello(&self, ticket: &str, folder: &Path) -> Hello;
     /// Runs a tool, on a thread of its own. It gives up when `cancel` says so.
-    fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer;
+    fn call(&self, ticket: &str, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer;
 }
 
 /// A name nobody else has or can guess.
@@ -203,12 +204,12 @@ fn serve(stream: Stream, answers: &Arc<dyn Answers>) {
     };
     let (ticket, tool, arguments) = match serde_json::from_str(&line) {
         Ok(Asked::Hello { ticket, folder }) => {
-            let _ = write_line(&mut stream, &Said::Hello(answers.hello(ticket.as_deref(), &folder)));
+            let _ = write_line(&mut stream, &Said::Hello(answers.hello(&ticket, &folder)));
             return;
         }
         Ok(Asked::Call { ticket, folder, tool, arguments }) => {
-            if !answers.hello(ticket.as_deref(), &folder).open {
-                let why = format!("{} isn't open in Hex any more.", folder.display());
+            if !answers.hello(&ticket, &folder).open {
+                let why = format!("This program may no longer use the tools of Hex, or {} isn't open there any more.", folder.display());
                 let _ = write_line(&mut stream, &Said::Answer(Answer::error(why)));
                 return;
             }
@@ -223,7 +224,7 @@ fn serve(stream: Stream, answers: &Arc<dyn Answers>) {
     let cancel = Cancel::default();
     let (answers, wanted) = (Arc::clone(answers), cancel.clone());
     let worker = thread::Builder::new().name(format!("tool-{tool}"));
-    let _ = worker.spawn(move || send.send(answers.call(ticket.as_deref(), &tool, arguments, &wanted)));
+    let _ = worker.spawn(move || send.send(answers.call(&ticket, &tool, arguments, &wanted)));
     loop {
         let answer = match made.recv_timeout(ALIVE) {
             Ok(answer) => answer,
@@ -259,8 +260,8 @@ fn ask(address: &str, asked: &Asked, cancel: &Cancel) -> io::Result<Said> {
 }
 
 /// What is open at an address. An error when nobody is there.
-pub fn hello(address: &str, ticket: Option<&str>, folder: &Path) -> io::Result<Hello> {
-    let asked = Asked::Hello { ticket: ticket.map(str::to_owned), folder: folder.to_path_buf() };
+pub fn hello(address: &str, ticket: &str, folder: &Path) -> io::Result<Hello> {
+    let asked = Asked::Hello { ticket: ticket.to_owned(), folder: folder.to_path_buf() };
     match ask(address, &asked, &Cancel::default())? {
         Said::Hello(hello) => Ok(hello),
         Said::Answer(answer) => Err(io::Error::other(answer.said())),
@@ -268,42 +269,91 @@ pub fn hello(address: &str, ticket: Option<&str>, folder: &Path) -> io::Result<H
 }
 
 /// Runs a tool where the project is open.
-pub fn call(address: &str, ticket: Option<&str>, folder: &Path, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> io::Result<Answer> {
-    let asked = Asked::Call { ticket: ticket.map(str::to_owned), folder: folder.to_path_buf(), tool: tool.to_owned(), arguments };
+pub fn call(address: &str, ticket: &str, folder: &Path, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> io::Result<Answer> {
+    let asked = Asked::Call { ticket: ticket.to_owned(), folder: folder.to_path_buf(), tool: tool.to_owned(), arguments };
     match ask(address, &asked, cancel)? {
         Said::Answer(answer) => Ok(answer),
         Said::Hello(_) => Err(io::Error::other("it answered something else")),
     }
 }
 
-/// Where a program that has a project open can be asked, for one that was started elsewhere. A file in the folder of the
-/// user's own data. It holds no secret: whoever isn't this user can't open the pipe.
+/// Where a program that has a project open can be asked, and with which ticket, for one that was started elsewhere. A file in
+/// the folder of the user's own data, which only that user can read. It goes when this is dropped, and its ticket is worth
+/// nothing once the other end has forgotten it.
 #[derive(Debug)]
 pub struct Door {
     file: PathBuf,
 }
 
+/// What a [`Door`] leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub address: String,
+    pub ticket: String,
+    pub hello: Hello,
+}
+
+/// Writes a file that only this user can read. On Windows the folder of the user's data sees to that.
+fn write_for_me(file: &Path, text: &str) -> io::Result<()> {
+    let _ = fs::remove_file(file);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(text.as_bytes())
+}
+
+/// A file that is still incomplete after this time was left by a crash.
+const FOR_WRITING: Duration = Duration::from_secs(60);
+
+/// Whether an address belongs to a program that has ended.
+fn nobody_is_there(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+}
+
 impl Door {
-    /// Writes down the address, in place of the one this process wrote before.
-    pub fn open(folder: &Path, address: &str) -> io::Result<Self> {
+    /// Writes down address and ticket, in place of those that this process wrote before.
+    pub fn open(folder: &Path, address: &str, ticket: &str) -> io::Result<Self> {
         fs::create_dir_all(folder)?;
         let file = folder.join(format!("{}.door", std::process::id()));
-        fs::write(&file, address)?;
+        write_for_me(&file, &format!("{address}\n{ticket}\n"))?;
         Ok(Self { file })
+    }
+
+    /// All files of that kind in `folder`.
+    fn all_in(folder: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().filter_map(|entry| Some(entry.ok()?.path())).collect();
+        files.retain(|file| file.extension().is_some_and(|extension| extension == "door"));
+        files.sort();
+        files
+    }
+
+    /// Takes away what programs left in `folder` that ended without closing, such as in a crash. One that still runs keeps its
+    /// file. It belongs before the first [`Door::open`] of a program.
+    pub fn clear(folder: &Path) {
+        for file in Self::all_in(folder) {
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            let is_left = match text.trim_end().split_once('\n') {
+                Some((address, _)) => name_of(address).and_then(Stream::connect).is_err_and(|error| nobody_is_there(&error)),
+                // Somebody may be writing it just now.
+                None => fs::metadata(&file).and_then(|about| about.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > FOR_WRITING)),
+            };
+            if is_left {
+                let _ = fs::remove_file(&file);
+            }
+        }
     }
 
     /// The program that has `project` open. Files that a crash left behind go.
     #[must_use]
-    pub fn find(folder: &Path, project: &Path) -> Option<(String, Hello)> {
-        let mut files: Vec<PathBuf> = fs::read_dir(folder).ok()?.filter_map(|entry| Some(entry.ok()?.path())).collect();
-        files.retain(|file| file.extension().is_some_and(|extension| extension == "door"));
-        files.sort();
-        files.into_iter().find_map(|file| {
-            let address = fs::read_to_string(&file).ok()?;
-            match hello(&address, None, project) {
-                Ok(hello) => hello.open.then_some((address, hello)),
+    pub fn find(folder: &Path, project: &Path) -> Option<Found> {
+        Self::all_in(folder).into_iter().find_map(|file| {
+            let text = fs::read_to_string(&file).ok()?;
+            let (address, ticket) = text.trim_end().split_once('\n')?;
+            match hello(address, ticket, project) {
+                Ok(hello) => hello.open.then(|| Found { address: address.to_owned(), ticket: ticket.to_owned(), hello }),
                 Err(error) => {
-                    if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) {
+                    if nobody_is_there(&error) {
                         let _ = fs::remove_file(&file);
                     }
                     None
@@ -324,14 +374,17 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    const TICKET: &str = "t";
+
     struct Echo(PathBuf);
 
     impl Answers for Echo {
-        fn hello(&self, _ticket: Option<&str>, folder: &Path) -> Hello {
-            Hello { open: folder == self.0, game: true, version: "1".to_owned(), tools: vec!["echo".to_owned()], about: String::new() }
+        fn hello(&self, ticket: &str, folder: &Path) -> Hello {
+            Hello { open: ticket == TICKET && folder == self.0, game: true, version: "1".to_owned(), tools: vec!["echo".to_owned()], about: String::new() }
         }
 
-        fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer {
+        fn call(&self, ticket: &str, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer {
+            let _ = fs::write(self.0.join("called"), tool);
             match tool {
                 "wait" => {
                     let until = Instant::now() + Duration::from_secs(20);
@@ -342,7 +395,7 @@ mod tests {
                     Answer::text("waited")
                 }
                 "break" => panic!("a fault in a tool"),
-                _ => Answer::text(format!("{tool} {ticket:?} {}", Value::Object(arguments))),
+                _ => Answer::text(format!("{tool} {ticket} {}", Value::Object(arguments))),
             }
         }
     }
@@ -359,11 +412,11 @@ mod tests {
         let one = |number: usize| {
             let mut arguments = Map::new();
             arguments.insert("text".to_owned(), Value::String("é\n".repeat(number * 20_000)));
-            let answer = call(link.address(), Some("t"), folder.path(), "echo", arguments, &Cancel::default()).expect("an answer");
-            assert!(answer.said().starts_with("echo Some(\"t\")"), "{number}");
+            let answer = call(link.address(), TICKET, folder.path(), "echo", arguments, &Cancel::default()).expect("an answer");
+            assert!(answer.said().starts_with("echo t "), "{number}");
         };
         thread::scope(|scope| (0..6).for_each(|number| drop(scope.spawn(move || one(number)))));
-        let elsewhere = call(link.address(), None, Path::new("elsewhere"), "echo", Map::new(), &Cancel::default()).expect("an answer");
+        let elsewhere = call(link.address(), TICKET, Path::new("elsewhere"), "echo", Map::new(), &Cancel::default()).expect("an answer");
         assert!(elsewhere.failed && elsewhere.said().contains("isn't open"));
     }
 
@@ -376,13 +429,15 @@ mod tests {
             thread::sleep(Duration::from_millis(200));
             stop.stop();
         });
-        assert!(call(link.address(), None, folder.path(), "wait", Map::new(), &cancel).is_err());
+        assert!(call(link.address(), TICKET, folder.path(), "wait", Map::new(), &cancel).is_err());
         let until = Instant::now() + Duration::from_secs(10);
-        while !folder.path().join("stopped").exists() && Instant::now() < until {
+        // The file is there before the word in it.
+        let said = || fs::read_to_string(folder.path().join("stopped")).unwrap_or_default();
+        while said().is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(fs::read_to_string(folder.path().join("stopped")).expect("it ended"), "true");
-        let broken = call(link.address(), None, folder.path(), "break", Map::new(), &Cancel::default()).expect("an answer");
+        assert_eq!(said(), "true");
+        let broken = call(link.address(), TICKET, folder.path(), "break", Map::new(), &Cancel::default()).expect("an answer");
         assert!(broken.failed);
     }
 
@@ -391,10 +446,12 @@ mod tests {
         let (folder, link) = link();
         let doors = folder.path().join("doors");
         fs::create_dir_all(&doors).expect("a folder");
-        fs::write(doors.join("1.door"), new_address(folder.path())).expect("written");
-        let door = Door::open(&doors, link.address()).expect("written");
-        let (address, hello) = Door::find(&doors, folder.path()).expect("it is found");
-        assert!(address == link.address() && hello.game);
+        fs::write(doors.join("1.door"), format!("{}\n{TICKET}\n", new_address(folder.path()))).expect("written");
+        assert!(Door::open(&doors, link.address(), "guessed").is_ok_and(|_guessed| Door::find(&doors, folder.path()).is_none()));
+        fs::write(doors.join("1.door"), format!("{}\n{TICKET}\n", new_address(folder.path()))).expect("written");
+        let door = Door::open(&doors, link.address(), TICKET).expect("written");
+        let found = Door::find(&doors, folder.path()).expect("it is found");
+        assert!(found.address == link.address() && found.ticket == TICKET && found.hello.game);
         assert!(!doors.join("1.door").exists(), "what a crash left goes");
         assert!(Door::find(&doors, Path::new("elsewhere")).is_none());
         drop(door);
@@ -402,6 +459,86 @@ mod tests {
         let address = link.address().to_owned();
         drop(link);
         thread::sleep(Duration::from_millis(200));
-        assert!(super::hello(&address, None, folder.path()).is_err(), "nobody listens any more");
+        assert!(super::hello(&address, TICKET, folder.path()).is_err(), "nobody listens any more");
+    }
+
+    #[test]
+    fn what_a_crash_left_goes_and_what_still_runs_stays() {
+        let (folder, link) = link();
+        let doors = folder.path().join("doors");
+        Door::clear(&doors);
+        let gone = new_address(folder.path());
+        // Forgotten, it stays on the disk as after a crash.
+        std::mem::forget(Door::open(&doors, &gone, TICKET).expect("written"));
+        for (name, text) in [("1.door", format!("{gone}\n{TICKET}\n")), ("2.door", format!("{}\n{TICKET}\n", link.address())), ("3.door", "cut".to_owned()), ("4.door", "cut".to_owned()), ("other.txt", String::new())] {
+            fs::write(doors.join(name), text).expect("written");
+        }
+        let old = std::time::SystemTime::now() - 2 * FOR_WRITING;
+        fs::File::options().write(true).open(doors.join("4.door")).and_then(|file| file.set_modified(old)).expect("an older file");
+        Door::clear(&doors);
+        let mut left: Vec<String> = fs::read_dir(&doors).expect("the folder").map(|entry| entry.expect("a file").file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["2.door", "3.door", "other.txt"]);
+        assert!(hello(link.address(), TICKET, folder.path()).expect("an answer").open, "it was only knocked at");
+    }
+
+    /// What somebody writes into the pipe by hand, and what comes back.
+    fn says(link: &Link, text: &str) -> String {
+        let mut stream = BufReader::new(Stream::connect(name_of(link.address()).expect("a name")).expect("it listens"));
+        stream.get_mut().write_all(text.as_bytes()).expect("written");
+        let mut answer = String::new();
+        // One that hangs up at once has said nothing.
+        let _ = stream.read_line(&mut answer);
+        answer
+    }
+
+    #[test]
+    fn without_the_right_ticket_nothing_is_said_and_nothing_runs() {
+        let (folder, link) = link();
+        assert_ne!(random_word(), random_word());
+        assert!(!hello(link.address(), "guessed", folder.path()).expect("an answer").open);
+        let refused = call(link.address(), "guessed", folder.path(), "echo", Map::new(), &Cancel::default()).expect("an answer");
+        assert!(refused.failed && refused.said().contains("may no longer use"), "{}", refused.said());
+        let asked = serde_json::json!({ "call": { "folder": folder.path(), "tool": "echo", "arguments": {} } });
+        assert!(says(&link, &format!("{asked}\n")).contains("This isn't a call"), "one without a ticket");
+        assert!(!folder.path().join("called").exists());
+        assert!(!call(link.address(), TICKET, folder.path(), "echo", Map::new(), &Cancel::default()).expect("an answer").failed);
+        assert!(folder.path().join("called").exists());
+    }
+
+    /// A browser can't open a pipe. If something passed its request on all the same, nothing would come of it.
+    #[test]
+    fn a_request_of_a_web_page_is_no_call() {
+        let (folder, link) = link();
+        let body = serde_json::json!({ "call": { "ticket": TICKET, "folder": folder.path(), "tool": "echo", "arguments": {} } });
+        for first in ["POST /mcp HTTP/1.1", "OPTIONS /mcp HTTP/1.1", "GET / HTTP/1.1"] {
+            let request = format!("{first}\r\nHost: 127.0.0.1\r\nOrigin: https://example.com\r\nContent-Type: application/json\r\n\r\n{body}\n");
+            assert!(says(&link, &request).contains("This isn't a call"), "{first}");
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(!folder.path().join("called").exists());
+    }
+
+    /// The rights on the pipe as the system gives them out: one line, for the owner.
+    #[cfg(windows)]
+    #[test]
+    fn only_the_same_user_can_open_it() {
+        let (_folder, link) = link();
+        let script = "$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $env:PIPE, 'InOut'); $pipe.Connect(20000); $pipe.GetAccessControl().GetSecurityDescriptorSddlForm('Access')";
+        let asked = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("PIPE", link.address()).output().expect("it runs");
+        let rights = String::from_utf8_lossy(&asked.stdout).trim().to_owned();
+        assert!(rights.starts_with("D:P(A;;") && rights.matches('(').count() == 1, "{rights:?} {}", String::from_utf8_lossy(&asked.stderr));
+        assert!(rights.ends_with(";;;OW)") || rights.ends_with(";;;S-1-3-4)"), "{rights}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_same_user_can_open_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (folder, link) = link();
+        let others = |file: &Path| fs::metadata(file).expect("it is there").permissions().mode() & 0o077;
+        assert_eq!(others(Path::new(link.address())), 0);
+        let _door = Door::open(folder.path(), link.address(), TICKET).expect("written");
+        assert_eq!(others(&folder.path().join(format!("{}.door", std::process::id()))), 0);
     }
 }
