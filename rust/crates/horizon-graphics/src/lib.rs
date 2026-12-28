@@ -57,7 +57,9 @@ pub use font::{
 mod renderer;
 pub use canvas::{BlendMode, Canvas, SurfaceFactors};
 pub use renderer::{RenderStats, Renderer2D};
+mod icon_file;
 mod image;
+pub use icon_file::icon_frame;
 pub use device::{
     GraphicsDevice, GraphicsError, RenderTarget, TargetFormat, convert_rgb10a2_to_float32,
     convert_rgb10a2_to_rgba8, convert_rgba8_to_float32, convert_rgba16f_to_float32,
