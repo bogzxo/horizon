@@ -195,11 +195,12 @@ impl CardFace<'_> {
         }
         parts::round_off(canvas, place, radius, ground.with_alpha(1.0));
         let line = font.line_height(text::NAME).ceil();
-        let top = picture.bottom() + ((card::CAPTION - line * 2.0) * 0.5).round();
+        let step = line + space::TIGHT;
+        let top = picture.bottom() + ((card::CAPTION - line - step) * 0.5).round();
         let row = |at: f32| {
             Rect::new(
                 place.x + space::EDGE,
-                top + at * line,
+                top + at * step,
                 (place.width - space::EDGE * 2.0).max(0.0),
                 line,
             )
@@ -331,6 +332,13 @@ impl Poster<'_> {
             Rect::new(left, says.y - space::HAIR - name, wide, name),
             says,
         ]
+    }
+
+    /// The part of `place` with no words over it. An image can go on beneath them, text would mix with them.
+    #[must_use]
+    pub fn above_words(&self, font: &Font, place: Rect) -> Rect {
+        let [name, _] = self.words(font, place);
+        Rect::from_corners(place.min(), Vec2::new(place.right(), name.y.max(place.y)))
     }
 
     /// `art` paints the image, and `ground` is what the card lies on.
@@ -1062,6 +1070,8 @@ mod tests {
             is_chosen: true,
             state: State::Rest,
         };
+        let free = poster.above_words(&font, place);
+        assert!(poster.words(&font, place).iter().all(|words| words.y >= free.bottom()), "{free:?}");
         let button = poster.button(&font, place);
         for words in poster.words(&font, place) {
             assert!(words.y > place.y && words.bottom() < place.bottom());

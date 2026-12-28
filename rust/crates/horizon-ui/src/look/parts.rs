@@ -1196,7 +1196,7 @@ pub fn steps(canvas: &mut Canvas, t: &Theme, area: Rect, done: usize, of: usize)
     let wide = (area.width - space::TIGHT * (count - 1.0)) / count;
     for at in 0..of {
         let x = area.x + at as f32 * (wide + space::TIGHT);
-        let ink = if at < done { t.go() } else { t.edge() };
+        let ink = if at < done { t.go() } else { t.line() };
         canvas.rounded_rect(
             Rect::new(x, area.y, wide, area.height),
             area.height * 0.5,
@@ -1213,7 +1213,7 @@ pub fn evening(canvas: &mut Canvas, t: &Theme, area: Rect) {
         area.min() + size * Vec2::new(0.26, 1.1),
         size * Vec2::new(0.36, 0.08),
     );
-    let strength = if t.is_dark() { 0.13 } else { 0.1 };
+    let strength = if t.is_dark() { 0.2 } else { 0.1 };
     canvas.shadow(
         core,
         core.height * 0.5,
