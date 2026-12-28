@@ -7,7 +7,7 @@ use super::search;
 use crate::Paint;
 use crate::commands::format_key_stroke;
 use crate::look::parts::{self, Face};
-use crate::look::{Icon, OFF, State, Variant, control, corner, icon, line, space};
+use crate::look::{Icon, OFF, State, Variant, control, corner, height, icon, line, space};
 use crate::theme::Theme;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -791,36 +791,11 @@ impl SettingsPage {
                         );
                     }
                     Entry::Nothing => {
-                        let r = Rect::new(rect.x, rect.y + 24.0 * z, rect.width, 28.0 * z);
-                        put_center(
-                            c,
-                            font,
-                            &self.nothing_text(),
-                            r,
-                            self.body_px() * 1.1,
-                            theme.quiet(),
-                        );
-                        let w = font
-                            .measure(&resolved(&self.texts.clear_search), self.help_px())
-                            .x
-                            + 28.0 * z;
-                        let button_rect = Rect::new(
-                            rect.x + (rect.width - w) * 0.5,
-                            r.bottom() + 8.0 * z,
-                            w,
-                            28.0 * z,
-                        );
-                        let hot = self.hover_chrome == Some(Chrome::SearchClear);
-                        button(
-                            c,
-                            font,
-                            theme,
-                            button_rect,
-                            &resolved(&self.texts.clear_search),
-                            self.help_px(),
-                            hot,
-                            1.0,
-                        );
+                        let (words, clear) = self.nothing_places(*rect, font);
+                        put_center(c, parts::bold(), &self.nothing_text(), words, self.body_px(), theme.ink());
+                        let label = resolved(&self.texts.clear_search);
+                        let state = State::over(self.hover_chrome == Some(Chrome::SearchClear));
+                        parts::button(c, font, theme, clear, self.clear_face(&label), Variant::Secondary, state);
                     }
                     Entry::Row(index) => {
                         self.paint_row(c, font, theme, *at, *index, *rect, focused)
@@ -857,6 +832,20 @@ impl SettingsPage {
         let travel = (layout.total - rows.height).max(1.0);
         let thumb_y = track.y + (self.scroll / travel).clamp(0.0, 1.0) * (track.height - thumb_h);
         Some((track, Rect::new(track.x, thumb_y, track.width, thumb_h)))
+    }
+
+    /// The button that empties a search which found nothing.
+    fn clear_face<'a>(&self, label: &'a str) -> Face<'a> {
+        Face::text(label).at(self.body_px()).with_keys("Esc")
+    }
+
+    /// Where a search that found nothing says so, and the button that empties it.
+    pub(super) fn nothing_places(&self, area: Rect, font: &Font) -> (Rect, Rect) {
+        let z = self.zoom;
+        let words = Rect::new(area.x, area.y + space::APART * z, area.width, height::CHIP * z);
+        let wide = parts::button_width(font, self.clear_face(&resolved(&self.texts.clear_search)), Variant::Secondary).min(area.width);
+        let clear = Rect::new((area.center().x - wide * 0.5).round(), words.bottom() + space::GAP * z, wide, height::BUTTON * z);
+        (words, clear)
     }
 
     fn paint_heading(&self, c: &mut Canvas, theme: &Theme, group: &str, rect: Rect) {

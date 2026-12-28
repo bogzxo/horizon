@@ -220,3 +220,27 @@ fn a_value_is_said_in_a_few_words() {
     // A key or a password is never written anywhere but in its own field.
     assert_eq!(in_words(&of(SettingKind::Secret), &text("sesame")), "");
 }
+
+/// A row that means nothing without a certain choice takes no room, and a search finds it all the same.
+#[test]
+fn a_row_that_only_counts_with_another_choice_comes_and_goes_with_it() {
+    let row = |key: &str, kind, choices: [&str; 2]| UiSetting::new(key, key, kind, "").group("Looks").choices(choices);
+    let settings = vec![
+        row("theme", SettingKind::Choice, ["plain", "glass"]),
+        row("tint", SettingKind::Cards, ["sky", "sea"]).only_with("theme", "glass"),
+    ];
+    let defaults = [("theme", "plain"), ("tint", "sky")].map(|(key, value)| (key.to_owned(), Value::String(value.to_owned())));
+    let mut page = SettingsPage::new();
+    page.add_source(Box::new(MemorySource::new("looks", settings, defaults.into())));
+    let mut shown = Shown::new(page);
+    let rows = |shown: &mut Shown| {
+        shown.page.tick(&mut shown.ctx(), 0.016);
+        shown.page.keys_shown()
+    };
+    assert_eq!(rows(&mut shown), ["theme"]);
+    shown.page.set_search("tint");
+    assert_eq!(rows(&mut shown), ["tint"]);
+    shown.page.set_search("");
+    shown.page.enter("theme", Value::String("glass".to_owned()));
+    assert_eq!(rows(&mut shown), ["theme", "tint"]);
+}
