@@ -245,7 +245,8 @@ impl Render3D {
                 used.max(counts[C_VISIBLE as usize] as f32 / tier.clusters.max(1) as f32)
             }))
         });
-        self.pressure.update(pressure.fold(0.0, f32::max));
+        let anticipate = crate::trial::NEAR_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
+        self.pressure.update(pressure.fold(0.0, f32::max), anticipate);
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
         self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
@@ -477,6 +478,10 @@ impl Render3D {
                 uniform.flags |= VIEW_BRICK_RETRY;
             }
             uniform.weather = weather;
+            // The first row of plants uses the same projection in traversal, page requests, both cuts and fades.
+            let focal = uniform.lod_scale * view.settings.threshold_px;
+            let responsive = view.settings.vegetation.is_some() && crate::trial::NEAR_PRESSURE.on();
+            uniform.weather.reserved[2] = self.pressure.near_scale(focal, uniform.detail[1], uniform.glow[1], responsive);
             if let Some(tier) = view.settings.vegetation {
                 // Relative to the preset so that the list pressure response
                 // still works. Zero leaves the regular cut alone.
@@ -754,8 +759,8 @@ fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
 struct Pressure {
     /// So that the lists have room.
     lists: f32,
-    /// A list was full or nearly so since `lists` began to grow. Only then may it break shapes, as parts of the picture would be
-    /// missing otherwise.
+    /// Counts show a list is nearly full or will be by the time its next counts arrive.
+    /// Only then may detail fall below the chosen pixel limit.
     full: bool,
     /// So that the page heap has.
     heap: f32,
@@ -825,6 +830,16 @@ impl Pressure {
     /// dividing the error by the fixed pixel limit cancels the response to pressure.
     fn brick_limit(&self, pixels: f32) -> f32 {
         if self.full { pixels * self.lists } else { pixels }
+    }
+
+    /// A nearby cell may cover two pixels including raster growth and the overlap between levels.
+    /// When the lists are nearly full this limit must rise with the ordinary one, or the same leaves
+    /// fill the lists at every error. Cancel the brick multiplier from `errors_of` at the triangle
+    /// transition so a larger view error never tightens this cut.
+    fn near_scale(&self, focal: f32, overlap: f32, cubes: f32, responsive: bool) -> f32 {
+        let limit = 2.0 / (horizon_nanite::brick::CELL_GROWTH * overlap);
+        let pixels = if responsive { self.brick_limit(limit) * cubes.max(1.0) } else { limit };
+        focal / pixels
     }
 
     /// Something else is in view from the next frame on, and with this error it fits. After a cut nothing of the old
@@ -918,7 +933,7 @@ impl Pressure {
     }
 
     /// `fullest` is how full the fullest list was.
-    fn update(&mut self, fullest: f32) {
+    fn update(&mut self, fullest: f32, anticipate: bool) {
         if self.old > 0 {
             self.old -= 1;
             self.before = fullest;
@@ -928,7 +943,9 @@ impl Pressure {
         let growth = if self.before > 0.0 { (fullest / self.before).clamp(1.0, 1.5) } else { 1.0 };
         let now = fullest * growth.powi(Self::LATE as i32);
         self.before = fullest;
-        self.full |= fullest > 0.8;
+        // A forest can already be at its pixel limit. If the list is growing, waiting for a count
+        // above 80% can lose the next four frames. Ignore large relative changes in sparse views.
+        self.full |= fullest > 0.8 || (anticipate && fullest > 0.5 && now > 0.8);
         self.lists = match fullest {
             // Fast enough for a list that is full to have room when the first answer is there.
             _ if now > 0.8 => self.lists * (now / 0.7).powf(0.4).min(1.26),
@@ -1807,6 +1824,30 @@ mod tests {
     }
 
     #[test]
+    fn a_full_list_relaxes_near_leaves_before_the_next_counts_arrive() {
+        let mut pressure = Pressure::default();
+        let near = |p: &Pressure| p.near_scale(720.0, 1.25, 1.0, true);
+        let fixed = near(&pressure);
+        // Even at the ordinary pixel limit the view needs headroom during a drive.
+        for used in [0.5, 0.56] {
+            pressure.update(used, true);
+            pressure.limit(1.0);
+        }
+        assert!(near(&pressure) < fixed);
+        assert_eq!(pressure.near_scale(720.0, 1.25, 1.0, false), fixed);
+        for _ in 0..24 {
+            pressure.update(1.0, true);
+        }
+        assert!(near(&pressure) < fixed / 8.0);
+        // The same brick error is used on both sides of the triangle transition.
+        assert_eq!(pressure.near_scale(720.0, 1.25, 4.0, true) * 4.0, near(&pressure));
+        for _ in 0..64 {
+            pressure.update(0.1, true);
+        }
+        assert_eq!(near(&pressure), fixed);
+    }
+
+    #[test]
     fn a_full_list_can_relax_the_plant_limit_until_it_recovers() {
         let mut pressure = Pressure::default();
         let pixels = |p: &Pressure| {
@@ -1817,12 +1858,12 @@ mod tests {
         pressure.expect(1.5, false);
         assert_eq!(pixels(&pressure), 1.25);
         for _ in 0..=Pressure::LATE {
-            pressure.update(0.92);
+            pressure.update(0.92, false);
         }
         assert!(pixels(&pressure) > 1.5);
         assert_eq!(pressure.brick_limit(0.0), 0.0);
         for _ in 0..50 {
-            pressure.update(0.1);
+            pressure.update(0.1, false);
         }
         assert_eq!(pixels(&pressure), 1.25);
     }
@@ -1830,22 +1871,22 @@ mod tests {
     #[test]
     fn a_full_list_makes_everything_coarser_and_then_it_recovers() {
         let mut pressure = Pressure::default();
-        pressure.update(0.7);
+        pressure.update(0.7, false);
         assert_eq!(pressure.coarser(), 1.0);
         for _ in 0..4 {
-            pressure.update(1.0);
+            pressure.update(1.0, false);
         }
         let full = pressure.coarser();
         assert!((1.5..2.0).contains(&full), "{full}");
         // Between the two marks it stays, so it doesn't swing.
-        pressure.update(0.7);
+        pressure.update(0.7, false);
         assert_eq!(pressure.coarser(), full);
         for _ in 0..40 {
-            pressure.update(1.5);
+            pressure.update(1.5, false);
         }
         assert_eq!(pressure.coarser(), Pressure::MOST);
         for _ in 0..200 {
-            pressure.update(0.1);
+            pressure.update(0.1, false);
         }
         assert_eq!(pressure.coarser(), 1.0);
     }
@@ -2040,7 +2081,7 @@ mod tests {
                 let mut late = [0.0; 3];
                 let drawn: Vec<f32> = (0..2000)
                     .map(|_| {
-                        pressure.update(late[0]);
+                        pressure.update(late[0], false);
                         let now = full * pressure.coarser().powf(-power);
                         late = [late[1], late[2], now];
                         now
@@ -2067,7 +2108,7 @@ mod tests {
             let mut pressure = Pressure::default();
             let mut late = [0.3; 3];
             for frame in 0..600 {
-                pressure.update(late[0]);
+                pressure.update(late[0], false);
                 let now = (0.3 * growth.powi(frame)).min(4.0) / pressure.coarser();
                 assert!(now <= 1.0, "frame {frame} with {growth}: {now}");
                 late = [late[1], late[2], now];
@@ -2078,9 +2119,9 @@ mod tests {
     #[test]
     fn after_a_cut_the_forecast_counts_until_the_picture_is_known() {
         let mut pressure = Pressure::default();
-        (0..4).for_each(|_| pressure.update(1.0));
+        (0..4).for_each(|_| pressure.update(1.0, false));
         pressure.expect(3.0, true);
-        (0..Pressure::LATE).for_each(|_| pressure.update(0.1));
+        (0..Pressure::LATE).for_each(|_| pressure.update(0.1, false));
         assert_eq!(pressure.coarser(), 3.0);
         pressure.expect(1.5, false);
         assert_eq!(pressure.coarser(), 3.0, "a turn makes nothing finer");
@@ -2109,7 +2150,7 @@ mod tests {
         // Bit by bit, with lists that are half full and grow.
         let (mut budget, mut pressure) = start();
         for frame in 0..200 {
-            pressure.update(0.5 + frame as f32 * 1e-3);
+            pressure.update(0.5 + frame as f32 * 1e-3, false);
             budget.update(90_000_000, 3_000_000, true, pressure.coarser());
             pressure.limit(budget.left());
             let together = budget.coarser * pressure.coarser();
@@ -2118,7 +2159,7 @@ mod tests {
         assert_eq!((budget.coarser, pressure.coarser()), (2.0, 1.0));
         // Parts would be missing.
         for _ in 0..40 {
-            pressure.update(1.0);
+            pressure.update(1.0, false);
             pressure.limit(budget.left());
         }
         assert!(pressure.coarser() > 8.0, "{}", pressure.coarser());
@@ -2127,7 +2168,7 @@ mod tests {
         other.expect(16.0, true);
         other.limit(1.5);
         assert_eq!(other.coarser(), 1.5);
-        (0..200).for_each(|_| pressure.update(0.1));
+        (0..200).for_each(|_| pressure.update(0.1, false));
         assert!(pressure.coarser() == 1.0 && !pressure.full);
     }
 

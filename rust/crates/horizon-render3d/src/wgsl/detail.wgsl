@@ -87,16 +87,10 @@ fn error_scale(instance: u32) -> f32 {
         // A zero scale in an ordinary view leaves its projection alone.
         let ratio = select(view.weather.reserved.x, view.weather.reserved.y, ring == 2u);
         scale *= select(1.0, ratio, ratio > 0.0);
-        // List pressure can raise both the geometric error and the brick
-        // threshold. Keep the first row of plants sharp independently of
-        // their height. A cell grows by 1.15 in the rasteriser and the
-        // coarser level can stay during the fade. Neither side of a cut
-        // may use a different scale, including the node bound above it.
+        // Pressure::near_scale includes the same list relief as the rest
+        // of the view. Give up the extra detail gradually from 24 to 48 m.
         if distance < 48.0 && view.detail.y > 0.0 {
-            let up = vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y);
-            let focal = length(up) * view.viewport.y * 0.5;
-            let limit = 2.0 / (1.15 * (1.0 + fade()));
-            let close = instances[instance].max_scale * focal / limit;
+            let close = instances[instance].max_scale * view.weather.reserved.z;
             scale = max(scale, close * (1.0 - smoothstep(24.0, 48.0, distance)));
         }
         scale *= clamp(distance / max(view.near, depth), 1.0, 1.6);
