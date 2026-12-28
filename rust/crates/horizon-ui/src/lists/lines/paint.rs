@@ -168,6 +168,11 @@ impl LineList {
             let y = place.y - (self.gap(at) * 0.5).round();
             parts::rule(canvas, t, drawn.bounds.x, y, drawn.bounds.width);
         }
+        if line.is_label {
+            let words = self.words(place, at, false);
+            parts::word(canvas, font, words, &line.name, text::SIDE, t.quiet());
+            return;
+        }
         let is_over = drawn.over == Some(at);
         let is_chosen = line.is_selected || (self.chosen == Some(at) && !self.is_several);
         parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
@@ -230,7 +235,9 @@ impl LineList {
         let is_lit = self.is_lit(at, drawn.over, drawn.has_keyboard);
         Self::paint_labels(canvas, drawn, line, self.behind_sign(place, at, is_lit));
         let mut room = self.words(place, at, is_lit);
-        self.paint_what_it_does(canvas, drawn, place, at, is_lit);
+        if is_lit || line.tools.iter().any(|tool| tool.is_on) {
+            self.paint_what_it_does(canvas, drawn, place, at, is_lit);
+        }
         if self.typed.as_ref().is_some_and(|typed| typed.at == at) {
             // What stands behind the field would shine through at its ends.
             let kept = self.typed_place(drawn.bounds).map_or(0.0, |typed| typed.x);
@@ -273,7 +280,7 @@ impl LineList {
         }
     }
 
-    /// The icons or the button of the line that the pointer or the keyboard is on, and the icons that stay on any other.
+    /// The icons or the button of the line that the pointer or the keyboard is on. Of another one only the icons that say how it is.
     fn paint_what_it_does(
         &self,
         canvas: &mut Canvas,
@@ -285,8 +292,8 @@ impl LineList {
         let state =
             |area: Rect| State::over(drawn.pointer.is_some_and(|point| area.contains(point)));
         let tools = &self.line(at).tools;
-        let shown = tools.iter().zip(self.tools(place, at));
-        for (tool, area) in shown.filter(|(tool, _)| is_lit || tool.stays) {
+        let seen = tools.iter().zip(self.tools(place, at));
+        for (tool, area) in seen.filter(|(tool, _)| is_lit || tool.is_on) {
             let mut face = Face::icon(tool.icon);
             if tool.is_faint {
                 let quiet = drawn.t.quiet();

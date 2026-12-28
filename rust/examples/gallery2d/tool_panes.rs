@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use horizon::prelude::*;
 use horizon_ui::accessibility::{AccessNode, Role};
-use horizon_ui::lists::{Landing, LineSign, LineValue, ListLine, Over, Side};
+use horizon_ui::lists::{Landing, LineSign, LineValue, ListLine};
 use horizon_ui::look::{Icon, Ink, line, space, text};
 use horizon_ui::pane::{Panes, UiPane};
 use horizon_ui::prelude::*;
@@ -77,9 +77,13 @@ impl ViewModel for Stars {
         match said {
             Said::Chose(chosen) => self.chosen = chosen,
             Said::Lifted(line) => self.lifted = line,
-            Said::Dropped(over) => {
+            Said::Dropped { lands, .. } => {
                 let star = self.all.remove(self.lifted);
-                let to = over.line.map_or(self.all.len(), |line| line + usize::from(over.side == Side::Below));
+                let to = match lands {
+                    Landing::Before(line) | Landing::Line(line) => line,
+                    Landing::After(line) => line + 1,
+                    Landing::All => self.all.len() + 1,
+                };
                 let to = (to - usize::from(to > self.lifted)).min(self.all.len());
                 self.all.insert(to, star);
                 self.chosen = Some(to);
@@ -97,13 +101,11 @@ impl ViewModel for Stars {
         self.all.get(line).map(|star| star.name.to_owned())
     }
 
-    fn lands(&self, _list: &'static str, over: Over) -> Option<Landing> {
-        let line = over.line?;
-        match over.side {
-            Side::Above => Some(Landing::Above(line)),
-            Side::Below => Some(Landing::Below(line)),
-            Side::On => None,
-        }
+    fn lands_at(&self, _list: &'static str, over: Option<(usize, f32)>, _copies: bool) -> Option<Landing> {
+        Some(match over? {
+            (line, down) if down < 0.5 => Landing::Before(line),
+            (line, _) => Landing::After(line),
+        })
     }
 
     fn menu(&self, part: &'static str, at: Option<usize>) -> MenuEntries<usize> {

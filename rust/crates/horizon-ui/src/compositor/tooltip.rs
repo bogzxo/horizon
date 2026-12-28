@@ -19,33 +19,24 @@
 //! - motion that is reduced shows it without the fade.
 
 use super::{ModuleId, OFFSCREEN, UiCompositor};
+use crate::tip::{ENTRANCE, MARGIN, Sheet, WARM};
 use crate::{Appearance, WidgetId};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextLayout};
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Phase};
 use std::collections::HashMap;
 
-/// How long the pointer rests before a tooltip comes up, in seconds.
-pub(super) const DELAY: f32 = 0.55;
 /// How long a tooltip that is up waits for the pointer to come back to it, in seconds.
 pub(super) const GRACE: f32 = 0.35;
 /// How far the pointer may wander and still be resting, in screen pixels.
 const DRIFT: f32 = 3.0;
-/// How long the box takes to come in, in seconds.
-const ENTRANCE: f32 = 0.12;
 /// How far the box rises as it comes in, in layout units.
 const RISE: f32 = 4.0;
 
-/// How wide a tooltip is at most before its text wraps, and the room around the text, in layout units.
-const MAX_WIDTH: f32 = 320.0;
-const PADDING: f32 = 12.0;
-const TEXT_PX: f32 = 13.0;
-/// How far from the pointer the box sits, how far over the pointer it goes when there is no room under it, and
-/// how far in from the edges of the screen it stays.
+/// How far from the pointer the box sits, and how far over the pointer it goes when there is no room under it.
 const OFFSET: Vec2 = Vec2::new(14.0, 22.0);
 const ABOVE: f32 = 24.0;
-const MARGIN: f32 = 8.0;
 
 type Key2 = (ModuleId, WidgetId);
 
@@ -76,6 +67,8 @@ pub(super) struct Tooltips {
     shown: Option<Shown>,
     /// Seconds since what is shown came up.
     age: f32,
+    /// As long as this lasts after a tooltip, in seconds, the one of something else comes at once.
+    warm: f32,
     area: Option<Rect>,
     down: bool,
     /// The pointer rests on something that has something to say, and the delay is running.
@@ -97,6 +90,7 @@ impl Default for Tooltips {
             pinned: None,
             shown: None,
             age: 0.0,
+            warm: 0.0,
             area: None,
             down: false,
             waiting: false,
@@ -113,6 +107,7 @@ impl Tooltips {
         self.area = None;
         self.pinned = None;
         self.waiting = false;
+        self.warm = 0.0;
     }
 }
 
@@ -421,10 +416,14 @@ impl UiCompositor {
             self.tooltips.held = None;
         }
 
+        // Somebody who goes along a row of icons reads one after the other
+        let is_warm = self.tooltips.warm > 0.0 || self.tooltips.shown.is_some();
+        self.tooltips.warm = if self.tooltips.shown.is_some() { WARM } else { (self.tooltips.warm - dt).max(0.0) };
+
         // Resting on something with something to say
         let candidate = over.filter(|o| Some(o.key) != hushed);
         self.tooltips.waiting = !gone && !down && candidate.is_some();
-        let showing = candidate.filter(|_| still && self.tooltips.rest_for >= self.tooltip_delay);
+        let showing = candidate.filter(|_| is_warm || still && self.tooltips.rest_for >= self.tooltip_delay);
         self.tooltips.held = showing.clone();
         self.tooltips.held_for = self.tooltip_grace;
         if showing.is_some() {
@@ -474,7 +473,7 @@ impl UiCompositor {
             self.tooltips.area = None;
             return;
         };
-        let (layout, mut area, px) = layout_box;
+        let (sheet, mut area) = layout_box;
 
         // Faded in out of the corner it hangs from, unless motion is reduced
         let appearance = self
@@ -524,35 +523,20 @@ impl UiCompositor {
                     canvas.stroke_rect(area, radius, 2.0, theme.line());
                 }
             }
-            canvas.draw_text(
-                &font,
-                &layout,
-                Vec2::new(area.x + PADDING * scale, area.y + PADDING * scale),
-                px,
-                scale,
-                theme.ink(),
-            );
+            sheet.draw(canvas, &font, &theme, area, scale);
         });
         self.tooltips.area = Some(area);
     }
 }
 
-/// The wrapped text of a tooltip and the box it is in, at a pointer, on a screen: under and to the right of the
+/// The lines of a tooltip and the box around them, at a pointer, on a screen: under and to the right of the
 /// pointer, over it where there is no room under it, always inside the screen with a margin.
-fn place(
-    font: &Font,
-    text: &str,
-    point: Vec2,
-    screen: Rect,
-    scale: f32,
-) -> Option<(TextLayout, Rect, f32)> {
+fn place(font: &Font, text: &str, point: Vec2, screen: Rect, scale: f32) -> Option<(Sheet, Rect)> {
     if text.is_empty() || screen.is_empty() {
         return None;
     }
-    let px = TEXT_PX * scale;
-    let room = (screen.width - (MARGIN + PADDING) * 2.0 * scale).max(px);
-    let layout = even_lines(font, text, px, (MAX_WIDTH * scale).min(room), room);
-    let size = layout.size + Vec2::splat(PADDING * 2.0 * scale);
+    let sheet = Sheet::new(font, text, screen.width, scale);
+    let size = sheet.size;
 
     let margin = MARGIN * scale;
     let mut top_left = point + OFFSET * scale;
@@ -567,36 +551,5 @@ fn place(
         .y
         .min(screen.bottom() - margin - size.y)
         .max(screen.y + margin);
-    Some((layout, Rect::from_min_size(top_left, size), px))
-}
-
-/// The text of a tooltip in lines of at most `width`, or in wider ones up to `room` for a long word.
-pub(crate) fn even_lines(font: &Font, text: &str, px: f32, width: f32, room: f32) -> TextLayout {
-    // As wide as its longest word when that is wider than a tooltip usually is, so a word is never broken in two,
-    // never wider than the screen leaves
-    let longest = text
-        .split_whitespace()
-        .map(|w| font.measure(w, px).x)
-        .fold(0.0_f32, f32::max);
-    let most = width.max(longest).min(room);
-    let layout_at = |w: f32| font.shape(text, px).max_width(w).build();
-    let mut layout = layout_at(most);
-    // The narrowest width that is as few lines as the widest, so the lines come out about even
-    let lines = layout.lines.len();
-    if lines > 1 {
-        let (mut low, mut high) = (longest.min(most), most);
-        for _ in 0..8 {
-            if high - low <= 2.0 {
-                break;
-            }
-            let middle = (low + high) * 0.5;
-            if layout_at(middle).lines.len() > lines {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        layout = layout_at(high);
-    }
-    layout
+    Some((sheet, Rect::from_min_size(top_left, size)))
 }

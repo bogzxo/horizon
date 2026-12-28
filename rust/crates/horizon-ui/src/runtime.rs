@@ -28,6 +28,7 @@ use crate::panels::{WindowPanel, window_action};
 use crate::skin::renderer::{SkinRenderer, SkinState};
 use crate::skin::{AssetResolver, SkinPack};
 use crate::theme::{self, Theme};
+use crate::tip::{DELAY, ENTRANCE, MARGIN, Said, Sheet, WARM};
 use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
 use crate::widget::{Action, Appearance, Cursor, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
@@ -1166,55 +1167,87 @@ impl Ui {
     }
 
     /// Hover help for a tree that is not inside a compositor: after a short rest on a widget that has a
-    /// tooltip it fades in and rises 4px; a click, key, scroll or leaving the widget puts it away.
+    /// tooltip it fades in and rises 4px; a click, key, scroll or leaving the widget puts it away. The next one
+    /// comes at once, for somebody who goes along a row of icons.
     fn update_standalone_tip(&mut self, input: &InputState, dt: f32) {
-        const DELAY: f32 = 0.45;
-        const ENTRANCE: f32 = 0.12;
+        let dismiss = input.events().iter().any(Self::dismisses_tooltip);
+        let moved = input.mouse_delta != Vec2::ZERO;
+        if self.tip.is_of_focus {
+            // The keys that asked for it are still on their way.
+            if std::mem::take(&mut self.tip.is_new) || (!dismiss && !moved && self.focused == self.tip.id) {
+                self.raise_standalone_tip(dt);
+                return;
+            }
+            self.tip = StandaloneTip::default();
+            self.redraw = true;
+        }
         let hovered = self.hovered_tooltip_at(self.last_pointer);
         // The text is only copied when it is another one than what is up.
         let hovered = hovered.map(|(id, text)| {
             let same = self.tip.id == Some(id) && self.tip.text == *text;
             (id, (!same).then(|| text.into_owned()))
         });
-        let dismiss = input.events().iter().any(Self::dismisses_tooltip);
         let tip = &mut self.tip;
-        match hovered {
-            Some((id, text)) => {
-                if let Some(text) = text {
-                    *tip = StandaloneTip {
-                        id: Some(id),
-                        text,
-                        anchor: self.last_pointer,
-                        ..StandaloneTip::default()
-                    };
-                }
-                if dismiss {
-                    self.redraw |= tip.shown > 0.0;
-                    tip.dwell = 0.0;
-                    tip.dismissed = true;
-                    tip.shown = 0.0;
-                }
-                if !tip.dismissed {
-                    if tip.shown <= 0.0 && input.mouse_delta != Vec2::ZERO {
-                        tip.anchor = self.last_pointer;
-                    }
-                    tip.dwell += dt;
-                    if tip.dwell >= DELAY {
-                        tip.shown = (tip.shown + dt / ENTRANCE).min(1.0);
-                    }
-                    if tip.dwell < DELAY || tip.shown < 1.0 {
-                        self.redraw = true;
-                        self.redraw_after = Some(self.redraw_after.map_or(0.016, |a| a.min(0.016)));
-                    }
-                }
-            }
-            _ => {
-                if tip.id.is_some() {
-                    *tip = StandaloneTip::default();
-                    self.redraw = true;
-                }
-            }
+        let warm = if tip.shown > 0.0 { WARM } else { (tip.warm - dt).max(0.0) };
+        let Some((id, text)) = hovered else {
+            self.redraw |= tip.id.is_some();
+            *tip = StandaloneTip { warm, ..StandaloneTip::default() };
+            return;
+        };
+        if let Some(text) = text {
+            *tip = StandaloneTip {
+                id: Some(id),
+                text,
+                anchor: self.last_pointer,
+                dwell: if warm > 0.0 { DELAY } else { 0.0 },
+                ..StandaloneTip::default()
+            };
         }
+        if dismiss {
+            self.redraw |= tip.shown > 0.0;
+            (tip.dwell, tip.shown, tip.dismissed) = (0.0, 0.0, true);
+        }
+        if !tip.dismissed {
+            if tip.shown <= 0.0 && moved {
+                tip.anchor = self.last_pointer;
+            }
+            tip.dwell += dt;
+            self.raise_standalone_tip(dt);
+        }
+    }
+
+    /// Brings the tip up once it is due, and asks for the next frame until all of it is there.
+    fn raise_standalone_tip(&mut self, dt: f32) {
+        let tip = &mut self.tip;
+        if tip.dwell >= DELAY {
+            tip.shown = (tip.shown + dt / ENTRANCE).min(1.0);
+        }
+        if tip.dwell < DELAY || tip.shown < 1.0 {
+            self.redraw = true;
+            self.redraw_after = Some(self.redraw_after.map_or(0.016, |after| after.min(0.016)));
+        }
+    }
+
+    /// Shows the tooltip of what has the keyboard, for somebody who has no pointer on it. It goes with the next key. Returns whether
+    /// there is anything to say.
+    pub fn show_tip_of_focus(&mut self) -> bool {
+        let Some(id) = self.focused else { return false };
+        let mut found = Vec::new();
+        self.access_into(id, true, &mut found);
+        let Some(node) = found.first().map(with_the_keyboard) else { return false };
+        let text = node.tip();
+        if text.is_empty() {
+            return false;
+        }
+        let anchor = Vec2::new(node.bounds.x, node.bounds.bottom()) - TIP_OFFSET + Vec2::new(0.0, MARGIN);
+        self.tip = StandaloneTip { id: Some(id), text, anchor, dwell: DELAY, is_of_focus: true, is_new: true, ..StandaloneTip::default() };
+        self.redraw = true;
+        true
+    }
+
+    /// The text of the tooltip that is up.
+    pub fn tip_shown(&self) -> Option<&str> {
+        (self.tip.shown > 0.0).then_some(self.tip.text.as_str())
     }
 
     fn dismisses_tooltip(event: &Event) -> bool {
@@ -1251,28 +1284,22 @@ impl Ui {
     }
 
     /// The lines of the tip that is up, and the box around them, inside the window.
-    fn standalone_tip_box(&self) -> (horizon_graphics::TextLayout, Rect) {
+    fn standalone_tip_box(&self) -> (Sheet, Rect) {
         let tip = &self.tip;
         let view = self.viewport;
-        let margin = 8.0;
-        let room = (view.width - (margin + TIP_PAD.x) * 2.0).max(TIP_PX);
-        let text = crate::compositor::even_lines(&self.font, &tip.text, TIP_PX, room.min(320.0), room);
-        let size = text.size + TIP_PAD * 2.0;
-        let mut at = tip.anchor + Vec2::new(14.0, 22.0);
-        if at.x + size.x > view.right() - margin {
-            at.x = tip.anchor.x - size.x - margin;
+        let sheet = Sheet::new(&self.font, &tip.text, view.width, 1.0);
+        let size = sheet.size;
+        let mut at = tip.anchor + TIP_OFFSET;
+        if at.x + size.x > view.right() - MARGIN {
+            at.x = tip.anchor.x - size.x - MARGIN;
         }
-        if at.y + size.y > view.bottom() - margin {
+        if at.y + size.y > view.bottom() - MARGIN {
             at.y = tip.anchor.y - size.y - 10.0;
         }
-        at.x =
-            at.x.min(view.right() - margin - size.x)
-                .max(view.x + margin);
-        at.y =
-            at.y.min(view.bottom() - margin - size.y)
-                .max(view.y + margin);
+        at.x = at.x.min(view.right() - MARGIN - size.x).max(view.x + MARGIN);
+        at.y = at.y.min(view.bottom() - MARGIN - size.y).max(view.y + MARGIN);
         at.y += (1.0 - tip.shown) * 4.0;
-        (text, Rect::new(at.x.round(), at.y.round(), size.x, size.y))
+        (sheet, Rect::new(at.x.round(), at.y.round(), size.x, size.y))
     }
 
     fn paint_standalone_tip(&self, canvas: &mut Canvas) {
@@ -1283,12 +1310,12 @@ impl Ui {
         if tip.shown <= 0.0 || tip.text.is_empty() {
             return;
         }
-        let (text, rect) = self.standalone_tip_box();
+        let (sheet, rect) = self.standalone_tip_box();
         let t = tip.shown;
         let theme = &self.theme;
         canvas.with_opacity(t, |canvas| {
             crate::look::parts::lifted(canvas, theme, rect, theme.radius(crate::look::corner::BUTTON), theme.popup(), crate::theme::Elevation::E2);
-            canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, canvas.text_density(), theme.text);
+            sheet.draw(canvas, &self.font, theme, rect, canvas.text_density());
         });
     }
 
@@ -5397,16 +5424,24 @@ impl Ui {
             return;
         };
         own.is_disabled |= !is_on;
-        own.is_focused = self.focused == Some(id);
+        if self.focused == Some(id) {
+            own.is_focused = true;
+        } else {
+            own.lose_focus();
+        }
         if let Some(name) = &node.access_name {
             own.name.clone_from(name);
         }
         // An icon is called what its help says.
         if let Some(tip) = self.tooltip(id) {
+            let said = Said::of(tip);
             if own.name.is_empty() {
-                own.name = tip.to_owned();
-            } else if own.description.is_empty() && own.name != tip {
-                own.description = tip.to_owned();
+                (own.name, own.description) = (said.name.to_owned(), said.rest());
+            } else if own.description.is_empty() && own.name != said.name {
+                own.description = [said.name, &said.rest()].join("\n").trim_end().to_owned();
+            }
+            if own.keys.is_empty() {
+                said.keys.clone_into(&mut own.keys);
             }
         }
         own.children.append(&mut inside);
@@ -6976,9 +7011,9 @@ mod tests {
                 shown: 1.0,
                 ..StandaloneTip::default()
             };
-            let (text, area) = ui.standalone_tip_box();
-            assert_eq!(text.lines.len(), lines);
-            assert!(text.size.x <= 320.0 && area.size() == text.size + TIP_PAD * 2.0);
+            let (sheet, area) = ui.standalone_tip_box();
+            assert_eq!(sheet.lines(), lines);
+            assert!(area.width <= 345.0 && area.size() == sheet.size);
             assert!(bounds.contains(area.min()) && bounds.contains(area.max()), "{area:?} is inside the window");
         }
     }
@@ -7058,7 +7093,7 @@ mod tests {
             ui.draw(&mut canvas, scale);
             let mut plain = Canvas::new();
             plain.set_pixel_scale(scale);
-            plain.text(&ui.font, text, ui.standalone_tip_box().1.min() + TIP_PAD, TIP_PX, Color::WHITE);
+            plain.text(&ui.font, text, ui.standalone_tip_box().1.min() + crate::tip::PADDING, crate::look::text::SIDE, Color::WHITE);
             let (drawn, letters) = (quads(&canvas), quads(&plain));
             assert!(letters.len() >= text.len());
             assert!(drawn.windows(letters.len()).any(|part| part == letters), "at {scale}\n{letters:?}\n{drawn:?}");
@@ -7089,10 +7124,8 @@ mod tests {
         ui.update(&input, bounds, 0.01);
         assert_eq!(ui.hovered(), Some(id));
         assert_eq!(ui.tip.text, "Right");
-        assert_eq!(ui.tip.shown, 0.0);
+        assert!(ui.tip.shown > 0.0, "the next one comes at once");
         input.end_frame();
-        ui.update(&input, bounds, 0.60);
-        assert!(ui.tip.shown > 0.0);
 
         input.push(InputEvent::Pointer(Pointer::mouse(
             Phase::Down,
@@ -7127,6 +7160,39 @@ mod tests {
         assert!(ui.tip.shown > 0.0);
         ui.set_visible(id, false);
         assert_eq!(ui.tip.shown, 0.0);
+    }
+
+    /// Somebody who has no pointer on an icon asks with the keyboard what it is.
+    #[test]
+    fn the_tip_of_what_has_the_keyboard_stays_until_the_next_key() {
+        use crate::controls::{Tool, Toolbar};
+        let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let mut ui = Ui::new();
+        assert!(!ui.show_tip_of_focus(), "nothing has the keyboard");
+        let search = Tool::new("search", "").with_tip("Search in Files (Ctrl+Shift+F)");
+        let back = Tool::new("back", "Step Back").with_keys("Alt+F10").off_because("It keeps no past");
+        let id = fill_widget(&mut ui, Toolbar::new(vec![search, back]), bounds);
+        ui.set_keyboard_focus(Some(id));
+        let mut input = InputState::default();
+        ui.update(&input, bounds, 0.01);
+        assert!(ui.show_tip_of_focus());
+        // The keys that asked for it come in the same frame.
+        input.push(InputEvent::key(Key::I, true));
+        ui.update(&input, bounds, 0.2);
+        assert_eq!(ui.tip_shown(), Some("Search in Files (Ctrl+Shift+F)"));
+        input.end_frame();
+        ui.update(&input, bounds, 5.0);
+        assert!(ui.tip_shown().is_some());
+        input.push(InputEvent::key(Key::B, true));
+        ui.update(&input, bounds, 0.01);
+        assert_eq!(ui.tip_shown(), None);
+
+        let tree = ui.access_tree();
+        let button = |name: &str| tree.iter().find_map(|node| node.find(crate::accessibility::Role::Button, name)).expect(name);
+        assert_eq!(button("Search in Files").keys, "Ctrl+Shift+F");
+        let back = button("Step Back");
+        assert!(back.is_disabled);
+        assert_eq!(back.tip(), "Step Back (Alt+F10)\nIt keeps no past");
     }
 
     fn menu_pointer(ui: &mut Ui, phase: Phase, button: horizon_input::MouseButton, point: Vec2) {
@@ -7286,9 +7352,15 @@ mod tests {
     }
 }
 
-/// The size of a tip's letters and the room around them.
-const TIP_PX: f32 = 12.5;
-const TIP_PAD: Vec2 = Vec2::new(10.0, 8.0);
+/// How far from the pointer a tip sits.
+const TIP_OFFSET: Vec2 = Vec2::new(14.0, 22.0);
+
+/// The part of a control that the keyboard is on: the row of a list, the button of a bar.
+fn with_the_keyboard(node: &AccessNode) -> &AccessNode {
+    let inside = |node: &AccessNode| node.is_focused || node.children.iter().any(|child| child.is_focused);
+    let next = node.children.iter().find(|child| inside(child)).or_else(|| node.children.iter().find(|child| child.is_selected));
+    next.map_or(node, with_the_keyboard)
+}
 
 /// What a standalone tree keeps for its hover help.
 #[derive(Default)]
@@ -7299,4 +7371,9 @@ struct StandaloneTip {
     dwell: f32,
     shown: f32,
     dismissed: bool,
+    /// As long as this lasts, in seconds, the tip of something else comes at once.
+    warm: f32,
+    /// Somebody asked for the one of what has the keyboard.
+    is_of_focus: bool,
+    is_new: bool,
 }

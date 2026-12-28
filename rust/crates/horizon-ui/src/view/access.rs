@@ -24,7 +24,9 @@ impl<M: ViewModel> View<M> {
                     let head = AccessNode::new(Role::Heading, says, place.whole);
                     all.children.push(head);
                 }
-                Kind::Words(says, _) | Kind::Message(says, _) | Kind::Card(says) => {
+                Kind::Words(says, _) | Kind::Message(says, _) | Kind::Card(says) | Kind::Foot { says, .. }
+                    if !says.is_empty() =>
+                {
                     let words = AccessNode::new(Role::Label, says, place.whole);
                     all.children.push(words);
                 }
@@ -56,7 +58,11 @@ impl Hosted {
         let Some(mut said) = self.widget().access_node(area) else {
             return Vec::new();
         };
-        said.is_focused = has_keyboard;
+        if has_keyboard {
+            said.is_focused = true;
+        } else {
+            said.lose_focus();
+        }
         match &part.kind {
             Kind::Field { label, .. } if !label.is_empty() => {
                 let hint = std::mem::replace(&mut said.name, label.clone());

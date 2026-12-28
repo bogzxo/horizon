@@ -376,8 +376,8 @@ impl LineList {
         let (place, laid) = self.below_place(bounds)?;
         let bar = laid.bar.translate(place.min());
         let which = below.bar.tool_at(bar, &Font::ui(), point)?;
-        let tip = &below.of.tools.get(which)?.tip;
-        (bounds.contains(point) && !tip.is_empty()).then(|| tip.clone())
+        let tip = below.of.tools.get(which)?.says();
+        (bounds.contains(point) && !tip.is_empty()).then_some(tip)
     }
 
     pub(super) fn paint_below(&self, ctx: &mut Paint<'_>) {

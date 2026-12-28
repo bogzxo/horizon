@@ -33,6 +33,7 @@ pub mod draw_list;
 pub mod navigation;
 pub mod runtime;
 mod scratch;
+pub mod tip;
 pub mod visual;
 pub mod widget;
 
@@ -82,6 +83,10 @@ pub mod snippets;
 pub mod steps_card;
 pub mod time_graph;
 pub mod tooling;
+#[cfg(feature = "tool-controls")]
+pub mod board;
+#[cfg(feature = "tool-controls")]
+pub mod details;
 #[cfg(feature = "tool-controls")]
 pub mod compare;
 #[cfg(feature = "tool-controls")]

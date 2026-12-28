@@ -65,7 +65,10 @@ impl SettingsPage {
                 Some(AccessNode::new(Role::Button, resolved(&self.texts.advanced), place).expanded(Some(is_open)))
             }
             Entry::Nothing => Some(AccessNode::new(Role::Status, self.nothing_text(), place)),
-            Entry::Panel(at) => self.panels[*at].content.access_node(place),
+            Entry::Panel(at) => self.panels[*at].content.access_node(place).map(|mut node| {
+                node.lose_focus();
+                node
+            }),
         });
         rows.collect()
     }

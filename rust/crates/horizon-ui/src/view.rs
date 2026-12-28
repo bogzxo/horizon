@@ -44,9 +44,10 @@ use horizon_input::{Key, Modifiers};
 
 pub use carry::Held;
 pub use host::View;
-pub use parts::{Area, Field, Parts, Rows};
+pub use parts::{Area, Field, Parts, Rows, Side};
 
-use crate::lists::{Landing, LinePart, Over, Taken};
+use crate::details::DetailsEvent;
+use crate::lists::{Landing, LinePart, Taken};
 use crate::menus::MenuEntries;
 use crate::notices::Pressed;
 use crate::{Action, EventCtx};
@@ -77,6 +78,8 @@ pub enum Said {
     Writing(String),
     /// Something else was typed over a line.
     Wrote(usize, String),
+    /// Something on a page of details.
+    Details(DetailsEvent),
     /// Nobody types over a line any more, and it stays as it was.
     GaveUp,
     /// Up was pressed at the beginning of a text of several lines, or Down at its end, where the model brings back older texts with
@@ -85,14 +88,17 @@ pub enum Said {
     /// A line goes with the pointer from here on, see [`ViewModel::carries`]. What the press before did wasn't meant, and the model
     /// takes it back.
     Lifted(usize),
-    /// What was dragged was let go where it lands.
-    Dropped(Over),
+    /// What was dragged was let go over a line, or below the last one, and lands where the model said. With `copies` it stays where
+    /// it was, too. The keys that were held say more for a list that asks for it.
+    Dropped { over: Option<usize>, lands: Landing, copies: bool, keys: Modifiers },
     /// It was let go outside of the view, at this point. Whoever has the view knows what is there, see [`View::held`].
     DroppedOutside(Vec2, Modifiers),
     /// A choice of a notice was pressed, or it was closed. A press elsewhere closes one that asks.
     Answered(Pressed),
     /// What a widget says that the model brought.
     Own(Action),
+    /// A press on what lies below something that is [`over`](Parts::over) it. The press goes on to where it was.
+    Beside,
 }
 
 /// What has the keyboard in a [`View`].
@@ -116,6 +122,7 @@ pub struct Asks(Vec<Ask>);
 #[derive(Debug)]
 enum Ask {
     Keyboard(&'static str),
+    Within(&'static str, String),
     Reveal(&'static str),
     RevealAround(&'static str),
     Top(&'static str),
@@ -128,6 +135,11 @@ impl Asks {
     /// Gives a part the keyboard, a field with all of its text chosen.
     pub fn keyboard(&mut self, part: &'static str) {
         self.0.push(Ask::Keyboard(part));
+    }
+
+    /// Gives it to one control of a page of details, by the id of its row or button.
+    pub fn keyboard_in(&mut self, details: &'static str, id: impl Into<String>) {
+        self.0.push(Ask::Within(details, id.into()));
     }
 
     /// Brings the chosen line of a list into view.
@@ -194,6 +206,12 @@ pub trait ViewModel: 'static {
         false
     }
 
+    /// It has this size from now on, before it is drawn with it. True when there is something else to show then, such as a list less
+    /// in a narrow view.
+    fn sized(&mut self, _size: Vec2) -> bool {
+        false
+    }
+
     /// Another part has the keyboard now, or had it last while the keyboard is elsewhere.
     fn reached(&mut self, _spot: Spot) {}
 
@@ -214,6 +232,12 @@ pub trait ViewModel: 'static {
     /// Where that lands when it is let go. `None` where nothing would come of it.
     fn lands(&self, _list: &'static str, _over: Over) -> Option<Landing> {
         None
+    }
+
+    /// The same for a list whose lines have an order, where something lands before or after a line too. It also says how far down in
+    /// the line it is held, from 0 to 1.
+    fn lands_at(&self, list: &'static str, over: Option<(usize, f32)>, copies: bool) -> Option<Landing> {
+        self.lands(list, over.map(|(line, _)| line), copies)
     }
 
     /// What a right click offers on a part, on a line of a list or on a button, both by their number. The key for menus asks for

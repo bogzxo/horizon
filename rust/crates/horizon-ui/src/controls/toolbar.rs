@@ -3,13 +3,16 @@
 use std::sync::LazyLock;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use crate::accessibility::{AccessNode, Role};
-use crate::look::{Face, Icon, Joins, State, Variant, corner, height, line, parts, space, text};
+use crate::look::{
+    Face, Icon, Joins, State, Variant, control, corner, height, line, parts, space, text,
+};
 use crate::theme::{Elevation, Theme, Tone};
+use crate::tip::{self, Said};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// How wide a switch with letters is.
@@ -27,6 +30,12 @@ pub enum ToolShape {
     Choice,
     /// A switch with two letters in the font of code, such as `.*` for a regular expression.
     Letters,
+    /// A switch that slides, behind its words. `is_chosen` says whether it is on.
+    Switch,
+    /// The value that holds, with an arrow for the list of the others.
+    Opens,
+    /// A name in the font of code that leads to what it names.
+    Link,
 }
 
 /// One button of a [`Toolbar`].
@@ -36,10 +45,14 @@ pub struct Tool {
     pub id: String,
     pub text: String,
     pub icon: Option<Icon>,
+    /// A color before its text, for one that leads to a color.
+    pub swatch: Option<Color>,
     /// The keys that do the same, on the button itself.
     pub keys: String,
     /// What it does, for the tooltip.
     pub tip: String,
+    /// Why it can't be used now, for the tooltip of one that is off.
+    pub why: String,
     /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
     pub variant: Variant,
     /// What its icon says with its color, such as the red of one that ends something.
@@ -49,6 +62,8 @@ pub struct Tool {
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+    /// It and those after it stand at the right end of the bar, where one row has room for all of them.
+    pub is_at_end: bool,
     /// It has an arrow, for one that opens a menu.
     pub opens: bool,
     /// It is one piece with the one before it, such as the arrow with the other ways to do the same.
@@ -66,13 +81,16 @@ impl Default for Tool {
             id: String::new(),
             text: String::new(),
             icon: None,
+            swatch: None,
             keys: String::new(),
             tip: String::new(),
+            why: String::new(),
             variant: Variant::Ghost,
             tone: Tone::Neutral,
             is_chosen: false,
             is_off: false,
             begins_group: false,
+            is_at_end: false,
             opens: false,
             is_joined: false,
             is_shy: false,
@@ -126,9 +144,42 @@ impl Tool {
         }
     }
 
+    /// A switch behind its words. Without any its tooltip has to say what it switches.
+    pub fn switch(id: impl Into<String>, text: impl Into<String>, is_on: bool) -> Self {
+        Self {
+            shape: ToolShape::Switch,
+            is_chosen: is_on,
+            ..Self::new(id, text)
+        }
+    }
+
+    /// The value that holds, with an arrow for the others.
+    pub fn opens(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            shape: ToolShape::Opens,
+            opens: true,
+            variant: Variant::Secondary,
+            ..Self::new(id, text)
+        }
+    }
+
+    /// A name that leads to what it names.
+    pub fn link(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            shape: ToolShape::Link,
+            ..Self::new(id, text)
+        }
+    }
+
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_swatch(mut self, color: Color) -> Self {
+        self.swatch = Some(color);
         self
     }
 
@@ -174,6 +225,21 @@ impl Tool {
         self
     }
 
+    /// Off with the reason for it, or on as long as there is none.
+    #[must_use]
+    pub fn off_because(mut self, why: impl Into<String>) -> Self {
+        self.why = why.into();
+        self.is_off = !self.why.is_empty();
+        self
+    }
+
+    /// Its tooltip, with the reason why it is off.
+    pub(crate) fn says(&self) -> String {
+        let why = if self.is_off { &*self.why } else { "" };
+        let name = if self.tip.is_empty() && !why.is_empty() { &self.text } else { &self.tip };
+        tip::with_why(name, why)
+    }
+
     /// Leaves its place empty until the pointer comes near.
     #[must_use]
     pub const fn shy(mut self) -> Self {
@@ -188,33 +254,43 @@ impl Tool {
         self
     }
 
+    /// Stands at the right end of the bar with those after it.
+    #[must_use]
+    pub const fn at_end(mut self) -> Self {
+        self.is_at_end = true;
+        self
+    }
+
     /// The button as data. One with only an icon is called what its tooltip says.
     pub(crate) fn access_node(&self, place: Rect) -> AccessNode {
         let role = match self.shape {
             ToolShape::Button => Role::Button,
             ToolShape::Words => Role::Label,
             ToolShape::Choice => Role::RadioButton,
-            ToolShape::Letters => Role::Switch,
+            ToolShape::Letters | ToolShape::Switch => Role::Switch,
+            ToolShape::Opens => Role::ComboBox,
+            ToolShape::Link => Role::Link,
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
-        let (name, more) = if has_name {
-            (&self.text, &self.tip)
-        } else {
-            (&self.tip, &self.text)
-        };
+        let tip = Said::of(&self.tip);
+        let (name, more) = if has_name { (&*self.text, tip.name) } else { (tip.name, &*self.text) };
+        let why = if self.is_off { &*self.why } else { "" };
+        let more = [if name == more { "" } else { more }, &tip.rest(), why];
         let mut node = AccessNode::new(role, name, place)
-            .describing(more)
-            .with_keys(&self.keys)
+            .describing(more.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"))
+            .with_keys(if self.keys.is_empty() { tip.keys } else { &self.keys })
             .disabled(self.is_off);
+        if role == Role::Switch {
+            return node.checked(self.is_chosen);
+        }
         node.is_selected = self.is_chosen;
-        node.is_checked = (self.shape == ToolShape::Letters).then_some(self.is_chosen);
         node
     }
 
     pub(crate) fn face(&self) -> Face<'_> {
         let mut face = Face::text(&self.text).with_keys(&self.keys);
-        (face.icon, face.opens) = (self.icon, self.opens);
+        (face.icon, face.swatch, face.opens) = (self.icon, self.swatch, self.opens);
         face
     }
 
@@ -244,7 +320,7 @@ impl Tool {
         let around = |px: f32| font.measure(&self.text, px).x.ceil() + 2.0 * space::INNER;
         match self.shape {
             // An arrow alone is as wide as an icon.
-            ToolShape::Button => {
+            ToolShape::Button | ToolShape::Opens => {
                 let wide = |face| parts::button_width(font, face, self.shown_as());
                 let others = self.among.iter().map(|text| {
                     let mut face = self.face();
@@ -256,13 +332,42 @@ impl Tool {
             ToolShape::Words => around(text::SIDE),
             ToolShape::Choice => around(text::NAME),
             ToolShape::Letters => LETTERS,
+            ToolShape::Switch if self.text.is_empty() => control::SWITCH[0],
+            ToolShape::Switch => {
+                font.measure(&self.text, text::NAME).x.ceil() + space::GAP + control::SWITCH[0]
+            }
+            ToolShape::Link => CODE.measure(&self.text, text::SIDE).x.ceil() + space::GAP,
         }
     }
 
     fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State, joins: Joins) {
         let t = ctx.theme;
         match self.shape {
-            ToolShape::Button => {}
+            ToolShape::Button | ToolShape::Opens => {}
+            ToolShape::Switch => {
+                let [wide, high] = control::SWITCH;
+                let track = Rect::new(
+                    place.right() - wide,
+                    (place.center().y - high * 0.5).round(),
+                    wide,
+                    high,
+                );
+                parts::switch(ctx.canvas, t, track, Some(self.is_chosen), state);
+                let mut words = place;
+                words.width = (track.x - space::GAP - place.x).max(0.0);
+                let ink = if state == State::Off { t.quiet() } else { t.ink() };
+                parts::word(ctx.canvas, ctx.font, words, &self.text, text::NAME, ink);
+                return;
+            }
+            ToolShape::Link => {
+                let end = parts::word(ctx.canvas, &CODE, place, &self.text, text::SIDE, t.link());
+                if matches!(state, State::Over | State::Pressed) {
+                    let y = place.center().y + CODE.line_height(text::SIDE) * 0.5;
+                    let line = Rect::new(place.x, y.round(), end - place.x, line::THIN);
+                    ctx.canvas.fill_rect(line, t.link());
+                }
+                return;
+            }
             ToolShape::Words => {
                 return parts::word_in_middle(
                     ctx.canvas,
@@ -429,6 +534,15 @@ impl Toolbar {
             x += wide;
             widest = widest.max(x);
         }
+        // What is at the end goes there when all of them are in one row.
+        let end = self.tools.iter().position(|tool| tool.is_at_end);
+        if let Some(end) = end.filter(|_| y == room && width.is_finite()) {
+            let by = (width - room - widest).max(0.0);
+            for place in &mut places[end..] {
+                place.x += by;
+            }
+            widest += by;
+        }
         (places, Vec2::new(widest + room, y + height::BUTTON + room))
     }
 
@@ -574,7 +688,7 @@ impl Toolbar {
 impl Widget for Toolbar {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let bar = AccessNode::new(Role::Toolbar, "", bounds);
-        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), false)))
+        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), true)))
     }
 
     fn visual_outset(&self) -> f32 {
@@ -689,6 +803,6 @@ impl Widget for Toolbar {
     fn tooltip_at(&self, bounds: Rect, _point: Vec2) -> Option<String> {
         let _ = bounds;
         let tool = self.tools.get(self.under?)?;
-        (!tool.tip.is_empty()).then(|| tool.tip.clone())
+        Some(tool.says()).filter(|text| !text.is_empty())
     }
 }

@@ -97,6 +97,15 @@ fn its_edges_make_it_larger_and_the_right_ones_stay_where_they_are() {
     assert_eq!(wanted(&ui, card), Some(vec2(200., 150.)), "it never gets so small that nothing is seen");
 }
 
+#[test]
+fn a_card_of_one_size_stays_as_large_as_it_is() {
+    let (mut ui, card, _) = shown(FloatingCard::new("Facts").sized_between(vec2(200., 150.), vec2(200., 150.)));
+    let corner = vec2(CARD.x + 1.0, CARD.bottom() - 1.0);
+    let said = drag(&mut ui, &[corner, corner + vec2(-60., 40.)]);
+    assert!(!says(&said, card, FloatingCard::SIZED));
+    assert_eq!(wanted(&ui, card), None);
+}
+
 /// In the lower corner it grows to the top, and its close button isn't in the way of that.
 #[test]
 fn in_the_lower_corner_the_edge_above_makes_it_larger() {
@@ -122,4 +131,20 @@ fn it_closes_when_the_button_is_let_go_over_it() {
     let said = drag(&mut ui, &[close]);
     assert!(says(&said, card, FloatingCard::CLOSED));
     assert_eq!(wanted(&ui, card), None);
+}
+
+#[test]
+fn a_card_stands_beside_what_it_is_about_and_inside_of_the_window() {
+    let window = Rect::new(8., 8., 1000., 600.);
+    let size = vec2(300., 400.);
+    for about in [Rect::new(20., 20., 16., 16.), Rect::new(950., 40., 40., 24.), Rect::new(500., 590., 16., 16.), Rect::new(480., 300., 16., 16.)] {
+        let place = FloatingCard::beside(about, size, window);
+        assert_eq!(place.size(), size);
+        assert!(window.contains(place.min()) && place.right() <= window.right() && place.bottom() <= window.bottom(), "{place:?}");
+        assert!(place.intersection(about).is_none(), "{place:?} covers {about:?}");
+    }
+    let about = Rect::new(600., 300., 16., 16.);
+    assert!(FloatingCard::beside(about, size, window).x > about.right(), "there is room at the right, although there is more at the left");
+    let small = Rect::new(0., 0., 200., 200.);
+    assert_eq!(FloatingCard::beside(Rect::new(90., 90., 10., 10.), size, small).min(), Vec2::ZERO, "its title is always there");
 }

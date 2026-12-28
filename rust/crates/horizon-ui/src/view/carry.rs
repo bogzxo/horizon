@@ -7,7 +7,7 @@ use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use super::parts::Hosted;
 use super::{Said, Spot, View, ViewModel};
 use crate::EventCtx;
-use crate::lists::{Carried, Landing, Over};
+use crate::lists::{Carried, Landing};
 
 /// How far the pointer goes with its button down before a press is a drag.
 const LIFTS: f32 = 5.0;
@@ -54,9 +54,13 @@ impl<M: ViewModel> View<M> {
         Some(Held { list: carry.list, line: carry.from, at: carry.at, keys: carry.keys })
     }
 
-    /// Where a point is over a list, for something from elsewhere that could land there.
-    pub fn over(&self, bounds: Rect, list: &'static str, point: Vec2, keys: Modifiers) -> Option<Over> {
-        self.list(list)?.over(self.place_of(bounds, Spot::List(list))?, point, keys)
+    /// Where a point is over a list, for [`ViewModel::lands_at`]: the line with how far down in it the point is, and `Some(None)` below
+    /// the last one.
+    fn over(&self, bounds: Rect, list: &'static str, point: Vec2) -> Option<Option<(usize, f32)>> {
+        let line = self.line_under(bounds, list, point)?;
+        let area = self.place_of(bounds, Spot::List(list))?;
+        let list = self.list(list)?;
+        Some(line.map(|line| (line, list.share_of(area, line, point))))
     }
 
     /// Lets the lines of a list go past by so many when something from elsewhere is held at its upper or its lower edge.
@@ -144,9 +148,10 @@ impl<M: ViewModel> View<M> {
     }
 
     /// Where what is held would land.
-    fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Over, Landing)> {
-        let over = self.over(bounds, carry.list, carry.at, carry.keys)?;
-        let lands = self.model.lands(carry.list, over)?;
+    fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Option<usize>, Landing)> {
+        let over = self.over(bounds, carry.list, carry.at)?;
+        let lands = self.model.lands_at(carry.list, over, carry.keys.primary())?;
+        let over = over.map(|(line, _)| line);
         Some((over, lands))
     }
 
@@ -185,8 +190,9 @@ impl<M: ViewModel> View<M> {
         if !lands {
             return;
         }
-        if let Some((over, _)) = self.landing(ctx.bounds, &carry) {
-            self.hear(ctx, carry.list, Said::Dropped(over));
+        if let Some((over, lands)) = self.landing(ctx.bounds, &carry) {
+            let (keys, copies) = (carry.keys, carry.keys.primary());
+            self.hear(ctx, carry.list, Said::Dropped { over, lands, copies, keys });
         } else if !ctx.bounds.contains(carry.at) {
             self.hear(ctx, carry.list, Said::DroppedOutside(carry.at, carry.keys));
         }

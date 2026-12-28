@@ -11,9 +11,10 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use super::carry::Carry;
 use super::parts::{Ground, Hosted, Kind, Part, Parts};
-use super::places::Place;
+use super::places::{Place, layer_at};
 use super::{Ask, Said, Spot, ViewModel};
 use crate::accessibility::AccessNode;
+use crate::details::Details;
 use crate::lists::{LineList, Taken};
 use crate::menus::{InnerMenu, MenuAnswer};
 use crate::notices::Pressed;
@@ -55,6 +56,8 @@ pub struct View<M: ViewModel> {
     is_stale: bool,
     /// It had the keyboard when it was last asked to do something.
     pub(super) is_active: bool,
+    /// How large it was at last.
+    size: Vec2,
 }
 
 impl<M: ViewModel + Default> Default for View<M> {
@@ -106,6 +109,7 @@ impl<M: ViewModel> View<M> {
             wants_menu: None,
             is_stale: true,
             is_active: false,
+            size: Vec2::ZERO,
         };
         view.settle();
         view
@@ -118,6 +122,7 @@ impl<M: ViewModel> View<M> {
             for hosted in &mut part.hosted {
                 match (hosted, &part.kind) {
                     (Hosted::List(list), _) => list.set_code_font(font.clone()),
+                    (Hosted::Details(details), _) => details.set_code_font(font),
                     (Hosted::Area(area, _), Kind::Area { is_code: true, .. }) => {
                         area.set_font(font.clone());
                     }
@@ -137,10 +142,30 @@ impl<M: ViewModel> View<M> {
         })
     }
 
+    /// A page of details by the name of its part.
+    pub fn details(&self, name: &str) -> Option<&Details> {
+        let part = self.parts.iter().find(|part| part.name == name)?;
+        part.hosted.iter().find_map(|hosted| match hosted {
+            Hosted::Details(details) => Some(&**details),
+            _ => None,
+        })
+    }
+
     /// A notice by its name, for a test or for who describes the view.
     pub fn notice(&self, name: &'static str) -> Option<&crate::notices::NoticeCard> {
         match self.hosted(Spot::Notice(name))? {
             Hosted::Notice(card) => Some(&**card),
+            _ => None,
+        }
+    }
+
+    /// The model's own widget of a part, for a test or for who describes the view.
+    pub fn own<W: Widget>(&self, name: &'static str) -> Option<&W> {
+        match self.hosted(Spot::Own(name))? {
+            Hosted::Own(own) => {
+                let own: &dyn std::any::Any = &**own;
+                own.downcast_ref()
+            }
             _ => None,
         }
     }
@@ -161,7 +186,8 @@ impl<M: ViewModel> View<M> {
                 Kind::Words(said, _)
                 | Kind::Message(said, _)
                 | Kind::Card(said)
-                | Kind::Head(said, _),
+                | Kind::Head(said, _)
+                | Kind::Foot { says: said, .. },
             ) => said,
             _ => "",
         }
@@ -265,6 +291,13 @@ impl<M: ViewModel> View<M> {
                 let first = part.and_then(|part| part.hosted.first());
                 if let Some(spot) = first.map(|hosted| hosted.spot(name)) {
                     self.go(spot, false);
+                }
+            }
+            Ask::Within(name, id) => {
+                let spot = Spot::Own(name);
+                self.reach(spot);
+                if let Some(Hosted::Details(details)) = self.hosted_mut(spot) {
+                    details.go_to(&id);
                 }
             }
             Ask::Reveal(name) => {
@@ -453,12 +486,26 @@ impl<M: ViewModel> View<M> {
 
     // --- What happens ---
 
+    /// The page of details that has a list open.
+    fn open_page(&self) -> Option<(Spot, &Details)> {
+        self.parts.iter().find_map(|part| {
+            part.hosted.iter().find_map(|hosted| match hosted {
+                Hosted::Details(details) if details.has_menu() => {
+                    Some((hosted.spot(part.name), &**details))
+                }
+                _ => None,
+            })
+        })
+    }
+
     /// The widget at a place, and where it is.
     pub(super) fn under(&self, bounds: Rect, point: Vec2) -> Option<(Spot, Rect)> {
         let places = self.places(bounds);
+        let layer = layer_at(&self.parts, &places, point);
         self.parts
             .iter()
             .zip(places.iter())
+            .filter(|(_, place)| place.layer == layer)
             .find_map(|(part, place)| {
                 let at = place.hosted.iter().position(|area| area.contains(point))?;
                 Some((part.hosted.get(at)?.spot(part.name), place.hosted[at]))
@@ -474,6 +521,7 @@ impl<M: ViewModel> View<M> {
     ) -> bool {
         let places = self.places(ctx.bounds);
         let keyboard = self.spot();
+        let layer = self.pointer.map_or(0, |point| layer_at(&self.parts, &places, point));
         let (mut heard, mut is_taken) = (Vec::new(), false);
         for (part, place) in self.parts.iter_mut().zip(places.iter()) {
             let is_code = matches!(part.kind, Kind::Field { is_code: true, .. });
@@ -484,8 +532,9 @@ impl<M: ViewModel> View<M> {
                 }
                 let mut child = ctx.nested(area);
                 child.focused = ctx.focused && keyboard == Some(spot);
-                child.hovered =
-                    ctx.hovered && self.pointer.is_some_and(|point| area.contains(point));
+                child.hovered = ctx.hovered
+                    && place.layer == layer
+                    && self.pointer.is_some_and(|point| area.contains(point));
                 child.font = if is_code && matches!(hosted, Hosted::Field(..)) {
                     self.code.clone()
                 } else {
@@ -509,6 +558,10 @@ impl<M: ViewModel> View<M> {
                     && !is_more(list)
                 {
                     heard.push((part.name, Said::Chose(list.chosen())));
+                }
+                if let Hosted::Details(details) = hosted {
+                    let wants = details.take_events().into_iter();
+                    heard.extend(wants.map(|event| (part.name, Said::Details(event))));
                 }
                 let is_written = actions
                     .iter()
@@ -641,6 +694,12 @@ impl<M: ViewModel> View<M> {
         let mods = event.modifiers;
         match key {
             Key::Tab if !mods.primary() && !mods.alt => {
+                // A page of details has stops of its own.
+                if let Some(Hosted::Details(details)) = self.hosted_mut(spot)
+                    && details.step(mods.shift)
+                {
+                    return true;
+                }
                 let Some(next) = self.next(spot, mods.shift) else {
                     return false;
                 };
@@ -717,6 +776,8 @@ impl<M: ViewModel> View<M> {
         let is_writing = match self.hosted(spot) {
             Some(Hosted::List(list)) => list.is_editing(),
             Some(Hosted::Field(field, _)) => field.has_composition(),
+            // The list or the card with colors over a page has every key.
+            Some(Hosted::Details(details)) => details.has_menu(),
             _ => false,
         };
         if !is_writing {
@@ -766,17 +827,22 @@ impl<M: ViewModel> View<M> {
             // The model may have a menu for a widget of its own, such as for what it shows instead of a list.
             Some((Spot::Own(name), _, _)) if !self.model.menu(name, None).is_empty() => None,
             // These have a menu of their own, see `context_menu_at`.
-            Some((spot, _, Hosted::Field(..) | Hosted::Area(..) | Hosted::Own(_))) => {
+            Some((
+                spot,
+                _,
+                Hosted::Field(..) | Hosted::Area(..) | Hosted::Details(_) | Hosted::Own(_),
+            )) => {
                 return self.reach(spot);
             }
             Some((_, _, Hosted::Row(_) | Hosted::Notice(_))) | None => None,
         };
         let places = self.places(ctx.bounds);
+        let layer = layer_at(&self.parts, &places, point);
         let part = self
             .parts
             .iter()
             .zip(places.iter())
-            .find(|(_, place)| place.whole.contains(point));
+            .find(|(_, place)| place.layer == layer && place.whole.contains(point));
         let Some(name) = part.map(|(part, _)| part.name) else {
             return;
         };
@@ -799,6 +865,24 @@ impl<M: ViewModel> View<M> {
         }
     }
 
+    /// A press on what lies below something that is open over it is told to that one. The bar above it and the foot below it aren't
+    /// covered by it.
+    fn leave_over(&mut self, ctx: &mut EventCtx, point: Vec2) {
+        let places = self.places(ctx.bounds);
+        if layer_at(&self.parts, &places, point) > 0 {
+            return;
+        }
+        let is_level = |place: &Place| (place.whole.y..place.whole.bottom()).contains(&point.y);
+        let overs = self.parts.iter().zip(places.iter()).filter(|(part, place)| {
+            matches!(part.kind, Kind::Over { .. }) && is_level(place)
+        });
+        let overs: Vec<&'static str> = overs.map(|(part, _)| part.name).collect();
+        for name in overs {
+            self.hear(ctx, name, Said::Beside);
+        }
+        self.settle();
+    }
+
     fn press(&mut self, ctx: &mut EventCtx, point: Vec2, button: MouseButton, event: &Event) {
         if let Some((asked @ Spot::Notice(name), _)) = self.asked()
             && self.under(ctx.bounds, point).map(|(spot, _)| spot) != Some(asked)
@@ -807,10 +891,23 @@ impl<M: ViewModel> View<M> {
             self.hear(ctx, name, Said::Answered(Pressed::Closed));
             self.settle();
         }
+        self.leave_over(ctx, point);
+        let under = self.under(ctx.bounds, point);
         if button == MouseButton::Right {
+            if let Some((spot, _)) = under
+                && matches!(self.hosted(spot), Some(Hosted::Own(_)))
+            {
+                // It chooses what is under the pointer first, as the menu is about that.
+                self.run(
+                    ctx,
+                    |other, _| other == spot,
+                    |widget, child| widget.event(child, event),
+                );
+                self.settle();
+                return self.ask_for_menu(ctx, point);
+            }
             self.ask_for_menu(ctx, point);
         }
-        let under = self.under(ctx.bounds, point);
         if button == MouseButton::Left {
             ctx.focus();
             ctx.consume();
@@ -966,6 +1063,9 @@ impl<M: ViewModel> Widget for View<M> {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        if let Some((_, details)) = self.open_page() {
+            return details.cursor(bounds, point);
+        }
         if !bounds.contains(point) {
             return None;
         }
@@ -983,6 +1083,9 @@ impl<M: ViewModel> Widget for View<M> {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if let Some((_, details)) = self.open_page() {
+            return details.tooltip_at(bounds, point);
+        }
         let Some((spot, area)) = self.under(bounds, point) else {
             return self.message_at(bounds, point);
         };
@@ -1025,18 +1128,27 @@ impl<M: ViewModel> Widget for View<M> {
         does
     }
 
-    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref()?.bounds(viewport)
+    fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
+        match &self.menu {
+            Some(menu) => menu.bounds(viewport),
+            None => self.open_page()?.1.overlay_bounds(bounds, viewport),
+        }
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
         if let Some(menu) = &self.menu {
             menu.paint(ctx);
+        } else if let Some((_, details)) = self.open_page() {
+            details.paint_overlay(ctx);
         }
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.is_active = ctx.focused;
+        if self.size != ctx.bounds.size() {
+            self.size = ctx.bounds.size();
+            self.is_stale |= self.model.sized(self.size);
+        }
         self.is_stale |= self.model.passed(ctx, dt);
         if self.settle() {
             ctx.redraw();
@@ -1055,6 +1167,18 @@ impl<M: ViewModel> Widget for View<M> {
             ctx.redraw();
         }
         if self.menu_takes(ctx, event) || self.carry_takes(ctx, event) {
+            return self.show(ctx);
+        }
+        // A list that is open on a page has everything first, wherever the pointer is.
+        if let Some(spot) = self.open_page().map(|(spot, _)| spot) {
+            if let InputEvent::MouseMotion(point) = &event.event {
+                self.pointer = Some(*point);
+            }
+            self.run(
+                ctx,
+                |other, _| other == spot,
+                |widget, child| widget.event(child, event),
+            );
             return self.show(ctx);
         }
         match &event.event {
@@ -1154,11 +1278,38 @@ impl<M: ViewModel> View<M> {
             ctx.redraw();
         }
         let held = self.held;
+        let covered = self.covered(ctx.bounds, point);
         // Each of them says for itself whether the pointer came or went.
         self.run(
             ctx,
-            |spot, _| held.is_none_or(|held| held == spot),
+            |spot, _| held.map_or(!covered.contains(&spot), |held| held == spot),
             |widget, child| widget.event(child, event),
         );
+        if held.is_some() || covered.is_empty() {
+            return;
+        }
+        // For what lies below something else there the pointer is nowhere.
+        let nowhere = Vec2::splat(f32::MIN);
+        let mut gone = event.clone();
+        gone.mouse = nowhere;
+        match &mut gone.event {
+            InputEvent::MouseMotion(point) => *point = nowhere,
+            InputEvent::Pointer(pointer) => pointer.position = nowhere,
+            _ => {}
+        }
+        self.run(
+            ctx,
+            |spot, _| covered.contains(&spot),
+            |widget, child| widget.event(child, &gone),
+        );
+    }
+
+    /// The widgets that something else lies over at a point.
+    fn covered(&self, bounds: Rect, point: Vec2) -> Vec<Spot> {
+        let places = self.places(bounds);
+        let layer = layer_at(&self.parts, &places, point);
+        let below = self.parts.iter().zip(places.iter()).filter(|(_, place)| place.layer < layer);
+        let hosted = below.flat_map(|(part, _)| part.hosted.iter().map(|hosted| hosted.spot(part.name)));
+        hosted.collect()
     }
 }

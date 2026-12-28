@@ -93,7 +93,8 @@ pub struct AccessNode {
     /// For what opens and closes.
     pub is_expanded: Option<bool>,
     pub is_disabled: bool,
-    /// It has the keyboard. The [`Ui`](crate::Ui) says so.
+    /// It has the keyboard. The [`Ui`](crate::Ui) says so. A part of a control says it as if the control had the keyboard, and the
+    /// [`Ui`](crate::Ui) takes that back while it hasn't.
     pub is_focused: bool,
     /// How deep it lies in a tree, 0 at the top.
     pub level: usize,
@@ -173,6 +174,28 @@ impl AccessNode {
     pub fn with_children(mut self, children: impl IntoIterator<Item = Self>) -> Self {
         self.children.extend(children);
         self
+    }
+
+    /// All of it as the text of a tooltip, for somebody who asks with the keyboard what this is.
+    #[must_use]
+    pub fn tip(&self) -> String {
+        let mut text = self.name.clone();
+        if !self.keys.is_empty() {
+            text += &format!(" ({})", self.keys);
+        }
+        for more in [&self.value, &self.description] {
+            if !more.is_empty() && *more != self.name {
+                text += "\n";
+                text += more;
+            }
+        }
+        text
+    }
+
+    /// The keyboard is somewhere else.
+    pub(crate) fn lose_focus(&mut self) {
+        self.is_focused = false;
+        self.children.iter_mut().for_each(Self::lose_focus);
     }
 
     /// It and all that is in it, each before what is in it.

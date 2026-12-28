@@ -29,7 +29,7 @@ use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 use below::{Below, Stop};
 pub use below::{BelowText, LineBelow};
 pub(crate) use carried::Carried;
-pub use carried::{Landing, Over, Side};
+pub use carried::Landing;
 pub use graph::{Lead, LineGraph, lane_ink};
 pub use source::LineSource;
 use source::Made;
@@ -106,8 +106,8 @@ impl LineValue {
 pub struct LineTool {
     pub icon: Icon,
     pub tip: String,
-    /// It is there all the time, for something that isn't as usual, such as a line that is locked.
-    pub stays: bool,
+    /// It also says how the line is, such as a lock, and stays without the pointer.
+    pub is_on: bool,
     /// Fainter than the others, for what would be so after a press.
     pub is_faint: bool,
 }
@@ -117,15 +117,14 @@ impl LineTool {
         Self {
             icon,
             tip: tip.into(),
-            stays: false,
+            is_on: false,
             is_faint: false,
         }
     }
 
-    /// Whether it is there all the time.
     #[must_use]
-    pub const fn that_stays(mut self, stays: bool) -> Self {
-        self.stays = stays;
+    pub const fn on(mut self, is_on: bool) -> Self {
+        self.is_on = is_on;
         self
     }
 
@@ -238,6 +237,8 @@ pub struct ListLine {
     pub opens: Option<bool>,
     /// The name of a group, that opens wherever it is pressed and has a line above it.
     pub is_head: bool,
+    /// Quiet words above the lines of a group. They can't be chosen, the arrow keys go on past them.
+    pub is_label: bool,
     /// The name stands out, such as the one of a file above what was found in it.
     pub is_bold: bool,
     /// The name is code. It gives way to what stands at the right, and starts where the marked part can be seen.
@@ -276,7 +277,8 @@ pub struct ListLine {
 
 impl ListLine {
     fn access_node(&self, place: Rect, is_tree: bool) -> AccessNode {
-        let role = match (is_tree, self.is_head) {
+        let role = match (is_tree, self.is_head || self.is_label) {
+            (_, true) if self.is_label => Role::Heading,
             (true, _) => Role::TreeItem,
             (false, true) => Role::Heading,
             _ => Role::ListBoxOption,
@@ -800,11 +802,20 @@ impl LineList {
     /// Chooses the line so many places on.
     fn go(&mut self, down: bool, by: usize) {
         let last = self.many.saturating_sub(1);
-        self.choose(Some(match self.chosen {
+        let to = match self.chosen {
             None => 0,
             Some(at) if down => at.saturating_add(by).min(last),
             Some(at) => at.saturating_sub(by),
-        }));
+        };
+        self.choose(self.beside_label(to, down));
+    }
+
+    /// The line at `to`, or the next one from there that can be chosen, on in the same direction if there is any.
+    fn beside_label(&self, to: usize, down: bool) -> Option<usize> {
+        let can = |at: &usize| !self.line(*at).is_label;
+        let after = || (to..self.many).find(can);
+        let before = || (0..=to).rev().filter(|at| *at < self.many).find(can);
+        if down { after().or_else(before) } else { before().or_else(after) }
     }
 
     /// The line at a place, for what a program shows about it.
@@ -929,8 +940,8 @@ impl LineList {
             x += icon::USUAL + space::INNER;
         }
         let mut end = place.right() - space::INNER;
-        let mut tools = self.tools(place, at).zip(&line.tools);
-        if let Some((first, _)) = tools.find(|(_, tool)| is_lit || tool.stays) {
+        let mut tools = line.tools.iter().zip(self.tools(place, at));
+        if let Some((_, first)) = tools.find(|(tool, _)| is_lit || tool.is_on) {
             end = first.x - space::TIGHT;
         } else if is_lit && let Some(offer) = self.offer(place) {
             end = offer.x - space::INNER;
@@ -1095,7 +1106,11 @@ impl Widget for LineList {
         let lines = seen.iter().map(|(at, place, line)| {
             let (at, place) = (*at, *place);
             let tools = self.tools(place, at).zip(&line.tools);
-            let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
+            let tools = tools.map(|(place, tool)| {
+                let mut node = AccessNode::new(Role::Button, &*tool.tip, place);
+                node.is_checked = tool.is_on.then_some(true);
+                node
+            });
             line.access_node(place, is_tree)
                 .selected(if self.is_several {
                     line.is_selected
@@ -1207,8 +1222,8 @@ impl Widget for LineList {
         {
             return typed.field.cursor(place, point);
         }
-        let is_live = self.at(bounds, point).is_some() || self.below_at(bounds, point).is_some();
-        is_live.then_some(Cursor::Pointer)
+        let is_line = self.at(bounds, point).is_some_and(|at| !self.line(at).is_label);
+        (is_line || self.below_at(bounds, point).is_some()).then_some(Cursor::Pointer)
     }
 
     fn accepts_text(&self) -> bool {
@@ -1291,7 +1306,8 @@ impl Widget for LineList {
             InputEvent::Pointer(pointer)
                 if pointer.phase == Phase::Down && pointer.button == MouseButton::Left =>
             {
-                let Some(at) = self.at(ctx.bounds, pointer.position) else {
+                let at = self.at(ctx.bounds, pointer.position);
+                let Some(at) = at.filter(|at| !self.line(*at).is_label) else {
                     return;
                 };
                 let place = self.place(ctx.bounds, at);
@@ -1331,7 +1347,10 @@ impl Widget for LineList {
                 down: true,
                 ..
             } if ctx.focused && self.many > 0 => {
-                self.choose(Some(if *key == Key::Home { 0 } else { self.many - 1 }));
+                let is_end = *key == Key::End;
+                let to = if is_end { self.many - 1 } else { 0 };
+                // The first line that can be chosen may stand below a label.
+                self.choose(self.beside_label(to, !is_end));
                 self.went(ctx, event);
             }
             InputEvent::Key {
