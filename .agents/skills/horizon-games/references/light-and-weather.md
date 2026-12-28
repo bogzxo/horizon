@@ -2,17 +2,17 @@
 
 The examples belong to the game in [SKILL.md](../SKILL.md).
 
-## What to place, and what the engine does by itself
+## Scene lighting and probes
 
-A scene needs one sun and one `Environment3D`. Rooms get lamps, and a volume of light probes.
+Every 3D scene needs a light source and an `Environment3D`; interiors also need lamps and a `LightProbeVolume3D`.
 
-| You place | The engine does |
+| Component | Engine behavior |
 | --- | --- |
-| `DirectionalLight3D`, turned by the `rotation` of its entity, or `time_of_day` in the `Environment3D` | Shadows, sky, light from the sky, exposure |
-| `OmniLight3D`, `SpotLight3D` where lamps are | Falloff in physical units, soft shadows if `cast_shadows: true` |
-| `LightProbeVolume3D` around a room or a street | Finds the bounced light at the first start and keeps it in a file. Needed indoors: without it the sky shines through walls |
-| `ReflectionProbe3D` in a room with smooth surfaces | Renders what they reflect outside of the image |
-| `quality: auto` (the default) | Chooses shadows, textures, plants and reflections by the GPU |
+| `DirectionalLight3D` (or `Environment3D` `time_of_day`) | Shadows, sky, sky ambient, auto-exposure |
+| `OmniLight3D`, `SpotLight3D` | Physical falloff and soft shadows when `cast_shadows: true` |
+| `LightProbeVolume3D` | Bakes and caches GI bounced light on first start (required indoors so sky light does not leak through walls) |
+| `ReflectionProbe3D` | Captures local specular reflections inside its box |
+| `quality: auto` (default) | Scales shadows, textures, plants, and reflections to the GPU |
 
 ```hor file=scenes/House.scene.hor
 scene 3d
@@ -52,17 +52,15 @@ entity View {
 }
 ```
 
-- `illuminance` of the sun is in lux: 90000 for noon, 10000 for a cloudy day or a low evening sun, 0.3 for a full moon. `intensity` of lamps is in candela:
-  a candle has 1, a room lamp 60 to 150. The exposure adapts, so a room is not black beside a sunny street.
-- Lamps with `cast_shadows: false` shine through walls. Turn shadows on for those that matter, and keep `range` as short as it looks right:
-  the cost is how many lamps reach the same pixel.
-- What glows takes a `Material3D` with `emissive` and `emissive_strength`. A glowing shade within 30 cm of a lamp only looks bright.
-  A lamp with `cast_shadows: true` inside a bulb is shadowed by it: put the light 20 cm below the bulb.
-- A street at night: `time_of_day: 23`, `exposure: { bias: -0.4 }`, lamps with `intensity: 120` and `range: 12`.
+- Sun `illuminance` uses lux (`90000` noon, `10000` overcast/evening, `0.3` full moon).
+- Lamp `intensity` uses candela (`1` candle, `60` to `150` room lamp), and auto-exposure balances indoor/outdoor contrast.
+- Lamps with `cast_shadows: false` leak through walls—enable shadows on key lights and keep `range` tight because cost scales with overlapping lights per pixel.
+- Give glowing fixtures a `Material3D` with `emissive` and `emissive_strength`, and place shadow-casting bulbs `20 cm` below solid shades so the mesh does not shadow its own lamp.
+- Night street recipe: `time_of_day: 23`, `exposure: { bias: -0.4 }`, and lamps at `intensity: 120`, `range: 12`.
 
-## Presets, time of day
+## Presets, time of day and weather
 
-A file `*.environment.hor` holds the groups `sky`, `gi`, `fog`, `wind`, `weather`, `exposure`, `bloom`, `grading`, and builds on others:
+`*.environment.hor` files define and inherit `sky`, `gi`, `fog`, `wind`, `weather`, `exposure`, `bloom`, and `grading` groups:
 
 ```hor file=environments/rain.environment.hor
 environment Rain {
@@ -108,17 +106,15 @@ behaviour Weather(calm: duration = 60s, lasts: duration = 40s) {
 }
 ```
 
-- `environment` in a script is the `Environment3D` of the scene: `environment.fog.density = 0.4;`, `tween(environment.fog.density, …)`.
-  A group as a whole can't be set.
-- `weather` is how it is now: `weather.rain`, `weather.wetness`, `weather.puddles`, `weather.wind_at(place)`, `weather.reaches(place)`
-  (no roof above), `weather.lightning(at: place)`.
-- Rain needs clouds as well, `wind` goes from 0 to 1 for a gale. Plants, smoke, water, light bodies and rain follow the wind by themselves.
-- `time_of_day: 18.5` in the `Environment3D` gives it a sun, a moon and stars of its own. Then leave the `DirectionalLight3D` out: it doesn't
-  shine beside it. `day_length: 1200` lets a day pass in 20 minutes. `on_day_phase(phase)` tells of `night`, `dawn`, `day`, `dusk`.
-- Offer players `pipeline3d.soft_flashes = true` in the settings if there is lightning. Quick flashes can harm people with epilepsy.
-- `EnvironmentVolume3D` beside a sensor `Collider3D` gives one place its own fog, exposure, bloom and colors from a preset.
+- Mutate or `tween` individual `environment` fields (`environment.fog.density = 0.4;`)—assigning an entire group object is not supported.
+- Read live weather state via `weather.rain`, `weather.wetness`, `weather.puddles`, `weather.wind_at(place)`, `weather.reaches(place)` (unroofed check), and trigger bolts with `weather.lightning(at: place)`.
+- Rain requires `clouds` as well, and `wind` (`0` to `1`) automatically drives plants, smoke, water, light bodies, and rain.
+- Setting `time_of_day` on `Environment3D` creates its own sun, moon, and stars (omit `DirectionalLight3D`, which does not shine beside it).
+- `day_length: 1200` runs a full day in 20 minutes and fires `on_day_phase(phase)` with `night`, `dawn`, `day`, or `dusk`.
+- **Photosensitivity warning:** whenever lightning is used, expose `pipeline3d.soft_flashes = true` in game settings because rapid flashes can harm players with epilepsy.
+- Pair `EnvironmentVolume3D` with a sensor `Collider3D` for localized fog, exposure, bloom, and grading presets.
 
-Add the tag to the project before you use it:
+Declare `lamp` in `project.hor` `tags` before querying it:
 
 ```hor file=project.hor
 project {
