@@ -62,6 +62,8 @@ pub struct Tool {
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+    /// It and those after it stand at the right end of the bar, where one row has room for all of them.
+    pub is_at_end: bool,
     /// It has an arrow, for one that opens a menu.
     pub opens: bool,
     /// It is one piece with the one before it, such as the arrow with the other ways to do the same.
@@ -88,6 +90,7 @@ impl Default for Tool {
             is_chosen: false,
             is_off: false,
             begins_group: false,
+            is_at_end: false,
             opens: false,
             is_joined: false,
             is_shy: false,
@@ -248,6 +251,13 @@ impl Tool {
     #[must_use]
     pub const fn apart(mut self) -> Self {
         self.begins_group = true;
+        self
+    }
+
+    /// Stands at the right end of the bar with those after it.
+    #[must_use]
+    pub const fn at_end(mut self) -> Self {
+        self.is_at_end = true;
         self
     }
 
@@ -524,6 +534,15 @@ impl Toolbar {
             x += wide;
             widest = widest.max(x);
         }
+        // What is at the end goes there when all of them are in one row.
+        let end = self.tools.iter().position(|tool| tool.is_at_end);
+        if let Some(end) = end.filter(|_| y == room && width.is_finite()) {
+            let by = (width - room - widest).max(0.0);
+            for place in &mut places[end..] {
+                place.x += by;
+            }
+            widest += by;
+        }
         (places, Vec2::new(widest + room, y + height::BUTTON + room))
     }
 
@@ -669,7 +688,7 @@ impl Toolbar {
 impl Widget for Toolbar {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let bar = AccessNode::new(Role::Toolbar, "", bounds);
-        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), false)))
+        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), true)))
     }
 
     fn visual_outset(&self) -> f32 {

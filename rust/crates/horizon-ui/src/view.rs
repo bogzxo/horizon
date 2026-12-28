@@ -39,10 +39,11 @@ mod host;
 mod parts;
 mod places;
 
+use glam::Vec2;
 use horizon_input::{Key, Modifiers};
 
 pub use host::View;
-pub use parts::{Area, Field, Parts, Rows};
+pub use parts::{Area, Field, Parts, Rows, Side};
 
 use crate::details::DetailsEvent;
 use crate::lists::{Landing, LinePart, Taken};
@@ -86,12 +87,15 @@ pub enum Said {
     /// A line goes with the pointer from here on, see [`ViewModel::carries`]. What the press before did wasn't meant, and the model
     /// takes it back.
     Lifted(usize),
-    /// What was dragged was let go over a line, or below the last one, where it lands. With `copies` it stays where it was, too.
-    Dropped { over: Option<usize>, copies: bool },
+    /// What was dragged was let go over a line, or below the last one, and lands where the model said. With `copies` it stays where
+    /// it was, too.
+    Dropped { over: Option<usize>, lands: Landing, copies: bool },
     /// A choice of a notice was pressed, or it was closed. A press elsewhere closes one that asks.
     Answered(Pressed),
     /// What a widget says that the model brought.
     Own(Action),
+    /// A press on what lies below something that is [`over`](Parts::over) it. The press goes on to where it was.
+    Beside,
 }
 
 /// What has the keyboard in a [`View`].
@@ -199,6 +203,12 @@ pub trait ViewModel: 'static {
         false
     }
 
+    /// It has this size from now on, before it is drawn with it. True when there is something else to show then, such as a list less
+    /// in a narrow view.
+    fn sized(&mut self, _size: Vec2) -> bool {
+        false
+    }
+
     /// Another part has the keyboard now, or had it last while the keyboard is elsewhere.
     fn reached(&mut self, _spot: Spot) {}
 
@@ -220,6 +230,12 @@ pub trait ViewModel: 'static {
     /// the key for a copy is held.
     fn lands(&self, _list: &'static str, _over: Option<usize>, _copies: bool) -> Option<Landing> {
         None
+    }
+
+    /// The same for a list whose lines have an order, where something lands before or after a line too. It also says how far down in
+    /// the line it is held, from 0 to 1.
+    fn lands_at(&self, list: &'static str, over: Option<(usize, f32)>, copies: bool) -> Option<Landing> {
+        self.lands(list, over.map(|(line, _)| line), copies)
     }
 
     /// What a right click offers on a part, on a line of a list or on a button, both by their number. The key for menus asks for

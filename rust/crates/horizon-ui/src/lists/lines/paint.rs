@@ -230,8 +230,8 @@ impl LineList {
         let is_lit = self.is_lit(at, drawn.over, drawn.has_keyboard);
         Self::paint_labels(canvas, drawn, line, self.behind_sign(place, at, is_lit));
         let mut room = self.words(place, at, is_lit);
-        if is_lit {
-            self.paint_what_it_does(canvas, drawn, place, at);
+        if is_lit || line.tools.iter().any(|tool| tool.is_on) {
+            self.paint_what_it_does(canvas, drawn, place, at, is_lit);
         }
         if self.typed.as_ref().is_some_and(|typed| typed.at == at) {
             // What stands behind the field would shine through at its ends.
@@ -275,12 +275,20 @@ impl LineList {
         }
     }
 
-    /// The icons or the button of the line that the pointer or the keyboard is on.
-    fn paint_what_it_does(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, place: Rect, at: usize) {
+    /// The icons or the button of the line that the pointer or the keyboard is on. Of another one only the icons that say how it is.
+    fn paint_what_it_does(
+        &self,
+        canvas: &mut Canvas,
+        drawn: &Drawn<'_>,
+        place: Rect,
+        at: usize,
+        is_lit: bool,
+    ) {
         let state =
             |area: Rect| State::over(drawn.pointer.is_some_and(|point| area.contains(point)));
         let tools = &self.line(at).tools;
-        for (tool, area) in tools.iter().zip(self.tools(place, at)) {
+        let seen = tools.iter().zip(self.tools(place, at));
+        for (tool, area) in seen.filter(|(tool, _)| is_lit || tool.is_on) {
             let face = Face::icon(tool.icon);
             parts::button(
                 canvas,
@@ -292,7 +300,8 @@ impl LineList {
                 state(area),
             );
         }
-        if tools.is_empty()
+        if is_lit
+            && tools.is_empty()
             && let (Some(says), Some(area)) = (&self.offers, self.offer(place))
         {
             let face = Face::text(says);

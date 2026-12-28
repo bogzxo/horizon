@@ -233,8 +233,21 @@ pub(super) enum Kind {
     Details,
     /// What comes after it stands at the right, and what is before it has at most so much of the width.
     Beside(f32),
-    /// Quiet words at the bottom over the whole width, with a line above them.
-    Foot(String),
+    /// What was before it is a bar over the whole width.
+    Below,
+    /// What comes after it stands at the right of the rest, and has at most so much of the width.
+    Aside(f32),
+    /// What comes after it lies over the rest at one of its sides, as wide as this.
+    Over {
+        side: Side,
+        wide: f32,
+    },
+    /// Words at the bottom over the whole width, with a line above them. A low one is that of a view and not of a window.
+    Foot {
+        says: String,
+        tone: Tone,
+        is_low: bool,
+    },
     /// A thin line.
     Rule,
     Notice {
@@ -254,6 +267,13 @@ impl Kind {
             _ => std::mem::discriminant(self) == std::mem::discriminant(before),
         }
     }
+}
+
+/// Where something opens over the rest of a view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
 }
 
 pub(super) struct Part {
@@ -535,9 +555,36 @@ impl Parts<'_> {
         self.put("beside", Kind::Beside(wide), Vec::new);
     }
 
+    /// The parts before this one are a bar over the whole width, with a line below it, and the columns begin there.
+    pub fn below(&mut self) {
+        self.put("below", Kind::Below, Vec::new);
+    }
+
+    /// The parts after this one stand at the right of those before it, with a line between them. They have `wide`, or less where
+    /// that would be too much of the view.
+    pub fn aside(&mut self, wide: f32) {
+        self.put("aside", Kind::Aside(wide), Vec::new);
+    }
+
+    /// The parts after this one lie over the rest at one side, for a list that somebody asked for where the view has no room for
+    /// it. It says [`Said::Beside`](super::Said::Beside) after a press on what is below it. The foot can come after it.
+    pub fn over(&mut self, name: &'static str, side: Side, wide: f32) {
+        self.put(name, Kind::Over { side, wide }, Vec::new);
+    }
+
     /// The bottom of a window, over its whole width: quiet words and the buttons that are for all of it. It is the last part.
     pub fn foot(&mut self, name: &'static str, says: impl Into<String>, tools: Vec<Tool>) {
-        let part = self.put(name, Kind::Foot(says.into()), || {
+        self.bottom(name, says.into(), Tone::Neutral, false, tools);
+    }
+
+    /// The line at the bottom of a view that says how it stands with what is shown, with what can be done about it. It is the last
+    /// part. With a tone other than the neutral one it has the sign of that before it.
+    pub fn status(&mut self, name: &'static str, says: impl Into<String>, tone: Tone, tools: Vec<Tool>) {
+        self.bottom(name, says.into(), tone, true, tools);
+    }
+
+    fn bottom(&mut self, name: &'static str, says: String, tone: Tone, is_low: bool, tools: Vec<Tool>) {
+        let part = self.put(name, Kind::Foot { says, tone, is_low }, || {
             vec![Hosted::Bar(Toolbar::default())]
         });
         Self::bar(part, tools);

@@ -78,6 +78,7 @@ mod tree_geometry_regression;
 mod tree_key_routing;
 mod ui_selection_refresh;
 mod ui_window_scope;
+mod view_columns;
 mod view_parts;
 mod views;
 mod whole_lines;

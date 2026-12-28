@@ -126,7 +126,10 @@ impl<M: ViewModel> View<M> {
     /// Where what is held would land.
     fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Option<usize>, Landing)> {
         let over = self.line_under(bounds, carry.list, carry.at)?;
-        let lands = self.model.lands(carry.list, over, carry.copies)?;
+        let area = self.place_of(bounds, Spot::List(carry.list))?;
+        let list = self.list(carry.list)?;
+        let held = over.map(|line| (line, list.share_of(area, line, carry.at)));
+        let lands = self.model.lands_at(carry.list, held, carry.copies)?;
         Some((over, lands))
     }
 
@@ -162,9 +165,9 @@ impl<M: ViewModel> View<M> {
             list.carry(None);
         }
         ctx.redraw();
-        if lands && let Some((over, _)) = self.landing(ctx.bounds, &carry) {
+        if lands && let Some((over, lands)) = self.landing(ctx.bounds, &carry) {
             let copies = carry.copies;
-            self.hear(ctx, carry.list, Said::Dropped { over, copies });
+            self.hear(ctx, carry.list, Said::Dropped { over, lands, copies });
         }
     }
 

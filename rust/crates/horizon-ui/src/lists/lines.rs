@@ -104,6 +104,8 @@ impl LineValue {
 pub struct LineTool {
     pub icon: Icon,
     pub tip: String,
+    /// It also says how the line is, such as a lock, and stays without the pointer.
+    pub is_on: bool,
 }
 
 impl LineTool {
@@ -111,7 +113,14 @@ impl LineTool {
         Self {
             icon,
             tip: tip.into(),
+            is_on: false,
         }
+    }
+
+    #[must_use]
+    pub const fn on(mut self, is_on: bool) -> Self {
+        self.is_on = is_on;
+        self
     }
 }
 
@@ -904,11 +913,9 @@ impl LineList {
             x += icon::USUAL + space::INNER;
         }
         let mut end = place.right() - space::INNER;
-        if is_lit && !line.tools.is_empty() {
-            end = self
-                .tools(place, at)
-                .next()
-                .map_or(end, |first| first.x - space::TIGHT);
+        let mut tools = line.tools.iter().zip(self.tools(place, at));
+        if let Some((_, first)) = tools.find(|(tool, _)| is_lit || tool.is_on) {
+            end = first.x - space::TIGHT;
         } else if is_lit && let Some(offer) = self.offer(place) {
             end = offer.x - space::INNER;
         }
@@ -1072,7 +1079,11 @@ impl Widget for LineList {
         let lines = seen.iter().map(|(at, place, line)| {
             let (at, place) = (*at, *place);
             let tools = self.tools(place, at).zip(&line.tools);
-            let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
+            let tools = tools.map(|(place, tool)| {
+                let mut node = AccessNode::new(Role::Button, &*tool.tip, place);
+                node.is_checked = tool.is_on.then_some(true);
+                node
+            });
             line.access_node(place, is_tree)
                 .selected(if self.is_several {
                     line.is_selected
