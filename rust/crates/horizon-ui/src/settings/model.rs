@@ -514,6 +514,21 @@ pub fn values_same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// A value in a few words for a list of settings: the label of a choice, `on` and `off`, a number with its unit, and a short
+/// text as it is. Nothing for a secret, an empty value and what has more than one part.
+#[must_use]
+pub fn in_words(setting: &UiSetting, value: &Value) -> String {
+    const LONG: usize = 40;
+    match value {
+        _ if setting.kind == SettingKind::Secret => String::new(),
+        Value::Bool(is_on) => if *is_on { "on" } else { "off" }.to_owned(),
+        Value::Number(number) => said(setting, *number as f32),
+        Value::String(text) if matches!(setting.kind, SettingKind::Choice | SettingKind::Cards) => setting.label_of(text),
+        Value::String(text) if text.chars().count() <= LONG => text.trim().to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// How a slider's number is written, a share as a percentage, seconds as milliseconds under one, and anything else as
 /// it is with its unit after (`SettingRow.Said`).
 pub fn said(setting: &UiSetting, number: f32) -> String {

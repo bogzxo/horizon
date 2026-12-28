@@ -1899,7 +1899,7 @@ impl MenuBarController {
     }
 }
 
-/// A chooser row model (controller-level).
+/// A row that somebody can choose, for [`rank_choices`] and what shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub id: String,
@@ -2173,6 +2173,18 @@ pub fn rank_match(text: &str, typed: &str) -> Option<i32> {
         return Some(5);
     }
     None
+}
+
+/// Whether a word of `text` begins with `typed`.
+fn begins_a_word(text: &str, typed: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = find_ignore_ascii_case(text, typed, from) {
+        if is_word_start(text, at) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
 }
 
 /// Whether somebody typed all of a row, which then comes before the longer ones that only begin with it.
@@ -2499,232 +2511,55 @@ impl RecentList {
     }
 }
 
-/// Generation-tagged async search message for chooser results.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChooserSearchResults {
-    pub generation: u64,
-    pub query: String,
-    pub items: Vec<Choice>,
-}
-
-/// State model for chooser filtering/selection.
-#[derive(Clone, Debug)]
-pub struct ChooserState {
-    pub query: String,
-    pub active_prefix: char,
-    all_items: Vec<Choice>,
-    filtered: Vec<usize>,        // indices into all_items
-    pub selected: Option<usize>, // index into filtered
-    pub recent: RecentList,
-    search_generation: u64,
-    pending_search_generation: Option<u64>,
-    on_recent_remember: Option<fn(&str)>,
-}
-
-impl ChooserState {
-    pub fn new(items: Vec<Choice>) -> Self {
-        let mut s = Self {
-            query: String::new(),
-            active_prefix: '\0',
-            all_items: items,
-            filtered: Vec::new(),
-            selected: None,
-            recent: RecentList::new(20),
-            search_generation: 0,
-            pending_search_generation: None,
-            on_recent_remember: None,
-        };
-        s.refilter();
-        s
-    }
-
-    pub fn items(&self) -> &[Choice] {
-        &self.all_items
-    }
-
-    pub fn filtered_items(&self) -> impl Iterator<Item = &Choice> {
-        self.filtered.iter().filter_map(|&i| self.all_items.get(i))
-    }
-
-    pub fn filtered_ids(&self) -> Vec<String> {
-        self.filtered_items().map(|c| c.id.clone()).collect()
-    }
-
-    pub fn selected_choice(&self) -> Option<&Choice> {
-        let sel = self.selected?;
-        let idx = *self.filtered.get(sel)?;
-        self.all_items.get(idx)
-    }
-
-    pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
-        self.refilter();
-    }
-
-    pub fn set_items(&mut self, items: Vec<Choice>) {
-        self.all_items = items;
-        self.refilter();
-    }
-
-    /// Host-provided recent persistence callback (UIRecentList owner can hook this).
-    pub fn set_recent_remember_callback(&mut self, cb: Option<fn(&str)>) {
-        self.on_recent_remember = cb;
-    }
-
-    pub fn set_recent_items(&mut self, items: impl IntoIterator<Item = String>) {
-        self.recent.set_items(items);
-        self.refilter();
-    }
-
-    pub fn recent_items(&self) -> &[String] {
-        self.recent.items()
-    }
-
-    /// Begin an async search for `query`; returns generation tag to stamp results.
-    /// No threads are spawned here; host schedules work and sends results back.
-    pub fn begin_search(&mut self, query: impl Into<String>) -> u64 {
-        self.query = query.into();
-        self.search_generation = self.search_generation.wrapping_add(1);
-        let generation = self.search_generation;
-        self.pending_search_generation = Some(generation);
-        generation
-    }
-
-    pub fn pending_search_generation(&self) -> Option<u64> {
-        self.pending_search_generation
-    }
-
-    /// Apply async search results only if generation/query are current.
-    /// Returns true when applied.
-    pub fn apply_search_results(&mut self, results: ChooserSearchResults) -> bool {
-        if Some(results.generation) != self.pending_search_generation {
-            return false;
+/// Which of the `items` fit to what is `typed`, the best first. While nothing is typed those that were used last are the first, and
+/// all others keep their order. The heads of groups are there only then. A row is found by its name first, and after those by the
+/// beginnings of words behind it and of its group.
+#[must_use]
+pub fn rank_choices(items: &[Choice], typed: &str, recent: &[String]) -> Vec<usize> {
+    const BESIDE: i32 = 4;
+    /// Scattered letters. They count only where nothing fits better.
+    const LOOSE: i32 = 5;
+    let typed = typed.trim();
+    let used = |choice: &Choice| {
+        let place = recent.iter().position(|id| *id == choice.id);
+        place.unwrap_or(usize::MAX)
+    };
+    let mut group = "";
+    let mut groups = Vec::with_capacity(items.len());
+    for choice in items {
+        if choice.header {
+            group = &choice.text;
         }
-        if results.query != self.query {
-            return false;
-        }
-        self.pending_search_generation = None;
-        self.all_items = results.items;
-        self.refilter();
-        true
+        groups.push(group);
     }
-
-    pub fn move_selection(&mut self, delta: i32) {
-        if self.filtered.is_empty() {
-            self.selected = None;
-            return;
-        }
-        let len = self.filtered.len() as i32;
-        let cur = self.selected.unwrap_or(0) as i32;
-        let mut next = cur + delta;
-        next = next.clamp(0, len - 1);
-        // Skip headers.
-        let dir = if delta >= 0 { 1 } else { -1 };
-        let mut i = next;
-        for _ in 0..len {
-            if i < 0 || i >= len {
-                break;
-            }
-            let idx = self.filtered[i as usize];
-            if !self.all_items[idx].header {
-                self.selected = Some(i as usize);
-                return;
-            }
-            i += dir;
-        }
-        self.selected = Some(next as usize);
-    }
-
-    pub fn select_next(&mut self) {
-        self.move_selection(1);
-    }
-    pub fn select_prev(&mut self) {
-        self.move_selection(-1);
-    }
-
-    pub fn page_down(&mut self, page: usize) {
-        self.move_selection(page as i32);
-    }
-    pub fn page_up(&mut self, page: usize) {
-        self.move_selection(-(page as i32));
-    }
-
-    pub fn take_selected(&mut self) -> Option<Choice> {
-        let choice = self.selected_choice()?.clone();
-        if !choice.header {
-            self.recent.remember(&choice.id);
-            if let Some(cb) = self.on_recent_remember {
-                cb(&choice.id);
-            }
-        }
-        Some(choice)
-    }
-
-    fn refilter(&mut self) {
-        let query = self.query.trim().to_string();
-        let mut ranked: Vec<(usize, i32, usize)> = Vec::new(); // (index, rank, original)
-        let mut pinned: Vec<usize> = Vec::new();
-        let mut best_rank = i32::MAX;
-        for (i, choice) in self.all_items.iter().enumerate() {
-            if choice.pinned {
-                pinned.push(i);
-                continue;
+    let is_beside = |words: &str, at: usize| {
+        let places = [words, &items[at].detail, groups[at]];
+        typed.split_whitespace().all(|word| places.iter().any(|text| begins_a_word(text, word)))
+    };
+    let (pinned, others): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&at| items[at].pinned);
+    let mut found: Vec<_> = others
+        .into_iter()
+        .filter_map(|at| {
+            let choice = &items[at];
+            if typed.is_empty() {
+                return Some((false, 0, false, used(choice), at));
             }
             if choice.header {
-                if query.is_empty() {
-                    ranked.push((i, 0, i));
-                    best_rank = 0;
-                }
-                continue;
+                return None;
             }
-            let haystack = choice.display_text();
-            if query.is_empty() {
-                ranked.push((i, 0, i));
-                best_rank = 0;
-            } else if let Some(r) = rank_match(&haystack, &query) {
-                if r < best_rank {
-                    best_rank = r;
-                }
-                ranked.push((i, r, i));
-            }
-        }
-        if best_rank == i32::MAX {
-            best_rank = 0;
-        }
-        // Drop loose matches when better ones exist.
-        ranked.retain(|(_, r, _)| *r < 5 || best_rank >= 5);
-        ranked.sort_by(|a, b| {
-            let ca = &self.all_items[a.0];
-            let cb = &self.all_items[b.0];
-            let is_longer = |choice: &Choice| !is_exact_match(&choice.display_text(), &query);
-            (ca.demoted, a.1, is_longer(ca), a.2).cmp(&(cb.demoted, b.1, is_longer(cb), b.2))
-        });
-
-        // Recent-first when no prefix/for default list.
-        let mut out: Vec<usize> = Vec::new();
-        if query.is_empty() || !self.recent.items().is_empty() {
-            let mut recent_set = std::collections::HashSet::new();
-            for rid in self.recent.items() {
-                if let Some(pos) = ranked
-                    .iter()
-                    .position(|(i, _, _)| self.all_items[*i].id == *rid)
-                {
-                    let (i, _, _) = ranked.remove(pos);
-                    out.push(i);
-                    recent_set.insert(self.all_items[i].id.clone());
-                }
-            }
-            let _ = recent_set;
-        }
-        out.extend(ranked.into_iter().map(|(i, _, _)| i));
-        out.extend(pinned);
-
-        self.filtered = out;
-        self.selected = self
-            .filtered
-            .iter()
-            .position(|&i| !self.all_items[i].header);
+            let words = choice.display_text();
+            let rank = match rank_match(&words, typed) {
+                None | Some(LOOSE..) if is_beside(&words, at) => BESIDE,
+                rank => rank?,
+            };
+            Some((choice.demoted, rank, !is_exact_match(&words, typed), used(choice), at))
+        })
+        .collect();
+    if found.iter().any(|&(_, rank, ..)| rank < LOOSE) {
+        found.retain(|&(_, rank, ..)| rank < LOOSE);
     }
+    found.sort_unstable();
+    found.into_iter().map(|(.., at)| at).chain(pinned).collect()
 }
 
 #[cfg(test)]
@@ -2976,11 +2811,8 @@ mod tests {
     #[test]
     fn what_is_typed_whole_comes_before_longer_names() {
         let rows = ["combo-sound", "combo", "main"].map(|name| Choice::new(name, name));
-        let mut chooser = ChooserState::new(rows.to_vec());
-        chooser.set_query("combo");
-        assert_eq!(chooser.selected_choice().map(|choice| choice.text.as_str()), Some("combo"));
-        chooser.set_query("com");
-        assert_eq!(chooser.selected_choice().map(|choice| choice.text.as_str()), Some("combo-sound"));
+        assert_eq!(rank_choices(&rows, "combo", &[]), [1, 0]);
+        assert_eq!(rank_choices(&rows, "com", &[]), [0, 1]);
         assert!(is_exact_match("Git: Fetch", "fetch") && !is_exact_match("Git: Fetch All", "fetch"));
     }
 
@@ -3000,25 +2832,46 @@ mod tests {
     }
 
     #[test]
-    fn chooser_state_filters_orders_and_selects() {
-        let items = vec![
+    fn what_was_used_last_comes_first_and_later_only_among_equals() {
+        let mut head = Choice::new("", "All of them");
+        head.header = true;
+        let mut last = Choice::new("other", "Another One...");
+        last.pinned = true;
+        let rows = [
+            head,
+            last,
             Choice::from_legacy_written("File: Save   (Ctrl+S)"),
             Choice::from_legacy_written("File: Save As   (Ctrl+Shift+S)"),
             Choice::from_legacy_written("Edit: Find   (Ctrl+F)"),
-            Choice::new("line", "Go to line"),
         ];
-        let mut chooser = ChooserState::new(items);
-        chooser.set_query("sa");
-        let ids = chooser.filtered_ids();
-        assert!(!ids.is_empty());
-        assert!(ids.iter().any(|s| s.contains("Save")));
-        // keyboard selection moves.
-        let first = chooser.selected_choice().unwrap().id.clone();
-        chooser.select_next();
-        let second = chooser.selected_choice().unwrap().id.clone();
-        assert_ne!(first, second);
-        chooser.select_prev();
-        assert_eq!(chooser.selected_choice().unwrap().id, first);
+        let recent = [&rows[4], &rows[3]].map(|row| row.id.clone());
+        assert_eq!(rank_choices(&rows, "", &[]), [0, 2, 3, 4, 1]);
+        assert_eq!(rank_choices(&rows, " ", &recent), [4, 3, 0, 2, 1]);
+        assert_eq!(rank_choices(&rows, "sa", &recent), [3, 2, 1], "both begin with it");
+        assert_eq!(rank_choices(&rows, "save", &recent), [2, 3, 1], "all of the name was typed");
+        assert_eq!(rank_choices(&rows, "nothing of it", &recent), [1]);
+    }
+
+    #[test]
+    fn a_row_is_found_by_what_stands_beside_its_name() {
+        let head = |text: &str| Choice { header: true, ..Choice::new("", text) };
+        let row = |text: &str, detail: &str| Choice { detail: detail.to_owned(), ..Choice::new("", text) };
+        let rows = [
+            head("Build"),
+            row("all", "default  cargo check"),
+            row("docs", "cargo doc  in tools"),
+            head("Test"),
+            row("quick", "cargo test --lib"),
+            row("cards", "go test ./..."),
+        ];
+        assert_eq!(rank_choices(&rows, "cargo", &[]), [1, 2, 4], "the command");
+        assert_eq!(rank_choices(&rows, "build", &[]), [1, 2], "the group");
+        assert_eq!(rank_choices(&rows, "test cargo", &[]), [4], "both, each in its place");
+        assert_eq!(rank_choices(&rows, "ca", &[]), [5, 1, 2, 4], "one with such a name comes first");
+        assert_eq!(rank_choices(&rows, "argo", &[]), [0; 0], "the middle of a word is in too many");
+        let odd = [row("Zug", "\u{e9}\u{e9} \u{1f682} fahrt")];
+        assert_eq!(rank_choices(&odd, "fahrt", &[]), [0]);
+        assert_eq!(rank_choices(&odd, "\u{e9}", &[]), [0]);
     }
 
     #[test]

@@ -57,7 +57,8 @@ pub use crate::dialogs::{
     FileOutcome, OptionPicker, Scrim,
 };
 pub use crate::forms::{FormField, FormKind, FormPanel, FormValue};
-pub use crate::menus::{CommandPalette, ContextMenu, MenuBar};
+pub use crate::menus::{ContextMenu, MenuBar};
+pub use crate::palette::{CommandPalette, PaletteRow};
 pub use crate::settings::{SettingsEvent, SettingsPage, SettingsWindow, UiSetting};
 
 // ---- display ----------------------------------------------------------------------------------------------------

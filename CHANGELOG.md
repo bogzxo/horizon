@@ -18,12 +18,14 @@ What a game or a program has to change when it takes a new version of the engine
 - **`ArtPicker` shows `lists::Card`s** in place of `ArtEntry`. `set_entries`, `entries` and `filtered_indices` are `set_cards`, `cards` and `shown`, and `selected_entry` is `chosen`. The arrow keys choose as they go, said with `Action::Changed`.
 - **`TextBox::search(hint)`** is a field to search in, in place of `with_clear_on_escape`.
 - **`PtyTerminalProcess::spawn`, `TerminalWidget::spawn_process` and `LanguageServer::start` return at once** and give no `Result` any more, since a thread of their own starts the program. A terminal whose program can't be started says so on its screen, with `ACTION_TRANSPORT_ERROR`, and ends with `host::NOT_STARTED`. A language server says it with `failure()`.
+- **`CommandPalette` is in `horizon_ui::palette`** and no longer in `menus`. It is made from `Choice`s as before, says `Submitted` with the id of the row that was taken and `Selected` with the row somebody went to. `ChooserState` is gone, and `query`, `rows` and `chosen` of the palette say what it held.
 - `SettingsTexts` lost the words of the two filters above the list, which are gone. `differs_one`, `differs_many`, `section_one` and `section_many` are what the head of a section says.
 - The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
 
 ### New
 
 - **Controls say what they are, as data.** `Ui::access_tree` gives the role, the name and the value of each control that can be seen, for tests now and for screen readers later. A widget of your own says it with `Widget::access_node`, and `Ui::set_access_name` names one that can't know what it is called.
+- **A palette can have rows of several kinds.** `CommandPalette::of_a_host` shows the `PaletteRow`s that its program finds, below their heads, each with an icon, quiet words and its keys, and the letters that were typed stand out. It can work out a calculation, ask for a text, keep its height while the rows change, and say at its foot which keys do what.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.
