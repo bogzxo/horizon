@@ -81,7 +81,14 @@ fn cloud_mass(place: vec2<f32>) -> f32 {
 struct CloudFront { cover: f32, shelf: f32, behind: f32, strip: f32 }
 fn cloud_front(ahead: f32, field: f32, mass: f32) -> CloudFront {
     let cover = view.clouds.cover;
-    let comes = 1.0 - 2.0 * smoothstep(0.3, 0.8, view.weather.wetness);
+    // Fair cumulus advects in world space. A front centred on the eye
+    // would carry a clear patch of ground along with the camera.
+    var front = 1.0;
+    if (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+        front = smoothstep(0.40, 0.55, cover) + smoothstep(0.0, 0.1, max(view.clouds.heavy, view.weather.wetness));
+        if front == 0.0 { return CloudFront(cover, 0.0, 0.0, 0.0); }
+    }
+    let comes = min(front, 1.0) * (1.0 - 2.0 * smoothstep(0.3, 0.8, view.weather.wetness));
     let evenly = clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(ahead * view.clouds.per_metre * CLOUD_FRONT, -8.0, 8.0)) * comes, 0.0, 1.0);
     let there = max(comes, 0.0) * smoothstep(SHELF_CLOUD_COVER.y - 0.05, SHELF_CLOUD_COVER.y + 0.08, cover);
     // Without a gap in the clouds nothing has passed yet.

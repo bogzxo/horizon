@@ -235,6 +235,34 @@ impl Environment3D {
     /// Authored lighting, weather and time-of-day cycles remain in charge.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn streamed_daylight(world: &mut crate::scene::World) {
+        Self::streamed_defaults(world, false);
+    }
+
+    /// Wind and weather share a component. Only the document can distinguish
+    /// a wind alone from an explicit request for zero cloud cover.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn streamed_scene_daylight(world: &mut crate::scene::World, scene: &crate::assets2d::SceneSpec) {
+        fn groups(entities: &[crate::assets2d::EntitySpec], wind: &mut bool, weather: &mut bool) {
+            for entity in entities {
+                for component in &entity.components {
+                    if component.type_name.rsplit('.').next() != Some("Environment3D") {
+                        continue;
+                    }
+                    for (name, _) in &component.properties {
+                        *wind |= name == "wind" || name.starts_with("wind.");
+                        *weather |= name == "weather" || name.starts_with("weather.");
+                    }
+                }
+                groups(&entity.children, wind, weather);
+            }
+        }
+        let (mut wind, mut weather) = (false, false);
+        groups(&scene.entities, &mut wind, &mut weather);
+        Self::streamed_defaults(world, wind && !weather);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn streamed_defaults(world: &mut crate::scene::World, wind_only: bool) {
         use super::DirectionalLight3D;
         use crate::nature::Weather;
         let mut sky = None;
@@ -277,8 +305,11 @@ impl Environment3D {
             light.illuminance = day.lux;
             light.color = Color { r, g, b, a: 1.0 };
         }
+        let clouds = if crate::render3d::trial::FAIR_CLOUDS.on() { day.clouds } else { 0.0 };
         if !weather {
-            world.add(id, Weather { clouds: day.clouds, wind: day.wind, ..Default::default() });
+            world.add(id, Weather { clouds, wind: day.wind, ..Default::default() });
+        } else if wind_only && let Some(sky) = world.get_mut::<Weather>(id) {
+            sky.clouds = clouds;
         }
     }
 }
@@ -302,8 +333,31 @@ fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
         assert_eq!(look.fog.density, 0.000005);
         assert_eq!(look.fog.falloff, 1.0 / 175.0);
         assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
-        let expected = if quality == Quality3D::Cinematic { 0.7 } else { 0.28 };
+        let expected = if quality == Quality3D::Cinematic { 0.7 } else { crate::render3d::Settings3D::STREAMED_DAY.clouds };
         assert_eq!(world.get::<Weather>(id).unwrap().clouds, expected);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn streamed_clouds_follow_the_authored_wind_and_respect_an_explicit_clear_sky() {
+    use crate::assets2d::{Registry, SceneSpec};
+    use crate::nature::{Weather, WeatherNow};
+    let day = crate::render3d::Settings3D::STREAMED_DAY;
+    for (fields, cover) in [("", day.clouds), ("weather: { clouds: 0 },", 0.0), ("weather: { clouds: 0.7 },", 0.7)] {
+        let text = format!(
+            "scene 3d entity Sky {{ Environment3D sky {{ wind: {{ strength: 0.6, direction: 75deg, gusts: 1 }}, {fields} }} }}"
+        );
+        let scene = SceneSpec::parse(&text).unwrap();
+        let mut world = crate::scene::World::new();
+        let report = scene.apply(&mut world, &Registry::standard());
+        assert!(report.is_clean(), "{report:?}");
+        Environment3D::streamed_scene_daylight(&mut world, &scene);
+        let sky = world.get::<Weather>(world.find("Sky").unwrap()).unwrap();
+        assert_eq!((sky.clouds, sky.wind, sky.wind_direction, sky.gusts), (cover, 0.6, 75.0, 1.0));
+        let clouds = WeatherNow::settled(sky, 10.0).clouds(1.0);
+        assert_eq!(clouds.cover, cover);
+        assert!(clouds.gone[1] > clouds.gone[0] && clouds.gone[0] > 0.0);
     }
 }
 
