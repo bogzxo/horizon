@@ -168,7 +168,7 @@ pub static TIGHT_SWAY: Switch = Switch::new(
 );
 pub static GROVE_FIRST: Switch = Switch::new(
     "grove_first", "Draw winning grove clusters first and retest the rest against the current canopy.",
-    [0.0, 1.0, 1.0], 0.0, "",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_FIRST: Switch = Switch::new(
     "brick_first", "Draw the winning bricks of each grove first, testing the remaining bricks in pass two.",
@@ -180,7 +180,7 @@ pub static GROVE_PERIOD: Switch = Switch::new(
 );
 pub static BRICK_EARLY: Switch = Switch::new(
     "brick_early", "Check a whole grove brick against current depth before walking its cells.",
-    [0.0, 1.0, 1.0], 0.0, "",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static PARENT_SWAY: Switch = Switch::new(
     "parent_sway", "Use the current gust to bound moving plants and their branches.",
