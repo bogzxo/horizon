@@ -596,6 +596,41 @@ fn a_wrong_last_hzb_hides_nothing() {
     }
 }
 
+/// Mark the room as streamed geometry so every losing cluster takes
+/// the delayed path. Compare each current depth bit with the unculled cut.
+#[test]
+#[ignore = "needs a GPU"]
+fn plant_history_survives_a_cut_and_a_replaced_instance() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 600);
+        for instance in &mut rig.world.instances {
+            instance.user = 1 << 12;
+        }
+        let mut delayed = 0;
+        for frame in 0..8 {
+            let from = if frame < 4 { Vec3::new(1.5, 1.6, 1.8) } else { Vec3::new(1.0, 1.6, -4.6) };
+            let mut shot = view(facing(from, Vec3::new(2.0, 1.0, -3.0)));
+            shot.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+            shot.cut = frame == 4;
+            if frame == 2 {
+                rig.world.instances[DOOR].world[0][3] += 40.0;
+            }
+            if frame == 5 {
+                rig.world.instances.swap(DOOR, CLOSET_FRONT);
+            }
+            if frame >= 6 {
+                shot.settings.threshold_px = 0.5;
+            }
+            let uniform = rig.draw(0, shot);
+            assert_eq!(uniform.flags & VIEW_PLANT_HISTORY != 0, frame != 0 && frame != 4);
+            let (counters, _) = rig.compare(0, &uniform, "plant history");
+            delayed += counters[(C_CLUSTERS + 1) as usize];
+            rig.end_frame();
+        }
+        assert!(delayed > 0);
+    }
+}
+
 /// What stands between the camera and a room goes away from one frame to the next.
 #[test]
 #[ignore = "needs a GPU"]

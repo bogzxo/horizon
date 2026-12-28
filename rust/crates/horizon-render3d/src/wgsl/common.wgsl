@@ -64,6 +64,7 @@ const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; 
 const VIEW_CANOPY_LIGHT = 32u;
 const VIEW_STREAMED_AIR = 64u; const VIEW_FINE_AIR = 128u;
 const VIEW_LANDSCAPE_SKY = 256u;
+const VIEW_PLANT_HISTORY = 512u; const VIEW_BRICK_DEPTH = 1024u;
 // Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
 // For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
 // leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.
@@ -84,6 +85,13 @@ const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;
 const VISIBLE_CAP = 524288u; const REQUEST_CAP = 1024u;
+
+// A collision or a recycled instance merely draws another cluster early.
+// The last eighth of a list's worth of words follows the three raster bins.
+fn winner_bit(instance: u32, cluster: u32) -> u32 {
+    let h = (instance * 0x9e3779b9u) ^ (cluster * 0x85ebca6bu);
+    return (h ^ (h >> 16u)) & (VISIBLE_CAP * 4u - 1u);
+}
 /// In the number of a page that is asked for before anybody misses it.
 const REQUEST_AHEAD = 0x80000000u;
 /// Quarters of a metre in the highest byte of `GpuView::flags`, see `travel` in cull.wgsl.

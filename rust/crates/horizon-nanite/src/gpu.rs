@@ -232,6 +232,10 @@ pub const VIEW_STREAMED_AIR: u32 = 64;
 pub const VIEW_FINE_AIR: u32 = 128;
 /// Sky and cloud lighting stay the same on both sides of a haze comparison.
 pub const VIEW_LANDSCAPE_SKY: u32 = 256;
+/// The previous winners predict the first pass, never the final visibility.
+pub const VIEW_PLANT_HISTORY: u32 = 512;
+/// The second software raster pass can read this frame's depth pyramid.
+pub const VIEW_BRICK_DEPTH: u32 = 1024;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

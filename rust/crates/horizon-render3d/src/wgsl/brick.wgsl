@@ -32,6 +32,35 @@ fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
     return vec3<f32>(parts) / 1023.0 - 0.5;
 }
 
+@group(0) @binding(3) var brick_hzb: texture_2d<f32>;
+
+// A lane draws a 4 by 2 slice. All eight centres, including their offsets,
+// are inside the box with half lengths (2, 1, 0.5) in lattice space.
+// Project the differences about the middle and use the closest w both
+// for the perspective divide and the largest possible splat radius.
+fn hidden_slice(first: vec4<f32>, dx: vec4<f32>, dy: vec4<f32>, dz: vec4<f32>, radius: vec2<f32>) -> bool {
+    let center = first + 1.5 * dx + 0.5 * dy;
+    let bound = 2.0 * abs(dx) + abs(dy) + 0.5 * abs(dz);
+    let near = center.w - bound.w;
+    if near <= view.near { return false; }
+    let ndc = center.xy / center.w;
+    let scale = 0.5 * view.viewport.xy;
+    let at = (ndc * vec2<f32>(1.0, -1.0) + 1.0) * scale;
+    let span = 2.0 * abs(dx.xy - ndc * dx.w) + abs(dy.xy - ndc * dy.w) + 0.5 * abs(dz.xy - ndc * dz.w);
+    let half_size = (span * scale + radius) / near + 0.03125;
+    let end = vec2<u32>(view.viewport.xy) - 1u;
+    let lo = min(vec2<u32>(max(at - half_size, vec2<f32>(0.0))), end);
+    let hi = min(vec2<u32>(max(at + half_size, vec2<f32>(0.0))), end);
+    let size = hi - lo;
+    let mip = min(firstLeadingBit(max(1u, max(size.x, size.y))), view.hzb_mips - 1u);
+    let a = lo >> vec2<u32>(mip + 1u);
+    let b = hi >> vec2<u32>(mip + 1u);
+    let far = min(
+        min(textureLoad(brick_hzb, a, i32(mip)).x, textureLoad(brick_hzb, b, i32(mip)).x),
+        min(textureLoad(brick_hzb, vec2<u32>(a.x, b.y), i32(mip)).x, textureLoad(brick_hzb, vec2<u32>(b.x, a.y), i32(mip)).x));
+    return (center.z + bound.z) * 1.00001 < far * near;
+}
+
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let brick = local >> 3u;
@@ -100,8 +129,13 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let span = max(dx, max(dy, dz)) * (0.25 * view.viewport.xy);
         stretch = max(stretch, span * (1.025 / max(half_cell, 1.0e-6)));
     }
-    for (var bit = 0u; bit < 8u; bit++) {
-        if ((cells >> bit) & 1u) == 0u { continue; }
+    if crown && raster.second_pass == 1u && (view.flags & VIEW_BRICK_DEPTH) != 0u {
+        if hidden_slice(first, step_x, step_y, step_z, stretch * max(reaches.x, reaches.y)) { return; }
+    }
+    var remaining = cells;
+    for (var next = 0u; next < 8u && remaining != 0u; next++) {
+        let bit = firstTrailingBit(remaining);
+        remaining &= remaining - 1u;
         var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
         let radius = select(reaches.x, reaches.y, (bit & 2u) != 0u);
         if crown && radius < half_cell && half_cell > 0.55 * clip.w {

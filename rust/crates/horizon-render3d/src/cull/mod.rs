@@ -118,6 +118,14 @@ pub const PASSES: &[PassDesc] = &[
             uniform_offset::<[u32; 4]>(7, C),
         ]],
     },
+    PassDesc {
+        entry: "cs_winners",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 2,
+        shader: &[COMMON, include_str!("winners.wgsl")],
+        groups: &[&[texture_uint(0, C)], &[storage(0, C), storage_mut(1, C)]],
+    },
 ];
 
 /// Where [`PASSES`] holds each entry point.
@@ -128,6 +136,7 @@ const MAKE_ARGS: usize = 3;
 const HZB_FIRST: usize = 4;
 const HZB_NEXT: usize = 5;
 const HZB_STILL: usize = 6;
+const WINNERS: usize = 7;
 
 /// What `cs_hzb_still` does, as `hzb.wgsl` numbers it.
 #[derive(Clone, Copy, PartialEq)]
@@ -197,6 +206,7 @@ struct SceneGroups {
     /// The input, and the output of even and of odd levels.
     nodes: (wgpu::BindGroup, [wgpu::BindGroup; 2]),
     clusters: [wgpu::BindGroup; 2],
+    winners: wgpu::BindGroup,
     args: wgpu::BindGroup,
 }
 
@@ -209,6 +219,7 @@ struct ViewGroups {
     hzb: Vec<HzbStep>,
     /// Whether the texels beside the screen, which never change, are there.
     hzb_whole: bool,
+    winners: wgpu::BindGroup,
     /// Made when the camera first stands still.
     still: Option<wgpu::BindGroup>,
     /// Frames that are remembered since the camera stands still.
@@ -323,7 +334,8 @@ impl Cull {
         };
         let [cull, args, hzb] =
             [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
-        let modules = [&cull, &cull, &cull, &args, &hzb, &hzb, &hzb];
+        let winners = module("winners.wgsl", WINNERS);
+        let modules = [&cull, &cull, &cull, &args, &hzb, &hzb, &hzb, &winners];
         let stages = at_once(PASSES.len(), |at| Stage::new(gpu, &PASSES[at], modules[at]));
 
         let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(ARGS_BYTES as u32);
@@ -373,6 +385,7 @@ impl Cull {
                     ],
                 ),
             ],
+            winners: bind(WINNERS, 1, &[(0, &s.visible_clusters), (1, &s.raster_list)]),
             args: self.stages[MAKE_ARGS].bind(
                 gpu,
                 0,
@@ -418,6 +431,7 @@ impl Cull {
             ),
             hzb: hzb.collect(),
             hzb_whole: false,
+            winners: self.stages[WINNERS].bind(gpu, 0, &[(0, BindingResource::TextureView(&targets.visibility.view))]),
             still: None,
             remembered: 0,
         }
@@ -567,7 +581,11 @@ impl Cull {
     /// The first pass builds it for the second one, and the second one for the next frame.
     pub fn hzb(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
-        let still = stands_still(ctx.view);
+        // Re-test against current depth only. Keeping gaps from earlier
+        // jitter positions would expose parts hidden by this first pass.
+        let history = ctx.view.settings.vegetation.is_some() && ctx.view.settings.occlusion_culling
+            && crate::trial::PLANT_HISTORY.on() && !ctx.targets.capture && ctx.targets.frozen.is_none();
+        let still = stands_still(ctx.view) && !history;
         let remembered = self.groups(ctx.view_index).1.remembered;
         let step = match (pass, remembered) {
             _ if !still => None,
@@ -582,6 +600,18 @@ impl Cull {
             self.views[ctx.view_index].as_mut().expect("refresh has made them").still = Some(group);
         }
         self.pyramid(ctx, step);
+        if history && pass == Occlusion::Second {
+            use horizon_nanite::gpu::VISIBLE_CAP;
+            // The clear touches only the prediction bits after the three lists.
+            let offset = u64::from(VISIBLE_CAP) * 3 * 4;
+            ctx.encoder.clear_buffer(&ctx.scene.raster_list, offset, None);
+            let (scene, view) = self.groups(ctx.view_index);
+            let [x, y] = ctx.targets.size.map(|n| n.div_ceil(8));
+            let compute = self.begin(ctx, WINNERS);
+            compute.set_bind_group(0, &view.winners, &[]);
+            compute.set_bind_group(1, &scene.winners, &[]);
+            compute.dispatch_workgroups(x, y, 1);
+        }
         if pass == Occlusion::Second {
             let view = self.views[ctx.view_index].as_mut().expect("refresh has made them");
             // Counts on from a whole round, so that it never ends.

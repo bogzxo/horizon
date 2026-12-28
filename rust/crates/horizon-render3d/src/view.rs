@@ -197,6 +197,14 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
             flags |= VIEW_FINE_AIR;
         }
     }
+    if view.settings.vegetation.is_some() && view.settings.occlusion_culling && flags & VIEW_ORTHO == 0 {
+        if crate::trial::PLANT_HISTORY.on() && inputs.hzb_valid && !view.cut {
+            flags |= horizon_nanite::gpu::VIEW_PLANT_HISTORY;
+        }
+        if crate::trial::BRICK_DEPTH.on() {
+            flags |= horizon_nanite::gpu::VIEW_BRICK_DEPTH;
+        }
+    }
     flags |= travel(view) << VIEW_TRAVEL_SHIFT;
     // Only the compute rasteriser can mix two levels.
     let fade = if inputs.sw_max_px > 0.0 { crate::trial::FADE.get() } else { 0.0 };

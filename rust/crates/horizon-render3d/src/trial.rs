@@ -107,6 +107,14 @@ pub static PLANT_SHADOW_M: Switch = Switch::new(
     "plant_shadow_m", "Move sun shadows in levels with half-width up to this many metres. 0 keeps every level moving.",
     [0.0, 2048.0, 4.0], 0.0, "",
 );
+pub static PLANT_HISTORY: Switch = Switch::new(
+    "plant_history", "Draw previously visible plant clusters first and test the rest against current depth.",
+    [0.0, 1.0, 1.0], 1.0, "",
+);
+pub static BRICK_DEPTH: Switch = Switch::new(
+    "brick_depth", "Test projected rows of plant cells against the first raster pass.",
+    [0.0, 1.0, 1.0], 1.0, "",
+);
 pub static BRICK_COUNTS: Switch = Switch::new(
     "brick_counts", "Report brick size and visible fraction every N frames. Waits for the GPU. Zero disables readback.",
     [0.0, 65535.0, 1.0], 0.0, "",
@@ -1199,8 +1207,8 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 161] = [
-    &BRICK_COUNTS,
+pub static ALL: [&Switch; 163] = [
+    &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,

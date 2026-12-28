@@ -22,7 +22,7 @@ pub(crate) mod tests;
 const C: ShaderStages = ShaderStages::COMPUTE;
 const SLOTS: usize = 2048;
 const VIEW: &[BindGroupLayoutEntry] = &[
-    uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C), uniform::<[[u32; 8]; SLOTS]>(2, C),
+    uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C), uniform::<[[u32; 8]; SLOTS]>(2, C), texture_load(3, C),
 ];
 const MAPS: &[BindGroupLayoutEntry] = &map_bindings(C);
 
@@ -301,6 +301,7 @@ impl Variant {
                     wgpu::BindGroupEntry { binding: 0, resource: ctx.targets.uniform.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: params.binding() },
                     wgpu::BindGroupEntry { binding: 2, resource: cutouts.buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ctx.targets.hzb.view) },
                 ],
             });
             *view = Some((ctx.targets.generation(), group));

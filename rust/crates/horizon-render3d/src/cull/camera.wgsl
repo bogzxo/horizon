@@ -26,5 +26,18 @@ fn occluded(box: ScreenBox) -> bool {
         min(textureLoad(hzb, a, level).x, textureLoad(hzb, vec2<u32>(b.x, a.y), level).x),
         min(textureLoad(hzb, vec2<u32>(a.x, b.y), level).x, textureLoad(hzb, b, level).x));
     // The factor pays for the rounding of interpolated depth, so nothing is hidden by itself.
-    return box.nearest * (1.0 + 4.0 * ROUNDING) < far;
+    let depth = box.nearest * (1.0 + 4.0 * ROUNDING);
+    if depth < far { return true; }
+    if (view.flags & VIEW_PLANT_HISTORY) == 0u || mip == 0u { return false; }
+    // A gap beside the box can keep a whole stand alive. Test only the
+    // intersecting subtiles, covering the entire rectangle at most 5 by 5.
+    let fine = max(mip, 2u) - 2u;
+    let from = lo >> vec2<u32>(fine + 1u);
+    let to = hi >> vec2<u32>(fine + 1u);
+    for (var y = from.y; y <= to.y; y++) {
+        for (var x = from.x; x <= to.x; x++) {
+            if depth >= textureLoad(hzb, vec2<u32>(x, y), i32(fine)).x { return false; }
+        }
+    }
+    return true;
 }

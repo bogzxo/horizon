@@ -490,7 +490,7 @@ fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`. One that only `comes` asks for
 /// what it needs and isn't seen before that is there.
-fn judge_cluster(c: GpuClusterHeader, instance: u32, comes: bool) -> u32 {
+fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
     let scale = instances[instance].max_scale;
@@ -554,6 +554,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, comes: bool) -> u32 {
     // Nothing else can draw the cells of a brick.
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
+    if (view.flags & VIEW_PLANT_HISTORY) != 0u && (instances[instance].user & 12288u) != 0u
+        && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
+        // A new instance or LOD may have no history at all. It must
+        // still go through the second pass, never directly to DROP.
+        let bit = winner_bit(instance, cluster);
+        let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
+        return select(CLUSTER_LATER, bin, (word & (1u << (bit & 31u))) != 0u);
+    }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
 }
 
@@ -583,7 +591,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         let c = headers[item.index];
         triangles = (c.counts >> 8u) & 255u;
         of_cubes = (c.layout_bits & CLUSTER_BRICKS) != 0u;
-        kind = judge_cluster(c, item.instance, comes);
+        kind = judge_cluster(c, item.instance, item.index, comes);
     }
     var place = 0u;
     var shown = 0u;
