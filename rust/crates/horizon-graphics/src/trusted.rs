@@ -1,5 +1,5 @@
-//! Shaders of our own without the counter that wgpu puts into every loop. With src/experimental.rs, src/card.rs and src/pipeline_store.rs this is all the
-//! unsafe code there is in this crate, and `unsafe_is_only_where_it_is_allowed` fails for any other.
+//! Shaders of our own without the counter that wgpu puts into every loop. With src/experimental.rs, src/card.rs, src/cpu_vulkan.rs, src/heap.rs
+//! and src/pipeline_store.rs this is all the unsafe code there is in this crate, and `unsafe_is_only_where_it_is_allowed` fails for any other.
 //!
 //! wgpu can't know whether a loop ends, so it counts the rounds of each one. In the loop that fills the pixels of a
 //! triangle this is dear. Every other check stays, also the one in front of each access to a buffer or an array,

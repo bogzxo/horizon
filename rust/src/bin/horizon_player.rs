@@ -1832,6 +1832,8 @@ fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    horizon::graphics::cpu_vulkan::limit_vector_width();
     // The loading screen has to be there in time, counted from here.
     horizon::core::diagnostics::StartupTrace::begin();
     #[cfg(windows)]

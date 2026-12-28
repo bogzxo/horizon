@@ -10,6 +10,8 @@ pub use ui_hdr::UiHdr;
 mod canvas;
 mod caps3d;
 mod card;
+#[cfg(any(target_os = "linux", test))]
+pub mod cpu_vulkan;
 pub mod made;
 #[cfg(windows)]
 mod dxc;
