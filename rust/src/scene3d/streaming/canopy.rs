@@ -5,7 +5,7 @@ use crate::render3d::nanite::{
     self, CookOptions, NaniteMesh, SerialJobs,
     mesh3d::{MaterialSlot, TriMesh},
 };
-use glam::{Affine3, Vec2, Vec3, Vec4};
+use glam::{Affine3, Vec2, Vec3};
 use std::sync::Arc;
 
 const STEPS: usize = 64;
@@ -157,13 +157,32 @@ impl Crown {
     }
 }
 
+// Preserve the mix of crown shapes as well as colour when a single
+// canopy sample covers several trees.
+#[derive(Clone, Copy)]
+pub(super) struct Tops {
+    pub color: Vec3,
+    pub height: f32,
+    pub pointed: f32,
+}
+
+impl Tops {
+    fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            color: self.color.lerp(other.color, t),
+            height: self.height + t * (other.height - self.height),
+            pointed: self.pointed + t * (other.pointed - self.pointed),
+        }
+    }
+}
+
 pub(super) fn build(
     key: Node,
     template: usize,
     world: &World,
     tile: &Tile,
     stands: Option<&Field>,
-    forest: &[Vec4],
+    forest: &[Tops],
 ) -> Option<(Placement, Arc<NaniteMesh>)> {
     let n = if stands.is_some() { STEPS } else { 32 };
     let width = key.size() / n as f32;
@@ -216,7 +235,10 @@ pub(super) fn build(
                         if share <= 0.0 {
                             continue;
                         }
-                        let h = stand.w * (0.15 + 0.85 * crown.height * share.sqrt());
+                        let round = share.sqrt();
+                        let cone = 1.0 - (1.0 - share).sqrt();
+                        let shape = round + (cone - round) * stand.pointed;
+                        let h = stand.height * (0.15 + 0.85 * crown.height * shape);
                         if h > top {
                             top = h;
                             light = crown.light;
@@ -226,8 +248,8 @@ pub(super) fn build(
                 // A cell wider than a crown represents a mixture of trees. Keep
                 // continuous cover across a dense stand even between its peaks.
                 let cover = ((sample.x - 0.38) / 0.36).clamp(0.0, 1.0);
-                top = top.max(0.68 * stand.w * cover);
-                Column { top, light: stand.w.max(0.1), color: stand.truncate() * light }
+                top = top.max((0.68 - 0.22 * stand.pointed) * stand.height * cover);
+                Column { top, light: stand.height.max(0.1), color: stand.color * light }
             };
             let top = column.top;
             if top <= 0.0 || world.network.bank(p, seed).distance < 3.0 {
