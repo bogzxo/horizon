@@ -27,6 +27,12 @@ struct CrownTable {
 @group(2) @binding(3) var<uniform> crowns: CrownTable;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_CROWN_FILL = 0.0;
+const TRIAL_CROWN_RELIEF = 0.0;
+
+// Share the transition with the light under nearby leaves.
+fn distant_crown(position_from_eye: vec3<f32>) -> f32 {
+    return smoothstep(16.0, 40.0, length(position_from_eye));
+}
 
 fn crown_at(mesh: u32, local: vec2<f32>) -> u32 {
     let model = crowns.models[mesh & 127u];
@@ -300,8 +306,19 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
             let front = radial - way * max(dot(radial, way), 0.0);
             let rounded_normal = mix(result.normal, front, 0.76);
             result.normal = rounded_normal / max(length(rounded_normal), 1.0e-6);
-            let color = unpack4x8unorm(lane(crowns.colors[index >> 2u], index)).rgb;
-            result.color = mix(result.color, color * dye, 0.40);
+            let color = unpack4x8unorm(lane(crowns.colors[index >> 2u], index));
+            result.color = mix(result.color, color.rgb * dye, 0.40);
+            if TRIAL_CROWN_RELIEF != 0.0 && (tint >> 24u) < 128u {
+                // The ellipsoid's gradient already includes (radius/depth)^2.
+                // Its dot product with the offset gives distance squared in
+                // units of the horizontal radius, even on a tall conifer.
+                let radius = color.a * (255.0 / 8.0);
+                let shell = dot(rest - profile.xyz, outward) / max(radius * radius, 0.0001);
+                let outside = smoothstep(0.12, 0.96, shell);
+                let upper = clamp(0.5 + 0.5 * radial.y, 0.0, 1.0);
+                let exposed = outside * (0.52 + 0.48 * upper);
+                result.color *= mix(1.0, 0.48 + 0.52 * exposed, distant_crown(s.position));
+            }
         }
     }
     return result;
@@ -429,6 +446,17 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
             let cover = mix(0.54, 0.89, sqrt(sky));
             let tint = vec3<f32>(1.0, 1.0, 0.64);
             g.color *= tint * cover;
+            if TRIAL_CROWN_RELIEF != 0.0 && (surface || (instances[s.instance].tint >> 24u) < 128u) {
+                // The brick normal or the slope of a canopy patch faces the
+                // sun. The sky fraction records the leaves above this one.
+                // A whole patch transmits less than a single backlit leaf.
+                let far = distant_crown(s.position);
+                let edge = sqrt(sky);
+                let value = dot(g.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let scattered = mix(g.color * vec3<f32>(0.86, 0.80, 1.23), vec3<f32>(value), 0.11);
+                g.color = mix(g.color, scattered * (0.65 + 0.35 * edge), far);
+                if kind == FOLIAGE { g.clearcoat *= mix(1.0, 0.23 + 0.55 * edge, far); }
+            }
             g.roughness = max(g.roughness, 0.90);
             g.metallic = 0.0;
             if kind == FOLIAGE {
@@ -439,7 +467,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
                     && (instances[s.instance].tint >> 24u) < 128u {
                     // Only the sky behind a nearby leaf lights its underside.
                     // The distant crown model already averages its lit faces.
-                    let near = 1.0 - smoothstep(16.0, 40.0, length(s.position));
+                    let near = 1.0 - distant_crown(s.position);
                     let above = smoothstep(-0.16, 0.38, -s.to_eye.y);
                     let share = near * above;
                     // At optical depth d the open fraction T is exp(-d).
