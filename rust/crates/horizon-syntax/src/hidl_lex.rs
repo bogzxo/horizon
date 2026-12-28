@@ -5,7 +5,6 @@
 //!
 //! Columns are UTF-8 byte offsets.
 
-use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -1432,33 +1431,31 @@ fn ends_statement(line: &str) -> bool {
 }
 
 /// Whether a read may begin or end at a line: nothing is open there and the line before finished a statement.
-fn is_safe_boundary<S: AsRef<str>>(
+fn is_safe_boundary<'a, S: AsRef<str>>(
     lines: &[S],
-    starts: &[impl Borrow<LineState>],
+    state: &impl Fn(usize) -> Option<&'a LineState>,
     line: usize,
 ) -> bool {
     line == 0
-        || (line < starts.len()
-            && line - 1 < lines.len()
-            && starts[line].borrow().bracket_depth == 0
-            && starts[line].borrow().is_plain()
+        || (line - 1 < lines.len()
+            && state(line).is_some_and(|state| state.bracket_depth == 0 && state.is_plain())
             && ends_statement(lines[line - 1].as_ref()))
 }
 
 /// The window of lines round a changed range that the overlay is run over: out to the nearest safe boundary on both sides.
-pub(crate) fn window<S: AsRef<str>>(
+pub(crate) fn window<'a, S: AsRef<str>>(
     lines: &[S],
-    starts: &[impl Borrow<LineState>],
+    state: impl Fn(usize) -> Option<&'a LineState>,
     from: usize,
     dirty_end: usize,
 ) -> (usize, usize) {
     let count = lines.len();
     let mut start = from.min(count);
-    while start > 0 && !is_safe_boundary(lines, starts, start) {
+    while start > 0 && !is_safe_boundary(lines, &state, start) {
         start -= 1;
     }
     let mut end = dirty_end.min(count);
-    while end < count && !is_safe_boundary(lines, starts, end) {
+    while end < count && !is_safe_boundary(lines, &state, end) {
         end += 1;
     }
     (start, end)

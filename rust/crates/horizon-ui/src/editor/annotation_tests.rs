@@ -849,7 +849,7 @@ fn a_long_text_is_looked_through_over_several_frames() {
     };
     let known = |ed: &CodeEditor| {
         let cache = ed.cache.borrow();
-        (cache.syntax_folds.len(), cache.max_line_px)
+        (cache.folds.ranges.len(), cache.max_line_px)
     };
     asks(&mut ed);
     paint(&ed, bounds);
@@ -866,6 +866,10 @@ fn a_long_text_is_looked_through_over_several_frames() {
         paint(&ed, bounds);
     }
     let mut frames = 0;
+    let asks = |ed: &mut CodeEditor| {
+        ed.cache.borrow().folder.wait();
+        asks(ed)
+    };
     while asks(&mut ed) {
         paint(&ed, bounds);
         frames += 1;
@@ -874,8 +878,8 @@ fn a_long_text_is_looked_through_over_several_frames() {
     let whole = CodeEditor::new(ed.document().text());
     whole.ensure_syntax_folds();
     assert_eq!(
-        ed.cache.borrow().syntax_folds,
-        whole.cache.borrow().syntax_folds
+        ed.cache.borrow().folds.ranges,
+        whole.cache.borrow().folds.ranges
     );
     assert!(known(&ed).1 > width * 5.);
     assert!(ed.max_scroll(bounds, &font).x > 1_000.);

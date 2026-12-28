@@ -41,7 +41,7 @@ pub use modal::{ModalDialect, ModalMode};
 mod find_bar;
 mod languages;
 mod overlays;
-use folding::{FoldLine, FoldsBy};
+use folding::{FoldLine, Folder, Folds, FoldsBy};
 use languages::Selection;
 pub(crate) use overlays::map_semantic_kind;
 
@@ -92,6 +92,11 @@ const READ_ON_LINES: usize = 50;
 const LINES_A_FRAME: usize = 16_384;
 /// How many seconds after the last scrolled or edited frame the reading goes on.
 const READ_ON_REST: f32 = 0.1;
+/// What a frame spends on the colours below an edit that changed them, such as one that opens a comment.
+#[cfg(not(target_arch = "wasm32"))]
+const READ_BEHIND_TIME: std::time::Duration = std::time::Duration::from_millis(1);
+/// The most lines below an edit that get their new colours with it because they are on screen.
+const GLIMPSE_LINES: usize = 1_000;
 
 /// The columns a wrapped row of a line shows, and the part of the preedit text in it.
 type WrapSlice = (usize, usize, Option<Range<usize>>);
@@ -131,11 +136,18 @@ struct EditorCache {
     folds_version: u64,
     folds_native_rev: u64,
     folds_language: Option<(Language, FoldsBy)>,
-    syntax_folds: Vec<FoldRange>,
+    folds: Folds,
     fold_lines: Vec<FoldLine>,
+    /// Counts what changed in `fold_lines` or in the ranges of a server.
+    folds_change: u64,
+    /// Whether `folds` are only moved along since then.
+    folds_stale: bool,
+    folder: Folder,
+    /// How many lines were looked at because of the folds.
+    #[cfg(test)]
+    fold_lines_seen: usize,
     /// How many of `fold_lines` were read. Frames read those of a long file piece by piece.
     folds_read: usize,
-    fold_max_end: Vec<usize>,
 
     semantic_index: SemanticIndex,
     rich_semantic_spans: overlays::RichSemanticSpans,
@@ -165,8 +177,8 @@ struct EditorCache {
 impl EditorCache {
     /// The range that folds under a line. Of several that begin in it the first one does.
     fn fold_from(&self, line: usize) -> Option<FoldRange> {
-        let at = self.syntax_folds.partition_point(|fold| fold.start < line);
-        self.syntax_folds.get(at).copied().filter(|fold| fold.start == line)
+        let at = self.folds.ranges.partition_point(|fold| fold.start < line);
+        self.folds.ranges.get(at).copied().filter(|fold| fold.start == line)
     }
 }
 
@@ -386,7 +398,6 @@ impl FreshLines {
             self.0 = [join(a, b), 0..0];
         }
     }
-    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.0.iter().all(Range::is_empty)
     }
@@ -445,12 +456,32 @@ impl Syntax {
             .as_ref()
             .map_or(usize::MAX, TextMateHighlighter::lexed_line_count)
     }
-    fn read_edit(&mut self, doc: &TextDocument, edit: SyntaxTextEdit) {
+    /// Whether lines still have the colours of before an edit.
+    fn is_behind(&self) -> bool {
+        self.first_behind().is_some()
+    }
+    /// Gives the lines up to `line` their new colours.
+    fn read_behind_through(&mut self, doc: &TextDocument, line: usize) {
+        while let Some(first) = self.first_behind().filter(|first| *first <= line) {
+            self.read_behind(doc, line + 1 - first);
+        }
+    }
+    fn first_behind(&self) -> Option<usize> {
+        self.textmate.as_ref().and_then(TextMateHighlighter::first_behind)
+    }
+    /// Reads up to `most` of those lines.
+    fn read_behind(&mut self, doc: &TextDocument, most: usize) {
+        if let Some(read) = self.textmate.as_mut().and_then(|tm| tm.read_behind(doc.lines(), most)) {
+            self.mark_fresh(read);
+        }
+    }
+    /// Reads the lines of an edit and what it changes below them as far as `enough`.
+    fn read_edit(&mut self, doc: &TextDocument, edit: SyntaxTextEdit, enough: usize) {
         let Some(tm) = self.textmate.as_mut() else {
             return;
         };
         let before = tm.lexed_line_count();
-        let read = tm.read_edit_fast(doc.lines(), doc.version(), edit);
+        let read = tm.read_edit_fast(doc.lines(), doc.version(), edit, enough);
         let after = tm.lexed_line_count();
         // Below what was read so far the edit changes nothing that is known.
         if edit.start_line >= before && read == 0 && after == before {
@@ -919,6 +950,9 @@ impl CodeEditor {
         {
             syntax.read_through(&self.doc, line + HIGHLIGHT_LOOKAHEAD);
         }
+        if let Some(syntax) = self.syntax.get_mut() {
+            syntax.read_behind_through(&self.doc, line);
+        }
         self.line_spans(line)
     }
 
@@ -931,6 +965,9 @@ impl CodeEditor {
         {
             syntax.read_through(&self.doc, end_line + HIGHLIGHT_LOOKAHEAD);
             syntax.sync_truncated();
+        }
+        if let Some(syntax) = self.syntax.get_mut().filter(|syntax| syntax.version == self.doc.version()) {
+            syntax.read_behind_through(&self.doc, end_line);
         }
     }
     /// Optional bottom-right corner background image / sticker drawn behind the code.
@@ -1345,7 +1382,8 @@ impl CodeEditor {
         let best = {
             let cache = self.cache.borrow();
             cache
-                .syntax_folds
+                .folds
+                .ranges
                 .iter()
                 .filter(|f| {
                     caret_line >= f.start
@@ -1723,10 +1761,20 @@ impl CodeEditor {
         }
         self.reconcile_folds();
         if self.plain_text {
-            self.rehighlight_full();
+            // Without colours an edit changes nothing in the lines around it.
+            match self.syntax.get_mut() {
+                Some(syntax) if syntax.textmate.is_none() && syntax.lexed.lines.is_empty() => {
+                    syntax.version = self.doc.version();
+                    self.doc.clear_dirty();
+                }
+                _ => self.rehighlight_full(),
+            }
             return;
         }
         let ver = self.doc.version();
+        let shown = self.painted().map_or(0, |(bounds, font)| {
+            (bounds.height / self.effective_line_height(&font)).ceil() as usize + 1
+        });
         let Some(syntax) = self.syntax.get_mut() else {
             return;
         };
@@ -1739,6 +1787,8 @@ impl CodeEditor {
                         old_end_line: edit.old_end_line,
                         new_end_line: edit.new_end_line,
                     },
+                    // The caret is there, so what is on screen isn't further away than that. The rest follows in `tick`.
+                    edit.new_end_line + shown.max(READ_ON_LINES),
                 );
             } else {
                 let lines = self.doc.lines();
@@ -1754,6 +1804,7 @@ impl CodeEditor {
             syntax.sync_truncated();
             syntax.version = ver;
             self.doc.clear_dirty();
+            self.read_shown_behind();
         } else if let Some(edit) = self.doc.last_edit() {
             let syn = SyntaxTextEdit {
                 start_line: edit.start_line,
@@ -1772,6 +1823,43 @@ impl CodeEditor {
             self.rehighlight_full();
         }
         self.find.sync_matches(&self.doc);
+    }
+
+    /// Gives the lines on screen their new colours after an edit that changed those below it, when they aren't much further down.
+    fn read_shown_behind(&mut self) {
+        if !self.syntax().is_behind() {
+            return;
+        }
+        let end = self.first_visible_line() + self.visible_line_count();
+        if let Some(syntax) = self.syntax.get_mut()
+            && let Some(first) = syntax.first_behind()
+            && (first..first + GLIMPSE_LINES).contains(&end)
+        {
+            syntax.read_behind_through(&self.doc, end);
+            syntax.sync_truncated();
+        }
+    }
+
+    /// Reads on in the lines that still have the colours of before an edit, for as long as a frame can spare.
+    fn tick_behind(&mut self, ctx: &mut EventCtx) {
+        let Some(syntax) = self.syntax.get_mut().filter(|syntax| syntax.is_behind()) else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = std::time::Instant::now();
+        loop {
+            syntax.read_behind(&self.doc, READ_ON_LINES / 5);
+            if !syntax.is_behind() {
+                break;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if began.elapsed() < READ_BEHIND_TIME {
+                continue;
+            }
+            break;
+        }
+        syntax.sync_truncated();
+        ctx.redraw();
     }
 
     /// The pitch of a row of text, what anything that lines up with the editor's rows has to use.
@@ -1879,21 +1967,23 @@ impl CodeEditor {
             // Which file it is counts, and the scopes of an excerpt began before it.
             return self.head_above(first).into_iter().collect();
         }
-        self.ensure_syntax_folds();
+        if self.cache.borrow().folds_version != self.doc.version() {
+            self.read_syntax_folds(LINES_A_FRAME);
+        }
         let mut headers = Vec::new();
         let cache = self.cache.borrow();
         // Each midpoint records its subtree's furthest end. Skip completed
         // siblings even when the root scope spans the entire document.
-        let mut pending = vec![0..cache.syntax_folds.len()];
+        let mut pending = vec![0..cache.folds.ranges.len()];
         while let Some(range) = pending.pop() {
             if range.is_empty() {
                 continue;
             }
             let mid = range.start + range.len() / 2;
-            if cache.fold_max_end[mid] < first {
+            if cache.folds.ends[mid] < first {
                 continue;
             }
-            let fold = &cache.syntax_folds[mid];
+            let fold = &cache.folds.ranges[mid];
             pending.push(range.start..mid);
             if fold.start > first.saturating_add(7) {
                 continue;
@@ -1927,87 +2017,143 @@ impl CodeEditor {
         self.read_syntax_folds(usize::MAX);
     }
 
-    /// Brings the folds up to date, in a text not looked at before only `most` lines further.
+    /// Brings the folds up to date, in a text not looked at before only `most` lines further. A frame that asks for less than
+    /// everything doesn't wait for those of a long text. They move along with the edit, and a thread works them out, see
+    /// [`tick_folds`](Self::tick_folds).
     fn read_syntax_folds(&self, most: usize) {
         let ver = self.doc.version();
-        {
-            let cache = self.cache.borrow();
-            if cache.folds_version == ver
-                && cache.folds_read >= self.doc.line_count()
-                && cache.folds_language == Some((self.language, self.folds_by))
-                && cache.folds_native_rev == self.hosting.native_rev
-            {
-                return;
-            }
-        }
         let mut cache = self.cache.borrow_mut();
-        let mut ranges = self.read_folds(&mut cache, most);
-        ranges = if self.folding { self.merge_native_folds(ranges) } else { Vec::new() };
-        cache.folds_version = ver;
-        cache.folds_native_rev = self.hosting.native_rev;
-        cache.folds_language = Some((self.language, self.folds_by));
-        fn index(folds: &[FoldRange], ends: &mut [usize]) -> usize {
-            if folds.is_empty() {
-                return 0;
+        let of = Some((self.language, self.folds_by));
+        if cache.folds_version != ver
+            || cache.folds_read < self.doc.line_count()
+            || cache.folds_language != of
+            || cache.folds_native_rev != self.hosting.native_rev
+            // The rest of a long text gets its colours bit by bit. Taken together they would hold up the next key.
+            || !self.syntax().fresh.borrow().is_empty()
+        {
+            if self.read_fold_lines(&mut cache, most)
+                || cache.folds_language != of
+                || cache.folds_native_rev != self.hosting.native_rev
+            {
+                cache.folds_change += 1;
+                cache.folds_stale = true;
             }
-            let mid = folds.len() / 2;
-            let left = index(&folds[..mid], &mut ends[..mid]);
-            let right = index(&folds[mid + 1..], &mut ends[mid + 1..]);
-            ends[mid] = folds[mid].end.max(left).max(right);
-            ends[mid]
+            cache.folds_version = ver;
+            cache.folds_native_rev = self.hosting.native_rev;
+            cache.folds_language = of;
         }
-        cache.fold_max_end.resize(ranges.len(), 0);
-        index(&ranges, &mut cache.fold_max_end);
-        cache.syntax_folds = ranges;
+        self.work_out_folds(&mut cache, most == usize::MAX);
     }
 
-    /// The folds of the text. After an edit only the lines it touched are looked at again, and
-    /// those the highlighter had to read again because of it.
-    fn read_folds(&self, cache: &mut EditorCache, most: usize) -> Vec<FoldRange> {
+    /// Works out the folds of the lines that were read, or has a thread do it unless they are needed `now`.
+    fn work_out_folds(&self, cache: &mut EditorCache, now: bool) {
+        if !cache.folds_stale {
+            return;
+        }
+        let (count, by) = (cache.fold_lines.len(), self.folds_by);
+        if self.folding && !now {
+            // The lines below still have the colours of before the edit. Their folds come with the new ones.
+            if self.syntax().is_behind() {
+                return;
+            }
+            if cache.folds_read > LINES_A_FRAME {
+                let change = cache.folds_change;
+                if cache.folder.is_busy(change) {
+                    return;
+                }
+                let (lines, native) = (cache.fold_lines.clone(), self.hosting.native_folds.clone());
+                if cache.folder.begin(change, move || Folds::of(&lines, count, by, native.as_deref())) {
+                    return;
+                }
+            }
+        }
+        cache.folds = if self.folding {
+            #[cfg(test)]
+            {
+                cache.fold_lines_seen += cache.folds_read;
+            }
+            Folds::of(&cache.fold_lines[..cache.folds_read], count, by, self.hosting.native_folds.as_deref())
+        } else {
+            Folds::default()
+        };
+        cache.folds_stale = false;
+    }
+
+    /// Takes the folds from the thread that works them out.
+    fn tick_folds(&mut self, ctx: &mut EventCtx) {
+        let mut cache = self.cache.borrow_mut();
+        if !cache.folds_stale {
+            return;
+        }
+        let change = cache.folds_change;
+        if let Some(folds) = cache.folder.take(change) {
+            cache.folds = folds;
+            cache.folds_stale = false;
+        } else {
+            self.work_out_folds(&mut cache, false);
+        }
+        if cache.folds_stale {
+            ctx.request_smooth();
+        } else {
+            ctx.redraw();
+        }
+    }
+
+    /// Reads what the lines do to the folds. After an edit only the lines it touched are looked at again, and those the
+    /// highlighter had to read again because of it. Returns whether anything is different from before.
+    fn read_fold_lines(&self, cache: &mut EditorCache, most: usize) -> bool {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
+        let fresh = fresh.0.map(|lines| lines.start.min(count)..lines.end.min(count));
         let known = cache.fold_lines.len();
         let kept = cache.folds_language == Some((self.language, self.folds_by));
-        let touched = if kept && cache.folds_version == self.doc.version() && known == count {
-            Some(0..0)
-        } else if kept
-            && cache.folds_version.wrapping_add(1) == self.doc.version()
-            && let Some(edit) = self.doc.recent_edit()
-            && edit.old_end_line < known
-            && edit.new_end_line < count
-            && known + edit.new_end_line == count + edit.old_end_line
-        {
-            let lines = edit.start_line..edit.new_end_line + 1;
-            cache.fold_lines.splice(
-                edit.start_line..=edit.old_end_line,
-                std::iter::repeat_n(FoldLine::default(), lines.len()),
-            );
-            if edit.start_line < cache.folds_read {
-                cache.folds_read = (cache.folds_read + lines.end)
-                    .saturating_sub(edit.old_end_line + 1)
-                    .max(lines.end);
-            }
-            Some(lines)
+        let edit = if cache.folds_version == self.doc.version() {
+            (known == count).then_some(None)
         } else {
-            None
+            // Also several edits since the last look, unless what they changed is most of a long text.
+            let edit = self.doc.lines_changed_since(cache.folds_version, known);
+            edit.filter(|edit| known + edit.new_end_line == count + edit.old_end_line)
+                .filter(|edit| edit.new_end_line - edit.start_line < most.min(LINES_A_FRAME))
+                .map(Some)
         };
-        let (touched, fresh) = match touched {
-            Some(touched) => (touched, fresh.0),
+        let mut changed = false;
+        let touched = match edit.filter(|_| kept && most.min(count) >= fresh.iter().map(Range::len).sum()) {
+            Some(None) => 0..0,
+            Some(Some(edit)) => {
+                let lines = edit.start_line..edit.new_end_line + 1;
+                if edit.new_end_line != edit.old_end_line {
+                    let blank = std::iter::repeat_n(FoldLine::default(), lines.len());
+                    cache.fold_lines.splice(edit.start_line..=edit.old_end_line, blank);
+                    cache.folds.follow(edit.old_end_line, edit.new_end_line);
+                    changed = true;
+                }
+                if edit.start_line < cache.folds_read {
+                    cache.folds_read = (cache.folds_read + lines.end)
+                        .saturating_sub(edit.old_end_line + 1)
+                        .max(lines.end);
+                }
+                lines
+            }
             None => {
                 cache.fold_lines.clear();
                 cache.fold_lines.resize(count, FoldLine::default());
                 cache.folds_read = 0;
-                (0..0, Default::default())
+                changed = true;
+                0..0
             }
         };
         let unread = cache.folds_read..cache.folds_read.saturating_add(most).min(count);
         cache.folds_read = unread.end;
         let syntax = self.syntax();
-        let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
         for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
-            cache.fold_lines[line] = FoldLine::read(self.doc.line_at(line), syntax.line(line), self.folds_by);
+            let read = FoldLine::read(self.doc.line_at(line), syntax.line(line), self.folds_by);
+            changed |= std::mem::replace(&mut cache.fold_lines[line], read) != read;
+            #[cfg(test)]
+            {
+                cache.fold_lines_seen += 1;
+            }
         }
-        folding::ranges(&cache.fold_lines, self.folds_by)
+        changed
     }
 
     fn reconcile_folds(&mut self) {
@@ -2747,10 +2893,8 @@ impl CodeEditor {
         let mut affected = 0..0;
         if unchanged {
         } else if cache.width_key == Some(key)
-            && cache.max_width_version.wrapping_add(1) == ver
-            && let Some(edit) = self.doc.recent_edit()
-            && edit.old_end_line < cache.widths.len()
-            && edit.new_end_line < count
+            && let Some(edit) = self.doc.lines_changed_since(cache.max_width_version, cache.widths.len())
+            && edit.new_end_line - edit.start_line < LINES_A_FRAME
             && cache.widths.len() + edit.new_end_line == count + edit.old_end_line
         {
             affected = edit.start_line..edit.new_end_line + 1;
@@ -3436,7 +3580,9 @@ impl Widget for CodeEditor {
         self.ensure_paint_caches();
         self.annotations.begin_paint();
         self.begin_gutter_paint();
-        self.begin_swatch_paint();
+        if self.begin_swatch_paint() || self.cache.borrow().folds_stale {
+            ctx.redraw_after(0.);
+        }
         self.cache.borrow_mut().painted_versions =
             Some((self.doc.version(), self.services.semantic_tokens_version()));
         self.cache.borrow_mut().painted_view = Some((bounds, font.clone()));
@@ -4636,6 +4782,8 @@ impl CodeEditor {
             ctx.redraw_after(0.53 - self.blink.min(0.53));
         }
         self.ensure_highlight();
+        self.tick_behind(ctx);
+        self.tick_folds(ctx);
     }
 
     /// `whole` is the place of the editor with the find bar.
@@ -5829,6 +5977,7 @@ mod tests {
     use horizon_core::Rect;
     use horizon_graphics::{Canvas, Font};
     use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
+    use horizon_syntax::SyntaxKind;
 
     fn bounds() -> Rect {
         Rect::new(0.0, 0.0, 800.0, 600.0)
@@ -6445,11 +6594,112 @@ mod tests {
             let cache = ed.cache.borrow();
             // Lines read ahead without an edit count from the next edit on.
             if ed.syntax().fresh.borrow().is_empty() {
-                assert_eq!(cache.syntax_folds, whole, "after step {step}");
+                assert_eq!(cache.folds.ranges, whole, "after step {step}");
                 most = most.max(whole.len());
             }
         }
         assert!(most > 100, "{most}");
+    }
+
+    /// Draws a frame of an editor and has its tick before that, as a window does.
+    fn frame(ed: &mut CodeEditor) {
+        let mut ctx = EventCtx::new(bounds(), bounds(), true, true, false, true, Font::mono());
+        ed.tick(&mut ctx, 0.);
+        ed.paint(&mut Paint {
+            canvas: &mut Canvas::new(),
+            font: &Font::mono(),
+            theme: &crate::Theme::dark(),
+            bounds: bounds(),
+            viewport: bounds(),
+            scale: 1.,
+            focused: true,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        });
+    }
+
+    fn whole_folds(ed: &CodeEditor) -> Vec<FoldRange> {
+        let read = |line| FoldLine::read(ed.doc.line_at(line), ed.line_spans(line), ed.folds_by);
+        folding::ranges(&(0..ed.doc.line_count()).map(read).collect::<Vec<_>>(), ed.folds_by)
+    }
+
+    #[test]
+    fn a_key_looks_at_no_more_lines_for_the_folds_in_a_long_text_than_in_a_short_one() {
+        for lines in [900, 100_000] {
+            let mut ed = CodeEditor::new("a {\n    b\n}\n".repeat(lines / 3));
+            // Its folds need no colours, and a hundred thousand lines of them take long here.
+            assert!(ed.set_language_id("plaintext"));
+            ed.folds_by = FoldsBy::Brackets;
+            frame(&mut ed);
+            ed.ensure_syntax_folds();
+            frame(&mut ed);
+            let seen = |ed: &mut CodeEditor, text: &str| {
+                let before = ed.cache.borrow().fold_lines_seen;
+                ed.insert_text(text);
+                frame(ed);
+                ed.cache.borrow().fold_lines_seen - before
+            };
+            let line = lines / 6 * 3 + 1;
+            ed.document_mut().set_caret(TextPosition::new(line, 5), TextPosition::new(line, 5));
+            for _ in 0..3 {
+                assert_eq!(seen(&mut ed, "x"), 1, "{lines} lines");
+                assert!(!ed.cache.borrow().folds_stale);
+            }
+            // Two keys before one frame.
+            ed.insert_text("x");
+            assert_eq!(seen(&mut ed, "y"), 1, "{lines} lines");
+
+            let known = ed.cache.borrow().folds.ranges.len();
+            let read = seen(&mut ed, "\n");
+            assert!(read <= 2 + LINES_A_FRAME, "{read}");
+            if lines > LINES_A_FRAME {
+                assert_eq!(read, 2);
+                // The ones from before are there at once, each on its line.
+                assert_eq!(ed.cache.borrow().folds.ranges.len(), known);
+            }
+            assert_eq!(ed.cache.borrow().folds.ranges, whole_folds(&ed));
+            for text in ["{", "\n", "}"] {
+                let read = seen(&mut ed, text);
+                assert!(read <= if lines > LINES_A_FRAME { 2 } else { lines + 20 }, "{text:?} {read}");
+                let mut frames = 0;
+                while ed.cache.borrow().folds_stale {
+                    ed.cache.borrow().folder.wait();
+                    frame(&mut ed);
+                    frames += 1;
+                    assert!(frames < 5, "{text:?}");
+                }
+                assert_eq!(ed.cache.borrow().folds.ranges, whole_folds(&ed), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_that_is_opened_colours_the_screen_at_once_and_the_rest_a_part_at_a_time() {
+        let mut ed = CodeEditor::new("fn a() {\n    b();\n}\n".repeat(1_000));
+        ed.ensure_highlight_through(3_000);
+        frame(&mut ed);
+        ed.insert_text("/*");
+        ed.ensure_highlight();
+        let is_comment = |ed: &CodeEditor, line: usize| ed.line_spans(line).iter().all(|span| span.kind == SyntaxKind::Comment);
+        let shown = ed.visible_line_count();
+        assert!(shown > 5 && (0..shown).all(|line| is_comment(&ed, line)));
+        assert!(!is_comment(&ed, 2_998), "far below nothing has changed yet");
+        let mut frames = 0;
+        while ed.syntax().is_behind() {
+            frame(&mut ed);
+            frames += 1;
+            assert!(frames < 1_000, "it doesn't end");
+        }
+        assert!(is_comment(&ed, 2_998));
+        // Whoever asks for a line gets its new colours, however far down it is.
+        ed.insert_text("*/");
+        assert!(ed.syntax_spans(2_998).iter().any(|span| span.kind != SyntaxKind::Comment));
+        let mut whole = CodeEditor::new(ed.document().text());
+        whole.ensure_highlight_through(3_000);
+        for line in 0..3_000 {
+            assert_eq!(ed.syntax_spans(line), whole.line_spans(line), "line {line}");
+        }
     }
 
     #[test]

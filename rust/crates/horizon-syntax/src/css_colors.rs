@@ -3,6 +3,7 @@
 use csscolorparser::Color;
 
 use crate::HidlSwatch;
+use crate::swatch_lines::Open;
 
 /// The end of a longer line, where its swatches stand, is far out of view. Packed style sheets have such lines.
 const LINE_MOST: usize = 2_000;
@@ -11,97 +12,89 @@ const LINE_MOST: usize = 2_000;
 const FUNCTIONS: [&str; 11] =
     ["rgb", "rgba", "hsl", "hsla", "hwb", "hwba", "lab", "lch", "oklab", "oklch", "color"];
 
-/// Every colour of a CSS, SCSS or Less text that can be told without computing anything, in the order of the text.
-#[must_use]
-pub fn extract_css_swatches_lines(lines: &[&str]) -> Vec<HidlSwatch> {
-    let mut found = Vec::new();
-    // The first colour of the statement that is being read. Before a `{` it was the name of a selector.
-    let mut statement = 0;
-    // Whether a value may stand here, so that a selector's or a property's name is no colour.
-    let mut value = false;
-    let mut comment = false;
-    for (line, &text) in lines.iter().enumerate() {
-        let mut at = 0;
-        while let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty()) {
-            if comment {
-                let Some(end) = rest.find("*/") else { break };
-                comment = false;
-                at += end + 2;
-                continue;
+/// Adds every colour of a line of CSS, SCSS or Less that can be told without computing anything, in the order of the text.
+pub(crate) fn read_css_line(line: usize, text: &str, open: &mut Open, found: &mut Vec<HidlSwatch>) {
+    let mut at = 0;
+    while let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty()) {
+        if open.comments > 0 {
+            let Some(end) = rest.find("*/") else { break };
+            open.comments = 0;
+            at += end + 2;
+            continue;
+        }
+        let first = rest.as_bytes()[0];
+        let mut color = None;
+        let length = match first {
+            b'/' if rest.starts_with("/*") => {
+                open.comments = 1;
+                2
             }
-            let first = rest.as_bytes()[0];
-            let mut color = None;
-            let length = match first {
-                b'/' if rest.starts_with("/*") => {
-                    comment = true;
-                    2
-                }
-                b'/' if rest.starts_with("//") => break,
-                b'"' | b'\'' => quoted(rest, first),
-                b'{' => {
-                    found.truncate(statement);
-                    value = false;
-                    1
-                }
-                b';' | b'}' => {
-                    statement = found.len();
-                    value = false;
-                    1
-                }
-                b':' | b'(' => {
-                    value = true;
-                    1
-                }
-                // `@include button(red)`
-                b'@' => {
-                    value = true;
-                    1 + word(&rest[1..])
-                }
-                // SCSS puts a value into a name with `#{…}`.
-                b'#' if rest.starts_with("#{") => rest.find('}').map_or(rest.len(), |end| end + 1),
-                b'#' => {
-                    let length = 1 + word(&rest[1..]);
-                    color = Some(length);
-                    length
-                }
-                b'$' | b'.' | b'%' | b'&' => 1 + word(&rest[1..]),
-                _ => {
-                    let length = word(rest);
-                    let name = &rest[..length];
-                    let is = |other: &str| name.eq_ignore_ascii_case(other);
-                    match rest.as_bytes().get(length) {
-                        Some(b'(') if is("url") => closing(rest),
-                        Some(b'(') if FUNCTIONS.into_iter().any(is) => {
-                            let whole = closing(rest);
-                            if csscolorparser::parse(&rest[..whole]).is_ok() {
-                                color = Some(whole);
-                                whole
-                            } else {
-                                // `rgba(#fff, 0.5)` in SCSS has a colour in it all the same.
-                                length
-                            }
-                        }
-                        Some(b':' | b'(') => length,
-                        _ => {
-                            let letters = name.bytes().all(|sign| sign.is_ascii_alphabetic());
-                            // `add` is no `#aadddd`, and what can't be seen has no swatch.
-                            let digits = name.bytes().all(|sign| sign.is_ascii_hexdigit());
-                            color = (letters && !digits && !is("transparent")).then_some(length);
-                            length.max(rest.chars().next().map_or(1, char::len_utf8))
+            b'/' if rest.starts_with("//") => break,
+            b'"' | b'\'' => quoted(rest, first),
+            b'{' => {
+                found.truncate(found.len() - open.unsure);
+                open.unsure = 0;
+                open.value = false;
+                1
+            }
+            b';' | b'}' => {
+                open.unsure = 0;
+                open.value = false;
+                1
+            }
+            b':' | b'(' => {
+                open.value = true;
+                1
+            }
+            // `@include button(red)`
+            b'@' => {
+                open.value = true;
+                1 + word(&rest[1..])
+            }
+            // SCSS puts a value into a name with `#{…}`.
+            b'#' if rest.starts_with("#{") => rest.find('}').map_or(rest.len(), |end| end + 1),
+            b'#' => {
+                let length = 1 + word(&rest[1..]);
+                color = Some(length);
+                length
+            }
+            b'$' | b'.' | b'%' | b'&' => 1 + word(&rest[1..]),
+            _ => {
+                let length = word(rest);
+                let name = &rest[..length];
+                let is = |other: &str| name.eq_ignore_ascii_case(other);
+                match rest.as_bytes().get(length) {
+                    Some(b'(') if is("url") => closing(rest),
+                    Some(b'(') if FUNCTIONS.into_iter().any(is) => {
+                        let whole = closing(rest);
+                        if csscolorparser::parse(&rest[..whole]).is_ok() {
+                            color = Some(whole);
+                            whole
+                        } else {
+                            // `rgba(#fff, 0.5)` in SCSS has a colour in it all the same.
+                            length
                         }
                     }
+                    Some(b':' | b'(') => length,
+                    _ => {
+                        let letters = name.bytes().all(|sign| sign.is_ascii_alphabetic());
+                        // `add` is no `#aadddd`, and what can't be seen has no swatch.
+                        let digits = name.bytes().all(|sign| sign.is_ascii_hexdigit());
+                        color = (letters && !digits && !is("transparent")).then_some(length);
+                        length.max(rest.chars().next().map_or(1, char::len_utf8))
+                    }
                 }
-            };
-            if let Some(length) = color.filter(|_| value && text.len() <= LINE_MOST)
-                && let Ok(color) = csscolorparser::parse(&rest[..length])
-            {
-                let color = color.clamp().to_array();
-                found.push(HidlSwatch { line, column: at, length, color });
             }
-            at += length;
+        };
+        if let Some(length) = color.filter(|_| open.value && text.len() <= LINE_MOST)
+            && let Ok(color) = csscolorparser::parse(&rest[..length])
+        {
+            let color = color.clamp().to_array();
+            found.push(HidlSwatch { line, column: at, length, color });
+            open.unsure += 1;
         }
+        at += length;
     }
-    found
 }
 
 /// `color` in the notation of `old`, a colour that is written in a style sheet.
@@ -188,7 +181,7 @@ mod tests {
 
     fn colors(text: &str) -> Vec<&str> {
         let lines: Vec<&str> = text.lines().collect();
-        let found = extract_css_swatches_lines(&lines);
+        let found = crate::swatch_lines::whole(crate::SwatchNotation::Css, &lines);
         found.iter().map(|at| &lines[at.line][at.column..at.column + at.length]).collect()
     }
 

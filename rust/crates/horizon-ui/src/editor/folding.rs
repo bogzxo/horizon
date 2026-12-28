@@ -2,6 +2,7 @@
 
 use horizon_syntax::{FoldKind, FoldRange, Language, SyntaxKind, SyntaxSpan};
 
+use super::hosting::FoldingRange;
 use super::overlays::is_non_code_span_at;
 
 /// What the folds of a language follow.
@@ -219,6 +220,140 @@ pub(super) fn ranges(lines: &[FoldLine], by: FoldsBy) -> Vec<FoldRange> {
     ranges
 }
 
+/// What a text folds with besides its own lines: the ranges of a language server, by themselves or beside those of the editor.
+#[derive(Debug)]
+pub(super) struct NativeFolds {
+    pub(super) ranges: Vec<FoldingRange>,
+    pub(super) complete: bool,
+}
+
+impl NativeFolds {
+    /// The folds the editor found in a text of `lines` lines, with the server's put in for them or beside them.
+    fn merge(&self, found: Vec<FoldRange>, lines: usize) -> Vec<FoldRange> {
+        let kind_of = |kind: &Option<String>| match kind.as_deref() {
+            Some("comment") => FoldKind::Comment,
+            Some("region") => FoldKind::Region,
+            Some("imports") => FoldKind::Imports,
+            _ => FoldKind::Braces,
+        };
+        let theirs = self.ranges.iter().filter(|range| range.end < lines);
+        let theirs = theirs.map(|range| FoldRange { start: range.start, end: range.end, kind: kind_of(&range.kind) });
+        let mut ranges = if self.complete { Vec::new() } else { found };
+        ranges.extend(theirs);
+        ranges.sort_by_key(|fold| (fold.start, fold.end));
+        ranges.dedup_by_key(|fold| (fold.start, fold.end));
+        ranges
+    }
+}
+
+/// The folds of a text in its order.
+#[derive(Debug, Default)]
+pub(super) struct Folds {
+    pub(super) ranges: Vec<FoldRange>,
+    /// The ranges are a tree with the middle one as its root, and the same again to each side of it. For each this is the last
+    /// line that it or one below it reaches, so that a search leaves out all that end too early.
+    pub(super) ends: Vec<usize>,
+}
+
+impl Folds {
+    /// The folds of a text of `count` lines, of which `lines` were read.
+    pub(super) fn of(lines: &[FoldLine], count: usize, by: FoldsBy, native: Option<&NativeFolds>) -> Self {
+        let found = ranges(lines, by);
+        let ranges = match native {
+            Some(native) => native.merge(found, count),
+            None => found,
+        };
+        let mut ends = vec![0; ranges.len()];
+        index(&ranges, &mut ends);
+        Self { ranges, ends }
+    }
+
+    /// Moves the folds along with an edit whose last line was `old_end` and is `new_end` now, until those of the new text are worked out.
+    pub(super) fn follow(&mut self, old_end: usize, new_end: usize) {
+        let moved = |line: usize| if line > old_end { line - old_end + new_end } else { line.min(new_end) };
+        for fold in &mut self.ranges {
+            (fold.start, fold.end) = (moved(fold.start), moved(fold.end));
+        }
+        for end in &mut self.ends {
+            *end = moved(*end);
+        }
+    }
+}
+
+fn index(folds: &[FoldRange], ends: &mut [usize]) -> usize {
+    if folds.is_empty() {
+        return 0;
+    }
+    let mid = folds.len() / 2;
+    let left = index(&folds[..mid], &mut ends[..mid]);
+    let right = index(&folds[mid + 1..], &mut ends[mid + 1..]);
+    ends[mid] = folds[mid].end.max(left).max(right);
+    ends[mid]
+}
+
+/// Works out the folds of a long text on a thread.
+#[derive(Default)]
+pub(super) struct Folder {
+    /// Which change of the lines they are for, and the thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    running: Option<(u64, std::thread::JoinHandle<Folds>)>,
+    /// Whether a thread couldn't do it, so that the frames do.
+    #[cfg(not(target_arch = "wasm32"))]
+    failed: bool,
+}
+
+impl Folder {
+    /// Begins, and leaves what it did before. `false` where there are no threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn begin(&mut self, change: u64, work: impl FnOnce() -> Folds + Send + 'static) -> bool {
+        if self.failed {
+            return false;
+        }
+        let thread = std::thread::Builder::new().name("folds".to_owned()).spawn(work);
+        self.failed = thread.is_err();
+        self.running = thread.ok().map(|thread| (change, thread));
+        !self.failed
+    }
+
+    /// Whether the folds for this change of the lines are on their way, or older ones that have to be done first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_busy(&self, change: u64) -> bool {
+        self.running.as_ref().is_some_and(|(of, thread)| *of == change || !thread.is_finished())
+    }
+
+    /// The folds for this change of the lines, once they are there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take(&mut self, change: u64) -> Option<Folds> {
+        let (_, thread) = self.running.take_if(|(of, thread)| *of == change && thread.is_finished())?;
+        let folds = thread.join().ok();
+        self.failed = folds.is_none();
+        folds
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn begin(&mut self, _: u64, _: impl FnOnce() -> Folds + Send + 'static) -> bool {
+        false
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn is_busy(&self, _: u64) -> bool {
+        false
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn take(&mut self, _: u64) -> Option<Folds> {
+        None
+    }
+
+    /// Waits until the thread is done.
+    #[cfg(test)]
+    pub(super) fn wait(&self) {
+        while self.running.as_ref().is_some_and(|(_, thread)| !thread.is_finished()) {
+            std::thread::yield_now();
+        }
+    }
+}
+
 #[derive(Default)]
 struct Found(Vec<FoldRange>);
 
@@ -363,7 +498,7 @@ mod tests {
         assert!(editor.set_language_id(id), "{id}");
         editor.ensure_syntax_folds();
         let cache = editor.cache.borrow();
-        cache.syntax_folds.iter().map(|fold| (fold.start, fold.end)).collect()
+        cache.folds.ranges.iter().map(|fold| (fold.start, fold.end)).collect()
     }
 
     #[test]

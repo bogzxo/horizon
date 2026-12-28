@@ -3,16 +3,18 @@
 //! the host, which picks another colour and has the literal rewritten.
 use std::cell::RefCell;
 
-use horizon_syntax::{
-    HidlSwatch, css_color_like, extract_css_swatches_lines, extract_hidl_swatches_lines, extract_shader_swatches_lines,
-};
+use horizon_syntax::{HidlSwatch, SwatchLines, SwatchNotation, css_color_like};
 
 use super::*;
 use crate::Theme;
 
+/// How many lines a frame searches for colours, in a text that wasn't searched before or below a comment that was opened.
+const SWATCH_LINES: usize = 4_096;
+
 #[derive(Default)]
 pub(super) struct Swatches {
-    found: RefCell<(Option<(u64, Language)>, Vec<HidlSwatch>)>,
+    /// The version of the text they are of, `None` in a language without any.
+    found: RefCell<Option<(u64, SwatchLines)>>,
     boxes: RefCell<Vec<(Rect, usize)>>,
     presses: bool,
     pressed: Option<HidlSwatch>,
@@ -35,29 +37,38 @@ fn channel(value: f32) -> String {
 }
 
 impl CodeEditor {
-    fn sync_swatches(&self) {
-        let key = (self.doc.version(), self.language);
+    /// Follows the edits of the text, and reads about `most` of the lines that still have to be read when there were any.
+    fn sync_swatches(&self, most: usize) {
         let mut found = self.swatches.found.borrow_mut();
-        if found.0 == Some(key) {
+        let Some(notation) = SwatchNotation::of(self.language).filter(|_| !self.plain_text) else {
+            *found = None;
+            return;
+        };
+        let (version, count) = (self.doc.version(), self.doc.line_count());
+        let known = found.as_mut().filter(|(_, lines)| lines.notation() == notation);
+        let follows = known.is_some_and(|(of, lines)| {
+            *of == version
+                || self.doc.lines_changed_since(*of, lines.line_count()).is_some_and(|edit| {
+                    let horizon_text::EditRange { start_line, old_end_line, new_end_line } = edit;
+                    lines.follow(SyntaxTextEdit { start_line, old_end_line, new_end_line }, count)
+                })
+        });
+        if !follows {
+            *found = Some((version, SwatchLines::new(notation, count)));
+        } else if found.as_ref().is_some_and(|(of, _)| *of == version) && most < usize::MAX {
             return;
         }
-        let lines: Vec<&str> = (0..self.doc.line_count())
-            .map(|i| self.doc.line_at(i))
-            .collect();
-        found.1 = match (self.plain_text, self.language) {
-            (false, Language::Hidl) => extract_hidl_swatches_lines(&lines),
-            (false, Language::Wgsl | Language::Slang) => extract_shader_swatches_lines(&lines),
-            (false, Language::Css) => extract_css_swatches_lines(&lines),
-            _ => Vec::new(),
-        };
-        found.0 = Some(key);
+        if let Some((of, lines)) = found.as_mut() {
+            *of = version;
+            lines.read_on(self.doc.lines(), most);
+        }
     }
 
     /// The colours written in the code, in the order of the text, each with a swatch at the end of
     /// its line. They are in HIDL, in the shader languages and in style sheets.
     pub fn swatches(&self) -> std::cell::Ref<'_, [HidlSwatch]> {
-        self.sync_swatches();
-        std::cell::Ref::map(self.swatches.found.borrow(), |f| f.1.as_slice())
+        self.sync_swatches(usize::MAX);
+        std::cell::Ref::map(self.swatches.found.borrow(), |found| found.as_ref().map_or(&[][..], |(_, lines)| lines.found()))
     }
 
     /// Whether a press on a swatch is the host's (`on_swatch_pressed` or `take_swatch_press`)
@@ -94,8 +105,16 @@ impl CodeEditor {
         self.swatches.presses || self.on_swatch_pressed.is_some()
     }
 
-    pub(super) fn begin_swatch_paint(&self) {
+    /// Returns whether the search for colours isn't through the text yet. Each frame does a part of it.
+    pub(super) fn begin_swatch_paint(&self) -> bool {
         self.swatches.boxes.borrow_mut().clear();
+        self.sync_swatches(SWATCH_LINES);
+        let mut found = self.swatches.found.borrow_mut();
+        let Some((_, lines)) = found.as_mut() else {
+            return false;
+        };
+        lines.read_on(self.doc.lines(), SWATCH_LINES);
+        lines.is_behind()
     }
 
     pub(super) fn press_swatch(&mut self, point: Vec2) -> bool {
@@ -119,8 +138,11 @@ impl CodeEditor {
     /// The first and the count of the swatches on a line.
     fn swatch_run(&self, line: usize) -> (usize, usize) {
         let found = self.swatches.found.borrow();
-        let first = found.1.partition_point(|s| s.line < line);
-        let count = found.1[first..]
+        let Some((_, lines)) = found.as_ref() else {
+            return (0, 0);
+        };
+        let first = lines.found().partition_point(|s| s.line < line);
+        let count = lines.found()[first..]
             .iter()
             .take_while(|s| s.line == line)
             .count();
@@ -129,7 +151,7 @@ impl CodeEditor {
 
     /// How far swatches push what follows the end of a line.
     pub(super) fn swatch_width(&self, line: usize, row_h: f32) -> f32 {
-        self.sync_swatches();
+        self.sync_swatches(SWATCH_LINES);
         let (_, count) = self.swatch_run(line);
         if count == 0 {
             return 0.;
@@ -151,17 +173,20 @@ impl CodeEditor {
         hit_delta: Vec2,
         clip: Rect,
     ) -> f32 {
-        self.sync_swatches();
+        self.sync_swatches(SWATCH_LINES);
         let (first, count) = self.swatch_run(line);
         if count == 0 {
             return text_end;
         }
         let found = self.swatches.found.borrow();
+        let Some((_, lines)) = found.as_ref() else {
+            return text_end;
+        };
         let side = side_of(row_h);
         let mut boxes = self.swatches.boxes.borrow_mut();
         let mut x = text_end + side * 0.8;
         for index in first..first + count {
-            let swatch = &found.1[index];
+            let swatch = &lines.found()[index];
             let [r, g, b, _] = swatch.color;
             let hdr = r.max(g).max(b) > 1.001;
             let rect = Rect::new(x, (y + (row_h - side) * 0.5).round(), side, side);
@@ -344,5 +369,21 @@ mod tests {
         assert!(editor.document().text().len() > end);
         editor.take_pick_back(&picked);
         assert_eq!(editor.document().text(), format!("{CODE}// dune"));
+    }
+
+    #[test]
+    fn a_long_text_is_searched_over_several_frames_and_after_an_edit_only_where_it_changed() {
+        let mut editor = CodeEditor::new(CODE.repeat(5_000));
+        editor.set_file_path("Dune.hor");
+        assert!(editor.begin_swatch_paint());
+        let found = |editor: &CodeEditor| editor.swatches.found.borrow().as_ref().expect("colours").1.found().len();
+        assert!(found(&editor) < 10_000);
+        while editor.begin_swatch_paint() {}
+        assert_eq!(found(&editor), 10_000);
+        editor.insert_text("let more = vec(1, 1, 1);\n");
+        assert!(!editor.begin_swatch_paint());
+        assert_eq!(found(&editor), 10_001);
+        let whole = CodeEditor::new(editor.document().text());
+        assert_eq!(editor.swatches()[10_000].line, whole.document().line_count() - 2);
     }
 }

@@ -1,3 +1,4 @@
+use crate::swatch_lines::{SwatchNotation, whole};
 use crate::{Language, SyntaxKind, SyntaxSpan, push_span, split_lines};
 
 /// A color literal written into HIDL, shader code or a style sheet (`vec(r, g, b, a)`, `float4(...)`, `#rrggbb`),
@@ -156,196 +157,179 @@ pub(crate) fn scan_hidl_string_with_markup(
 /// ignoring strings and comments. Mirrors `HidlHighlighter.ReadSwatch`.
 #[must_use]
 pub fn extract_hidl_swatches(source: &str) -> Vec<HidlSwatch> {
-    let lines = split_lines(source);
-    extract_hidl_swatches_lines(&lines)
+    whole(SwatchNotation::Hidl, &split_lines(source))
 }
 
-/// Line-slice variant of [`extract_hidl_swatches`] avoiding whole-document joins.
-#[must_use]
-pub fn extract_hidl_swatches_lines(lines: &[&str]) -> Vec<HidlSwatch> {
-    let mut swatches = Vec::new();
-    let mut comment_depth = 0u16;
+/// Adds the colours of a line that begins with `comments` open.
+pub(crate) fn read_hidl_line(at: usize, line: &str, comments: &mut u16, found: &mut Vec<HidlSwatch>) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut prev_ident: Option<&str> = None;
+    let mut prev_sep = false;
 
-    for (line_idx, &line) in lines.iter().enumerate() {
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        let mut prev_ident: Option<&str> = None;
-        let mut prev_sep = false;
-
-        while i < bytes.len() {
-            if comment_depth > 0 {
-                if line[i..].starts_with("*/") {
-                    comment_depth -= 1;
-                    i += 2;
-                } else if line[i..].starts_with("/*") {
-                    comment_depth = comment_depth.saturating_add(1);
-                    i += 2;
-                } else {
-                    i += line[i..].chars().next().unwrap().len_utf8();
-                }
-                continue;
-            }
-            if line[i..].starts_with("//") {
-                break;
-            }
-            if line[i..].starts_with("/*") {
-                comment_depth = comment_depth.saturating_add(1);
+    while i < bytes.len() {
+        if *comments > 0 {
+            if line[i..].starts_with("*/") {
+                *comments -= 1;
                 i += 2;
-                continue;
+            } else if line[i..].starts_with("/*") {
+                *comments = comments.saturating_add(1);
+                i += 2;
+            } else {
+                i += line[i..].chars().next().unwrap().len_utf8();
             }
-            let b = bytes[i];
-            if b == b'"' || b == b'\'' || b == b'`' {
-                i = skip_quoted(line, i, b);
-                prev_ident = None;
-                prev_sep = false;
-                continue;
-            }
-            if b.is_ascii_whitespace() {
-                i += 1;
-                continue;
-            }
-            if b == b':' || b == b'=' {
-                prev_sep = prev_ident.is_some();
-                i += 1;
-                continue;
-            }
-
-            let ch = line[i..].chars().next().unwrap();
-            if ch.is_alphabetic() || b == b'_' {
-                let start = i;
-                i += ch.len_utf8();
-                while i < bytes.len() {
-                    let c = line[i..].chars().next().unwrap();
-                    if c.is_alphanumeric() || c == '_' {
-                        i += c.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                let word = &line[start..i];
-                if word == "vec" {
-                    let mut k = i;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if bytes.get(k) == Some(&b'(') {
-                        let named = prev_sep && prev_ident.is_some_and(is_color_name);
-                        if let Some((end, color)) = parse_vec_color(line, k, named) {
-                            swatches.push(HidlSwatch {
-                                line: line_idx,
-                                column: start,
-                                length: end - start,
-                                color,
-                            });
-                            i = end;
-                            prev_ident = None;
-                            prev_sep = false;
-                            continue;
-                        }
-                    }
-                }
-                prev_ident = Some(word);
-                prev_sep = false;
-                continue;
-            }
-
+            continue;
+        }
+        if line[i..].starts_with("//") {
+            break;
+        }
+        if line[i..].starts_with("/*") {
+            *comments = comments.saturating_add(1);
+            i += 2;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' || b == b'`' {
+            i = skip_quoted(line, i, b);
             prev_ident = None;
             prev_sep = false;
-            i += ch.len_utf8();
+            continue;
         }
-    }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b':' || b == b'=' {
+            prev_sep = prev_ident.is_some();
+            i += 1;
+            continue;
+        }
 
-    swatches
+        let ch = line[i..].chars().next().unwrap();
+        if ch.is_alphabetic() || b == b'_' {
+            let start = i;
+            i += ch.len_utf8();
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_alphanumeric() || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &line[start..i];
+            if word == "vec" {
+                let mut k = i;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b'(') {
+                    let named = prev_sep && prev_ident.is_some_and(is_color_name);
+                    if let Some((end, color)) = parse_vec_color(line, k, named) {
+                        found.push(HidlSwatch {
+                            line: at,
+                            column: start,
+                            length: end - start,
+                            color,
+                        });
+                        i = end;
+                        prev_ident = None;
+                        prev_sep = false;
+                        continue;
+                    }
+                }
+            }
+            prev_ident = Some(word);
+            prev_sep = false;
+            continue;
+        }
+
+        prev_ident = None;
+        prev_sep = false;
+        i += ch.len_utf8();
+    }
 }
 
 /// Extracts `float3(...)`, `float4(...)`, `vec3(...)`, and `vec4(...)` SDR/HDR color
 /// swatches from Slang/HLSL/WGSL shader code, skipping comments and strings.
 #[must_use]
 pub fn extract_shader_swatches(source: &str) -> Vec<HidlSwatch> {
-    let lines = split_lines(source);
-    extract_shader_swatches_lines(&lines)
+    whole(SwatchNotation::Shader, &split_lines(source))
 }
 
-#[must_use]
-pub fn extract_shader_swatches_lines(lines: &[&str]) -> Vec<HidlSwatch> {
-    let mut swatches = Vec::new();
-    let mut comment_depth = 0u16;
-
-    for (line_idx, &line) in lines.iter().enumerate() {
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if comment_depth > 0 {
-                if line[i..].starts_with("*/") {
-                    comment_depth -= 1;
-                    i += 2;
-                } else if line[i..].starts_with("/*") {
-                    comment_depth = comment_depth.saturating_add(1);
-                    i += 2;
-                } else {
-                    i += line[i..].chars().next().unwrap().len_utf8();
-                }
-                continue;
-            }
-            if line[i..].starts_with("//") {
-                break;
-            }
-            if line[i..].starts_with("/*") {
-                comment_depth = comment_depth.saturating_add(1);
+/// Adds the colours of a line that begins with `comments` open.
+pub(crate) fn read_shader_line(at: usize, line: &str, comments: &mut u16, found: &mut Vec<HidlSwatch>) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if *comments > 0 {
+            if line[i..].starts_with("*/") {
+                *comments -= 1;
                 i += 2;
-                continue;
+            } else if line[i..].starts_with("/*") {
+                *comments = comments.saturating_add(1);
+                i += 2;
+            } else {
+                i += line[i..].chars().next().unwrap().len_utf8();
             }
-            if bytes[i] == b'"' {
-                i = skip_quoted(line, i, b'"');
-                continue;
-            }
-
-            let prev_ident = i > 0 && {
-                let mut prev = i - 1;
-                while prev > 0 && !line.is_char_boundary(prev) {
-                    prev -= 1;
-                }
-                let c = line[prev..].chars().next().unwrap();
-                c.is_alphanumeric() || c == '_'
-            };
-            if !prev_ident {
-                let expected = if line[i..].starts_with("float3") {
-                    Some((6usize, 3usize))
-                } else if line[i..].starts_with("float4") {
-                    Some((6usize, 4usize))
-                } else if line[i..].starts_with("vec3") {
-                    Some((4usize, 3usize))
-                } else if line[i..].starts_with("vec4") {
-                    Some((4usize, 4usize))
-                } else {
-                    None
-                };
-
-                if let Some((kw_len, count)) = expected {
-                    let mut k = i + kw_len;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if bytes.get(k) == Some(&b'(') {
-                        if let Some((end, color)) = parse_shader_vec_color(line, k, count) {
-                            swatches.push(HidlSwatch {
-                                line: line_idx,
-                                column: i,
-                                length: end - i,
-                                color,
-                            });
-                            i = end;
-                            continue;
-                        }
-                    }
-                }
-            }
-
-            i += line[i..].chars().next().unwrap().len_utf8();
+            continue;
         }
-    }
+        if line[i..].starts_with("//") {
+            break;
+        }
+        if line[i..].starts_with("/*") {
+            *comments = comments.saturating_add(1);
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = skip_quoted(line, i, b'"');
+            continue;
+        }
 
-    swatches
+        let prev_ident = i > 0 && {
+            let mut prev = i - 1;
+            while prev > 0 && !line.is_char_boundary(prev) {
+                prev -= 1;
+            }
+            let c = line[prev..].chars().next().unwrap();
+            c.is_alphanumeric() || c == '_'
+        };
+        if !prev_ident {
+            let expected = if line[i..].starts_with("float3") {
+                Some((6usize, 3usize))
+            } else if line[i..].starts_with("float4") {
+                Some((6usize, 4usize))
+            } else if line[i..].starts_with("vec3") {
+                Some((4usize, 3usize))
+            } else if line[i..].starts_with("vec4") {
+                Some((4usize, 4usize))
+            } else {
+                None
+            };
+
+            if let Some((kw_len, count)) = expected {
+                let mut k = i + kw_len;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b'(') {
+                    if let Some((end, color)) = parse_shader_vec_color(line, k, count) {
+                        found.push(HidlSwatch {
+                            line: at,
+                            column: i,
+                            length: end - i,
+                            color,
+                        });
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        i += line[i..].chars().next().unwrap().len_utf8();
+    }
 }
 
 /// Extracts art references (`$(symbol)`, `[icon:name]`, `[icons:set]`, `icon:`/`sprite:`
