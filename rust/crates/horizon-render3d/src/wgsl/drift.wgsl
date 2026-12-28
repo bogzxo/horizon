@@ -50,10 +50,17 @@ fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
     let growth = (hills(aslant(p) / vec2<f32>(4.8, 10.0) + 13.2 * broad) - 0.5)
         * (1.0 - smoothstep(1.2, 3.5, covers));
     let dry = (0.5 - tall_meadow(place)) * (1.0 - smoothstep(1.2, 4.0, covers));
-    let straw = 0.33 * (0.7 - density) + 0.72 * dry + 0.82 * broad;
-    let flowers = smoothstep(0.19, 0.41, growth) * smoothstep(-0.06, 0.19, broad) * density;
-    let green = vec3<f32>(1.0) + vec3<f32>(0.68, 0.14, -0.19) * straw + vec3<f32>(0.53, 0.47, 0.29) * growth;
-    return green + vec3<f32>(0.33, 0.18, 0.12) * flowers;
+    // Dark green stands, olive grass and dry seed-bearing stems interleave
+    // on each slope. Keep the small bands in world space across all passes.
+    let band = (hills(p / vec2<f32>(1.6, 4.3) + 3.2 * growth) - 0.5) * (1.0 - smoothstep(0.37, 1.5, covers));
+    let straw = 0.43 * (0.74 - density) + 0.61 * dry + 0.49 * broad + 0.54 * band;
+    let flowers = smoothstep(0.18, 0.42, growth + 0.23 * band) * smoothstep(-0.09, 0.17, broad) * density;
+    let lush = vec3<f32>(0.28, 0.47, 0.53);
+    let olive = vec3<f32>(0.59, 0.67, 0.58);
+    let dry_tips = vec3<f32>(1.27, 0.94, 0.68);
+    let green = mix(lush, olive, smoothstep(-0.46, 0.04, straw));
+    let stems = mix(green, dry_tips, smoothstep(0.02, 0.52, straw));
+    return stems * (1.0 + 0.48 * growth + 0.19 * band) + vec3<f32>(0.38, 0.21, 0.17) * flowers;
 }
 
 // Height and derivatives of a patch. Differentiating the interpolation

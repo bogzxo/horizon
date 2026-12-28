@@ -101,6 +101,21 @@ fn moved(s: Surface, by: vec3<f32>) -> Surface {
     return other;
 }
 
+// Average the footprint over its two axes. The longer axis alone would
+// erase all of the strands on a slope seen at a grazing angle.
+fn meadow_grain(place: vec2<f32>, pixel: f32, wind: vec2<f32>) -> vec3<f32> {
+    let level = log2(max(0.075, 1.6 * pixel));
+    let scale = exp2(floor(level));
+    let along = aslant(place - wind) * vec2<f32>(1.0, 0.42);
+    // As the footprint grows, the coarser sample becomes the finer one
+    // exactly. No per-frame random numbers enter the antialiasing.
+    let small = patch_relief(along / scale);
+    let large = patch_relief(along / (2.0 * scale));
+    let tuft = mix(small, large, smoothstep(0.0, 1.0, fract(level)));
+    let slope = vec2<f32>(0.8 * tuft.y - 0.252 * tuft.z, 0.6 * tuft.y + 0.336 * tuft.z);
+    return vec3<f32>(tuft.x, slope) * (1.0 - smoothstep(1.4, 4.0, pixel));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let found = find(group, local.xy, GROUND);
@@ -119,6 +134,23 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
 
     let at = drift_at(s.position + view.camera_pos);
     let covers = max(length(s.position_dx), length(s.position_dy));
+
+    // Bit 11 is set only on generated terrain. A part of an ordinary model
+    // can have the same number as an index into its whole.
+    let flags = instances[s.instance].flags;
+    let user = instances[s.instance].user;
+    let streamed = (user & 0xfffffffeu) == 2048u || (user & 0xffff0800u) == 0x53540800u;
+    let terrain = streamed && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+    let place = s.position.xz + view.camera_pos.xz;
+    if terrain && share.x > TRACE && share.z > TRACE && covers < 1.2 {
+        // Break the outline of paths and exposed banks without moving
+        // anything under water or changing the other two material shares.
+        let fray = hills(aslant(place) * 1.72) - 0.5;
+        let edge = min(share.x, share.z) * (1.0 - smoothstep(0.17, 1.2, covers));
+        let shift = 1.8 * fray * edge;
+        share.x += shift;
+        share.z -= shift;
+    }
 
     var orm: array<vec4<f32>, 4>;
     var moves: array<Moves, 4>;
@@ -199,30 +231,25 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.metallic += a * layer.metallic * orm[part_of].b;
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
-    // Bit 11 is set only on generated terrain. A part of an ordinary model
-    // can have the same number as an index into its whole.
-    let flags = instances[s.instance].flags;
-    let user = instances[s.instance].user;
-    let streamed = (user & 0xfffffffeu) == 2048u || (user & 0xffff0800u) == 0x53540800u;
-    let terrain = streamed && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
     let meadow = select(0.0, amount[0], first == 0u) + select(0.0, amount[1], second == 0u);
     let stone = select(0.0, amount[0], first == 3u) + select(0.0, amount[1], second == 3u);
     if terrain && meadow > 0.01 {
-        let place = s.position.xz + view.camera_pos.xz;
         // The fourth channel of the terrain mask is density. Low grass
         // shows more of the soil, even beyond the last clump mesh.
         let density = clamp(s.color.a, 0.0, 1.0);
         let patches = meadow_color(place, covers, density);
         let stand = patch_relief(aslant(place) / vec2<f32>(4.2, 6.3)) * (1.0 - smoothstep(1.2, 4.2, covers));
         let coarse_tuft = patch_relief(place * vec2<f32>(0.72, 0.46)) * (1.0 - smoothstep(0.32, 1.1, covers));
-        let fine_tuft = patch_relief(aslant(place) * 3.2) * (1.0 - smoothstep(0.07, 0.25, covers));
-        let mass = 0.77 * stand + fine_tuft;
+        let wave = carried(place, 0u, 0.45, 0.0, false).xz * (1.0 - smoothstep(2.0, 7.5, covers));
+        let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
+        let grain = meadow_grain(place, pixel, wave * (0.48 + 0.33 * stand.x));
+        let mass = 0.67 * stand;
         let shape = coarse_tuft + vec3<f32>(mass.x, 0.8 * mass.y - 0.6 * mass.z, 0.6 * mass.y + 0.8 * mass.z);
-        let gap = density * min(shape.x, 0.0);
-        let wave = carried(place, 0u, 0.33, 0.0, false).xz * (1.0 - smoothstep(2.0, 7.5, covers));
-        let slope = shape.yz * 0.24 - wave * (0.69 + 0.46 * shape.x);
-        g.color *= mix(vec3<f32>(1.0), patches * (1.0 + 0.43 * density * shape.x), meadow);
-        g.occlusion *= 1.0 + 0.29 * meadow * gap;
+        let gap = smoothstep(0.02, 0.41, -grain.x - 0.16 * shape.x);
+        let slope = shape.yz * 0.21 + grain.yz * 0.46 - wave * (0.78 + 0.46 * shape.x);
+        let value = 0.39 * shape.x + 0.86 * grain.x - 0.24 * gap;
+        g.color *= mix(vec3<f32>(1.0), patches * max(0.21, 1.0 + density * value), meadow);
+        g.occlusion *= 1.0 - 0.37 * density * meadow * gap;
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }

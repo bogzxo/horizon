@@ -18,14 +18,14 @@ fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
 }
 
 #[test]
-fn the_screen_space_tint_ends_before_the_near_cells_do() {
+fn the_screen_space_tint_only_draws_close_to_streamed_blades() {
     let mut field = GrassField { size: [65, 65], samples: vec![0; 65 * 65].into(), ..Default::default() };
     assert_eq!(field.ground_reach(1.0), 3.0);
     let vertices = field.samples.len();
     field.samples = vec![0; vertices + vertices.div_ceil(32)].into();
-    assert_eq!(field.ground_reach(0.0), 1.0);
-    assert_eq!(field.ground_reach(1.0), 2.0);
-    assert_eq!(field.ground_reach(2.0), 2.0);
+    for reach in [0.0, 1.0, 2.0] {
+        assert_eq!(field.ground_reach(reach) * field.reach, 22.0);
+    }
 }
 
 #[test]
@@ -49,10 +49,10 @@ fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids
     let field = |size, spacing| GrassField { size: [size; 2], spacing, range: 0.0, ..Default::default() };
     for field in [field(65, 2.0), field(17, 8.0)] {
         let above = |height| field.tufts(Vec3::new(64.0, height, 64.0), 106.0, Meadow::for_view(2.5));
-        assert_eq!(above(100.0)[0], 6 * 128 * 128);
-        assert_eq!(above(150.0), [6 * 128 * 128, 6 * 64 * 64, 0]);
-        assert_eq!(above(300.0), [0, 6 * 64 * 64, 6 * 32 * 32]);
-        assert_eq!(above(TUFT_REACH - 0.1), [0, 0, 6 * 32 * 32]);
+        assert_eq!(above(100.0)[0], 6 * 256 * 256);
+        assert_eq!(above(150.0), [6 * 256 * 256, 6 * 128 * 128, 0]);
+        assert_eq!(above(300.0), [0, 6 * 128 * 128, 6 * 64 * 64]);
+        assert_eq!(above(TUFT_REACH - 0.1), [0, 0, 6 * 64 * 64]);
         assert_eq!(above(TUFT_REACH), [0; 3]);
         let eye = Vec3::new(64.0, 12.0, 240.0);
         assert!(field.in_view(&looking(eye, eye - Vec3::Z), SIZE));

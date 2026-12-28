@@ -244,13 +244,13 @@ struct Meadow {
 impl Meadow {
     fn for_view(foliage: f32) -> Self {
         if foliage < 0.5 {
-            Self { blades: 0.32, reach: 0.48, ends: [92.0, 184.0, 368.0], spacing: 2.0 }
+            Self { blades: 0.32, reach: 0.48, ends: [92.0, 184.0, 368.0], spacing: 1.6 }
         } else if foliage < 0.85 {
-            Self { blades: 0.43, reach: 0.56, ends: [112.0, 224.0, 448.0], spacing: 1.6 }
+            Self { blades: 0.43, reach: 0.56, ends: [112.0, 224.0, 448.0], spacing: 1.0 }
         } else if foliage <= 1.0 {
-            Self { blades: 0.56, reach: 0.64, ends: [136.0, 272.0, 544.0], spacing: 4.0 / 3.0 }
+            Self { blades: 0.51, reach: 0.64, ends: [136.0, 272.0, 544.0], spacing: 0.8 }
         } else {
-            Self { blades: 1.0, reach: 1.0, ends: [176.0, 344.0, TUFT_REACH], spacing: 1.0 }
+            Self { blades: 0.64, reach: 1.0, ends: [176.0, 344.0, TUFT_REACH], spacing: 0.5 }
         }
     }
 
@@ -258,7 +258,9 @@ impl Meadow {
         let mut out = field.clone();
         if field.has_diagonals() {
             out.blades *= self.blades;
-            out.blade_width /= self.blades.sqrt();
+            // Keep a thick foot to the stand without widening every tip.
+            out.blade_width *= (0.72 / self.blades).sqrt();
+            out.full *= 0.62 + 0.15 * self.reach;
             out.reach *= self.reach;
         }
         out
@@ -399,11 +401,11 @@ impl GrassField {
         n > 0 && (self.samples.len() as u64).checked_sub(n) == Some(n.div_ceil(32))
     }
 
-    // The tint under blades gives way to the terrain material before
-    // the near cells leave the cut. Cull and shade to the same limit.
+    // The streamed terrain already shades the grass between clumps.
+    // Only nearby blades need the extra pass for strands and root shade.
     fn ground_reach(&self, far_ground: f32) -> f32 {
         let reach = tint_reach(far_ground);
-        if self.has_diagonals() { reach.min(2.0) } else { reach }
+        if self.has_diagonals() { (22.0 / self.reach.max(22.0)).min(reach) } else { reach }
     }
 
     // Each scale gives way to the next over its last quarter. The camera
@@ -1221,7 +1223,13 @@ impl Grass {
         let patches = &mut self.views[ctx.view_index];
         // Light probes don't look at grass. It is no occluder to speak of, and it would be in the way of their faces.
         let meadow = Meadow::for_view(ctx.view.settings.foliage);
-        let adjusted: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).map(|field| meadow.field(field)).collect();
+        let adjusted: Vec<_> = ctx
+            .world
+            .grass
+            .iter()
+            .filter(|field| field.grows() && !ctx.targets.capture)
+            .map(|field| meadow.field(field))
+            .collect();
         let fields: Vec<_> = adjusted.iter().collect();
         patches.resize_with(fields.len(), || None);
         let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
