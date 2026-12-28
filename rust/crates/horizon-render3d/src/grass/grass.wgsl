@@ -429,6 +429,7 @@ struct Blade {
     @location(6) @interpolate(flat) low: vec3<f32>,     // the colour at the root and at the tip
     @location(7) @interpolate(flat) high: vec3<f32>,
     @location(8) @interpolate(flat) shade: vec4<f32>,
+    @location(9) rib: vec2<f32>,          // signed distance from the midrib and width at this bend
 }
 /// How far the wind has carried a tip off. It bends the blade and doesn't make it longer, so the tip comes down.
 fn tip_in_wind(root: vec2<f32>, phase: u32, height: f32, before: bool) -> vec3<f32> {
@@ -629,7 +630,7 @@ fn cs_grass_blades(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if seen && first != NONE { kept_out[first + countOneBits(all & ((1u << index) - 1u))] = packed(it); }
 }
 
-const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
+const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0));
 /// Of a blade: how many times it bends, and how many corners it has.
 fn bends_of() -> u32 {
     let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
@@ -733,7 +734,7 @@ fn tuft_corner(vertex: u32, tier: u32) -> Blade {
     // dark gaps as the relief of the surface behind the last clump.
     let color = colors.bare * (0.88 + 0.19 * b.z);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 1.0, 0.0, motion,
-        0.74 * color, 1.06 * color, vec4<f32>(1.0, 0.0, stand_sky(here.stand), 0.0));
+        0.74 * color, 1.06 * color, vec4<f32>(1.0, 0.0, stand_sky(here.stand), 0.0), vec2<f32>(0.0));
 }
 
 /// A corner of a blade that is worked out for it alone.
@@ -787,25 +788,33 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let tip = vec3<f32>(0.0, it.high - it.long * 0.25, 0.0) + facing * it.long + it.blown;
     let curve = knee * 2.0 * t * (1.0 - t) + tip * t * t;
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
+    // At arm's length each part of a fan resolves into a narrow leaf.
+    // Keep its full projected area once the four shoots blend together.
+    let meadow = field.patches.w > 0.0;
+    let near = select(0.0, 1.0 - smoothstep(0.36, 1.76, distance), meadow);
     var wide = it.wide * (1.0 - 0.6 * t * t);
     if it.kind == SEED_HEAD {
         // A thin stalk with a spindle of pale seeds at its last bend.
         wide = it.wide * mix(0.32, 1.28, smoothstep(0.58, 0.8, t));
     }
+    wide *= 1.0 - near * (0.56 + 0.15 * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
     let thin = abs(dot(normalize(cross(side, vec3<f32>(0.0, 1.0, 0.0))), eye));
     let across = normalize(side + normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + 1.0e-5) * sign(dot(side, cross(vec3<f32>(0.0, 1.0, 0.0), eye)) + 1.0e-5) * 0.7 * (1.0 - thin));
     // A little of it is in the ground, or the end of one that leans would be seen.
     let sunk = vec3<f32>(0.0, select(0.0, 0.06 * it.high, level == 0u), 0.0);
-    let position = it.foot + curve - sunk + across * (edge * wide);
+    let twist = near * t * (1.7 * fract(it.turn * 9.13) - 0.85);
+    let ribbon = normalize(across + facing * twist);
+    let position = it.foot + curve - sunk + ribbon * (edge * wide);
     // The blade is curved across too, and its light is mostly that of the ground it stands on.
-    let own = normalize(cross(across, along));
+    let own = normalize(cross(ribbon, along));
     let front = own * select(1.0, -1.0, dot(own, eye) > 0.0);
-    let normal = normalize((front + across * (edge * 0.5)) * (1.0 - soft) + it.normal);
+    let normal = normalize((front + ribbon * (edge * (0.5 + 0.33 * near))) * (1.0 - soft) + it.normal);
+    let rib = select(vec2<f32>(0.0), vec2<f32>(edge, abs(edge)), meadow && it.kind == BLADE);
     // A short blade stands deep between the others up to its tip.
     let under = it.cover * max(1.0 - t * it.high / it.tall, 0.0);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
-        (it.blown_before - it.blown) * t * t, it.low, it.light, it.shade);
+        (it.blown_before - it.blown) * t * t, it.low, it.light, it.shade, rib);
 }
 /// The same of a leaf close to the ground.
 fn corner_of_leaf(it: Grown, t: f32, edge: f32, facing: vec3<f32>, side: vec3<f32>, distance: f32, eye: vec3<f32>, far: f32, soft: f32) -> Blade {
@@ -827,7 +836,7 @@ fn corner_of_leaf(it: Grown, t: f32, edge: f32, facing: vec3<f32>, side: vec3<f3
     let normal = normalize((front + across * (edge * furrow)) * (1.0 - soft) + it.normal * 0.6);
     let under = it.cover * clamp(1.0 - at.y / it.tall, 0.0, 1.0);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
-        (it.blown_before - it.blown) * sway, it.low, it.light, it.shade);
+        (it.blown_before - it.blown) * sway, it.low, it.light, it.shade, vec2<f32>(0.0));
 }
 
 @vertex
@@ -996,7 +1005,19 @@ fn fs_grass(in: Blade) -> Written {
     let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
     let folded = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
     let light = light_under(in.under, in.shade);
-    let color = clamp(mix(in.low, in.high, in.up) * light.x, vec3<f32>(0.0), vec3<f32>(1.0));
+    // The two halves catch the light differently. Filter the pale ridge
+    // along their fold as the tip narrows to a single pixel.
+    let width = fwidth(in.rib.x);
+    var fold = 1.0;
+    if in.rib.y > 0.001 && width < 0.46 * in.rib.y {
+        let u = in.rib.x / in.rib.y;
+        let pixel = width / in.rib.y;
+        let raised = 1.0 - smoothstep(0.018, 0.092 + pixel, abs(u));
+        let rim = smoothstep(0.82, 1.0, abs(u));
+        let halves = 0.13 * clamp(u * 7.0, -1.0, 1.0);
+        fold += (1.0 - smoothstep(0.06, 0.46, pixel)) * (0.26 * raised + 0.12 * rim + halves - 0.027);
+    }
+    let color = clamp(mix(in.low, in.high, in.up) * (light.x * fold), vec3<f32>(0.0), vec3<f32>(1.0));
     var out: Written;
     // The layout of shade.wgsl. A blade is a leaf and lets light through, or a meadow against the sun would be black.
     out.color = vec4<f32>(sqrt(color), 0.0);
