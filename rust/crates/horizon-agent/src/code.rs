@@ -531,6 +531,10 @@ impl Code {
             let names: Vec<String> = changed.not_saved.iter().map(|path| self.show(path)).collect();
             said.push_str(&format!("\nThe person has unsaved text in {}, so the change is in the editor and not on the disk yet.", names.join(", ")));
         }
+        if !changed.formatted.is_empty() {
+            let names: Vec<String> = changed.formatted.iter().map(|path| self.show(path)).collect();
+            said.push_str(&format!("\n{} was formatted as on every save, so read it again before you change it further.", names.join(", ")));
+        }
     }
 
     // -- meaning -------------------------------------------------------------------------

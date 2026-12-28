@@ -145,10 +145,10 @@ impl Tool {
             "scene_edit" => format!("change the scene {}", or("scene", "in front")),
             "terrain" => format!("shape the terrain of {}", or("scene", "the scene in front")),
             "assets" => format!("import {}", or("path", "a file")),
-            "evaluate" => format!("run this in the game: {}", or("code", "nothing")),
+            "evaluate" => format!("run this line of HIDL: {}", or("code", "nothing")),
             "send_input" => "press keys and buttons in the game".to_owned(),
             "film" => "film the game".to_owned(),
-            "measure_frame" => format!("measure frames of {}", or("scene", "the game")),
+            "measure" => format!("measure where the time goes in {}", or("scene", "what runs")),
             "crash" if word("do").as_deref() == Some("make_test") => "write a test from a crash".to_owned(),
             "crash" => "run the game again up to a crash".to_owned(),
             "time_travel" => format!("take the game through time{}", of("do", ", ")),
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs", "delete": true })), "delete src/gate.rs");
         assert_eq!(wants("rename", json!({ "path": "a.rs", "name": "open", "new_name": "shut" })), "rename open to shut");
         assert_eq!(wants("run_tests", json!({ "path": "tests/gate.hor" })), "run the tests of tests/gate.hor");
-        assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this in the game: coins");
+        assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this line of HIDL: coins");
         for tool in offered(true).filter(|tool| tool.does(&Map::new()) != Does::Look) {
             assert!(!tool.wants(&Map::new()).contains('_'), "{}", tool.name);
         }

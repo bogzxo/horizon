@@ -378,10 +378,12 @@ mod tests {
         });
         assert!(call(link.address(), None, folder.path(), "wait", Map::new(), &cancel).is_err());
         let until = Instant::now() + Duration::from_secs(10);
-        while !folder.path().join("stopped").exists() && Instant::now() < until {
+        // The file is there before the word in it.
+        let said = || fs::read_to_string(folder.path().join("stopped")).unwrap_or_default();
+        while said().is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(fs::read_to_string(folder.path().join("stopped")).expect("it ended"), "true");
+        assert_eq!(said(), "true");
         let broken = call(link.address(), None, folder.path(), "break", Map::new(), &Cancel::default()).expect("an answer");
         assert!(broken.failed);
     }

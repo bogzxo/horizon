@@ -102,6 +102,8 @@ pub struct Changed {
     pub files: Vec<PathBuf>,
     /// These also hold text that the person hasn't saved, so the change is only in the editor.
     pub not_saved: Vec<PathBuf>,
+    /// These were formatted, so their text isn't quite what the agent wrote.
+    pub formatted: Vec<PathBuf>,
 }
 
 /// Whoever has the project open. The tools ask from threads of their own and wait for the answer.

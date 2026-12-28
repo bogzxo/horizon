@@ -146,7 +146,7 @@ impl Project for Desk {
                 std::fs::remove_file(&path).map_err(|why| why.to_string())?;
             }
         }
-        Ok(Changed { files: files.into_iter().collect(), not_saved: Vec::new() })
+        Ok(Changed { files: files.into_iter().collect(), ..Changed::default() })
     }
 
     fn run_command(&self, served: &Served, command: &Value, cancel: &Cancel) -> Result<Changed, String> {
