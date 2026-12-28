@@ -94,6 +94,8 @@ fn sun_disc(direction: vec3<f32>, to_sun: vec3<f32>, pixel: f32) -> vec3<f32> {
 /// Metres after which the haze has taken most of a cloud, and how thick one gets until it is at its darkest.
 const CLOUD_HAZE = 30000.0;
 const CLOUD_THICK = 0.55;
+// Narrow the visible transition around half coverage. Leave the broad shadow filter unchanged.
+const TRIAL_CLOUD_EDGE = 1.0;
 /// What the heavy part of a cloud sends for what the sky does on average, in fair weather and in a cloudburst.
 const CLOUD_DARK = vec2<f32>(0.6, 0.2);
 /// And what its thin part sends.
@@ -131,7 +133,15 @@ fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen:
     let shade = (1.0 - 0.5 * front.shelf) * (1.0 - 0.35 * front.shelf * exp(-front.behind / 2600.0));
     let own = plain * mix(thin, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
-    let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, cloud_dense(field, cover), near);
+    var opacity = cloud_dense(field, cover);
+    if TRIAL_CLOUD_EDGE < 1.0 {
+        // Keep the existing soft transition in storms and at the horizon.
+        let weight = near * (1.0 - smoothstep(0.35, 0.8, cover)) * (1.0 - view.clouds.heavy);
+        let width = mix(1.0, TRIAL_CLOUD_EDGE, weight) * CLOUD_SOFT;
+        let middle = cloud_edge(cover) + 0.5 * CLOUD_SOFT;
+        opacity = smoothstep(middle - 0.5 * width, middle + 0.5 * width, field);
+    }
+    let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, opacity, near);
     // Thin clouds are bright close to the sun, thick ones let nothing of it through.
     let around = 0.3 * pow(across, 60.0) + pow(across, 900.0);
     let glow = sky_light.sun * view.clouds.gain * SUN_CORONA_INTENSITY * around * hides * exp(-3.0 * thick) * (1.0 - front.shelf);

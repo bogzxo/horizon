@@ -283,6 +283,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     if has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE) {
         g.color = brick_colour(found.hit, s, g.color);
     }
+    g.occlusion *= plant_visibility(found.hit, s);
     fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
 }
 

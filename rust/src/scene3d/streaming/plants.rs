@@ -211,6 +211,7 @@ impl Terrain {
             let (y, grad) = world.surface(spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
             let tint = u32::from_le_bytes([(197.0 + rand() * 58.0) as u8, (215.0 + rand() * 40.0) as u8, 208, 255]);
+            let tint=super::visibility::tint(tint,world.sample(spot).trees);
             if detail == Detail::Groups {
                 out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
             } else {
@@ -307,7 +308,7 @@ impl CellSource for Terrain {
                 let transform = world.land.plane(key, flip, |p| world.height(p));
                 let cost = |a: &Patch| f32::from(a.level.abs_diff(key.level)) * 10.0 + (d - a.density).abs() + (f - a.mix).abs();
                 let patch = b.patches.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap();
-                cell.plants.push(Placement { template: patch.template, transform, tint: u32::MAX });
+                cell.plants.push(Placement { template: patch.template, transform, tint: super::visibility::tint(u32::MAX,d) });
             }
         }
         if detail != Detail::Canopy {

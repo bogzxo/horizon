@@ -10,6 +10,7 @@ mod canopy;
 mod drainage;
 pub mod ground;
 mod plants;
+pub(crate) mod visibility;
 mod water;
 mod world;
 pub use world::{Site, World};
