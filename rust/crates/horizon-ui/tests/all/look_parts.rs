@@ -9,7 +9,7 @@ use horizon_syntax::{Highlighter, Language};
 use horizon_ui::choices::{TabItem, TabStrip};
 use horizon_ui::controls::{Button, Shape, TextBox, Tool, Toolbar};
 use horizon_ui::lists::TabStripView;
-use horizon_ui::look::{Icon, parts};
+use horizon_ui::look::{Icon, parts, text};
 use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Theme, Ui, Widget, WidgetId};
 
@@ -255,4 +255,19 @@ fn a_tab_of_a_file_has_room_for_the_word_behind_its_name() {
         wide("staged"),
         wide("")
     );
+}
+
+/// A small text beside a name, such as the folder of a file or the type of a value, isn't a pixel higher than the name.
+#[test]
+fn a_small_text_stands_on_the_line_of_the_name_beside_it() {
+    let (font, code) = (Font::ui(), Font::mono());
+    let base = |area: Rect, font: &Font, px: f32| area.center().y - font.line_height(px) * 0.5 + font.ascent(px);
+    let area = Rect::new(4.0, 30.0, 200.0, 27.0);
+    let name = base(area, &font, text::NAME);
+    assert!((base(area, &font, text::SMALL) - name).abs() > 0.2, "each in the middle for itself, they are apart");
+    for (small, px) in [(&font, text::SIDE), (&font, text::SMALL), (&code, text::SIDE)] {
+        let placed = parts::level(area, (small, px), (&font, text::NAME));
+        assert!((base(placed, small, px) - name).abs() < 0.01, "{px}");
+        assert_eq!((placed.x, placed.width, placed.height), (area.x, area.width, area.height));
+    }
 }

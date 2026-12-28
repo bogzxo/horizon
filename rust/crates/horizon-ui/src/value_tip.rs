@@ -137,7 +137,7 @@ fn value_offset(font: &Font, name: &str) -> f32 {
 fn wide(font: &Font, value: &TipValue) -> f32 {
     let kind = match value.kind.as_str() {
         "" => 0.0,
-        kind => font.measure(kind, text::SMALL).x + space::INNER,
+        kind => font.measure(kind, text::SMALL).x + if value.value.is_empty() { 0.0 } else { space::INNER },
     };
     let words = font.measure(&value.name, FONT_PX).x + font.measure(&value.value, FONT_PX).x;
     words + font.measure(" = ", FONT_PX).x + kind
@@ -444,10 +444,13 @@ impl<M: TipModel> ValueTip<M> {
         };
         let by = value_offset(font, &name).min(room.width);
         (room.x, room.width) = (room.x + by, room.width - by);
-        let end = parts::word(ctx.canvas, font, room, &value.value, FONT_PX, ink);
-        let end = end + space::INNER;
+        let mut end = parts::word(ctx.canvas, font, room, &value.value, FONT_PX, ink);
+        if !value.value.is_empty() {
+            end += space::INNER;
+        }
         if !value.kind.is_empty() && end < room.right() {
             let room = Rect::new(end, room.y, room.right() - end, room.height);
+            let room = parts::level(room, (font, text::SMALL), (font, FONT_PX));
             parts::word(ctx.canvas, font, room, &value.kind, text::SMALL, t.quiet());
         }
     }
