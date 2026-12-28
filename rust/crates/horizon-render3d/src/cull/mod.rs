@@ -588,7 +588,7 @@ impl Cull {
         // Re-test against current depth only. Keeping gaps from earlier
         // jitter positions would expose parts hidden by this first pass.
         let history = ctx.view.settings.vegetation.is_some() && ctx.view.settings.occlusion_culling
-            && crate::trial::PLANT_HISTORY.on() && !ctx.targets.capture && ctx.targets.frozen.is_none();
+            && (crate::trial::PLANT_HISTORY.on() || crate::trial::GROVE_FIRST.on()) && !ctx.targets.capture && ctx.targets.frozen.is_none();
         let still = stands_still(ctx.view) && !history;
         let remembered = self.groups(ctx.view_index).1.remembered;
         let step = match (pass, remembered) {

@@ -603,6 +603,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     // leaves would move the near occluders out of the first pass.
     if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
+        && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
         // A new instance or LOD may have no history at all. It must
         // still go through the second pass, never directly to DROP.

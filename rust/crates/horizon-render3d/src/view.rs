@@ -198,10 +198,16 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         }
     }
     if view.settings.vegetation.is_some() && view.settings.occlusion_culling && flags & VIEW_ORTHO == 0 {
-        if crate::trial::PLANT_HISTORY.on() && inputs.hzb_valid && !view.cut {
-            flags |= horizon_nanite::gpu::VIEW_PLANT_HISTORY;
+        if inputs.hzb_valid && !view.cut {
+            if crate::trial::GROVE_FIRST.on() {
+                flags |= horizon_nanite::gpu::VIEW_PLANT_HISTORY | horizon_nanite::gpu::VIEW_GROVE_FIRST;
+            } else if crate::trial::PLANT_HISTORY.on() {
+                flags |= horizon_nanite::gpu::VIEW_PLANT_HISTORY;
+            }
         }
-        if crate::trial::BRICK_DEPTH.on() {
+        if crate::trial::BRICK_EARLY.on() {
+            flags |= horizon_nanite::gpu::VIEW_BRICK_DEPTH | horizon_nanite::gpu::VIEW_BRICK_EARLY;
+        } else if crate::trial::BRICK_DEPTH.on() {
             flags |= horizon_nanite::gpu::VIEW_BRICK_DEPTH;
         }
     }
