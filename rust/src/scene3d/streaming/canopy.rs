@@ -8,6 +8,30 @@ use crate::render3d::nanite::{
 use glam::{Affine3, Vec2, Vec3};
 use std::sync::Arc;
 
+// A crown overlaps several height samples. Evaluate its seed once, then compare
+// only the nine neighbouring crowns at each point of the canopy.
+struct Crown {
+    centre: Vec2,
+    threshold: f32,
+    radius_sq: f32,
+    height: f32,
+    hue: f32,
+}
+
+impl Crown {
+    fn new(origin: Vec2, spacing: f32, seed: u32) -> Self {
+        let rand = |k| noise(origin, spacing, seed ^ k);
+        let radius = spacing * (0.61 + 0.42 * rand(952));
+        Self {
+            centre: origin + spacing * (Vec2::splat(0.09) + Vec2::new(rand(253), rand(822)) * 0.82),
+            threshold: rand(991),
+            radius_sq: radius * radius,
+            height: 5.2 + 3.5 * rand(824),
+            hue: rand(220),
+        }
+    }
+}
+
 pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> Option<(Placement, Arc<NaniteMesh>)> {
     let n = if key.level == 0 { 64usize } else { 32 };
     let width = key.size() / n as f32;
@@ -16,7 +40,14 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
     let mut colors = Vec::new();
     let mut at = vec![u32::MAX; stride * stride];
     let seed = world.seed;
-    // Evaluate density and wetness on the same grid as the shore geometry.
+    let spacing = width.max(5.9);
+    let start = (key.min() / spacing).floor().as_ivec2() - glam::IVec2::ONE;
+    let end = ((key.min() + Vec2::splat(key.size())) / spacing).floor().as_ivec2() + glam::IVec2::ONE;
+    let cols = (end.x - start.x + 1) as usize;
+    let crowns: Vec<_> = (start.y..=end.y)
+        .flat_map(|j| (start.x..=end.x).map(move |i| Crown::new(Vec2::new(i as f32, j as f32) * spacing, spacing, seed)))
+        .collect();
+    // Evaluate density and biome on the same grid as the terrain.
     let field = tile.habitat();
     for z in 0..=n {
         for x in 0..=n {
@@ -30,28 +61,24 @@ pub(super) fn build(key: Node, template: usize, world: &World, tile: &Tile) -> O
             if sample.x <= 0.01 {
                 continue;
             }
-            // Each 6 m site is a possible crown. Its jitter, width and tint are in world coordinates.
-            let spacing = width.max(5.9);
-            let base = (p / spacing).floor();
+            let base = (p / spacing).floor().as_ivec2() - start;
+            let first = (base.y as usize - 1) * cols + base.x as usize - 1;
             let mut top = 0.0;
             let mut hue = 0.0;
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let origin = (base + Vec2::new(dx as f32, dz as f32)) * spacing;
-                    let rand = |k| noise(origin, spacing, seed ^ k);
-                    if rand(991) > sample.x * 1.19 {
+            for j in 0..3 {
+                let row = first + j * cols;
+                for crown in &crowns[row..row + 3] {
+                    if crown.threshold > sample.x * 1.19 {
                         continue;
                     }
-                    let centre = origin + spacing * (Vec2::splat(0.09) + Vec2::new(rand(253), rand(822)) * 0.82);
-                    let r = spacing * (0.61 + 0.42 * rand(952));
-                    let share = 1.0 - p.distance_squared(centre) / (r * r);
+                    let share = 1.0 - p.distance_squared(crown.centre) / crown.radius_sq;
                     if share <= 0.0 {
                         continue;
                     }
-                    let h = 1.6 + (5.2 + 3.5 * rand(824)) * share.sqrt();
+                    let h = 1.6 + crown.height * share.sqrt();
                     if h > top {
                         top = h;
-                        hue = rand(220);
+                        hue = crown.hue;
                     }
                 }
             }

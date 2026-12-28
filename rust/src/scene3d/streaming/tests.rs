@@ -57,6 +57,13 @@ fn every_placement_is_counted_once() {
             let key = Node { x, z, level: 0 };
             let distant = config.source.load(key, Detail::Canopy);
             let detailed = config.source.load(key, Detail::Trees);
+            assert!(distant.terrain.is_empty() && distant.plants.is_empty(), "a distant cell still uses a sloping plane");
+            let far = &distant.tile.as_ref().unwrap().part;
+            let near = &detailed.tile.as_ref().unwrap().part;
+            for corner in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE] {
+                let p = key.min() + corner * key.size();
+                assert!((far.surface_at(p).unwrap().0 - near.surface_at(p).unwrap().0).abs() < 0.0001);
+            }
             for plant in &detailed.plants {
                 let p = plant.transform.translation;
                 let xz = Vec2::new(p.x, p.z);

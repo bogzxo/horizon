@@ -269,19 +269,13 @@ impl CellSource for Terrain {
         let mut cell = Cell { trees, bushes, ..Cell::default() };
         let world = self.world();
         cell.waters = world.network.cells(key);
-        if detail != Detail::Canopy {
-            let tile = ground::Tile::new(key, detail, b.terrain, world);
-            if detail == Detail::Trees {
-                tile.scatter(&b.cover, world, &mut cell.plants);
-            }
-            cell.tile = Some(Arc::new(tile));
-        } else if !cell.waters.is_empty()
-            || samples(key.min()).map(|p| world.land.density(key.min() + (p - key.min()) * (1 << key.level) as f32)).any(|v| v < 0.08)
-        {
-            cell.tile = Some(Arc::new(ground::Tile::shore(key, b.terrain, world)));
-        } else {
-            world.land.triangulate(key, detail, b.terrain, |p| world.height(p), &mut cell.terrain);
+        // Even a closed stand needs the same relief as the next clearing. A single
+        // sloping triangle can otherwise cut straight across a neighbouring valley.
+        let tile = ground::Tile::new(key, detail, b.terrain, world);
+        if detail == Detail::Trees {
+            tile.scatter(&b.cover, world, &mut cell.plants);
         }
+        cell.tile = Some(Arc::new(tile));
         if self.isolate.is_some_and(|selected| selected != detail) {
             return cell;
         }
@@ -296,24 +290,7 @@ impl CellSource for Terrain {
             }
             return cell;
         }
-        for flip in [false, true] {
-            if detail == Detail::Canopy && cell.trees != 0 {
-                let p = key.min() + Vec2::splat(key.size() * if flip { 2.0 / 3.0 } else { 1.0 / 3.0 });
-                let sample = world.sample(p);
-                let d = sample.trees;
-                if d < 0.085 {
-                    continue;
-                }
-                let f = sample.biome;
-                let transform = world.land.plane(key, flip, |p| world.height(p));
-                let cost = |a: &Patch| f32::from(a.level.abs_diff(key.level)) * 10.0 + (d - a.density).abs() + (f - a.mix).abs();
-                let patch = b.patches.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap();
-                cell.plants.push(Placement { template: patch.template, transform, tint: super::visibility::tint(u32::MAX, d) });
-            }
-        }
-        if detail != Detail::Canopy {
-            self.grow(key, detail, &mut cell);
-        }
+        self.grow(key, detail, &mut cell);
         cell
     }
 }
