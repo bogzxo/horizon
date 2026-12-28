@@ -666,7 +666,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             let upright = 1.0 - abs(p.lit.normal.y);
             let side = select(0.0, upright * sqrt(sqrt(p.occlusion)), kind == 0u);
             let canopy = near * (1.0 - smoothstep(0.0, 0.30, p.occlusion)) * (1.0 - side);
-            around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - 0.71 * canopy);
+            around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - (2.0 / 3.0) * canopy);
         }
     }
     if TRIAL_CONE_SHADOW > 0.0 {
