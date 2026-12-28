@@ -8,7 +8,7 @@ pub const MOST: usize = 20_000;
 
 /// The pages with their titles and the sections on them. A section of a component has its name. A whole part is `2D: names in a script`.
 const PAGES: &[(&str, &str, &[&str])] = &[
-    ("api-actions", "Actions, keys and hooks", &["Actions", "What the engine calls"]),
+    ("api-actions", "Actions, keys and hooks", &["Actions", "Lifecycle hooks"]),
     ("api-2d-scripts", "2D: settings, entities and names in a script", &["2D: scenes and prefabs", "2D: names in a script"]),
     (
         "api-2d-components",
