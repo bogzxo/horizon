@@ -24,7 +24,8 @@ fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     let pose = instances[instance].pose;
     // As cull.wgsl has it.
     if pose != 0u { sphere = instances[pose].world[0]; }
-    let error = c.self_error * stretch_of(instance) * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
+    let scale = lod_scale_of(aim, instances[instance].flags, instances[instance].user);
+    let error = c.self_error * stretch_of(instance) * instances[instance].max_scale * scale * ROUGHLY;
     if page_views[view].kind == 0u { return error > 1.0; }
     let away = length(to_world(instances[instance].world, sphere.xyz) - page_views[view].origin);
     return error > max(away - sphere.w * instances[instance].max_scale, page_views[view].near);

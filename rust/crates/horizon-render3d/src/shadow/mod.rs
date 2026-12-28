@@ -219,7 +219,24 @@ struct SunLevel {
     moved: [i32; 2],
     inside: [i32; 2],
     turned: u32,
-    pad: [u32; 3],
+    fixed_plants: u32,
+    sway_capacity: u32,
+    plant_scale: f32,
+}
+
+/// The spare table may represent any sun level. Use its actual texel size.
+/// The two outer levels see whole crowns. Every cooked plant has a root
+/// cut, even when all its individual triangles live on streamed pages.
+fn plant_shadow_scale(texel: f64, enabled: bool) -> f32 {
+    if !enabled || texel < 0.25 {
+        1.0
+    } else if texel < 0.5 {
+        0.5
+    } else {
+        // Keep ROOT_ERROR above the refinement threshold. Zero would
+        // reject even the root and remove the caster altogether.
+        1.0 / 4_294_967_296.0
+    }
 }
 
 #[repr(C)]
@@ -529,6 +546,7 @@ pub struct Shadow {
     /// There has been an instance that sways.
     plants: bool,
     wind_range: f32,
+    sun_crowns: bool,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -813,6 +831,7 @@ impl Shadow {
             thorough: false,
             plants: false,
             wind_range: 0.0,
+            sun_crowns: false,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -881,8 +900,10 @@ impl Shadow {
         // A change moves plants between the still and wind atlases.
         // Invalidate once, then keep the same pages as the camera moves.
         let range = if plants { crate::trial::PLANT_SHADOW_M.get() } else { 0.0 };
-        let mut everything = self.wind_range != range;
+        let sun_crowns = crate::trial::SUN_CROWNS.on();
+        let mut everything = self.wind_range != range || self.sun_crowns != sun_crowns;
         self.wind_range = range;
+        self.sun_crowns = sun_crowns;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
             match &mut self.kit {
@@ -1165,8 +1186,14 @@ impl Shadow {
                 };
                 let half = view.texel * f64::from(PAGE_TEXELS) * f64::from(PAGES / 2);
                 let fixed = self.wind_range > 0.0 && half > f64::from(self.wind_range);
-                shadows.levels[level] =
-                    SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [fixed.into(), 0, 0] };
+                shadows.levels[level] = SunLevel {
+                    moved: change.moved,
+                    inside: view.inside,
+                    turned: view.turned.into(),
+                    fixed_plants: fixed.into(),
+                    sway_capacity: 0,
+                    plant_scale: plant_shadow_scale(view.texel, self.sun_crowns && ctx.view.settings.vegetation.is_some()),
+                };
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
@@ -1291,10 +1318,10 @@ impl Shadow {
         let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
         let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
         [shadows.page_limit, shadows.work_limit] = limits;
-        shadows.levels[0].pad[1] = SWAY_PAIRS;
+        shadows.levels[0].sway_capacity = SWAY_PAIRS;
         #[cfg(test)]
         {
-            shadows.levels[0].pad[1] = self.sway_pair_limit.min(SWAY_PAIRS);
+            shadows.levels[0].sway_capacity = self.sway_pair_limit.min(SWAY_PAIRS);
         }
         shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }

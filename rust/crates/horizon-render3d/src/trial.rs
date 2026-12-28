@@ -310,6 +310,13 @@ pub static SUN_STRIPS: Switch = Switch::new(
     1.0,
     "",
 );
+pub static SUN_CROWNS: Switch = Switch::new(
+    "sun_crowns",
+    "Use coarser streamed plant shadows at quarter metre texels and root clusters from half a metre",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static SUN_PAGES: Switch = Switch::new(
     "sun_pages",
     "Steady shadow page limit in streamed views up to quality. 0 removes the page limit",
@@ -1312,12 +1319,12 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 185] = [
+pub static ALL: [&Switch; 186] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
-    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
+    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,

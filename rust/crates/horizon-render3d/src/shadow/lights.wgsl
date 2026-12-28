@@ -9,7 +9,7 @@ var<private> looking_through: u32;
 /// MOVER when the thing is one. Then every page that is drawn wants it, and otherwise only those that want what is still.
 var<private> mover: u32;
 
-fn look_through(aim: u32) {
+fn look_through(aim: u32, instance: u32) {
     looking_through = aim;
     let which = view_of_aim(aim);
     let m = page_views[which].view_proj;
@@ -20,7 +20,7 @@ fn look_through(aim: u32) {
     view.view_proj = m;
     view.camera_pos = page_views[which].origin;
     view.near = near;
-    view.lod_scale = lod_scale_of(aim);
+    view.lod_scale = lod_scale_of(aim, instances[instance].flags, instances[instance].user);
     // Everything the sun meets on its way counts, so it has no near plane.
     view.planes = array<vec4<f32>, 5>(rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1],
         select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(rows[3].xyz, -near), local));
@@ -34,9 +34,10 @@ fn look_through(aim: u32) {
     view.page_capacity = shadows.page_capacity;
 }
 fn enter(item: GpuWorkItem) -> GpuWorkItem {
-    look_through(aim_in(item.instance));
+    let instance = item.instance & ((1u << VIEW_SHIFT) - 1u);
+    look_through(aim_in(item.instance), instance);
     mover = item.instance & MOVER;
-    return GpuWorkItem(item.instance & ((1u << VIEW_SHIFT) - 1u), item.index);
+    return GpuWorkItem(instance, item.index);
 }
 // Lost nodes and clusters can affect any page of their aim, and no other sun level.
 fn lost_aim() -> u32 { return 1u << (8u + min(looking_through, SUN_VIEWS)); }

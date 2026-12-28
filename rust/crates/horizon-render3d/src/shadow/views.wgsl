@@ -25,7 +25,7 @@ struct SunLevel {                     // 32 bytes
     moved: vec2<i32>,                 // pages the window went since the last frame
     inside: vec2<i32>,                // this window's first page, counted from twice that of the next level
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
-    fixed_plants: u32, sway_capacity: u32, pad2: u32,
+    fixed_plants: u32, sway_capacity: u32, plant_scale: f32,
 }
 /// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it. `source_radius` is below 0
 /// for a lamp that is on its way somewhere.
@@ -193,10 +193,20 @@ fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
 fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
 
 /// Pages with half the texels each way are drawn from geometry with twice the error.
-fn lod_scale_of(aim: u32) -> f32 {
+fn lod_scale_of(aim: u32, flags: u32, user: u32) -> f32 {
     var shift = level_of_aim(aim);
-    if aim < SUN_VIEWS { shift = draw_mask[2171u + aim / 4u][aim % 4u]; }
-    return page_views[view_of_aim(aim)].lod_scale / f32(1u << shift);
+    var scale = page_views[view_of_aim(aim)].lod_scale;
+    if aim < SUN_VIEWS {
+        shift = draw_mask[2171u + aim / 4u][aim % 4u];
+        // Only the streamed individual and group rings. A part or a
+        // whole uses the same word for a distance or an instance number.
+        let ring = (user >> 12u) & 3u;
+        if (ring == 1u || ring == 2u) && (user & 0xc800u) == 0u &&
+           (flags & (INSTANCE_PART | INSTANCE_WHOLE | INSTANCE_LEAVES)) == INSTANCE_LEAVES {
+            scale *= shadows.levels[aim].plant_scale;
+        }
+    }
+    return scale / f32(1u << shift);
 }
 
 /// Texels of an aim, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box

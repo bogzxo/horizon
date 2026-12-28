@@ -3,6 +3,28 @@
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
 #[test]
+fn coarse_sun_casters_keep_the_root_cut_and_near_detail() {
+    use super::plant_shadow_scale;
+    use horizon_nanite::ROOT_ERROR;
+
+    for level in 0..10 {
+        let texel = 0.25 * f64::from(1_u32 << level) / 128.0;
+        assert_eq!(plant_shadow_scale(texel, false), 1.0);
+        let bias = plant_shadow_scale(texel, true);
+        if level < 7 {
+            assert_eq!(bias, 1.0);
+        } else if level == 7 {
+            assert_eq!(bias, 0.5);
+        } else {
+            // Even a small tree on a single-page retry keeps its root.
+            // The largest grove never asks for its children on this cut.
+            assert!(ROOT_ERROR * 0.01 * bias / 65536.0 > 1.0);
+            assert!(128.0 * 16.0 * bias / (texel as f32 * 0.5) < 1.0);
+        }
+    }
+}
+
+#[test]
 fn streamed_shadow_limits_leave_cuts_and_other_worlds_alone() {
     use super::page_limits;
     let base = [256, 12_000];
