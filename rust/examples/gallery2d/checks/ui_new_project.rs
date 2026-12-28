@@ -26,22 +26,21 @@ impl Forms {
         &mut self.compositor.module_mut(self.module).unwrap().ui
     }
 
-    fn form(&mut self) -> &mut ProjectForm {
-        let id = self.forms[0];
-        self.ui().get_mut::<ProjectForm>(id).expect("a form")
+    fn form(&self) -> &ProjectForm {
+        self.compositor.module(self.module).unwrap().ui.get::<ProjectForm>(self.forms[0]).expect("a form")
     }
 
-    fn is_at(&mut self, of_type: &str) -> bool {
+    fn is_at(&self, of_type: &str) -> bool {
         self.form().chosen_type().is_some_and(|one| one.name == of_type)
     }
 
-    fn take(&mut self) -> bool {
-        for event in self.form().take_events() {
+    fn take(&mut self) {
+        let id = self.forms[0];
+        for event in self.ui().get_mut::<ProjectForm>(id).expect("a form").take_events() {
             if let ProjectFormEvent::Create(wanted) = event {
                 self.ordered = format!("{} {} in {}", wanted.language, wanted.project_type, wanted.folder);
             }
         }
-        !self.ordered.is_empty()
     }
 }
 
@@ -195,6 +194,7 @@ pub fn scene() -> impl GalleryScene {
     t.press(Key::Down);
     t.press(Key::Enter);
     t.press(Key::Enter);
-    t.check("Enter orders the project", |s| s.take());
+    t.run(Forms::take);
+    t.check("Enter orders the project", |s| !s.ordered.is_empty());
     UiCheckScene::new(state, t)
 }

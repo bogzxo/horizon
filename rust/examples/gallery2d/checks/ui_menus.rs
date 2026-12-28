@@ -107,7 +107,7 @@ pub fn scene() -> impl GalleryScene {
     compositor.design_size = Some(vec2(1600., 900.));
     let module = compositor.create_named("menus");
     let ui = &mut compositor.module_mut(module).unwrap().ui;
-    let mut put = |ui: &mut Ui, id: WidgetId, at: Vec2, size: Vec2| {
+    let put = |ui: &mut Ui, id: WidgetId, at: Vec2, size: Vec2| {
         ui.set_style(id, Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), position: at, size, ..Default::default() });
     };
     let titles = ["File", "Edit", "View", "Go", "Git", "Help"];
