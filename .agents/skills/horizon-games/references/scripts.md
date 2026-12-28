@@ -16,7 +16,8 @@ A tick is a step of the game, 60 in a second unless `settings { tick_rate: … }
 
 `spawn` puts the entity into step 5, so `world.query` finds it in the next tick: `await 1fr` before you count what you spawned.
 
-Behaviours run in the order of the scene, a parent before its children. More hooks: `on quit` (up to one second before the game ends),
+Behaviours run in the order of the scene, a parent before its children. In `on ready` those below don't exist yet: `await 1fr` before you use
+one of them. More hooks: `on quit` (up to one second before the game ends),
 `on reload(old)` (after the script was saved in the running game), `on change health(old)` (after each assignment of a new value).
 
 ## Waiting
@@ -100,6 +101,7 @@ behaviour Bolt(velocity: vec3 = (0, 0, 0)) for prefabs.bolt {
   if it has to be stopped or must not run twice.
 - A plain `func` that waits makes its caller wait as well.
 - `await all(a(), b())` waits for both, `await race(a(), b())` for the first, `try await a() within 2s else null` for two seconds.
+  `within` always needs its `else`.
 - `await 1fr` waits a tick. Write `while !this.is_ready { await 1fr; }` for a condition that nothing else reports.
 
 ## Something that happens once
@@ -161,5 +163,8 @@ and `environment` work everywhere.
 
 A destroyed entity in a variable has `enabled` false and ignores changes. Its name is gone: `scene.Hero` is then an error at run time,
 so keep `let hero = scene.Hero;` from `on ready` and ask `hero.enabled`.
+
+Write the enum's name in a comparison with a value of another behaviour: `scene.Game.night.phase == Phase.caught`. `this.phase == caught` is
+enough for one's own.
 
 The component and function lists: [api-3d-scripts.md](api-3d-scripts.md), [api-2d-scripts.md](api-2d-scripts.md).

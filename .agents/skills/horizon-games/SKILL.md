@@ -191,6 +191,7 @@ label coins {
 | [landscape.md](references/landscape.md) | Terrain, plants, lakes, rivers |
 | [effects-and-sound.md](references/effects-and-sound.md) | Particles, sound, footsteps |
 | [test-and-look.md](references/test-and-look.md) | Scene tests, screenshots, finding errors |
+| [mistakes.md](references/mistakes.md) | Something is refused, or runs and shows nothing |
 | [speed.md](references/speed.md) | Frame time: what fits, how to measure, what to change |
 | [publish.md](references/publish.md) | Giving the finished game to others |
 | [components.md](references/components.md) | Which component there is for something, with the page of its fields |

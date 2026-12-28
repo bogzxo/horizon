@@ -101,7 +101,7 @@ behaviour Chest(reach: f32 = 1.8) for prefabs.chest {
 
 enum Team { red, blue }
 
-/// Where a team begins. Shown with an icon in the editor.
+/// Where a team begins. Other icons: `start`, `signpost`, `target`, `danger`, `chest`, `key`, `exit`.
 @marker(icon: person, color: 0x5AA9E6, shape: figure)
 component TeamStart { team: Team = red }
 

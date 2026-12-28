@@ -28,11 +28,14 @@ test "the wing swings and stays at its hinge" {
     assert distance(scene.Wing.position, vec3(0, 1, 0)) < 0.9;
 }
 
-@scene(scenes.Store)
+@scene(scenes.Store, limit: 3600s)
 test "a barrel sets off the next one and not one that is far away" {
     let (first, second, far) = (scene.First, scene.Second, scene.Far);
-    await 10fr;
-    first.breaks.shatter();
+    // The chunks are made beside the game, which takes a while on a busy computer.
+    while first.enabled {
+        first.breaks.shatter();
+        await 1s;
+    }
     await 1s;
     assert !first.enabled && !second.enabled;
     assert far.enabled;

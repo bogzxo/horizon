@@ -72,8 +72,9 @@ behaviour Lift(height: f32 in 0.5 to 20 = 3, time: duration = 2s) for prefabs.li
 `func on_contact(contact)` is called on the behaviours of both entities when they touch and when they let go. Test `contact.began` first.
 `contact.entity` is the other one, and `null` if it left the game while they touched. `contact.sensor`, `point`, `normal` and `surface` say more.
 
-`layer` is what a collider is on, `mask` what it touches: `mask: [world, actors]`. The `layer` of the entity doesn't set that of the
-collider. Without a `layer`, a collider is on layer 1, and rays with a named layer don't find it.
+`layer` is what a collider is on, `mask` what it touches: `mask: [world, actors]`. A collider without a
+`layer`, and each block, is on the first of the `layers` of `project.hor`. The `layer` of the entity doesn't change that, so give a block that
+belongs on another layer `collision: false` and a `Collider3D` beside it.
 
 ## Questions to the world
 

@@ -155,6 +155,7 @@ stack status {
 }
 ```
 
+- A file holds one part, so put a HUD of several into one `group` with `fill: both`. A menu over it is a layout of its own.
 - Every value follows the game by itself. No script sets text in a layout.
 - A layout reads fields. It calls no function of a script and reads no member with `=>`. Keep what it shows in a `var`, or calculate it in the layout.
 - `anchor` puts a part at the parent's `center`, `top_left`, `bottom` and so on. `stack` is a column, or a row with `direction: horizontal`.
@@ -162,7 +163,7 @@ stack status {
 - `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
 - `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it a part keeps its size in points.
 - `text_scale: 1.5` is a heading, `2` a title. Without it a text has the size of the skin.
-- `@preview` holds values for the editor. The game ignores them.
+- `@preview` holds numbers, texts and `bool` values for the editor. The game ignores them. A value of an enum there breaks the layout.
 - To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
 
 All parts: [api-layouts.md](api-layouts.md), more of them in [api-layouts-more.md](api-layouts-more.md).

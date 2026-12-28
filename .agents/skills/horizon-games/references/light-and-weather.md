@@ -57,6 +57,8 @@ entity View {
 - Lamps with `cast_shadows: false` shine through walls. Turn shadows on for those that matter, and keep `range` as short as it looks right:
   the cost is how many lamps reach the same pixel.
 - What glows takes a `Material3D` with `emissive` and `emissive_strength`. A glowing shade within 30 cm of a lamp only looks bright.
+  A lamp with `cast_shadows: true` inside a bulb is shadowed by it: put the light 20 cm below the bulb.
+- A street at night: `time_of_day: 23`, `exposure: { bias: -0.4 }`, lamps with `intensity: 120` and `range: 12`.
 
 ## Presets, time of day
 
