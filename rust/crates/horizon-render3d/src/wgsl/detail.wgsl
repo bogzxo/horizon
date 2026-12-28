@@ -72,7 +72,19 @@ fn turn_of(pixel: vec2<i32>) -> f32 {
 fn error_scale(instance: u32) -> f32 {
     let bits = instances[instance].flags >> INSTANCE_COARSER_SHIFT;
     let coarser = select(1.0, f32((8u + (bits & 7u)) << (bits >> 3u)) / 8.0, view.detail.y != 0.0);
-    return instances[instance].max_scale * view.lod_scale / coarser;
+    var scale = instances[instance].max_scale * view.lod_scale / coarser;
+    // A grove at the side of the view projects by forward depth. Using
+    // radial distance alone makes its bricks larger towards the corners.
+    // The same factor is used by node traversal, both cuts and the fade.
+    let ring = (instances[instance].user >> 12u) & 3u;
+    if (ring == 1u || ring == 2u) && (view.flags & VIEW_ORTHO) == 0u &&
+       (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        let world = instances[instance].world;
+        let delta = vec3<f32>(world[0].w, world[1].w, world[2].w) - view.camera_pos;
+        let depth = (view.view_proj * vec4<f32>(delta, 1.0)).w;
+        scale *= clamp(length(delta) / max(view.near, depth), 1.0, 1.6);
+    }
+    return scale;
 }
 
 /// One over the distance from which on the error of an instance grows, 0 for never.

@@ -25,7 +25,10 @@ impl Vegetation {
             // Spend the same list on finer leaves close up. Beyond this distance
             // the sampled canopy is cheaper than retaining every grove. Growing
             // error with distance would multiply the pixel limit a second time.
-            (160., 768., 2304., 1.5, 190_000, 1.1, 4_500_000, 0.)
+            // The old 190k soft limit engaged the emergency LOD path while
+            // the visible list was less than a third full. That path also
+            // relaxes the brick limit, even with all pages resident.
+            (160., 768., 2304., 1.35, 348_000, 1.1, 4_500_000, 0.)
         } else if amount >= 0.5 {
             (128., 704., 1792., 2.75, 136_000, 1.25, 3_000_000, 560.)
         } else {
@@ -41,6 +44,17 @@ impl Vegetation {
         Self { individual, groups, crowns, canopy, brick_px, clusters, error, triangles, falloff }
     }
 
+    /// Match the projected size of a 2 m crown sample at the handover.
+    /// Reserve a cell for the transition and never grow past the tile budget.
+    pub fn projected(mut self, height: u32, fov: f32) -> Self {
+        if self.crowns > self.groups && height > 0 && (1.0..179.0).contains(&fov) {
+            let focal = 0.5 * height as f32 / (fov.to_radians() * 0.5).tan();
+            let distance = (2.0 * focal / 32.0).ceil() * 32.0;
+            self.crowns = distance.clamp(self.groups + 128.0, self.canopy - 64.0);
+        }
+        self
+    }
+
     pub fn apply(self, settings: &mut Settings3D) {
         settings.vegetation = Some(self);
         settings.threshold_px = self.error;
@@ -53,6 +67,17 @@ impl Vegetation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_crowns_follow_the_projection_within_the_working_set() {
+        let tier = Vegetation::for_foliage(1.0);
+        let full = tier.projected(1080, 56.0);
+        assert!(full.crowns > tier.projected(720, 56.0).crowns);
+        assert!(full.crowns > tier.projected(1080, 90.0).crowns);
+        assert!(tier.projected(2160, 20.0).crowns < tier.canopy);
+        assert!(tier.projected(360, 120.0).crowns >= tier.groups + 128.0);
+        assert_eq!(tier.projected(0, 56.0), tier);
+    }
 
     #[test]
     fn quality_limits_projected_leaf_size_at_every_distance() {

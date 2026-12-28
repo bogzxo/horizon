@@ -20,6 +20,18 @@ fn takes(own: vec2<f32>, pixel: vec2<i32>) -> bool {
     return turn >= own.x && turn < own.y;
 }
 
+// When the view nearly follows a lattice axis, small leaf fragments in
+// successive layers can land in precisely the same columns. Spread their
+// centres inside the unoccupied part of each cell. Use local coordinates
+// only, so the pattern persists through wind, streaming and camera motion.
+fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
+    var h = (place ^ (cell * 0x9e3779b9u)) * 0x85ebca6bu;
+    h = (h ^ (h >> 16u)) * 0xc2b2ae35u;
+    h ^= h >> 13u;
+    let parts = vec3<u32>(h, h >> 10u, h >> 20u) & vec3<u32>(1023u);
+    return vec3<f32>(parts) / 1023.0 - 0.5;
+}
+
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let brick = local >> 3u;
@@ -71,12 +83,21 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         - view.camera_pos, 1.0);
     let step_x = (view.view_proj * vec4<f32>(world[0].x, world[1].x, world[2].x, 0.0)) * start.w;
     let step_y = (view.view_proj * vec4<f32>(world[0].y, world[1].y, world[2].y, 0.0)) * start.w;
+    let step_z = (view.view_proj * vec4<f32>(world[0].z, world[1].z, world[2].z, 0.0)) * start.w;
+    let plant = (instances[item.instance].user >> 12u) & 3u;
+    let crown = (plant == 1u || plant == 2u) && (instances[item.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
     for (var bit = 0u; bit < 8u; bit++) {
         if ((cells >> bit) & 1u) == 0u { continue; }
-        let clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
+        var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
+        let radius = select(reaches.x, reaches.y, (bit & 2u) != 0u);
+        if crown && radius < half_cell && half_cell > 0.55 * clip.w {
+            let amount = smoothstep(0.55, 1.15, half_cell / max(clip.w, 1.0e-6));
+            let offset = crown_offset(packed, layer * 8u + bit) * ((1.0 - radius / half_cell) * amount);
+            clip += step_x * offset.x + step_y * offset.y + step_z * offset.z;
+        }
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
-        let reach = min(select(reaches.x, reaches.y, (bit & 2u) != 0u) / clip.w, MOST_CELL_PX);
+        let reach = min(radius / clip.w, MOST_CELL_PX);
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));
