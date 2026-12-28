@@ -44,7 +44,7 @@ class CutsceneView { public:
     var playing: bool = false;
     var _scene: dynamic = null;
     func play(task: dynamic, skip: dynamic = null, letterbox: dynamic = null, controls: dynamic = null): dynamic {
-        if (this.playing) throw "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`.";
+        if this.playing { throw "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`."; }
         let over = all();
         cutscene_wanted = new { scene: task, skip: skip, letterbox: letterbox, controls: controls, task: over };
         this.playing = true;
@@ -76,7 +76,7 @@ func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
 }
 // What the game keeps, as JSON by name. The host writes it down when `saves_changed` says so.
 func save(name: text, value: dynamic) {
-    if (cutscene.playing) throw "Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over.";
+    if cutscene.playing { throw "Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over."; }
     if value == null { saves = core.map.without(saves, name); } else {
         __check_saved(value);
         saves[name] = json.stringify(value);
@@ -107,11 +107,11 @@ class InputFrame { public:
         rumble_wanted = new { strength: strength, time: time };
     }
     func next_button(): dynamic {
-        while (true) {
+        while true {
             button_wanted = true;
             // What was heard in this tick already was for somebody else.
             await 1fr;
-            if (button_heard != null) return button_heard == "Escape" ? null : button_heard;
+            if button_heard != null { return button_heard == "Escape" ? null : button_heard; }
         }
         null
     }
@@ -119,22 +119,17 @@ class InputFrame { public:
     func reset(action: text) { buttons = __reset(buttons, own_buttons, action); }
     func buttons_of(action: text, way: dynamic): dynamic {
         let all = buttons[way == "minus" ? $"-{action}" : action];
-        if (all == null || all == "") return [];
+        if all == null || all == "" { return []; }
         return core.text.split(all, ", ");
     }
-    var axes: map<text,
-    f32> = {};
-    var _held: map<text,
-    bool> = {};
-    var edges: map<text,
-    bool> = {};
+    var axes: map<text, f32> = {};
+    var _held: map<text, bool> = {};
+    var edges: map<text, bool> = {};
     // What a test in a scene holds down, and what it pressed since the last tick, see `scene_tests.rs`.
-    var _pushed: map<text,
-    f32> = {};
-    var _tapped: map<text,
-    bool> = {};
+    var _pushed: map<text, f32> = {};
+    var _tapped: map<text, bool> = {};
     func press(action: text, value: dynamic) {
-        if ((this._pushed[action] ?? (0.0 as f32)) == 0.0) { this._tapped[action] = true; }
+        if (this._pushed[action] ?? (0.0 as f32)) == 0.0 { this._tapped[action] = true; }
         this._pushed[action] = (value ?? 1.0) as f32;
     }
     func release(action: text) { this._pushed[action] = 0.0 as f32; }
@@ -147,10 +142,8 @@ class InputFrame { public:
     func pointer(): vec2 => vec2(this.axis("pointer_x"), this.axis("pointer_y"));
 }
 class WorldView { public:
-    var by_tag: map<text,
-    dynamic> = {};
-    var by_kind: map<text,
-    dynamic> = {};
+    var by_tag: map<text, dynamic> = {};
+    var by_kind: map<text, dynamic> = {};
     var count = 0;
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
     func all(kind: text): dynamic => this.by_kind[kind] ?? [];
@@ -165,8 +158,7 @@ class BodyView { public:
 func make_body_view(): BodyView => BodyView();
 // What each preset sets. The host fills it.
 class PipelinePresets { public:
-    var by_name: map<text,
-    dynamic> = {};
+    var by_name: map<text, dynamic> = {};
 }
 var pipeline_presets = PipelinePresets();
 // How the scene is rendered: the scene's RenderPipeline2D, which the host keeps in step with this.
@@ -190,7 +182,7 @@ class PipelineView { public:
     var exposure: dynamic = 1.0;
     func set_preset(name: text): bool {
         let p = pipeline_presets.by_name[name];
-        if (p == null) return false;
+        if p == null { return false; }
         this.preset = p.preset;
         this.lighting_mode = p.lighting_mode;
         this.shadows = p.shadows;
@@ -206,16 +198,16 @@ class PipelineView { public:
     }
     func is_preset(name: text): bool {
         let p = pipeline_presets.by_name[name];
-        if (p == null) return false;
+        if p == null { return false; }
         p.preset == this.preset
     }
     func set_lighting_mode(mode: text) {
         this.lighting_mode = mode;
     }
     func set_pathtracing(enabled: bool, rays: dynamic, bounces: dynamic) {
-        if (enabled) {
+        if enabled {
             this.lighting_mode = "pathtraced";
-        } else if (this.lighting_mode == "pathtraced") {
+        } else if this.lighting_mode == "pathtraced" {
             this.lighting_mode = "pbr";
         }
         this.gi_rays = rays;

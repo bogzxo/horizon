@@ -1,4 +1,4 @@
-// What play-keys.cjs plays in a browser. It says which keys the game hears, and at which tick.
+// `play-keys.cjs` plays this in a browser and reads which keys the game gets in which tick.
 project {
     name: "Keys",
     namespace: Keys,

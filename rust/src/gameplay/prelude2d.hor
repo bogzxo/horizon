@@ -18,8 +18,8 @@ class AnimatorView { public:
     var _asked: dynamic = null;
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
     func play(clip: text) {
-        if (this.playing != true) this.playing = true;
-        if (this.clip == clip) return;
+        if this.playing != true { this.playing = true; }
+        if this.clip == clip { return; }
         this.time = 0.0 as f32;
         this.clip = clip;
         this._asked = clip;

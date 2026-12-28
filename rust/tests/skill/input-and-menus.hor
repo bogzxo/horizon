@@ -1,0 +1,26 @@
+namespace Coins;
+
+@scene(scenes.Menu)
+test "the menu shows the volume and the key" {
+    await 2fr;
+    assert abs(scene.Menu.menu.volume - 0.8) < 0.001;
+    assert "Space" in scene.Menu.menu.jump_key;
+    scene.Menu.menu.on_changed("volume", 0.5);
+    assert settings.volume == 0.5;
+}
+
+@scene(scenes.Level)
+test "a pause stops the platform until it is over" {
+    await 500ms;
+    assert scene.Lift.position.y > 0.5 && !scene.Pause.page.visible;
+    input.press(pause);
+    await 2fr;
+    input.release(pause);
+    let height = scene.Lift.position.y;
+    assert scene.Pause.page.visible;
+    await 300ms;
+    assert scene.Lift.position.y == height;
+    scene.Pause.pause.on_pressed("resume");
+    await 100ms;
+    assert !scene.Pause.page.visible && scene.Lift.position.y != height;
+}
