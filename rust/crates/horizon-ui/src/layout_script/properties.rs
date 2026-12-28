@@ -1,5 +1,6 @@
 //! Script property adapters shared by constructors and live layout handlers.
 use super::*;
+use crate::controls::TextArea;
 use crate::display::{Badge, Meter, Readout};
 use crate::editor::CodeEditor;
 use crate::code_preview::CodePreview;
@@ -229,6 +230,14 @@ impl LayoutHost<'_, '_, '_> {
                     _ => return Err(bad()),
                 }
             }
+            _ if read::<TextArea>(ui, id).is_some() => {
+                let area = control_mut::<TextArea>(ui, id)?;
+                match k {
+                    "placeholder" => area.hint = to_text(v, k)?,
+                    "read_only" => area.set_read_only(to_bool(v, k)?),
+                    _ => return Err(bad()),
+                }
+            }
             _ if read::<CodeEditor>(ui, id).is_some() => {
                 let e = control_mut::<CodeEditor>(ui, id)?;
                 match k {
@@ -304,6 +313,7 @@ impl LayoutHost<'_, '_, '_> {
                 read::<Label>(ui, id)
                     .map(Label::text)
                     .or_else(|| read::<TextBox>(ui, id).map(TextBox::text))
+                    .or_else(|| read::<TextArea>(ui, id).map(TextArea::text))
                     .or_else(|| read::<NumericBox>(ui, id).map(NumericBox::text))
                     .or_else(|| read::<Button>(ui, id).map(|b| b.label.as_str()))
                     .or_else(|| read::<Toggle>(ui, id).map(|b| b.label.as_str()))
@@ -395,6 +405,11 @@ impl LayoutHost<'_, '_, '_> {
                 "next_hint" => Value::String(t.next_hint.clone()),
                 _ => return Err(bad()),
             },
+            _ if let Some(area) = read::<TextArea>(ui, id) => match k {
+                "placeholder" => Value::String(area.hint.clone()),
+                "read_only" => Value::Bool(area.is_read_only()),
+                _ => return Err(bad()),
+            },
             _ if let Some(e) = read::<CodeEditor>(ui, id) => match k {
                 "read_only" => Value::Bool(e.read_only),
                 "line_numbers" => Value::Bool(e.line_numbers),
@@ -465,6 +480,15 @@ impl LayoutHost<'_, '_, '_> {
             restore = Box::new(move |ui| {
                 if let Ok(e) = control_mut::<CodeEditor>(ui, id) {
                     original(e);
+                }
+            });
+        } else if let Some(area) = read::<TextArea>(self.ui, id) {
+            let (text, hint, is_read_only) = (area.text().to_owned(), area.hint.clone(), area.is_read_only());
+            restore = Box::new(move |ui| {
+                if let Ok(area) = control_mut::<TextArea>(ui, id) {
+                    area.begin(&text);
+                    area.hint = hint;
+                    area.set_read_only(is_read_only);
                 }
             });
         } else if let Some(b) = read::<Breadcrumbs>(self.ui, id) {

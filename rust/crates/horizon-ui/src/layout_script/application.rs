@@ -13,7 +13,7 @@ const WIDE: [&str; 21] = [
     "code", "breadcrumbs", "menu_bar", "title_bar", "status_bar", "segments", "graph", "sparks", "tab_strip",
 ];
 /// Those that also take the height that is left.
-const TALL: [&str; 7] = ["scroll", "list", "table", "tree_view", "code_editor", "tabs", "dock_workspace"];
+const TALL: [&str; 8] = ["scroll", "list", "table", "tree_view", "code_editor", "text_area", "tabs", "dock_workspace"];
 /// Those that take the room that is left beside others, without a width of their own.
 const LONG: [&str; 1] = ["textbox"];
 /// The room around what is in a window, and between two things in it.
@@ -45,7 +45,13 @@ fn settle(part: &mut TreePart) {
 }
 
 fn place(child: &mut TreePart, is_across: bool, is_stretched: bool, shares: bool) {
-    if ["fill", "anchor", "pos"].iter().any(|name| child.property(name).is_some()) {
+    let says = |child: &TreePart, name: &str| child.property(name).is_some();
+    if says(child, "anchor") || says(child, "pos") {
+        return;
+    }
+    // In a stack only the side across counts. What stands alone in a part, as in a `scroll`, begins at its top.
+    child.properties.push(("anchor".into(), word(if shares { "left" } else { "top_left" })));
+    if says(child, "fill") {
         return;
     }
     let [width, height] = match child.property("size") {
@@ -61,13 +67,9 @@ fn place(child: &mut TreePart, is_across: bool, is_stretched: bool, shares: bool
         (true, true) => "both",
         (true, false) => "horizontal",
         (false, true) => "vertical",
-        (false, false) => {
-            child.properties.push(("anchor".into(), word("left")));
-            return;
-        }
+        (false, false) => return,
     };
     child.properties.push(("fill".into(), word(fill)));
-    child.properties.push(("anchor".into(), word("left")));
     // The box below the words has the height that they leave.
     if let Some(field) = child.children.iter_mut().find(|inner| inner.key == "field").filter(|_| is_tall) {
         field.properties.retain(|(name, _)| name != "fill");
@@ -115,6 +117,13 @@ mod tests {
         let root = tree("layout\nstack { code_editor { label: \"Text\" } }");
         let [around] = &root.children[..] else { panic!() };
         assert_eq!((fill(around), fill(&around.children[1])), (Some("both"), Some("both")));
+    }
+
+    #[test]
+    fn what_is_in_a_scroll_begins_at_its_top() {
+        let root = tree("layout\nstack { scroll { stack { fill: horizontal, label { } } } }");
+        let list = &root.children[0].children[0];
+        assert_eq!((fill(list), list.property("anchor")), (Some("horizontal"), Some(&word("top_left"))));
     }
 
     #[test]

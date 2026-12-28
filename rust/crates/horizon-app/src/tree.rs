@@ -264,8 +264,8 @@ mod tests {
 
     #[test]
     fn a_value_of_another_type_is_told_with_its_line() {
-        let made = part(field("progress_bar", &[("value", Shown::Text("half".into()))]), &mut []);
-        assert_eq!(made.unwrap_err(), "Line 3: 'value' is a number, and this is a text");
+        let made = part(field("progress_bar", &[("progress", Shown::Text("half".into()))]), &mut []);
+        assert_eq!(made.unwrap_err(), "Line 3: 'progress' expects a number, got a text");
         let made = part(field("label", &[("text", Shown::Null), ("color", Shown::Text("#ff000080".into()))]), &mut []).unwrap();
         assert_eq!(made.property("text"), None);
         assert_eq!(made.property("color"), Some(&color(0xff00_0080)));

@@ -11,6 +11,7 @@ use super::{
     Breadcrumbs, LayoutHost, Props, SKIN_TEXT_SCALE, check_props, parse_origin, prop_f32, prop_text, prop_value,
     to_bool, to_color, to_vec2,
 };
+use crate::controls::TextArea;
 use crate::design::DrawingPanel;
 use crate::display::{Badge, Graph, Icon, Meter, Readout, SegmentBar, Sparkline};
 use crate::dock_widget::{DockChromeStyle, DockHost};
@@ -582,6 +583,16 @@ impl LayoutHost<'_, '_, '_> {
             editor.background = Some(to_color(v, "color")?);
         }
         self.finish(editor, props)
+    }
+
+    pub(super) fn make_text_area(&mut self, props: Props<'_>) -> Result<Value, String> {
+        check_props("compositor.text_area", props, &["text", "placeholder", "read_only"], true)?;
+        let mut area = TextArea::new(prop_text(props, "placeholder")?.unwrap_or_default());
+        area.begin(&prop_text(props, "text")?.unwrap_or_default());
+        if let Some(v) = prop_value(props, "read_only") {
+            area.set_read_only(to_bool(v, "read_only")?);
+        }
+        self.finish(area, props)
     }
 
     pub(super) fn make_code(&mut self, props: Props<'_>) -> Result<Value, String> {

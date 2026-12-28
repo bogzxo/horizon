@@ -7,7 +7,7 @@ use horizon_hidl::Value;
 use super::document::TreePart;
 
 /// The parts that take a value and don't say themselves what it is.
-const FIELDS: [&str; 6] = ["textbox", "number_box", "dropdown", "selector", "slider", "code_editor"];
+const FIELDS: [&str; 7] = ["textbox", "text_area", "number_box", "dropdown", "selector", "slider", "code_editor"];
 
 pub(super) const LABEL: &str = "the words over it that say what goes in it";
 pub(super) const ERROR: &str = "what is wrong with what is in it, in red below it, nothing while it is right";

@@ -751,6 +751,8 @@ const RUST_HELP: &[(&str, &str)] = &[
     ("badge.text", "the letters or the number in it"),
     ("code.text", "the code it shows"),
     ("code_editor.text", "what is in it at the start"),
+    ("text_area.text", "what is in it at the start"),
+    ("text_area.read_only", "whether the text can only be read, selected and copied"),
     (
         "preserve_focus",
         "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
@@ -925,6 +927,7 @@ pub const KINDS: &[&str] = &[
     "window",
     "tree_view",
     "code_editor",
+    "text_area",
     "breadcrumbs",
     "drawing",
     "dock_workspace",

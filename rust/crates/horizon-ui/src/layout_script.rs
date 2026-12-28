@@ -660,6 +660,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             "compositor.window" => self.make_window(props),
             "compositor.tree_view" => self.make_tree_view(props),
             "compositor.code_editor" => self.make_code_editor(props),
+            "compositor.text_area" => self.make_text_area(props),
             "compositor.breadcrumbs" => self.make_breadcrumbs(props),
             "compositor.drawing" => self.make_drawing(props),
             "compositor.dock_workspace" => self.make_dock_workspace(props),
@@ -763,6 +764,8 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             view.set_text(text);
         } else if let Ok(editor) = control_mut::<crate::editor::CodeEditor>(self.ui, id) {
             editor.set_text(text);
+        } else if let Ok(area) = control_mut::<crate::controls::TextArea>(self.ui, id) {
+            area.begin(&text);
         } else if let Some(button) = control_mut::<Button>(self.ui, id).ok() {
             button.label = text;
         } else if let Some(textbox) = control_mut::<TextBox>(self.ui, id).ok() {
