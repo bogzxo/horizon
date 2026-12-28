@@ -404,10 +404,12 @@ pub fn screen_place(world: &World, entity: EntityId, view: Rect) -> Option<Vec2>
 }
 
 impl<A: Scene2DApp> Scene for Scene2D<A> {
+    #[cfg(feature = "assets")]
     fn part_of_a_layout(&self, viewport: Rect, says: &str) -> Option<Rect> {
         self.canvas_layers.part(viewport, says)
     }
 
+    #[cfg(feature = "assets")]
     fn parts_to_click(&self) -> Option<Vec<String>> {
         self.canvas_layers.parts_to_click()
     }
