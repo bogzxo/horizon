@@ -161,9 +161,55 @@ behaviour Barrel(power: f32 in 500 to 20000 = 6000) for prefabs.barrel {
 }
 ```
 
+A body that is thrown and breaks when it hits something hard. All that a body needs stands beside it:
+
+```hor file=prefabs/jar.prefab.hor
+prefab 3d
+entity Jar {
+    layer: actors,
+    PrototypeBlock3D block {
+        size: (0.4, 0.4, 0.4),
+        collision: false,
+    },
+    RigidBody3D body {},
+    Collider3D hull {
+        shape: box,
+        size: (0.4, 0.4, 0.4),
+        layer: actors,
+        surface: glass,
+    },
+    Breakable3D breaks { chunks: 12 },
+    Jar jar {},
+}
+```
+
+```hor file=scripts/Jar.hor
+namespace Coins;
+
+/// Flies off with `velocity` and breaks when it is stopped faster than by `strength` meters a second.
+behaviour Jar(velocity: vec3 = (0, 0, 0), strength: f32 in 0 to 50 = 4) for prefabs.jar {
+    /// The velocity before the physics of the last tick, to see how hard a contact was.
+    var before: vec3 = vec3(0, 0, 0);
+
+    on ready {
+        await 1fr;
+        me.body.velocity = this.velocity;
+    }
+    on fixed_tick(dt) { this.before = me.body.velocity; }
+
+    func on_contact(contact) {
+        if contact.began && distance(me.body.velocity, this.before) > this.strength { me.breaks.shatter(); }
+    }
+}
+```
+
+- A velocity or an impulse that `on ready` gives to a spawned body is lost: `await 1fr` first.
+- Throw it with `spawn(prefabs.jar, at: from, velocity: way * 15)`. `scene.Camera.camera.screen_to_ray(input.pointer())` gives `from` and `direction`.
+- Bodies in a stack may touch exactly. A stack falls asleep and stands still.
 - `Breakable3D` breaks the block or model beside it where it is hit, by its `surface`: lumps, boards or shards. More `chunks` cost more.
 - `on_break(impact)` comes each time that chunks come loose. `me.breaks.shatter()` breaks all of it. `me.breaks.broken` goes from 0 to 1:
-  test for `> 0.5`, since the largest part of a body stays.
+  test for `> 0.4`, since the largest part of a body stays, and with few `chunks` that part is large.
 - The chunks stay until `destroy(me)`. As a guide for `impulse`: glass gives way at a few hundred, brick at about 1000, stone above that.
+  The `impulse` of `physics3d.explode` is newton seconds for each square meter: 1000 topples a tower of blocks, 3000 throws it about.
 
 All fields: [api-3d-physics.md](api-3d-physics.md).

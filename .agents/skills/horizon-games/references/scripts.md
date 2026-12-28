@@ -22,7 +22,8 @@ one of them. More hooks: `on quit` (up to one second before the game ends),
 
 ## Waiting
 
-Every function of a behaviour can wait. The game goes on, only this function stands still. It ends when its entity is destroyed.
+Every function of a behaviour can wait. The game goes on, only this function stands still. It ends when the entity is destroyed
+whose script called it.
 
 ```hor file=prefabs/turret.prefab.hor
 prefab 3d

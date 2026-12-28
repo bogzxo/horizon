@@ -60,6 +60,7 @@ test "both coins are there at the start" {
 - **The scene needs a `Camera3D` for models, ragdolls and chunks to be loaded before the test starts.**
 - The chunks of a `Breakable3D` are made beside the game, and until then a blow breaks nothing. Repeat it:
   `while wall.breaks.broken == 0 { wall.breaks.shatter(); await 1s; }`, with `limit: 3600s` for a busy computer.
+- `input.pointer()` is the middle of the view in a test. Give a function that aims the point as a parameter.
 - To test a restart, let it reset the state in place. `change_scene` ends the test.
 - Move the player to the place of interest instead of walking there for a minute.
 - `hidl test . --only coins` runs the tests with this word in their name.

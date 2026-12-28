@@ -159,9 +159,11 @@ stack status {
 - Every value follows the game by itself. No script sets text in a layout.
 - A layout reads fields. It calls no function of a script and reads no member with `=>`. Keep what it shows in a `var`, or calculate it in the layout.
 - `anchor` puts a part at the parent's `center`, `top_left`, `bottom` and so on. `stack` is a column, or a row with `direction: horizontal`.
-- `if condition { … } else { … }` holds values or parts, `for item in items { … }` repeats a part, `...name` puts in a `style`.
+- `if condition { … } else { … }` holds values or parts, `for i in [0, 1, 2] { … }` repeats a part, `...name` puts in a `style`.
 - `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
 - `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it a part keeps its size in points.
+- A row of lives: `for i in [0, 1, 2] { symbol life { icon: "circle-filled", size: (24, 24), color: i < scene.Hero.hero.lives ? 0xffffff : 0x5a6068 } }`.
+- A color with eight digits ends with its opacity, `0x14181ecc`.
 - `text_scale: 1.5` is a heading, `2` a title. Without it a text has the size of the skin.
 - `@preview` holds numbers, texts and `bool` values for the editor. The game ignores them. A value of an enum there breaks the layout.
 - To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
