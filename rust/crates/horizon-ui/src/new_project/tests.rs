@@ -412,8 +412,31 @@ fn only_the_field_with_the_keyboard_is_lit() {
         [&rig.form.search, &rig.form.name, &rig.form.folder].map(|field| field.ring() > 0.5)
     };
     assert_eq!(rings(&mut rig), [true, false, false]);
-    rig.keys(&[Key::Enter]);
+    rig.keys(&[Key::Down, Key::Enter]);
     assert_eq!(rings(&mut rig)[1..], [true, false]);
     rig.click(Part::Folder);
     assert_eq!(rings(&mut rig)[1..], [false, true]);
+}
+
+#[test]
+fn a_move_of_the_mouse_is_drawn_when_something_else_is_under_it() {
+    let mut rig = Rig::new();
+    rig.form.open_at("rs", None);
+    // The line around the field comes in first.
+    (0..60).for_each(|_| rig.tick());
+    let area = |rig: &Rig, part: Part| rig.places().area_of(part).expect("a place").center();
+    let (one, other) = (area(&rig, Part::Type(1)), area(&rig, Part::Cancel));
+    let mut is_drawn = |at: Vec2| {
+        let mut ctx = rig.context();
+        rig.form.event(&mut ctx, &Event { time: 0.0, event: InputEvent::moved(at), modifiers: Modifiers::default(), mouse: at });
+        ctx.needs_redraw()
+    };
+    assert_eq!([one, one + Vec2::X, other, other + Vec2::X].map(&mut is_drawn), [true, false, true, false]);
+    // The mouse leaves, and what was lit under it goes dark once.
+    let mut leaves = || {
+        let mut ctx = EventCtx::new(rig.bounds, rig.bounds, true, false, false, true, Font::ui());
+        rig.form.tick(&mut ctx, 0.0);
+        (ctx.needs_redraw(), rig.form.pointer)
+    };
+    assert_eq!([leaves(), leaves()], [(true, None), (false, None)]);
 }

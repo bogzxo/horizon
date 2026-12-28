@@ -407,8 +407,10 @@ impl Widget for PickList {
         let picks = |list: &Self, at: usize| list.rows.get(at).is_some_and(|row| row.is_entry() && row.why.is_none());
         match &event.event {
             InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => {
-                self.over = Some(pointer.position);
-                ctx.redraw();
+                let was = self.over.replace(pointer.position).and_then(|point| self.part_at(&places, point));
+                if self.part_at(&places, pointer.position) != was {
+                    ctx.redraw();
+                }
             }
             InputEvent::Pointer(pointer) if pointer.phase == Phase::Down && pointer.button == MouseButton::Left => {
                 match self.part_at(&places, pointer.position) {

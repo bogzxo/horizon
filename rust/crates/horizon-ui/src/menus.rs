@@ -1038,14 +1038,15 @@ impl MenuBar {
         let from = self.last_pointer.replace(pos);
         self.on_the_way = None;
         let stack = self.compute_popup_stack(ctx.bounds, ctx.viewport, &ctx.font);
-        let Some(popup) = stack.iter().rev().find(|popup| rect_contains(popup.rect, pos)) else {
-            self.pull = None;
-            return;
-        };
-        let strip = popup.strips().find(|(strip, _)| rect_contains(*strip, pos));
-        self.pull = strip.map(|(_, way)| (popup.level, way));
-        let Some(row) = popup.row_at(pos) else {
+        let under = stack.iter().rev().find(|popup| rect_contains(popup.rect, pos));
+        let pull = under.and_then(|popup| {
+            let (_, way) = popup.strips().find(|(strip, _)| rect_contains(*strip, pos))?;
+            Some((popup.level, way))
+        });
+        if std::mem::replace(&mut self.pull, pull) != pull {
             ctx.redraw();
+        }
+        let Some((popup, row)) = under.and_then(|popup| Some((popup, popup.row_at(pos)?))) else {
             return;
         };
         let panel = &self.controller.panel;

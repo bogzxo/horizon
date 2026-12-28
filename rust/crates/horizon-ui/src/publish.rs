@@ -531,14 +531,16 @@ impl PublishForm {
     }
 
     fn on_pointer(&mut self, ctx: &mut EventCtx, event: &Event, pointer: &Pointer) -> bool {
-        self.pointer = Some(pointer.position);
+        let was = self.pointer.replace(pointer.position).and_then(|at| self.part_at(at));
         let part = self.part_at(pointer.position);
         match pointer.phase {
             Phase::Move => {
                 if self.armed == Some(Part::Folder) || self.armed.is_none() && part == Some(Part::Folder) {
                     self.ask_folder(ctx, event);
                 }
-                ctx.redraw();
+                if part != was {
+                    ctx.redraw();
+                }
                 false
             }
             Phase::Down if pointer.button == MouseButton::Left => {
@@ -619,8 +621,8 @@ impl Widget for PublishForm {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.bounds = ctx.bounds;
-        if !ctx.hovered {
-            self.pointer = None;
+        if !ctx.hovered && self.pointer.take().is_some_and(|at| self.part_at(at).is_some()) {
+            ctx.redraw();
         }
         let places = self.places(ctx.bounds);
         if let Some(area) = places.area_of(Part::Folder) {
