@@ -209,13 +209,22 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     let stone = select(0.0, amount[0], first == 3u) + select(0.0, amount[1], second == 3u);
     if terrain && meadow > 0.01 {
         let place = s.position.xz + view.camera_pos.xz;
-        let patches = meadow_color(place, covers);
+        // The fourth channel of the terrain mask is density. Low grass
+        // shows more of the soil, even beyond the last clump mesh.
+        let density = clamp(s.color.a, 0.0, 1.0);
+        let patches = meadow_color(place, covers, density);
+        let stand = patch_relief(aslant(place) / vec2<f32>(4.2, 6.3)) * (1.0 - smoothstep(1.2, 4.2, covers));
         let coarse_tuft = patch_relief(place * vec2<f32>(0.72, 0.46)) * (1.0 - smoothstep(0.32, 1.1, covers));
         let fine_tuft = patch_relief(aslant(place) * 3.2) * (1.0 - smoothstep(0.07, 0.25, covers));
-        let shape = coarse_tuft + vec3<f32>(fine_tuft.x, 0.8 * fine_tuft.y - 0.6 * fine_tuft.z, 0.6 * fine_tuft.y + 0.8 * fine_tuft.z);
-        g.color *= mix(vec3<f32>(1.0), patches * (1.0 + 0.23 * shape.x), meadow);
-        normal -= vec3<f32>(shape.y, 0.0, shape.z) * (0.18 * meadow);
-        g.roughness = mix(g.roughness, max(g.roughness, 0.78), meadow);
+        let mass = 0.77 * stand + fine_tuft;
+        let shape = coarse_tuft + vec3<f32>(mass.x, 0.8 * mass.y - 0.6 * mass.z, 0.6 * mass.y + 0.8 * mass.z);
+        let gap = density * min(shape.x, 0.0);
+        let wave = carried(place, 0u, 0.33, 0.0, false).xz * (1.0 - smoothstep(2.0, 7.5, covers));
+        let slope = shape.yz * 0.24 - wave * (0.69 + 0.46 * shape.x);
+        g.color *= mix(vec3<f32>(1.0), patches * (1.0 + 0.43 * density * shape.x), meadow);
+        g.occlusion *= 1.0 + 0.29 * meadow * gap;
+        normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
+        g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
     if terrain && stone > 0.01 {
         // Tilt the beds into the hill and interrupt them with cross joints.

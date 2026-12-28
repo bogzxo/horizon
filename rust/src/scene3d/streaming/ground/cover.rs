@@ -80,8 +80,8 @@ impl Tile {
                 } else if roll < 0.035 + 0.84 * bloom {
                     let species = 0.8 * patch(18.0, 323) + 0.2 * rand(607);
                     (choose(&config.flowers, species), 0.77 + rand(608) * 0.68, 0.016, 0.75)
-                } else if roll > 0.97 - 0.24 * patch(13.0, 319) {
-                    (config.grass, 0.85 + rand(609) * 0.94, 0.014, 0.7)
+                } else if roll > 1.0 - site.understory * (0.09 + 0.58 * patch(13.0, 319)) {
+                    (config.grass, 0.75 + 0.65 * site.understory + rand(609) * 0.93, 0.014, 0.7)
                 } else {
                     continue;
                 };

@@ -61,8 +61,16 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     let coarse = Tile::shore(key, 0, &source);
     assert_eq!(tile.habitat().len(), 17 * 17);
     assert_eq!(tile.habitat(), coarse.habitat());
+    assert!(coarse.grass.is_none());
     let distant = coarse.mesh();
+    let groups = Tile::new(key, Detail::Groups, 0, &source);
+    let tufts = groups.grass.as_ref().unwrap();
+    let blades = tile.grass.as_ref().unwrap();
+    assert_eq!((tufts.size, tufts.spacing), ([17, 17], 8.0));
     for i in 0..17 * 17 {
+        let j = (i / 17 * 65 + i % 17) * 4;
+        assert_eq!(tufts.samples[i] >> 16, blades.samples[j] >> 16);
+        assert_eq!(distant.colors[i][3], (tufts.samples[i] >> 16) as u8);
         let p = distant.positions[i].xz();
         let slope = source.sample(p).slope;
         let normal = Vec3::new(-slope.x, 1.0, -slope.y).normalize();
@@ -122,6 +130,14 @@ fn light_and_materials_agree_across_fine_and_coarse_edges() {
             let p = fine.positions[index].xz();
             let start = (i / 4).min(15);
             let step = if east { 17 } else { 1 };
+            let packed = |tile: &Tile, i: usize| tile.grass.as_ref().unwrap().samples[i];
+            for shift in [16, 24] {
+                let channel = |tile: &Tile, i| ((packed(tile, i) >> shift) & 255u32) as f32;
+                let a = channel(&other, start * step);
+                let b = channel(&other, (start + 1) * step);
+                let expected = a + (b - a) * (i - start * 4) as f32 * 0.25;
+                assert!((channel(&tile, index) - expected).abs() < 1.0);
+            }
             let a = coarse.normals[start * step];
             let b = coarse.normals[(start + 1) * step];
             let expected = a.lerp(b, (i - start * 4) as f32 * 0.25).normalize();

@@ -18,7 +18,7 @@ fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
 }
 
 #[test]
-fn streamed_tufts_end_before_the_near_cells_do() {
+fn the_screen_space_tint_ends_before_the_near_cells_do() {
     let mut field = GrassField { size: [65, 65], samples: vec![0; 65 * 65].into(), ..Default::default() };
     assert_eq!(field.ground_reach(1.0), 3.0);
     let vertices = field.samples.len();
@@ -26,6 +26,62 @@ fn streamed_tufts_end_before_the_near_cells_do() {
     assert_eq!(field.ground_reach(0.0), 1.0);
     assert_eq!(field.ground_reach(1.0), 2.0);
     assert_eq!(field.ground_reach(2.0), 2.0);
+}
+
+#[test]
+fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids() {
+    let field = |size, spacing| GrassField { size: [size; 2], spacing, range: 0.0, ..Default::default() };
+    for field in [field(65, 2.0), field(17, 8.0)] {
+        let above = |height| field.tufts(Vec3::new(64.0, height, 64.0), 106.0);
+        assert_eq!(above(100.0)[0], 6 * 128 * 128);
+        assert_eq!(above(150.0), [6 * 128 * 128, 6 * 64 * 64, 0]);
+        assert_eq!(above(300.0), [0, 6 * 64 * 64, 6 * 32 * 32]);
+        assert_eq!(above(TUFT_REACH - 0.1), [0, 0, 6 * 32 * 32]);
+        assert_eq!(above(TUFT_REACH), [0; 3]);
+        let eye = Vec3::new(64.0, 12.0, 240.0);
+        assert!(field.in_view(&looking(eye, eye - Vec3::Z), SIZE));
+        assert!(!field.in_view(&looking(eye, eye + Vec3::Z), SIZE));
+    }
+}
+
+/// Past the furthest blade the raised silhouette must still change depth.
+/// Only half the field is planted. The other half remains bare.
+#[test]
+#[ignore = "needs a GPU"]
+fn clumps_follow_the_density_map_beyond_the_blades() {
+    Rig::each(module_path!(), "clumps_follow_the_density_map_beyond_the_blades", |rig| {
+        let camera = looking(Vec3::new(0.0, 68.0, 235.0), Vec3::ZERO);
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        stage.world.environment = day(45.0, 0.0);
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(180.0, 1.0, 180.0), earth(Vec3::splat(0.2)));
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        let mut samples = vec![0; 17 * 17 + 10];
+        for (i, sample) in samples[..17 * 17].iter_mut().enumerate() {
+            if i % 17 < 8 {
+                *sample = GrassField::sample(0.0, 1.0);
+            }
+        }
+        stage.world.grass.push(GrassField {
+            spacing: 8.0,
+            origin: Vec2::splat(-64.0),
+            size: [17; 2],
+            blade_height: 0.55,
+            reach: 106.0,
+            samples: samples.into(),
+            ..Default::default()
+        });
+        let shot = stage.shoot(&rig);
+        let mut raised = [0; 2];
+        for (i, (a, b)) in bare.depth.iter().zip(&shot.depth).enumerate() {
+            if b > a {
+                raised[usize::from(i % SIZE[0] as usize >= SIZE[0] as usize / 2)] += 1;
+            }
+        }
+        assert!(raised[0] > 20 && raised[1] == 0, "{}: raised pixels {raised:?}", rig.name);
+    });
 }
 
 /// Grass grows on one half of a plain and not on the other, stands still in a still view, and is gone with its field.

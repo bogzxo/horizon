@@ -35,6 +35,7 @@ struct Field {
     made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, the reach of the tint, and 1 if blades are kept
     eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective, and how much of a meadow stays behind the last blade
     patches: vec4<f32>,               // patches to a metre, 0 for none, how much shorter the grass is between them, and how much drier
+    bands: vec4<f32>,                 // metres to the last blade and to the last tuft of each scale
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> field: Field;
@@ -66,7 +67,7 @@ struct Standing { material: u32, tint: u32, gives: u32 }
 /// How many blades are kept.
 @group(0) @binding(16) var<storage, read_write> taken: atomic<u32>;
 
-/// 0 for near blades with four bends, 1 for two bends and 2 for a single triangle.
+/// 0 for four bends, 1 for two, 2 for straight blades and 3 for fans of distant grass.
 override DETAIL: u32 = 0u;
 const BUNDLE = 32u;
 /// What of the ground under grass is drawn: 0 mixes its colour in, and 1 says what it is made of, which is either the one
@@ -123,7 +124,8 @@ fn ground(place: vec2<f32>) -> Ground {
         s.x = base + dot(rise, offset);
         slope = rise / field.spacing;
     }
-    let inner = inside(place);
+    var inner = 1.0;
+    if field.patches.w == 0.0 { inner = inside(place); }
     let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     // Between a sample at the foot of a wall and one on top of it the map only knows a steep slope, and nothing grows in the air.
     return Ground(s.x, s.y * inner * grows(normal.y), s.z * mix(0.4, 1.0, inner) * tall_in(place), normal);
@@ -137,13 +139,15 @@ fn thrives(place: vec2<f32>, layer: u32) -> f32 {
 /// How tall grass is at a place because of these patches, as a share of what it grows to.
 fn tall_in(place: vec2<f32>) -> f32 {
     if field.patches.x <= 0.0 { return 1.0; }
+    if field.patches.w > 0.0 { return 1.0 - field.patches.y * (1.0 - tall_meadow(place)); }
     return 1.0 - field.patches.y * (1.0 - thrives(place, 98u));
 }
 /// How dry a meadow is at a place, from 0 to 1 and 0.5 on average. Short grass is mostly the drier one, but not everywhere.
 fn dry_in(place: vec2<f32>) -> f32 { return clamp(mix(1.0 - thrives(place, 98u), thrives(place, 99u), 0.45), 0.0, 1.0); }
 /// What the colour of a meadow is multiplied by at a place: greener than it is on average, or yellower and lighter.
 fn hue_in(place: vec2<f32>) -> vec3<f32> {
-    if field.patches.x <= 0.0 || field.patches.z <= 0.0 { return vec3<f32>(1.0); }
+    // The streamed meadow already took its hue from the material.
+    if field.patches.w > 0.0 || field.patches.x <= 0.0 || field.patches.z <= 0.0 { return vec3<f32>(1.0); }
     return mix(vec3<f32>(1.0), mix(LUSH, 2.0 - LUSH, dry_in(place)), field.patches.z);
 }
 /// The other end lies as far on the other side of 1, so a meadow with patches is as light as one without.
@@ -168,7 +172,7 @@ fn gives_color(color: vec3<f32>, kind: f32) -> f32 {
     return select(select(0.0, colorful, kind == GIVES_UNLESS_GREY), 1.0, kind == GIVES_ALWAYS);
 }
 /// `covers` is how many metres of the ground a pixel has.
-fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
+fn earth_at(place: vec3<f32>, covers: f32, density: f32) -> Earth {
     if field.earths == 0u { return Earth(vec3<f32>(0.0), 0.0, 0.0); }
     let change = drift(drift_at(place), covers);
     let last = vec2<f32>(field.size - 1u);
@@ -194,7 +198,7 @@ fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
     }
     var color = sum.rgb / max(sum.a, 1.0e-4);
     if field.patches.w > 0.0 {
-        color *= meadow_color(place.xz, covers);
+        color *= meadow_color(place.xz, covers, density);
     }
     return Earth(color, sum.a, gives);
 }
@@ -421,7 +425,7 @@ fn tip_in_wind(root: vec2<f32>, phase: u32, height: f32, before: bool) -> vec3<f
 }
 
 /// What is the same for all corners of a blade. `BLADE` stands beside the kinds of `Leaf`, and nothing grows where it is `GONE`.
-const BLADE = 3u; const GONE = 4u;
+const BLADE = 3u; const GONE = 4u; const SEED_HEAD = 5u;
 struct Grown {
     kind: u32,
     foot: vec3<f32>,                  // camera-relative
@@ -476,7 +480,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     it.cover = cover(ground_here, distance);
     let far = settled(distance);
     let steep = abs(dot(normalize(foot), ground_here.normal));
-    let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05));
+    let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05), ground_here.density);
     let colors = rained_on(hued(colors_on(earth, EVEN), root), earth.gives, foot + view.camera_pos, ground_here.normal);
     it.shade = shade_in(it.cover, steep, softened(distance));
     if is_leaf {
@@ -504,8 +508,13 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     // Clumps of a third of a metre have a height and a way to lean of their own, or a meadow looks mown.
     let clump = chances(vec3<u32>(vec2<u32>(vec2<i32>(floor(root * 3.0))), 77u));
     it.high = field.blade_height * (0.55 + 0.5 * b.x + 0.45 * clump.x) * alive * mix(0.5, 1.0, ground_here.density) * ground_here.tall;
+    if field.patches.w > 0.0 && b.z > 0.965 && ground_here.tall > 0.6 {
+        it.kind = SEED_HEAD;
+        it.high *= 1.45;
+    }
     it.turn = b.y + clump.y * 0.6;
     it.long = it.high * (0.2 + 0.6 * b.z * clump.z);
+    if it.kind == SEED_HEAD { it.long *= 0.38; }
     // Those that stay cover for the ones that have gone, and none is thinner than about a pixel.
     it.wide = max(field.blade_width * pow(clamp(share, 0.02, 1.0), -0.75), pixel_at(distance) * 0.9) * 0.5;
     // A gust goes over the meadow. Each clump sways by itself in it, and its blades a little apart.
@@ -518,6 +527,9 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
     it.low = mix(colors.low * look, colors.bare, far);
     it.light = mix(colors.high * look, colors.bare, far);
+    if it.kind == SEED_HEAD {
+        it.light = mix(vec3<f32>(0.49, 0.386, 0.122) * look, it.light, smoothstep(6.0, 28.0, distance));
+    }
     return it;
 }
 
@@ -588,13 +600,74 @@ const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0
 /// Of a blade: how many times it bends, and how many corners it has.
 fn bends_of() -> u32 { return select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u); }
 
+// Two diverging fans stand for a clump. At each step they cover a wider
+// patch. Their roots stay on the terrain triangle as the camera moves.
+fn tuft_corner(vertex: u32, tier: u32) -> Blade {
+    let spacing = f32(1u << tier);
+    let width = max(1u, u32(ceil(f32(field.size.x - 1u) * field.spacing / spacing)));
+    let index = vertex / 6u;
+    let cell = vec2<u32>(index % width, index / width);
+    let seed = vec2<u32>(vec2<i32>(floor(field.origin / spacing))) + cell;
+    let a = chances(vec3<u32>(seed, 132u + tier));
+    let root = field.origin + spacing * (vec2<f32>(cell) + 0.04 + 0.92 * a.xy);
+    let start = field.bands[tier];
+    let end = field.bands[tier + 1u];
+    let delta = root - view.camera_pos.xz + field.eye.xz;
+    if dot(delta, delta) >= end * end { return NOWHERE; }
+    let here = ground(root);
+    if a.z >= here.density * min(field.amount, 1.0) { return NOWHERE; }
+    let foot = vec3<f32>(root.x, here.height, root.y) - view.camera_pos;
+    let distance = away_from(foot);
+    // The same fade on adjacent scales keeps the mean area covered.
+    let fade = smoothstep(0.75 * start, start, distance) - smoothstep(0.75 * end, end, distance);
+    if fade <= 0.0 { return NOWHERE; }
+    let side = select(-1.0, 1.0, vertex % 6u >= 3u);
+    let b = chances(vec3<u32>(seed, 197u + tier));
+    let tip = vertex % 3u == 2u;
+    let t = select(0.0, 1.0, tip);
+    let edge = select(-1.0, 1.0, vertex % 3u == 1u);
+    let angle = 6.2831853 * b.x + side * 0.47;
+    let across = vec2<f32>(cos(angle), sin(angle));
+    let bend = vec2<f32>(-across.y, across.x);
+    let growth = sqrt(fade);
+    // The product of width and height scales with spacing squared.
+    // Most of the extra area goes to width, keeping the silhouettes low.
+    let taller = sqrt(spacing);
+    let spread = spacing * taller * growth * (0.82 + 0.36 * b.z);
+    let height = field.blade_height * here.tall * growth * taller * (1.01 + 0.48 * b.y + side * 0.13);
+    let base = across * (0.19 * edge + 0.068 * side);
+    let lean = across * (0.23 * side) + bend * (0.34 * b.y - 0.17);
+    let offset = mix(base, lean / taller, t) * spread;
+    let rise = -dot(here.normal.xz, offset) / max(here.normal.y, 0.5);
+    var wind = vec3<f32>(0.0);
+    var motion = vec3<f32>(0.0);
+    if tip {
+        let phase = u32(64.0 * b.x);
+        wind = tip_in_wind(root, phase, height, false);
+        motion = tip_in_wind(root, phase, height, true) - wind;
+    }
+    let position = foot + vec3<f32>(offset.x, rise + mix(-0.06 * height, height, t), offset.y) + wind;
+    let normal = normalize(here.normal + vec3<f32>(bend.x, 0.0, bend.y) * (0.29 * side) + 0.42 * wind);
+    var mean = mix(field.root, field.tip.rgb, 0.6);
+    if field.earths > 0u && earth_colors[0].a >= 0.0 { mean = earth_colors[0].rgb; }
+    let tint = mean * meadow_color(root, pixel_at(distance), here.density);
+    let colors = rained_on(Colors(tint, tint, tint), 1.0, foot + view.camera_pos, here.normal);
+    // Two dark corners at the roots and one light tip average to the
+    // same linear colour as the ground at this place.
+    let color = colors.bare * (0.81 + 0.38 * b.z);
+    return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 0.93, 0.0, motion,
+        0.71 * color, 1.58 * color, vec4<f32>(1.0, 0.0, 1.0, 0.0));
+}
+
 /// A corner of a blade that is worked out for it alone.
 @vertex
 fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
+    if DETAIL == 3u { return tuft_corner(vertex, instance); }
     let corners = bends_of() * 2u + 3u;
     // Where blades are kept these are the bundles for which there was no room.
     let is_left = field.made.w > 0.0;
-    let at = select(field.rooms[DETAIL] + instance, field.rooms[DETAIL + 1u] - 1u - instance, is_left);
+    let detail = min(DETAIL, 2u);
+    let at = select(field.rooms[detail] + instance, field.rooms[detail + 1u] - 1u - instance, is_left);
     var it = blade_of(bundles[at], vertex / corners);
     if it.kind == GONE { return NOWHERE; }
     // A bundle may find room in one frame and none in the next, and nobody may see that.
@@ -626,14 +699,18 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let eye = normalize(it.foot);
     let far = settled(distance);
     let soft = softened(distance);
-    if it.kind != BLADE { return corner_of_leaf(it, t, edge, facing, side, distance, eye, far, soft); }
+    if it.kind < BLADE { return corner_of_leaf(it, t, edge, facing, side, distance, eye, far, soft); }
 
     // A quadratic curve from the root over a knee to the tip.
     let knee = vec3<f32>(0.0, it.high * 0.75, 0.0) + facing * it.long * 0.15;
     let tip = vec3<f32>(0.0, it.high - it.long * 0.25, 0.0) + facing * it.long + it.blown;
     let curve = knee * 2.0 * t * (1.0 - t) + tip * t * t;
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
-    let wide = it.wide * (1.0 - 0.6 * t * t);
+    var wide = it.wide * (1.0 - 0.6 * t * t);
+    if it.kind == SEED_HEAD {
+        // A thin stalk with a spindle of pale seeds at its last bend.
+        wide = it.wide * mix(0.32, 1.28, smoothstep(0.58, 0.8, t));
+    }
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
     let thin = abs(dot(normalize(cross(side, vec3<f32>(0.0, 1.0, 0.0))), eye));
     let across = normalize(side + normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + 1.0e-5) * sign(dot(side, cross(vec3<f32>(0.0, 1.0, 0.0), eye)) + 1.0e-5) * 0.7 * (1.0 - thin));
@@ -774,7 +851,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
         }
     }
     let steep = abs(dot(normalize(p), here.normal));
-    let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
+    let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05), here.density);
     // Where the blades end, the ground keeps their colour for a while, or a slope behind a green meadow would be brown. That is
     // so for ground that gives them its colour too: only its mean is in them, and its picture would show where they end.
     // Extend the low tufts through the end of the streamed blade range.
@@ -806,7 +883,10 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
     let colors = rained_on(hued(colors_on(earth, 1.0 / DRY), place), earth.gives, p + view.camera_pos, here.normal);
     var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
-    if meadow > 0.0 && gone > 0.0 { color *= mix(vec3<f32>(1.0), deep(here) * (0.88 + 0.24 * tufts(place, pixel / sqrt(max(steep, 0.05)))), meadow * gone); }
+    if meadow > 0.0 && gone > 0.0 {
+        let depth = select(deep(here), vec3<f32>(1.0), field.patches.w > 0.0);
+        color *= mix(vec3<f32>(1.0), depth * (0.88 + 0.24 * tufts(place, pixel / sqrt(max(steep, 0.05)))), meadow * gone);
+    }
     let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);
     if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light, distance)); }
     return Lies(mixed_in, vec4<f32>(0.0));

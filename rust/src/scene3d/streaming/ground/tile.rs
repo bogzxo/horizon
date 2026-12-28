@@ -49,7 +49,10 @@ fn material(p: Vec2, site: Site, seed: u32) -> [u8; 4] {
     let damp = smooth(0.39, 0.92, site.wetness) * (0.16 + 0.41 * stone);
     let soil = (1.0 - rock) * shore.max(damp.max(0.9 * worn));
     let litter = (1.0 - rock - soil) * smooth(0.12, 0.84, site.trees) * (0.73 + 0.27 * noise(p, 8.5, seed ^ 0x2023));
-    [(255.0 * litter) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, 255]
+    // RGB blends the four materials. Alpha carries the very same density
+    // that the blades and tuft meshes read, beyond the last tuft.
+    let density = smooth(0.02, 0.63, site.understory) * (1.0 - rock) * (1.0 - litter) * (1.0 - smooth(0.28, 0.8, soil));
+    [(255.0 * litter) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
 }
 
 fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
@@ -74,7 +77,7 @@ impl Tile {
         let mut paint = Vec::with_capacity(n * n);
         let mut habitat = Vec::with_capacity(17 * 17);
         let stride = (n - 1) / 16;
-        let mut grass = (detail == Detail::Trees).then(|| {
+        let mut grass = (detail != Detail::Canopy).then(|| {
             let low = part.numbers().iter().copied().fold(f32::INFINITY, f32::min);
             let high = part.numbers().iter().copied().fold(f32::NEG_INFINITY, f32::max);
             GrassField {
@@ -84,13 +87,13 @@ impl Tile {
                 low,
                 range: (high - low).max(0.01),
                 blades: 225.0,
-                blade_height: 0.42,
+                blade_height: 0.55,
                 blade_width: 0.014,
                 leaves: 0.25,
                 full: 7.0,
                 reach: 106.0,
                 patch_size: 8.0,
-                patch_height: 0.66,
+                patch_height: 0.58,
                 patch_color: 0.74,
                 own: [0.58, 0.22],
                 root: [0.012, 0.026, 0.004],
@@ -113,16 +116,11 @@ impl Tile {
                 let color = material(p, site, world.seed);
                 paint.push(color);
                 if let Some(field) = &grass {
-                    let meadow = 1.0 - f32::from(color[0]) / 255.0;
-                    let soil = f32::from(color[1]) / 255.0;
-                    let thin = smooth(0.28, 0.8, soil);
-                    let growth = smooth(0.1, 2.7, site.bank) * (1.0 - f32::from(color[2]) / 255.0) * meadow * meadow * (1.0 - thin);
+                    let growth = f32::from(color[3]) / 255.0;
                     let height = (part.at(z, x) - field.low) / field.range;
                     let i = z * n + x;
-                    samples[i] = GrassField::shorter(
-                        GrassField::sample(height, growth),
-                        0.45 * (1.0 - meadow) + 0.28 * (1.0 - site.wetness) + 0.5 * thin,
-                    );
+                    let cut = 0.35 * (1.0 - site.understory) + 0.43 * (1.0 - growth);
+                    samples[i] = GrassField::shorter(GrassField::sample(height, growth), cut);
                     if x + 1 < n && z + 1 < n && part.is_rising(z, x) {
                         samples[n * n + i / 32] |= 1 << (i % 32);
                     }
@@ -146,8 +144,11 @@ impl Tile {
                     let b = normals[bz * n + bx];
                     normals[z * n + x] = a.lerp(b, t).normalize();
                     let (a, b) = (paint[az * n + ax], paint[bz * n + bx]);
-                    paint[z * n + x] =
-                        std::array::from_fn(|i| ((a[i] as usize * (stride - offset) + b[i] as usize * offset) / stride) as u8);
+                    let blend = |a: u8, b: u8| ((a as usize * (stride - offset) + b as usize * offset) / stride) as u8;
+                    let i = z * n + x;
+                    paint[i] = std::array::from_fn(|k| blend(a[k], b[k]));
+                    let cut = blend((samples[az * n + ax] >> 24) as u8, (samples[bz * n + bx] >> 24) as u8);
+                    samples[i] = (samples[i] & 0xffff) | u32::from(paint[i][3]) << 16 | u32::from(cut) << 24;
                 }
             }
             field.samples = samples.into();
