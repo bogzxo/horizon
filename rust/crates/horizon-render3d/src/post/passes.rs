@@ -16,7 +16,7 @@ use crate::sky::{filtering, texture_smooth};
 const STATE: &str = include_str!("state.wgsl");
 const DITHER: &str = include_str!("dither.wgsl");
 /// Which pixels the exposure looks at.
-const ALL_COUNT: &str = "fn counts(pixel: vec2<u32>) -> bool { return true; }\n";
+const ALL_COUNT: &str = "@group(0) @binding(4) var depth: texture_depth_2d;\nfn counts(pixel: vec2<u32>) -> bool { return true; }\n";
 const LIT_COUNT: &str = "fn counts(pixel: vec2<u32>) -> bool { return !is_shown(pixel); }\n";
 const IS_SHOWN: &str = include_str!("is_shown.wgsl");
 const LOOK_STEPS: &str = include_str!("look_steps.wgsl");
@@ -157,7 +157,7 @@ pub const PASSES: &[PassDesc] = &[
         "cs_exposure",
         4,
         &[COMMON, STATE, ALL_COUNT, EXPOSURE],
-        &[&[uniform::<PostInputs>(0, C), storage_mut(1, C), texture_load(2, C)]],
+        &[&[uniform::<PostInputs>(0, C), storage_mut(1, C), texture_load(2, C), texture_depth(4, C)]],
     ),
     compute("cs_exposure_adapt", 4, &[COMMON, STATE, ALL_COUNT, EXPOSURE], &[&[uniform::<PostInputs>(0, C), storage_mut(1, C)]]),
     PassDesc {
@@ -375,4 +375,5 @@ pub(super) struct Counted {
     pub measured: f32,
     pub ground_gain: f32,
     pub bins: [u32; 64],
+    pub sky: u32,
 }

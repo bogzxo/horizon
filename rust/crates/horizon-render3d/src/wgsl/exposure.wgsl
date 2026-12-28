@@ -5,6 +5,7 @@
 struct Counted {
     now: Adapted,
     bins: array<atomic<u32>, 64>,
+    sky: atomic<u32>,
 }
 @group(0) @binding(0) var<uniform> inputs: PostInputs;
 @group(0) @binding(1) var<storage, read_write> counted: Counted;
@@ -29,6 +30,7 @@ const TRIAL_DAYLIGHT_LAND = 1.0;
 const DIM = 2.0;
 const KEPT_DARK = 0.33;
 
+var<workgroup> local_sky: atomic<u32>;
 var<workgroup> local_bins: array<atomic<u32>, 64>;
 
 @compute @workgroup_size(8, 8)
@@ -38,6 +40,11 @@ fn cs_exposure(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invo
         let light = luminance(textureLoad(color, pixel, 0).rgb);
         // Black says nothing about how bright the light is.
         if light > exp2(LOWEST) {
+            // Bright foliage and sunlit rocks have depth. Only gaps to
+            // the sky can call for extra exposure on the ground.
+            if inputs.automatic == 2u && textureLoad(depth, pixel, 0) == 0.0 {
+                atomicAdd(&local_sky, u32(PARTS));
+            }
             let at = clamp((log2(light) - LOWEST) / A_BIN, 0.0, f32(BINS - 1u));
             let bin = min(u32(at), BINS - 2u);
             let upper = u32((at - f32(bin)) * PARTS + 0.5);
@@ -46,12 +53,14 @@ fn cs_exposure(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invo
         }
     }
     workgroupBarrier();
+    if index == 0u && atomicLoad(&local_sky) != 0u { atomicAdd(&counted.sky, atomicLoad(&local_sky)); }
     let found = atomicLoad(&local_bins[index]);
     if found > 0u { atomicAdd(&counted.bins[index], found); }
 }
 
 @compute @workgroup_size(1)
 fn cs_exposure_adapt() {
+    let sky = f32(atomicExchange(&counted.sky, 0u));
     var bins: array<f32, 64>;
     var total = 0.0;
     for (var i = 0u; i < BINS; i++) {
@@ -116,7 +125,9 @@ fn cs_exposure_adapt() {
                 bright += bins[i] * saturate(LOWEST + f32(i) * A_BIN - right);
             }
             let contrast = right - middle / (0.20 * total);
-            let stops = smoothstep(0.11, 0.20, bright / total) * smoothstep(1.4, 2.2, contrast);
+            // Ignore pinholes. A broad sky leaves the landscape response intact.
+            let opening = saturate((sky / total - 0.02) / 0.14);
+            let stops = opening * smoothstep(0.11, 0.20, bright / total) * smoothstep(1.4, 2.2, contrast);
             let wanted_gain = exp2(stops * TRIAL_DAYLIGHT_LAND);
             gain = wanted_gain;
             if !fresh {
