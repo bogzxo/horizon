@@ -17,8 +17,10 @@ mod cells;
 mod lines;
 pub use cards::{Card, CardFace, CardGrid, CardLayout, Poster, cover, paint_cover};
 pub use cells::CellEdit;
+pub(crate) use lines::Carried;
 pub use lines::{
-    LineList, LineNumber, LinePart, LineSign, LineSource, LineTool, LineValue, ListLine, Taken,
+    BelowText, Landing, Lead, LineBelow, LineGraph, LineInk, LineList, LineNumber, LinePart,
+    LineSign, LineSource, LineTool, LineValue, ListLine, Taken, lane_ink,
 };
 use cells::Cells;
 

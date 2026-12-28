@@ -9,12 +9,14 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use super::parts::{Hosted, Kind, Part, Parts};
+use super::carry::Carry;
+use super::parts::{Ground, Hosted, Kind, Part, Parts};
 use super::places::Place;
 use super::{Ask, Said, Spot, ViewModel};
 use crate::accessibility::AccessNode;
-use crate::lists::LineList;
+use crate::lists::{LineList, Taken};
 use crate::menus::{InnerMenu, MenuAnswer};
+use crate::notices::Pressed;
 use crate::theme::Theme;
 use crate::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
@@ -26,20 +28,27 @@ const LEAST: Vec2 = Vec2::new(220.0, 160.0);
 /// A [`ViewModel`] as a widget. Whatever the model can do can be done with the view, which shows what came of it with its next
 /// update.
 pub struct View<M: ViewModel> {
-    model: M,
+    pub(super) model: M,
     pub(super) parts: Vec<Part>,
     pub(super) laid: RefCell<Option<(Rect, Rc<Vec<Place>>)>>,
     pub(super) code: Font,
     pub(super) pointer: Option<Vec2>,
     theme: Option<Theme>,
+    scale: Option<(f32, f32)>,
     goes_round: bool,
-    pub(super) has_ground: bool,
+    pub(super) ground: Ground,
     has_keyboard: Option<Spot>,
+    /// The one that was told so.
+    told: Option<Spot>,
     /// The field that had the keyboard last, where the arrow up leads from a list.
     last_field: Option<Spot>,
     /// What was pressed and has the pointer until it is let go.
-    held: Option<Spot>,
+    pub(super) held: Option<Spot>,
     menu: Option<InnerMenu<M::Pick>>,
+    /// The part that the menu is about.
+    pub(super) menu_of: Option<&'static str>,
+    /// The line that goes with the pointer.
+    pub(super) carry: Option<Carry>,
     /// The button whose menu the model wants.
     wants_menu: Option<(&'static str, usize)>,
     /// The model may be another one than the parts show.
@@ -84,12 +93,16 @@ impl<M: ViewModel> View<M> {
             code: Font::mono(),
             pointer: None,
             theme: None,
+            scale: None,
             goes_round: false,
-            has_ground: true,
+            ground: Ground::Panel,
             has_keyboard: None,
+            told: None,
             last_field: None,
             held: None,
             menu: None,
+            menu_of: None,
+            carry: None,
             wants_menu: None,
             is_stale: true,
             is_active: false,
@@ -103,11 +116,16 @@ impl<M: ViewModel> View<M> {
         self.code = font.clone();
         for part in &mut self.parts {
             for hosted in &mut part.hosted {
-                if let Hosted::List(list) = hosted {
-                    list.set_code_font(font.clone());
+                match (hosted, &part.kind) {
+                    (Hosted::List(list), _) => list.set_code_font(font.clone()),
+                    (Hosted::Area(area, _), Kind::Area { is_code: true, .. }) => {
+                        area.set_font(font.clone());
+                    }
+                    _ => {}
                 }
             }
         }
+        self.laid.take();
     }
 
     /// A list by its name, for what the model doesn't know, such as where a line is.
@@ -119,11 +137,32 @@ impl<M: ViewModel> View<M> {
         })
     }
 
+    /// A notice by its name, for a test or for who describes the view.
+    pub fn notice(&self, name: &'static str) -> Option<&crate::notices::NoticeCard> {
+        match self.hosted(Spot::Notice(name))? {
+            Hosted::Notice(card) => Some(&**card),
+            _ => None,
+        }
+    }
+
+    /// What a row says, by its name.
+    pub fn row(&self, name: &'static str) -> Option<&crate::controls::RowFace> {
+        match self.hosted(Spot::Row(name))? {
+            Hosted::Row(row) => Some(row.face()),
+            _ => None,
+        }
+    }
+
     /// The words of a part, for a test or for who describes the view.
     pub fn says(&self, name: &str) -> &str {
         let part = self.parts.iter().find(|part| part.name == name);
         match part.map(|part| &part.kind) {
-            Some(Kind::Words(said, _) | Kind::Card(said) | Kind::Head(said)) => said,
+            Some(
+                Kind::Words(said, _)
+                | Kind::Message(said, _)
+                | Kind::Card(said)
+                | Kind::Head(said, _),
+            ) => said,
             _ => "",
         }
     }
@@ -171,18 +210,52 @@ impl<M: ViewModel> View<M> {
     }
 
     fn build(&mut self) {
+        let asked = self.asked();
         let mut parts = Parts {
             old: std::mem::take(&mut self.parts),
             new: Vec::new(),
             theme: self.theme.as_ref(),
+            scale: self.scale,
             code: &self.code,
             goes_round: false,
-            has_ground: true,
+            ground: Ground::Panel,
         };
         self.model.build(&mut parts);
-        let (new, goes_round, has_ground) = (parts.new, parts.goes_round, parts.has_ground);
-        (self.parts, self.goes_round, self.has_ground) = (new, goes_round, has_ground);
+        let (new, goes_round, ground) = (parts.new, parts.goes_round, parts.ground);
+        (self.parts, self.goes_round, self.ground) = (new, goes_round, ground);
         self.laid.take();
+        let asks = self.asked();
+        if let Some((spot, _)) = asks.filter(|_| asks != asked) {
+            self.reach(spot);
+        } else if matches!(self.has_keyboard, Some(Spot::Notice(_)))
+            && self.spot() != self.has_keyboard
+        {
+            // It was answered, and what it was about is mostly in the list.
+            self.has_keyboard = self
+                .stops()
+                .into_iter()
+                .find(|spot| matches!(spot, Spot::List(_)));
+        }
+        for part in &mut self.parts {
+            let name = part.name;
+            for hosted in &mut part.hosted {
+                if let Hosted::Area(area, known) = hosted
+                    && area.caret_line() != *known
+                {
+                    *known = area.caret_line();
+                    self.model.caret_went(name, *known);
+                    self.is_stale = true;
+                }
+            }
+        }
+    }
+
+    /// The notice that has to be answered before anything else, and which one it is.
+    fn asked(&self) -> Option<(Spot, u64)> {
+        self.parts.iter().find_map(|part| match part.kind {
+            Kind::Notice { serial, asks: true } => Some((Spot::Notice(part.name), serial)),
+            _ => None,
+        })
     }
 
     fn answer(&mut self, ask: Ask) {
@@ -197,6 +270,11 @@ impl<M: ViewModel> View<M> {
             Ask::Reveal(name) => {
                 if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
                     list.reveal();
+                }
+            }
+            Ask::RevealAround(name) => {
+                if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
+                    list.reveal_around();
                 }
             }
             Ask::Top(name) => {
@@ -223,6 +301,7 @@ impl<M: ViewModel> View<M> {
         corner: Vec2,
     ) {
         self.menu = InnerMenu::open_at(self.model.menu(name, at), corner);
+        self.menu_of = self.menu.is_some().then_some(name);
         ctx.redraw();
     }
 
@@ -231,11 +310,21 @@ impl<M: ViewModel> View<M> {
         if self.settle() {
             ctx.redraw();
         }
-        if let Some((name, at)) = self.wants_menu.take()
-            && let Some(button) = self.button_place(ctx.bounds, name, at)
-        {
-            self.open_menu(ctx, name, Some(at), Vec2::new(button.x, button.bottom()));
+        if let Some((name, at)) = self.wants_menu.take() {
+            let button = self.button_place(ctx.bounds, name, at);
+            let button = button.map(|button| Vec2::new(button.x, button.bottom()));
+            if let Some(corner) = button.or_else(|| self.below_line(ctx.bounds, name, at)) {
+                self.open_menu(ctx, name, Some(at), corner);
+            }
         }
+    }
+
+    /// Where the menu of a line opens, if the line can be seen.
+    fn below_line(&self, bounds: Rect, name: &'static str, at: usize) -> Option<Vec2> {
+        let area = self.place_of(bounds, Spot::List(name))?;
+        let line = self.list(name)?.place(area, at);
+        let corner = Vec2::new(line.x + line.width * 0.3, line.bottom());
+        area.contains(line.center()).then_some(corner)
     }
 
     /// Gives an open menu an event. False when the view goes on with it.
@@ -247,7 +336,7 @@ impl<M: ViewModel> View<M> {
         if matches!(answer, MenuAnswer::Open) {
             return true;
         }
-        self.menu = None;
+        (self.menu, self.menu_of) = (None, None);
         ctx.redraw();
         match answer {
             MenuAnswer::Picked(pick) => {
@@ -262,7 +351,7 @@ impl<M: ViewModel> View<M> {
 
     // --- Who has the keyboard ---
 
-    fn hosted_mut(&mut self, spot: Spot) -> Option<&mut Hosted> {
+    pub(super) fn hosted_mut(&mut self, spot: Spot) -> Option<&mut Hosted> {
         self.parts.iter_mut().find_map(|part| {
             let name = part.name;
             part.hosted
@@ -282,25 +371,26 @@ impl<M: ViewModel> View<M> {
     /// Everything that can have the keyboard, in the order of Tab.
     fn stops(&self) -> Vec<Spot> {
         let all = self.parts.iter().flat_map(|part| {
-            let can = part
-                .hosted
-                .iter()
-                .filter(|hosted| hosted.widget().focusable());
+            let can = part.hosted.iter().filter(|hosted| match hosted {
+                Hosted::List(list) => list.count() > 0,
+                hosted => hosted.widget().focusable(),
+            });
             can.map(|hosted| hosted.spot(part.name))
         });
         let mut all: Vec<Spot> = all.collect();
         if self.goes_round {
             // The buttons come last, as there is a key for each of those beside a field.
             all.sort_by_key(|spot| match spot {
-                Spot::Field(_) => 0,
-                Spot::List(_) | Spot::Own(_) => 1,
-                Spot::Bar(_) => 2,
+                Spot::Field(_) | Spot::Area(_) => 0,
+                Spot::Row(_) | Spot::List(_) | Spot::Own(_) => 1,
+                Spot::Bar(_) | Spot::Notice(_) => 2,
             });
         }
         all
     }
 
-    /// What has the keyboard while the view has it: what had it last, else the first field, else a list.
+    /// What has the keyboard while the view has it: what had it last, else the first text to type in, a
+    /// list, or a notice.
     pub fn spot(&self) -> Option<Spot> {
         if let Some(spot) = self
             .has_keyboard
@@ -309,12 +399,14 @@ impl<M: ViewModel> View<M> {
             return Some(spot);
         }
         let stops = self.stops();
-        let is_field = |spot: &&Spot| matches!(spot, Spot::Field(_));
+        let is_typed = |spot: &&Spot| matches!(spot, Spot::Field(_) | Spot::Area(_));
         let is_list = |spot: &&Spot| matches!(spot, Spot::List(_));
+        let is_notice = |spot: &&Spot| matches!(spot, Spot::Notice(_));
         let first = stops
             .iter()
-            .find(is_field)
+            .find(is_typed)
             .or_else(|| stops.iter().find(is_list));
+        let first = first.or_else(|| stops.iter().find(is_notice));
         first.or(stops.first()).copied()
     }
 
@@ -356,7 +448,7 @@ impl<M: ViewModel> View<M> {
     // --- What happens ---
 
     /// The widget at a place, and where it is.
-    fn under(&self, bounds: Rect, point: Vec2) -> Option<(Spot, Rect)> {
+    pub(super) fn under(&self, bounds: Rect, point: Vec2) -> Option<(Spot, Rect)> {
         let places = self.places(bounds);
         self.parts
             .iter()
@@ -393,32 +485,83 @@ impl<M: ViewModel> View<M> {
                 } else {
                     Font::ui()
                 };
-                let before = match hosted {
-                    Hosted::List(list) => list.chosen(),
-                    _ => None,
+                let (before, was_writing) = match hosted {
+                    Hosted::List(list) => (list.chosen(), list.is_editing()),
+                    _ => (None, false),
                 };
                 each(hosted.widget_mut(), &mut child);
                 let actions = child.take_actions();
                 is_taken |= ctx.absorb(child);
+                // Who chooses more lines goes on with those that are chosen.
+                let is_more = |list: &LineList| {
+                    let is_taken = |action: &Action| matches!(action, Action::Selected(_));
+                    matches!(list.taken(), Taken::Also | Taken::UpTo) && actions.iter().any(is_taken)
+                };
                 if let Hosted::List(list) = hosted
                     && list.chosen() != before
+                    && !is_more(list)
                 {
                     heard.push((part.name, Said::Chose(list.chosen())));
                 }
+                let is_written = actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Submitted(_)));
                 heard.extend(
                     actions
                         .into_iter()
                         .filter_map(|action| Some((part.name, said(hosted, action)?))),
                 );
+                if let Hosted::List(list) = hosted
+                    && was_writing
+                    && !is_written
+                    && !list.is_editing()
+                {
+                    heard.push((part.name, Said::GaveUp));
+                }
             }
         }
         for (part, said) in heard {
-            self.hear(ctx, part, said);
+            // Who types over another line already has given up nothing that the model has to know.
+            if said != Said::GaveUp || !self.model.asks().writes_in(part) {
+                self.hear(ctx, part, said);
+            }
         }
+        // The caret may be in another line, or a card higher with the keyboard.
+        self.is_stale |=
+            self.parts
+                .iter()
+                .flat_map(|part| &part.hosted)
+                .any(|hosted| match hosted {
+                    Hosted::Area(area, known) => area.caret_line() != *known,
+                    _ => false,
+                });
         is_taken
     }
 
-    fn hear(&mut self, ctx: &mut EventCtx, part: &'static str, said: Said) {
+    /// Tells the part that had the keyboard and the one that has it now, which end what is only half typed.
+    fn tell(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let now = self.spot();
+        if self.told == now {
+            return;
+        }
+        let before = std::mem::replace(&mut self.told, now);
+        if !ctx.focused {
+            return;
+        }
+        for (spot, has_it) in [(before, false), (now, true)] {
+            let told = Event {
+                event: InputEvent::Focus(has_it),
+                ..event.clone()
+            };
+            self.run(
+                ctx,
+                |other, _| Some(other) == spot,
+                |widget, child| widget.event(child, &told),
+            );
+        }
+    }
+
+    pub(super) fn hear(&mut self, ctx: &mut EventCtx, part: &'static str, said: Said) {
         self.is_stale = true;
         if matches!(said, Said::Entered | Said::Took(..) | Said::Pressed(_)) {
             // What is in the fields counts now, so the arrow keys begin with the newest one again.
@@ -462,6 +605,30 @@ impl<M: ViewModel> View<M> {
         true
     }
 
+    /// Up at the beginning of a text of several lines, or Down at its end.
+    fn leave_area(&mut self, ctx: &mut EventCtx, spot: Spot, key: Key, event: &Event) -> bool {
+        let kind = self
+            .parts
+            .iter()
+            .find(|part| spot == Spot::Area(part.name))
+            .map(|part| &part.kind);
+        let recalls = matches!(kind, Some(Kind::Area { recalls: true, .. }));
+        let (Spot::Area(name), Some(Hosted::Area(area, _))) = (spot, self.hosted(spot)) else {
+            return false;
+        };
+        if !recalls || !area.leaves_with(key, event.modifiers) {
+            return false;
+        }
+        let is_up = key == Key::Up;
+        self.hear(ctx, name, Said::Left { is_up });
+        self.settle();
+        if let Some(Hosted::Area(area, _)) = self.hosted_mut(spot).filter(|_| is_up) {
+            area.go_to_start();
+            self.is_stale = true;
+        }
+        true
+    }
+
     /// The keys that lead from one part to another.
     fn goes_with(&mut self, ctx: &mut EventCtx, spot: Spot, key: Key, event: &Event) -> bool {
         let mods = event.modifiers;
@@ -471,6 +638,9 @@ impl<M: ViewModel> View<M> {
                     return false;
                 };
                 self.go(next, mods.shift);
+            }
+            Key::Up | Key::Down if matches!(spot, Spot::Area(_)) => {
+                return self.leave_area(ctx, spot, key, event);
             }
             Key::Up | Key::Down if matches!(spot, Spot::Field(_)) => {
                 if self.recall(ctx, spot, key == Key::Up) {
@@ -499,7 +669,7 @@ impl<M: ViewModel> View<M> {
                 let Spot::List(name) = spot else { return false };
                 let is_first = self
                     .list(name)
-                    .is_some_and(|list| list.chosen().unwrap_or(0) == 0);
+                    .is_some_and(|list| !list.is_below() && list.chosen().unwrap_or(0) == 0);
                 let Some(field) = self.last_field.or_else(|| {
                     let is_field = |spot: &&Spot| matches!(spot, Spot::Field(_));
                     self.stops().iter().find(is_field).copied()
@@ -514,16 +684,11 @@ impl<M: ViewModel> View<M> {
             Key::Menu | Key::F10 => {
                 // The menu of a line opens at the line.
                 let Spot::List(name) = spot else { return false };
-                let area = self.place_of(ctx.bounds, spot);
-                let line = self.list(name).zip(area).and_then(|(list, area)| {
-                    let at = list.chosen()?;
-                    let line = list.place(area, at);
-                    area.contains(line.center()).then_some((at, line))
-                });
-                let Some((at, line)) = line.filter(|_| key == Key::Menu || mods.shift) else {
+                let chosen = self.list(name).and_then(LineList::chosen);
+                let line = chosen.and_then(|at| Some((at, self.below_line(ctx.bounds, name, at)?)));
+                let Some((at, corner)) = line.filter(|_| key == Key::Menu || mods.shift) else {
                     return false;
                 };
-                let corner = Vec2::new(line.x + line.width * 0.3, line.bottom());
                 self.open_menu(ctx, name, Some(at), corner);
             }
             _ => return false,
@@ -532,6 +697,15 @@ impl<M: ViewModel> View<M> {
     }
 
     fn press_key(&mut self, ctx: &mut EventCtx, key: Key, event: &Event) {
+        if let Some((asked, _)) = self.asked() {
+            self.reach(asked);
+            self.run(
+                ctx,
+                |spot, _| spot == asked,
+                |widget, child| widget.event(child, event),
+            );
+            return;
+        }
         let Some(spot) = self.spot() else { return };
         let is_writing = match self.hosted(spot) {
             Some(Hosted::List(list)) => list.is_editing(),
@@ -580,11 +754,15 @@ impl<M: ViewModel> View<M> {
         let under = self.under(ctx.bounds, point);
         let hosted = under.and_then(|(spot, area)| Some((spot, area, self.hosted(spot)?)));
         let at = match hosted {
-            Some((_, area, Hosted::List(list))) => list.at(area, point),
+            Some((_, area, Hosted::List(list))) => list.owner_at(area, point),
             Some((_, area, Hosted::Bar(bar))) => bar.tool_at(area, &Font::ui(), point),
+            // The model may have a menu for a widget of its own, such as for what it shows instead of a list.
+            Some((Spot::Own(name), _, _)) if !self.model.menu(name, None).is_empty() => None,
             // These have a menu of their own, see `context_menu_at`.
-            Some((spot, _, Hosted::Field(..) | Hosted::Own(_))) => return self.reach(spot),
-            None => None,
+            Some((spot, _, Hosted::Field(..) | Hosted::Area(..) | Hosted::Own(_))) => {
+                return self.reach(spot);
+            }
+            Some((_, _, Hosted::Row(_) | Hosted::Notice(_))) | None => None,
         };
         let places = self.places(ctx.bounds);
         let part = self
@@ -600,8 +778,9 @@ impl<M: ViewModel> View<M> {
         if let Some((spot @ Spot::List(_), _)) = under {
             self.reach(spot);
             if let Some(Hosted::List(list)) = self.hosted_mut(spot)
-                && at.is_some()
+                && let Some(line) = at
                 && list.chosen() != at
+                && !list.line(line).is_selected
             {
                 list.mark(at);
                 self.hear(ctx, name, Said::Chose(at));
@@ -612,6 +791,13 @@ impl<M: ViewModel> View<M> {
     }
 
     fn press(&mut self, ctx: &mut EventCtx, point: Vec2, button: MouseButton, event: &Event) {
+        if let Some((asked @ Spot::Notice(name), _)) = self.asked()
+            && self.under(ctx.bounds, point).map(|(spot, _)| spot) != Some(asked)
+        {
+            // Whoever goes on with something else doesn't want it.
+            self.hear(ctx, name, Said::Answered(Pressed::Closed));
+            self.settle();
+        }
         if button == MouseButton::Right {
             self.ask_for_menu(ctx, point);
         }
@@ -629,6 +815,7 @@ impl<M: ViewModel> View<M> {
                 ctx.redraw();
             }
         }
+        let from = self.could_carry(ctx.bounds, point, button, event);
         if let Some((spot, _)) = under {
             self.run(
                 ctx,
@@ -636,6 +823,7 @@ impl<M: ViewModel> View<M> {
                 |widget, child| widget.event(child, event),
             );
         }
+        self.hold(ctx, from);
     }
 }
 
@@ -643,13 +831,23 @@ impl<M: ViewModel> View<M> {
 fn said(hosted: &Hosted, action: Action) -> Option<Said> {
     Some(match (hosted, action) {
         (Hosted::Field(field, _), Action::Changed) => Said::Typed(field.text().to_owned()),
+        (Hosted::Area(area, _), Action::Changed) => Said::Typed(area.text().to_owned()),
+        (Hosted::Row(_), Action::Pressed) => Said::Pressed(String::new()),
+        (Hosted::Notice(_), action) => Said::Answered(Pressed::of(&action)?),
         (Hosted::Field(..), Action::Submitted(_)) => Said::Entered,
         (Hosted::Bar(_), Action::Custom(id)) => Said::Pressed(id),
         (Hosted::List(list), action) => match action {
             Action::Selected(at) => Said::Took(at, list.taken()),
             Action::Command(at) => Said::Switched(at as usize),
+            Action::Changed => Said::Writing(list.typed_text()?.to_owned()),
             Action::Submitted(text) => Said::Wrote(list.edited()?, text),
             Action::Custom(_) => {
+                if let Some(which) = LineList::link(&action) {
+                    return Some(Said::Linked(which));
+                }
+                if let Some(id) = LineList::button(&action) {
+                    return Some(Said::Pressed(id.to_owned()));
+                }
                 let (at, which) = LineList::tool(&action)?;
                 Said::Tool(at, which)
             }
@@ -675,12 +873,37 @@ impl<M: ViewModel> Widget for View<M> {
         self.laid.take();
     }
 
+    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
+        self.scale = Some((ui_scale, display_scale));
+        for hosted in self.parts.iter_mut().flat_map(|part| &mut part.hosted) {
+            hosted.widget_mut().scale_changed(ui_scale, display_scale);
+        }
+        self.laid.take();
+    }
+
+    fn prepare_measure(&mut self, _font: &Font) -> bool {
+        let hosted = self.parts.iter_mut().flat_map(|part| &mut part.hosted);
+        // Each of them has something to get ready, whatever the others say.
+        hosted.fold(false, |has_new, hosted| {
+            hosted.widget_mut().prepare_measure(&Font::ui()) | has_new
+        })
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         available.max(LEAST)
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        self.paint_all(ctx);
+        self.paint_all(ctx, 1.0);
+    }
+
+    fn interpolating(&self) -> bool {
+        let mut hosted = self.parts.iter().flat_map(|part| &part.hosted);
+        hosted.any(|hosted| hosted.widget().interpolating())
+    }
+
+    fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
+        self.paint_all(ctx, fraction);
     }
 
     fn focusable(&self) -> bool {
@@ -734,7 +957,7 @@ impl<M: ViewModel> Widget for View<M> {
         if !bounds.contains(point) {
             return None;
         }
-        if let Some(Spot::Field(_)) = self.held {
+        if let Some(Spot::Field(_) | Spot::Area(_)) = self.held {
             return Some(Cursor::Text);
         }
         let under = self.under(bounds, point);
@@ -748,7 +971,9 @@ impl<M: ViewModel> Widget for View<M> {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let (spot, area) = self.under(bounds, point)?;
+        let Some((spot, area)) = self.under(bounds, point) else {
+            return self.message_at(bounds, point);
+        };
         let hosted = self.hosted(spot)?;
         let Hosted::List(list) = hosted else {
             return hosted.widget().tooltip_at(area, point);
@@ -766,7 +991,7 @@ impl<M: ViewModel> Widget for View<M> {
         let under = self.under(bounds, point).filter(|_| self.menu.is_none());
         let hosted = under.and_then(|(spot, area)| Some((self.hosted(spot)?, area)));
         match hosted {
-            Some((hosted @ (Hosted::Field(..) | Hosted::Own(_)), area)) => {
+            Some((hosted @ (Hosted::Field(..) | Hosted::Area(..) | Hosted::Own(_)), area)) => {
                 hosted.widget().context_menu_at(area, point)
             }
             _ => Vec::new(),
@@ -808,6 +1033,7 @@ impl<M: ViewModel> Widget for View<M> {
         if let Some(menu) = &mut self.menu {
             menu.tick(ctx, dt);
         }
+        self.carry_on(ctx, dt);
         self.show(ctx);
     }
 
@@ -816,7 +1042,7 @@ impl<M: ViewModel> Widget for View<M> {
         if self.settle() {
             ctx.redraw();
         }
-        if self.menu_takes(ctx, event) {
+        if self.menu_takes(ctx, event) || self.carry_takes(ctx, event) {
             return self.show(ctx);
         }
         match &event.event {
@@ -839,16 +1065,15 @@ impl<M: ViewModel> Widget for View<M> {
                 }
                 _ => {}
             },
-            InputEvent::Scroll(_) => {
-                let to = self.under(ctx.bounds, event.mouse).map(|(spot, _)| spot);
+            InputEvent::Scroll(_) => self.scroll(ctx, event),
+            InputEvent::Focus(_) => {
+                self.told = self.spot();
+                let to = self.told;
                 self.run(
                     ctx,
                     |spot, _| Some(spot) == to,
                     |widget, child| widget.event(child, event),
                 );
-            }
-            InputEvent::Focus(_) => {
-                self.run(ctx, |_, _| true, |widget, child| widget.event(child, event));
             }
             InputEvent::Key {
                 key, down: true, ..
@@ -865,12 +1090,53 @@ impl<M: ViewModel> Widget for View<M> {
             _ => {}
         }
         self.show(ctx);
+        self.tell(ctx, event);
     }
 }
 
 impl<M: ViewModel> View<M> {
+    /// The wheel turns what is under the pointer. Over a part that has nothing to turn it is the list, where there is one.
+    fn scroll(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let under = self.under(ctx.bounds, event.mouse);
+        let turns = under.filter(|(spot, area)| {
+            let hosted = self.hosted(*spot);
+            hosted.is_some_and(|hosted| hosted.widget().accepts_scroll_in(*area))
+        });
+        if let Some((to, _)) = turns {
+            self.run(
+                ctx,
+                |spot, _| spot == to,
+                |widget, child| widget.event(child, event),
+            );
+            return;
+        }
+        let lists = self
+            .parts
+            .iter()
+            .filter(|part| matches!(part.kind, Kind::List));
+        let mut lists = lists.map(|part| Spot::List(part.name));
+        let (Some(list), None) = (lists.next(), lists.next()) else {
+            return;
+        };
+        let Some(area) = self.place_of(ctx.bounds, list) else {
+            return;
+        };
+        let event = Event {
+            mouse: area.center(),
+            ..event.clone()
+        };
+        self.run(
+            ctx,
+            |spot, _| spot == list,
+            |widget, child| widget.event(child, &event),
+        );
+    }
+
     fn moved(&mut self, ctx: &mut EventCtx, point: Vec2, event: &Event) {
-        self.pointer = Some(point);
+        let before = self.pointer.replace(point);
+        if self.shy_part(ctx.bounds, before) != self.shy_part(ctx.bounds, self.pointer) {
+            ctx.redraw();
+        }
         let held = self.held;
         // Each of them says for itself whether the pointer came or went.
         self.run(

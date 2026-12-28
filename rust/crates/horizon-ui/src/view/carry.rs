@@ -1,0 +1,187 @@
+//! Lines of a list that go with the pointer and land on another one.
+
+use glam::Vec2;
+use horizon_core::Rect;
+use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+
+use super::parts::Hosted;
+use super::{Said, Spot, View, ViewModel};
+use crate::EventCtx;
+use crate::lists::{Carried, Landing};
+
+/// How far the pointer goes with its button down before a press is a drag.
+const LIFTS: f32 = 5.0;
+/// So many lines go past in a second while something is held at an edge.
+const PAST: f32 = 14.0;
+
+/// A line that was pressed and could go with the pointer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Carry {
+    list: &'static str,
+    from: usize,
+    press: Vec2,
+    at: Vec2,
+    copies: bool,
+    /// The pointer went far enough.
+    is_lifted: bool,
+}
+
+impl<M: ViewModel> View<M> {
+    /// The line of a list at a point, `Some(None)` below the last one, and `None` beside the list.
+    pub fn line_under(
+        &self,
+        bounds: Rect,
+        list: &'static str,
+        point: Vec2,
+    ) -> Option<Option<usize>> {
+        let area = self.place_of(bounds, Spot::List(list))?;
+        area.contains(point)
+            .then(|| self.list(list)?.at(area, point))
+    }
+
+    /// Lets the lines of a list go past by so many when something from elsewhere is held at its upper or its lower edge.
+    pub fn scroll_at_edge(&mut self, bounds: Rect, list: &'static str, point: Vec2, lines: f32) {
+        let spot = Spot::List(list);
+        let area = self.place_of(bounds, spot);
+        if let (Some(area), Some(Hosted::List(list))) = (area, self.hosted_mut(spot)) {
+            list.scroll_at_edge(area, point, lines);
+        }
+    }
+
+    /// The line that a press may be the beginning of a drag of.
+    pub(super) fn could_carry(
+        &self,
+        bounds: Rect,
+        point: Vec2,
+        button: MouseButton,
+        event: &Event,
+    ) -> Option<Carry> {
+        let mods = event.modifiers;
+        if button != MouseButton::Left || mods.shift || mods.primary() {
+            return None;
+        }
+        let (Spot::List(name), area) = self.under(bounds, point)? else {
+            return None;
+        };
+        let from = self.list(name)?.line_to_carry(area, point)?;
+        self.model.carries(name, from)?;
+        Some(Carry {
+            list: name,
+            from,
+            press: point,
+            at: point,
+            copies: false,
+            is_lifted: false,
+        })
+    }
+
+    /// Has the pointer until it is let go.
+    pub(super) fn hold(&mut self, ctx: &mut EventCtx, carry: Option<Carry>) {
+        if carry.is_some() {
+            ctx.capture();
+        }
+        self.carry = carry;
+    }
+
+    /// Whether an event is one of a drag.
+    pub(super) fn carry_takes(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let Some(mut carry) = self.carry else {
+            return false;
+        };
+        let point = match &event.event {
+            InputEvent::MouseMotion(point) => *point,
+            InputEvent::Pointer(pointer) => match pointer.phase {
+                Phase::Move => pointer.position,
+                Phase::Up | Phase::Cancel => {
+                    self.put_down(ctx, pointer.phase == Phase::Up);
+                    // Who only pressed goes on as if nothing had been held.
+                    return carry.is_lifted;
+                }
+                Phase::Down => return true,
+            },
+            InputEvent::Key {
+                key: Key::Escape,
+                down: true,
+                ..
+            } if carry.is_lifted => {
+                self.put_down(ctx, false);
+                ctx.consume();
+                return true;
+            }
+            _ => return false,
+        };
+        (carry.at, carry.copies) = (point, event.modifiers.primary());
+        if !carry.is_lifted && point.distance(carry.press) >= LIFTS {
+            carry.is_lifted = true;
+            self.hear(ctx, carry.list, Said::Lifted(carry.from));
+            self.settle();
+        }
+        self.carry = Some(carry);
+        self.show_carried(ctx.bounds);
+        ctx.consume();
+        ctx.redraw();
+        true
+    }
+
+    /// Where what is held would land.
+    fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Option<usize>, Landing)> {
+        let over = self.line_under(bounds, carry.list, carry.at)?;
+        let lands = self.model.lands(carry.list, over, carry.copies)?;
+        Some((over, lands))
+    }
+
+    fn show_carried(&mut self, bounds: Rect) {
+        let Some(carry) = self.carry.filter(|carry| carry.is_lifted) else {
+            return;
+        };
+        let lands = self.landing(bounds, &carry).map(|(_, lands)| lands);
+        let says = self.model.carries(carry.list, carry.from);
+        let says = says.unwrap_or_default();
+        let is_copy = carry.copies && lands.is_some();
+        let carried = Carried {
+            at: carry.at,
+            says: if is_copy { format!("+ {says}") } else { says },
+            lands,
+        };
+        if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(carry.list)) {
+            list.carry(Some(carried));
+        }
+    }
+
+    /// Ends a drag, and lets what was held land when `lands`.
+    fn put_down(&mut self, ctx: &mut EventCtx, lands: bool) {
+        let Some(carry) = self.carry.take() else {
+            return;
+        };
+        ctx.release();
+        if !carry.is_lifted {
+            return;
+        }
+        self.held = None;
+        if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(carry.list)) {
+            list.carry(None);
+        }
+        ctx.redraw();
+        if lands && let Some((over, _)) = self.landing(ctx.bounds, &carry) {
+            let copies = carry.copies;
+            self.hear(ctx, carry.list, Said::Dropped { over, copies });
+        }
+    }
+
+    /// Lines go past as long as something is held at an edge.
+    pub(super) fn carry_on(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let Some(carry) = self.carry.filter(|carry| carry.is_lifted) else {
+            return;
+        };
+        let spot = Spot::List(carry.list);
+        let area = self.place_of(ctx.bounds, spot);
+        let (Some(area), Some(Hosted::List(list))) = (area, self.hosted_mut(spot)) else {
+            return;
+        };
+        if list.scroll_at_edge(area, carry.at, PAST * dt) {
+            self.show_carried(ctx.bounds);
+            ctx.redraw();
+            ctx.request_smooth();
+        }
+    }
+}

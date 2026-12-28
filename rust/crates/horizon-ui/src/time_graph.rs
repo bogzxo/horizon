@@ -1,5 +1,7 @@
 //! Values over time, with a scale, marks for what happened, and a hand to go to a moment with.
 
+mod panel;
+
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
@@ -8,6 +10,7 @@ use horizon_syntax::SyntaxKind;
 
 use crate::look::{FAINT, Ink, control, corner, line, parts, space, text};
 use crate::theme::Tone;
+pub use panel::{TimeAsk, TimeFace, TimeModel, TimePanel, TimePin};
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
 /// The scale below the graph, and how far apart its numbers are at least.

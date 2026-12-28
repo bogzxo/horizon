@@ -58,6 +58,7 @@ icons! {
         DEBUG "debug_alt", TESTS "beaker", EXTENSIONS "extensions", CODE "code", PACKAGE "package", TERMINAL "terminal",
         SPLIT "split_horizontal", PREVIEW "open_preview", OWN_WINDOW "link_external", WHOLE "screen_full", USUAL "screen_normal", INFO "info", FILTER "filter", HINT "lightbulb",
         REFRESH "refresh", SYNC "sync", BRANCH "git_branch", MERGE "git_merge", COMMIT "git_commit", REPOSITORY "repo", ARCHIVE "archive",
+        CLOCK "clock", RING "circle_outline",
     }
 }
 

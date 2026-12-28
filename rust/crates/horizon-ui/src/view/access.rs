@@ -11,7 +11,7 @@ impl<M: ViewModel> View<M> {
     /// The view with its parts from top to bottom. It is called like its head.
     pub(super) fn said_aloud(&self, bounds: Rect) -> AccessNode {
         let title = self.parts.iter().find_map(|part| match &part.kind {
-            Kind::Head(title) => Some(title.as_str()),
+            Kind::Head(title, _) => Some(title.as_str()),
             _ => None,
         });
         let title = title.unwrap_or_default();
@@ -20,11 +20,11 @@ impl<M: ViewModel> View<M> {
         let mut all = AccessNode::new(Role::Group, title, bounds);
         for (part, place) in self.parts.iter().zip(places.iter()) {
             match &part.kind {
-                Kind::Head(says) => {
+                Kind::Head(says, _) => {
                     let head = AccessNode::new(Role::Heading, says, place.whole);
                     all.children.push(head);
                 }
-                Kind::Words(says, _) | Kind::Card(says) => {
+                Kind::Words(says, _) | Kind::Message(says, _) | Kind::Card(says) => {
                     let words = AccessNode::new(Role::Label, says, place.whole);
                     all.children.push(words);
                 }

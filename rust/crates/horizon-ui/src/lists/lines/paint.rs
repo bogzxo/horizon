@@ -1,18 +1,19 @@
 //! How the lines of a list are drawn.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_syntax::{SyntaxKind, SyntaxSpan};
 
-use super::{LineList, LineSign, ListLine};
+use super::{LineGraph, LineList, LineSign, ListLine, graph};
 use crate::look::{
     Face, Ink, State, Variant, control, corner, height, icon, line, parts, space, text,
 };
 use crate::rich_text::syntax_color;
-use crate::theme::{READABLE_CONTRAST, composite, ensure_contrast};
+use crate::theme::{READABLE_CONTRAST, Tone, composite, ensure_contrast};
 use crate::{Paint, Theme, Widget};
 
 /// How much of its color lies behind the marked part of a line of code.
@@ -68,6 +69,22 @@ fn pieces(
     }
 }
 
+/// The point at the right end of a line, and those in colors of its own before that.
+fn paint_points(canvas: &mut Canvas, t: &Theme, line: &ListLine, room: &mut Rect) {
+    let strength = line.strength.strength();
+    let mut point = |radius: f32, gap: f32, ink: Color| {
+        let middle = Vec2::new(room.right() - radius, room.center().y);
+        canvas.circle(middle, radius, ink.with_alpha(ink.a * strength));
+        room.width = (room.width - radius * 2.0 - gap).max(0.0);
+    };
+    if let Some((tone, _)) = line.mark {
+        point(control::DOT, space::NEAR, t.ink_of(tone));
+    }
+    for (color, _) in line.dots.iter().rev() {
+        point(control::POINT, space::HAIR, *color);
+    }
+}
+
 /// What every line is drawn with.
 struct Drawn<'a> {
     font: &'a Font,
@@ -113,7 +130,11 @@ impl LineList {
             for (at, place) in self.in_sight(bounds) {
                 self.paint_line(canvas, &drawn, at, place);
             }
+            // It leads from one line to the next, over the ground of both.
+            graph::paint(canvas, drawn.t, bounds, &self.graph(bounds));
         });
+        self.paint_below(ctx);
+        self.paint_carried(ctx);
         let Some(place) = self.typed_place(bounds) else {
             return;
         };
@@ -121,11 +142,22 @@ impl LineList {
         let is_over = pointer.is_some_and(|point| place.contains(point));
         typed.field.paint(&mut Paint {
             canvas: &mut *ctx.canvas,
-            font: &self.code,
+            font: &self.typed_font(typed),
             bounds: place,
             hovered: is_over,
             ..*ctx
         });
+        self.paint_wrong(ctx, place);
+    }
+
+    /// The parts of a graph beside the lines in sight, with the one above them.
+    fn graph(&self, bounds: Rect) -> Vec<(Rc<LineGraph>, Rect)> {
+        let mut lines = self.in_sight(bounds).peekable();
+        let above = lines.peek().and_then(|(first, _)| first.checked_sub(1));
+        let above = above.map(|at| (at, self.place(bounds, at)));
+        let all = above.into_iter().chain(lines);
+        all.filter_map(|(at, place)| Some((self.line(at).graph.clone()?, place)))
+            .collect()
     }
 
     fn paint_line(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, at: usize, place: Rect) {
@@ -136,13 +168,20 @@ impl LineList {
             parts::rule(canvas, t, drawn.bounds.x, y, drawn.bounds.width);
         }
         let is_over = drawn.over == Some(at);
-        let is_chosen = self.chosen == Some(at);
+        let is_chosen = line.is_selected || (self.chosen == Some(at) && !self.is_several);
         parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
-        let ink = match (is_chosen, line.is_quiet) {
-            (true, _) => t.chosen_ink(),
-            (false, true) => t.quiet(),
-            (false, false) => t.ink(),
+        let strength = line.strength.strength();
+        let faded = |ink: Color| ink.with_alpha(ink.a * strength);
+        let ink = match (line.tone, is_chosen, line.is_quiet) {
+            (Some(tone), ..) => t.ink_of(tone),
+            (None, true, _) => t.chosen_ink(),
+            (None, false, true) => t.quiet(),
+            (None, false, false) => t.ink(),
         };
+        let ink = faded(ink);
+        if self.is_several && drawn.has_keyboard && self.chosen == Some(at) && !is_chosen {
+            parts::ring(canvas, t, place, t.radius(corner::FIELD));
+        }
         let mut x = line.from(place);
         if let Some(number) = line.number {
             let end = x - space::GAP;
@@ -170,13 +209,15 @@ impl LineList {
             Some(LineSign::Icon(sign, by)) => {
                 let ink = if by == Ink::Code(SyntaxKind::Name) {
                     ink
+                } else if is_chosen && by == Ink::Tone(Tone::Neutral) {
+                    faded(t.chosen_ink())
                 } else {
-                    t.ink_by(by)
+                    faded(t.ink_by(by))
                 };
                 parts::sign(canvas, area, sign, icon::USUAL, ink);
             }
             Some(LineSign::File(kind)) => {
-                kind.paint(canvas, area, icon::USUAL, kind.color(t));
+                kind.paint(canvas, area, icon::USUAL, faded(kind.color(t)));
             }
             None => {}
         }
@@ -202,6 +243,7 @@ impl LineList {
             // The line under the pointer needs the room for what can be done with it.
             if !is_lit || (line.tools.is_empty() && self.offers.is_none()) {
                 self.paint_said(canvas, drawn, line, &mut room, is_chosen);
+                paint_points(canvas, t, line, &mut room);
             }
             let end = parts::word(canvas, line.font(font), room, &line.name, text::NAME, ink);
             Self::paint_note(canvas, drawn, line, room, end);
@@ -276,13 +318,15 @@ impl LineList {
             .sum();
         // A name is worth more than what is said of it. Of a line of code there is mostly enough to see either way.
         let has_room = line.is_code
+            || line.says_first
             || line.font(font).measure(&line.name, text::NAME).x + space::GAP + wide <= room.width;
         for (said, tone) in line.says.iter().rev().filter(|_| has_room) {
-            let ink = if is_chosen && *tone == crate::theme::Tone::Neutral {
+            let ink = if is_chosen && *tone == Tone::Neutral {
                 t.chosen_ink()
             } else {
                 t.ink_of(*tone)
             };
+            let ink = ink.with_alpha(ink.a * line.strength.strength());
             let from = parts::word_at_end(canvas, font, *room, said, text::SIDE, ink);
             room.width = (from - space::TIGHT - room.x).max(0.0);
         }
@@ -298,7 +342,10 @@ impl LineList {
                 place,
                 &line.note,
                 text::SIDE,
-                drawn.t.quiet(),
+                drawn
+                    .t
+                    .quiet()
+                    .with_alpha(drawn.t.quiet().a * line.strength.strength()),
             );
         }
     }
@@ -309,7 +356,7 @@ impl LineList {
         drawn: &Drawn<'_>,
         line: &ListLine,
         room: Rect,
-        ink: horizon_core::Color,
+        ink: Color,
     ) {
         let Some(value) = &line.value else { return };
         let (font, t) = (drawn.font, drawn.t);
@@ -351,7 +398,7 @@ impl LineList {
         line: &ListLine,
         mut room: Rect,
         icons: f32,
-        ink: horizon_core::Color,
+        ink: Color,
     ) {
         room.width = (room.width - space::TIGHT).max(0.0);
         let (font, t, code) = (&self.code, drawn.t, line.name.as_str());
@@ -397,7 +444,7 @@ impl LineList {
                     left + at(marked.start),
                     (at(marked.end) - at(marked.start)).max(line::MARK),
                 );
-                let mut ground = |x: f32, wide: f32, color: horizon_core::Color| {
+                let mut ground = |x: f32, wide: f32, color: Color| {
                     let area = Rect::new(
                         x,
                         room.y + space::TIGHT,

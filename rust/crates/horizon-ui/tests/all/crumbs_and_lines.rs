@@ -1,12 +1,14 @@
 //! The way to where one is, and a list of single lines.
 
+use std::rc::Rc;
+
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Breadcrumbs;
-use horizon_ui::lists::{LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
+use horizon_ui::lists::{LineGraph, LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
 use horizon_ui::look::{Family, Icon, Ink, files};
 use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Ui, Widget, WidgetId};
@@ -496,27 +498,32 @@ fn home_and_end_go_to_the_ends_of_a_list() {
     assert_eq!(shown.key(Key::Enter), [Action::Selected(0)]);
 }
 
-/// The name begins where it does with an icon of any other kind, and further in where something is drawn before it.
+/// The name begins where it does with an icon of any other kind, and further in where a graph is beside it.
 #[test]
-fn a_line_can_have_the_sign_of_a_file_and_room_before_it() {
+fn a_line_can_have_the_sign_of_a_file_and_a_graph_before_it() {
     let kind = files::kind_of(std::path::Path::new("Gate.hor")).0;
-    let line = |sign, inset| ListLine {
+    let line = |sign, lanes: Option<usize>| ListLine {
         name: "Gate.hor".into(),
         sign: Some(sign),
-        inset,
+        graph: lanes.map(|lanes| {
+            Rc::new(LineGraph {
+                lanes,
+                ..LineGraph::default()
+            })
+        }),
         value: Some(LineValue::new("a value that is much too long for its line")),
         ..ListLine::default()
     };
     let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
-    let is_cut_at = |sign, inset| {
+    let is_cut_at = |sign, lanes| {
         let mut list = LineList::new("");
-        list.set_lines(vec![line(sign, inset)]);
+        list.set_lines(vec![line(sign, lanes)]);
         assert_eq!(list.in_sight(bounds).count(), 1);
         list.tooltip_at(bounds, Vec2::new(100.0, 10.0)).is_some()
     };
-    assert!(is_cut_at(LineSign::File(kind), 0.0));
+    assert!(is_cut_at(LineSign::File(kind), None));
     assert!(is_cut_at(
         LineSign::Icon(Icon::FILE, Ink::Tone(Tone::Neutral)),
-        40.0
+        Some(3)
     ));
 }

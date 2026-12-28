@@ -5,8 +5,9 @@ use std::rc::Rc;
 use horizon_graphics::Font;
 
 use crate::Widget;
-use crate::controls::{TextBox, Tool, Toolbar};
-use crate::lists::{LineList, LineSource};
+use crate::controls::{RowButton, RowFace, ShareBar, TextArea, TextBox, Tool, Toolbar};
+use crate::lists::{Landing, LineBelow, LineList, LineSource};
+use crate::notices::NoticeCard;
 use crate::recalled::{Recall, Recalled};
 use crate::theme::{Theme, Tone};
 use crate::view::Spot;
@@ -27,6 +28,8 @@ pub struct Field<'a> {
     pub is_code: bool,
     /// What is in it can't be used.
     pub is_wrong: bool,
+    /// One to search in, with a sign before it and a cross that empties it.
+    pub is_search: bool,
     /// The buttons behind it.
     pub tools: Vec<Tool>,
     /// What the arrow keys up and down bring back.
@@ -42,13 +45,32 @@ impl<'a> Field<'a> {
     }
 }
 
+/// A text of several lines, in a field that grows with it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Area<'a> {
+    pub text: &'a str,
+    /// Whose text it is, such as a path. With another one the field begins anew, and what is changed otherwise can be undone.
+    pub of: &'a str,
+    /// What it says while nothing is in it.
+    pub hint: &'a str,
+    /// In the font of code.
+    pub is_code: bool,
+    pub is_read_only: bool,
+    /// [`Said::Left`](super::Said::Left) is wanted, for older texts.
+    pub recalls: bool,
+}
+
 /// The lines of a list.
 pub struct Rows {
     pub(super) source: Rc<dyn LineSource>,
     pub(super) chosen: Option<usize>,
+    pub(super) below: Option<LineBelow>,
     pub(super) empty: String,
     pub(super) is_apart: bool,
     pub(super) is_ruled: bool,
+    pub(super) is_several: bool,
+    pub(super) landing: Option<Landing>,
+    pub(super) wrong: Option<String>,
 }
 
 impl Rows {
@@ -56,9 +78,13 @@ impl Rows {
         Self {
             source,
             chosen: None,
+            below: None,
             empty: String::new(),
             is_apart: false,
             is_ruled: false,
+            is_several: false,
+            landing: None,
+            wrong: None,
         }
     }
 
@@ -68,10 +94,39 @@ impl Rows {
         self
     }
 
+    /// What stands below the chosen line, such as why a test failed and what can be done about it.
+    #[must_use]
+    pub fn below(mut self, below: Option<LineBelow>) -> Self {
+        self.below = below;
+        self
+    }
+
     /// What it says without a line.
     #[must_use]
     pub fn empty(mut self, says: impl Into<String>) -> Self {
         self.empty = says.into();
+        self
+    }
+
+    /// Several lines can be chosen, those with [`ListLine::is_selected`](crate::lists::ListLine::is_selected). `chosen` is where the
+    /// keyboard is then. More come with [`Taken::Also`](crate::lists::Taken::Also) and [`Taken::UpTo`](crate::lists::Taken::UpTo).
+    #[must_use]
+    pub const fn several(mut self) -> Self {
+        self.is_several = true;
+        self
+    }
+
+    /// Where something from elsewhere would land, such as files that another program holds over the window.
+    #[must_use]
+    pub const fn landing(mut self, landing: Option<Landing>) -> Self {
+        self.landing = landing;
+        self
+    }
+
+    /// What is wrong with what somebody types over a line, see [`Said::Writing`](super::Said::Writing).
+    #[must_use]
+    pub fn wrong(mut self, says: Option<String>) -> Self {
+        self.wrong = says;
         self
     }
 
@@ -87,8 +142,12 @@ impl Rows {
 /// A widget in a part.
 pub(super) enum Hosted {
     Field(Box<TextBox>, Recall),
+    /// With the line that has the caret, as the model knows it.
+    Area(Box<TextArea>, usize),
+    Row(RowButton),
     Bar(Toolbar),
     List(Box<LineList>),
+    Notice(Box<NoticeCard>),
     Own(Box<dyn Widget>),
 }
 
@@ -96,8 +155,11 @@ impl Hosted {
     pub(super) fn widget(&self) -> &dyn Widget {
         match self {
             Self::Field(field, _) => &**field,
+            Self::Area(area, _) => &**area,
+            Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &**list,
+            Self::Notice(notice) => &**notice,
             Self::Own(own) => &**own,
         }
     }
@@ -105,8 +167,11 @@ impl Hosted {
     pub(super) fn widget_mut(&mut self) -> &mut dyn Widget {
         match self {
             Self::Field(field, _) => &mut **field,
+            Self::Area(area, _) => &mut **area,
+            Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &mut **list,
+            Self::Notice(notice) => &mut **notice,
             Self::Own(own) => &mut **own,
         }
     }
@@ -114,8 +179,11 @@ impl Hosted {
     pub(super) const fn spot(&self, part: &'static str) -> Spot {
         match self {
             Self::Field(..) => Spot::Field(part),
+            Self::Area(..) => Spot::Area(part),
+            Self::Row(_) => Spot::Row(part),
             Self::Bar(_) => Spot::Bar(part),
             Self::List(_) => Spot::List(part),
+            Self::Notice(_) => Spot::Notice(part),
             Self::Own(_) => Spot::Own(part),
         }
     }
@@ -124,20 +192,46 @@ impl Hosted {
 /// What a part is, with what it says beside its widgets.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kind {
-    Head(String),
+    Head(String, Option<Tone>),
     Field {
         label: String,
         is_code: bool,
         recalls: Option<Recalled>,
     },
+    Area {
+        is_code: bool,
+        recalls: bool,
+    },
+    Row,
     Tools,
+    /// Buttons over the whole width.
+    Actions,
+    /// Buttons with a ground of their own.
+    Buttons,
     Words(String, Tone),
+    /// With the most lines that it has.
+    Message(String, usize),
     Card(String),
     List,
     /// A thin line.
     Rule,
+    Notice {
+        serial: u64,
+        asks: bool,
+    },
+    Shares,
     /// As high as it says, or with the room that is left.
     Own(Option<f32>),
+}
+
+impl Kind {
+    /// Whether a part of this kind goes on with the widgets of one that was `before`.
+    fn goes_on(&self, before: &Self) -> bool {
+        match (self, before) {
+            (Self::Notice { serial, .. }, Self::Notice { serial: before, .. }) => serial == before,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(before),
+        }
+    }
 }
 
 pub(super) struct Part {
@@ -147,15 +241,28 @@ pub(super) struct Part {
     pub(super) hosted: Vec<Hosted>,
 }
 
+/// What a view stands on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Ground {
+    #[default]
+    Panel,
+    /// What is behind it.
+    Behind,
+    /// The ground of what opens over the rest.
+    Popup,
+}
+
 /// Where a [`ViewModel`](super::ViewModel) puts its parts, from top to bottom.
 pub struct Parts<'a> {
     /// What was there before, for what a part keeps.
     pub(super) old: Vec<Part>,
     pub(super) new: Vec<Part>,
     pub(super) theme: Option<&'a Theme>,
+    /// See [`Widget::scale_changed`].
+    pub(super) scale: Option<(f32, f32)>,
     pub(super) code: &'a Font,
     pub(super) goes_round: bool,
-    pub(super) has_ground: bool,
+    pub(super) ground: Ground,
 }
 
 impl Parts<'_> {
@@ -170,17 +277,18 @@ impl Parts<'_> {
             self.new.iter().all(|part| part.name != name),
             "two parts are called {name}"
         );
-        let same = |part: &Part| {
-            part.name == name && std::mem::discriminant(&part.kind) == std::mem::discriminant(&kind)
-        };
+        let same = |part: &Part| part.name == name && kind.goes_on(&part.kind);
         let hosted = match self.old.iter().position(same) {
             Some(at) => self.old.swap_remove(at).hosted,
             None => {
                 let mut hosted = make();
-                if let Some(theme) = self.theme {
-                    hosted
-                        .iter_mut()
-                        .for_each(|hosted| hosted.widget_mut().theme_changed(theme));
+                for widget in hosted.iter_mut().map(Hosted::widget_mut) {
+                    if let Some(theme) = self.theme {
+                        widget.theme_changed(theme);
+                    }
+                    if let Some((ui, display)) = self.scale {
+                        widget.scale_changed(ui, display);
+                    }
                 }
                 hosted
             }
@@ -201,7 +309,18 @@ impl Parts<'_> {
 
     /// The title of the view, with buttons at the right.
     pub fn head(&mut self, name: &'static str, title: impl Into<String>, tools: Vec<Tool>) {
-        let part = self.put(name, Kind::Head(title.into()), || {
+        self.head_in(name, title, None, tools);
+    }
+
+    /// The same with a title that says how something is, such as a program that stands still, and has the ink of that.
+    pub fn head_in(
+        &mut self,
+        name: &'static str,
+        title: impl Into<String>,
+        tone: Option<Tone>,
+        tools: Vec<Tool>,
+    ) {
+        let part = self.put(name, Kind::Head(title.into(), tone), || {
             vec![Hosted::Bar(Toolbar::default())]
         });
         Self::bar(part, tools);
@@ -215,7 +334,11 @@ impl Parts<'_> {
             recalls: of.recalls,
         };
         let part = self.put(name, kind, || {
-            let mut field = TextBox::new("");
+            let mut field = if of.is_search {
+                TextBox::search("")
+            } else {
+                TextBox::new("")
+            };
             field.set_max_length(LONGEST);
             vec![
                 Hosted::Field(Box::new(field), Recall::default()),
@@ -235,10 +358,64 @@ impl Parts<'_> {
         Self::bar(part, of.tools);
     }
 
+    /// A text of several lines. [`Said::Typed`](super::Said::Typed) has each other text of it.
+    pub fn area(&mut self, name: &'static str, of: Area) {
+        let kind = Kind::Area {
+            is_code: of.is_code,
+            recalls: of.recalls,
+        };
+        let code = self.code.clone();
+        let part = self.put(name, kind, || {
+            let mut area = TextArea::default();
+            if of.is_code {
+                area.set_font(code);
+            }
+            vec![Hosted::Area(Box::new(area), 0)]
+        });
+        if let Some(Hosted::Area(area, _)) = part.hosted.first_mut() {
+            area.show(of.text, of.of);
+            area.set_read_only(of.is_read_only);
+            if area.hint != of.hint {
+                of.hint.clone_into(&mut area.hint);
+            }
+        }
+    }
+
+    /// One thing over the whole width with what is said of it, such as the branch of a repository. A press on one that is live is
+    /// [`Said::Pressed`](super::Said::Pressed).
+    pub fn row(&mut self, name: &'static str, face: RowFace) {
+        let part = self.put(name, Kind::Row, || vec![Hosted::Row(RowButton::default())]);
+        if let Some(Hosted::Row(row)) = part.hosted.first_mut() {
+            row.set_face(face);
+        }
+    }
+
+    /// The main button of the view and what belongs to it, over the whole width. The first one has the room that the others leave.
+    pub fn actions(&mut self, name: &'static str, tools: Vec<Tool>) {
+        let part = self.put(name, Kind::Actions, || {
+            vec![Hosted::Bar(Toolbar::default().filling())]
+        });
+        Self::bar(part, tools);
+    }
+
     /// Buttons, and quiet words between them, which go on in another row where there is no room.
     pub fn tools(&mut self, name: &'static str, tools: Vec<Tool>) {
         let part = self.put(name, Kind::Tools, || vec![Hosted::Bar(Toolbar::default())]);
         Self::bar(part, tools);
+    }
+
+    /// Buttons that each have a ground, which go on in another row where there is no room.
+    pub fn buttons(&mut self, name: &'static str, tools: Vec<Tool>) {
+        let part = self.put(name, Kind::Buttons, || {
+            vec![Hosted::Bar(Toolbar::default())]
+        });
+        Self::bar(part, tools);
+    }
+
+    /// What somebody has to read, such as the error that a program stopped at, as large and as dark as the names in a list. Of
+    /// one with more than `most` lines the tooltip has all.
+    pub fn message(&mut self, name: &'static str, says: impl Into<String>, most: usize) {
+        self.put(name, Kind::Message(says.into(), most.max(1)), Vec::new);
     }
 
     /// Words over the whole width, in as many lines as they need. The usual tone is quiet.
@@ -268,9 +445,32 @@ impl Parts<'_> {
         Self::bar(part, tools);
     }
 
+    /// A card for what went wrong or has to be answered, below a list. It stays as it is until `serial` is another one. One that
+    /// `asks` has the keyboard at once and keeps it, and a press elsewhere closes it. [`Said::Answered`](super::Said::Answered)
+    /// has what was pressed on it.
+    pub fn notice(
+        &mut self,
+        name: &'static str,
+        serial: u64,
+        asks: bool,
+        make: impl FnOnce() -> NoticeCard,
+    ) {
+        self.put(name, Kind::Notice { serial, asks }, || {
+            vec![Hosted::Notice(Box::new(make()))]
+        });
+    }
+
     /// A thin line over the whole width, between what is above it and what is below.
     pub fn rule(&mut self, name: &'static str) {
         self.put(name, Kind::Rule, Vec::new);
+    }
+
+    /// What a whole is made of, such as how many tests passed and how many failed.
+    pub fn shares(&mut self, name: &'static str, bar: ShareBar) {
+        let part = self.put(name, Kind::Shares, || {
+            vec![Hosted::Own(Box::new(ShareBar::default()))]
+        });
+        Self::change(part, |shown: &mut ShareBar| *shown = bar);
     }
 
     /// A list, which has the room that is left. Several share it.
@@ -283,11 +483,11 @@ impl Parts<'_> {
         });
         if let Some(Hosted::List(list)) = part.hosted.first_mut() {
             list.set_heads(rows.is_apart, rows.is_ruled);
-            list.set_source(rows.source);
             list.set_empty(rows.empty);
-            if list.chosen() != rows.chosen {
-                list.mark(rows.chosen);
-            }
+            list.set_several(rows.is_several);
+            list.set_landing(rows.landing);
+            list.show(rows.source, rows.chosen, rows.below);
+            list.set_wrong(rows.wrong);
         }
     }
 
@@ -302,6 +502,10 @@ impl Parts<'_> {
         let part = self.put(name, Kind::Own(high), || {
             vec![Hosted::Own(Box::new(make()))]
         });
+        Self::change(part, change);
+    }
+
+    fn change<W: Widget>(part: &mut Part, change: impl FnOnce(&mut W)) {
         if let Some(Hosted::Own(own)) = part.hosted.first_mut() {
             let own: &mut dyn std::any::Any = &mut **own;
             if let Some(own) = own.downcast_mut::<W>() {
@@ -312,7 +516,12 @@ impl Parts<'_> {
 
     /// It has no ground of its own and stands on what is behind it, such as in a panel that has other pages too.
     pub const fn without_ground(&mut self) {
-        self.has_ground = false;
+        self.ground = Ground::Behind;
+    }
+
+    /// It opens over the rest, as a dialog does.
+    pub const fn stands_over_the_rest(&mut self) {
+        self.ground = Ground::Popup;
     }
 
     /// Tab goes round the fields while one of them has the keyboard, and to the buttons after the list.

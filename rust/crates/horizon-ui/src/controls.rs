@@ -13,10 +13,16 @@ use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
 
 mod breadcrumbs;
 mod button;
+mod row_button;
+mod share_bar;
+mod text_area;
 mod toolbar;
 
 pub use breadcrumbs::{Breadcrumbs, Crumb, crumbs, paint_crumbs};
 pub use button::{Button, Shape};
+pub use row_button::{RowButton, RowFace};
+pub use share_bar::{Share, ShareBar};
+pub use text_area::TextArea;
 pub use toolbar::{Tool, ToolShape, Toolbar};
 
 fn clamp01(v: f32) -> f32 {

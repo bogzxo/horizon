@@ -54,7 +54,6 @@ pub mod tree_widget;
 pub mod containers;
 pub mod design;
 pub mod diagnostics;
-pub mod diff_view;
 pub mod editor_services;
 pub mod file_browser;
 mod empty_state;
@@ -75,15 +74,20 @@ pub mod snippets;
 pub mod time_graph;
 pub mod tooling;
 #[cfg(feature = "tool-controls")]
+pub mod compare;
+#[cfg(feature = "tool-controls")]
+pub mod merge;
+#[cfg(feature = "tool-controls")]
+pub mod over_code;
+#[cfg(feature = "tool-controls")]
+pub mod value_tip;
+#[cfg(feature = "tool-controls")]
 pub mod view;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};
 pub use floating_window::{FloatingWindow, FooterButton, WindowSize, WindowStack};
 pub use look::Variant;
-pub use diff_view::{
-    DiffHunkView, DiffLine, DiffLineKind, DiffMode, DiffSpan, SideBySideRow, paint_diff_rows,
-};
 pub use editor::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use motion::{
     MotionTokens, Presence, ScrollEase, SmoothScroll, cubic_bezier, ease_enter, ease_exit,

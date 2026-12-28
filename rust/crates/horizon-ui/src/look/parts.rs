@@ -861,13 +861,18 @@ pub fn share_at(area: Rect, x: f32) -> f32 {
 
 /// The head of a panel with its title, cut off before `right`, where its buttons begin. Answers with where the title ends.
 pub fn head(canvas: &mut Canvas, t: &Theme, area: Rect, title: &str, right: f32) -> f32 {
+    head_in(canvas, area, title, right, t.ink())
+}
+
+/// The same with another ink, for a title that says how something is.
+pub fn head_in(canvas: &mut Canvas, area: Rect, title: &str, right: f32, ink: Color) -> f32 {
     let room = Rect::new(
         area.x + space::EDGE,
         area.y,
         (right - area.x - space::EDGE).max(0.0),
         area.height,
     );
-    word(canvas, bold(), room, title, text::NAME, t.ink())
+    word(canvas, bold(), room, title, text::NAME, ink)
 }
 
 /// A tab: its name, and a line below the chosen one. In a group that isn't in use that line is gray.

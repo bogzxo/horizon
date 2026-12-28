@@ -1,8 +1,11 @@
 //! The views that a tool is made of, such as an editor or a program that shows what a game logs (`tool-views`).
 //!
-//! At the left a list of a hundred thousand names behind a filter, which makes only the lines that are in sight. At the right a
-//! line of each kind that a list can have. Everything can be done with the keyboard alone: Tab goes from part to part, the arrow
-//! keys from line to line, Left and Right open and close, Space switches a point.
+//! At the left a list of a hundred thousand names behind a filter, which makes only the lines that are in sight. In the middle a
+//! line of each kind that a list can have, and at the right what is written and sent off, with a graph beside its list. Everything
+//! can be done with the keyboard alone: Tab goes from part to part, the arrow keys from line to line, Left and Right open and
+//! close, Space switches a point, and Up at the beginning of the message brings back the one before.
+
+mod changes;
 
 use std::rc::Rc;
 
@@ -17,6 +20,7 @@ use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, View, ViewModel};
 
 use crate::{Control, GalleryScene};
+use changes::Changes;
 
 const MANY: usize = 100_000;
 const FIRST: [&str; 8] = [
@@ -338,8 +342,7 @@ impl ViewModel for Kinds {
 
 pub struct ToolViews {
     ui: Ui,
-    files: WidgetId,
-    kinds: WidgetId,
+    views: [WidgetId; 3],
 }
 
 impl ToolViews {
@@ -353,16 +356,20 @@ impl ToolViews {
             chosen: Some(SPEED),
             asks: Asks::default(),
         }));
+        let changes = ui.add(View::of(Changes::default()));
         ui.set_focus(Some(files));
-        Self { ui, files, kinds }
+        Self {
+            ui,
+            views: [files, kinds, changes],
+        }
     }
 }
 
 impl GalleryScene for ToolViews {
     fn update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32, _ui_cache: bool) {
         let (edge, room) = (24.0, ctx.viewport);
-        let wide = ((room.width - edge * 3.0) * 0.5).clamp(200.0, 520.0);
-        for (at, id) in [self.files, self.kinds].into_iter().enumerate() {
+        let wide = ((room.width - edge * 4.0) / 3.0).clamp(200.0, 480.0);
+        for (at, id) in self.views.into_iter().enumerate() {
             let place = Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
