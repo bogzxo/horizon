@@ -1,5 +1,5 @@
 use super::super::{Detail, Node, Site, World, plants::noise};
-use super::{mesh::grid, smooth};
+use super::smooth;
 use crate::physics3d::ShapeKey;
 use crate::render3d::{
     grass::GrassField,
@@ -82,7 +82,7 @@ impl Tile {
     }
 
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
-        let part = grid(key, detail, |p| world.height(p));
+        let part = super::mesh::streamed_grid(key, detail, world);
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
