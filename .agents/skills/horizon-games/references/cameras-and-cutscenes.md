@@ -99,5 +99,9 @@ behaviour Arrival for prefabs.arrival {
   Don't write a second ending.
 - Put `await` before each part that has to end first, and `all(…)` around parts that run together.
 - `await cutscene.play(…)` returns `true` if it was played to its end. `cutscene.playing` tells other scripts. `save` is an error meanwhile.
+- In a test the rest of a skipped scene still takes its ticks: `input.press(jump); while cutscene.playing { await 1fr; }`, then `assert` how
+  everything stands. Do the same without the skip, both have to end alike.
+- A subtitle is a layout of its own `CanvasLayer`. It is drawn over the bars, which take about an eighth of the height each.
+- To look at a whole scene: `--render shots --frames 100 --fps 5` gives 20 seconds.
 - Wait for a moment of a clip with `await scene.Guard.walk.animation_event("arm_up")`, not with a time that you counted.
 - Characters act with the orders of `Locomotion3D`: `await scene.Guard.walk.walk_to(scene.Door, facing: scene.Hero)`.

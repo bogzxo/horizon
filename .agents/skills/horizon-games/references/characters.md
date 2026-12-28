@@ -239,6 +239,7 @@ sound of a hit or the release of a throw instead of counting seconds.
 ## One arm, a head, a hand
 
 `me.animator.play_layer("LeftArm", "Wave", 200ms)` plays a clip on a bone and what hangs on it. `look_at("Head", place, 1)` turns a head,
-`ik_to("RightHand", place)` holds a hand at a place, `release_bone("Head")` ends both. Call the first two again whenever the place moves.
+`ik_to("RightHand", place, weight)` holds a hand at a place, `release_bone("Head")` ends both. A gesture that no clip has is made
+this way too: `tween` a field from 0 to 1 and pass it as `weight` in `on tick`. It works beside a clip of `Locomotion3D`. Call the first two again whenever the place moves.
 
 All fields: [api-3d-characters.md](api-3d-characters.md).

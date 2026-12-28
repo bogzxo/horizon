@@ -41,5 +41,6 @@ Those of the language itself are in `references/mistakes.md` of the skill `hidl`
 | `func level(): Scene` | R001, a scene has no type to write | `let levels = [scenes.One, scenes.Two];` |
 | `for i in 0..3 { … }` in a layout | T011 | `for i in [0, 1, 2] { … }` |
 | An action with the name of a word of the language, such as `throw` | P003 where it is used | Another name, `fire` |
+| `hero.Pivot.Eye.position` with a parameter `hero: Entity` | T019, only the entity right below is known | Pass `scene.Hero.Pivot.Eye` |
 | `size: 2` of a block, `mass: 2kg` | T010, L002 | `size: (2, 2, 2)`, `mass: 2` |
 | Two parts at the top of a layout | P004 | One `group` with `fill: both` around them |
