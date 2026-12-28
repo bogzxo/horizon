@@ -115,6 +115,35 @@ fn light_and_materials_agree_across_fine_and_coarse_edges() {
 }
 
 #[test]
+fn worker_count_does_not_change_the_terrain_or_cover() {
+    use rayon::prelude::*;
+
+    let cover = Cover { flowers: vec![1, 2], grass: Some(3), fern: Some(4), deadwood: Some(5), rocks: vec![6], ..Default::default() };
+    for seed in [73, 4831] {
+        let world = World::new(12, seed);
+        let build = |threads| {
+            rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
+                (-4..4)
+                    .into_par_iter()
+                    .map(|x| {
+                        let key = Node { x, z: -1, level: 0 };
+                        let tile = Tile::new(key, Detail::Trees, 0, &world);
+                        let mut plants = Vec::new();
+                        tile.scatter(&cover, &world, &mut plants);
+                        (tile, plants)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let single = build(1);
+        let parallel = build(8);
+        for ((tile, plants), (other, batch)) in single.iter().zip(&parallel) {
+            assert!(tile == other && plants == batch, "different results at {:?} for seed {seed}", tile.key);
+        }
+    }
+}
+
+#[test]
 fn carved_beds_cross_cell_edges_and_terminate_in_lakes() {
     for seed in [0, 73, 4831] {
         let source = World::new(80, seed);
