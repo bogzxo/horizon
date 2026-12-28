@@ -1134,6 +1134,13 @@ pub static WIND_MOTION: Switch = Switch::new(
     1.0,
     "TRIAL_WIND_MOTION",
 );
+pub static ROCK_LEDGES: Switch = Switch::new(
+    "rock_ledges",
+    "Break steep high rock into beds and fallen blocks when the world loads",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static TURF_LAYER: Switch = Switch::new(
     "turf_layer", "Read a single projected grass layer directly where no other layer enters the blend",
     [0.0, 1.0, 1.0], 1.0, "TRIAL_TURF_LAYER",
@@ -1238,7 +1245,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 170] = [
+pub static ALL: [&Switch; 171] = [
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
@@ -1249,6 +1256,7 @@ pub static ALL: [&Switch; 170] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
+    &ROCK_LEDGES,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,

@@ -6,6 +6,115 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::Arc;
 
 struct Empty;
+
+// Find a real broken edge shared by two 128 m cells, away from a bank.
+fn cliff(world: &World) -> Node {
+    for z in -32..32 {
+        for x in -32..32 {
+            let key = Node { x, z, level: 0 };
+            let p = key.min();
+            if (world.height(p) - world.bed_height(p)).abs() > 5.0 && world.sample(p).bank > 97.0 {
+                return key;
+            }
+        }
+    }
+    panic!("no exposed cliff in survey");
+}
+
+#[test]
+fn rock_ledges_follow_the_same_bed_on_both_sides_of_a_cell() {
+    let mut world = World::new(12, 4831);
+    world.land.ledges = true;
+    let key = cliff(&world);
+    let p = key.min();
+    let high = Tile::new(key, Detail::Trees, 0, &world);
+    let next = Tile::new(Node { x: key.x - 1, ..key }, Detail::Groups, 0, &world);
+    assert_eq!(high.part.at(0, 0), world.land.height(p));
+    for i in 0..=64 {
+        let q = p + Vec2::Y * (2 * i) as f32;
+        let y = high.part.surface_at(q).unwrap().0;
+        assert!((y - next.part.surface_at(q).unwrap().0).abs() < 0.0002);
+        assert!((y - world.surface(q, Detail::Trees).0).abs() < 0.0002);
+        if i % 4 == 0 {
+            assert_eq!(high.part.at(i, 0), world.sample(q).height);
+        }
+    }
+    let far = Tile::shore(Node { level: 2, ..key }, 0, &world);
+    world.land.ledges = false;
+    let before = Tile::shore(far.key, 0, &world);
+    assert_eq!(far.habitat(), before.habitat());
+    assert_eq!(far.part.cell(), before.part.cell());
+    assert_ne!(far.part.at(0, 0), before.part.at(0, 0));
+}
+
+#[test]
+fn rock_ledges_leave_water_and_rooted_ground_alone() {
+    let mut world = World::new(12, 4831);
+    let mut fans = 0;
+    let mut ledges = 0;
+    for z in -40..40 {
+        for x in -40..40 {
+            let p = Vec2::new(x as f32, z as f32) * 103.0;
+            world.land.ledges = false;
+            let old = world.sample(p);
+            world.land.ledges = true;
+            let (site, rock) = world.sample_rock(p);
+            assert_eq!(world.height(p), site.height);
+            assert_eq!((old.trees, old.bushes, old.understory), (site.trees, site.bushes, site.understory));
+            assert_eq!((old.bank, old.water), (site.bank, site.water));
+            let delta = (old.height - site.height).abs();
+            assert!(delta <= 29.001);
+            if old.height <= 320.0 || old.slope.length() <= 1.36 || old.bank <= 48.0 {
+                assert_eq!(delta, 0.0);
+                assert_eq!(rock.talus, 0.0);
+            }
+            if delta > 0.0 {
+                assert_eq!((site.trees, site.bushes, site.understory), (0.0, 0.0, 0.0));
+                assert!(world.land.rock_slope(p, site.slope, rock).is_finite());
+            }
+            fans += usize::from(rock.talus > 0.0);
+            ledges += usize::from(delta >= 5.0);
+        }
+    }
+    assert!(fans > 0 && ledges > 0, "{fans} fans and {ledges} ledges");
+    for bank in [-1.0, 0.0, 24.0, 48.0] {
+        let (y, rock) = world.land.relief(Vec2::ZERO, bank, 550.0, || Vec2::X * 2.5);
+        assert_eq!((y, rock.talus), (550.0, 0.0));
+    }
+}
+
+#[test]
+#[ignore = "time terrain preparation on a quiet worker"]
+fn rock_ledges_tile_cost() {
+    use std::{hint::black_box, time::Instant};
+    let mut world = World::new(12, 4831);
+    world.land.ledges = true;
+    let key = cliff(&world);
+    for (node, detail) in [
+        (Node { x: 3, z: 2, level: 0 }, Detail::Groups),
+        (key, Detail::Groups),
+        (key, Detail::Trees),
+        (Node { level: 2, ..key }, Detail::Canopy),
+    ] {
+        let mut times = [[0.0; 15]; 2];
+        for i in 0..=15 {
+            for on in [i % 2, 1 - i % 2] {
+                world.land.ledges = on == 1;
+                let start = Instant::now();
+                black_box(Tile::new(node, detail, 0, &world));
+                if i != 0 {
+                    times[on][i - 1] = start.elapsed().as_secs_f64() * 1000.0;
+                }
+            }
+        }
+        let [off, on] = times.map(|mut row| {
+            row.sort_by(f64::total_cmp);
+            row[7]
+        });
+        eprintln!("{node:?} {detail:?} tile median ms off {off:.3}, on {on:.3}, added {:+.3}", on - off);
+    }
+}
+
 impl CellSource for Empty {
     fn roots(&self) -> Vec<Node> {
         vec![]

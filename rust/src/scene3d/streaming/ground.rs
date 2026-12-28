@@ -16,6 +16,15 @@ use glam::Vec2;
 pub struct Land {
     seed: u32,
     phase: f32,
+    // All cells in a world must see the same rock, even during a trial.
+    ledges: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Rock {
+    bed: f32,
+    strength: f32,
+    pub(super) talus: f32,
 }
 
 // Distance up the side of a fold, from zero in the valley to one at the crest.
@@ -58,7 +67,11 @@ impl Mountain {
 
 impl Land {
     pub fn new(_side: i32, seed: u32) -> Self {
-        Self { seed, phase: noise(Vec2::ZERO, 1.0, seed ^ 141) }
+        Self {
+            seed,
+            phase: noise(Vec2::ZERO, 1.0, seed ^ 141),
+            ledges: crate::render3d::trial::ROCK_LEDGES.on(),
+        }
     }
 
     // Bend a succession of divides along strike. The broad valley floor rises
@@ -152,6 +165,58 @@ impl Land {
         Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold, sunny, mountain }
     }
 
+    // Tilt the bedding across the divide. The weak layer retreats below
+    // each harder lip. Two sets of joints cut through several beds, leaving
+    // a fan of angular debris immediately below the break in the wall.
+    fn profile(&self, p: Vec2, height: f32) -> (f32, f32) {
+        let q = Vec2::new(0.88 * p.x - 0.475 * p.y, 0.475 * p.x + 0.88 * p.y);
+        let bend = noise(q, 73.0, self.seed ^ 0x351) - 0.5;
+        let rib = flank((q.x + 0.24 * height + 34.0 * bend) / 71.0 + self.phase);
+        let joint = flank((q.y - 0.38 * q.x + 0.10 * height + 11.0 * bend) / 29.0 - self.phase);
+        let cleft = (1.0 - smooth(0.0, 0.26, rib)) * (0.6 + 0.4 * joint);
+        let dip = 0.13 * q.x - 0.085 * q.y + 12.0 * bend + 4.0 * joint;
+        let bed = ((height + dip) / 46.0 + self.phase).rem_euclid(1.0);
+        let lip = 37.0 * (smooth(0.30, 0.59, bed) - bed);
+        let toe = smooth(0.015, 0.19, bed) * (1.0 - smooth(0.19, 0.39, bed));
+        let talus = toe * (0.36 + 0.64 * cleft);
+        let blocks = 13.0 * (rib - 0.5) - 10.0 * cleft + 5.0 * (joint - 0.5);
+        (lip + blocks + talus * (3.0 + 5.0 * joint), talus)
+    }
+
+    pub(super) fn relief(&self, p: Vec2, bank: f32, bed: f32, slope: impl FnOnce() -> Vec2) -> (f32, Rock) {
+        // Even the deepest notch stays above the 285 m grid refinement
+        // threshold. The slope limit excludes every rooted habitat.
+        if !self.ledges || bed <= 320.0 || bank <= 48.0 {
+            return (bed, Rock::default());
+        }
+        let strength = smooth(320.0, 395.0, bed)
+            * smooth(48.0, super::water::VALLEY, bank)
+            * smooth(1.36, 1.94, slope().length());
+        if strength == 0.0 {
+            return (bed, Rock::default());
+        }
+        let (offset, debris) = self.profile(p, bed);
+        (bed + strength * offset.clamp(-29.0, 29.0), Rock { bed, strength, talus: strength * debris })
+    }
+
+    // Differentiate the broken bed on the local tangent plane. This keeps
+    // lighting independent of tile resolution without sampling a second
+    // ring of hillsides around each vertex.
+    fn rock_slope(&self, p: Vec2, slope: Vec2, rock: Rock) -> Vec2 {
+        if rock.strength == 0.0 {
+            return slope;
+        }
+        let offset = |d: Vec2| self.profile(p + d, rock.bed + slope.dot(d)).0.clamp(-29.0, 29.0);
+        let diff = |d| offset(d) - offset(-d);
+        slope + Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * (0.5 * rock.strength)
+    }
+
+    pub(super) fn bed_slope(&self, p: Vec2) -> Vec2 {
+        let bed = |q| self.hillside(q).height(f32::INFINITY);
+        let diff = |d| bed(p + d) - bed(p - d);
+        Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
+    }
+
     /// Rise per meter along world X and Z, before carving channels and banks.
     pub fn slope(&self, p: Vec2) -> Vec2 {
         let diff = |d| self.height(p + d) - self.height(p - d);
@@ -165,7 +230,8 @@ impl Land {
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
-        self.hillside(p).height(f32::INFINITY)
+        let bed = self.hillside(p).height(f32::INFINITY);
+        self.relief(p, f32::INFINITY, bed, || self.bed_slope(p)).0
     }
 
     pub fn density(&self, p: Vec2) -> f32 {
@@ -282,7 +348,7 @@ mod relief_tests {
 
     #[test]
     fn upper_beds_do_not_move_channels_or_low_openings() {
-        let land = Land::new(112, 4831);
+        let land = Land { ledges: false, ..Land::new(112, 4831) };
         let mut raised = 0;
         for z in -32..32 {
             for x in -32..32 {

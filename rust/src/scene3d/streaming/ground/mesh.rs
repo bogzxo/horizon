@@ -1,5 +1,5 @@
-use super::super::{CELL, Detail, Node};
-use super::Land;
+use super::super::{CELL, Detail, Node, Site, World};
+use super::{Land, Rock};
 use glam::Vec2;
 
 use crate::terrain::{Area, Part, on_cell};
@@ -52,16 +52,31 @@ fn canopy_step(key: Node, shore: bool, height: &impl Fn(Vec2) -> f32) -> f32 {
     width / 16.0
 }
 
-pub(super) fn streamed_grid(key: Node, detail: Detail, world: &super::super::World) -> Part {
-    if detail == Detail::Canopy && key.level > 0 {
-        let step = canopy_step(key, world.network.mask(key) != 0, &|p| world.height(p));
-        let min = (key.min() / step).as_ivec2();
-        let area = Area::new(min, min + glam::IVec2::splat((key.size() / step) as i32 + 1));
-        return Part::sample(area, step, |p| world.height(p));
-    }
-    grid(key, detail, |p| world.height(p))
+pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, Vec<(Site, Rock)>) {
+    let cell = if detail == Detail::Canopy && key.level > 0 {
+        canopy_step(key, world.network.mask(key) != 0, &|p| world.height(p))
+    } else {
+        step(detail)
+    };
+    let lo = key.min();
+    let hi = lo + Vec2::splat(key.size());
+    let min = (lo / cell).as_ivec2();
+    let area = Area::new(min, min + glam::IVec2::splat((key.size() / cell) as i32 + 1));
+    // Keep the visible samples in row order for paint and roots. The
+    // gradient that selects a ledge then costs no extra hillside samples.
+    let mut sites = Vec::with_capacity(area.count());
+    let part = Part::sample(area, cell, |p| {
+        if p.cmplt(lo).any() || p.cmpgt(hi).any() {
+            return vertex(p, detail, &|q| world.height(q));
+        }
+        let (site, rock) = world.sample_rock(p);
+        sites.push((site, rock));
+        vertex(p, detail, &|q| if p == q { site.height } else { world.height(q) })
+    });
+    (part, sites)
 }
 
+#[cfg(test)]
 pub(super) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> Part {
     let cell = if detail == Detail::Canopy { key.size() / 16.0 } else { step(detail) };
     let min = (key.min() / cell).as_ivec2();
