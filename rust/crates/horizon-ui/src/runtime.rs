@@ -1216,6 +1216,7 @@ impl Ui {
         if self.tip.is_of_focus {
             // The keys that asked for it are still on their way.
             if std::mem::take(&mut self.tip.is_new) || (!dismiss && !moved && self.focused == self.tip.id) {
+                self.tip.dwell += dt;
                 self.raise_standalone_tip(dt);
                 return;
             }
@@ -1257,15 +1258,19 @@ impl Ui {
         }
     }
 
-    /// Brings the tip up once it is due, and asks for the next frame until all of it is there.
+    /// Brings the tip up once it is due. Until then there is nothing to draw, only a time to come back at.
     fn raise_standalone_tip(&mut self, dt: f32) {
         let tip = &mut self.tip;
-        if tip.dwell >= DELAY {
-            tip.shown = (tip.shown + dt / ENTRANCE).min(1.0);
+        // The frame in which it is due may be a long one after a rest, and only the end of it counts.
+        let past = tip.dwell - DELAY;
+        let before = tip.shown;
+        if past >= 0.0 {
+            tip.shown = (tip.shown + past.min(dt) / ENTRANCE).min(1.0);
         }
-        if tip.dwell < DELAY || tip.shown < 1.0 {
-            self.redraw = true;
-            self.redraw_after = Some(self.redraw_after.map_or(0.016, |after| after.min(0.016)));
+        self.redraw |= tip.shown != before;
+        if tip.shown < 1.0 {
+            let next = if past < 0.0 { -past } else { 0.016 };
+            self.redraw_after = Some(self.redraw_after.map_or(next, |after| after.min(next)));
         }
     }
 
