@@ -283,12 +283,13 @@ mod tests {
         assert_eq!(
             pane.line_face(&row.cell(0), 0, 0, codes, &palette, false, true)
                 .ink,
-            palette.ansi[1]
+            ensure_contrast(palette.ansi[1], palette.background, READABLE_CONTRAST)
         );
         assert_eq!(
             pane.line_face(&row.cell(6), 0, 6, codes, &palette, false, true)
                 .ink,
-            palette.ansi[4]
+            // Blue on black is too dark to read, so it is made lighter.
+            ensure_contrast(palette.ansi[4], palette.background, READABLE_CONTRAST)
         );
     }
 

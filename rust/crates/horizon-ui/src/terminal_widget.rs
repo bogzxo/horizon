@@ -3866,9 +3866,10 @@ mod tests {
         let mut w = TerminalWidget::test_grid(80, 24);
         let cell = w.cell_size();
         let size = w.measure(&Font::inter(), Vec2::ZERO);
-        assert_eq!(size, Vec2::new(80.0 * cell.x + 8.0, 24.0 * cell.y + 8.0));
+        // There is twice as much room above the first row as at the other sides.
+        assert_eq!(size, Vec2::new(80.0 * cell.x + 8.0, 24.0 * cell.y + 12.0));
         w.set_preferred_size(10, 3);
-        assert_eq!(w.measure(&Font::inter(), Vec2::ZERO).y, 3.0 * cell.y + 8.0);
+        assert_eq!(w.measure(&Font::inter(), Vec2::ZERO).y, 3.0 * cell.y + 12.0);
         assert!(w.focusable());
     }
 
