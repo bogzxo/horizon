@@ -1,5 +1,7 @@
 //! Cards beside and below each other, each with a thumbnail and its name below it.
 
+use std::rc::Rc;
+
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::{Canvas, Font, Image};
@@ -7,9 +9,11 @@ use horizon_input::{
     Event, InputEvent, Key, MouseButton, Phase, Pointer, PointerKind, ScrollPhase, ScrollUnit,
 };
 
-use super::middle_cut;
+use super::{Taken, middle_cut};
+use crate::accessibility::{AccessNode, Role};
+use crate::look::files::Kind;
 use crate::look::parts::{Face, Variant};
-use crate::look::{Icon, State, card, corner, height, icon, line, parts, space, text};
+use crate::look::{Icon, OFF, State, card, corner, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::theme::{Theme, Tone};
 use crate::{Action, Appearance, Cursor, EventCtx, Paint, Widget};
@@ -20,7 +24,9 @@ const AS_LIST: f32 = 0.06;
 /// How much larger than chosen cards get at most where there are only a few.
 const FEW: f32 = 1.4;
 /// How far a small image is enlarged at most, so that its pixels stay small.
-const LARGEST: f32 = 3.0;
+const LARGEST: f32 = 5.0;
+/// An image up to this many pixels is drawn pixel by pixel.
+const SMALL: f32 = 64.0;
 /// How far apart in seconds two presses on a card are at the most to be a double click, and how far a press may move that is
 /// still one.
 const DOUBLE: f64 = 0.4;
@@ -110,6 +116,11 @@ impl CardLayout {
     /// The first of those that can be seen.
     pub fn first(&self, offset: f32) -> usize {
         (offset / self.step.y) as usize * self.columns
+    }
+
+    /// The first one after those that can be seen in a room of this height.
+    fn end(&self, offset: f32, height: f32) -> usize {
+        ((offset + height).max(0.0) / self.step.y) as usize * self.columns + self.columns
     }
 
     /// How far it has to be scrolled for a card to be in sight, as near to `offset` as that goes.
@@ -411,12 +422,50 @@ pub fn paint_cover(canvas: &mut Canvas, t: &Theme, picture: Rect, image: &Image,
     );
 }
 
+/// What stands on a card without an image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CardSign {
+    Icon(Icon, Tone),
+    /// The icon of a kind of file in its color.
+    File(Kind),
+}
+
+/// A few words on the corner of a thumbnail, such as how many textures belong to a model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardBadge {
+    pub says: String,
+    /// What a press on it does. Without it a press is one on the card.
+    pub tip: String,
+}
+
+/// Cards that are only made when they are drawn, for as many as there are.
+pub trait CardSource {
+    fn count(&self) -> usize;
+
+    /// The card at a place. `pixels` is how large its thumbnail is on the screen, for who has the image in several sizes.
+    fn card(&self, at: usize, pixels: f32) -> Card;
+
+    /// What its tooltip says.
+    fn tip(&self, _at: usize) -> Option<String> {
+        None
+    }
+}
+
 /// One card of a [`CardGrid`].
 #[derive(Clone, Debug)]
 pub struct Card {
     pub name: String,
     /// The quiet line below the name.
     pub says: String,
+    /// Where it is, such as its folder. Only the rows of a list have the room to say it.
+    pub place: String,
+    pub badge: Option<CardBadge>,
+    /// It belongs to the card before it, as a texture does to its model.
+    pub is_part: bool,
+    /// It can't be shown as it is, which its tooltip says more about.
+    pub is_wrong: bool,
+    /// Its image is still to come.
+    pub is_faint: bool,
     pub image: Option<Image>,
     /// The part of the image that is meant, `None` for all of it.
     pub source: Option<Rect>,
@@ -426,7 +475,7 @@ pub struct Card {
     /// Whether the image fills the thumbnail, as a screenshot does, or stands on it as it is.
     pub covers: bool,
     /// What stands there without an image.
-    pub sign: (Icon, Tone),
+    pub sign: CardSign,
 }
 
 impl Card {
@@ -434,12 +483,17 @@ impl Card {
         Self {
             name: name.into(),
             says: String::new(),
+            place: String::new(),
+            badge: None,
+            is_part: false,
+            is_wrong: false,
+            is_faint: false,
             image: None,
             source: None,
             border: Insets::ZERO,
             tint: Color::WHITE,
             covers: false,
-            sign: (Icon::FILE, Tone::Neutral),
+            sign: CardSign::Icon(Icon::FILE, Tone::Neutral),
         }
     }
 
@@ -482,8 +536,34 @@ impl Card {
 
     #[must_use]
     pub fn with_sign(mut self, sign: Icon, tone: Tone) -> Self {
-        self.sign = (sign, tone);
+        self.sign = CardSign::Icon(sign, tone);
         self
+    }
+
+    /// The icon of a kind of file.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Kind) -> Self {
+        self.sign = CardSign::File(kind);
+        self
+    }
+
+    #[must_use]
+    pub fn with_badge(mut self, says: impl Into<String>, tip: impl Into<String>) -> Self {
+        self.badge = Some(CardBadge { says: says.into(), tip: tip.into() });
+        self
+    }
+
+    const fn face(&self, is_chosen: bool, is_over: bool) -> CardFace<'_> {
+        CardFace { name: self.name.as_str(), says: self.says.as_str(), is_chosen, is_over, is_part: self.is_part }
+    }
+
+    fn paint_sign(&self, canvas: &mut Canvas, t: &Theme, picture: Rect) {
+        let px = (picture.height * card::SIGN).round().max(icon::USUAL);
+        let ink = |ink: Color| if self.is_faint { ink.with_alpha(OFF) } else { ink };
+        match self.sign {
+            CardSign::Icon(sign, tone) => parts::sign(canvas, picture, sign, px, ink(t.ink_of(tone))),
+            CardSign::File(kind) => kind.paint(canvas, picture, px, ink(kind.color(t))),
+        }
     }
 
     fn paint_art(&self, canvas: &mut Canvas, t: &Theme, picture: Rect, room: Rect) {
@@ -492,9 +572,7 @@ impl Card {
             .as_ref()
             .filter(|image| image.size().min_element() > 0.0);
         let Some(image) = image else {
-            let px = (picture.height * card::SIGN).round().max(icon::USUAL);
-            parts::sign(canvas, picture, self.sign.0, px, t.ink_of(self.sign.1));
-            return;
+            return self.paint_sign(canvas, t, picture);
         };
         let source = self
             .source
@@ -509,6 +587,8 @@ impl Card {
         let fit = (room.width / source.width)
             .min(room.height / source.height)
             .min(LARGEST);
+        // The pixels of a small one are all as large as each other.
+        let fit = if fit > 1.0 && source.width.max(source.height) <= SMALL { fit.floor() } else { fit };
         let size = source.size() * fit;
         canvas.sprite(
             image,
@@ -517,6 +597,27 @@ impl Card {
             self.tint,
         );
     }
+}
+
+/// How a card is drawn.
+#[derive(Clone, Copy)]
+struct Spot {
+    area: Rect,
+    /// What the card stands on.
+    ground: Color,
+    is_list: bool,
+    is_chosen: bool,
+    is_over: bool,
+    has_keys: bool,
+}
+
+/// Where the badge of a card is: in the corner of its thumbnail, or before what the row says, which begins at `end`.
+fn badge_place(font: &Font, says: &str, area: Rect, end: f32, is_list: bool) -> Rect {
+    let wide = font.measure(says, text::SMALL).x + space::NEAR * 2.0;
+    if is_list {
+        return Rect::new(end - space::GAP - wide, area.center().y - height::BADGE * 0.5, wide, height::BADGE);
+    }
+    Rect::new(end - space::NEAR - wide, area.y + space::NEAR, wide, height::BADGE)
 }
 
 /// A press that may still become a drag of the whole grid.
@@ -534,14 +635,19 @@ struct Held {
 }
 
 /// Cards to choose from, such as projects, models or images. A press or the arrow keys choose one and say
-/// [`Action::Selected`] with its number, and a double click or Enter says [`Action::Submitted`] with its name.
-#[derive(Clone, Debug, Default)]
+/// [`Action::Selected`] with its number, and a double click or Enter says [`Action::Submitted`] with its name. A press on the badge of
+/// one says [`Action::Command`] with its number.
+#[derive(Clone, Default)]
 pub struct CardGrid {
     cards: Vec<Card>,
+    /// Those that aren't here but made when they are drawn. There is no filter for them.
+    source: Option<Rc<dyn CardSource>>,
     filter: String,
     /// Those that the filter lets through.
     shown: Vec<usize>,
     chosen: Option<usize>,
+    /// How the chosen one was taken last.
+    taken: Taken,
     size: Option<f32>,
     /// What it says without a card.
     empty: String,
@@ -554,6 +660,14 @@ pub struct CardGrid {
     wheeled: f64,
     /// Another card is chosen and comes into sight with the next tick.
     follows: bool,
+}
+
+impl std::fmt::Debug for CardGrid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut told = f.debug_struct("CardGrid");
+        told.field("count", &self.count()).field("chosen", &self.chosen).field("scroll", &self.scroll_y);
+        told.finish_non_exhaustive()
+    }
 }
 
 impl CardGrid {
@@ -573,7 +687,86 @@ impl CardGrid {
         self
     }
 
+    /// Shows the cards of a source, and as many of them as it has at the time. One that is chosen anew comes into sight.
+    pub(crate) fn show(&mut self, source: Rc<dyn CardSource>, chosen: Option<usize>, size: f32, empty: String) {
+        self.source = Some(source);
+        self.empty = empty;
+        if self.size != Some(size) {
+            self.set_size(size);
+        }
+        if self.chosen != chosen {
+            self.choose(chosen);
+        }
+    }
+
+    /// How many cards are on show.
+    pub fn count(&self) -> usize {
+        self.source.as_ref().map_or(self.shown.len(), |source| source.count())
+    }
+
+    /// The number of the card at a place on show.
+    fn number(&self, place: usize) -> Option<usize> {
+        match &self.source {
+            Some(source) => (place < source.count()).then_some(place),
+            None => self.shown.get(place).copied(),
+        }
+    }
+
+    /// Where a card is on show.
+    fn spot_of(&self, number: usize) -> Option<usize> {
+        match &self.source {
+            Some(source) => (number < source.count()).then_some(number),
+            None => self.shown.iter().position(|&at| at == number),
+        }
+    }
+
+    /// Its cards as they are drawn, with a thumbnail of so many pixels.
+    fn with_card<T>(&self, number: usize, pixels: f32, run: impl FnOnce(&Card) -> T) -> Option<T> {
+        match &self.source {
+            Some(source) => (number < source.count()).then(|| run(&source.card(number, pixels))),
+            None => self.cards.get(number).map(run),
+        }
+    }
+
+    /// Brings the chosen card into sight.
+    pub(crate) const fn reveal(&mut self) {
+        self.follows = true;
+    }
+
+    pub(crate) fn scroll_to_top(&mut self) {
+        self.ease.stop();
+        self.scroll_y = 0.0;
+        self.follows = false;
+    }
+
+    /// How the chosen card was taken: with one press, with two, or with Enter.
+    pub const fn taken(&self) -> Taken {
+        self.taken
+    }
+
+    /// The card at a point.
+    pub(crate) fn card_at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
+        self.number(self.at(bounds, point)?)
+    }
+
+    /// The card that the pointer is on.
+    pub(crate) fn pointed(&self, bounds: Rect) -> Option<usize> {
+        self.card_at(bounds, self.pointer?)
+    }
+
+    /// Where a card is, as long as it can be seen.
+    pub(crate) fn place(&self, bounds: Rect, number: usize) -> Option<Rect> {
+        let place = self.spot_of(number)?;
+        Some(self.layout(bounds.size()).place(bounds, place, self.scroll_y))
+    }
+
+    /// The press isn't one on a card any more, as the card goes with the pointer from here on.
+    pub(crate) fn let_be(&mut self) {
+        (self.held, self.pressed) = (None, None);
+    }
+
     pub fn set_cards(&mut self, cards: Vec<Card>) {
+        self.source = None;
         self.cards = cards;
         self.chosen = self.chosen.filter(|&at| at < self.cards.len());
         self.sift();
@@ -614,7 +807,7 @@ impl CardGrid {
     }
 
     pub fn choose(&mut self, at: Option<usize>) {
-        self.chosen = at.filter(|&at| at < self.cards.len());
+        self.chosen = at.filter(|&at| self.spot_of(at).is_some() || at < self.cards.len());
         self.follows |= self.chosen.is_some();
     }
 
@@ -625,7 +818,7 @@ impl CardGrid {
     fn layout(&self, room: Vec2) -> CardLayout {
         CardLayout::new(
             self.size.unwrap_or(CardLayout::USUAL),
-            self.shown.len(),
+            self.count(),
             room,
             self.row,
         )
@@ -633,31 +826,82 @@ impl CardGrid {
 
     fn most(&self, bounds: Rect) -> f32 {
         self.layout(bounds.size())
-            .overflow(self.shown.len(), bounds.height)
+            .overflow(self.count(), bounds.height)
     }
 
     /// Which of those in sight is at a point.
     fn at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
         self.layout(bounds.size())
-            .at(bounds, point, self.shown.len(), self.scroll_y)
+            .at(bounds, point, self.count(), self.scroll_y)
     }
 
     fn take(&mut self, ctx: &mut EventCtx, place: usize) {
-        let Some(&at) = self.shown.get(place) else {
+        let Some(at) = self.number(place) else {
             return;
         };
         self.chosen = Some(at);
+        self.taken = Taken::Pressed;
         self.follows = true;
         ctx.emit(Action::Selected(at));
     }
 
-    fn submit(&self, ctx: &mut EventCtx) {
-        let card = self
-            .chosen
-            .filter(|at| self.shown.contains(at))
-            .map(|at| &self.cards[at]);
-        if let Some(card) = card {
-            ctx.emit(Action::Submitted(card.name.clone()));
+    fn submit(&mut self, ctx: &mut EventCtx, taken: Taken) {
+        let chosen = self.chosen.filter(|&at| self.spot_of(at).is_some());
+        let name = chosen.and_then(|at| self.with_card(at, 0.0, |card| card.name.clone()));
+        if let Some(name) = name {
+            self.taken = taken;
+            ctx.emit(Action::Submitted(name));
+        }
+    }
+
+    /// The badge of a card at a place, which can be pressed.
+    fn badge_at(&self, font: &Font, bounds: Rect, point: Vec2) -> Option<(usize, CardBadge)> {
+        let place = self.at(bounds, point)?;
+        let number = self.number(place)?;
+        let layout = self.layout(bounds.size());
+        let area = layout.place(bounds, place, self.scroll_y);
+        let (says, badge) = self.with_card(number, 0.0, |card| {
+            let badge = card.badge.clone().filter(|badge| !badge.tip.is_empty())?;
+            Some((card.says.clone(), badge))
+        })??;
+        let end = if layout.is_list() {
+            area.right() - space::INNER - font.measure(&says, text::SIDE).x
+        } else {
+            area.right()
+        };
+        let its = badge_place(font, &badge.says, area, end, layout.is_list());
+        its.contains(point).then_some((number, badge))
+    }
+
+    fn paint_card(&self, canvas: &mut Canvas, font: &Font, t: &Theme, card: &Card, spot: Spot) {
+        let Spot { mut area, ground, is_list, is_chosen, is_over, has_keys } = spot;
+        let face = card.face(is_chosen, is_over);
+        let badge = |canvas: &mut Canvas, area: Rect, end: f32| {
+            if let Some(badge) = &card.badge {
+                let its = badge_place(font, &badge.says, area, end, is_list);
+                parts::badge(canvas, font, t, its.right(), its.y, &badge.says);
+            }
+        };
+        if is_list {
+            if card.is_part {
+                area = Rect::new(area.x + space::STEP, area.y, (area.width - space::STEP).max(0.0), area.height);
+            }
+            let end = face.paint_row(canvas, font, t, area, &card.place, |canvas, spot| card.paint_art(canvas, t, spot, spot));
+            return badge(canvas, area, end);
+        }
+        let picture = face.paint(canvas, font, t, area);
+        match &card.image {
+            Some(image) if card.covers => paint_cover(canvas, t, picture, image, ground),
+            _ => card.paint_art(canvas, t, picture, picture.expand(-space::INNER)),
+        }
+        face.paint_edge(canvas, t, picture);
+        if card.is_wrong {
+            let corner = Rect::new(picture.x + space::NEAR, picture.y + space::NEAR, icon::USUAL, icon::USUAL);
+            parts::sign(canvas, corner, Icon::WARNING, icon::USUAL, t.held());
+        }
+        badge(canvas, area, picture.right());
+        if is_chosen && has_keys {
+            parts::ring(canvas, t, picture.expand(line::MARK), t.radius(corner::BUTTON) + line::MARK);
         }
     }
 
@@ -706,6 +950,10 @@ impl CardGrid {
             }
             return;
         }
+        if let Some((number, _)) = self.badge_at(&ctx.font, ctx.bounds, at) {
+            ctx.emit(Action::Command(number as u64));
+            return ctx.redraw();
+        }
         let Some(place) = self.at(ctx.bounds, at) else {
             return;
         };
@@ -715,7 +963,7 @@ impl CardGrid {
             .take()
             .is_some_and(|(before, last)| last == place && time - before < DOUBLE)
         {
-            self.submit(ctx);
+            self.submit(ctx, Taken::Twice);
         } else {
             self.pressed = Some((time, place));
         }
@@ -723,17 +971,20 @@ impl CardGrid {
     }
 
     fn step(&mut self, ctx: &mut EventCtx, key: Key) -> bool {
-        let Some(last) = self.shown.len().checked_sub(1) else {
+        let Some(last) = self.count().checked_sub(1) else {
             return false;
         };
-        let columns = self.layout(ctx.bounds.size()).columns();
-        let now = self
-            .chosen
-            .and_then(|chosen| self.shown.iter().position(|&at| at == chosen));
+        let layout = self.layout(ctx.bounds.size());
+        let columns = layout.columns();
+        let page = ((ctx.bounds.height / layout.step.y) as usize).max(1) * columns;
+        let now = self.chosen.and_then(|chosen| self.spot_of(chosen));
         let place = match (key, now) {
             (Key::Home, _) => 0,
             (Key::End, _) => last,
-            (Key::Left | Key::Right | Key::Up | Key::Down, None) => 0,
+            (Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown, None) => 0,
+            (Key::PageUp, Some(at)) => at.checked_sub(page).unwrap_or(at % columns),
+            (Key::PageDown, Some(at)) if at + page <= last => at + page,
+            (Key::PageDown, Some(_)) => last,
             (Key::Left, Some(at)) => at.saturating_sub(1),
             (Key::Right, Some(at)) => (at + 1).min(last),
             (Key::Up, Some(at)) => at.checked_sub(columns).unwrap_or(at),
@@ -797,13 +1048,14 @@ impl Widget for CardGrid {
         Vec2::new(
             wide,
             self.layout(Vec2::new(wide, 0.0))
-                .overflow(self.shown.len().max(1), 0.0),
+                .overflow(self.count().max(1), 0.0),
         )
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (bounds, font, t) = (ctx.bounds, ctx.font, ctx.theme);
-        if self.shown.is_empty() {
+        let count = self.count();
+        if count == 0 {
             parts::word(
                 ctx.canvas,
                 font,
@@ -819,8 +1071,10 @@ impl Widget for CardGrid {
         let over = self
             .pointer
             .filter(|_| ctx.hovered && self.held.is_none_or(|held| !held.is_dragged));
-        let over = over.and_then(|point| layout.at(bounds, point, self.shown.len(), offset));
+        let over = over.and_then(|point| layout.at(bounds, point, count, offset));
         let has_keys = ctx.focus_visible();
+        let pixels = layout.size.x.max(layout.size.y) * ctx.canvas.pixel_scale();
+        let pixels = if layout.is_list() { (icon::USUAL + space::TIGHT) * ctx.canvas.pixel_scale() } else { pixels };
         // The line around a chosen card reaches over it.
         let inside = Rect::new(
             bounds.x - line::MARK,
@@ -829,44 +1083,20 @@ impl Widget for CardGrid {
             bounds.height + line::MARK,
         );
         ctx.canvas.clipped(inside, |canvas| {
-            for (place, &at) in self
-                .shown
-                .iter()
-                .enumerate()
-                .skip(layout.first(offset.max(0.0)))
-            {
+            for place in layout.first(offset.max(0.0))..layout.end(offset, bounds.height).min(count) {
                 let area = layout.place(bounds, place, offset);
-                if area.y > bounds.bottom() {
+                let Some(number) = self.number(place).filter(|_| area.y <= bounds.bottom()) else {
                     break;
-                }
-                let card = &self.cards[at];
-                let face = CardFace {
-                    name: &card.name,
-                    says: &card.says,
-                    is_chosen: self.chosen == Some(at),
-                    is_over: over == Some(place),
-                    is_part: false,
                 };
-                if layout.is_list() {
-                    face.paint_row(canvas, font, t, area, "", |canvas, spot| {
-                        card.paint_art(canvas, t, spot, spot)
-                    });
-                    continue;
-                }
-                let picture = face.paint(canvas, font, t, area);
-                match &card.image {
-                    Some(image) if card.covers => paint_cover(canvas, t, picture, image, t.panel()),
-                    _ => card.paint_art(canvas, t, picture, picture.expand(-space::INNER)),
-                }
-                face.paint_edge(canvas, t, picture);
-                if face.is_chosen && has_keys {
-                    parts::ring(
-                        canvas,
-                        t,
-                        picture.expand(line::MARK),
-                        t.radius(corner::BUTTON) + line::MARK,
-                    );
-                }
+                let spot = Spot {
+                    area,
+                    ground: t.panel(),
+                    is_list: layout.is_list(),
+                    is_chosen: self.chosen == Some(number),
+                    is_over: over == Some(place),
+                    has_keys,
+                };
+                self.with_card(number, pixels, |card| self.paint_card(canvas, font, t, card, spot));
             }
         });
     }
@@ -926,7 +1156,7 @@ impl Widget for CardGrid {
                 down: true,
                 ..
             } if ctx.focused => {
-                self.submit(ctx);
+                self.submit(ctx, Taken::Entered);
                 ctx.consume();
             }
             InputEvent::Key {
@@ -945,7 +1175,7 @@ impl Widget for CardGrid {
         let (most, speed) = (self.most(ctx.bounds), Appearance::motion_speed());
         let before = (self.scroll_y, self.ease.over.stretch);
         if std::mem::take(&mut self.follows)
-            && let Some(place) = self.shown.iter().position(|&at| Some(at) == self.chosen)
+            && let Some(place) = self.chosen.and_then(|chosen| self.spot_of(chosen))
         {
             let to = self
                 .layout(ctx.bounds.size())
@@ -977,6 +1207,30 @@ impl Widget for CardGrid {
 
     fn focusable(&self) -> bool {
         true
+    }
+
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if let Some((_, badge)) = self.badge_at(&Font::ui(), bounds, point) {
+            return Some(badge.tip);
+        }
+        self.source.as_ref()?.tip(self.card_at(bounds, point)?)
+    }
+
+    /// The cards in sight.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let layout = self.layout(bounds.size());
+        let seen = layout.first(self.scroll_y)..layout.end(self.scroll_y, bounds.height).min(self.count());
+        let cards = seen.filter_map(|place| {
+            let number = self.number(place)?;
+            let area = layout.place(bounds, place, self.scroll_y);
+            let mut node = self.with_card(number, 0.0, |card| {
+                AccessNode::new(Role::ListBoxOption, &card.name, area).describing(card.says.clone())
+            })?;
+            node.is_selected = self.chosen == Some(number);
+            node.is_focused = node.is_selected;
+            Some(node)
+        });
+        Some(AccessNode::new(Role::ListBox, "", bounds).with_children(cards))
     }
 
     fn accepts_scroll(&self) -> bool {

@@ -120,6 +120,15 @@ impl Snap {
         near.min_by(|a, b| a.0.abs().total_cmp(&b.0.abs())).map(|(_, meeting)| meeting)
     }
 
+    /// The side of a neighbour across `axis` that is at most `within` from `at`, for one side of it that is pulled there alone.
+    #[must_use]
+    pub fn side(&self, axis: usize, at: f32, within: f32) -> Option<Meeting> {
+        let sides = self.near(axis, Vec3::ZERO).flat_map(|(other, span)| {
+            [Line::Low, Line::High].map(|line| Meeting { by: line.of(span, axis) - at, at: line.of(span, axis), other })
+        });
+        sides.filter(|side| side.by.abs() <= within).min_by(|a, b| a.by.abs().total_cmp(&b.by.abs()))
+    }
+
     /// How far it goes along `axis` when the pointer asks for `by`: to a line of a neighbour or of the grid, whichever is nearer.
     /// `at` is what lands on the grid, such as its origin. Without a grid only the neighbours hold it.
     #[must_use]
@@ -209,6 +218,18 @@ mod tests {
         let snap = beside();
         assert_eq!(snap.meet(0, &[Line::High], Vec3::X * 19.0, 2.0).map(|meeting| meeting.at), Some(30.0));
         assert_eq!(snap.meet(0, &[Line::Low], Vec3::X * 19.0, 2.0), None);
+    }
+
+    #[test]
+    fn a_side_that_is_pulled_alone_stops_at_the_nearer_side_and_not_at_a_middle() {
+        let snap = beside();
+        let to = |at: f32| snap.side(0, at, 2.0);
+        assert_eq!(to(29.0), Some(Meeting { by: 1.0, at: 30.0, other: 0 }));
+        assert_eq!(to(51.5).map(|side| side.at), Some(50.0));
+        assert_eq!(to(40.5), None, "the middle of the other is at 40");
+        assert_eq!(to(27.0), None);
+        let far = Snap::new(block(0.0, 0.0, 10.0, 10.0), vec![block(30.0, 500.0, 20.0, 20.0)]).within(2.0);
+        assert_eq!(far.side(0, 29.0, 2.0), None);
     }
 
     #[test]

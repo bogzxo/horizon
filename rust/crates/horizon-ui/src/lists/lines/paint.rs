@@ -8,7 +8,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_syntax::{SyntaxKind, SyntaxSpan};
 
-use super::{LineGraph, LineList, LineSign, ListLine, graph};
+use super::{LineGraph, LineList, LineSign, LineTool, ListLine, graph};
 use crate::look::{
     Face, Ink, OFF, State, Variant, control, corner, height, icon, line, parts, space, text,
 };
@@ -102,11 +102,12 @@ struct Drawn<'a> {
 impl LineList {
     pub(super) fn paint_all(&self, ctx: &mut Paint<'_>) {
         let bounds = ctx.bounds;
+        self.paint_titles(ctx.canvas, ctx.font, ctx.theme, bounds);
         if self.many == 0 {
             let x = bounds.x + space::EDGE + icon::ARROW + space::NEAR + line::THIN;
             let place = Rect::new(
                 x,
-                bounds.y,
+                self.below_titles(bounds).y,
                 (bounds.right() - space::EDGE - x).max(0.0),
                 self.high,
             );
@@ -129,7 +130,7 @@ impl LineList {
             over: pointer.and_then(|point| self.at(bounds, point)),
             has_keyboard: ctx.focus_visible(),
         };
-        ctx.canvas.clipped(bounds, |canvas| {
+        ctx.canvas.clipped(self.below_titles(bounds), |canvas| {
             for (at, place) in self.in_sight(bounds) {
                 self.paint_line(canvas, &drawn, at, place);
             }
@@ -233,6 +234,10 @@ impl LineList {
             Some(LineSign::File(kind)) => {
                 kind.paint(canvas, area, icon::USUAL, faded(kind.color(t)));
             }
+            Some(LineSign::Disc(sign, [red, green, blue])) => {
+                let side = Rect::from_center_size(area.center(), Vec2::splat(icon::USUAL));
+                parts::disc(canvas, side, sign, faded(Color::rgb8(red, green, blue)));
+            }
             Some(LineSign::Dot(tone, is_filled)) => {
                 let middle = Vec2::new(area.x + control::POINT, area.center().y);
                 parts::point(canvas, middle, t.ink_of(tone), is_filled);
@@ -242,7 +247,7 @@ impl LineList {
         let is_lit = self.is_lit(at, drawn.over, drawn.has_keyboard);
         Self::paint_labels(canvas, drawn, line, self.behind_sign(place, at, is_lit));
         let mut room = self.words(place, at, is_lit);
-        if is_lit || line.tools.iter().any(|tool| tool.is_on) {
+        if is_lit || line.tools.iter().any(LineTool::stays) {
             self.paint_what_it_does(canvas, drawn, place, at, is_lit);
         }
         if self.typed.as_ref().is_some_and(|typed| typed.at == at) {
@@ -266,6 +271,7 @@ impl LineList {
             let end = parts::word(canvas, line.font(font), room, &line.name, text::NAME, ink);
             self.paint_note(canvas, drawn, line, room, end);
         }
+        self.paint_cells(canvas, (font, t), line, place, is_chosen);
         if let Some(second) = &line.second {
             let ink = if is_chosen { ink } else { t.quiet() };
             parts::word(canvas, font, self.second_row(line, place), second, text::SIDE, ink);
@@ -287,22 +293,22 @@ impl LineList {
     }
 
     fn paint_labels(canvas: &mut Canvas, drawn: &Drawn<'_>, line: &ListLine, room: Rect) {
-        let t = drawn.t;
         let mut x = room.x;
         for ((said, by), wide) in line.labels.iter().zip(Self::labels(line, room.width)) {
-            let color = t.ink_by(*by).with_alpha(1.0);
-            let area = Rect::new(
-                x,
-                (room.center().y - height::BADGE * 0.5).round(),
-                wide,
-                height::BADGE,
-            );
-            let ground = color.with_alpha(LABEL);
-            canvas.rounded_rect(area, t.radius(corner::FIELD), ground);
-            let ink = ensure_contrast(color, composite(ground, t.panel()), READABLE_CONTRAST);
-            parts::word_in_middle(canvas, drawn.font, area, said, text::SMALL, ink);
+            let from = Vec2::new(x, room.center().y);
+            Self::paint_label(canvas, (drawn.font, drawn.t), from, wide, said, *by);
             x += wide + space::NEAR;
         }
+    }
+
+    /// A short name on a ground of its own, from the middle of its left side on.
+    pub(super) fn paint_label(canvas: &mut Canvas, (font, t): (&Font, &Theme), from: Vec2, wide: f32, said: &str, by: Ink) {
+        let color = t.ink_by(by).with_alpha(1.0);
+        let area = Rect::new(from.x, (from.y - height::BADGE * 0.5).round(), wide, height::BADGE);
+        let ground = color.with_alpha(LABEL);
+        canvas.rounded_rect(area, t.radius(corner::FIELD), ground);
+        let ink = ensure_contrast(color, composite(ground, t.panel()), READABLE_CONTRAST);
+        parts::word_in_middle(canvas, font, area, said, text::SMALL, ink);
     }
 
     /// The icons or the button of the line that the pointer or the keyboard is on. Of another one only the icons that say how it is.
@@ -318,7 +324,7 @@ impl LineList {
             |area: Rect| State::over(drawn.pointer.is_some_and(|point| area.contains(point)));
         let tools = &self.line(at).tools;
         let seen = tools.iter().zip(self.tools(place, at));
-        for (tool, area) in seen.filter(|(tool, _)| is_lit || tool.is_on) {
+        for (tool, area) in seen.filter(|(tool, _)| is_lit || tool.stays()) {
             let mut face = Face::icon(tool.icon);
             if tool.is_faint {
                 let quiet = drawn.t.quiet();

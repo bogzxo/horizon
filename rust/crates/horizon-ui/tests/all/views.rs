@@ -431,8 +431,15 @@ fn a_menu_opens_on_a_line_or_below_a_button_and_gives_back_what_its_entry_stands
         "the keys were those of the menu"
     );
     // The key for menus does the same, and Escape puts it away.
+    let rows = |shown: &Shown| {
+        let view = shown.ui.access_tree().swap_remove(0);
+        let menu = view.children.into_iter().find(|node| node.role == Role::Menu)?;
+        Some(menu.children.into_iter().map(|row| row.name).collect::<Vec<_>>())
+    };
+    assert_eq!(rows(&shown), None);
     shown.key(Key::Menu);
     assert!(open(&shown).is_some());
+    assert_eq!(rows(&shown).unwrap_or_default(), ["Copy the Name"], "a screen reader finds it");
     shown.key(Key::Escape);
     assert!(open(&shown).is_none());
     // A button that the model gives one.

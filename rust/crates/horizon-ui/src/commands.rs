@@ -611,7 +611,8 @@ pub struct MenuItemModel {
     /// Why it can't be used now. It is said in place of the keys while the row is lit.
     pub why: String,
     pub icon: String,
-    /// A dot of this color in place of an icon, for a menu of colors. A ring around it says that it is on.
+    /// A dot of this color in place of an icon, for a menu of colors. A ring around it says that it is on. With an icon as well it is a
+    /// disc with that on it.
     pub dot: Option<[u8; 3]>,
     pub enabled: bool,
     pub checked: bool,

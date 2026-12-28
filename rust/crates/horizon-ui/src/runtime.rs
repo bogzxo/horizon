@@ -308,6 +308,8 @@ pub struct Ui {
     /// Widgets that may have changed what they report (a program held them mutably, they asked for a redraw), to
     /// be compared with what they reported the last time.
     touched: Vec<WidgetId>,
+    /// Those of them that a layout went over and that still wait for the tick in which they ask to be drawn.
+    behind: Vec<WidgetId>,
     hidden_layers: HashSet<String>,
     /// Counts every change that can alter what is painted, for caches of painted output to compare.
     generation: u64,
@@ -430,6 +432,7 @@ impl Ui {
             resizing: None,
             grip_hover: None,
             touched: Vec::new(),
+            behind: Vec::new(),
             hidden_layers: HashSet::new(),
             generation: 0,
             appearance: Appearance::default(),
@@ -897,6 +900,7 @@ impl Ui {
         self.measure_cache.get_mut().clear();
         self.dirty = Invalidation::new();
         self.touched.clear();
+        self.behind.clear();
         self.style_touched.clear();
         self.invalidate();
     }
@@ -999,8 +1003,15 @@ impl Ui {
             .is_some_and(|n| n.widget.accepts_scroll_in(n.bounds))
     }
 
+    /// Whether the next frame has to be drawn: something asked for it, or the program changed a widget that says so itself, see
+    /// [`Widget::wants_drawing`].
     pub fn needs_redraw(&self) -> bool {
-        self.redraw
+        self.redraw || self.touched.iter().chain(&self.behind).any(|id| self.waits_for_tick(*id))
+    }
+
+    /// One that is hidden has no tick, and is drawn when it appears.
+    fn waits_for_tick(&self, id: WidgetId) -> bool {
+        self.node(id).is_some_and(|node| node.widget.wants_drawing()) && self.is_shown(id)
     }
 
     /// Ask for the next frame to be drawn.
@@ -1796,6 +1807,12 @@ impl Ui {
                 self.dirty.set_boundary(id, boundary);
             }
         }
+        let mut behind = std::mem::take(&mut self.behind);
+        behind.extend(&self.touched);
+        behind.sort_unstable();
+        behind.dedup();
+        behind.retain(|id| self.waits_for_tick(*id));
+        self.behind = behind;
         self.touched.sort_unstable();
         for index in 0..self.touched.len() {
             let id = self.touched[index];
@@ -5644,6 +5661,81 @@ mod tests {
     use horizon_input::{Event, InputEvent, Key, Modifiers, Phase, Pointer, PointerKind};
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn a_widget_that_the_program_changed_asks_for_its_frame_itself() {
+        struct Sign {
+            text: u32,
+            is_new: bool,
+            ticks: u32,
+        }
+        impl Widget for Sign {
+            fn measure(&self, _: &Font, _: Vec2) -> Vec2 {
+                Vec2::new(40.0, 20.0)
+            }
+            fn paint(&self, _: &mut Paint<'_>) {}
+            fn wants_drawing(&self) -> bool {
+                self.is_new
+            }
+            fn tick(&mut self, ctx: &mut EventCtx, _: f32) {
+                self.ticks += 1;
+                if std::mem::take(&mut self.is_new) {
+                    ctx.redraw();
+                }
+            }
+        }
+        let mut ui = Ui::new();
+        let id = ui.add(Sign { text: 0, is_new: false, ticks: 0 });
+        let room = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let write = |ui: &mut Ui, text: u32| {
+            let sign = ui.get_mut::<Sign>(id).unwrap();
+            sign.is_new |= sign.text != text;
+            sign.text = text;
+        };
+        let update = |ui: &mut Ui| {
+            ui.update(&InputState::default(), room, 0.016);
+        };
+        let draw = |ui: &mut Ui| ui.draw(&mut Canvas::new(), 1.0);
+        for _ in 0..2 {
+            update(&mut ui);
+            draw(&mut ui);
+        }
+        assert!(!ui.needs_redraw(), "nothing happens, so nothing is drawn");
+
+        // The program looks at it and leaves it as it is.
+        write(&mut ui, 0);
+        assert!(!ui.needs_redraw());
+
+        // It changes after the tick of this frame, so the frame isn't enough, however often the places are worked out before the next one.
+        update(&mut ui);
+        write(&mut ui, 1);
+        assert!(ui.needs_redraw());
+        draw(&mut ui);
+        assert!(ui.needs_redraw(), "it had no tick since");
+        ui.prepare_layout(room);
+        assert!(ui.needs_redraw());
+        update(&mut ui);
+        assert!(ui.needs_redraw(), "it asked in its tick");
+        draw(&mut ui);
+        assert!(!ui.needs_redraw(), "one more frame, and then none");
+
+        // One that is hidden has no tick, so it would ask for ever.
+        ui.set_visible(id, false);
+        update(&mut ui);
+        draw(&mut ui);
+        write(&mut ui, 2);
+        assert!(!ui.needs_redraw());
+        ui.set_visible(id, true);
+        update(&mut ui);
+        draw(&mut ui);
+        assert!(!ui.needs_redraw() && !ui.get::<Sign>(id).unwrap().is_new);
+
+        write(&mut ui, 3);
+        ui.remove(id);
+        update(&mut ui);
+        draw(&mut ui);
+        assert!(!ui.needs_redraw(), "it is gone");
+    }
 
     #[test]
     fn window_drag_follows_pointer_but_later_layout_still_interpolates() {

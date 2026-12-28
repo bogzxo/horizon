@@ -57,6 +57,7 @@ fn gap(above: Option<&Kind>, below: &Kind) -> f32 {
             space::HAIR
         }
         (None | Some(Kind::Head(..)), Kind::List | Kind::Own(_) | Kind::Head(..)) => 0.0,
+        (None | Some(Kind::Head(..)), Kind::Cards) => space::NEAR,
         (Some(Kind::Head(..)), Kind::Row | Kind::Message(..) | Kind::Buttons) => 0.0,
         (Some(Kind::Message(..)), Kind::Buttons) => space::INNER,
         (None, _) | (Some(Kind::List), Kind::Notice { .. }) => space::INNER,
@@ -206,6 +207,16 @@ fn place(part: &Part, bounds: Rect, y: f32, rest: f32, keyboard: Option<Spot>) -
             let whole = Rect::new(bounds.x, y, bounds.width, rest);
             (whole, vec![whole])
         }
+        Kind::Cards => {
+            let whole = Rect::new(inner.x, y, inner.width, rest);
+            (whole, vec![whole])
+        }
+        // It only says how what is around it stands.
+        Kind::Along(_) => (Rect::new(bounds.x, y, 0.0, 0.0), Vec::new()),
+        Kind::Slider(_) => {
+            let whole = Rect::new(bounds.x, y, bounds.width, height::BUTTON);
+            (whole, vec![whole])
+        }
         // The line before the next column.
         Kind::Beside(_) | Kind::Aside(_) => {
             let whole = Rect::new(bounds.right(), bounds.y, line::THIN, bounds.height);
@@ -325,7 +336,7 @@ fn words(part: &Part, said: &str, inner: Rect) -> Place {
 }
 
 const fn takes_the_rest(kind: &Kind) -> bool {
-    matches!(kind, Kind::List | Kind::Details | Kind::Own(None))
+    matches!(kind, Kind::List | Kind::Cards | Kind::Details | Kind::Own(None))
 }
 
 /// The most of the width that a column at a side has.
@@ -347,10 +358,14 @@ fn places(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) 
     }
     let mut all = Vec::with_capacity(parts.len());
     if let Some(at) = rest.iter().position(|part| part.kind == Kind::Below) {
+        // The names of pages reach from edge to edge.
+        let has_tabs = rest[..at].iter().filter_map(bar_of).any(crate::controls::Toolbar::has_tabs);
+        let room = if has_tabs { 0.0 } else { BAR };
         // Buttons begin a hair below an edge by themselves.
-        let from = area.y + BAR - space::HAIR;
+        let from = area.y + room - space::HAIR;
         all = column(&rest[..at], ground, Rect::new(area.x, from, area.width, 0.0), keyboard);
-        let y = all.last().map_or(area.y, |last| last.whole.bottom() + BAR);
+        let ends = all.iter().map(|place| place.whole.bottom() + room);
+        let y = ends.fold(area.y, f32::max);
         all.push(place(&rest[at], area, y, 0.0, keyboard));
         let y = y + line::THIN;
         area = Rect::new(area.x, y, area.width, (area.bottom() - y).max(0.0));
@@ -421,8 +436,80 @@ fn foot(last: Option<&Kind>) -> f32 {
     }
 }
 
+/// The parts that stand in one line, with the marker between each two of them. Most are alone in theirs.
+fn lines_of(parts: &[Part]) -> Vec<&[Part]> {
+    let mut lines = Vec::with_capacity(parts.len());
+    let mut from = 0;
+    while from < parts.len() {
+        let mut end = from + 1;
+        while matches!(parts.get(end), Some(Part { kind: Kind::Along(_), .. })) {
+            end = (end + 2).min(parts.len());
+        }
+        lines.push(&parts[from..end]);
+        from = end;
+    }
+    lines
+}
+
+/// The room at each side of a part that it keeps by itself.
+const fn keeps(kind: &Kind) -> f32 {
+    match kind {
+        Kind::Field { .. } | Kind::Buttons | Kind::Area { .. } | Kind::Words(..) => space::EDGE,
+        Kind::Tools => space::NEAR,
+        _ => 0.0,
+    }
+}
+
+/// The places of parts that stand beside each other, all of them in the middle of the line.
+fn in_line(parts: &[Part], bounds: Rect, y: f32, keyboard: Option<Spot>) -> Vec<Place> {
+    let own = |part: &Part| bar_size(part, f32::INFINITY).x;
+    // The widths of each, at least and at most.
+    let mut wide: Vec<[f32; 2]> = Vec::with_capacity(parts.len());
+    for (at, part) in parts.iter().enumerate() {
+        let before = at.checked_sub(1).map(|before| &parts[before].kind);
+        wide.push(match (&part.kind, before) {
+            (Kind::Along(_), _) => [space::GAP; 2],
+            (_, Some(Kind::Along(Some(between)))) => *between,
+            _ => [own(part); 2],
+        });
+    }
+    let edge = parts.first().map_or(0.0, |first| space::NEAR.max(keeps(&first.kind)));
+    let room = bounds.width - edge - space::EDGE;
+    let mut left = (room - wide.iter().map(|[least, _]| least).sum::<f32>()).max(0.0);
+    for [least, most] in wide.iter_mut().rev() {
+        let more = (*most - *least).clamp(0.0, left);
+        *least += more;
+        left -= more;
+    }
+    // What nobody takes is between the first one and the others, which end where the line does.
+    if let Some([gap, _]) = wide.get_mut(1) {
+        *gap += left;
+    }
+    let mut x = bounds.x + edge;
+    let mut places = Vec::with_capacity(parts.len());
+    for (part, [wide, _]) in parts.iter().zip(wide) {
+        let room = keeps(&part.kind);
+        let own = Rect::new(x - room, bounds.y, wide + room * 2.0, bounds.height);
+        places.push(place(part, own, y, 0.0, keyboard));
+        x += wide;
+    }
+    let high = places.iter().map(|place| place.whole.height).fold(0.0, f32::max);
+    for place in &mut places {
+        let down = Vec2::new(0.0, ((high - place.whole.height) * 0.5).round());
+        place.whole = place.whole.translate(down);
+        place.words += down;
+        for hosted in &mut place.hosted {
+            *hosted = hosted.translate(down);
+        }
+    }
+    places
+}
+
 /// The places of parts that stand below each other.
 fn column(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
+    if parts.iter().any(|part| matches!(part.kind, Kind::Along(_))) {
+        return column_of_lines(parts, ground, bounds, keyboard);
+    }
     let gaps: Vec<f32> = (0..parts.len())
         .map(|at| {
             gap(
@@ -468,6 +555,40 @@ fn column(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) 
             place
         })
         .collect()
+}
+
+/// The same where some of them stand beside each other. What is above and below such a line is a column of its own.
+fn column_of_lines(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
+    let lines = lines_of(parts);
+    let mut all = Vec::with_capacity(parts.len());
+    let mut y = bounds.y;
+    let mut above: Option<&Kind> = None;
+    let mut from = 0;
+    for line in lines {
+        let at = from;
+        from += line.len();
+        if line.len() == 1 {
+            continue;
+        }
+        // What stands above it has no more room than it needs.
+        let before = all.len();
+        if before < at {
+            all.extend(column(&parts[before..at], ground, Rect::new(bounds.x, y, bounds.width, 0.0), keyboard));
+            y = all.last().map_or(y, |last: &Place| last.whole.bottom());
+            above = parts.get(at.wrapping_sub(1)).map(|part| &part.kind);
+        }
+        y += gap(above, &line[0].kind);
+        let places = in_line(line, bounds, y, keyboard);
+        y = places.iter().map(|place| place.whole.bottom()).fold(y, f32::max);
+        all.extend(places);
+        above = Some(&line[0].kind);
+    }
+    let rest = &parts[all.len()..];
+    if !rest.is_empty() {
+        let area = Rect::new(bounds.x, y, bounds.width, (bounds.bottom() - y).max(0.0));
+        all.extend(column(rest, ground, area, keyboard));
+    }
+    all
 }
 
 /// Words in the lines they were broken into.

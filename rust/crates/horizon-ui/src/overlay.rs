@@ -9,6 +9,8 @@
 //! - [`Handles`] are what a tool lets the pointer pull at.
 //! - [`Snap`] knows the sides and middles of what stands around something, and the grid.
 //! - [`Pull`] is a press on a handle that may become a drag, with its keys and a number that is typed.
+//! - [`Signs`] are the icons of what has no look of its own, one in each square of the viewport.
+//! - [`SceneOverlay`] is all of it for one viewport, with plates of words and the axes in the corner. It draws itself in one call.
 //! - [`frame`], [`guide`], [`note`], [`note_beside`] and [`spot`] are what a drag shows.
 //!
 //! What a pull means stays with the program: that a door doesn't leave its wall, or that a point of a path lies on the ground.
@@ -16,15 +18,19 @@
 mod handles;
 mod marks;
 mod pull;
+mod scene;
 mod shapes;
 mod sight;
+mod signs;
 mod snap;
 
 pub use handles::{Handle, HandleForm, Handles, Knob, Tip};
 pub use marks::{frame, guide, note, note_beside, spot};
 pub use pull::{Pull, PullKeys, PullStep};
+pub use scene::{AWAY, Notice, OnScene, Plate, PlateCorner, PlateSign, SceneOverlay};
 pub use shapes::{Clicks, Form, Shape, Shapes};
 pub use sight::{FlatSight, Sight, line_meets, plane_meets};
+pub use signs::{Sign, SignPlace, Signs};
 pub use snap::{Line, Meeting, Snap, Span, corner_at, corners_of, stepped};
 
 use glam::Vec2;

@@ -16,7 +16,7 @@ const DISC: f32 = space::INNER;
 
 const LETTERS: [&str; 3] = ["X", "Y", "Z"];
 /// The names of the sides that the ends look from, in the order of [`End::number`].
-const SIDES: [&str; 6] = ["Right", "Left", "Top", "Bottom", "Front", "Back"];
+pub const SIDES: [&str; 6] = ["Right", "Left", "Top", "Bottom", "Front", "Back"];
 
 /// One end of an axis.
 #[derive(Clone, Copy, Debug, PartialEq)]

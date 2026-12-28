@@ -350,8 +350,11 @@ impl MenuRow<'_> {
                 c.circle(place.center(), DOT + line::MARK, ink);
                 c.circle(place.center(), DOT + line::THIN, t.popup());
             }
-            let color = Color::rgb8(red, green, blue);
-            c.circle(place.center(), DOT, color.with_alpha(strength));
+            let color = Color::rgb8(red, green, blue).with_alpha(strength);
+            match Icon::named(&item.icon).filter(|_| !item.icon.is_empty()) {
+                Some(sign) => parts::disc(c, place, sign, color),
+                None => c.circle(place.center(), DOT, color),
+            }
         } else if item.checked {
             parts::sign(c, place, Icon::CHECK, icon::USUAL, t.accent.with_alpha(strength));
         } else if let Some(sign) = Icon::named(&item.icon).filter(|_| !item.icon.is_empty()) {

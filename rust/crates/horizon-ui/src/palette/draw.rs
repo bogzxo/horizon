@@ -1,5 +1,5 @@
 //! Where the parts of a palette are, and how they are painted.
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 
 use super::{CommandPalette, PaletteRow};
@@ -203,6 +203,7 @@ impl CommandPalette {
                 parts::sign(canvas, place, sign, icon::USUAL, ink);
             }
             Some(LineSign::File(kind)) => kind.paint(canvas, place, icon::USUAL, kind.color(theme)),
+            Some(LineSign::Disc(sign, [red, green, blue])) => parts::disc(canvas, place, sign, Color::rgb8(red, green, blue)),
             Some(LineSign::Dot(tone, is_filled)) => parts::point(canvas, place.center(), theme.ink_of(tone), is_filled),
             None => {}
         }
