@@ -467,7 +467,7 @@ impl Scene2DApp for Player {
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if ctx.world.resources.contains::<horizon::scene3d::streaming::Streaming3D>() {
-            horizon::components3d::Environment3D::streamed_daylight(ctx.world);
+            horizon::components3d::Environment3D::streamed_scene_daylight(ctx.world, &self.scene);
         }
         #[cfg(feature = "gameplay")]
         if let Some(Value::Vector(xy)) = setting(&self.scene, "gravity")

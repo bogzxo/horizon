@@ -546,7 +546,7 @@ impl Settings3D {
         lux: 80_000.0,
         sky: 0.74,
         indirect: 0.8,
-        clouds: 0.28,
+        clouds: 0.38,
         wind: 0.16,
         aerosol: 0.35,
         cloud_edge: 0.55,

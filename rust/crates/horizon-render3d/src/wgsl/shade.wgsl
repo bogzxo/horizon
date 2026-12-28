@@ -27,6 +27,7 @@ struct CrownTable {
 @group(2) @binding(3) var<uniform> crowns: CrownTable;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_CROWN_FILL = 0.0;
+const TRIAL_BRANCH_LIGHT = 0.0;
 const TRIAL_CROWN_RELIEF = 0.0;
 
 // Share the transition with the light under nearby leaves.
@@ -416,11 +417,37 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     // the average sky exposure of leaves do not apply below the branches.
     let bark = plant && kind == STANDARD && material.alpha_cutoff <= 0.0
         && (instances[s.instance].tint >> 24u) < 128u;
+    var branch = 0.0;
     if brick {
         let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;
+        if bark && TRIAL_BRANCH_LIGHT != 0.0 && TRIAL_CROWN_NORMALS != 0.0 &&
+            (view.flags & VIEW_LANDSCAPE_SKY) != 0u && dot(s.position, s.position) > 256.0 {
+            // A cell of solid wood can be inside a crown. Keep its normal
+            // and the exposed trunk below the lowest branches.
+            let h = found.hit;
+            let offset = h.local[0] - position(h.cluster, h.data, h.vertices.x);
+            let rest = h.local * h.lambda.value - offset;
+            let index = crown_at(instances[s.instance].mesh, rest.xz);
+            if index != 0u {
+                let profile = crowns.centres[index];
+                let leaf = unpack4x8unorm(lane(crowns.colors[index >> 2u], index));
+                let radius = leaf.a * (255.0 / 8.0);
+                let delta = rest - profile.xyz;
+                let shell = dot(delta, delta * vec3<f32>(1.0, profile.w, 1.0)) / max(radius * radius, 0.0001);
+                branch = distant_crown(s.position) * (1.0 - smoothstep(0.65, 1.15, shell));
+                let cell = heap_vec4(lattice_of(h.cluster, h.data)).w * instances[s.instance].max_scale;
+                let clip = view.view_proj * vec4<f32>(s.position, 1.0);
+                let pixels = cell * length(transpose(view.view_proj)[1].xyz) * view.viewport.y / max(2.0 * clip.w, 0.0001);
+                let tint = unpack4x8unorm(instances[s.instance].tint).rgb;
+                let unresolved = 1.0 - smoothstep(1.0, 3.0, pixels);
+                g.color = mix(g.color, leaf.rgb * tint, unresolved * branch) * (1.0 - 0.48 * branch);
+                s.color.a = min(s.color.a, 1.0 - 0.70 * branch);
+                g.roughness = max(g.roughness, 0.94 * branch);
+            }
+        }
     }
     let user = instances[s.instance].user;
     if kind == STANDARD && ((user & 0xffff8000u) == 0x8000u || (user & 0xffff8000u) == 0x53548000u)
@@ -511,7 +538,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         if TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
             // Three bits for shadow depth and one for an unresolved
             // crown. Bark keeps its sky reflection at close range.
-            let bulk = (brick && !bark) || (instances[s.instance].user & 16384u) != 0u;
+            let bulk = (brick && !bark) || branch > 0.5 || (instances[s.instance].user & 16384u) != 0u;
             g.coat_roughness = (round((1.0 - sky) * 7.0) + select(0.0, 8.0, bulk)) / 15.0;
         }
     }

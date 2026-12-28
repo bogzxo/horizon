@@ -32,6 +32,7 @@ const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
 const TRIAL_CROWN_NORMALS = 1.0;
+const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -638,7 +639,8 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
     // Only generated ground stores stand density in place of clearcoat roughness.
-    let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
+    let packed = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5);
+    let kind = packed & 15u;
     let stand = select(0.0, p.coat_roughness, (kind & 7u) == 6u && (view.flags & VIEW_CANOPY_LIGHT) != 0u);
     var seen: Seen;
     if is_left_out(LEFT_NEIGHBOURS) {
@@ -657,6 +659,33 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.
         if closed.a > 0.0 { cone = vec4<f32>(normalize(p.lit.normal + closed.xyz), sqrt(min(closed.a, 1.0))); }
     }
-    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + around;
+    var light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + around;
+    // A distant clump includes leaves lit from behind even if its mean
+    // normal faces away. Thin upper branches let more of that light through.
+    let crown = kind == 0u && (packed & 128u) != 0u;
+    if TRIAL_BRANCH_LIGHT != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
+        (crown || kind == CLASS_FOLIAGE) && inputs.capture == 0u {
+        let sun = -environment.sun_direction;
+        // Fade into the forward lobe only as the view turns toward the
+        // sun. A side-lit view keeps its ordinary diffuse response.
+        let axis = vec2<f32>(view.view_proj[0].w, view.view_proj[2].w);
+        let facing = smoothstep(0.0, 0.48, dot(axis, sun.xz));
+        let forward = facing * smoothstep(0.08, 0.60, dot(-p.to_eye.xz, sun.xz));
+        let daylight = smoothstep(0.0, 0.20, sun.y);
+        let thin = smoothstep(0.10, 0.78, select(p.occlusion, p.crown, crown));
+        let upper = smoothstep(-0.46, 0.32, p.lit.normal.y);
+        let share = forward * daylight * upper * thin * smoothstep(16.0, 40.0, length(p.position));
+        if share > 0.0 {
+            // The diffuse field supplies the scattered part even beside a
+            // shadow. Only the unblocked solar beam can light a bright rim.
+            var open = 1.0;
+            if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+                open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, sun.y);
+            }
+            let beam = sky_light.sun * open * cloud_light_at(pixel, p.position, sun);
+            let leaf = min(0.42 * p.lit.diffuse, vec3<f32>(0.095));
+            light += share * vec3<f32>(1.24, 1.05, 0.58) * (0.96 * around + beam * leaf / PI);
+        }
+    }
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }
