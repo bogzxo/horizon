@@ -1,6 +1,8 @@
 //! A field with several lines that is as high as its text, such as the message of a commit. Inside it is a small code editor, so
 //! the caret, selecting and Undo are those of a file.
 
+use std::ops::Range;
+
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
@@ -27,6 +29,8 @@ pub struct TextArea {
     /// What it says while nothing is in it.
     pub hint: String,
     pub most_rows: usize,
+    /// It stands on a larger control, so it has no ground and no edge.
+    is_bare: bool,
     /// The text that was shown or told last, and what the document was then.
     known: (String, u64),
     /// Whose text it is.
@@ -65,9 +69,21 @@ impl TextArea {
             font: Font::ui(),
             hint: hint.into(),
             most_rows: MOST_ROWS,
+            is_bare: false,
             known: (String::new(), version),
             of: String::new(),
         }
+    }
+
+    /// One without a ground of its own, for a larger control that has several things on its own. Its letters are `px` high and its
+    /// rows `row`, and it has as many of them as there are.
+    #[must_use]
+    pub fn bare(mut self, px: f32, row: f32) -> Self {
+        self.code.set_font_size(px);
+        self.code.set_line_spacing(row / px);
+        self.most_rows = usize::MAX;
+        self.is_bare = true;
+        self
     }
 
     pub fn set_font(&mut self, font: Font) {
@@ -92,8 +108,7 @@ impl TextArea {
     pub fn show(&mut self, text: &str, of: &str) {
         if self.of != of {
             of.clone_into(&mut self.of);
-            self.code.set_text(text);
-            self.code.document_mut().set_close_pairs(false);
+            return self.set_text(text);
         } else if self.known.0 != text {
             self.code.document_mut().replace(text);
         } else {
@@ -101,6 +116,47 @@ impl TextArea {
         }
         self.known = (text.to_owned(), self.code.document().version());
         self.go_to_end();
+    }
+
+    /// Another text, with the caret at its end. There is nothing to undo in it.
+    pub fn set_text(&mut self, text: &str) {
+        self.code.set_text(text);
+        self.code.document_mut().set_close_pairs(false);
+        self.known = (text.to_owned(), self.code.document().version());
+        self.go_to_end();
+    }
+
+    /// The text, after which it is empty.
+    pub fn take(&mut self) -> String {
+        let text = std::mem::take(&mut self.known.0);
+        self.set_text("");
+        text
+    }
+
+    /// Writes where the caret is, in place of what is selected.
+    pub fn insert(&mut self, text: &str) {
+        self.code.insert_text(text);
+        self.has_changed();
+    }
+
+    /// Writes in place of a part of the text, which is one step to undo.
+    pub fn put(&mut self, there: Range<usize>, text: &str) {
+        let document = self.code.document_mut();
+        let [from, to] = [there.start, there.end].map(|at| document.position_of(at));
+        document.select(from, to);
+        self.insert(text);
+    }
+
+    /// The word that ends at the caret, back to the white space before it, as bytes of the text. There is none while something is
+    /// selected.
+    pub fn word(&self) -> Range<usize> {
+        let document = self.code.document();
+        let caret = document.offset_of(document.caret()).min(self.known.0.len());
+        if document.has_selection() {
+            return caret..caret;
+        }
+        let blank = self.known.0[..caret].char_indices().rfind(|(_, letter)| letter.is_whitespace());
+        blank.map_or(0, |(at, letter)| at + letter.len_utf8())..caret
     }
 
     /// Takes over what was typed. True when the text is another one.
@@ -130,6 +186,11 @@ impl TextArea {
     pub fn go_to_end(&mut self) {
         let end = self.end();
         self.code.document_mut().move_to(end, false);
+    }
+
+    /// Whether what is written now begins a line.
+    pub fn is_at_line_start(&self) -> bool {
+        self.code.document().selection_start().column == 0
     }
 
     /// The line with the caret, counted from 0.
@@ -170,24 +231,30 @@ impl TextArea {
 
     // --- Where the text is ---
 
+    /// What is free on each side of the text.
+    const fn edge(&self) -> Vec2 {
+        if self.is_bare { Vec2::ZERO } else { Vec2::new(PAD_X, PAD_Y) }
+    }
+
     fn row_height(&self) -> f32 {
         self.code.effective_line_height(&self.font)
     }
 
     fn rows(&self, width: f32) -> usize {
-        let inner = Rect::new(0.0, 0.0, (width - PAD_X * 2.0).max(0.0), LEAST_HEIGHT);
+        let inner = Rect::new(0.0, 0.0, (width - self.edge().x * 2.0).max(0.0), LEAST_HEIGHT);
         self.code.rows_in(inner, &self.font).max(1)
     }
 
     /// As high as the text needs, but no higher than `most`.
     pub fn height(&self, width: f32, most: f32) -> f32 {
         let rows = self.rows(width).min(self.most_rows) as f32;
-        let height = rows * self.row_height() + PAD_Y * 2.0;
-        height.min(most).max(LEAST_HEIGHT)
+        let height = rows * self.row_height() + self.edge().y * 2.0;
+        let least = if self.is_bare { self.row_height() } else { LEAST_HEIGHT };
+        height.min(most).max(least)
     }
 
     fn rows_shown(&self, field: Rect) -> usize {
-        let fitting = (field.height - PAD_Y * 2.0) / self.row_height() + 0.01;
+        let fitting = (field.height - self.edge().y * 2.0) / self.row_height() + 0.01;
         self.rows(field.width)
             .min(fitting.floor().max(1.0) as usize)
     }
@@ -200,9 +267,9 @@ impl TextArea {
     /// so one that has all its rows on show gets those two on top, and has nothing to scroll.
     fn rooms(&self, field: Rect) -> (Rect, Rect) {
         let shown = self.rows_shown(field) as f32 * self.row_height();
-        let top = field.y + ((field.height - shown) * 0.5).max(0.0);
-        let width = (field.width - PAD_X * 2.0).max(0.0);
-        let seen = Rect::new(field.x + PAD_X, top, width, shown);
+        let free = if self.is_bare { 0.0 } else { ((field.height - shown) * 0.5).max(0.0) };
+        let width = (field.width - self.edge().x * 2.0).max(0.0);
+        let seen = Rect::new(field.x + self.edge().x, field.y + free, width, shown);
         let height = if self.scrolls(field) {
             shown
         } else {
@@ -243,7 +310,7 @@ impl Widget for TextArea {
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
-        self.code.background = Some(theme.field());
+        self.code.background = Some(if self.is_bare { theme.panel() } else { theme.field() });
         self.code.theme_changed(theme);
     }
 
@@ -328,7 +395,9 @@ impl Widget for TextArea {
         } else {
             State::Rest
         };
-        parts::field(ctx.canvas, t, field, true, state);
+        if !self.is_bare {
+            parts::field(ctx.canvas, t, field, true, state);
+        }
         let (seen, room) = self.rooms(field);
         let Paint {
             viewport,
@@ -366,7 +435,7 @@ impl Widget for TextArea {
                 &Font::ui(),
                 line,
                 &self.hint,
-                text::SIDE,
+                self.code.font_size(),
                 t.quiet(),
             );
         }

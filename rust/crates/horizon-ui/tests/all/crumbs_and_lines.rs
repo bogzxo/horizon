@@ -237,6 +237,28 @@ fn a_line_has_icons_of_its_own() {
     assert_eq!(shown.press(Vec2::new(285.0, 38.0)), [Action::Selected(1)]);
 }
 
+/// Such as Accept and Reject, which are looked for without the pointer.
+#[test]
+fn buttons_with_words_are_there_on_every_line() {
+    let mut list = LineList::new("Nothing here");
+    let line = |name: &str| ListLine {
+        name: name.into(),
+        tools: vec![LineTool::button("Take Back"), LineTool::new(Icon::CLOSE, "Take it away")],
+        ..ListLine::default()
+    };
+    list.set_lines(vec![line("first"), line("second")]);
+    let mut shown = Shown::new(list, 300.0, 100.0);
+    // They are as wide as their words, and pressed where they stand.
+    let pressed: Vec<_> = (0..300)
+        .step_by(4)
+        .map(|x| shown.press(Vec2::new(x as f32, 38.0)))
+        .map(|heard| LineList::tool(&heard[0]))
+        .collect();
+    let many = |which| pressed.iter().filter(|tool| **tool == Some((1, which))).count();
+    assert!(many(0) > many(1) * 2 && many(1) > 3, "{pressed:?}");
+    assert_eq!(pressed[2], None, "the name chooses the line");
+}
+
 /// Such as a lock, which can be seen on its line wherever the pointer is.
 #[test]
 fn an_icon_that_says_how_a_line_is_stays_without_the_pointer() {

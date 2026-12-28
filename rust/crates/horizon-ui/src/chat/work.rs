@@ -116,6 +116,8 @@ pub struct ChatWork {
     follows: bool,
     /// What is laid out, with the width it is for.
     laid: RefCell<(f32, Vec<Laid>)>,
+    /// It has another content than when it was painted last.
+    is_new: bool,
     events: Vec<ChatWorkEvent>,
 }
 
@@ -129,11 +131,13 @@ impl ChatWork {
     pub fn set_head(&mut self, says: &str, tools: Vec<Tool>) {
         says.clone_into(&mut self.says);
         self.tools.set_tools(tools);
+        self.is_new = true;
     }
 
     /// The cards, which of them is shown beside them, and the words below all of them.
     pub fn set(&mut self, groups: Vec<ChatCards>, shown: Option<u64>, foot: &str) {
         if shown != self.shown {
+            self.is_new = true;
             self.shown = shown;
             self.chosen = shown;
             self.follows = shown.is_some();
@@ -141,6 +145,7 @@ impl ChatWork {
         if groups == self.groups && foot == self.foot {
             return;
         }
+        self.is_new = true;
         self.groups = groups;
         foot.clone_into(&mut self.foot);
         self.laid.get_mut().1.clear();
@@ -471,6 +476,9 @@ impl Widget for ChatWork {
         }
         if self.scroll > most {
             self.scroll = most;
+            ctx.redraw();
+        }
+        if std::mem::take(&mut self.is_new) {
             ctx.redraw();
         }
         if self.ease.needs_frame() {

@@ -1,16 +1,17 @@
-//! The parts of a window for chats (`chat-views`), here with people who plan a festival.
+//! A window for chats (`chat-views`), here with people who plan a festival.
 //!
-//! At the left the list of chats, where the chats that belong to another one stand below it and fold away when nothing goes on
-//! there. Above the middle the line with the way back, below it cards of what others do for the chat that is shown. Everything can
-//! be done with the keyboard alone: Tab goes from part to part, F2 types over a name, the menu key asks for a menu.
+//! `ChatView` places the parts: the list of chats at the left, where the chats that belong to another one stand below it, what was
+//! said in the middle with the composer at its foot, and tabs at the right. Its owner fills them and hears what the person wants.
+//! Everything can be done with the keyboard alone: Tab goes from part to part, F2 types over a name, the menu key asks for a menu.
 
 use horizon::prelude::*;
 use horizon_ui::chat::{
-    ChatCard, ChatCards, ChatGroup, ChatList, ChatListEvent, ChatRow, ChatSummary, ChatTitle,
-    ChatTitleEvent, ChatWork, ChatWorkEvent,
+    ChatButton, ChatCard, ChatCards, ChatComposerEvent, ChatComposing, ChatEntry, ChatGroup, ChatListEvent, ChatPart, ChatPiece, ChatPlanned,
+    ChatQuestion, ChatRow, ChatStart, ChatStep, ChatSummary, ChatTranscriptEvent, ChatView, ChatViewEvent, ChatWorkEvent,
 };
 use horizon_ui::controls::Tool;
 use horizon_ui::look::{Icon, Ink};
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::prelude::*;
 use horizon_ui::theme::Tone;
 
@@ -31,6 +32,39 @@ struct Chat {
     when: &'static str,
     tone: Tone,
     is_busy: bool,
+    said: Vec<ChatEntry>,
+}
+
+/// What an entry of the menus does.
+#[derive(Clone)]
+enum Pick {
+    Day(&'static str),
+    Copy(String),
+    Close(u64),
+}
+
+const STARTERS: [&str; 2] = ["Who brings the benches?", "What does the tent cost?"];
+/// The one question that is open, about the ferry.
+const FERRY: u64 = 1;
+
+/// What was said about the stage: a question, a step, an answer with a table and code, and what went wrong.
+fn about_the_stage() -> Vec<ChatEntry> {
+    let own = |says: &str| ChatEntry::Own { says: says.to_owned(), above: String::new(), named: Vec::new() };
+    let step = ChatStep {
+        icon: "search",
+        says: "Counts the planks in `shed.csv`".to_owned(),
+        result: Some((Tone::Success, "62 planks".to_owned())),
+        took: "2 s".to_owned(),
+        answer: "long   40\nshort  22".to_owned(),
+        ..ChatStep::default()
+    };
+    let answer = "There is enough for a stage of **6 by 4 m**.\n\n| Part | Needed | There |\n|---|---:|---:|\n| Planks | 48 | 62 |\n| Beams | 9 | 7 |\n\nTwo beams are missing:\n\n```\nbeams = width / 0.75 + 1\n```";
+    vec![
+        own("How big can the stage be?"),
+        ChatEntry::Step(step),
+        ChatEntry::Answer(answer.to_owned()),
+        ChatEntry::Trouble { says: "The sawmill doesn't answer.".to_owned(), button: "Call Again".to_owned() },
+    ]
 }
 
 fn chats() -> Vec<Chat> {
@@ -44,6 +78,14 @@ fn chats() -> Vec<Chat> {
         when,
         tone,
         is_busy,
+        said: match (id, asked) {
+            (1, _) => about_the_stage(),
+            (_, "") => vec![ChatEntry::Answer(says.to_owned())],
+            _ => vec![
+                ChatEntry::Own { says: asked.to_owned(), above: "The stage by the river".to_owned(), named: Vec::new() },
+                ChatEntry::Answer(says.to_owned()),
+            ],
+        },
     };
     let mut chats = vec![
         chat(1, None, "The stage by the river", "", "Two of three are through", "9:41", Tone::Accent, true),
@@ -59,11 +101,13 @@ fn chats() -> Vec<Chat> {
 
 pub struct ChatViews {
     ui: Ui,
-    list: WidgetId,
-    title: WidgetId,
-    work: WidgetId,
+    view: WidgetId,
     chats: Vec<Chat>,
     shown: Option<u64>,
+    tab: usize,
+    /// When the festival is, a choice of the composer.
+    day: &'static str,
+    has_ferry_question: bool,
     /// What was done last, below the cards.
     done: String,
 }
@@ -71,24 +115,30 @@ pub struct ChatViews {
 impl ChatViews {
     pub fn new() -> Self {
         let mut ui = Ui::new();
-        let mut list = ChatList::new();
+        let mut view = ChatView::<Pick>::new();
         let group = |name: &str, starts_closed| ChatGroup {
             name: name.to_owned(),
             starts_closed,
             ..ChatGroup::default()
         };
-        list.set_groups(vec![group("Today", false), group("Before", true)]);
-        let list = ui.add(list);
-        let title = ui.add(ChatTitle::new());
-        let work = ui.add(ChatWork::new());
-        ui.set_focus(Some(list));
+        view.list.set_groups(vec![group("Today", false), group("Before", true)]);
+        view.start = ChatStart {
+            title: "What is there to plan?".to_owned(),
+            says: "Ask somebody, or start with one of these.".to_owned(),
+            starters: STARTERS.map(|says| (Icon::HINT, says.to_owned())).to_vec(),
+        };
+        view.set_tools(Vec::new(), vec![Tool::new("done", "All Done").with_tip("Everybody is through")]);
+        let view = ui.add(view);
+        ui.set_style(view, Style { fill: Fill::Both, ..Style::default() });
+        ui.set_focus(Some(view));
         let mut views = Self {
             ui,
-            list,
-            title,
-            work,
+            view,
             chats: chats(),
             shown: Some(1),
+            tab: 0,
+            day: "Friday",
+            has_ferry_question: true,
             done: "Press a card, or ask for its menu.".to_owned(),
         };
         views.fill();
@@ -124,7 +174,7 @@ impl ChatViews {
         above
     }
 
-    /// Gives the three parts what they show.
+    /// Gives the parts what they show. Those that show the same already do nothing.
     fn fill(&mut self) {
         let rows = self.chats.iter().map(|chat| {
             let mut below = Vec::new();
@@ -179,20 +229,28 @@ impl ChatViews {
             1 => "1 helps".to_owned(),
             many => format!("{many} help"),
         };
-        if let Some(list) = self.ui.get_mut::<ChatList>(self.list) {
-            list.set_rows(rows, shown, false);
-        }
-        if let Some(line) = self.ui.get_mut::<ChatTitle>(self.title) {
-            let (above, name, about, tone) = title;
-            line.set(&above, &name, &about, tone);
-            let more = Tool::new("done", "All Done").with_tip("Everybody is through");
-            line.set_tools(Vec::new(), vec![more]);
-        }
-        if let Some(work) = self.ui.get_mut::<ChatWork>(self.work) {
-            let thanks = Tool::new("thanks", "").with_icon(Some(Icon::CHECK)).with_tip("Thank Everybody");
-            work.set_head(&help, vec![thanks]);
-            work.set(vec![ChatCards { name: String::new(), cards }], None, &self.done);
-        }
+        let said = shown.and_then(|id| self.chat(id)).map(|chat| (chat.said.clone(), chat.is_busy));
+        let (said, is_busy) = said.unwrap_or_default();
+        let questions = if shown == Some(3) && self.has_ferry_question { vec![ferry()] } else { Vec::new() };
+        let has = ChatComposing {
+            hint: "Write a message".to_owned(),
+            choices: vec![button(self.day, "When it is")],
+            sends: vec![button("Send", "Send (Enter)")],
+            ..ChatComposing::default()
+        };
+        let Some(view) = self.ui.get_mut::<ChatView<Pick>>(self.view) else { return };
+        view.list.set_rows(rows, shown, false);
+        let (above, name, about, tone) = title;
+        view.title.set(&above, &name, &about, tone);
+        view.said.set(shown, said, questions, is_busy);
+        view.composer.set(has);
+        let tabs = vec![button("Helpers", "Who does what"), button("Plan", "What is to be done")];
+        view.set_tabs(tabs, self.tab, Some(0));
+        let thanks = Tool::new("thanks", "").with_icon(Some(Icon::CHECK)).with_tip("Thank Everybody");
+        view.work.set_head(&help, vec![thanks]);
+        view.work.set(vec![ChatCards { name: String::new(), cards }], None, &self.done);
+        let plan = [("Count the lamps", ChatPlanned::Done), ("Find a ferry", ChatPlanned::Now), ("Build the stage", ChatPlanned::Later)];
+        view.side.set(shown, plan.map(|(says, how)| ChatPiece::Planned { says: says.to_owned(), how }).to_vec());
     }
 
     fn show(&mut self, id: u64) {
@@ -200,46 +258,87 @@ impl ChatViews {
         self.done = format!("{} is shown.", self.name(id));
     }
 
-    /// Does what was wanted from the parts. `true` if something was.
+    fn say(&mut self, says: &str) {
+        let shown = self.shown;
+        let Some(chat) = self.chats.iter_mut().find(|chat| Some(chat.id) == shown) else { return };
+        chat.said.push(ChatEntry::Own { says: says.to_owned(), above: String::new(), named: Vec::new() });
+        chat.said.push(ChatEntry::Answer(format!("Noted for **{}**.", self.day)));
+        says.clone_into(&mut chat.says);
+    }
+
+    fn open_menu(&mut self, entries: Vec<(&str, Pick)>, place: Rect, choice: Option<usize>) {
+        let mut menu = MenuEntries::new();
+        for (name, pick) in entries {
+            menu.add(name, pick);
+        }
+        if let Some(view) = self.ui.get_mut::<ChatView<Pick>>(self.view) {
+            view.open_menu(menu, place, choice);
+        }
+    }
+
+    /// Does what was wanted. `true` if something was.
     fn hear(&mut self) -> bool {
-        let list = self.ui.get_mut::<ChatList>(self.list).map(ChatList::take_events);
-        let title = self.ui.get_mut::<ChatTitle>(self.title).map(ChatTitle::take_events);
-        let work = self.ui.get_mut::<ChatWork>(self.work).map(ChatWork::take_events);
-        let (list, title, work) = (list.unwrap_or_default(), title.unwrap_or_default(), work.unwrap_or_default());
-        let is_something = !(list.is_empty() && title.is_empty() && work.is_empty());
-        for event in list {
-            match event {
-                ChatListEvent::Open(id) => self.show(id),
-                ChatListEvent::Rename(id, name) => {
-                    if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == id) {
-                        chat.name = name;
-                    }
-                }
-                ChatListEvent::Close(id) => self.close(id),
-                ChatListEvent::New => self.add(),
-                ChatListEvent::Search(text) => self.done = format!("Searches for \u{201c}{text}\u{201d}."),
-                ChatListEvent::Menu(chosen, _) => self.done = format!("A menu for {} of them.", chosen.len()),
+        let Some(view) = self.ui.get_mut::<ChatView<Pick>>(self.view) else { return false };
+        let (events, picked) = (view.take_events(), view.take_picked());
+        let is_something = !(events.is_empty() && picked.is_empty());
+        for pick in picked {
+            match pick {
+                Pick::Day(day) => self.day = day,
+                Pick::Copy(text) => self.done = format!("{} letters to copy.", text.chars().count()),
+                Pick::Close(id) => self.close(id),
             }
         }
-        for event in title {
-            match event {
-                ChatTitleEvent::Above(id) => self.show(id),
-                ChatTitleEvent::Tool(_) => {
-                    for chat in &mut self.chats {
-                        (chat.is_busy, chat.tone) = (false, Tone::Success);
-                    }
-                    self.done = "All are through, so what was open by itself folds.".to_owned();
-                }
-            }
-        }
-        for event in work {
-            match event {
-                ChatWorkEvent::Open(id) => self.show(id),
-                ChatWorkEvent::Tool(_) => self.done = "Thank you.".to_owned(),
-                ChatWorkEvent::Menu(id, _) => self.done = format!("A menu for {}.", self.name(id)),
-            }
+        for event in events {
+            self.does(event);
         }
         is_something
+    }
+
+    fn does(&mut self, event: ChatViewEvent) {
+        match event {
+            ChatViewEvent::List(ChatListEvent::Open(id)) | ChatViewEvent::Above(id) | ChatViewEvent::Work(ChatWorkEvent::Open(id)) => self.show(id),
+            ChatViewEvent::List(ChatListEvent::Rename(id, name)) => {
+                if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == id) {
+                    chat.name = name;
+                }
+            }
+            ChatViewEvent::List(ChatListEvent::Close(id)) => self.close(id),
+            ChatViewEvent::List(ChatListEvent::New) => self.add(),
+            ChatViewEvent::List(ChatListEvent::Search(text)) => self.done = format!("Searches for \u{201c}{text}\u{201d}."),
+            ChatViewEvent::List(ChatListEvent::Menu(chosen, place)) => {
+                let entries = chosen.into_iter().map(|id| ("Close", Pick::Close(id))).take(1).collect();
+                self.open_menu(entries, at(place), None);
+            }
+            ChatViewEvent::Tool(..) => {
+                for chat in &mut self.chats {
+                    (chat.is_busy, chat.tone) = (false, Tone::Success);
+                }
+                self.done = "All are through, so what was open by itself folds.".to_owned();
+            }
+            ChatViewEvent::Work(ChatWorkEvent::Tool(_)) => self.done = "Thank you.".to_owned(),
+            ChatViewEvent::Work(ChatWorkEvent::Menu(id, place)) => self.open_menu(vec![("Close", Pick::Close(id))], at(place), None),
+            ChatViewEvent::Composer(ChatComposerEvent::Send { text, .. }) => self.say(&text),
+            ChatViewEvent::Composer(ChatComposerEvent::Choose(choice, place)) => {
+                let days = ["Friday", "Saturday", "Sunday"].map(|day| (day, Pick::Day(day)));
+                self.open_menu(days.into(), place, Some(choice));
+            }
+            ChatViewEvent::Said(ChatTranscriptEvent::Answer { answer, .. }) => {
+                self.has_ferry_question = false;
+                self.say(ferry().answers.swap_remove(answer).0.as_str());
+            }
+            ChatViewEvent::Said(ChatTranscriptEvent::Open(id)) => self.show(id),
+            ChatViewEvent::Said(ChatTranscriptEvent::Button(_)) => self.done = "The sawmill has two beams.".to_owned(),
+            ChatViewEvent::Menu(ChatPart::Entry(entry) | ChatPart::Code { entry, .. }, place) => {
+                let said = self.shown.and_then(|id| self.chat(id)).and_then(|chat| chat.said.get(entry));
+                if let Some(ChatEntry::Answer(says) | ChatEntry::Own { says, .. }) = said {
+                    let text = says.clone();
+                    self.open_menu(vec![("Copy", Pick::Copy(text))], place, None);
+                }
+            }
+            ChatViewEvent::Tab(tab) => self.tab = tab,
+            ChatViewEvent::Starter(starter) => self.say(STARTERS[starter]),
+            _ => {}
+        }
     }
 
     fn close(&mut self, id: u64) {
@@ -264,33 +363,38 @@ impl ChatViews {
             when: "now",
             tone: Tone::Neutral,
             is_busy: false,
+            said: Vec::new(),
         };
         self.chats.insert(0, chat);
         self.show(id);
     }
 }
 
+fn button(name: &str, tip: &str) -> ChatButton {
+    ChatButton { name: name.to_owned(), tip: tip.to_owned() }
+}
+
+/// Where the pointer was, for a menu.
+fn at(point: Vec2) -> Rect {
+    Rect::new(point.x, point.y, 0.0, 0.0)
+}
+
+fn ferry() -> ChatQuestion {
+    ChatQuestion {
+        id: FERRY,
+        asks: "Can they come at seven?".to_owned(),
+        about: "The last ferry goes at half past six.".to_owned(),
+        answers: ["Yes", "No"].map(|says| (says.to_owned(), String::new())).to_vec(),
+        has_no: true,
+        ..ChatQuestion::default()
+    }
+}
+
 impl GalleryScene for ChatViews {
     fn update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32, _ui_cache: bool) {
-        let (edge, room) = (24.0, ctx.viewport);
-        let high = (room.height - 64.0 - 72.0).max(200.0);
-        let side = (room.width * 0.3).clamp(200.0, 320.0);
-        let rest = (room.width - side - edge * 2.0).max(200.0);
-        for (id, x, y, size) in [
-            (self.list, edge, 64.0, vec2(side, high)),
-            (self.title, edge + side, 64.0, vec2(rest, ChatTitle::HIGH)),
-            (self.work, edge + side, 64.0 + ChatTitle::HIGH, vec2(rest, high - ChatTitle::HIGH)),
-        ] {
-            let place = Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                position: vec2(x, y),
-                size,
-                ..Style::default()
-            };
-            self.ui.set_style(id, place);
-        }
-        self.ui.update(ctx.input, room, dt);
+        let room = ctx.viewport;
+        let place = Rect::new(room.x + 24.0, room.y + 64.0, room.width - 48.0, (room.height - 64.0 - 72.0).max(200.0));
+        self.ui.update(ctx.input, place, dt);
         self.ui.drain_actions().for_each(drop);
         if self.hear() {
             self.fill();
@@ -307,9 +411,9 @@ impl GalleryScene for ChatViews {
     fn controls(&self) -> Vec<Control> {
         [
             ("Tab", "the next part"),
-            ("Up / Down", "a chat or a card"),
+            ("Up / Down", "a chat, a message or a card"),
             ("Left / Right", "fold and open what belongs to a chat"),
-            ("Enter", "show it"),
+            ("Enter", "show it, or send what is written"),
             ("F2", "type over the name of a chat"),
         ]
         .into_iter()

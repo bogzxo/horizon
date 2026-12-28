@@ -264,7 +264,7 @@ impl LineList {
             self.paint_value(canvas, drawn, line, room, ink);
         } else {
             // The line under the pointer needs the room for what can be done with it.
-            if !is_lit || (line.tools.is_empty() && self.offers.is_none()) {
+            if !line.shows_tools(is_lit) && (!is_lit || self.offers.is_none()) {
                 self.paint_said(canvas, drawn, line, &mut room, is_chosen);
                 paint_points(canvas, t, line, &mut room);
             }
@@ -325,7 +325,7 @@ impl LineList {
         let tools = &self.line(at).tools;
         let seen = tools.iter().zip(self.tools(place, at));
         for (tool, area) in seen.filter(|(tool, _)| is_lit || tool.stays()) {
-            let mut face = Face::icon(tool.icon);
+            let (mut face, variant) = tool.face();
             if tool.is_faint {
                 let quiet = drawn.t.quiet();
                 face = face.with_ink(quiet.with_alpha(quiet.a * OFF));
@@ -336,7 +336,7 @@ impl LineList {
                 drawn.t,
                 area,
                 face,
-                Variant::Ghost,
+                variant,
                 state(area),
             );
         }

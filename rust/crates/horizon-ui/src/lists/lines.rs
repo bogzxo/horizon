@@ -120,10 +120,12 @@ impl LineValue {
     }
 }
 
-/// An icon that does something with its line. It is there while the pointer is on the line or the keyboard has it.
+/// An icon that does something with its line. It is there while the pointer is on the line or the keyboard has it. Without an
+/// icon its words stand on a button, which is always there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineTool {
-    pub icon: Icon,
+    pub icon: Option<Icon>,
+    /// What it does, in the tooltip of the icon or on the button.
     pub tip: String,
     /// It also says how the line is, such as a lock, and stays without the pointer.
     pub is_on: bool,
@@ -136,11 +138,36 @@ pub struct LineTool {
 impl LineTool {
     pub fn new(icon: Icon, tip: impl Into<String>) -> Self {
         Self {
-            icon,
+            icon: Some(icon),
             tip: tip.into(),
             is_on: false,
             is_faint: false,
             is_kept: false,
+        }
+    }
+
+    /// A button with words, which stays without the pointer.
+    pub fn button(says: impl Into<String>) -> Self {
+        Self {
+            icon: None,
+            tip: says.into(),
+            is_on: false,
+            is_faint: false,
+            is_kept: true,
+        }
+    }
+
+    fn face(&self) -> (Face<'_>, Variant) {
+        match self.icon {
+            Some(icon) => (Face::icon(icon), Variant::Ghost),
+            None => (Face::text(&self.tip), Variant::Secondary),
+        }
+    }
+
+    fn wide(&self) -> f32 {
+        match self.icon {
+            Some(_) => height::CHIP,
+            None => parts::button_width(&Font::ui(), Face::text(&self.tip), Variant::Secondary) + space::NEAR,
         }
     }
 
@@ -387,6 +414,12 @@ impl ListLine {
 
     const fn is_switched(&self) -> bool {
         self.opens.is_some() || self.point.is_some()
+    }
+
+    /// Whether what can be done with it is there now. Buttons with words always are.
+    fn shows_tools(&self, is_lit: bool) -> bool {
+        let has_words = || self.tools.iter().any(|tool| tool.icon.is_none());
+        !self.tools.is_empty() && (is_lit || has_words())
     }
 }
 
@@ -987,13 +1020,18 @@ impl LineList {
         ))
     }
 
-    /// Where the icons of a line are, from the left.
-    fn tools(&self, place: Rect, at: usize) -> impl Iterator<Item = Rect> {
-        let many = self.line(at).tools.len();
-        let side = height::CHIP;
-        let left = self.named(place).right() - line::MARK - many as f32 * side;
-        let y = self.line(at).first_row(place).center().y - side * 0.5;
-        (0..many).map(move |which| Rect::new(left + which as f32 * side, y, side, side))
+    /// Where the icons and buttons of a line are, from the left.
+    fn tools(&self, place: Rect, at: usize) -> impl Iterator<Item = Rect> + use<> {
+        let line = self.line(at);
+        let mut x = self.named(place).right() - line::MARK - line.tools.iter().map(LineTool::wide).sum::<f32>();
+        let y = line.first_row(place).center().y - height::CHIP * 0.5;
+        (0..line.tools.len()).map(move |which| {
+            let tool = &line.tools[which];
+            let gap = if tool.icon.is_some() { 0.0 } else { space::NEAR };
+            let area = Rect::new(x + gap, y, tool.wide() - gap, height::CHIP);
+            x = area.right();
+            area
+        })
     }
 
     fn tool_at(&self, bounds: Rect, point: Vec2) -> Option<(usize, usize)> {

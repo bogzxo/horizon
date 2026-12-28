@@ -340,13 +340,13 @@ const TESTS: &[TestDef] = &[
     entry(
         "chat-views",
         Level::MakingAGame,
-        "The parts of a chat",
-        "A list of chats in which some belong to others, the line above a chat with its way back, and cards of what others do for it.",
-        &["ChatList", "ChatTitle", "ChatWork"],
+        "A window for chats",
+        "A list of chats in which some belong to others, messages with steps, tables and questions, a composer with choices, and cards of what others do.",
+        &["ChatView", "ChatList", "ChatTranscript", "ChatComposer", "ChatSide", "ChatWork"],
         "chat_views.rs",
         "",
         SceneKind::ChatViews,
-        &["chats", "chat-list"],
+        &["chats", "chat-list", "composer"],
     ),
     entry(
         "tool-canvas",
