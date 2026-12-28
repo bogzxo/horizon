@@ -10,7 +10,7 @@ use horizon_syntax::{SyntaxKind, SyntaxSpan};
 
 use super::{LineGraph, LineList, LineSign, ListLine, graph};
 use crate::look::{
-    Face, Ink, State, Variant, control, corner, height, icon, line, parts, space, text,
+    Face, Ink, OFF, State, Variant, control, corner, height, icon, line, parts, space, text,
 };
 use crate::rich_text::syntax_color;
 use crate::theme::{READABLE_CONTRAST, Tone, composite, ensure_contrast};
@@ -206,7 +206,12 @@ impl LineList {
             x += icon::ARROW + space::NEAR;
         }
         let area = Rect::new(x, place.y, icon::USUAL, place.height);
-        match line.sign {
+        if let Some(image) = &line.picture {
+            let side = Rect::from_center_size(area.center(), Vec2::splat(icon::USUAL));
+            parts::see_through(canvas, t, side);
+            canvas.with_opacity(strength, |canvas| parts::image_in(canvas, side, image));
+        }
+        match line.sign.filter(|_| line.picture.is_none()) {
             Some(LineSign::Icon(sign, by)) => {
                 let ink = if by == Ink::Code(SyntaxKind::Name) {
                     ink
@@ -225,9 +230,7 @@ impl LineList {
         let is_lit = self.is_lit(at, drawn.over, drawn.has_keyboard);
         Self::paint_labels(canvas, drawn, line, self.behind_sign(place, at, is_lit));
         let mut room = self.words(place, at, is_lit);
-        if is_lit {
-            self.paint_what_it_does(canvas, drawn, place, at);
-        }
+        self.paint_what_it_does(canvas, drawn, place, at, is_lit);
         if self.typed.as_ref().is_some_and(|typed| typed.at == at) {
             // What stands behind the field would shine through at its ends.
             let kept = self.typed_place(drawn.bounds).map_or(0.0, |typed| typed.x);
@@ -270,13 +273,25 @@ impl LineList {
         }
     }
 
-    /// The icons or the button of the line that the pointer or the keyboard is on.
-    fn paint_what_it_does(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, place: Rect, at: usize) {
+    /// The icons or the button of the line that the pointer or the keyboard is on, and the icons that stay on any other.
+    fn paint_what_it_does(
+        &self,
+        canvas: &mut Canvas,
+        drawn: &Drawn<'_>,
+        place: Rect,
+        at: usize,
+        is_lit: bool,
+    ) {
         let state =
             |area: Rect| State::over(drawn.pointer.is_some_and(|point| area.contains(point)));
         let tools = &self.line(at).tools;
-        for (tool, area) in tools.iter().zip(self.tools(place, at)) {
-            let face = Face::icon(tool.icon);
+        let shown = tools.iter().zip(self.tools(place, at));
+        for (tool, area) in shown.filter(|(tool, _)| is_lit || tool.stays) {
+            let mut face = Face::icon(tool.icon);
+            if tool.is_faint {
+                let quiet = drawn.t.quiet();
+                face = face.with_ink(quiet.with_alpha(quiet.a * OFF));
+            }
             parts::button(
                 canvas,
                 drawn.font,
@@ -287,7 +302,8 @@ impl LineList {
                 state(area),
             );
         }
-        if tools.is_empty()
+        if is_lit
+            && tools.is_empty()
             && let (Some(says), Some(area)) = (&self.offers, self.offer(place))
         {
             let face = Face::text(says);

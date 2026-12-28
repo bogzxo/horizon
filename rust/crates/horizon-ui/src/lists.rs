@@ -23,7 +23,7 @@ use cells::Cells;
 pub(crate) use lines::Carried;
 pub use lines::{
     BelowText, Landing, Lead, LineBelow, LineGraph, LineInk, LineList, LineNumber, LinePart,
-    LineSign, LineSource, LineTool, LineValue, ListLine, Taken, lane_ink,
+    LineSign, LineSource, LineTool, LineValue, ListLine, Over, Side, Taken, lane_ink,
 };
 
 const ROW_H: f32 = 24.0;

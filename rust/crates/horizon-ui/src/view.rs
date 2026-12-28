@@ -39,12 +39,14 @@ mod host;
 mod parts;
 mod places;
 
+use glam::Vec2;
 use horizon_input::{Key, Modifiers};
 
+pub use carry::Held;
 pub use host::View;
 pub use parts::{Area, Field, Parts, Rows};
 
-use crate::lists::{Landing, LinePart, Taken};
+use crate::lists::{Landing, LinePart, Over, Taken};
 use crate::menus::MenuEntries;
 use crate::notices::Pressed;
 use crate::{Action, EventCtx};
@@ -83,8 +85,10 @@ pub enum Said {
     /// A line goes with the pointer from here on, see [`ViewModel::carries`]. What the press before did wasn't meant, and the model
     /// takes it back.
     Lifted(usize),
-    /// What was dragged was let go over a line, or below the last one, where it lands. With `copies` it stays where it was, too.
-    Dropped { over: Option<usize>, copies: bool },
+    /// What was dragged was let go where it lands.
+    Dropped(Over),
+    /// It was let go outside of the view, at this point. Whoever has the view knows what is there, see [`View::held`].
+    DroppedOutside(Vec2, Modifiers),
     /// A choice of a notice was pressed, or it was closed. A press elsewhere closes one that asks.
     Answered(Pressed),
     /// What a widget says that the model brought.
@@ -207,9 +211,8 @@ pub trait ViewModel: 'static {
         None
     }
 
-    /// Where that lands when it is let go over a line, or below the last one. `None` where nothing would come of it. With `copies`
-    /// the key for a copy is held.
-    fn lands(&self, _list: &'static str, _over: Option<usize>, _copies: bool) -> Option<Landing> {
+    /// Where that lands when it is let go. `None` where nothing would come of it.
+    fn lands(&self, _list: &'static str, _over: Over) -> Option<Landing> {
         None
     }
 

@@ -2,12 +2,12 @@
 
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 
 use super::parts::Hosted;
 use super::{Said, Spot, View, ViewModel};
 use crate::EventCtx;
-use crate::lists::{Carried, Landing};
+use crate::lists::{Carried, Landing, Over};
 
 /// How far the pointer goes with its button down before a press is a drag.
 const LIFTS: f32 = 5.0;
@@ -21,9 +21,18 @@ pub(super) struct Carry {
     from: usize,
     press: Vec2,
     at: Vec2,
-    copies: bool,
+    keys: Modifiers,
     /// The pointer went far enough.
     is_lifted: bool,
+}
+
+/// A line that goes with the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Held {
+    pub list: &'static str,
+    pub line: usize,
+    pub at: Vec2,
+    pub keys: Modifiers,
 }
 
 impl<M: ViewModel> View<M> {
@@ -37,6 +46,17 @@ impl<M: ViewModel> View<M> {
         let area = self.place_of(bounds, Spot::List(list))?;
         area.contains(point)
             .then(|| self.list(list)?.at(area, point))
+    }
+
+    /// The line that somebody drags, for whoever has the view beside others where it could land.
+    pub fn held(&self) -> Option<Held> {
+        let carry = self.carry.filter(|carry| carry.is_lifted)?;
+        Some(Held { list: carry.list, line: carry.from, at: carry.at, keys: carry.keys })
+    }
+
+    /// Where a point is over a list, for something from elsewhere that could land there.
+    pub fn over(&self, bounds: Rect, list: &'static str, point: Vec2, keys: Modifiers) -> Option<Over> {
+        self.list(list)?.over(self.place_of(bounds, Spot::List(list))?, point, keys)
     }
 
     /// Lets the lines of a list go past by so many when something from elsewhere is held at its upper or its lower edge.
@@ -70,7 +90,7 @@ impl<M: ViewModel> View<M> {
             from,
             press: point,
             at: point,
-            copies: false,
+            keys: mods,
             is_lifted: false,
         })
     }
@@ -110,7 +130,7 @@ impl<M: ViewModel> View<M> {
             }
             _ => return false,
         };
-        (carry.at, carry.copies) = (point, event.modifiers.primary());
+        (carry.at, carry.keys) = (point, event.modifiers);
         if !carry.is_lifted && point.distance(carry.press) >= LIFTS {
             carry.is_lifted = true;
             self.hear(ctx, carry.list, Said::Lifted(carry.from));
@@ -124,9 +144,9 @@ impl<M: ViewModel> View<M> {
     }
 
     /// Where what is held would land.
-    fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Option<usize>, Landing)> {
-        let over = self.line_under(bounds, carry.list, carry.at)?;
-        let lands = self.model.lands(carry.list, over, carry.copies)?;
+    fn landing(&self, bounds: Rect, carry: &Carry) -> Option<(Over, Landing)> {
+        let over = self.over(bounds, carry.list, carry.at, carry.keys)?;
+        let lands = self.model.lands(carry.list, over)?;
         Some((over, lands))
     }
 
@@ -137,7 +157,7 @@ impl<M: ViewModel> View<M> {
         let lands = self.landing(bounds, &carry).map(|(_, lands)| lands);
         let says = self.model.carries(carry.list, carry.from);
         let says = says.unwrap_or_default();
-        let is_copy = carry.copies && lands.is_some();
+        let is_copy = carry.keys.primary() && lands.is_some();
         let carried = Carried {
             at: carry.at,
             says: if is_copy { format!("+ {says}") } else { says },
@@ -162,9 +182,13 @@ impl<M: ViewModel> View<M> {
             list.carry(None);
         }
         ctx.redraw();
-        if lands && let Some((over, _)) = self.landing(ctx.bounds, &carry) {
-            let copies = carry.copies;
-            self.hear(ctx, carry.list, Said::Dropped { over, copies });
+        if !lands {
+            return;
+        }
+        if let Some((over, _)) = self.landing(ctx.bounds, &carry) {
+            self.hear(ctx, carry.list, Said::Dropped(over));
+        } else if !ctx.bounds.contains(carry.at) {
+            self.hear(ctx, carry.list, Said::DroppedOutside(carry.at, carry.keys));
         }
     }
 

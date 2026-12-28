@@ -11,7 +11,7 @@ use horizon::prelude::*;
 use horizon_text::TextPosition;
 use horizon_ui::controls::{Share, ShareBar, Tool};
 use horizon_ui::editor::CodeEditor;
-use horizon_ui::lists::{BelowText, Landing, LineBelow, LineSign, ListLine};
+use horizon_ui::lists::{BelowText, Landing, LineBelow, LineSign, ListLine, Over};
 use horizon_ui::look::{Family, Icon, Ink, Variant};
 use horizon_ui::over_code::{
     CodeAnswer, CodeAsk, CodeLayer, CodeSign, CodeSpot, OverCode, Statement,
@@ -161,7 +161,7 @@ impl ViewModel for Checks {
         match said {
             Said::Chose(at) => self.chosen = at,
             Said::Lifted(at) => self.lifted = Some(at),
-            Said::Dropped { over, .. } => {
+            Said::Dropped(Over { line: over, .. }) => {
                 if let Some(from) = self.lifted.take() {
                     self.put(from, over.unwrap_or(self.tests.len()));
                 }
@@ -176,8 +176,8 @@ impl ViewModel for Checks {
         Some(self.tests.get(line)?.0.to_owned())
     }
 
-    fn lands(&self, _list: &'static str, over: Option<usize>, _copies: bool) -> Option<Landing> {
-        Some(over.map_or(Landing::All, Landing::Line))
+    fn lands(&self, _list: &'static str, over: Over) -> Option<Landing> {
+        Some(over.line.map_or(Landing::All, Landing::Line))
     }
 
     fn key(&mut self, _spot: Spot, key: Key, mods: Modifiers, _ctx: &mut EventCtx) -> bool {

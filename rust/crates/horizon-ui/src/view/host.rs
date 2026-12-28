@@ -304,10 +304,11 @@ impl<M: ViewModel> View<M> {
         name: &'static str,
         at: Option<usize>,
         corner: Vec2,
-    ) {
+    ) -> bool {
         self.menu = InnerMenu::open_at(self.model.menu(name, at), corner);
         self.menu_of = self.menu.is_some().then_some(name);
         ctx.redraw();
+        self.menu.is_some()
     }
 
     /// Shows what came of an event or of a tick.
@@ -695,7 +696,7 @@ impl<M: ViewModel> View<M> {
                 let Some((at, corner)) = line.filter(|_| key == Key::Menu || mods.shift) else {
                     return false;
                 };
-                self.open_menu(ctx, name, Some(at), corner);
+                return self.open_menu(ctx, name, Some(at), corner);
             }
             _ => return false,
         }
@@ -780,7 +781,6 @@ impl<M: ViewModel> View<M> {
             return;
         };
         ctx.focus();
-        ctx.consume();
         if let Some((spot @ Spot::List(_), _)) = under {
             self.reach(spot);
             if let Some(Hosted::List(list)) = self.hosted_mut(spot)
@@ -793,7 +793,10 @@ impl<M: ViewModel> View<M> {
                 self.settle();
             }
         }
-        self.open_menu(ctx, name, at, point);
+        // Without one of the model's the program may have a menu for what was chosen just now.
+        if self.open_menu(ctx, name, at, point) {
+            ctx.consume();
+        }
     }
 
     fn press(&mut self, ctx: &mut EventCtx, point: Vec2, button: MouseButton, event: &Event) {

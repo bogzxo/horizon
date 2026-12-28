@@ -318,6 +318,8 @@ pub struct Ui {
     follow_system: bool,
     /// The theme before the system's appearance, a skin and the accessibility flags are applied to it.
     base_theme: Theme,
+    /// It stands in a control of another one and has that one's theme as it is.
+    is_inside: bool,
     /// What the last refresh made of `base_theme`, to tell a `theme` the program assigned itself.
     applied_theme: Theme,
     skin: Option<Arc<SkinPack>>,
@@ -436,6 +438,7 @@ impl Ui {
             interpolating: false,
             follow_system: false,
             base_theme: Theme::default(),
+            is_inside: false,
             applied_theme: Theme::default(),
             skin: None,
             skin_renderer: None,
@@ -4748,7 +4751,26 @@ impl Ui {
     }
 
     /// Build `theme` again from the base theme, the skin and the appearance.
+    /// Takes the theme of the control that it stands in, as that has it on the screen. See [`crate::pane`].
+    pub(crate) fn follow(&mut self, theme: &Theme, appearance: Appearance) {
+        if self.is_inside && self.base_theme == *theme && self.appearance == appearance {
+            return;
+        }
+        self.is_inside = true;
+        self.appearance = appearance;
+        self.base_theme = *theme;
+        self.refresh_theme();
+    }
+
+    /// The help for what is under the pointer, for a host that shows it.
+    pub(crate) fn help_at(&self, point: Vec2) -> Option<String> {
+        self.hovered_tooltip_at(point).map(|(_, text)| text.into_owned())
+    }
+
     fn refresh_theme(&mut self) {
+        if self.is_inside {
+            return self.spread_theme(self.base_theme);
+        }
         let mut theme = self.base_theme;
         if self.follow_system {
             if let Some(dark) = self.appearance.dark {
@@ -4772,6 +4794,10 @@ impl Ui {
         if theme.metrics.font_size.is_some() {
             theme = theme.with_font(&self.font);
         }
+        self.spread_theme(theme);
+    }
+
+    fn spread_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.applied_theme = theme;
         let _language = self.sync_locale();

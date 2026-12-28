@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::Font;
+use horizon_graphics::{Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_syntax::SyntaxSpan;
 
@@ -29,7 +29,7 @@ use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 use below::{Below, Stop};
 pub use below::{BelowText, LineBelow};
 pub(crate) use carried::Carried;
-pub use carried::Landing;
+pub use carried::{Landing, Over, Side};
 pub use graph::{Lead, LineGraph, lane_ink};
 pub use source::LineSource;
 use source::Made;
@@ -44,6 +44,8 @@ const APART: f32 = space::INNER * 2.0;
 const LABELS_LEAVE: f32 = 72.0;
 /// The least room of the numbers of lines, so that the text doesn't move from one file to the next.
 const NUMBERS: f32 = 28.0;
+/// How much of the width the steps to the right of a deep line take at most, so that its name keeps some room.
+const DEEPEST: f32 = 0.32;
 /// How soon a second press on a line has to follow the first, in seconds.
 const TWICE: f64 = 0.5;
 
@@ -104,6 +106,10 @@ impl LineValue {
 pub struct LineTool {
     pub icon: Icon,
     pub tip: String,
+    /// It is there all the time, for something that isn't as usual, such as a line that is locked.
+    pub stays: bool,
+    /// Fainter than the others, for what would be so after a press.
+    pub is_faint: bool,
 }
 
 impl LineTool {
@@ -111,7 +117,22 @@ impl LineTool {
         Self {
             icon,
             tip: tip.into(),
+            stays: false,
+            is_faint: false,
         }
+    }
+
+    /// Whether it is there all the time.
+    #[must_use]
+    pub const fn that_stays(mut self, stays: bool) -> Self {
+        self.stays = stays;
+        self
+    }
+
+    #[must_use]
+    pub const fn faint(mut self, is_faint: bool) -> Self {
+        self.is_faint = is_faint;
+        self
     }
 }
 
@@ -198,6 +219,8 @@ fn before_kind(name: &str) -> usize {
 #[derive(Clone, Debug, Default)]
 pub struct ListLine {
     pub sign: Option<LineSign>,
+    /// A small image in place of the icon, such as the texture of a sprite.
+    pub picture: Option<Image>,
     /// Short names on a ground of their own before the name, such as the branches that are at a commit. The last ones are left
     /// out where the name would get no room.
     pub labels: Vec<(String, Ink)>,
@@ -283,7 +306,8 @@ impl ListLine {
     fn from(&self, place: Rect) -> f32 {
         let number = self.number.map_or(0.0, |number| number.room() + space::GAP);
         let graph = self.graph.as_ref().map_or(0.0, |graph| graph.width());
-        place.x + space::INNER + graph + self.depth as f32 * space::STEP + number
+        let steps = (self.depth as f32 * space::STEP).min(place.width * DEEPEST);
+        place.x + space::INNER + graph + steps + number
     }
 
     /// The font of its name when it isn't code.
@@ -300,6 +324,10 @@ impl ListLine {
     fn is_opened_at(&self, place: Rect, x: f32) -> bool {
         let is_before = x < self.from(place) + icon::ARROW + space::TIGHT;
         (self.opens.is_some() && self.is_head) || (is_before && self.is_switched())
+    }
+
+    const fn has_sign(&self) -> bool {
+        self.sign.is_some() || self.picture.is_some()
     }
 
     const fn is_switched(&self) -> bool {
@@ -897,15 +925,13 @@ impl LineList {
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        if line.sign.is_some() {
+        if line.has_sign() {
             x += icon::USUAL + space::INNER;
         }
         let mut end = place.right() - space::INNER;
-        if is_lit && !line.tools.is_empty() {
-            end = self
-                .tools(place, at)
-                .next()
-                .map_or(end, |first| first.x - space::TIGHT);
+        let mut tools = self.tools(place, at).zip(&line.tools);
+        if let Some((first, _)) = tools.find(|(_, tool)| is_lit || tool.stays) {
+            end = first.x - space::TIGHT;
         } else if is_lit && let Some(offer) = self.offer(place) {
             end = offer.x - space::INNER;
         }
