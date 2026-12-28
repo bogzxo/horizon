@@ -21,6 +21,8 @@ const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_ROCK_LEDGES = 0u;
+const TRIAL_ROCK_FACES = 0u;
+const TRIAL_SHORE_MIX = 0u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
@@ -321,6 +323,102 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
     return GroundLayers(g, lost, soaked, meadow, stone);
 }
 
+// Piecewise planar height and its two derivatives. Adjacent facets use
+// the same end heights, including on the diagonal through each square.
+fn rock_plane(p: vec2<f32>) -> vec3<f32> {
+    let cell = vec2<i32>(floor(p));
+    let f = fract(p);
+    let right = f.x > f.y;
+    let middle = select(vec2<i32>(0, 1), vec2<i32>(1, 0), right);
+    let a = corner(cell);
+    let b = corner(cell + middle);
+    let c = corner(cell + vec2<i32>(1));
+    let d = vec2<f32>(b - a, c - b);
+    let slope = select(d.yx, d, right);
+    return vec3<f32>(a - 0.5 + dot(f, slope), slope);
+}
+
+struct RockFace {
+    tint: vec3<f32>,
+    slope: vec3<f32>,
+    wet: f32,
+    cavity: f32,
+}
+
+// Strike and dip are world vectors, so the same joint continues around
+// a corner and across changes in mesh density. Filter each size of cut
+// separately. A kilometre away a broad cleft still has two distinct walls.
+fn rock_face(p: vec3<f32>, up: f32, silt: f32, pixel: f32) -> RockFace {
+    let dip = vec3<f32>(0.105, 1.0, -0.14);
+    let a = vec3<f32>(0.8, 0.11, -0.6);
+    let b = vec3<f32>(0.6, -0.19, 0.8);
+    let q = vec3<f32>(dot(a, p), dot(b, p), dot(dip, p));
+    let wash = patch_relief((q.xy + q.z * vec2<f32>(0.21, -0.36)) / 88.0);
+    let bent = q + vec3<f32>(19.0, -13.0, 11.0) * wash.x;
+    let joint = rock_plane(vec2<f32>(bent.x + 0.48 * bent.y, bent.z) / vec2<f32>(52.0, 139.0));
+    let block = rock_plane(vec2<f32>(bent.y - 0.24 * bent.z, bent.x + 0.61 * bent.z) / vec2<f32>(37.0, 63.0));
+    let split = joint.x + 0.26 * block.x;
+    let width = 0.014 + 0.008 * min(pixel, 12.0);
+    let side = 2.0 * smoothstep(-width, width, split) - 1.0;
+    let gully = 1.0 - smoothstep(0.0, 0.09 + width, abs(split));
+    let cleft = 1.0 - smoothstep(0.0, width + 0.015, abs(split));
+    let face = 1.0 - smoothstep(0.68, 0.91, up);
+    let broad = 1.0 - smoothstep(10.0, 32.0, pixel);
+    let ribs = (a + 0.48 * b) * joint.y + 0.37 * dip * joint.z;
+    let chips = (b - 0.24 * dip) * block.y + 0.59 * (a + 0.61 * dip) * block.z;
+    var slope = broad * (0.84 * face * side * ribs + 0.48 * chips);
+
+    // Hard beds alternate with softer bands. Faults displace the contact
+    // and locally expose a narrow dark line under the overhanging lip.
+    let level = bent.z + 9.0 * block.x;
+    let beds = rock_plane(vec2<f32>((q.y + 0.6 * q.x) / 94.0, level / 21.0));
+    let section = beds.x + 0.19 * wash.x;
+    let resolved = 1.0 - smoothstep(4.0, 12.0, pixel);
+    let seam = (1.0 - smoothstep(0.0, 0.042 + 0.014 * pixel, abs(section))) * resolved;
+    let lip = 2.0 * smoothstep(-0.06, 0.06, section) - 1.0;
+    slope += resolved * face * (0.54 * lip * beds.z * dip + 0.12 * beds.y * b);
+    var cavity = broad * face * (0.41 * gully + 0.31 * cleft) + 0.41 * seam;
+    var value = broad * (0.50 * block.x + 0.71 * (abs(split) - 0.18) + 0.43 * wash.x)
+        + resolved * (0.42 * section + 0.14 * lip);
+    // Secondary cracks break into progressively smaller fragments on
+    // the apron. The finest scale only runs within a few dozen metres.
+    if pixel < 3.6 {
+        let apron = 1.0 - face;
+        let across = vec2<f32>(q.x - 0.38 * q.z, q.y + 0.72 * q.z);
+        let joint_size = mix(8.2, 2.1, apron);
+        let small = rock_plane((across + vec2<f32>(2.3, -1.8) * beds.x) / joint_size);
+        let cut = small.x + 0.27 * block.x;
+        let fine = 1.0 - smoothstep(0.13, 0.43, pixel / joint_size);
+        let edge = 1.0 - smoothstep(0.0, 0.041 + 0.21 * pixel / joint_size, abs(cut));
+        let tilt = small.y * (a - 0.38 * dip) + small.z * (b + 0.72 * dip);
+        slope += 0.53 * fine * tilt * (2.0 * smoothstep(-0.04, 0.04, cut) - 1.0);
+        value += fine * (0.63 * (abs(cut) - 0.17) + 0.33 * small.x);
+        cavity += 0.46 * fine * edge;
+        if pixel < 0.53 {
+            let grain = vec2<f32>(bent.y + 0.43 * level, level - 0.52 * bent.x);
+            let size = mix(1.24, 0.31, apron);
+            let flake = rock_plane((grain + 0.41 * small.x) / size);
+            let detail = 1.0 - smoothstep(0.11, 0.42, pixel / size);
+            slope += 0.48 * detail * (flake.y * (b + 0.43 * dip) + flake.z * (dip - 0.52 * a));
+            value += detail * 0.57 * flake.x;
+            if pixel < 0.14 {
+                let grit = patch_relief((q.xz - 0.67 * q.y + 0.18 * flake.x) / vec2<f32>(0.27, 0.14));
+                let near = 1.0 - smoothstep(0.033, 0.14, pixel);
+                slope += 0.28 * near * (grit.y * (a - 0.67 * b) + grit.z * (dip - 0.67 * b));
+                value += 0.48 * near * grit.x;
+            }
+        }
+    }
+    let runoff = smoothstep(0.028, 0.14, silt) * (0.42 + 0.58 * gully);
+    let wet = broad * face * max(runoff, gully * smoothstep(-0.27, 0.29, wash.x));
+    let oxide = smoothstep(-0.29, 0.36, wash.x + 0.62 * section);
+    let rock = mix(vec3<f32>(0.75, 0.80, 0.88), vec3<f32>(1.12, 0.89, 0.68), oxide);
+    let mat = smoothstep(0.54, 0.8, up) * smoothstep(0.11, 0.42, section - block.x) * resolved;
+    let tint = mix(rock, vec3<f32>(0.41, 0.56, 0.17), mat);
+    let shade = max(0.24, 1.0 + value - 0.61 * cavity) * (1.0 - 0.41 * wet);
+    return RockFace(tint * shade, slope, wet, min(0.68, cavity * 0.63));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let found = find(group, local.xy, GROUND);
@@ -415,7 +513,14 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
-    if terrain && stone > 0.01 {
+    if terrain && stone > 0.01 && TRIAL_ROCK_FACES != 0u {
+        let silt = share.z * smoothstep(1.1, 4.0, s.bank_height) * smoothstep(0.32, 0.78, share.w);
+        let rock = rock_face(s.position + view.camera_pos, s.normal.y, silt, pixel);
+        normal -= stone * (rock.slope - s.normal * dot(rock.slope, s.normal));
+        g.color *= mix(vec3<f32>(1.0), rock.tint, stone);
+        g.roughness = mix(g.roughness, min(g.roughness, 0.41), stone * rock.wet);
+        g.occlusion *= 1.0 - stone * rock.cavity;
+    } else if terrain && stone > 0.01 {
         // Two oblique fracture planes meet in broken facets. Project both
         // through the hill so that even a vertical wall has detail. Keep
         // their spacing in metres as the height grid changes resolution.
@@ -501,7 +606,42 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     // Signed metres above the water follow the same triangles as the bed.
     // The shelf of an inside bend therefore exposes more gravel than a cut bank.
-    if terrain && s.bank_height < 1.1 {
+    if terrain && s.bank_height < 1.1 && TRIAL_SHORE_MIX != 0u {
+        // The waterline stays at zero. Widen only the exposed mud on a
+        // shallow point bar, with pebbles collected in small pockets.
+        let bars = hills(aslant(place) * 0.089);
+        let peat = hills(aslant(aslant(place)) * 0.67);
+        let spread = min(0.13, 0.12 * pixel);
+        let bar = smoothstep(0.24, 0.79, bars + 0.32 * (peat - 0.5));
+        let lip = 0.047 + bar * (0.11 + 0.21 * peat);
+        let bank = 1.0 - smoothstep(-0.01 - spread, lip + spread, s.bank_height);
+        let wet = 1.0 - smoothstep(-spread, 0.041 + 0.56 * lip + spread, s.bank_height);
+        let bed = 1.0 - smoothstep(-1.5, -0.15, s.bank_height);
+        let gravel = bank * (1.0 - bed) * bar * smoothstep(0.62, 0.93, s.normal.y);
+        let loam = mix(vec3<f32>(0.085, 0.058, 0.033), vec3<f32>(0.058, 0.074, 0.031), peat);
+        g.color = mix(g.color, loam, bank * (0.52 + 0.32 * peat));
+        if gravel > TRACE {
+            var color = vec3<f32>(0.108, 0.098, 0.078);
+            if covers < 0.14 {
+                let warped = aslant(place) + 0.22 * vec2<f32>(peat, bars);
+                let q = warped / vec2<f32>(0.174, 0.123);
+                let i = vec2<i32>(floor(q));
+                let center = vec2<f32>(corner(i), corner(i + vec2<i32>(37, 83)));
+                let d = fract(q) - (0.32 + 0.36 * center);
+                let r = 0.16 + 0.16 * corner(i + vec2<i32>(-11, 5));
+                let detail = 1.0 - smoothstep(0.018, 0.14, covers);
+                let pebble = 1.0 - smoothstep(0.4, 1.0, dot(d, d) / (r * r));
+                let stone_color = mix(vec3<f32>(0.092, 0.079, 0.072), vec3<f32>(0.25, 0.23, 0.19), center.x);
+                color = mix(color, mix(loam, stone_color, pebble), detail);
+                let tilt = vec3<f32>(0.8 * d.x - 0.6 * d.y, 0.0, 0.6 * d.x + 0.8 * d.y);
+                normal += tilt * (gravel * detail * pebble * 0.93 / r);
+            }
+            g.color = mix(g.color, color, gravel);
+        }
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.44, 0.45, 0.42), wet);
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.31, 0.39, 0.45), bed);
+        g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
+    } else if terrain && s.bank_height < 1.1 {
         let height = s.bank_height;
         let spread = min(0.36, 0.26 * covers);
         let bars = hills(aslant(place) * 0.105);

@@ -36,6 +36,51 @@ fn beds_run_along_the_wall_without_short_vertical_joints() {
 }
 
 #[test]
+fn fractured_peaks_keep_the_drainage_and_the_shared_edge() {
+    let mut world = World::new(80, 4831);
+    world.land.ledges = false;
+    let mut peak = None;
+    let mut wet = 0;
+    for z in -32..32 {
+        for x in -32..32 {
+            let key = Node { x, z, level: 0 };
+            let p = key.min();
+            world.land.faces = false;
+            let old = world.sample(p);
+            let route = world.land.watershed(p);
+            world.land.faces = true;
+            let site = world.sample(p);
+            assert_eq!(route, world.land.watershed(p));
+            assert_eq!((site.water, site.bank), (old.water, old.bank));
+            assert_eq!(site.height, world.height(p));
+            assert_eq!(site.height > 285.0, old.height > 285.0);
+            assert!(site.slope.is_finite());
+            if old.bank <= 48.0 || old.height <= 320.0 {
+                assert_eq!(site.height, old.height);
+                wet += usize::from(old.water.is_some());
+            }
+            let shift = (site.height - old.height).abs();
+            assert!(shift <= 32.001);
+            if shift > 9.0 && site.bank > 97.0 {
+                assert_eq!(site.height, world.land.height(p));
+                assert_eq!(site.slope, world.land.slope(p));
+                peak = Some(key);
+            }
+        }
+    }
+    assert!(wet > 0);
+    let key = peak.expect("a fractured ridge in the survey");
+    let high = Tile::new(key, Detail::Trees, 0, &world);
+    let next = Tile::new(Node { x: key.x - 1, ..key }, Detail::Groups, 0, &world);
+    for i in 0..=64 {
+        let q = key.min() + Vec2::Y * (2 * i) as f32;
+        let y = high.part.surface_at(q).unwrap().0;
+        assert!((y - next.part.surface_at(q).unwrap().0).abs() < 0.0002);
+        assert!((y - world.surface(q, Detail::Trees).0).abs() < 0.0002);
+    }
+}
+
+#[test]
 fn rock_ledges_follow_the_same_bed_on_both_sides_of_a_cell() {
     let mut world = World::new(12, 4831);
     world.land.ledges = true;
