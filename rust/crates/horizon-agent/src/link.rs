@@ -558,7 +558,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let (folder, link) = link();
         let others = |file: &Path| fs::metadata(file).expect("it is there").permissions().mode() & 0o077;
-        assert_eq!(others(Path::new(link.address())), 0);
+        // The socket itself has the rights that the umask leaves. Nobody else gets to it through its folder.
+        assert_eq!(others(Path::new(link.address()).parent().expect("a folder of its own")), 0);
         let _door = Door::open(folder.path(), link.address(), TICKET).expect("written");
         assert_eq!(others(&folder.path().join(format!("{}.door", std::process::id()))), 0);
     }

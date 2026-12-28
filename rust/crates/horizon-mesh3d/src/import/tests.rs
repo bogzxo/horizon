@@ -703,7 +703,7 @@ fn a_blended_sheet_with_holes_is_cut_out() {
     let model = leaves(&[0, 90, 0, 255, 0, 90, 0, 0], 1.0);
     assert_eq!((model.materials[0].alpha_cutout, model.materials[0].opacity), (0.5, 1.0));
     assert_eq!(model.meshes[0].mesh.slots[0].raster, RasterClass::Masked);
-    assert!(model.warnings[0].starts_with("Leaves blends"), "{:?}", model.warnings);
+    assert!(model.warnings[0].starts_with("Leaves uses alpha blending"), "{:?}", model.warnings);
     // A solid one stays solid, and what is clear as a whole stays glass.
     let solid = leaves(&[0, 90, 0, 255, 0, 90, 0, 255], 1.0);
     let half = leaves(&[0, 90, 0, 100, 0, 90, 0, 100], 1.0);
@@ -1076,10 +1076,10 @@ fn packed_views_that_lie_are_errors() {
         load(&json, &blob).unwrap_err().to_string()
     };
     for (name, value, says) in [
-        ("byteOffset", json!(u64::MAX), "past the end"),
-        ("byteLength", json!(100_000), "past the end"),
-        ("buffer", json!(9), "past the end"),
-        ("count", json!(u64::MAX), "out of range"),
+        ("byteOffset", json!(u64::MAX), "exceeds its buffer"),
+        ("byteLength", json!(100_000), "exceeds its buffer"),
+        ("buffer", json!(9), "exceeds its buffer"),
+        ("count", json!(u64::MAX), "is too large"),
         ("count", json!(4_000_000), "more data than its size"),
         ("count", json!(5), "decompressed size"),
         ("byteStride", json!(0), "decompressed size"),

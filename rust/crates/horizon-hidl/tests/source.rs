@@ -294,7 +294,7 @@ fn a_program_can_be_stopped_from_outside() {
     let mut runtime = Runtime::new().with_cancel(cancel);
     let (success, result) = runtime.evaluate("let i = 0;\nwhile (true) { i += 1; }", host);
     assert!(!success);
-    assert!(result.contains("Stopped"), "{result}");
+    assert!(result.contains("Execution was stopped"), "{result}");
 }
 
 #[test]

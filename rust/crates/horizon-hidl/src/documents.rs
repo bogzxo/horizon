@@ -170,7 +170,7 @@ mod tests {
     fn a_document_is_wrong_at_its_first_mistake() {
         let error = read("prefab 2d\nentity Coin { }\nentity Shine { }").unwrap_err();
         assert_eq!((error.line, error.column, error.length), (3, 8, 5));
-        assert!(error.message.contains("Put it below 'Coin'"), "{error}");
+        assert!(error.message.contains("into the braces of 'Coin'"), "{error}");
         let error = read("scene 2d\nentity Coin { position: }\nentity Coin { }").unwrap_err();
         assert_eq!(error.line, 2);
     }
