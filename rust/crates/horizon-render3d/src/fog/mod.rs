@@ -324,7 +324,10 @@ impl Fog {
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi) {
         self.views.resize_with(view_slots(ctx), || None);
         let slot = &mut self.views[ctx.view_index];
-        if ctx.targets.capture || ctx.environment().fog_density <= 0.0 {
+        let settings = &ctx.view.settings;
+        let compare = settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
+            && !crate::trial::VALLEY_HAZE.on();
+        if ctx.targets.capture || ctx.environment().fog_density <= 0.0 || compare {
             if slot.take().is_some() {
                 ctx.targets.no_fog(ctx.gpu);
             }
@@ -332,7 +335,11 @@ impl Fog {
         }
         let sampler = ctx.scene.sky.sampler.clone();
         let Some(tools) = self.tools.get(ctx.gpu, move |gpu| Tools::new(gpu, &sampler)) else { return };
-        let size = ctx.view.settings.fog_size.map(|side| side.clamp(SIZES[0], SIZES[1]));
+        let mut size = settings.fog_size.map(|side| side.clamp(SIZES[0], SIZES[1]));
+        if settings.vegetation.is_some() && settings.landscape_light == crate::LandscapeLight::Quality {
+            // The same 200 m of air as cinematic, at fewer samples.
+            size = [size[0].min(96), size[1].min(54), size[2].min(40)];
+        }
         if slot.as_ref().is_some_and(|state| state.size != size) {
             *slot = None;
         }

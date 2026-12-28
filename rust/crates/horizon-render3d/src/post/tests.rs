@@ -3,6 +3,19 @@
 mod camera;
 mod shown;
 
+#[test]
+fn the_daylight_meter_follows_the_sun_and_clouds() {
+    let full = daylight_meter([80_000.0; 3], 0.6, 0.0).unwrap();
+    assert!((7.3..7.6).contains(&full));
+    for (elevation, cover) in [(0.3, 0.0), (0.6, 0.5)] {
+        let dim = daylight_meter([80_000.0; 3], elevation, cover).unwrap();
+        assert!((full - dim - 1.0).abs() < 1e-5);
+    }
+    assert_eq!(daylight_meter([80_000.0; 3], -0.1, 0.0), None);
+    assert_eq!(daylight_meter([80_000.0; 3], 0.6, 1.0), None);
+    assert_eq!(daylight_meter([0.0; 3], 0.6, 0.0), None);
+}
+
 use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
@@ -411,6 +424,35 @@ fn exposure_is_frame_rate_independent() {
         stage.world.views[0].covered = true;
         flood(&rig, &mut stage, 5000.0, 1);
         assert!((counted(&rig, &stage).mean - 5000.0f32.log2()).abs() < 0.02);
+    });
+}
+
+/// A camera stepping out of a wood can cut its temporal history without
+/// abandoning the previous exposure. The first view needs no such wait.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn streamed_daylight_keeps_adaptation_across_a_camera_cut() {
+    Rig::each(module_path!(), "streamed_daylight_keeps_adaptation_across_a_camera_cut", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([256, 144], Camera::default(), GiMode::Off));
+        stage.world.environment.sun_direction = sun_from(38.0, 90.0);
+        stage.world.environment.sun_color = [80_000.0; 3];
+        let view = &mut stage.world.views[0];
+        view.settings.taa = false;
+        view.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        view.settings.landscape_light = crate::LandscapeLight::Quality;
+        view.seconds = Some(1.0 / 60.0);
+        view.cut = true;
+        flood(&rig, &mut stage, 64.0, 1);
+        let before = counted(&rig, &stage).mean;
+        assert!((5.8..6.4).contains(&before), "{before}");
+        stage.world.views[0].cut = true;
+        flood(&rig, &mut stage, 4096.0, 1);
+        let after = counted(&rig, &stage).mean;
+        assert!((0.049..0.051).contains(&(after - before)), "{before} to {after}");
+        stage.world.views[0].cut = false;
+        flood(&rig, &mut stage, 4096.0, 210);
+        let settled = counted(&rig, &stage).mean;
+        assert!((11.8..12.4).contains(&settled), "{settled}");
     });
 }
 

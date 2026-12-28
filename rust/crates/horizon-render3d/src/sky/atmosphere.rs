@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT};
+use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT, SUN_IS_MOON};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
@@ -41,7 +41,8 @@ pub struct GpuSkyLight {
     pub altitude: f32,
     /// Lux of the sun above the atmosphere.
     pub outer: [f32; 3],
-    pub pad: u32,
+    /// The streamed daylight curve was used for this sky and its irradiance.
+    pub landscape: u32,
     /// What `sky_irradiance` turns into lux for any normal.
     pub sh: [[f32; 4]; 9],
 }
@@ -60,6 +61,10 @@ struct SkyInputs {
     sun: [f32; 3],
     /// How closed clouds have it, from 0 to 1.
     closed: f32,
+    // Include this in the cache key. A trial change updates the sky and its
+    // reflections together, while the transmittance tables remain valid.
+    landscape: u32,
+    pad: [u32; 3],
 }
 
 impl SkyInputs {
@@ -77,6 +82,8 @@ impl SkyInputs {
             sun: shares.sun.map(|share| share.max(0.0)),
             // As coarse as the shares, so that a sky that hardly changes keeps its tables.
             closed: (closed * 512.0).round() / 512.0,
+            landscape: 0,
+            pad: [0; 3],
         }
     }
 }
@@ -193,6 +200,21 @@ fn table(
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
+}
+
+#[test]
+fn streamed_daylight_buffers_match_the_atmosphere_shader() {
+    let source = TABLES[SKY_VIEW].source();
+    let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    for (name, size, offset) in [
+        ("SkyInputs", size_of::<SkyInputs>(), std::mem::offset_of!(SkyInputs, landscape)),
+        ("SkyLight", size_of::<GpuSkyLight>(), std::mem::offset_of!(GpuSkyLight, landscape)),
+    ] {
+        let (_, ty) = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some(name)).unwrap();
+        let wgpu::naga::TypeInner::Struct { members, span } = &ty.inner else { panic!("{name}") };
+        let flag = members.iter().find(|member| member.name.as_deref() == Some("landscape")).unwrap();
+        assert_eq!((*span as usize, flag.offset as usize), (size, offset), "{name}");
+    }
 }
 
 const INPUTS: BindGroupLayoutEntry = uniform::<SkyInputs>(0, C);
@@ -429,6 +451,11 @@ impl Atmosphere {
         }
         let Some(view) = &tables.views[ctx.view_index] else { return };
         let mut inputs = SkyInputs::new(&environment, &shares, ctx.closed(), ctx.view.camera.position.y);
+        let settings = &ctx.view.settings;
+        inputs.landscape = u32::from(
+            settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
+                && environment.flags & SUN_IS_MOON == 0 && crate::trial::CLOUD_LIGHT.on(),
+        );
         // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
         if let Held::Atmosphere(held) = self.held
             && ctx.targets.capture

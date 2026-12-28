@@ -109,7 +109,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
 struct Count { low: vec4<u32>, all: u32 }
 /// The two words of `cs_tile_bits`, counted, and how many pixels that was. `whole` is 1 for each 2 x 2 pixels around that lie on the
 /// surface all four.
-struct Seen { first: Count, second: Count, pixels: f32, whole: vec4<f32> }
+struct Seen { first: Count, second: Count, pixels: f32, whole: vec4<f32>, rim: vec2<f32> }
 
 /// Adds three numbers of one bit for each of the 32 lights: the sums, and what is carried.
 fn add_bits(a: u32, b: u32, c: u32) -> vec2<u32> {
@@ -152,8 +152,13 @@ fn four_at(at: vec2<i32>, corner: vec2<i32>, middle: f32, slope: vec2<f32>, off:
     if both { second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same); }
     return Four(first, second, dot(vec4<f32>(same), vec4<f32>(1.0)));
 }
+fn sun_hits(taps: Four) -> u32 {
+    let mask = ((1u << SUN_BITS) - 1u) << LAMP_SUN;
+    let hits = countOneBits(taps.first & vec4<u32>(mask));
+    return hits.x + hits.y + hits.z + hits.w;
+}
 /// The bits of the 4 x 4 pixels around one that lie on the same surface.
-fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
+fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
     let at = vec2<i32>(pixel);
     let sides = vec4<f32>(textureLoad(depth, at + vec2<i32>(1, 0), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(1, 0), 0),
         textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
@@ -168,7 +173,20 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, more);
     let count = count_bits(a.first, b.first, c.first, d.first);
     let pixels = vec4<f32>(a.pixels, b.pixels, c.pixels, d.pixels);
-    var seen = Seen(count, count, dot(pixels, vec4<f32>(1.0)), step(vec4<f32>(3.5), pixels));
+    var seen = Seen(count, count, dot(pixels, vec4<f32>(1.0)), step(vec4<f32>(3.5), pixels), vec2<f32>(0.0));
+    // The shadow search already uses the angular size of the sun and the
+    // blocker distance. Round off the 4 by 4 footprint where even one of
+    // its 64 samples makes a bright square in deep shade. Only count taps
+    // on the same plane, so a trunk cannot borrow light from behind it.
+    if ground > 0.0 {
+        let left = four_at(at, vec2<i32>(-3, 0), middle, slope, off, false);
+        let right = four_at(at, vec2<i32>(3, 0), middle, slope, off, false);
+        let top = four_at(at, vec2<i32>(0, -3), middle, slope, off, false);
+        let bottom = four_at(at, vec2<i32>(0, 3), middle, slope, off, false);
+        let bits = (sun_hits(left) + sun_hits(right)) + (sun_hits(top) + sun_hits(bottom));
+        let samples = left.pixels + right.pixels + top.pixels + bottom.pixels;
+        seen.rim = vec2<f32>(f32(bits) / f32(SUN_BITS), samples) * (0.55 * ground);
+    }
     if more { seen.second = count_bits(a.second, b.second, c.second, d.second); }
     return seen;
 }
@@ -183,7 +201,11 @@ fn open_to(seen: Seen, slot: u32) -> f32 {
 
 /// The part of the sun that arrives.
 fn sun_open(seen: Seen) -> f32 {
-    return (open_to(seen, LAMP_SUN) + open_to(seen, LAMP_SUN + 1u) + open_to(seen, LAMP_SUN + 2u) + open_to(seen, LAMP_SUN + 3u)) / f32(SUN_BITS);
+    // Sum the four bit planes of the solar samples before normalising.
+    let mask = ((1u << SUN_BITS) - 1u) << LAMP_SUN;
+    let planes = countOneBits(seen.first.low & vec4<u32>(mask));
+    let hits = dot(planes, vec4<u32>(1u, 2u, 4u, 8u)) + 16u * countOneBits(seen.first.all & mask);
+    return (f32(hits) / f32(SUN_BITS) + seen.rim.x) / max(seen.pixels + seen.rim.y, 1.0);
 }
 
 /// How much of the sun reaches the other side of a leaf.
@@ -400,6 +422,14 @@ fn nearby_light(pixel: vec2<i32>, centre: f32) -> vec4<f32> {
     return vec4<f32>(roots * roots * weight, weight * 0.25 * f32(countOneBits(mask)));
 }
 
+// Low leaves filter the blue of the sky. The diffuse part of the sunlight
+// they send down is green. The G-buffer already holds how much sky is open.
+fn through_crown(sky: vec3<f32>, crossed: f32) -> vec3<f32> {
+    let sun = sky_light.sun * max(-environment.sun_direction.y, 0.0);
+    let leaf = vec3<f32>(1.05, 1.15, 0.59);
+    return mix(sky, sky * leaf, min(3.0 * crossed, 1.0)) + sun * leaf * (0.55 * crossed);
+}
+
 fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
     let pixel = vec2<i32>(place * view.viewport.xy);
     let metres = view.near / max(textureLoad(depth, pixel, 0), 1.0e-8);
@@ -409,13 +439,13 @@ fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
     let lower = nearby_light(pixel + step_px, metres);
     // Tint only the light that crossed a leaf. The rest came through gaps.
     // As in shade.wgsl, T is 0.053 and open = exp(-layers * (1 - T)).
-    let crossed = 1.0 - pow(max(p.occlusion, 1.0e-4), 0.053 / (1.0 - 0.053));
+    let crossed = 1.0 - pow(max(p.occlusion, 1.0e-4), LEAF_TRANSMISSION / (1.0 - LEAF_TRANSMISSION));
     let leaf = upper.rgb;
     let colour = leaf / max(dot(leaf, LUMA), 1.0e-4);
     let green = smoothstep(0.0, 0.04, leaf.g - max(leaf.r, leaf.b));
     let tint = mix(vec3<f32>(1.0), min(colour, vec3<f32>(2.0)), green);
     let sun = sky_light.sun * max(-environment.sun_direction.y, 0.0);
-    let through = mix(sky, (sky + sun) * tint, crossed);
+    let through = through_crown(sky, crossed) * mix(vec3<f32>(1.0), tint, crossed);
     // The ground fills more of the lower hemisphere as the normal tilts downwards.
     let above = 0.5 + 0.5 * p.lit.normal.y;
     let bounce = mix(lower.rgb * lower.a, upper.rgb * upper.a, above);
@@ -423,7 +453,7 @@ fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
 }
 
 /// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
-fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
+fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32> {
     let n = p.lit.normal;
     // GTAO gives how much is closed, and the way that is most open.
     var closed = vec4<f32>(0.0);
@@ -449,10 +479,13 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
             sky_share = found.a;
         } else {
             arriving = sky_irradiance(sky_light, bent);
-            if (view.flags & VIEW_CANOPY_LIGHT) != 0u && p.crown < 1.0 && inputs.capture == 0u
-                && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
-                let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
-                if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
+            if (view.flags & VIEW_CANOPY_LIGHT) != 0u && inputs.capture == 0u {
+                if stand > 0.0 {
+                    arriving = through_crown(arriving, 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand));
+                } else if p.crown < 1.0 && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+                    let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
+                    if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
+                }
             }
             if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
@@ -521,16 +554,21 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var kept = 1.0;
     if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
+    // Only generated ground stores stand density in place of clearcoat roughness.
+    let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
+    let stand = select(0.0, p.coat_roughness, kind == 6u && (view.flags & VIEW_CANOPY_LIGHT) != 0u);
     var seen: Seen;
     if is_left_out(LEFT_NEIGHBOURS) {
         // What the pixel says of itself.
         let bits = textureLoad(shadow_bits, pixel, 0);
-        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0, vec4<f32>(0.0));
+        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0, vec4<f32>(0.0), vec2<f32>(0.0));
     } else {
-        seen = seen_around(pixel, textureLoad(depth, pixel, 0));
+        seen = seen_around(pixel, textureLoad(depth, pixel, 0), stand * (1.0 - smoothstep(16.0, 32.0, length(p.position))));
     }
     var around = vec3<f32>(0.0);
-    if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw, seen.whole); }
+    if !is_left_out(LEFT_AMBIENT) {
+        around = ambient(p, at.xy * view.viewport.zw, seen.whole, stand);
+    }
     if TRIAL_CONE_SHADOW > 0.0 {
         let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
         // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.

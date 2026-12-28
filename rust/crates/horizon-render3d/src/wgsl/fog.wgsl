@@ -72,8 +72,21 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         if (environment.flags & SUN_SHADOWS) != 0u {
             lit = distant_sun(select(0.0, 1.0, sun_lit(p, up)), p, view.camera_pos, 1.0, up.y);
         }
-        if lit > 0.0 {
-            sum += lit * sky_light.sun * fog_turned(dot(environment.sun_direction, onward)) * sun_past_clouds(p, up);
+        let toward = dot(environment.sun_direction, onward);
+        if (view.flags & VIEW_STREAMED_AIR) != 0u {
+            // A crown shades the air beneath it as well as the ground.
+            // The last slices stand for the kilometres beyond the volume.
+            // There use the weather's mean sunlight, otherwise a nearby
+            // tree could cast a shaft all the way to the horizon.
+            let far = smoothstep(65.0, 160.0, length(p));
+            sum *= mix(0.10, 1.0, max(far, lit));
+            var direct = 0.0;
+            if lit > 0.0 { direct = lit * sun_past_clouds(p, up); }
+            let forward = smoothstep(0.2, 1.0, toward);
+            let tint = mix(vec3<f32>(0.82, 0.91, 1.0), vec3<f32>(1.14, 1.06, 0.96), forward);
+            sum += mix(direct, 1.0, far) * sky_light.sun * fog_turned(toward) * tint;
+        } else if lit > 0.0 {
+            sum += lit * sky_light.sun * fog_turned(toward) * sun_past_clouds(p, up);
         }
     }
     let words = (froxel.light_count + 31u) / 32u;

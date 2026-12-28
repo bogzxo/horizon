@@ -53,6 +53,7 @@ fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let falls = 1.0 / (1.0 + CORNER * far);
     light *= mix(1.0, falls * falls, seen.vignette);
+    light = daylight_response(light, inputs.automatic, inputs.curve);
     var shown: vec3<f32>;
     if seen.graded != 0u {
         let steps = vec3<f32>(textureDimensions(table));
