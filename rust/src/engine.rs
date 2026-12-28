@@ -3054,13 +3054,22 @@ impl GameEngine {
         done
     }
 
-    /// Asks for what can break in the scenes, and says whether that or a model is still being read or cooked, as far as the last frame
-    /// has asked for it. For whoever holds the game for as long: nothing collides with a model before that, and nothing breaks.
+    /// Asks for every model in the scenes, also where no camera shows it, and for the pieces of what can break. Says whether any is
+    /// still being read or cooked. For whoever holds the game for as long: nothing collides with a model before that, and nothing breaks.
     #[cfg(feature = "nanite")]
     pub fn loads_models(&mut self) -> bool {
+        let seen = self.layer_in_3d();
         let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() else { return false };
         let mut loads = false;
-        for layer in &mut self.scenes.layers {
+        for (i, layer) in self.scenes.layers.iter_mut().enumerate() {
+            // A frame asks for the models of the scene that it shows, and of no other one.
+            if seen != Some(i) {
+                layer.scene3d.set_library(Some(meshes));
+                layer.scene3d.extract(&layer.world, 1.0, &[]);
+                if layer.scene3d.waits_for_heights() {
+                    meshes.provide_collisions(&mut layer.world);
+                }
+            }
             loads |= meshes.provide_pieces(&mut layer.world) > 0 || layer.scene3d.is_loading_models();
         }
         loads

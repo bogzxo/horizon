@@ -1038,7 +1038,7 @@ fn wait_for_models(engine: &mut GameEngine) {
     let began = Instant::now();
     let paused = std::mem::replace(&mut engine.scenes.paused, true);
     loop {
-        // A frame asks for the models it would show.
+        // The components of a scene that has just begun say what they need.
         engine.tick(0.0);
         if !engine.loads_models() || engine.exiting() {
             break;
