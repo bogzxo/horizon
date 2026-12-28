@@ -263,7 +263,7 @@ impl Meadow {
         if field.has_diagonals() {
             out.blades *= self.blades * 0.53;
             // Keep a thick foot to the stand without widening every tip.
-            out.blade_width *= (1.04 / self.blades).sqrt();
+            out.blade_width *= (1.10 / self.blades).sqrt();
             out.full *= 0.84 + 0.12 * self.reach;
             out.reach *= self.reach;
         }
