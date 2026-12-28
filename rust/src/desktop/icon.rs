@@ -6,6 +6,7 @@
 use super::clipboard::{RgbaImageData, decode_png};
 use super::error::PlatformError;
 use super::paths::PlatformPaths;
+use horizon_graphics::icon_frame;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
