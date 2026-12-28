@@ -16,16 +16,6 @@ fn sways(cluster: u32, instance: u32) -> bool {
         ((instances[instance].flags & INSTANCE_SWAYS) != 0u && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u));
 }
 
-/// What the wind does to a plant with a phase, 2047 for the most: its stem, its branches and its leaves.
-fn wind_at(phase: u32, gust: i32, slow: bool, before: bool) -> vec3<i32> {
-    let number = (phase & 63u) + select(0u, 64u, slow);
-    var words = vec3<i32>(0);
-    if before { words = view.wind_before.phases[number].xyz; } else { words = view.wind.phases[number].xyz; }
-    let low = (words << vec3<u32>(16u)) >> vec3<u32>(16u);
-    let high = words >> vec3<u32>(16u);
-    // In a breeze it sways a little and slowly, and the stronger the gust the more it has of the quick swaying of a storm.
-    return vec3<i32>(low.x * gust, high.x * (2047 - gust) + low.y * gust, high.y * (2047 - gust) + low.z * gust) >> vec3<u32>(11u);
-}
 /// The gust at the foot of a plant.
 fn gust_of(instance: u32, before: bool) -> vec2<i32> {
     if canopy_surface(instance) { return vec2<i32>(0); }

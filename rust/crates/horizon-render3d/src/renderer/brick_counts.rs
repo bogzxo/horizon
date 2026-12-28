@@ -65,8 +65,13 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&totals[base + 32u], n);
         atomicAdd(&totals[base + 33u], 1u);
         if mask != 0u { atomicAdd(&totals[base + 34u], 1u); }
+        let at_root = vec3<f32>(model.world[0].w, model.world[1].w, model.world[2].w);
+        if distance(at_root, view.camera_pos) < 80.0 {
+            atomicAdd(&totals[base + 35u], 1u);
+        }
         return;
     }
+    atomicAdd(&totals[base + 36u], 1u);
     let data = cluster_data(item.cluster);
     let lattice = lattice_of(item.cluster, data);
     let grid = heap_vec4(lattice);
@@ -214,7 +219,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
                 eprintln!("Brick lists {frame} overflow {} candidates {} {} visible {}", row[0], row[1], row[2], row[3]);
             } else if i >= MESHES * BINS && row[0] > 0 {
                 eprintln!("Brick pixel {frame} {} {} {:?}", row[0] - 1, row[1], &row[2..]);
-            } else if row[0] != 0 {
+            } else if i < MESHES * BINS && (row[0] != 0 || row[4] != 0) {
                 eprintln!("Brick counts {frame} {} {} {row:?}", i / BINS, i % BINS);
             }
         }

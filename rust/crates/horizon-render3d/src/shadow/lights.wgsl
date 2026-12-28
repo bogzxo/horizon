@@ -6,6 +6,10 @@
 // the second occlusion pass, whose answers are final, and what hides a thing is that it touches no page.
 var<private> view: GpuView;
 var<private> looking_through: u32;
+// Cached caster lists outlive this gust and have to cover later gusts.
+fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+}
 /// MOVER when the thing is one. Then every page that is drawn wants it, and otherwise only those that want what is still.
 var<private> mover: u32;
 

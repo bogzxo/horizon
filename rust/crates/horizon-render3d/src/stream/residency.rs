@@ -179,7 +179,7 @@ pub enum Change<B> {
     Clear { page: u32 },
     /// So many bytes of the block go to a place in the heap, and after them the place into the page's table entry. It is
     /// counted in [`EIGHTHS`] of a slot.
-    Fill { page: u32, at: u32, bytes: u32, block: B },
+    Fill { mesh: u32, page: u32, at: u32, bytes: u32, block: B },
     /// Nobody wants this block any more.
     Drop { block: B },
 }
@@ -719,7 +719,7 @@ impl<B> Residency<B> {
                 change(Change::Drop { block });
                 continue;
             };
-            let (pinned, parts, bytes) = (entry.pinned, entry.parts, entry.bytes);
+            let (mesh, pinned, parts, bytes) = (entry.mesh, entry.pinned, entry.parts, entry.bytes);
             let forgotten = !pinned && entry.stamp.saturating_add(WAIT_FRAMES) < frame;
             if forgotten || entry.parents().iter().any(|p| self.state(*p) == State::Absent) {
                 self.give_up(page);
@@ -749,7 +749,7 @@ impl<B> Residency<B> {
                 entry.stamp = entry.stamp.max(frame);
             }
             self.list(page);
-            change(Change::Fill { page, at, bytes, block });
+            change(Change::Fill { mesh, page, at, bytes, block });
         }
         self.spare = waiting;
     }
@@ -857,7 +857,7 @@ mod tests {
                         self.cleared[at] = frame;
                     }
                 }
-                Change::Fill { page, at, bytes, block } => {
+                Change::Fill { page, at, bytes, block, .. } => {
                     assert_eq!(block, page, "the block holds this page");
                     assert!(bytes <= self.sizes[page as usize] * (PAGE_BYTES as u32 / EIGHTHS));
                     for at in self.span(page, at) {
@@ -1039,7 +1039,7 @@ mod tests {
 
     /// A page that fills its slot.
     fn fill(page: u32, slot: u32) -> Change<u32> {
-        Change::Fill { page, at: slot * EIGHTHS, bytes: PAGE_BYTES as u32, block: page }
+        Change::Fill { mesh: 0, page, at: slot * EIGHTHS, bytes: PAGE_BYTES as u32, block: page }
     }
 
     fn load(residency: &mut Residency<u32>, page: u32, frame: u32) {
@@ -1105,7 +1105,7 @@ mod tests {
         assert_eq!(residency.room(31), slots(0));
         load(&mut residency, 2, 31);
         assert_eq!(upload(&mut residency, 31), [Change::Clear { page: 1 }]);
-        assert_eq!(upload(&mut residency, 32), [fill(2, 1)]);
+        assert_eq!(upload(&mut residency, 32), [Change::Fill { mesh: 1, page: 2, at: EIGHTHS, bytes: PAGE_BYTES as u32, block: 2 }]);
         // Now both slots hold a coarsest level, and nothing can push those out.
         load(&mut residency, 3, 500);
         assert_eq!(upload(&mut residency, 500), []);
@@ -1199,13 +1199,13 @@ mod tests {
         assert_eq!(places, [0, 2, 4, 6, 8, 10, 12, 14]);
         assert_eq!((residency.used_slots(), residency.needed(1, 0), residency.room(1)), (2, 2, slots(1)));
         load(&mut residency, 9, 1);
-        assert_eq!(upload(&mut residency, 1), [Change::Fill { page: 9, at: 16, bytes: pages[9].bytes, block: 9 }]);
+        assert_eq!(upload(&mut residency, 1), [Change::Fill { mesh: 0, page: 9, at: 16, bytes: pages[9].bytes, block: 9 }]);
 
         // Another quarter takes the place of the oldest one, and not of the page that isn't its size.
         (0..8).filter(|page| *page != 5).for_each(|page| residency.stamp(page, 10));
         load(&mut residency, 8, 30);
         assert_eq!(upload(&mut residency, 30), [Change::Clear { page: 5 }]);
-        assert_eq!(upload(&mut residency, 31), [Change::Fill { page: 8, at: 10, bytes: pages[8].bytes, block: 8 }]);
+        assert_eq!(upload(&mut residency, 31), [Change::Fill { mesh: 0, page: 8, at: 10, bytes: pages[8].bytes, block: 8 }]);
 
         // A whole page takes the slot of four that nobody uses rather than the one with a page in use.
         [9, 4].iter().for_each(|page| residency.stamp(*page, 60));

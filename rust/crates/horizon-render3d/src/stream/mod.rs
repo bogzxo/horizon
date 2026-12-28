@@ -33,6 +33,7 @@ use crate::resources::{Gpu, SceneResources, storage_buffer};
 use crate::{PageJobs, RenderWorld3D};
 
 mod ranges;
+mod motion;
 mod readback;
 mod reader;
 mod residency;
@@ -522,6 +523,7 @@ impl Stream {
             for root in rebased.iter_mut().filter(|c| is_root(c)) {
                 root.page = pages.end;
                 root.data_offset -= coarsest.start;
+                motion::pack(root, coarsest.words);
             }
         }
         if grow(
@@ -738,7 +740,15 @@ impl Stream {
         self.place(ctx.gpu, ctx.scene);
         let Some(residency) = &mut self.residency else { return };
         let (reader, table, scene) = (&mut self.reader, &mut self.table, &*ctx.scene);
-        residency.upload(ctx.frame, self.uploads, |change| apply(ctx.gpu, scene, reader, table, change));
+        let mut scratch = Vec::new();
+        residency.upload(ctx.frame, self.uploads, |change| {
+            if let Change::Fill { mesh, page, ref block, .. } = change {
+                if let Some(mesh) = &self.meshes[mesh as usize] {
+                    motion::upload(ctx.gpu, scene, mesh, page, block, &mut scratch);
+                }
+            }
+            apply(ctx.gpu, scene, reader, table, change);
+        });
         self.stats.pages_resident = residency.resident_pages() + self.shared.count();
 
         let mut at = 0;
@@ -841,7 +851,7 @@ fn address(asset: &Arc<dyn MeshAsset>) -> usize {
 fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, table: &mut Table, change: Change<Block>) {
     match change {
         Change::Clear { page } => table.set(page, NONE),
-        Change::Fill { page, at, bytes, block } => {
+        Change::Fill { page, at, bytes, block, .. } => {
             // The rest of the block is zeros that no cluster names.
             let used = &block[..(bytes as usize).next_multiple_of(4).min(block.len())];
             gpu.queue.write_buffer(&scene.geometry_heap, u64::from(at) * (PAGE_BYTES as u64 / u64::from(EIGHTHS)), used);

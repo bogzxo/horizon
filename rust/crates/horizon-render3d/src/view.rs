@@ -205,6 +205,9 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
             flags |= horizon_nanite::gpu::VIEW_BRICK_DEPTH;
         }
     }
+    if crate::trial::TIGHT_SWAY.on() && view.settings.vegetation.is_some() {
+        flags |= horizon_nanite::gpu::VIEW_TIGHT_SWAY;
+    }
     flags |= travel(view) << VIEW_TRAVEL_SHIFT;
     // Only the compute rasteriser can mix two levels.
     let fade = if inputs.sw_max_px > 0.0 { crate::trial::FADE.get() } else { 0.0 };

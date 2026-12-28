@@ -5,6 +5,47 @@
 /// There is one view, so work items name it nowhere.
 fn enter(item: GpuWorkItem) -> GpuWorkItem { return item; }
 fn lost_aim() -> u32 { return 0u; }
+
+// The stem phase and direction are identical for every vertex. Bend
+// the centre by the midpoint of the weighted displacement interval.
+// Branch and leaf phases vary independently, even in the same cluster.
+fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    let code = c.counts >> 24u;
+    let flags = instances[instance].flags;
+    if (view.flags & VIEW_TIGHT_SWAY) == 0u || code == 0u || (flags & INSTANCE_SWAYS) == 0u ||
+        (c.layout_bits & CLUSTER_SWAYS) == 0u || instances[instance].pose != 0u ||
+        (instances[instance].user & 0x7000u) == 0x7000u || max(view.detail.z, view.detail.w) == 0.0 {
+        if before { return Room(c.cull_center, c.half_extent); }
+        return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+    }
+    let slow = (flags & INSTANCE_SLOW) != 0u;
+    let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
+    let gust = gust_at(foot, slow, before);
+    let bend = wind_at(flags >> INSTANCE_PHASE_SHIFT, gust.x, slow, before).x;
+    let way = vec2<f32>(way_at(flags >> INSTANCE_TURN_SHIFT, gust.y, before));
+    var pair = vec2<i32>(i32(c.group & 127u), i32((c.group >> 7u) & 127u));
+    let branch = i32((c.group >> 14u) & 127u);
+    var leaf = i32((c.group >> 21u) & 63u) * 2;
+    if slow && (instances[instance].user & 0x3000u) != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        pair += (pair * 2) / 3;
+        leaf = (leaf * gust.x + 3070) / 6141;
+    }
+    // CALM is 0.22. Round up including arithmetic right shifts of
+    // negative values. The last half step is sway_steps' grid rounding.
+    let swing = (451 * (2047 - gust.x) + 2047 * gust.x + 2047) >> 11u;
+    let unit = exp2(f32((c.layout_bits >> ROOM_SHIFT) & 31u) - 16.0) / 128.0;
+    let high = unit * f32(code);
+    let offsets = vec2<f32>(pair * bend) * vec2<f32>(high - unit, high) / 268435456.0;
+    let lean = 0.5 * (offsets.x + offsets.y);
+    let flap = high * f32((branch + leaf) * swing) / 268435456.0;
+    let along = 0.5 * (offsets.y - offsets.x) + flap;
+    let reach = abs(way) * along + abs(way.yx) * (0.5 * flap);
+    let power = min((c.layout_bits >> SWAY_SHIFT) & 31u, 27u);
+    let rounding = high * (0.00001 + 0.5 * exp2(-f32(power)));
+    let shift = vec3<f32>(way.x, 0.0, way.y) * lean;
+    let margin = vec3<f32>(reach.x, 511.5 * flap, reach.y) + rounding;
+    return Room(c.cull_center + shift, c.half_extent + margin);
+}
 fn leave(item: GpuWorkItem) -> GpuWorkItem { return item; }
 
 /// Reverse-Z: the HZB keeps the FARTHEST (smallest) depth of each footprint.

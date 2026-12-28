@@ -25,7 +25,7 @@ const COUNTERS: u32 = 64;
 const OF_SHADOWS: [u32; 3] = [C_NODES_P1, C_CLUSTERS + 1, C_VISIBLE];
 const ANSWER: u64 = (2 * REASONS as u64 + OF_SHADOWS.len() as u64) * 4;
 
-const SHADER: &[&str] = &[COMMON, CAMERA, DETAIL, CULL, include_str!("left_out.wgsl")];
+const SHADER: &[&str] = &[COMMON, CAMERA, crate::shaders::GUSTS, DETAIL, CULL, include_str!("left_out.wgsl")];
 const SCENE: &[BindGroupLayoutEntry] = &[storage(0, C), storage(3, C), storage_mut(4, C)];
 
 pub const PASSES: &[PassDesc] = &[

@@ -22,7 +22,7 @@ fn is_the_level(c: GpuClusterHeader, instance: u32) -> bool {
 
 /// The first reason in the order in which `judge_cluster` asks.
 fn why_left_out(c: GpuClusterHeader, instance: u32) -> u32 {
-    let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+    let room = cluster_room(instance, c, false);
     let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return WHY_OUTSIDE; }
     if shows_its_back(c, instance, room) { return WHY_AWAY; }

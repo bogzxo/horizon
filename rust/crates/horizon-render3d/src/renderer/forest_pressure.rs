@@ -1,83 +1,96 @@
-//! List readback trails the camera. Compare completed cuts, never two
-//! adjacent frames of the same cut. Keep the first cut on a plateau.
+//! Observe each cut after the GPU readback has caught up. When one
+//! finer cut fails, remember the cost on the safe side of the change.
+//! Otherwise a stationary camera would keep trying the same full list.
 use super::Pressure;
 use horizon_core::log_warning;
 
-#[derive(Default)]
 pub(super) struct ForestPressure {
     step: u32,
     wait: u32,
-    trial: Option<(u32, u32)>,
-    stalled: Option<(u32, bool)>,
+    trial: Option<(u32, u32, f32)>,
+    floor: Option<(u32, f32)>,
+    plateau: Option<u32>,
+}
+
+impl Default for ForestPressure {
+    fn default() -> Self {
+        // Start cuts and initial loading with room for incoming meshes.
+        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None }
+    }
 }
 
 impl ForestPressure {
-    // Steps 1..3 progressively relax the far groups. Step 4 selects
-    // their roots. Only the last step may touch plants within 400 m.
-    const ROOTS: u32 = 4;
-    const EMERGENCY: u32 = 5;
+    // 1..4 relax the distant groups, 5..6 the middle band. Further
+    // steps require actual list pressure, regardless of the soft target.
+    const LAST: u32 = 14;
+    const MIDDLE: u32 = 6;
 
-    pub(super) fn code(&self) -> u32 {
-        self.step + 1
-    }
+    pub(super) fn code(&self) -> u32 { self.step + 1 }
 
     pub(super) fn near(&self) -> f32 {
-        if self.step == Self::EMERGENCY { 2.0 } else { 1.0 }
+        match self.step {
+            0..=6 => 1.0,
+            7 => 1.5,
+            8 => 2.0,
+            9 => 2.5,
+            10 => 3.0,
+            11 => 4.0,
+            12 => 6.0,
+            13 => 12.0,
+            _ => 32.0,
+        }
     }
 
-    fn change(&mut self, step: u32) {
+    fn change(&mut self, step: u32, visible: u32, used: f32) {
         self.step = step;
-        self.wait = Pressure::LATE;
+        self.wait = Pressure::LATE + 2;
+        if self.near() > 1.5 {
+            log_warning!("Forest near error x{}, {} visible, lists {:.1}% full.", self.near(), visible, used * 100.0);
+        }
     }
 
     pub(super) fn update(&mut self, visible: u32, target: u32, used: f32) {
-        let urgent = used > 0.9;
-        if self.wait != 0 {
+        if self.wait > 0 {
             self.wait -= 1;
             return;
         }
-        if let Some((previous, count)) = self.trial.take() {
-            // Ignore jitter below half a percent. A clipped count cannot
-            // tell us what is behind the cap until the near cut is tried.
-            if visible >= count.saturating_sub(count / 200) && !(urgent && self.step == Self::ROOTS) {
-                self.change(previous);
-                self.stalled = Some((count, urgent));
-                return;
-            }
-        }
-        if !urgent && self.step == Self::EMERGENCY {
-            self.change(Self::ROOTS);
-            return;
-        }
-        if !urgent && visible < target.saturating_mul(9) / 10 {
-            self.stalled = None;
-            if self.step != 0 {
-                self.change(self.step - 1);
-            }
-            return;
-        }
-        if !urgent && visible <= target || self.step == Self::EMERGENCY {
-            return;
-        }
-        if let Some((count, hard)) = self.stalled {
-            if hard == urgent && count.abs_diff(visible) <= count / 20 {
-                return;
-            }
-            self.stalled = None;
-        }
-        let next = if urgent {
-            if self.step == Self::ROOTS {
-                log_warning!("Forest lists {:.1}% full at the coarsest distant cut, near error doubled ({visible} visible).", used * 100.0);
-                Self::EMERGENCY
+        let hard = used > 0.9;
+        if let Some((previous, count, share)) = self.trial.take() {
+            if previous > self.step {
+                // A refinement that still fits can stay above the target
+                // when the coarser cut did not reduce the count.
+                if hard || (visible > target && previous <= Self::MIDDLE && visible > count + count / 200) {
+                    self.floor = Some((count, share));
+                    self.change(previous, visible, used);
+                    return;
+                }
+            } else if !hard && visible >= count.saturating_sub(count / 200) && used >= share - 0.005 {
+                // A clipped list can hide how much work was saved.
+                // Never return to a cut known to have filled a list.
+                if share <= 0.9 {
+                    self.plateau = Some(count);
+                    self.change(previous, visible, used);
+                    return;
+                }
+                self.floor = Some((visible, used));
             } else {
-                Self::ROOTS
+                self.floor = Some((visible, used));
             }
-        } else {
-            (self.step + 1).min(Self::ROOTS)
-        };
-        if next != self.step {
-            self.trial = Some((self.step, visible));
-            self.change(next);
+        }
+        if hard || (visible > target && self.step < Self::MIDDLE) {
+            if self.step == Self::LAST { return; }
+            if !hard && self.plateau.is_some_and(|n| n.abs_diff(visible) < n / 10) { return; }
+            self.plateau = None;
+            self.trial = Some((self.step, visible, used));
+            self.change(self.step + 1, visible, used);
+        } else if self.step != 0 && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
+            if let Some((n, share)) = self.floor {
+                if visible as f32 >= n as f32 * 0.85 && used >= share * 0.85 { return; }
+            }
+            self.floor = None;
+            self.plateau = None;
+            self.trial = Some((self.step, visible, used));
+            self.change(self.step - 1, visible, used);
         }
     }
 }
@@ -88,41 +101,36 @@ mod tests {
 
     #[test]
     fn forest_pressure_stops_at_the_first_equal_cut_and_recovers() {
-        let mut p = ForestPressure::default();
+        let mut p = ForestPressure { step: 0, ..Default::default() };
         for _ in 0..200 {
             let count = if p.step == 0 { 390_000 } else { 370_000 };
             p.update(count, 348_000, 0.75);
             assert!(p.step <= 2);
-            assert_eq!(p.near(), 1.0);
         }
         assert_eq!(p.step, 1);
-        for _ in 0..20 {
-            p.update(80_000, 348_000, 0.25);
-        }
-        assert_eq!(p.step, 0);
-        for _ in 0..100 {
-            p.update(380_000, 348_000, 0.9);
-        }
+        for _ in 0..100 { p.update(80_000, 348_000, 0.25); }
         assert_eq!(p.step, 0);
     }
 
     #[test]
-    fn forest_pressure_requires_roots_and_real_capacity_before_near_relief() {
-        let mut p = ForestPressure::default();
-        p.update(490_000, 348_000, 0.94);
-        assert_eq!(p.step, ForestPressure::ROOTS);
-        assert_eq!(p.near(), 1.0);
-        for _ in 0..=Pressure::LATE {
-            p.update(486_000, 348_000, 0.93);
+    fn forest_pressure_never_repeats_a_dropped_cut_when_settled() {
+        for boundary in [0, 2, 6, 8, 11, 14] {
+            let mut p = ForestPressure::default();
+            let mut pending = std::collections::VecDeque::new();
+            for frame in 0..500 {
+                let over = p.step < boundary;
+                if frame >= 200 {
+                    assert!(!over, "cut {} overflows at frame {frame}", p.step);
+                    assert_eq!(p.step, boundary);
+                }
+                pending.push_back(if over { (826_000, 1.58) } else { (280_000, 0.55) });
+                if pending.len() > Pressure::LATE as usize {
+                    let (count, share) = pending.pop_front().unwrap();
+                    p.update(count, 348_000, share);
+                }
+            }
+            for _ in 0..180 { p.update(25_000, 348_000, 0.1); }
+            assert_eq!(p.step, 0);
         }
-        assert_eq!(p.near(), 2.0);
-        for _ in 0..100 {
-            p.update(486_000, 348_000, 0.93);
-        }
-        assert_eq!(p.near(), 1.0);
-        for _ in 0..40 {
-            p.update(90_000, 348_000, 0.3);
-        }
-        assert_eq!(p.step, 0);
     }
 }

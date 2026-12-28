@@ -90,11 +90,15 @@ fn error_scale(instance: u32) -> f32 {
         // The same per-instance cut must reach node traversal, page requests,
         // both sides of a fade and rasterization. Codes 2..4 reach inward
         // from the furthest groups. Code 5 takes only distant roots, and
-        // code 6 also doubles the near pixel limit on the host.
+        // codes 6 and 7 use 1.25x and 1.5x beyond 80 m. Higher codes
+        // apply at least 1.5x to every distance on the host.
         let cut = (view.flags >> VIEW_FOREST_SHIFT) & 15u;
         if cut > 0u && view.detail.y > 0.0 && (instances[instance].user & 0xc800u) == 0u {
             let preset = instances[instance].max_scale * view.weather.reserved.w;
             scale = preset * select(1.0, ratio, ratio > 0.0);
+            if (cut == 6u || cut == 7u) && distance >= 80.0 {
+                scale /= select(1.25, 1.5, cut == 7u);
+            }
             if ring == 2u && distance > 400.0 && cut > 1u {
                 let band = smoothstep(400.0, 720.0, distance);
                 let steps = max(0.0, f32(cut) - 4.0 + band * 3.0);

@@ -558,7 +558,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     if comes || is_tower { return DROP; }
 
     let flags = instances[instance].flags;
-    let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+    let room = cluster_room(instance, c, false);
     let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
     if shows_its_back(c, instance, room) { return DROP; }
@@ -567,8 +567,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
     if meets_no_pixel(screen) { return DROP; }
-    if !screen.crosses_near {
-        let size = screen.hi - screen.lo;
+    // Keep the raster path unchanged when testing tighter depth bounds.
+    var raster = screen;
+    if (view.flags & VIEW_TIGHT_SWAY) != 0u && (c.layout_bits & (CLUSTER_SWAYS | CLUSTER_BRICKS)) == CLUSTER_SWAYS {
+        let full = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+        raster = project_box(world_box(world, view.camera_pos, full.center, full.extent), view.view_proj);
+    }
+    if !raster.crosses_near {
+        let size = raster.hi - raster.lo;
         // Leaves that show both sides and have no holes don't need a pixel shader. The hardware has one for all of the
         // masked bin, so for them the compute rasteriser pays up to a larger size.
         var most = view.sw_max_px;
@@ -596,7 +602,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
         return select(CLUSTER_LATER, bin, (word & (1u << (bit & 31u))) != 0u);
     }
-    return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
+    let prior = cluster_room(instance, c, true);
+    return select(bin, CLUSTER_LATER, was_occluded(instance, prior.center, prior.extent));
 }
 
 // A camera cut or new placement invalidates the old brick mask. Only

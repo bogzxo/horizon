@@ -28,7 +28,7 @@ impl Vegetation {
             // The old 190k soft limit engaged the emergency LOD path while
             // the visible list was less than a third full. That path also
             // relaxes the brick limit, even with all pages resident.
-            (160., 768., 2304., 1.35, 348_000, 1.1, 4_500_000, 0.)
+            (80., 768., 2304., 1.35, 348_000, 1.1, 4_500_000, 0.)
         } else if amount >= 0.5 {
             (128., 704., 1792., 2.75, 136_000, 1.25, 3_000_000, 560.)
         } else {

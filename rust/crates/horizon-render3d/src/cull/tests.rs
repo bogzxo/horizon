@@ -1129,6 +1129,7 @@ fn a_rectangle_is_occluded_only_if_every_pixel_is_nearer() {
         shader: &[
             COMMON,
             CAMERA,
+            crate::shaders::GUSTS,
             DETAIL,
             CULL,
             "@group(3) @binding(0) var<storage, read> boxes: array<array<vec4<f32>, 2>>;

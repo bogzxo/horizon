@@ -40,3 +40,14 @@ fn air_at(place: vec2<f32>) -> vec3<f32> {
 }
 /// The same as in wind.rs.
 const GUSTY = 0.6;
+
+/// What the wind does to a plant with a phase, 2047 for the most: its stem, its branches and its leaves.
+fn wind_at(phase: u32, gust: i32, slow: bool, before: bool) -> vec3<i32> {
+    let number = (phase & 63u) + select(0u, 64u, slow);
+    var words = vec3<i32>(0);
+    if before { words = view.wind_before.phases[number].xyz; } else { words = view.wind.phases[number].xyz; }
+    let low = (words << vec3<u32>(16u)) >> vec3<u32>(16u);
+    let high = words >> vec3<u32>(16u);
+    // In a breeze it sways a little and slowly, and the stronger the gust the more it has of the quick swaying of a storm.
+    return vec3<i32>(low.x * gust, high.x * (2047 - gust) + low.y * gust, high.y * (2047 - gust) + low.z * gust) >> vec3<u32>(11u);
+}
