@@ -44,7 +44,7 @@ pub struct Biome {
 struct Terrain {
     biome: Biome,
     world: OnceLock<World>,
-    counts: OnceLock<[Vec<u64>;2]>,
+    counts: OnceLock<[Vec<u64>; 2]>,
 }
 
 impl Biome {
@@ -98,7 +98,6 @@ pub(super) fn noise(p: Vec2, wavelength: f32, key: u32) -> f32 {
     along(0) * (1.0 - t.y) + along(1) * t.y
 }
 
-
 fn placed(template: usize, p: Vec3, yaw: f32, scale: f32, gradient: Vec2, tint: u32) -> Placement {
     let mut m = Mat3::from_rotation_y(yaw) * scale;
     for axis in [&mut m.x_axis, &mut m.z_axis] {
@@ -107,63 +106,69 @@ fn placed(template: usize, p: Vec3, yaw: f32, scale: f32, gradient: Vec2, tint: 
     Placement { template, transform: Affine3 { matrix3: m, translation: p }, tint }
 }
 
-fn samples(base: Vec2) -> impl Iterator<Item=Vec2> + Clone {
-    (0..16).map(move |i| base + Vec2::new((i%4) as f32+0.5,(i/4) as f32+0.5)*32.0)
+fn samples(base: Vec2) -> impl Iterator<Item = Vec2> + Clone {
+    (0..16).map(move |i| base + Vec2::new((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5) * 32.0)
 }
 
 // The fallback uses exactly the quadrature sites that gave this cell a positive weight.
-fn site(world:&World, base:Vec2, rand:&mut impl FnMut()->f32, weight:impl Fn(Site)->f32)->Vec2 {
+fn site(world: &World, base: Vec2, rand: &mut impl FnMut() -> f32, weight: impl Fn(Site) -> f32) -> Vec2 {
     for _ in 0..32 {
-        let p=base+Vec2::new(rand(),rand())*CELL;
-        if rand()<weight(world.sample(p)) {return p;}
+        let p = base + Vec2::new(rand(), rand()) * CELL;
+        if rand() < weight(world.sample(p)) {
+            return p;
+        }
     }
-    let start=(rand()*16.0) as usize;
-    samples(base).cycle().skip(start).take(16).find(|&p| weight(world.sample(p))>0.0).expect("a populated cell has a dry sample")
+    let start = (rand() * 16.0) as usize;
+    samples(base).cycle().skip(start).take(16).find(|&p| weight(world.sample(p)) > 0.0).expect("a populated cell has a dry sample")
 }
 
 impl Terrain {
     fn world(&self) -> &World {
-        self.world.get_or_init(|| World::new(self.biome.side,self.biome.seed))
+        self.world.get_or_init(|| World::new(self.biome.side, self.biome.seed))
     }
 
-    fn index(&self) -> [Vec<u64>;2] {
-        let b=&self.biome;
-        let half=b.side/2;
-        let world=self.world();
-        let row=|z:i32| {
-            (-half..half).map(|x| {
-                let mut weights=[0.0;2];
-                for p in samples(Vec2::new(x as f32,z as f32)*CELL) {
-                    let site=world.sample(p);
-                    weights[0]+=site.trees;
-                    weights[1]+=site.bushes;
-                }
-                weights.map(|w|(w*1024.0).round() as u64)
-            }).collect::<Vec<_>>()
+    fn index(&self) -> [Vec<u64>; 2] {
+        let b = &self.biome;
+        let half = b.side / 2;
+        let world = self.world();
+        let row = |z: i32| {
+            (-half..half)
+                .map(|x| {
+                    let mut weights = [0.0; 2];
+                    for p in samples(Vec2::new(x as f32, z as f32) * CELL) {
+                        let site = world.sample(p);
+                        weights[0] += site.trees;
+                        weights[1] += site.bushes;
+                    }
+                    weights.map(|w| (w * 1024.0).round() as u64)
+                })
+                .collect::<Vec<_>>()
         };
-        let weights:Vec<_>=(-half..half).flat_map(row).collect();
-        let totals=[b.trees/b.groups[0].members.len() as u64,b.bushes];
-        let stride=(b.side+1) as usize;
+        let weights: Vec<_> = (-half..half).into_par_iter().flat_map_iter(row).collect();
+        let totals = [b.trees / b.groups[0].members.len() as u64, b.bushes];
+        let stride = (b.side + 1) as usize;
         std::array::from_fn(|kind| {
-            let mut prefix=vec![0;stride*stride];
-            let sum=weights.iter().map(|w|w[kind]).sum::<u64>();
-            if sum==0 {return prefix;}
-            let mut used=0u64;
-            let share=|n:u64| (u128::from(n)*u128::from(totals[kind])/u128::from(sum)) as u64;
-            for (z,row) in weights.chunks(b.side as usize).enumerate() {
-                let start=(z+1)*stride;
-                let before=share(used);
-                for (i,w) in row.iter().enumerate() {
-                    used+=w[kind];
-                    prefix[start+i+1]=prefix[start+i+1-stride]+(share(used)-before);
+            let mut prefix = vec![0; stride * stride];
+            let sum = weights.iter().map(|w| w[kind]).sum::<u64>();
+            if sum == 0 {
+                return prefix;
+            }
+            let mut used = 0u64;
+            let share = |n: u64| (u128::from(n) * u128::from(totals[kind]) / u128::from(sum)) as u64;
+            for (z, row) in weights.chunks(b.side as usize).enumerate() {
+                let start = (z + 1) * stride;
+                let before = share(used);
+                for (i, w) in row.iter().enumerate() {
+                    used += w[kind];
+                    prefix[start + i + 1] = prefix[start + i + 1 - stride] + (share(used) - before);
                 }
             }
             prefix
         })
     }
 
-    fn groups(&self,key:Node)->u64 {
-        self.amount(key,&self.counts.get_or_init(||self.index())[0])
+    fn groups(&self, key: Node) -> u64 {
+        self.amount(key, &self.counts.get_or_init(|| self.index())[0])
     }
 
     fn amount(&self, key: Node, prefix: &[u64]) -> u64 {
@@ -181,9 +186,9 @@ impl Terrain {
             unit(hash(state))
         };
         let base = key.min();
-        let world=self.world();
+        let world = self.world();
         for _ in 0..self.groups(key) {
-            let spot=site(world,base,&mut rand,|s|s.trees);
+            let spot = site(world, base, &mut rand, |s| s.trees);
             let f = (world.land.biome(spot) + (rand() - 0.5) * 0.64).clamp(0.0, 0.99999);
             let group = &b.groups[(f * b.groups.len() as f32) as usize];
             let yaw = rand() * std::f32::consts::TAU;
@@ -206,10 +211,10 @@ impl Terrain {
             let mut centre = base;
             for i in 0..out.bushes {
                 if i % 5 == 0 {
-                    centre=site(world,base,&mut rand,|s|s.bushes);
+                    centre = site(world, base, &mut rand, |s| s.bushes);
                 }
                 let candidate = centre + Vec2::from_angle(rand() * std::f32::consts::TAU) * (6.0 * rand().sqrt());
-                let p=if world.sample(candidate).bushes>0.0 {candidate} else {centre};
+                let p = if world.sample(candidate).bushes > 0.0 { candidate } else { centre };
                 out.plants.push(placed(
                     template,
                     Vec3::new(p.x, world.surface(p, detail).0, p.y),
@@ -240,19 +245,31 @@ impl CellSource for Terrain {
         let b = &self.biome;
         let mut cell = Cell { trees: self.groups(key) * b.groups[0].members.len() as u64, ..Cell::default() };
         if b.bushes > 0 {
-            cell.bushes = self.amount(key, &self.counts.get_or_init(||self.index())[1]);
+            cell.bushes = self.amount(key, &self.counts.get_or_init(|| self.index())[1]);
         }
-        let world=self.world();
-        cell.waters=world.network.cells(key);
-        world.land.triangulate(key,detail,b.terrain,|p|world.height(p),&mut cell.terrain);
+        let world = self.world();
+        cell.waters = world.network.cells(key);
+        if detail != Detail::Canopy {
+            let tile = ground::Tile::new(key, detail, b.terrain, world);
+            if detail == Detail::Trees {
+                tile.scatter(&b.cover, world, &mut cell.plants);
+            }
+            cell.tile = Some(Arc::new(tile));
+        } else if !cell.waters.is_empty() {
+            cell.tile = Some(Arc::new(ground::Tile::shore(key, b.terrain, world)));
+        } else {
+            world.land.triangulate(key, detail, b.terrain, |p| world.height(p), &mut cell.terrain);
+        }
         for flip in [false, true] {
             if detail == Detail::Canopy && cell.trees != 0 {
                 let p = key.min() + Vec2::splat(key.size() * if flip { 2.0 / 3.0 } else { 1.0 / 3.0 });
-                let sample=world.sample(p);
-                let d=sample.trees;
-                if d<0.085 {continue;}
-                let f=sample.biome;
-                let transform=world.land.plane(key,flip,|p|world.height(p));
+                let sample = world.sample(p);
+                let d = sample.trees;
+                if d < 0.085 {
+                    continue;
+                }
+                let f = sample.biome;
+                let transform = world.land.plane(key, flip, |p| world.height(p));
                 let cost = |a: &Patch| f32::from(a.level.abs_diff(key.level)) * 10.0 + (d - a.density).abs() + (f - a.mix).abs();
                 let patch = b.patches.iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap();
                 cell.plants.push(Placement { template: patch.template, transform, tint: u32::MAX });

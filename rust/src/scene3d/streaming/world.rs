@@ -24,11 +24,11 @@ pub struct Site {
 impl World {
     pub fn new(side: i32, seed: u32) -> Self {
         let land = Land::new(side, seed);
-        Self { seed, land, network: Network::new(&land,side,seed) }
+        Self { seed, land, network: Network::new(&land, side, seed) }
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
-        self.network.bank(p,self.seed).carve(self.land.height(p))
+        self.network.bank(p, self.seed).carve(self.land.height(p))
     }
 
     pub fn surface(&self, p: Vec2, detail: Detail) -> (f32, Vec2) {
@@ -36,17 +36,21 @@ impl World {
     }
 
     pub fn sample(&self, p: Vec2) -> Site {
-        let shore = self.network.bank(p,self.seed);
+        let shore = self.network.bank(p, self.seed);
         let slope = if shore.distance < 60.0 {
             let diff = |d| self.height(p + d) - self.height(p - d);
-            Vec2::new(diff(Vec2::X),diff(Vec2::Y))*0.5
-        } else { self.land.slope(p) };
+            Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
+        } else {
+            self.land.slope(p)
+        };
         let grade = slope.length();
-        let wet = (1.0 - shore.distance / 28.0).clamp(0.0,1.0);
+        let wet = (1.0 - shore.distance / 28.0).clamp(0.0, 1.0);
         let wetness = wet.max(noise(p, 356.0, self.seed ^ 53) * (1.0 - grade).max(0.0));
-        let trees = ((shore.distance - 15.0)/14.0).clamp(0.0,1.0) * self.land.density(p) * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
+        let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * self.land.density(p) * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
         let edge = (1.0 - (trees - 0.43).abs() * 1.7).max(0.03);
-        let bushes = ((shore.distance - 1.0)/3.0).clamp(0.0,1.0) * (wet*0.85 + edge * noise(p, 82.0, self.seed ^ 88)).min(1.0) * ((0.96 - grade) * 5.0).clamp(0.0, 1.0);
+        let bushes = ((shore.distance - 1.0) / 3.0).clamp(0.0, 1.0)
+            * (wet * 0.85 + edge * noise(p, 82.0, self.seed ^ 88)).min(1.0)
+            * ((0.96 - grade) * 5.0).clamp(0.0, 1.0);
         Site {
             height: shore.carve(self.land.height(p)),
             slope,
