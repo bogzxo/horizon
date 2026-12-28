@@ -32,9 +32,9 @@ fn moved_at(pixel: vec2<u32>, visible: vec2<u32>) -> u32 {
             if all(m[0].xyz == prev[0].xyz) && all(m[1].xyz == prev[1].xyz) && all(m[2].xyz == prev[2].xyz) {
                 let data = cluster_data(item.cluster);
                 let first = triangle(item.cluster, data, visible.y).vertices.x;
-                let from = brick_steps(item.cluster, data, first, item.instance, true);
-                let to = brick_steps(item.cluster, data, first, item.instance, false);
-                let change = vec3<f32>(from - to) * heap_vec4(data).w;
+                let old_steps = brick_steps(item.cluster, data, first, item.instance, true);
+                let new_steps = brick_steps(item.cluster, data, first, item.instance, false);
+                let change = vec3<f32>(old_steps - new_steps) * heap_vec4(data).w;
                 let delta = vec3<f32>(dot(m[0].xyz, change), dot(m[1].xyz, change), dot(m[2].xyz, change));
                 let translation = vec3<f32>(prev[0].w - m[0].w, prev[1].w - m[1].w, prev[2].w - m[2].w);
                 let at = view.inv_view_proj * vec4<f32>(ndc, textureLoad(depth_map, pixel, 0), 1.0);

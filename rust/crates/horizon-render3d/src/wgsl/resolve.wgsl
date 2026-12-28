@@ -115,7 +115,6 @@ struct Hit {
     lambda: Lambda,
     look: u32,                        // of a brick, the vertex whose normal, UV and colour the pixel shows
 }
-/// The corners of its triangle in the space of the mesh, bent by the wind or the bones of this frame or of the last one.
 const TRIAL_WIND_MOTION = 1u;
 
 // The raster moves the lattice as a whole. The four vertices have the
@@ -131,6 +130,7 @@ fn wind_brick(cluster: u32, instance: u32) -> bool {
         && !is_posed(cluster, instance) && !canopy_surface(instance);
 }
 
+/// The triangle in mesh space, bent by the wind or the bones of the selected frame.
 fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
     if wind_brick(h.cluster, h.instance) {
         let shift = brick_steps(h.cluster, h.data, h.vertices.x, h.instance, before);
