@@ -24,7 +24,7 @@ pub(super) fn route(land: &Land, side: i32, seed: u32) -> Vec<Basin> {
     let n = side.min(512) as usize;
     let step = CELL * side as f32 / n as f32;
     let point = |i: usize| (Vec2::new((i % n) as f32, (i / n) as f32) - Vec2::splat((n - 1) as f32 * 0.5)) * step;
-    let heights: Vec<_> = (0..n * n).map(|i| land.height(point(i))).collect();
+    let heights: Vec<_> = (0..n * n).map(|i| land.watershed(point(i))).collect();
     let mut candidates: Vec<_> = (0..n * n).filter(|&i| point(i).abs().max_element() < (n as f32 * 0.5 - 3.0) * step).collect();
     // Start with a valley near the centre, then fill the wider drainage area.
     let cost = |i: usize| heights[i] + 0.024 * point(i).length();

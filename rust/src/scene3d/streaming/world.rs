@@ -13,6 +13,9 @@ pub struct Site {
     pub height: f32,
     pub slope: Vec2,
     pub wetness: f32,
+    /// Fallen rock and streaks of water from the same eroded gully.
+    pub scree: f32,
+    pub runoff: f32,
     pub water: Option<f32>,
     /// Signed distance to the nearest shore in metres, positive on land.
     pub bank: f32,
@@ -32,7 +35,8 @@ impl World {
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
-        self.network.bank(p, self.seed).carve(self.land.height(p))
+        let shore = self.network.bank(p, self.seed);
+        shore.carve(self.land.hillside(p).height(shore.distance))
     }
 
     pub fn surface(&self, p: Vec2, detail: Detail) -> (f32, Vec2) {
@@ -50,8 +54,11 @@ impl World {
         let hillside = self.land.hillside(p);
         let grade = slope.length();
         let wet = (1.0 - shore.distance / 28.0).clamp(0.0, 1.0);
-        let wetness = wet.max(hillside.rain * (1.0 - grade).max(0.0));
-        let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * hillside.density() * ((0.85 - grade) * 4.0).clamp(0.0, 1.0);
+        let (scree, runoff) = hillside.deposits(shore.distance);
+        let wetness = wet.max(hillside.rain * (1.0 - grade).max(0.0)).max(runoff * hillside.rain);
+        let trees = ((shore.distance - 15.0) / 14.0).clamp(0.0, 1.0) * hillside.density()
+            * ((0.85 - grade) * 4.0).clamp(0.0, 1.0)
+            * (1.0 - scree);
         let light = 1.0 - 0.93 * trees * trees;
         let soil = ((0.87 - grade) * 4.5).clamp(0.0, 1.0);
         let understory = (shore.distance / 1.8).clamp(0.0, 1.0) * light * soil * (0.38 + 0.62 * wetness);
@@ -61,12 +68,14 @@ impl World {
         let bushes = ((shore.distance - 1.2) / 2.0).clamp(0.0, 1.0)
             * understory
             * (0.024 + 0.95 * wet + 0.88 * edge + 0.63 * thicket * thicket).min(1.0);
-        let height = shore.carve(hillside.height());
+        let height = shore.carve(hillside.height(shore.distance));
         Site {
             height,
             bank_height: shore.bank_height(height),
             slope,
             wetness,
+            scree,
+            runoff,
             water: (shore.distance <= 0.0).then_some(shore.level),
             bank: shore.distance,
             trees,
