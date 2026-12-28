@@ -5,6 +5,12 @@
 #[path = "horizon_player/game.rs"]
 mod game;
 
+// The game knows whoever keeps its input. A browser has no file for it, so nobody does here.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[path = "horizon_player/kept_inputs.rs"]
+mod kept_inputs;
+
 #[cfg(target_arch = "wasm32")]
 mod page {
     use std::cell::OnceCell;
@@ -19,7 +25,7 @@ mod page {
     use horizon::scene3d::{Meshes3D, StartWithRenderer3D};
     use wasm_bindgen::prelude::*;
 
-    use super::game::{Files, Game, Progress};
+    use super::game::{self, Files, Game, Progress};
 
     const PACK: &str = "game.hpak";
     /// The canvas in `web/game.html`.
