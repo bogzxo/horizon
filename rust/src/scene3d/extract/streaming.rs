@@ -12,7 +12,7 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 struct Prepared {
-    heights: Vec<f32>,
+    heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
     meshes: Vec<Arc<NaniteMesh>>,
@@ -79,7 +79,7 @@ struct Upload {
 }
 
 struct Loaded {
-    heights: Vec<f32>,
+    heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
     meshes: Vec<MeshHandle>,
@@ -461,7 +461,7 @@ impl Resident {
                     let origin = glam::IVec2::new(key.x, key.z) * step as i32;
                     let width = step << key.level;
                     if heights.is_empty() || heights.len() == width * width {
-                        self.sun_ground.get_or_insert_with(Arc::default).write(origin, width, &heights);
+                        self.sun_ground.get_or_insert_with(Arc::default).write_surface(origin, width, &heights);
                     }
                 }
                 entry.refresh_ground(renderer, &self.templates);

@@ -33,6 +33,16 @@ const GROUND_ALBEDO = 0.2;
 /// gave 7,200 lux at noon, half of what is measured.
 // Scale scattering and extinction together so all atmosphere tables use the same aerosol profile.
 const TRIAL_AEROSOL = 1.0;
+const TRIAL_SKY_FILL = 1.0;
+
+// The camera darkens clear sky most at right angles to the sun. The
+// multiplier is for the visible sky only, not the incident daylight.
+fn sky_lens(mu: f32, nu: f32) -> vec3<f32> {
+    let side = (1.0 - nu * nu) / (1.0 + nu * nu);
+    let high = smoothstep(0.015, 0.46, mu) * smoothstep(0.025, 0.30, inputs.to_sun.y);
+    let lens = vec3<f32>(1.0) - vec3<f32>(0.54, 0.32, 0.06) * (high * side);
+    return lens * (1.0 + TRIAL_SKY_FILL * high * 0.19);
+}
 const HAZE = vec3<f32>(0.0370, 0.0488, 0.0652);
 const HAZE_LOSS = vec3<f32>(0.0412, 0.0542, 0.0724);
 
@@ -211,9 +221,7 @@ fn cs_sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
         // Deepen clear air at right angles to the sun. The angular factor
         // follows Rayleigh polarization. Keep the bright aerosol horizon,
         // the sun's aureole, the twilight colours and the storm sky.
-        let side = (1.0 - nu * nu) / (1.0 + nu * nu);
-        let high = smoothstep(0.015, 0.46, mu) * smoothstep(0.025, 0.30, mu_sun);
-        clear *= vec3<f32>(1.0) - vec3<f32>(0.54, 0.32, 0.06) * (high * side);
+        clear *= sky_lens(mu, nu);
     }
     let light = min(mix(clear, dull, closed()), vec3<f32>(SKY_BRIGHTEST));
     textureStore(map_out, id.xy, vec4<f32>(light, select(0.0, dot(m.through, vec3<f32>(1.0 / 3.0)), hits)));
@@ -239,7 +247,20 @@ fn cs_sky_light(@builtin(local_invocation_index) id: u32) {
     for (var ring = 0u; ring < RINGS; ring++) {
         let y = 1.0 - (f32(ring) + 0.5) * 2.0 / f32(RINGS);
         let d = vec3<f32>(sqrt(1.0 - y * y) * vec2<f32>(cos(turn), sin(turn)), y).xzy;
-        let light = seen(d) * (4.0 * PI / f32(RINGS * TURNS));
+        var radiance = seen(d);
+        if TRIAL_SKY_FILL != 0.0 && inputs.landscape != 0u && y > 0.0 {
+            // Undo the lens only on the clear component. Overcast light
+            // was mixed in afterwards and retains its own angular profile.
+            let diffuse = below_clouds() * (0.55 + 0.675 * y) * closed();
+            let clear = max(radiance.rgb - diffuse, vec3<f32>(0.0));
+            let lens = sky_lens(y, clamp(dot(d, inputs.to_sun), -1.0, 1.0));
+            radiance = vec4<f32>(diffuse + clear / lens, radiance.a);
+        }
+        if TRIAL_SKY_FILL != 0.0 && inputs.daylight != 0u {
+            // Irradiance is measured on the sky side of the display gain.
+            radiance = vec4<f32>(radiance.rgb / 0.74, radiance.a);
+        }
+        let light = radiance * (4.0 * PI / f32(RINGS * TURNS));
         mine[0] += light;
         mine[1] += light * d.y;
         mine[2] += light * d.z;

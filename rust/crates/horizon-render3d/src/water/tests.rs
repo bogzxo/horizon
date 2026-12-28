@@ -509,6 +509,36 @@ fn foam_lies_over_shallow_ground_and_not_on_a_post() {
     });
 }
 
+/// Only the sun grid has this stand. No screen ray can see it. Recolouring
+/// its leaves must change the reflection, clearing the grid must restore the sky.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lake_reflects_a_stand_outside_the_depth_image() {
+    Rig::each(module_path!(), "a_lake_reflects_a_stand_outside_the_depth_image", |rig| {
+        let old = crate::trial::DISTANT_SUN.get();
+        crate::trial::DISTANT_SUN.set(1.0);
+        let mut stage = stage(&rig, looking(Vec3::new(0.0, 1.0, 8.0), Vec3::ZERO), 0.2, 2.0);
+        let settings = &mut stage.world.views[0].settings;
+        settings.landscape_light = crate::LandscapeLight::Quality;
+        settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        stage.world.environment.flags |= horizon_nanite::gpu::SUN_SHADOWS;
+        stage.world.waters.push(Water { foam: 0.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+        let mut map = Arc::new(crate::shadow::SunGround::default());
+        let pixel = (SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize;
+        let [sky, red, green, cleared] = [None, Some([190, 20, 10, 255]), Some([20, 190, 10, 255]), None].map(|rgb| {
+            let rows = rgb.map_or_else(Vec::new, |rgba| vec![(24.0, u32::from_le_bytes(rgba)); 16]);
+            map.write_surface(glam::IVec2::new(-2, -5), 4, &rows);
+            stage.world.sun_ground = Some(map.clone());
+            stage.settle(&rig);
+            stage.shoot(&rig).hdr[pixel]
+        });
+        crate::trial::DISTANT_SUN.set(old);
+        println!("quality water, sky {sky}, red {red}, green {green}, clear {cleared}");
+        assert!(red.x > green.x + 0.05 && green.y > red.y + 0.05);
+        assert!((cleared - sky).abs().max_element() < 0.02);
+    });
+}
+
 /// Calm water shows what stands behind it a second time, upside down, as bright as Fresnel's law has it.
 #[test]
 #[ignore = "needs a GPU"]

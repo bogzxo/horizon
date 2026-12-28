@@ -37,7 +37,7 @@ use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{CLEAR, CLOUDS, COMMON, COVER, FOG_LOOK, GI, LIGHTING, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{CLEAR, CLOUDS, COMMON, COVER, FOG_LOOK, GI, GUSTS, LIGHTING, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
@@ -174,6 +174,7 @@ const DRAW: &str = include_str!("draw.wgsl");
 const FIND: &str = include_str!("find.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
 const DROPS: &str = include_str!("drops.wgsl");
+const LAND: &str = include_str!("land.wgsl");
 const WATER: &str = include_str!("water.wgsl");
 const BACK: &str = include_str!("back.wgsl");
 const RINGS: &str = include_str!("rings.wgsl");
@@ -267,6 +268,8 @@ pub const PASSES: &[PassDesc] = &[
             COVER,
             DROPS,
             FLOW,
+            GUSTS,
+            LAND,
             WATER,
         ],
         groups: &[

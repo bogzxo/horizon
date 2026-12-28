@@ -663,6 +663,10 @@ fn light_comes_through_leaves_whatever_their_name_is() {
     assert_eq!(through(&holes, sheet("Label", "MASK", false, 0.0)), 0.0, "one side is a sticker");
     assert_eq!(through(&solid, sheet("Fir needles", "OPAQUE", true, 0.0)), 0.6);
     assert_eq!(through(&solid, sheet("Bark", "OPAQUE", true, 0.0)), 0.0);
+    for name in ["wood", "Hedge_Bark", "trunk.001"] {
+        assert_eq!(through(&holes, sheet(name, "MASK", true, 0.0)), 0.0);
+    }
+    assert_eq!(through(&holes, sheet("boxwood", "MASK", true, 0.0)), 0.6);
     assert_eq!(through(&holes, sheet("Oak leaves", "MASK", true, 1.0)), 0.6, "a file that says nothing about metal means all of it");
     assert_eq!(through(&solid, sheet("Wall", "MASK", true, 0.0)), 0.0, "some programs write that every material is cut out");
     assert_eq!(through(&holes, sheet("Ivy", "MASK", true, 1.0)), 0.6);

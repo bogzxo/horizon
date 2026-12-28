@@ -342,8 +342,11 @@ fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
         material.alpha_cutout > 0.0 && picture.is_some_and(gltf_reader::has_holes)
     };
     let hair = || named(&["hair", "lash", "beard", "fur"]) || name.replace("brown", "").contains("brow");
+    // Branch cards can have the same cutout and two sides as their leaves.
+    // Match whole words so boxwood and other plant names keep their leaves.
+    let wood = || name.split(|c: char| !c.is_alphabetic()).any(|word| matches!(word, "wood" | "bark" | "trunk"));
     let leaf = named(&["leaf", "leaves", "foliage", "needle", "twig", "fern"])
-        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !hair() && !is_metal(material, images));
+        || holes() && !wood() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !hair() && !is_metal(material, images));
     if leaf { LEAF } else { 0.0 }
 }
 

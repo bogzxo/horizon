@@ -482,8 +482,14 @@ impl CellSource for Terrain {
         // Keep these summaries only until this node's surface is cooked.
         let mut forest = Vec::new();
         let tile = ground::Tile::with_sites(key, detail, b.terrain, world, |p, site| {
-            if key.level > 0 && trees > 0 {
-                forest.push(self.forest.column(p, site));
+            if trees > 0 {
+                // Fine cells need just the 4 by 4 sun samples. Coarse
+                // crowns and water share the full habitat grid.
+                let step = crate::render3d::shadow::SUN_SPACING as f32;
+                let d = p - key.min();
+                if key.level > 0 || (d.x % step == 0.0 && d.y % step == 0.0 && d.max_element() < key.size()) {
+                    forest.push(self.forest.column(p, site));
+                }
             }
         });
         tile.scatter(&b.cover, world, &mut cell.plants);
@@ -504,6 +510,7 @@ impl CellSource for Terrain {
             let field = (key.level == 0).then(|| self.crown_field(key, detail));
             cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref(), &forest);
         }
+        cell.sun_columns = forest;
         cell
     }
 }

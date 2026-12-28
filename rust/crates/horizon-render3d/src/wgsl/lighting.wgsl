@@ -30,6 +30,7 @@ override PLAIN: bool = false;
 const GI_OFF = 0u; const GI_PROBES = 2u;
 const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
+const TRIAL_SKY_FILL = 1.0;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -369,6 +370,12 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             }
         }
     }
+    if TRIAL_SKY_FILL != 0.0 && (view.flags & VIEW_CANOPY_LIGHT) != 0u {
+        // Opaque bark carries the openness of its own crown. A coarse
+        // sun page can miss part of that crown at the edge of a gap.
+        // Keep the direct beam in proportion to the gap that is open.
+        sum *= mix(0.43, 1.0, p.crown);
+    }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
     let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
@@ -483,6 +490,16 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
     var closed = vec4<f32>(0.0);
     if !is_left_out(LEFT_OCCLUSION) { closed = textureSampleLevel(occlusion_map, linear, place, 0.0); }
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
+    let outdoors = TRIAL_SKY_FILL != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
+    var diffuse_open = p.occlusion;
+    if outdoors && (view.flags & VIEW_CANOPY_LIGHT) != 0u {
+        // A ray blocked by foliage can reach another bright surface. Its
+        // diffuse return travels through the stand only once. Keep the
+        // near contact term and the specular visibility independent.
+        let shelter = max(stand, 1.0 - p.crown);
+        let bounced = 0.28 * (sqrt(p.occlusion) - p.occlusion);
+        diffuse_open += bounced * shelter;
+    }
     let open = p.occlusion * (1.0 - closed.a);
     var arriving = environment.ambient * PI;
     var behind = arriving;
@@ -524,15 +541,19 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
         let around = arriving / PI * (1.0 - sky_share);
         mirrored = mirrored * sky_share + around + unknown;
         coat_mirrored = coat_mirrored * sky_share + around + unknown;
-        arriving = arriving * environment.gi_intensity + unknown * PI;
-        behind = behind * environment.gi_intensity + unknown * PI;
+        // The probe gain controls the returned light. An unobstructed
+        // sky already carries incident irradiance in lux.
+        let gain = environment.gi_intensity * select(1.0, 1.25, outdoors && inputs.gi < GI_PROBES);
+        arriving = arriving * gain + unknown * PI;
+        behind = behind * gain + unknown * PI;
     }
     // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
     let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
     let known = reflected_at(place, p.roughness, whole);
     mirrored = mirrored * clear * (1.0 - known.a) + known.rgb;
     coat_mirrored = coat_mirrored * clear * (1.0 - known.a) + known.rgb;
-    let base = (p.lit.diffuse * arriving + p.through * behind) / PI * open + p.lit.reflected * mirrored;
+    let diffuse = (p.lit.diffuse * arriving + p.through * behind) / PI;
+    let base = diffuse * (diffuse_open * (1.0 - closed.a)) + p.lit.reflected * mirrored;
     return base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
 }
 

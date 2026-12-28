@@ -70,7 +70,7 @@ fn rings_at(w: Water, q: vec2<f32>, wide: f32) -> vec2<f32> {
 
 /// How the surface leans at a place at rest, over a piece of it `wide` metres across. What leans to and fro within that piece makes it
 /// rougher, so far water gets dull in place of flickering, and the sun lies on it as a long path.
-fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
+fn slope_at(w: Water, q: vec2<f32>, wide: f32, ripples: f32) -> Slope {
     var s: Slope;
     let rings = rings_at(w, q, wide);
     s.by = rings;
@@ -81,11 +81,12 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
     let second = textureSampleLevel(wave_tables, around_and_around, turned(q, TURN_2) / w.lengths.y + w.drifts.zw, w.table + 1u, log2(max(texels / w.lengths.y, 1.0)));
     let back_1 = vec2<f32>(TURN_1.x, -TURN_1.y);
     let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
-    s.by = waves.xy + turned(first.xy, back_1) * w.strengths.x + turned(second.xy, back_2) * w.strengths.y + rings;
+    let strength = w.strengths * ripples;
+    s.by = waves.xy + turned(first.xy, back_1) * strength.x + turned(second.xy, back_2) * strength.y + rings;
     let lost = max(vec3<f32>(waves.z - dot(waves.xy, waves.xy), first.z - dot(first.xy, first.xy), second.z - dot(second.xy, second.xy)), vec3<f32>(0.0));
-    s.spread = lost.x + lost.y * w.strengths.x * w.strengths.x + lost.z * w.strengths.y * w.strengths.y;
+    s.spread = lost.x + lost.y * strength.x * strength.x + lost.z * strength.y * strength.y;
     // A smaller copy bends by so much more.
-    s.bend = waves.w + first.w * w.strengths.x * w.metres / w.lengths.x + second.w * w.strengths.y * w.metres / w.lengths.y;
+    s.bend = waves.w + first.w * strength.x * w.metres / w.lengths.x + second.w * strength.y * w.metres / w.lengths.y;
     // Two of the slopes lie about evenly on both sides of 0, and nobody sees that a pattern of foam is made of them.
     s.foam = (first.x + second.y + 0.7 * waves.x) / max(w.slope, 1.0e-4) * w.blend;
     s.by = mix(rings, s.by, w.blend);
@@ -97,7 +98,7 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
 /// How the surface leans at a place, of a river if `cut` is one of its pieces.
 fn leans_at(w: Water, cut: u32, at: vec3<f32>, wide: f32) -> Slope {
     let q = into_water(w, at - w.place).xz;
-    if !RIVERS || cut == NO_CUT { return slope_at(w, q, wide); }
+    if !RIVERS || cut == NO_CUT { return slope_at(w, q, wide, lake_ripples(at)); }
     var s = stream_at(w, reach_of(w, cut, at), wide);
     s.by += rings_at(w, q, wide);
     return s;
@@ -553,7 +554,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var streaks = 0.0;
     var tone = 1.0;
     if !RIVERS || cut == NO_CUT {
-        slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide);
+        slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide, lake_ripples(p));
     } else {
         slope = leans_at(w, cut, p, wide);
         if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
@@ -570,7 +571,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         if reach.own < 1.0 && end < waters.count { other = waters.all[end]; }
         if (other.flags & IS_RIVER) == 0u {
             let rest = at_rest(other, into_water(other, p - other.place).xz, mesh_level(other, far));
-            let its = slope_at(other, rest, wide);
+            let its = slope_at(other, rest, wide, lake_ripples(p));
             slope.by = mix(out_of_water(other, vec3<f32>(its.by.x, 0.0, its.by.y)).xz, slope.by, reach.own);
             slope.spread = mix(its.spread, slope.spread, reach.own);
             slope.foam = mix(its.foam, slope.foam, reach.own);
@@ -633,10 +634,21 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     } else {
         var under = seen_under(w, pixel, p, bent);
         // Light loses its colour on the way down to the ground and on the way back.
-        share_behind = exp(-w.taken * (under.way + under.down));
+        var path = under.way + under.down;
+        var scatter = 2.0 * under.way;
+        if TRIAL_WATER_DEPTH != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u && under.is_ground {
+            // At a grazing angle a long ray can still lie in clear shallows.
+            // Keep the bank's reflected light down to the first few centimetres.
+            let depth_m = max(0.0, p.y - under.place.y);
+            let deep = smoothstep(0.02, 1.8, depth_m);
+            path *= mix(0.48, 1.0, deep);
+            scatter = mix(2.0 * depth_m, scatter, deep);
+            mirrors *= smoothstep(0.0, 0.075, depth_m);
+        }
+        share_behind = exp(-w.taken * path);
         // Shallow water is clear, since what gives water its colour goes down where it rests and along where it flows. So a brook
         // shows its stones, and only deep water its own colour.
-        let veil = 1.0 - exp(-w.taken * under.way * 2.0);
+        let veil = 1.0 - exp(-w.taken * scatter);
         sent = own * veil * veil;
         // Foam where the ground or something that swims lies close below, torn by the same waves. What the pixel would show without
         // water doesn't count, as it is seen elsewhere.
@@ -677,9 +689,26 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
                 mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
             }
         }
+        let landscape = TRIAL_WATER_LAND != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
+        // At a mouth both meshes can win the depth test. They must follow
+        // the same ray for the same distance over their shared surface.
+        let short_ray = RIVERS && cut != NO_CUT && (!landscape || reach.own >= 1.0);
+        var found = trace_within(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way, select(TRACE_STEPS, RIVER_STEPS, short_ray));
+        if landscape && found.share > 0.0 {
+            let hit = vec2<u32>(found.pixel);
+            let z = textureLoad(depth, hit, 0);
+            if z <= textureLoad(water_depth, hit, 0) {
+                found.share = 0.0;
+            } else {
+                let above = place_of(vec2<f32>(hit) + 0.5, z).y - p.y;
+                found.share *= smoothstep(0.0, max(0.10, pixel_side), above);
+            }
+        }
+        if landscape && found.share < 0.999 {
+            mirrored = reflected_land(p, way, mirrored, sqrt(slope.spread));
+        }
         let boxed = boxed_light(p, way, roughness, smooth_sampler);
         mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
-        let found = trace_within(p + vec3<f32>(0.0, 0.002 + 0.002 * far, 0.0), way, select(TRACE_STEPS, RIVER_STEPS, RIVERS && cut != NO_CUT));
         mirrored = shore_light(p, way, found, mirrored, pixel_side);
         if found.share > 0.0 {
             mirrored = mix(mirrored, textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, 0.0).rgb, found.share);
