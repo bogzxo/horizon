@@ -1,6 +1,6 @@
 # Publishing
 
-**Publish…** in Hex, above the viewport, makes a folder with the finished game for Windows, macOS, Linux or a browser. There is no command for it: `hidl build` is
+**Publish...** in Hex, above the viewport, makes a folder with the finished game for Windows, macOS, Linux or a browser. There is no command for it: `hidl build` is
 for programs without scenes. Prepare the project, then ask the person to press the button.
 
 ## Before

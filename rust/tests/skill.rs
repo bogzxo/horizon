@@ -9,6 +9,9 @@ use std::{
 
 #[path = "skill/lists.rs"]
 mod lists;
+/// HIDL lies beside this repository, as the engine is built from it.
+#[path = "../../../hidl/rust/crates/hidl-cli/tests/documents/pages.rs"]
+mod documents;
 
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../.agents/skills/horizon-games")
@@ -80,6 +83,27 @@ fn every_link_leads_to_a_page() {
         }
         let name = page.trim_start_matches("references/").trim_end_matches(".md");
         assert!(page == "SKILL.md" || first.contains(name), "SKILL.md doesn't say when to read {page}");
+    }
+}
+
+/// All documents of the repository, not only those of the skill.
+#[test]
+fn the_documents_have_no_dead_link_and_no_form_that_is_gone() {
+    // Records of the port from C#, which quote what was there, and texts that others wrote.
+    const RECORDS: [&str; 6] =
+        ["rust/docs/coverage/", "rust/docs/wip/", "rust/docs/HORIZON_3D", "rust/PORTING.md", "rust/vendor/", "rust/crates/horizon-syntax/grammars/"];
+    let mut all = documents::all(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    let (count, wrong) = documents::links(&all);
+    assert!(count > 50 && wrong.is_empty(), "{count} {wrong:#?}");
+    all.retain(|page| !RECORDS.iter().any(|record| page.name.starts_with(record)));
+    let found = documents::old_forms(&all);
+    assert!(found.is_empty(), "{found:#?}");
+    // Only the pages of the skill have their examples checked, by Hex and below.
+    for page in all.iter().filter(|page| !documents::is_change_log(&page.name)) {
+        for block in documents::blocks(&page.text) {
+            let is_checked = page.name.starts_with(".agents/skills/horizon-games/") && ["hor file=", "hor wrong=", "hor run"].iter().any(|how| block.kind.starts_with(how));
+            assert!(is_checked || block.kind == "hor fragment", "{}:{}: no test reads this example, `{}`", page.name, block.line, block.kind);
+        }
     }
 }
 

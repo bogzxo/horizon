@@ -6,7 +6,7 @@ Scripts ask for them with `input.axis`, `input.held` and `input.pressed`. The
 engine has keys and buttons of a gamepad for these. A `project.hor` can give them
 others and can have more of its own, in the same form:
 
-```hor
+```hor fragment
 project {
     // …
     actions: {
