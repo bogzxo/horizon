@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::Folders;
 
-/// A folder with files, a server for `.lang` that calls every line with `wrong` an error, and none for others.
+/// A folder with files, a server for `.lang` and `.hor` that calls every line with `wrong` an error, and none for others.
 struct Desk {
     folder: tempfile::TempDir,
     served: Option<Arc<LanguageServer>>,
@@ -82,7 +82,7 @@ impl Project for Desk {
 
     fn server(&self, path: &Path) -> Result<Served, NoServer> {
         match &self.served {
-            Some(server) if path.extension().is_some_and(|it| it == "lang") => {
+            Some(server) if path.extension().is_some_and(|it| it == "lang" || it == "hor") => {
                 let known = path.to_string_lossy().into_owned();
                 server.open(&known, &self.text(path).map_err(NoServer::Off)?);
                 Ok(Served { server: server.clone(), path: known })
@@ -141,6 +141,10 @@ impl Project for Desk {
                 std::fs::rename(&from, &to).map_err(|why| why.to_string())?;
                 files.insert(to);
             }
+            Change::Delete { path, before } => {
+                assert_eq!(self.text(&path), Ok(before));
+                std::fs::remove_file(&path).map_err(|why| why.to_string())?;
+            }
         }
         Ok(Changed { files: files.into_iter().collect(), not_saved: Vec::new() })
     }
@@ -178,6 +182,30 @@ fn an_edit_answers_with_what_it_broke_and_what_it_mended() {
     assert_eq!(answer, "Replaced all of a.lang, which had 3 lines.\nNo new problems.\n3 problems are gone.");
     let answer = said(&desk, "edit_file", json!({"path": "new/b.lang", "content": "fine\n"}));
     assert!(answer.starts_with("Created new/b.lang."), "{answer}");
+}
+
+/// Nobody has to open a file first, and an answer without problems says what it doesn't know.
+#[test]
+fn the_problems_of_a_project_are_those_of_files_that_nobody_opened() {
+    let mut files = vec![("scripts/a.hor".to_owned(), "wrong\n"), ("tools/b.py".to_owned(), "x = 1\n"), ("notes.txt".to_owned(), "")];
+    let of = |files: &[(String, &str)]| Desk::served(&files.iter().map(|(name, text)| (name.as_str(), *text)).collect::<Vec<_>>(), |_, _| Value::Null);
+    let missing = "a server isn't installed, so there is no code sense for this file. The person can install it in Hex, or with \"get it\".";
+    assert_eq!(said(&of(&files), "problems", json!({})), format!("1 error, 0 warnings\nscripts/a.hor:1:1 error: this is wrong [test]\n{missing}"));
+    assert_eq!(said(&of(&files), "problems", json!({"path": "tools"})), format!("No problems are known.\n{missing}"));
+    assert_eq!(said(&of(&files[2..]), "problems", json!({})), "No problems are known.\nThere is no language server for the files here. build may check them.");
+    files.extend((0..40).map(|at| (format!("scripts/more{at}.hor"), "")));
+    let answer = said(&of(&files), "problems", json!({}));
+    assert!(answer.contains("Of 41 files with .hor 27 were looked at. build checks all of the project."), "{answer}");
+}
+
+#[test]
+fn a_file_goes_away_only_when_that_is_all_that_was_asked() {
+    let desk = Desk::with(&[("a.txt", "one\n")]);
+    assert!(refused(&desk, "edit_file", json!({"path": "a.txt", "content": "x", "delete": true})).contains("delete alone"));
+    assert!(refused(&desk, "edit_file", json!({"path": "b.txt", "delete": true})).contains("isn't there"));
+    assert!(refused(&desk, "edit_file", json!({"path": ".", "delete": true})).contains("folder"));
+    assert!(said(&desk, "edit_file", json!({"path": "a.txt", "delete": true})).starts_with("Deleted a.txt."));
+    assert!(refused(&desk, "read_file", json!({"path": "a.txt"})).len() > 5);
 }
 
 #[test]
@@ -286,6 +314,26 @@ fn a_folder_is_a_map_and_a_file_its_signatures() {
     assert!(map.starts_with("src/a.rs\n    2  pub fn open()"), "{map}");
     assert_eq!(said(&desk, "read_file", json!({"path": "src"})), "src is a folder with\na.rs\nb.rs");
     assert_eq!(said(&desk, "read_file", json!({"path": "src/b.rs:1"})), "    1  fn b() { open(); }");
+}
+
+#[test]
+fn several_files_are_read_at_once() {
+    let long = "a line of words\n".repeat(1_500);
+    let files = [("a.txt", "one\ntwo\n"), ("src/b.rs", "fn b() {}\n"), ("src/c.rs", "fn c() {}\n"), ("src/[id].ts", "let id;\n"), ("long/1.md", &long), ("long/2.md", &long), ("long/3.md", "end\n")];
+    let desk = Desk::with(&files);
+    let rust = "== src/b.rs, 1 line\n    1  fn b() {}\n\n== src/c.rs, 1 line\n    1  fn c() {}";
+    assert_eq!(said(&desk, "read_file", json!({"path": "*.rs"})), rust);
+    assert_eq!(said(&desk, "read_file", json!({"path": "src/[id].ts"})), "    1  let id;", "a name with a bracket in it is a name");
+    let mixed = said(&desk, "read_file", json!({"paths": ["a.txt", "src/b.rs", "src/*.rs", "gone.txt", "*.png"], "lines": 1}));
+    assert!(mixed.starts_with("== a.txt, 2 lines\n    1  one\n... 1 more lines, go on with from 2.\n\n== src/b.rs"), "{mixed}");
+    assert!(mixed.matches("src/b.rs").count() == 1 && mixed.contains("\ngone.txt isn't there.") && mixed.ends_with("No file is named *.png."), "{mixed}");
+    let long = said(&desk, "read_file", json!({"path": "long/*"}));
+    assert!(long.starts_with("== long/1.md, 1500 lines\n") && long.contains("\n== long/3.md, 1 line\n"), "a short one still fits");
+    assert!(long.ends_with("No room for long/2.md (1500 lines). Ask for them in another call."), "{}", &long[long.len() - 200..]);
+    assert!(refused(&desk, "read_file", json!({"path": "*.png"})).contains("No file is named *.png."));
+    assert!(refused(&desk, "read_file", json!({})).starts_with("Which file?"));
+    assert_eq!(said(&desk, "read_file", json!({"paths": "a.txt"})), "    1  one\n    2  two");
+    assert!(refused(&desk, "read_file", json!({"paths": 3})).contains("a text or a list of texts"));
 }
 
 #[test]

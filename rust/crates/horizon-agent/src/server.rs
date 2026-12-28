@@ -10,6 +10,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Map, Value};
+use tokio::sync::RwLock;
 
 use crate::catalog::{self, Does};
 use crate::{Answer, Cancel, Hello, Part};
@@ -22,7 +23,11 @@ pub type Caller = dyn Fn(&str, Map<String, Value>, &Cancel) -> Answer + Send + S
 pub struct Offer {
     tools: Arc<Vec<Tool>>,
     version: String,
+    instructions: String,
     call: Arc<Caller>,
+    /// Held by itself while something is changed and shared by all other calls, in the order in which they come. So a change
+    /// and the tests for it can be asked for in one message.
+    order: Arc<RwLock<()>>,
 }
 
 impl Offer {
@@ -33,7 +38,8 @@ impl Offer {
             Tool::new(tool.name.clone(), tool.description.clone(), Arc::new(tool.input.clone()))
                 .with_annotations(ToolAnnotations::new().read_only(looks).open_world(false))
         });
-        Self { tools: Arc::new(tools.collect()), version: there.version.clone(), call }
+        let instructions = [catalog::instructions(), &there.about].join("\n\n").trim_end().to_owned();
+        Self { tools: Arc::new(tools.collect()), version: there.version.clone(), instructions, call, order: Arc::default() }
     }
 
     /// Answers until the other program closes the connection.
@@ -62,7 +68,7 @@ impl ServerHandler for Offer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("hex", self.version.clone()))
-            .with_instructions(catalog::instructions())
+            .with_instructions(self.instructions.clone())
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
@@ -74,7 +80,17 @@ impl ServerHandler for Offer {
         let arguments = request.arguments.unwrap_or_default();
         let cancel = Cancel::default();
         let wanted = cancel.clone();
-        let made = tokio::task::spawn_blocking(move || call(&name, arguments, &wanted));
+        let changes = catalog::find(&name).is_some_and(|tool| tool.does(&arguments) == Does::Change);
+        let order = Arc::clone(&self.order);
+        let made = async move {
+            // Both hold until the call is through, also when nobody waits for its answer any more.
+            let (alone, beside) = if changes { (Some(order.write_owned().await), None) } else { (None, Some(order.read_owned().await)) };
+            tokio::task::spawn_blocking(move || {
+                let _held = (alone, beside);
+                call(&name, arguments, &wanted)
+            })
+            .await
+        };
         let answer = tokio::select! {
             made = made => made.unwrap_or_else(|_| Answer::error("The tool broke off. That is a fault of Hex.")),
             () = context.ct.cancelled() => {
@@ -103,7 +119,7 @@ mod tests {
         runtime.block_on(async {
             let (here, there) = tokio::io::duplex(1 << 20);
             let tools = vec!["search".to_owned(), "edit_file".to_owned(), "play".to_owned()];
-            let offer = Offer::new(&Hello { open: true, game: false, version: "5.0".to_owned(), tools }, call);
+            let offer = Offer::new(&Hello { open: true, game: false, version: "5.0".to_owned(), tools, about: "It has one file.".to_owned() }, call);
             let served = tokio::spawn(async move { offer.serve(tokio::io::split(there)).await.expect("a greeting").waiting().await });
             let (read, mut write) = tokio::io::split(here);
             let mut lines = BufReader::new(read).lines();
@@ -118,7 +134,7 @@ mod tests {
                 "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } }))
             .await;
             assert_eq!(greeting.pointer("/result/serverInfo/name"), Some(&json!("hex")));
-            assert!(greeting.pointer("/result/instructions").and_then(Value::as_str).is_some_and(|text| text.contains("file:line")));
+            assert!(greeting.pointer("/result/instructions").and_then(Value::as_str).is_some_and(|text| text.contains("file:line") && text.ends_with("It has one file.")));
             ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
             let listed = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
             assert_eq!(listed.pointer("/result/tools").and_then(Value::as_array).map(Vec::len), Some(2), "a project without a game has nothing to play");
@@ -132,5 +148,51 @@ mod tests {
             drop(lines);
             let _ = served.await;
         });
+    }
+
+    /// A test that is asked for together with a change sees the change, however long that takes.
+    #[test]
+    fn calls_of_one_message_are_done_in_their_order_where_something_changes() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notes = Arc::clone(&seen);
+        let call: Arc<Caller> = Arc::new(move |name, _, _| {
+            let note = |word: &str| notes.lock().expect("a list").push(format!("{name} {word}"));
+            note("begins");
+            // The change takes its time, and each of the other two waits until the other one runs as well.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(if name == "edit_file" { 0 } else { 20 });
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            while std::time::Instant::now() < until && notes.lock().expect("a list").iter().filter(|note| note.ends_with("begins")).count() < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            note("ends");
+            Answer::text("done")
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        runtime.block_on(async {
+            let (here, there) = tokio::io::duplex(1 << 20);
+            let tools = ["read_file", "edit_file", "run_tests"].map(str::to_owned).to_vec();
+            let offer = Offer::new(&Hello { open: true, tools, ..Hello::default() }, call);
+            let served = tokio::spawn(async move { offer.serve(tokio::io::split(there)).await.expect("a greeting").waiting().await });
+            let (read, mut write) = tokio::io::split(here);
+            let mut lines = BufReader::new(read).lines();
+            let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } });
+            write.write_all(format!("{hello}\n").as_bytes()).await.expect("written");
+            lines.next_line().await.expect("read").expect("a greeting");
+            let mut all = format!("{}\n", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            for (id, name) in [(1, "edit_file"), (2, "run_tests"), (3, "read_file")] {
+                all.push_str(&format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": { "path": "a" } } })));
+            }
+            write.write_all(all.as_bytes()).await.expect("written");
+            for _ in 0..3 {
+                lines.next_line().await.expect("read").expect("an answer");
+            }
+            drop(write);
+            drop(lines);
+            let _ = served.await;
+        });
+        let seen = seen.lock().expect("a list").clone();
+        assert_eq!(seen[..2], ["edit_file begins", "edit_file ends"], "{seen:?}");
+        assert!(seen[2].ends_with("begins") && seen[3].ends_with("begins"), "the other two run beside each other: {seen:?}");
     }
 }

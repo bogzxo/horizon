@@ -17,6 +17,9 @@ pub enum Mode {
     Ask,
     /// It changes files and asks before it runs something.
     Edit,
+    /// It changes files and runs what belongs to the project. A second model of its maker looks at its own commands, and the person is
+    /// asked about code of the caller.
+    Judged,
     /// It does everything.
     Free,
 }
@@ -40,6 +43,8 @@ pub struct Gate {
     allowed: HashSet<&'static str>,
 }
 
+/// What a yes to a change covers for the rest of a chat.
+const CHANGES: &str = "changes";
 const UNTRUSTED: &str = "This folder isn't trusted, so the tools only read here. The person can trust it in Hex.";
 const PLANNING: &str = "This chat only plans. Say what you would do, the person can then let you do it.";
 
@@ -59,18 +64,21 @@ impl Gate {
         }
         match (self.mode, does) {
             (Mode::Plan, _) => Verdict::No(PLANNING),
-            (Mode::Free, _) | (Mode::Edit, Does::Change) => Verdict::Go,
-            (Mode::Ask, Does::Change) => Verdict::Ask { once: false },
-            (_, Does::Run) if self.allowed.contains(tool.runs()) => Verdict::Go,
-            (_, Does::Run) => Verdict::Ask { once: true },
+            (Mode::Free, _) | (Mode::Edit | Mode::Judged, Does::Change) | (Mode::Judged, Does::Run) => Verdict::Go,
+            (_, Does::Change | Does::Run) if self.allowed.contains(kind_of(tool, does)) => Verdict::Go,
+            (_, Does::Change | Does::Run) => Verdict::Ask { once: true },
             _ => Verdict::Ask { once: false },
         }
     }
 
-    /// The person said yes to what this tool runs, for the rest of the chat.
-    pub fn allow(&mut self, tool: &Tool) {
-        self.allowed.insert(tool.runs());
+    /// The person said yes to calls like this one, for the rest of the chat.
+    pub fn allow(&mut self, tool: &Tool, does: Does) {
+        self.allowed.insert(kind_of(tool, does));
     }
+}
+
+fn kind_of(tool: &Tool, does: Does) -> &'static str {
+    if does == Does::Change { CHANGES } else { tool.runs() }
 }
 
 #[cfg(test)]
@@ -99,11 +107,17 @@ mod tests {
         let mut gate = Gate::new(Mode::Edit, true);
         assert_eq!(judge(&gate, "edit_file", Does::Change), Verdict::Go);
         assert_eq!(judge(&gate, "play", Does::Run), Verdict::Ask { once: true });
-        gate.allow(find("play").expect("it is there"));
+        gate.allow(find("play").expect("it is there"), Does::Run);
         assert_eq!(judge(&gate, "send_input", Does::Run), Verdict::Go);
         assert_eq!(judge(&gate, "run_tests", Does::Run), Verdict::Ask { once: true });
         assert_eq!(judge(&gate, "evaluate", Does::Ask), Verdict::Ask { once: false });
-        assert_eq!(judge(&Gate::new(Mode::Ask, true), "edit_file", Does::Change), Verdict::Ask { once: false });
+        let mut asks = Gate::new(Mode::Ask, true);
+        assert_eq!(judge(&asks, "edit_file", Does::Change), Verdict::Ask { once: true });
+        asks.allow(find("edit_file").expect("it is there"), Does::Change);
+        assert_eq!((judge(&asks, "scene_edit", Does::Change), judge(&asks, "play", Does::Run)), (Verdict::Go, Verdict::Ask { once: true }));
+        let judged = Gate::new(Mode::Judged, true);
+        assert_eq!((judge(&judged, "edit_file", Does::Change), judge(&judged, "run_tests", Does::Run)), (Verdict::Go, Verdict::Go));
+        assert_eq!(judge(&judged, "evaluate", Does::Ask), Verdict::Ask { once: false });
         assert_eq!(judge(&Gate::new(Mode::Free, true), "evaluate", Does::Ask), Verdict::Go);
     }
 }

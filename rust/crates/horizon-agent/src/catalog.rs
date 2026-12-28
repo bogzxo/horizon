@@ -54,6 +54,45 @@ pub fn offered(game: bool) -> impl Iterator<Item = &'static Tool> {
     FILE.tools.iter().filter(move |tool| game || !tool.game)
 }
 
+/// The tools with what they take and one sentence each, for a program that shows its model only their names at first.
+#[must_use]
+pub fn in_short(game: bool) -> String {
+    let line = |tool: &Tool| {
+        let first = tool.description.split_inclusive(". ").next().unwrap_or_default().trim_end();
+        format!("- {}({}): {first}", tool.name, takes(&tool.input))
+    };
+    offered(game).map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// What an object may have, such as `path, kind?: model|sound, edits?: [{old, new}]`.
+fn takes(object: &Map<String, Value>) -> String {
+    /// Keys of an object in a list that are named. Whoever needs more reads the tool's own description.
+    const MOST_KEYS: usize = 8;
+    let needed: Vec<&str> = object.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let one = |key: &str, about: &Value| {
+        let sign = if needed.contains(&key) { "" } else { "?" };
+        let words = |list: &Value| list.as_array().map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("|"));
+        let kind = if let Some(words) = about.get("enum").and_then(words) {
+            format!(": {words}")
+        } else if let Some(words) = about.pointer("/items/enum").and_then(words) {
+            format!(": [{words}]")
+        } else if let Some(inner) = about.get("items").and_then(Value::as_object).filter(|inner| inner.contains_key("properties")) {
+            let all = takes(inner);
+            let some = all.split(", ").take(MOST_KEYS).collect::<Vec<_>>().join(", ");
+            format!(": [{{{some}{}}}]", if some.len() < all.len() { ", …" } else { "" })
+        } else if about.get("type").and_then(Value::as_str) == Some("array") {
+            ": [...]".to_owned()
+        } else {
+            String::new()
+        };
+        format!("{key}{sign}{kind}")
+    };
+    let Some(all) = object.get("properties").and_then(Value::as_object) else { return String::new() };
+    // What is needed comes first, in its own order.
+    let rest = all.keys().map(String::as_str).filter(|key| !needed.contains(key));
+    needed.iter().copied().chain(rest).filter_map(|key| Some(one(key, all.get(key)?))).collect::<Vec<_>>().join(", ")
+}
+
 #[must_use]
 pub fn find(name: &str) -> Option<&'static Tool> {
     FILE.tools.iter().find(|tool| tool.name == name)
@@ -95,6 +134,7 @@ impl Tool {
         let or = |key: &str, other: &str| word(key).unwrap_or_else(|| other.to_owned());
         let of = |key: &str, front: &str| word(key).map(|word| format!("{front}{word}")).unwrap_or_default();
         match self.name.as_str() {
+            "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("delete {}", or("path", "a file")),
             "edit_file" => format!("change {}", or("path", "a file")),
             "rename" => format!("rename {} to {}", word("name").unwrap_or_else(|| or("path", "a file")), or("new_name", "?")),
             "quick_fix" => format!("make a repair in {}", or("path", "a file")),
@@ -123,6 +163,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn the_short_list_has_every_tool_with_what_it_takes() {
+        let short = in_short(true);
+        assert_eq!(short.lines().count(), offered(true).count());
+        assert!(short.len() < 6_000, "{} characters are too many for every conversation", short.len());
+        let line = |name: &str| short.lines().find(|line| line.starts_with(&format!("- {name}("))).unwrap_or_else(|| panic!("{name} is missing"));
+        assert!(line("edit_file").contains("(path, ") && line("edit_file").contains("edits?: [{old, new}]"), "{}", line("edit_file"));
+        assert!(line("time_travel").contains("(do: status|to|back"), "{}", line("time_travel"));
+        assert!(line("symbol").ends_with("what it calls."), "{}", line("symbol"));
+        assert!(!in_short(false).contains("scene_edit"));
+    }
+
+    #[test]
     fn the_file_is_whole_and_each_input_is_an_object() {
         assert!(!instructions().is_empty());
         let names: Vec<_> = offered(true).map(|tool| tool.name.as_str()).collect();
@@ -139,6 +191,7 @@ mod tests {
     fn a_person_is_asked_in_words() {
         let wants = |name: &str, arguments: Value| find(name).expect("it is there").wants(arguments.as_object().expect("an object"));
         assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs" })), "change src/gate.rs");
+        assert_eq!(wants("edit_file", json!({ "path": "src/gate.rs", "delete": true })), "delete src/gate.rs");
         assert_eq!(wants("rename", json!({ "path": "a.rs", "name": "open", "new_name": "shut" })), "rename open to shut");
         assert_eq!(wants("run_tests", json!({ "path": "tests/gate.hor" })), "run the tests of tests/gate.hor");
         assert_eq!(wants("evaluate", json!({ "code": "coins" })), "run this in the game: coins");

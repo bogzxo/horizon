@@ -1182,6 +1182,10 @@ pub trait Scene: Any {
     fn part_of_a_layout(&self, _viewport: Rect, _says: &str) -> Option<Rect> {
         None
     }
+    /// What can be clicked in the layouts over the scene, by name and by what it shows. None while no layout is there.
+    fn parts_to_click(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 struct Layer {
@@ -1642,6 +1646,10 @@ impl GameEngine {
     /// Where the part of a layout is that has this name or says this, in the scene on top.
     pub fn part_of_a_layout(&self, says: &str) -> Option<Rect> {
         self.scenes.layers.last()?.scene.part_of_a_layout(self.viewport, says)
+    }
+    /// What can be clicked in the layouts of the scene on top. None while it shows none.
+    pub fn parts_to_click(&self) -> Option<Vec<String>> {
+        self.scenes.layers.last()?.scene.parts_to_click()
     }
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor

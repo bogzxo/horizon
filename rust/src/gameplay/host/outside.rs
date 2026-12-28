@@ -14,12 +14,14 @@ use super::*;
 /// The script that a line from outside stands in. No project has a file with such a name.
 const PATH: &str = "outside/Outside.hor";
 const TEST: &str = "test_outside";
+/// The line of the script on which the code begins.
+const FIRST: usize = 3;
 /// Stands before the value in what the line prints.
 const MARK: char = '\u{2}';
 /// How deep an expression may be, and how long.
 const DEEPEST: usize = 32;
 const LONGEST: usize = 2048;
-/// Characters of a value.
+/// Characters of a value, if nobody asks for more.
 const WIDTH: usize = 400;
 
 /// An expression that was read once, to be asked again and again.
@@ -27,6 +29,8 @@ const WIDTH: usize = 400;
 pub struct Question {
     ast: Arc<Ast>,
     root: NodeId,
+    /// Characters of its value at most.
+    width: usize,
 }
 
 impl Question {
@@ -46,7 +50,12 @@ impl Question {
             _ => None,
         };
         let root = only.ok_or_else(|| format!("`{expression}` isn't one expression"))?;
-        Ok(Self { ast, root })
+        Ok(Self { ast, root, width: WIDTH })
+    }
+
+    /// The same question for somebody who reads a value of up to `width` characters.
+    pub fn at_length(self, width: usize) -> Self {
+        Self { width, ..self }
     }
 
     fn text(&self, node: NodeId) -> &str {
@@ -81,7 +90,7 @@ impl NamesBegin {
             Vm::Bool(value) => Some(value),
             _ => None,
         };
-        Ok(Answered { text: vm.heap().show_line(&value, WIDTH), holds })
+        Ok(Answered { text: vm.heap().show_line(&value, question.width), holds })
     }
 }
 
@@ -241,7 +250,7 @@ impl GameplayHost {
     }
 
     /// Lets `code` run in the scene at the end of the next tick. An expression has a value, which
-    /// [`outside_end`](Self::outside_end) gives. It may also be statements that end with a semicolon.
+    /// [`outside_end`](Self::outside_end) gives. It may also be statements, and one alone needs no semicolon.
     pub fn run_outside(&mut self, world: &mut World, code: &str) -> Result<(), GameplayError> {
         if self.test.is_some() {
             return Err(GameplayError::Script("a test or another line runs already".into()));
@@ -250,30 +259,42 @@ impl GameplayHost {
         let scene = self.rules.scenes.iter().find(|(_, file)| *file == path).map(|(name, _)| name.clone());
         let scene = scene.ok_or_else(|| GameplayError::Script(format!("`{path}` is no scene of the project")))?;
         let code = code.trim();
-        let text = match code.ends_with([';', '}']) {
-            true => format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{\n{code}\nreturn true; }}\n"),
-            false => format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{ let outside_value =\n{code}\n; print($\"{MARK}{{outside_value}}\"); return true; }}\n"),
+        let statements = |code: &str, end: &str| format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{\n{code}{end}\nreturn true; }}\n");
+        let taken = match code.ends_with([';', '}']) {
+            true => self.reload_scripts(world, &[ScriptSource::new(PATH, statements(code, ""))]),
+            false => {
+                let text = format!("namespace Outside;\n@scene(scenes.{scene}) func {TEST}(): bool {{ let outside_value =\n{code}\n; print($\"{MARK}{{outside_value}}\"); return true; }}\n");
+                match self.reload_scripts(world, &[ScriptSource::new(PATH, text)]) {
+                    // `scene.Hero.position = (0, 20)` has no value and is right without its semicolon.
+                    Err(GameplayError::Compile(first)) => {
+                        let second = self.reload_scripts(world, &[ScriptSource::new(PATH, statements(code, ";"))]);
+                        second.map_err(|_| GameplayError::Compile(first))
+                    }
+                    other => other,
+                }
+            }
         };
-        let had = self.sources.clone();
-        self.reload_scripts(world, &[ScriptSource::new(PATH, text)])?;
+        taken.map_err(|why| in_the_line(why, code.lines().count()))?;
+        self.outside = true;
         if let Err(why) = self.run_test(TEST) {
-            self.end_outside(world, had)?;
+            self.stop_outside(world);
             return Err(why);
         }
-        self.outside = Some(had);
         self.place_test(world);
         Ok(())
     }
 
     /// How a line from outside went, once it is over. `Ok` is its value, or nothing for statements.
     pub fn outside_end(&mut self, world: &mut World) -> Option<Result<Option<String>, String>> {
-        self.outside.as_ref()?;
-        let end = self.test_end(world)?;
+        let end = self.outside.then(|| self.test_end(world))??;
+        self.collect_output();
+        self.hear_outside();
         self.stop_outside(world);
         Some(match end {
             TestEnd::Passed => Ok(self.outside_said.take()),
             TestEnd::Failed { why, at } => Err(match at {
                 Some((path, line)) if path != PATH => format!("{path}:{line}: {why}"),
+                Some((_, line)) if line > FIRST => format!("line {}: {why}", line + 1 - FIRST),
                 _ => why,
             }),
             TestEnd::Stopped { .. } => Err("it was stopped".into()),
@@ -282,29 +303,25 @@ impl GameplayHost {
 
     /// Takes the line away again, also one that still waits for something. After a fault in it the game is as it was before it.
     pub fn stop_outside(&mut self, world: &mut World) {
-        let Some(had) = self.outside.take() else { return };
+        if !std::mem::take(&mut self.outside) {
+            return;
+        }
         if let Some(entity) = self.test.take().and_then(|test| test.entity()) {
             world.destroy(entity);
         }
-        if let Err(why) = self.end_outside(world, had) {
+        // A program that runs can't lose a file, so this one stays, with nothing in it.
+        if let Err(why) = self.reload_scripts(world, &[ScriptSource::new(PATH, "namespace Outside;\n")]) {
             self.say(format!("a line from outside couldn't be taken away: {why}"));
         }
-    }
-
-    fn end_outside(&mut self, world: &mut World, had: Vec<ScriptSource>) -> Result<(), GameplayError> {
-        self.sources = had;
-        self.reload_scripts(world, &[])?;
         // After a fault the game went back to a tick that may have had it already.
-        if self.sources.iter().any(|source| source.path == PATH) {
-            self.sources.retain(|source| source.path != PATH);
-            self.reload_scripts(world, &[])?;
+        if let Some(entity) = world.find(TEST) {
+            world.destroy(entity);
         }
-        Ok(())
     }
 
     /// Takes the value of a line from outside out of what the scripts printed.
     pub(super) fn hear_outside(&mut self) {
-        if self.outside.is_none() || !self.output.contains(MARK) {
+        if !self.outside || !self.output.contains(MARK) {
             return;
         }
         let printed = std::mem::take(&mut self.output);
@@ -315,6 +332,18 @@ impl GameplayHost {
             }
         }
     }
+}
+
+/// Calls the lines of what was sent by their own number, of which it has `lines`, and not by that in the script around them.
+fn in_the_line(why: GameplayError, lines: usize) -> GameplayError {
+    let GameplayError::Compile(problems) = why else { return why };
+    let own = |problem: &String| {
+        let (line, said) = problem.strip_prefix(PATH)?.strip_prefix(':')?.split_once(": ")?;
+        // The script goes on behind the code, and that is where something is missing that the code should end with.
+        Some(format!("line {}: {said}", (line.parse::<usize>().ok()? + 1).saturating_sub(FIRST).clamp(1, lines.max(1))))
+    };
+    let said: Vec<String> = problems.iter().map(|problem| own(problem).unwrap_or_else(|| problem.clone())).collect();
+    GameplayError::Script(format!("this line of HIDL isn't right. {}", said.join("\n")))
 }
 
 fn literal(text: &str) -> Result<Vm, String> {

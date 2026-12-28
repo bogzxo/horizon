@@ -1796,6 +1796,77 @@ fn a_history_ends_with_its_time_or_its_memory() {
 }
 
 #[test]
+fn many_entities_can_go_in_one_tick() {
+    let script = "behaviour Foe { on fixed_tick(dt) { me.pose.position.x += 1.0; } }
+behaviour Probe { var n: int = 0; on fixed_tick(dt) { this.n += 1; if this.n == 3 { for foe in world.query(foe) { destroy(foe); } } } }";
+    let foe = |n: usize| format!("entity Foe{n} {{ tags: [foe], position: ({n}, 0), Foe foe {{}} }}\n");
+    let mut game = Game::new(script, &format!("entity P {{ Probe probe {{}} }}\n{}", (0..6).map(foe).collect::<String>()));
+    game.steps(6);
+    let left: Vec<_> = game.world.iter().map(|(_, entity)| entity.name.clone()).collect();
+    assert_eq!(left, ["P"]);
+}
+
+#[test]
+fn a_line_from_outside_runs_in_the_game_and_leaves_nothing_behind() {
+    fn ran(game: &mut Game, code: &str) -> Result<Option<String>, String> {
+        game.host.run_outside(&mut game.world, code).map_err(|why| why.to_string())?;
+        for _ in 0..5 {
+            // A fault in the line is what `outside_end` tells.
+            let _ = game.host.step(&mut game.world, DT, &TickInput::default());
+            if let Some(end) = game.host.outside_end(&mut game.world) {
+                return end;
+            }
+        }
+        panic!("`{code}` is never over")
+    }
+    let script = |more: i32| format!("behaviour Probe {{ var n: int = 0; on fixed_tick(dt) {{ this.n += {more}; }} }}");
+    let mut game = Game::new(&script(1), "entity P { position: (5, 6), Probe probe {} }");
+    game.host.record_time(std::time::Duration::from_secs(10));
+    game.steps(3);
+    assert_eq!(ran(&mut game, "scene.P.probe.n >= 3"), Ok(Some("true".into())));
+    // One statement alone is right with a semicolon and without.
+    for (code, x) in [("scene.P.position = (40, 20)", 40.0), ("scene.P.position = (41, 20);", 41.0)] {
+        assert_eq!(ran(&mut game, code), Ok(None), "{code}");
+        game.steps(1);
+        assert_eq!(game.world.transform(game.entity("P")).unwrap().position.x, x);
+    }
+    // The compiler sees one of them, the other only shows when it runs.
+    for second in ["let count: int = \"three\";", "scene.P.probe.nothing = 2;"] {
+        let wrong = ran(&mut game, &format!("scene.P.probe.n = 1;\n{second}")).unwrap_err();
+        assert!(wrong.contains("line 2: ") && !wrong.contains("Outside"), "{wrong}");
+    }
+    let wrong = ran(&mut game, "scene.P.probe.n +").unwrap_err();
+    assert!(wrong.contains("line 1: ") && !wrong.contains("Outside"), "{wrong}");
+    let failed = ran(&mut game, "throw \"no\";").unwrap_err();
+    assert_eq!(failed, "no");
+    assert_eq!(game.world.iter().map(|(_, entity)| entity.name.clone()).collect::<Vec<_>>(), ["P"]);
+    // Scripts that are saved afterwards still come into the game.
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", script(1000))]).unwrap();
+    game.steps(2);
+    assert_eq!(ran(&mut game, "scene.P.probe.n > 2000"), Ok(Some("true".into())));
+    let said = game.host.take_output();
+    assert!(!said.contains("taken away") && !said.contains('\u{2}'), "{said}");
+}
+
+#[test]
+fn a_game_that_has_just_begun_can_go_back_and_look_at_its_crash_at_once() {
+    let script = "behaviour Probe { var n: int = 0; var doors: list<int> = [1, 2, 3]; on fixed_tick(dt) { this.n += 1; if this.n == 5 { let door = this.doors[this.n]; this.n = door; } } }";
+    let mut game = Game::new(script, "entity P { Probe probe {} }");
+    game.host.record_time(std::time::Duration::from_secs(10));
+    game.steps(4);
+    // No whole state came since the first one, which is usual in the first second.
+    assert_eq!(game.host.time_travel_status().range, Some((0, 4)));
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).expect_err("there are only three doors");
+    assert_eq!(fault.tick, 5);
+    // Nothing else runs before somebody asks.
+    let stood = game.host.look_at_crash(&mut game.world).unwrap_or_else(|why| panic!("{why}"));
+    assert!(stood[0].values.iter().any(|(name, value)| *name == "this" && value.contains("n: 5")), "{stood:?}");
+    let again = game.host.try_again(&mut game.world, 0, 10, &[], false).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!((again.crashed, again.fault.map(|fault| fault.tick)), (5, Some(5)));
+    game.host.rewind_to_tick(&mut game.world, 2).unwrap();
+}
+
+#[test]
 fn a_state_comes_back_however_long_ago_it_was() {
     const LATER: u64 = 260;
     let mut game = busy_game();

@@ -293,11 +293,6 @@ impl Ring {
         let entry = &mut self.entries[at];
         (entry.all, entry.own) = (whole.bytes(None), whole.bytes(before.as_deref()));
         entry.whole = Some(Rc::new(whole));
-        if let Some(window) = self.window
-            && entry.given.dt > 0.0
-        {
-            self.capacity = ((window.as_secs_f64() / f64::from(entry.given.dt)).ceil() as usize).max(2);
-        }
         (self.played, self.cost, self.is_touched) = (Duration::ZERO, took, false);
         self.forget_old();
     }
@@ -312,6 +307,12 @@ impl Ring {
         if self.end.take().is_some() {
             // The ticks before this one may have been compared with that, and nobody has compared those that come now.
             self.uncheck_last();
+        }
+        // How long a tick is comes with the first one, and the next whole state may be a second away.
+        if let Some(window) = self.window
+            && entry.given.dt > 0.0
+        {
+            self.capacity = ((window.as_secs_f64() / f64::from(entry.given.dt)).ceil() as usize).max(2);
         }
         self.entries.push_back(entry);
     }
