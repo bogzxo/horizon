@@ -1,35 +1,43 @@
 use super::*;
 
 fn example(trees: u64, side: i32) -> Streaming3D {
-    population(trees,side,0)
+    population(trees, side, 0)
 }
 
-fn population(trees:u64, side:i32, bushes:u64) -> Streaming3D {
+fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
     Biome {
-        names: vec!["terrain".into(),"tree".into(),"stand".into(),"canopy".into()],
-        seed: 73, side, trees,
-        groups: vec![PlantGroup { template: 2, members: (0..10).map(|i| Member {
-            template:1, offset:[i as f32-4.5,0.0,0.5], yaw:0.4, scale:1.0 }).collect() }],
-        patches: vec![Patch {template:3, density:0.5, mix:0.5,level:0}],
-        terrain:0,shrub:(bushes>0).then_some(3),bushes,
-    }.streaming().unwrap()
+        names: vec!["terrain".into(), "tree".into(), "stand".into(), "canopy".into()],
+        seed: 73,
+        side,
+        trees,
+        groups: vec![PlantGroup {
+            template: 2,
+            members: (0..10).map(|i| Member { template: 1, offset: [i as f32 - 4.5, 0.0, 0.5], yaw: 0.4, scale: 1.0 }).collect(),
+        }],
+        patches: vec![Patch { template: 3, density: 0.5, mix: 0.5, level: 0 }],
+        terrain: 0,
+        shrub: (bushes > 0).then_some(3),
+        bushes,
+    }
+    .streaming()
+    .unwrap()
 }
 
 #[test]
 fn a_reloaded_cell_has_the_same_plants_and_ground() {
     let config = example(100_000, 12);
-    let key = Node { x:-1,z:0,level:0 };
-    let first = config.source.load(key,Detail::Trees);
-    let groups = config.source.load(key,Detail::Groups);
+    let key = Node { x: -1, z: 0, level: 0 };
+    let first = config.source.load(key, Detail::Trees);
+    let groups = config.source.load(key, Detail::Groups);
     assert_eq!(first.plants.len() as u64, first.trees);
-    assert_eq!(first.plants.len(),groups.plants.len()*10);
-    assert_eq!(first.terrain,groups.terrain);
+    assert_eq!(first.plants.len(), groups.plants.len() * 10);
+    assert_eq!(first.terrain, groups.terrain);
     drop(groups);
-    assert_eq!(first, config.source.load(key,Detail::Trees));
+    assert_eq!(first, config.source.load(key, Detail::Trees));
     for tree in first.plants {
         let p = tree.transform.translation;
-        let (height,_) = plants::ground(Vec2::new(p.x,p.z),73);
-        assert!((height-p.y).abs() < 0.0001);
+        let (height, _) = plants::ground(Vec2::new(p.x, p.z), 73);
+        assert!((height - p.y).abs() < 0.0001);
     }
 }
 
@@ -40,45 +48,60 @@ fn every_placement_is_counted_once() {
     let mut members = 0;
     for z in -12..12 {
         for x in -12..12 {
-            let key = Node { x,z,level:0 };
-            let distant = config.source.load(key,Detail::Canopy);
-            let detailed = config.source.load(key,Detail::Trees);
+            let key = Node { x, z, level: 0 };
+            let distant = config.source.load(key, Detail::Canopy);
+            let detailed = config.source.load(key, Detail::Trees);
             let shrubs = detailed.plants.iter().filter(|p| p.template == 3).count() as u64;
-            assert_eq!(shrubs,distant.bushes);
+            assert_eq!(shrubs, distant.bushes);
             assert_eq!(distant.trees + distant.bushes, detailed.plants.len() as u64);
             members += detailed.plants.len() as u64 - shrubs;
             bushes += shrubs;
         }
     }
-    assert_eq!(members,config.source.count());
-    assert_eq!(bushes,config.source.bushes());
+    assert_eq!(members, config.source.count());
+    assert_eq!(bushes, config.source.bushes());
 }
 
 fn apply(config: &Streaming3D, cut: &mut Cut, eye: Vec2, ahead: Vec2) {
-    let plans = plan(&config.source.roots(),View { eye, ahead },cut);
+    let plans = plan(&config.source.roots(), View { eye, ahead }, cut);
     for p in plans {
-        for k in p.remove { assert!(cut.remove(&k).is_some()); }
-        for (k,v) in p.add { assert!(cut.insert(k,v).is_none()); }
+        for k in p.remove {
+            assert!(cut.remove(&k).is_some());
+        }
+        for (k, v) in p.add {
+            assert!(cut.insert(k, v).is_none());
+        }
     }
-    let base = (eye/CELL).floor().as_ivec2();
-    for x in base.x-5..=base.x+5 { for z in base.y-5..=base.y+5 {
-        let node = Node{x,z,level:0};
-        if node.distance(eye) <= 64.0 { assert_eq!(cut.get(&node),Some(&Detail::Trees)); }
-        if node.distance(eye) <= 512.0 { assert!(matches!(cut.get(&node),Some(Detail::Trees|Detail::Groups))); }
-    }}
+    let base = (eye / CELL).floor().as_ivec2();
+    for x in base.x - 5..=base.x + 5 {
+        for z in base.y - 5..=base.y + 5 {
+            let node = Node { x, z, level: 0 };
+            if node.distance(eye) <= 64.0 {
+                assert_eq!(cut.get(&node), Some(&Detail::Trees));
+            }
+            if node.distance(eye) <= 512.0 {
+                assert!(matches!(cut.get(&node), Some(Detail::Trees | Detail::Groups)));
+            }
+        }
+    }
 }
 
 #[test]
 fn a_hundred_crossings_reuse_the_same_storage() {
-    let config = example(10_000_000,112);
+    let config = example(10_000_000, 112);
     let mut cut = Cut::new();
     let mut capacity = 0;
     let mut count = 0;
     for i in 0..=100 {
-        let eye = Vec2::new(if i%2==0 { -45.0 } else { 45.0 },0.0);
-        apply(&config,&mut cut,eye,eye);
-        if i==4 { capacity = cut.capacity(); count = cut.len(); }
-        if i > 4 && i%2==0 { assert_eq!(cut.len(),count); }
+        let eye = Vec2::new(if i % 2 == 0 { -45.0 } else { 45.0 }, 0.0);
+        apply(&config, &mut cut, eye, eye);
+        if i == 4 {
+            capacity = cut.capacity();
+            count = cut.len();
+        }
+        if i > 4 && i % 2 == 0 {
+            assert_eq!(cut.len(), count);
+        }
     }
     // Hash tables can accumulate tombstones. No second allocation may be required.
     assert!(cut.capacity() <= capacity.next_power_of_two());
@@ -86,13 +109,13 @@ fn a_hundred_crossings_reuse_the_same_storage() {
 
 #[test]
 fn turning_in_flight_and_teleporting_preserves_population() {
-    let config = population(100_000_000,352,1_000_000);
+    let config = population(100_000_000, 352, 1_000_000);
     let mut cut = Cut::new();
-    for x in [0.0,4.17,8.34,4.17,-10_000.0,20_000.0] {
-        let eye = Vec2::new(x,300.0);
-        apply(&config,&mut cut,eye,eye + Vec2::X*100.0);
-        let sum = cut.keys().map(|k| config.source.load(*k,Detail::Canopy).trees).sum::<u64>();
-        assert_eq!(sum,100_000_000);
-        assert_eq!(cut.keys().map(|k| config.source.load(*k,Detail::Canopy).bushes).sum::<u64>(),1_000_000);
+    for x in [0.0, 4.17, 8.34, 4.17, -10_000.0, 20_000.0] {
+        let eye = Vec2::new(x, 300.0);
+        apply(&config, &mut cut, eye, eye + Vec2::X * 100.0);
+        let sum = cut.keys().map(|k| config.source.load(*k, Detail::Canopy).trees).sum::<u64>();
+        assert_eq!(sum, 100_000_000);
+        assert_eq!(cut.keys().map(|k| config.source.load(*k, Detail::Canopy).bushes).sum::<u64>(), 1_000_000);
     }
 }
