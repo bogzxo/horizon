@@ -600,6 +600,15 @@ impl LineList {
         self.top(self.many.min(most))
     }
 
+    /// How much of this room it takes so that no line is cut by an edge below it, while there are more lines than fit.
+    pub(crate) fn ends_whole(&self, room: f32) -> f32 {
+        if self.whole() <= room || self.tops.is_some() || self.below.is_some() {
+            return room;
+        }
+        let lines = ((room - space::INNER) / self.high).floor();
+        if lines < 1.0 { room } else { lines * self.high }
+    }
+
     /// How many lines there are.
     pub const fn count(&self) -> usize {
         self.many

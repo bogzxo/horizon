@@ -174,33 +174,50 @@ fn rounded(raw: f64) -> f64 {
     (raw * 1e4).round() / 1e4
 }
 
-/// The numbers in a text with no more digits than somebody takes in at a glance, `0.0167` in place of `0.016666668`. A number with
-/// up to three places stays as it is, and so does a text in quotes.
+/// The numbers in a text with no more digits than somebody takes in at a glance, `3.9973` in place of `3.9972668`. A number with
+/// up to three places stays as it is, and so does a text in quotes. Rounding never makes one number look like another: `3.99999`
+/// is `≈ 4.00`, as `4` would be a different value.
 pub fn at_a_glance(text: &str) -> Cow<'_, str> {
     static LONG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b\d+\.\d{4,}\b").expect("a number with many places"));
+        LazyLock::new(|| Regex::new(r"-?\b\d+\.\d{4,}\b").expect("a number with many places"));
     if text.contains('"') {
         return Cow::Borrowed(text);
     }
     LONG.replace_all(text, |found: &Captures<'_>| {
         let written = &found[0];
+        let before = found.get(0).map_or("", |number| &text[..number.start()]);
         // What comes behind another point is part of a version or an address.
-        let is_part = found
-            .get(0)
-            .is_some_and(|number| text[..number.start()].ends_with('.'));
+        let is_part = before.ends_with('.');
+        // In `2-3.14159` something is taken away, and in `-3.14159` the number is a negative one.
+        let takes_away = written.starts_with('-') && before.ends_with(|c: char| c.is_alphanumeric() || c == ')');
+        let (minus, written) = written.split_at(usize::from(takes_away));
         match written.parse::<f64>() {
-            Ok(number) if !is_part => {
-                let places = if number >= 1.0 || number == 0.0 {
-                    2
-                } else {
-                    (2.0 - number.log10().floor()) as usize
-                };
-                let short = format!("{number:.places$}");
-                short.trim_end_matches('0').trim_end_matches('.').to_owned()
-            }
-            _ => written.to_owned(),
+            Ok(number) if !is_part => format!("{minus}{}", in_short(number)),
+            _ => format!("{minus}{written}"),
         }
     })
+}
+
+/// A number with four or five digits that count.
+fn in_short(number: f64) -> String {
+    let size = number.abs();
+    let places = match size {
+        0.0 => 0,
+        _ if size < 1.0 => (3.0 - size.log10().floor()) as usize,
+        _ => (4.0 - size.log10().floor()).max(2.0) as usize,
+    };
+    let short = format!("{number:.places$}");
+    let bare = if places > 0 { short.trim_end_matches('0').trim_end_matches('.') } else { &short };
+    if bare.parse() == Ok(number) {
+        return bare.to_owned();
+    }
+    if bare.len() == short.len() {
+        // Its last digit counts, so it reads as what it is, a number that goes on.
+        return short;
+    }
+    let (_, kept) = bare.split_once('.').unwrap_or((bare, ""));
+    let kept = kept.len().max(2);
+    format!("\u{2248} {number:.kept$}")
 }
 
 #[cfg(test)]
@@ -249,10 +266,19 @@ mod tests {
     #[test]
     fn a_value_is_short_enough_for_a_glance() {
         for (value, shown) in [
-            ("0.016666668", "0.0167"),
-            ("vec3(7.2663612, 0, -5.3000002)", "vec3(7.27, 0, -5.3)"),
-            ("0.99999", "1"),
+            ("3.9972668", "3.9973"),
+            ("0.016666668", "0.01667"),
+            ("-0.16366", "-0.1637"),
+            ("12345.678912", "12345.68"),
+            ("Ball { height: 3.9972668, speed: -9.99999 }", "Ball { height: 3.9973, speed: \u{2248} -10.00 }"),
+            ("vec3(7.2663612, 0, -5.3000002)", "vec3(7.2664, 0, \u{2248} -5.30)"),
+            ("0.99999", "\u{2248} 1.00"),
+            ("3.99999", "\u{2248} 4.00"),
+            ("0.10000001", "\u{2248} 0.10"),
+            ("1.2340001", "\u{2248} 1.234"),
+            ("2-3.14159", "2-3.1416"),
             ("0.00000", "0"),
+            ("1.50000", "1.5"),
             ("2.125", "2.125"),
             ("1.2.34567", "1.2.34567"),
             ("1.23456e-7", "1.23456e-7"),

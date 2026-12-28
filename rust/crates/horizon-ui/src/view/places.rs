@@ -290,7 +290,7 @@ fn foot(last: Option<&Kind>) -> f32 {
 }
 
 /// The places of all parts.
-fn places(parts: &[Part], bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
+fn places(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
     let gaps: Vec<f32> = (0..parts.len())
         .map(|at| {
             gap(
@@ -319,12 +319,18 @@ fn places(parts: &[Part], bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
         .map(|part| high(part, for_notice))
         .sum();
     let share = ((left - notices) / takers.max(1) as f32).max(0.0);
+    let is_last = |part: &Part| parts.last().is_some_and(|last| std::ptr::eq(last, part));
     let mut y = bounds.y;
     parts
         .iter()
         .zip(gaps)
         .map(|(part, gap)| {
-            let rest = if is_notice(&part) { for_notice } else { share };
+            let rest = match part.hosted.first() {
+                _ if is_notice(&part) => for_notice,
+                // A card over the rest has an edge of its own there.
+                Some(Hosted::List(list)) if ground == Ground::Popup && is_last(part) => list.ends_whole(share),
+                _ => share,
+            };
             let place = place(part, bounds, y + gap, rest, keyboard);
             y = place.whole.bottom();
             place
@@ -349,7 +355,7 @@ impl<M: ViewModel> View<M> {
         {
             return Rc::clone(places);
         }
-        let places = Rc::new(places(&self.parts, bounds, self.spot()));
+        let places = Rc::new(places(&self.parts, self.ground, bounds, self.spot()));
         *laid = Some((bounds, Rc::clone(&places)));
         places
     }
@@ -357,7 +363,7 @@ impl<M: ViewModel> View<M> {
     /// How high it has to be for all of its parts at this width, with at most so many lines of a list. For who gives it a place
     /// over something else.
     pub fn height_with(&self, wide: f32, most: usize) -> f32 {
-        let places = places(&self.parts, Rect::new(0.0, 0.0, wide, 0.0), self.spot());
+        let places = places(&self.parts, self.ground, Rect::new(0.0, 0.0, wide, 0.0), self.spot());
         let lists = self.parts.iter().flat_map(|part| &part.hosted);
         let lines = lists.map(|hosted| match hosted {
             Hosted::List(list) => list.height_with(most),
