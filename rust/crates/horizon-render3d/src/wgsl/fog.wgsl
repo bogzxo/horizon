@@ -24,6 +24,7 @@ struct FogView {                      // 112 bytes, uniform
 @group(2) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
+const TRIAL_SUN_SHAFTS = 1.0;
 const FOG_LONGEST = 32000.0;
 /// How far up the sky the fog of the horizon runs out, as a sine. The fog near the ground is a thin layer. Along the horizon it is
 /// closed even where little of it lies, and one degree higher hardly any is left, which was a hard edge right across the sky.
@@ -38,14 +39,17 @@ const KEPT = 20.0;
 const SPARE = 2.0;
 
 /// The share of light that turns by an angle, a steradian (Henyey and Greenstein 1941).
-fn fog_turned(cosine: f32) -> f32 {
-    let g = clamp(environment.fog_anisotropy, -0.95, 0.95);
+fn fog_lobe(cosine: f32, g: f32) -> f32 {
     let d = max(1.0 + g * g - 2.0 * g * cosine, 1.0e-4);
     return (1.0 - g * g) / (12.566371 * d * sqrt(d));
 }
 
+fn fog_turned(cosine: f32) -> f32 {
+    return fog_lobe(cosine, clamp(environment.fog_anisotropy, -0.95, 0.95));
+}
+
 /// The light that full fog at a point would send to the camera.
-fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
+fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32) -> vec3<f32> {
     let along = p / max(length(p), 1.0e-4);
     let onward = select(-along, -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z), (view.flags & VIEW_ORTHO) != 0u);
     // From everywhere: the mean light a surface would get, over pi.
@@ -68,23 +72,41 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         // Pages are only drawn for the surfaces that are seen, at levels that fit their distance. Those are the level for this
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
-        var lit = 1.0;
-        if (environment.flags & SUN_SHADOWS) != 0u {
-            lit = distant_sun(select(0.0, 1.0, sun_lit(p, up)), p, view.camera_pos, 1.0, up.y);
-        }
         let toward = dot(environment.sun_direction, onward);
-        if (view.flags & VIEW_STREAMED_AIR) != 0u {
+        let terrain = (view.flags & VIEW_STREAMED_AIR) != 0u;
+        let far = select(0.0, smoothstep(65.0, 160.0, length(p)), terrain);
+        var lit = 1.0;
+        if (environment.flags & SUN_SHADOWS) != 0u && far < 1.0 {
+            var open = select(0.0, 1.0, sun_lit(p, up));
+            if TRIAL_SUN_SHAFTS != 0.0 && terrain && (view.flags & VIEW_FINE_AIR) != 0u && toward > 0.6 {
+                // Sample opposite halves of a froxel under a backlit
+                // crown. The same jitter crosses a gap from either side.
+                let paired = select(0.0, 1.0, sun_lit(opposite, up));
+                open = mix(open, paired, 0.5 * smoothstep(0.6, 0.85, toward));
+            }
+            lit = distant_sun(open, p, view.camera_pos, 1.0, up.y);
+        }
+        if terrain {
             // A crown shades the air beneath it as well as the ground.
             // The last slices stand for the kilometres beyond the volume.
             // There use the weather's mean sunlight, otherwise a nearby
             // tree could cast a shaft all the way to the horizon.
-            let far = smoothstep(65.0, 160.0, length(p));
             sum *= mix(0.10, 1.0, max(far, lit));
             var direct = 0.0;
-            if lit > 0.0 { direct = lit * sun_past_clouds(p, up); }
+            if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
             let forward = smoothstep(0.2, 1.0, toward);
             let tint = mix(vec3<f32>(0.82, 0.91, 1.0), vec3<f32>(1.14, 1.06, 0.96), forward);
-            sum += mix(direct, 1.0, far) * sky_light.sun * fog_turned(toward) * tint;
+            let broad = fog_turned(toward);
+            var phase = broad;
+            if TRIAL_SUN_SHAFTS != 0.0 && far < 1.0 && direct > 0.0 {
+                // Give some of the light a narrower scattering angle in
+                // damp, low air. The two lobes each integrate to one.
+                // Never extend the narrow lobe into the distant average.
+                let damp = mix(0.15, 0.27, clamp(view.weather.wetness, 0.0, 1.0));
+                let share = damp * smoothstep(0.0, 0.45, environment.fog_anisotropy);
+                phase = mix(phase, fog_lobe(toward, 0.87), share);
+            }
+            sum += mix(direct * phase, broad, far) * sky_light.sun * tint;
         } else if lit > 0.0 {
             sum += lit * sky_light.sun * fog_turned(toward) * sun_past_clouds(p, up);
         }
@@ -153,9 +175,19 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     // The first look into a froxel that comes into view goes to its middle, which is the least wrong for all of it.
-    let p = fog_point(middle + select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size);
+    let offset = select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size;
+    let p = fog_point(middle + offset);
+    var opposite = p;
+    if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u { opposite = fog_point(middle - offset); }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
-    var light = min(fog_light(p, max(wide, 0.05)), vec3<f32>(FOG_BRIGHTEST));
+    var light = min(fog_light(p, opposite, max(wide, 0.05)), vec3<f32>(FOG_BRIGHTEST));
+    if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_STREAMED_AIR) != 0u && fresh < 1.0 {
+        // Reprojection drags a shaft across a newly occluded branch at
+        // speed. Give the current observation more weight as the camera
+        // crosses a larger fraction of a slice, retaining the static mean.
+        let crossed = length(fog.moved) / max(2.0 * wide, 0.1);
+        fresh = max(fresh, 0.35 * smoothstep(0.10, 1.0, crossed));
+    }
     if fresh < 1.0 { light = mix(known, light, fresh); }
     let share = select(1.0, min(1.0 / (fresh * KEPT), 1.0), skips);
     textureStore(fog_out, id, vec4<f32>(light * share, share));
