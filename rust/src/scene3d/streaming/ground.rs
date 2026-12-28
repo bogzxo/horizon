@@ -1,4 +1,6 @@
 //! Seeded relief and vegetation in world coordinates. Changing the extent only adds cells.
+mod mesh;
+
 use super::plants::noise;
 use glam::Vec2;
 
