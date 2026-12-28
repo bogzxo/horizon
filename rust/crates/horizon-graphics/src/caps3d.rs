@@ -115,9 +115,19 @@ impl Caps3D {
     /// BC5 without an error and reads every one of them as black. Without blocks a page unpacks them itself. Mesa's Vulkan
     /// driver for the CPU, 25.2.8 as in Ubuntu 24.04, draws a scene with mesh shaders without its ground. Without them the
     /// vertex shader reads the clusters, and the ground is there.
-    pub fn that_work_on(mut self, backend: wgpu::Backend, kind: wgpu::DeviceType) -> Self {
+    ///
+    /// On Metal mesh shaders and 64-bit atomics are off until the renderer of today has run with them on a Mac.
+    /// `HORIZON_METAL_MESH=1` turns them on.
+    pub fn that_work_on(self, backend: wgpu::Backend, kind: wgpu::DeviceType) -> Self {
+        self.that_work_with(backend, kind, std::env::var("HORIZON_METAL_MESH").is_ok_and(|on| on == "1"))
+    }
+
+    fn that_work_with(mut self, backend: wgpu::Backend, kind: wgpu::DeviceType, metal_mesh: bool) -> Self {
         self.bc &= backend != wgpu::Backend::BrowserWebGpu || kind != wgpu::DeviceType::Cpu;
         self.mesh_shaders &= backend != wgpu::Backend::Vulkan || kind != wgpu::DeviceType::Cpu;
+        if backend == wgpu::Backend::Metal && !metal_mesh {
+            (self.mesh_shaders, self.int64_buffer, self.int64_texture) = (false, false, false);
+        }
         self
     }
 
@@ -231,6 +241,20 @@ mod tests {
         assert!(!bc(Backend::BrowserWebGpu, DeviceType::Cpu));
         assert!(bc(Backend::BrowserWebGpu, DeviceType::Other));
         assert!(bc(Backend::Dx12, DeviceType::Cpu) && bc(Backend::Vulkan, DeviceType::DiscreteGpu));
+    }
+
+    /// Vertex pulling with 64-bit atomics would be a third way to draw on a Mac, so both go together.
+    #[test]
+    fn metal_has_mesh_shaders_and_64_bits_only_when_asked() {
+        use wgpu::{Backend, DeviceType};
+        let on = |backend, asked| Caps3D::ALL.that_work_with(backend, DeviceType::IntegratedGpu, asked);
+        let plain = Caps3D { mesh_shaders: false, int64_buffer: false, int64_texture: false, ..Caps3D::ALL };
+        assert_eq!(on(Backend::Metal, false), plain);
+        assert_eq!(plain.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
+        assert_eq!(on(Backend::Metal, true), Caps3D::ALL);
+        for backend in [Backend::Dx12, Backend::Vulkan] {
+            assert_eq!([on(backend, false), on(backend, true)], [Caps3D::ALL; 2]);
+        }
     }
 
     #[test]

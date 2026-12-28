@@ -559,7 +559,10 @@ fn cs_grass_blades(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if seen && first != NONE { kept_out[first + countOneBits(all & ((1u << index) - 1u))] = packed(it); }
 }
 
-const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
+/// The corner of a blade that isn't there. No constant, because Metal's compiler refuses one that is a struct.
+fn nowhere() -> Blade {
+    return Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
+}
 /// Of a blade: how many times it bends, and how many corners it has.
 fn bends_of() -> u32 { return select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u); }
 
@@ -571,7 +574,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let is_left = field.made.w > 0.0;
     let at = select(field.rooms[DETAIL] + instance, field.rooms[DETAIL + 1u] - 1u - instance, is_left);
     var it = blade_of(bundles[at], vertex / corners);
-    if it.kind == GONE { return NOWHERE; }
+    if it.kind == GONE { return nowhere(); }
     // A bundle may find room in one frame and none in the next, and nobody may see that.
     if is_left { it = unpacked(packed(it)); }
     return corner_of(it, vertex % corners);
@@ -582,7 +585,7 @@ fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
     let corners = bends_of() * 2u + 3u;
     let found = bundles[field.rooms[DETAIL] + instance];
     let number = vertex / corners;
-    if number >= found.y { return NOWHERE; }
+    if number >= found.y { return nowhere(); }
     return corner_of(unpacked(kept_blades[found.x + number]), vertex % corners);
 }
 

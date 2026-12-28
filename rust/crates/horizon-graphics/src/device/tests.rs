@@ -926,6 +926,14 @@ mod device_3d {
         );
     }
 
+    /// They are off on Metal, see `Caps3D::that_work_on`.
+    fn needs_mesh_shaders() {
+        needs_opt_in();
+        if cfg!(target_os = "macos") {
+            assert_eq!(std::env::var("HORIZON_METAL_MESH").as_deref(), Ok("1"), "set HORIZON_METAL_MESH=1");
+        }
+    }
+
     /// Runs the named test again in a process of its own and says whether this is that process.
     /// Which libraries a process has loaded can only be told apart that way, and once DXC is loaded,
     /// Windows hands it to everyone who asks for it by name.
@@ -1185,7 +1193,7 @@ mod device_3d {
     #[test]
     #[ignore = "requires a Metal adapter with mesh shaders"]
     fn mesh_and_int64_are_on_with_metal() {
-        needs_opt_in();
+        needs_mesh_shaders();
         pollster::block_on(is_tier_1(&second(), wgpu::Backend::Metal));
     }
 
@@ -1320,7 +1328,7 @@ mod device_3d {
     #[test]
     #[ignore = "requires a Vulkan adapter with mesh shaders"]
     fn a_refused_device_is_asked_for_again_without_extras() {
-        needs_opt_in();
+        needs_mesh_shaders();
         pollster::block_on(async {
             let refuse = wgpu::ExperimentalFeatures::disabled;
             let (gpu, caps) =
