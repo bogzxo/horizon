@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::Font;
+use horizon_graphics::{Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_syntax::SyntaxSpan;
 
@@ -47,6 +47,8 @@ const LABELS_LEAVE: f32 = 72.0;
 const SECOND: f32 = 20.0;
 /// The least room of the numbers of lines, so that the text doesn't move from one file to the next.
 const NUMBERS: f32 = 28.0;
+/// How much of the width the steps to the right of a deep line take at most, so that its name keeps some room.
+const DEEPEST: f32 = 0.32;
 /// How soon a second press on a line has to follow the first, in seconds.
 const TWICE: f64 = 0.5;
 
@@ -119,6 +121,10 @@ impl LineValue {
 pub struct LineTool {
     pub icon: Icon,
     pub tip: String,
+    /// It also says how the line is, such as a lock, and stays without the pointer.
+    pub is_on: bool,
+    /// Fainter than the others, for what would be so after a press.
+    pub is_faint: bool,
 }
 
 impl LineTool {
@@ -126,7 +132,21 @@ impl LineTool {
         Self {
             icon,
             tip: tip.into(),
+            is_on: false,
+            is_faint: false,
         }
+    }
+
+    #[must_use]
+    pub const fn on(mut self, is_on: bool) -> Self {
+        self.is_on = is_on;
+        self
+    }
+
+    #[must_use]
+    pub const fn faint(mut self, is_faint: bool) -> Self {
+        self.is_faint = is_faint;
+        self
     }
 }
 
@@ -213,6 +233,8 @@ fn before_kind(name: &str) -> usize {
 #[derive(Clone, Debug, Default)]
 pub struct ListLine {
     pub sign: Option<LineSign>,
+    /// A small image in place of the icon, such as the texture of a sprite.
+    pub picture: Option<Image>,
     /// Short names on a ground of their own before the name, such as the branches that are at a commit. The last ones are left
     /// out where the name would get no room.
     pub labels: Vec<(String, Ink)>,
@@ -625,7 +647,8 @@ impl LineList {
     fn from(&self, line: &ListLine, place: Rect) -> f32 {
         let number = line.number.map_or(0.0, |number| number.room() + space::GAP);
         let graph = line.graph.as_ref().map_or(0.0, |graph| graph.width());
-        place.x + space::INNER + line.inset + graph + line.depth as f32 * self.step + number
+        let steps = (line.depth as f32 * self.step).min(place.width * DEEPEST);
+        place.x + space::INNER + line.inset + graph + steps + number
     }
 
     /// Whether a press at `x` is on what opens a line, or on its point.
@@ -683,6 +706,15 @@ impl LineList {
     /// How high it is with all of its lines, or with so many of them.
     pub fn height_with(&self, most: usize) -> f32 {
         self.top(self.many.min(most))
+    }
+
+    /// How much of this room it takes so that no line is cut by an edge below it, while there are more lines than fit.
+    pub(crate) fn ends_whole(&self, room: f32) -> f32 {
+        if self.whole() <= room || self.tops.is_some() || self.below.is_some() {
+            return room;
+        }
+        let lines = ((room - space::INNER) / self.high).floor();
+        if lines < 1.0 { room } else { lines * self.high }
     }
 
     /// How many lines there are.
@@ -978,7 +1010,8 @@ impl LineList {
     /// Where the name of a line begins if it has no labels.
     fn name_at(&self, line: &ListLine, place: Rect) -> f32 {
         let arrow = if line.has_room() { icon::ARROW + space::NEAR } else { 0.0 };
-        self.from(line, place) + arrow + line.sign.map_or(0.0, LineSign::room)
+        let sign = if line.picture.is_some() { icon::USUAL + space::INNER } else { line.sign.map_or(0.0, LineSign::room) };
+        self.from(line, place) + arrow + sign
     }
 
     /// Where the second row of a line is.
@@ -993,11 +1026,9 @@ impl LineList {
         let line = self.line(at);
         let x = self.name_at(&line, place);
         let mut end = place.right() - space::INNER;
-        if is_lit && !line.tools.is_empty() {
-            end = self
-                .tools(place, at)
-                .next()
-                .map_or(end, |first| first.x - space::TIGHT);
+        let mut tools = line.tools.iter().zip(self.tools(place, at));
+        if let Some((_, first)) = tools.find(|(tool, _)| is_lit || tool.is_on) {
+            end = first.x - space::TIGHT;
         } else if is_lit && let Some(offer) = self.offer(place) {
             end = offer.x - space::INNER;
         }
@@ -1162,7 +1193,11 @@ impl Widget for LineList {
         let lines = seen.iter().map(|(at, place, line)| {
             let (at, place) = (*at, *place);
             let tools = self.tools(place, at).zip(&line.tools);
-            let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
+            let tools = tools.map(|(place, tool)| {
+                let mut node = AccessNode::new(Role::Button, &*tool.tip, place);
+                node.is_checked = tool.is_on.then_some(true);
+                node
+            });
             line.access_node(place, is_tree)
                 .selected(if self.is_several {
                     line.is_selected

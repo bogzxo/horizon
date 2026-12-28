@@ -18,6 +18,9 @@ const LANDS_ALL: f32 = 0.05;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
     Line(usize),
+    /// Between two lines, above or below this one and as deep as it.
+    Before(usize),
+    After(usize),
     /// In what all of the list is about, such as a folder that has no line of its own.
     All,
 }
@@ -53,6 +56,23 @@ impl LineList {
         self.at(bounds, point).filter(|_| is_free)
     }
 
+    /// How far down in a line a point is, from 0 at its upper edge to 1 at its lower one.
+    pub(crate) fn share_of(&self, bounds: Rect, at: usize, point: Vec2) -> f32 {
+        let place = self.place(bounds, at);
+        ((point.y - place.y) / place.height.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// The line between two lines where something would land.
+    fn between(&self, bounds: Rect, at: usize, is_below: bool) -> Rect {
+        let place = self.place(bounds, at);
+        let y = if is_below { place.bottom() } else { place.y };
+        let x = self.from(&self.line(at), place);
+        // Above the first line and below the last one that is seen it is still whole.
+        let lowest = (bounds.bottom() - line::MARK).max(bounds.y);
+        let y = (y - line::MARK * 0.5).clamp(bounds.y, lowest);
+        Rect::new(x, y, (place.right() - x).max(0.0), line::MARK)
+    }
+
     /// Lets so many lines go past when something is held at the upper or the lower edge. True when there were some.
     pub(crate) fn scroll_at_edge(&mut self, bounds: Rect, point: Vec2, lines: f32) -> bool {
         self.fit(bounds);
@@ -80,27 +100,30 @@ impl LineList {
         let carried = self.carried.as_ref();
         let lands = carried.map_or(self.landing, |carried| carried.lands);
         ctx.canvas.clipped(bounds, |canvas| {
-            if let Some(lands) = lands {
-                let (area, strength) = match lands {
-                    Landing::Line(at) => (self.place(bounds, at), LANDS),
-                    Landing::All => {
-                        let wide = (bounds.width - space::NEAR * 2.0).max(0.0);
-                        let x = bounds.x + space::NEAR;
-                        (Rect::new(x, bounds.y, wide, bounds.height), LANDS_ALL)
-                    }
-                };
+            let filled = match lands {
+                Some(Landing::Line(at)) => Some((self.place(bounds, at), LANDS)),
+                Some(Landing::All) => {
+                    let wide = (bounds.width - space::NEAR * 2.0).max(0.0);
+                    let x = bounds.x + space::NEAR;
+                    Some((Rect::new(x, bounds.y, wide, bounds.height), LANDS_ALL))
+                }
+                Some(Landing::Before(at)) => {
+                    canvas.fill_rect(self.between(bounds, at, false), t.ring());
+                    None
+                }
+                Some(Landing::After(at)) => {
+                    canvas.fill_rect(self.between(bounds, at, true), t.ring());
+                    None
+                }
+                None => None,
+            };
+            if let Some((area, strength)) = filled {
                 let radius = t.radius(corner::FIELD);
                 canvas.rounded_rect(area, radius, t.accent.with_alpha(strength));
                 canvas.stroke_rect(area, radius, line::THIN, t.ring());
             }
             if let Some(carried) = carried {
-                let font = Font::ui();
-                let wide = font.measure(&carried.says, text::NAME).x + space::NEAR * 2.0;
-                let x = (carried.at.x + space::EDGE).min(bounds.right() - wide);
-                let y = carried.at.y + space::GAP;
-                let chip = Rect::new(x.max(bounds.x), y, wide, self.high);
-                parts::plate(canvas, t, chip);
-                parts::word_in_middle(canvas, &font, chip, &carried.says, text::NAME, t.ink());
+                parts::held_words(canvas, t, bounds, carried.at, self.high, &carried.says);
             }
         });
     }
@@ -154,5 +177,18 @@ mod tests {
         assert!(!list.scroll_at_edge(BOUNDS, bottom, 1.0));
         assert!(list.scroll_at_edge(BOUNDS, top, 100.0));
         assert_eq!(list.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn between_two_lines_is_a_line_as_deep_as_the_one_it_is_beside() {
+        let mut list = list(3);
+        let deep = ListLine { depth: 2, ..ListLine::default() };
+        list.set_lines(vec![ListLine::default(), deep]);
+        let [first, second] = [0, 1].map(|at| list.place(BOUNDS, at));
+        assert_eq!(list.share_of(BOUNDS, 0, first.center()), 0.5);
+        assert_eq!(list.share_of(BOUNDS, 0, second.center()), 1.0);
+        let [above, below] = [false, true].map(|is_below| list.between(BOUNDS, 1, is_below));
+        assert_eq!((above.center().y, below.center().y), (second.y, second.bottom()));
+        assert!(above.x > list.between(BOUNDS, 0, true).x);
     }
 }

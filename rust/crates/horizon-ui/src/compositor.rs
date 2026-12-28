@@ -26,7 +26,6 @@ use retained::Retained;
 pub use retained::RetainedFrame;
 use std::collections::{HashMap, HashSet};
 use tooltip::Tooltips;
-pub(crate) use tooltip::even_lines;
 
 /// How a module with a design size is put on a screen that is another shape.
 pub use horizon_layout::Fit as UiFit;
@@ -722,7 +721,7 @@ impl UiCompositor {
             fling_friction: 4.0,
             middle_scroll_speed: 1.0,
             tooltips_enabled: true,
-            tooltip_delay: tooltip::DELAY,
+            tooltip_delay: crate::tip::DELAY,
             tooltip_grace: tooltip::GRACE,
             ui_scale: 1.0,
             screen: Rect::ZERO,

@@ -551,6 +551,15 @@ impl Canvas {
         self.state.clip
     }
 
+    /// Whether what another canvas drew looks the same when it is appended here: nothing is moved or turned, nothing is a
+    /// mask or casts a shadow, and it goes over what is there as usual.
+    pub fn takes_copies(&self) -> bool {
+        self.state.transform == Affine2::IDENTITY
+            && !self.state.mask.1
+            && self.state.blend == BlendMode::default()
+            && !self.caster
+    }
+
     /// Appends everything drawn into `other` after what this canvas holds, in order and
     /// as `other` drew it: its colours, clips, blend modes, images and transforms were
     /// applied when each shape was recorded, so the current transform, clip and blend
@@ -558,6 +567,8 @@ impl Canvas {
     /// and can be appended again, which is how a UI that did not change is shown without
     /// painting it again. Quad and mesh ranges are remapped, and neighbouring batches
     /// that draw alike are merged.
+    ///
+    /// See [`Self::takes_copies`] for whether that would look the same.
     pub fn append(&mut self, other: &Canvas) {
         if let Some(g) = &other.geometry {
             self.geometry.get_or_insert_with(Default::default).append(g);

@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
@@ -12,6 +12,7 @@ use crate::look::{
     Face, Icon, Joins, State, Variant, control, corner, height, line, parts, space, text,
 };
 use crate::theme::{Elevation, Theme, Tone};
+use crate::tip::{self, Said};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// How wide a switch with letters is.
@@ -44,10 +45,14 @@ pub struct Tool {
     pub id: String,
     pub text: String,
     pub icon: Option<Icon>,
+    /// A color before its text, for one that leads to a color.
+    pub swatch: Option<Color>,
     /// The keys that do the same, on the button itself.
     pub keys: String,
     /// What it does, for the tooltip.
     pub tip: String,
+    /// Why it can't be used now, for the tooltip of one that is off.
+    pub why: String,
     /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
     pub variant: Variant,
     /// What its icon says with its color, such as the red of one that ends something.
@@ -57,6 +62,8 @@ pub struct Tool {
     pub is_off: bool,
     /// It stands a little apart from the one before it.
     pub begins_group: bool,
+    /// It and those after it stand at the right end of the bar, where one row has room for all of them.
+    pub is_at_end: bool,
     /// It has an arrow, for one that opens a menu.
     pub opens: bool,
     /// It is one piece with the one before it, such as the arrow with the other ways to do the same.
@@ -74,13 +81,16 @@ impl Default for Tool {
             id: String::new(),
             text: String::new(),
             icon: None,
+            swatch: None,
             keys: String::new(),
             tip: String::new(),
+            why: String::new(),
             variant: Variant::Ghost,
             tone: Tone::Neutral,
             is_chosen: false,
             is_off: false,
             begins_group: false,
+            is_at_end: false,
             opens: false,
             is_joined: false,
             is_shy: false,
@@ -168,6 +178,12 @@ impl Tool {
     }
 
     #[must_use]
+    pub const fn with_swatch(mut self, color: Color) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    #[must_use]
     pub const fn among(mut self, words: &'static [&'static str]) -> Self {
         self.among = words;
         self
@@ -209,6 +225,21 @@ impl Tool {
         self
     }
 
+    /// Off with the reason for it, or on as long as there is none.
+    #[must_use]
+    pub fn off_because(mut self, why: impl Into<String>) -> Self {
+        self.why = why.into();
+        self.is_off = !self.why.is_empty();
+        self
+    }
+
+    /// Its tooltip, with the reason why it is off.
+    pub(crate) fn says(&self) -> String {
+        let why = if self.is_off { &*self.why } else { "" };
+        let name = if self.tip.is_empty() && !why.is_empty() { &self.text } else { &self.tip };
+        tip::with_why(name, why)
+    }
+
     /// Leaves its place empty until the pointer comes near.
     #[must_use]
     pub const fn shy(mut self) -> Self {
@@ -220,6 +251,13 @@ impl Tool {
     #[must_use]
     pub const fn apart(mut self) -> Self {
         self.begins_group = true;
+        self
+    }
+
+    /// Stands at the right end of the bar with those after it.
+    #[must_use]
+    pub const fn at_end(mut self) -> Self {
+        self.is_at_end = true;
         self
     }
 
@@ -235,14 +273,13 @@ impl Tool {
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
-        let (name, more) = if has_name {
-            (&self.text, &self.tip)
-        } else {
-            (&self.tip, &self.text)
-        };
+        let tip = Said::of(&self.tip);
+        let (name, more) = if has_name { (&*self.text, tip.name) } else { (tip.name, &*self.text) };
+        let why = if self.is_off { &*self.why } else { "" };
+        let more = [if name == more { "" } else { more }, &tip.rest(), why];
         let mut node = AccessNode::new(role, name, place)
-            .describing(if name == more { "" } else { more })
-            .with_keys(&self.keys)
+            .describing(more.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"))
+            .with_keys(if self.keys.is_empty() { tip.keys } else { &self.keys })
             .disabled(self.is_off);
         if role == Role::Switch {
             return node.checked(self.is_chosen);
@@ -253,7 +290,7 @@ impl Tool {
 
     pub(crate) fn face(&self) -> Face<'_> {
         let mut face = Face::text(&self.text).with_keys(&self.keys);
-        (face.icon, face.opens) = (self.icon, self.opens);
+        (face.icon, face.swatch, face.opens) = (self.icon, self.swatch, self.opens);
         face
     }
 
@@ -497,6 +534,15 @@ impl Toolbar {
             x += wide;
             widest = widest.max(x);
         }
+        // What is at the end goes there when all of them are in one row.
+        let end = self.tools.iter().position(|tool| tool.is_at_end);
+        if let Some(end) = end.filter(|_| y == room && width.is_finite()) {
+            let by = (width - room - widest).max(0.0);
+            for place in &mut places[end..] {
+                place.x += by;
+            }
+            widest += by;
+        }
         (places, Vec2::new(widest + room, y + height::BUTTON + room))
     }
 
@@ -667,7 +713,7 @@ impl Toolbar {
 impl Widget for Toolbar {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let bar = AccessNode::new(Role::Toolbar, "", bounds);
-        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), false)))
+        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), true)))
     }
 
     fn visual_outset(&self) -> f32 {
@@ -782,6 +828,6 @@ impl Widget for Toolbar {
     fn tooltip_at(&self, bounds: Rect, _point: Vec2) -> Option<String> {
         let _ = bounds;
         let tool = self.tools.get(self.under?)?;
-        (!tool.tip.is_empty()).then(|| tool.tip.clone())
+        Some(tool.says()).filter(|text| !text.is_empty())
     }
 }

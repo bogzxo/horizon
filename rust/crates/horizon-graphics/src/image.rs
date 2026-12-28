@@ -144,20 +144,20 @@ impl Image {
     ) -> Result<Self, ImageError> {
         let rgba = rgba.into();
         Self::validate(width, height, rgba.len())?;
-        Ok(Self(Arc::new(ImageData {
+        Ok(Self::of_colors(width, height, Arc::new(rgba), filter))
+    }
+
+    /// `rgba` has as many bytes as the size needs.
+    fn of_colors(width: u32, height: u32, rgba: Arc<Vec<u8>>, filter: Filter) -> Self {
+        Self(Arc::new(ImageData {
             specular: None,
             shine_only: false,
             pbr: None,
             width,
             height,
             filter,
-            pixels: RwLock::new(Pixels {
-                rgba: Arc::new(rgba),
-                revision: 1,
-                history: Vec::new(),
-                floor: 1,
-            }),
-        })))
+            pixels: RwLock::new(Pixels { rgba, revision: 1, history: Vec::new(), floor: 1 }),
+        }))
     }
     pub fn decode(bytes: &[u8], filter: Filter) -> Result<Self, ImageError> {
         if exr::has_magic(bytes) {
@@ -389,6 +389,39 @@ impl Image {
             .rgba
             .to_vec()
     }
+    /// Red, green, blue and alpha of the pixel in a column and a row, if the image has it.
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width() || y >= self.height() {
+            return None;
+        }
+        let pixels = self.0.pixels.read().unwrap_or_else(|e| e.into_inner());
+        let at = (y as usize * self.width() as usize + x as usize) * 4;
+        pixels.rgba.get(at..at + 4)?.try_into().ok()
+    }
+
+    /// The same colors with another filter. They share their pixels until one of them is updated.
+    #[must_use]
+    pub fn with_filter(&self, filter: Filter) -> Self {
+        let pixels = Arc::clone(&self.0.pixels.read().unwrap_or_else(|e| e.into_inner()).rgba);
+        Self::of_colors(self.width(), self.height(), pixels, filter)
+    }
+
+    /// The colors of the image turned by a quarter clockwise.
+    #[must_use]
+    pub fn quarter_turned(&self) -> Self {
+        let (width, height) = (self.width() as usize, self.height() as usize);
+        let from = Arc::clone(&self.0.pixels.read().unwrap_or_else(|e| e.into_inner()).rgba);
+        let mut turned = Vec::with_capacity(from.len());
+        // A row of the new image is a column of the old one, from the bottom up.
+        for x in 0..width {
+            for y in (0..height).rev() {
+                turned.extend_from_slice(&from[(y * width + x) * 4..][..4]);
+            }
+        }
+        Self::of_colors(self.height(), self.width(), Arc::new(turned), self.filter())
+    }
+
     /// Whether both are handles of the same pixels, and not only equal ones.
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -621,6 +654,30 @@ mod tests {
         assert_eq!(a.rgba(), [0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8]);
         assert!(a.update(u32::MAX, 0, 1, 1, &[0; 4]).is_err());
         assert!(Image::from_rgba(u32::MAX, u32::MAX, [0; 4], Filter::Linear).is_err());
+    }
+
+    #[test]
+    fn a_quarter_turn_puts_the_left_column_on_top() {
+        let of = |letters: &str, width: u32| {
+            let pixels: Vec<u8> = letters.bytes().flat_map(|letter| [letter, 0, 0, 255]).collect();
+            Image::from_rgba(width, letters.len() as u32 / width, pixels, Filter::Nearest).unwrap()
+        };
+        let image = of("abcdef", 3);
+        let turned = image.quarter_turned();
+        assert_eq!((turned.width(), turned.rgba()), (2, of("daebfc", 2).rgba()));
+        assert_eq!(turned.pixel(1, 0), Some([b'a', 0, 0, 255]));
+        assert_eq!((turned.pixel(2, 0), turned.pixel(0, 3)), (None, None));
+        let back = turned.quarter_turned().quarter_turned().quarter_turned();
+        assert_eq!((back.width(), back.rgba()), (3, image.rgba()));
+    }
+
+    #[test]
+    fn another_filter_keeps_the_pixels_of_its_own_time() {
+        let image = Image::from_rgba(1, 1, [1, 2, 3, 4], Filter::Linear).unwrap();
+        let sharp = image.with_filter(Filter::Nearest);
+        assert_eq!((sharp.filter(), sharp.rgba()), (Filter::Nearest, image.rgba()));
+        image.update(0, 0, 1, 1, &[9; 4]).unwrap();
+        assert_eq!((image.rgba()[0], sharp.rgba()[0]), (9, 1));
     }
 
     #[test]

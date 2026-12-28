@@ -18,6 +18,7 @@ pub use annotations::{AgentHint, JumpMarker};
 pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
 pub use heads::LineHead;
 pub use horizon_syntax::HidlSwatch;
+pub use swatches::SwatchPick;
 use pulse::MatchPulse;
 mod caret;
 mod clipboard;

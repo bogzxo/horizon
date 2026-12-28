@@ -219,6 +219,32 @@ fn a_line_has_icons_of_its_own() {
     assert_eq!(shown.press(Vec2::new(285.0, 38.0)), [Action::Selected(1)]);
 }
 
+/// Such as a lock, which can be seen on its line wherever the pointer is.
+#[test]
+fn an_icon_that_says_how_a_line_is_stays_without_the_pointer() {
+    let drawn = |is_locked: bool| {
+        let mut list = LineList::new("Nothing here");
+        list.set_lines(vec![ListLine {
+            name: "a name that is longer than the list is wide".into(),
+            tools: vec![
+                LineTool::new(Icon::EYE, "Hide"),
+                LineTool::new(Icon::LOCK, "Unlock").on(is_locked),
+            ],
+            ..ListLine::default()
+        }]);
+        let mut shown = Shown::new(list, 200.0, 60.0);
+        let list = shown.ui.get::<LineList>(shown.id).expect("the list");
+        let all = list.access_node(shown.room).expect("the list aloud");
+        let lock = &all.children[0].children[1];
+        assert_eq!(lock.is_checked, is_locked.then_some(true));
+        let mut canvas = Canvas::new();
+        shown.ui.draw(&mut canvas, 1.0);
+        canvas.len()
+    };
+    assert!(drawn(true) > 0 && drawn(false) > 0);
+    assert_ne!(drawn(true), drawn(false), "the lock is drawn as long as it is on");
+}
+
 /// Such as a breakpoint, which is switched off without going to its line.
 #[test]
 fn the_point_of_a_line_is_pressed_by_itself() {

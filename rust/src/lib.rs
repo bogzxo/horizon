@@ -121,6 +121,8 @@ pub mod rig3d;
 pub mod scene2d;
 #[cfg(feature = "nanite")]
 pub mod scene3d;
+#[cfg(feature = "nanite")]
+pub mod scene_view;
 pub mod secondary;
 pub mod sound;
 #[cfg(feature = "nanite")]

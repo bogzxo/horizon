@@ -11,6 +11,7 @@ use horizon_syntax::SyntaxKind;
 use crate::accessibility::{AccessNode, Role};
 use crate::look::{FAINT, Ink, control, corner, line, parts, space, text};
 use crate::theme::Tone;
+use crate::units::at_a_glance;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 pub use panel::{TimeAsk, TimeFace, TimeModel, TimePanel, TimePin};
 
@@ -365,19 +366,9 @@ impl TimeGraph {
     }
 }
 
-/// A number with as many places behind the point as are worth reading.
+/// A value as the line of code beside it says it.
 fn short(value: f32) -> String {
-    let places = match value.abs() {
-        size if size >= 100.0 => 0,
-        size if size >= 10.0 => 1,
-        _ => 2,
-    };
-    let said = format!("{value:.places$}");
-    if said.contains('.') {
-        said.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        said
-    }
+    at_a_glance(&value.to_string()).into_owned()
 }
 
 impl Widget for TimeGraph {
@@ -570,8 +561,8 @@ mod tests {
             [None, Some(0.0), Some(7.27), Some(0.0), None]
         );
         assert_eq!(
-            [7.27, 48.0, 1234.5, -0.5].map(short),
-            ["7.27", "48", "1234", "-0.5"]
+            [7.27, 48.0, 1234.5, -0.5, 0.1, 3.9972668].map(short),
+            ["7.27", "48", "1234.5", "-0.5", "0.1", "3.9973"]
         );
     }
 

@@ -7,7 +7,7 @@ use std::sync::{PoisonError, RwLock};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::draw_list::Draw2D;
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::{Canvas, Font, Image};
 use horizon_syntax::SyntaxSpan;
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
@@ -387,6 +387,8 @@ pub enum Joins {
 #[derive(Clone, Copy, Debug)]
 pub struct Face<'a> {
     pub icon: Option<Icon>,
+    /// A color in the place of an icon.
+    pub swatch: Option<Color>,
     pub text: &'a str,
     /// The keys that do the same.
     pub keys: &'a str,
@@ -413,6 +415,7 @@ impl<'a> Face<'a> {
     pub const fn text(text: &'a str) -> Self {
         Self {
             icon: None,
+            swatch: None,
             text,
             keys: "",
             opens: false,
@@ -495,6 +498,7 @@ impl<'a> Face<'a> {
             } else {
                 0.0
             },
+            if self.swatch.is_some() { control::SWATCH } else { 0.0 },
             font.measure(self.text, self.px).x,
             self.keys_width(font),
             if self.opens {
@@ -562,6 +566,12 @@ impl<'a> Face<'a> {
                 icon_ink,
             );
             x += side + near;
+        }
+        if let Some(color) = self.swatch {
+            let place = Rect::new(x, (row.center().y - control::SWATCH * 0.5).round(), control::SWATCH, control::SWATCH);
+            canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
+            canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
+            x += control::SWATCH + near;
         }
         let arrow = self.sized(icon::ARROW);
         let behind = self.keys_width(font) + if self.opens { arrow + near } else { 0.0 };
@@ -654,6 +664,45 @@ pub fn button_ground(canvas: &mut Canvas, t: &Theme, area: Rect, joins: Joins, f
         Joins::Right => [round, 0.0],
     };
     canvas.rounded_rect_corners(area, [left, right, right, left], fill);
+}
+
+/// The words of what is dragged, beside the pointer and inside of `room`.
+pub fn held_words(canvas: &mut Canvas, t: &Theme, room: Rect, at: Vec2, high: f32, says: &str) {
+    let font = Font::ui();
+    let wide = font.measure(says, text::NAME).x + space::NEAR * 2.0;
+    let x = (at.x + space::EDGE).min(room.right() - wide).max(room.x);
+    let chip = Rect::new(x, at.y + space::GAP, wide, high);
+    plate(canvas, t, chip);
+    word_in_middle(canvas, &font, chip, says, text::NAME, t.ink());
+}
+
+/// How much of the ink of a text the darker checks have.
+const CHECKS: f32 = 0.07;
+
+/// The checks behind an image that can be seen through, four across.
+pub fn see_through(canvas: &mut Canvas, t: &Theme, area: Rect) {
+    let dark = t.text.with_alpha(CHECKS);
+    canvas.fill_rect(area, t.field());
+    let side = area.width.max(area.height) / 4.0;
+    let (across, down) = ((area.width / side).ceil() as u32, (area.height / side).ceil() as u32);
+    for (x, y) in (0..down).flat_map(|y| (0..across).map(move |x| (x, y))) {
+        if (x + y) % 2 == 1 {
+            let corner = area.min() + Vec2::new(x as f32, y as f32) * side;
+            let size = Vec2::splat(side).min(area.max() - corner);
+            canvas.fill_rect(Rect::from_min_size(corner, size), dark);
+        }
+    }
+}
+
+/// An image as large as fits into `area`, in its middle. A small one is enlarged by whole numbers, so that its pixels stay even.
+pub fn image_in(canvas: &mut Canvas, area: Rect, image: &Image) {
+    let size = image.size();
+    if size.min_element() <= 0.0 {
+        return;
+    }
+    let fits = (area.width / size.x).min(area.height / size.y);
+    let size = size * if fits > 1.0 { fits.floor() } else { fits };
+    canvas.image(image, Rect::from_center_size(area.center(), size), Color::WHITE);
 }
 
 /// Where something is typed or chosen. One that shows what holds without anybody having set it is only a thin line.

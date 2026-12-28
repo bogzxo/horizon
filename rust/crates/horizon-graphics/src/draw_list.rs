@@ -47,6 +47,15 @@ pub trait Draw2D {
     fn gradient(&mut self, rect: Rect, radius: f32, start: Color, end: Color, horizontal: bool);
     fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, color: Color);
     fn circle(&mut self, center: Vec2, radius: f32, color: Color);
+    /// The outline of a circle, half of the line on each side of it.
+    fn stroke_circle(&mut self, center: Vec2, radius: f32, width: f32, color: Color) {
+        const SEGMENTS: usize = 64;
+        if radius > 0. && width > 0. {
+            let step = std::f32::consts::TAU / SEGMENTS as f32;
+            let points: [Vec2; SEGMENTS] = std::array::from_fn(|i| center + Vec2::from_angle(i as f32 * step) * radius);
+            self.stroke_polyline(&points, width, color, true);
+        }
+    }
     fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color);
     fn polyline(&mut self, points: &[Vec2], width: f32, color: Color) {
         self.stroke_polyline(points, width, color, false)
@@ -215,6 +224,9 @@ impl Draw2D for Canvas {
     }
     fn circle(&mut self, center: Vec2, radius: f32, color: Color) {
         Canvas::circle(self, center, radius, color)
+    }
+    fn stroke_circle(&mut self, center: Vec2, radius: f32, width: f32, color: Color) {
+        Canvas::stroke_circle(self, center, radius, width, color)
     }
     fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) {
         Canvas::line(self, from, to, width, color)
@@ -430,6 +442,12 @@ enum Op {
     Circle {
         center: Vec2,
         radius: f32,
+        color: Color,
+    },
+    StrokeCircle {
+        center: Vec2,
+        radius: f32,
+        width: f32,
         color: Color,
     },
     Line {
@@ -671,6 +689,12 @@ impl DrawList {
                 radius,
                 color,
             } => t.circle(*center, *radius, r.paints(*color)),
+            Op::StrokeCircle {
+                center,
+                radius,
+                width,
+                color,
+            } => t.stroke_circle(*center, *radius, *width, r.paints(*color)),
             Op::Line {
                 from,
                 to,
@@ -841,6 +865,16 @@ impl DrawList {
             } => {
                 v2(h, center);
                 f(h, &[*radius]);
+                color(h, c);
+            }
+            Op::StrokeCircle {
+                center,
+                radius,
+                width,
+                color: c,
+            } => {
+                v2(h, center);
+                f(h, &[*radius, *width]);
                 color(h, c);
             }
             Op::Line {
@@ -1035,6 +1069,16 @@ impl Draw2D for DrawList {
             });
         }
     }
+    fn stroke_circle(&mut self, center: Vec2, radius: f32, width: f32, color: Color) {
+        if radius > 0. && width > 0. {
+            self.push(Op::StrokeCircle {
+                center,
+                radius,
+                width,
+                color,
+            });
+        }
+    }
     fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) {
         if width > 0. && (to - from).length_squared() > f32::EPSILON {
             self.push(Op::Line {
@@ -1169,6 +1213,20 @@ impl Draw2D for DrawList {
 mod opacity_tests {
     use super::*;
     use crate::{ShapeInstance, ShapeList};
+
+    #[test]
+    fn the_outline_of_a_circle_is_round_at_every_size_it_is_replayed_in() {
+        fn draw<D: Draw2D>(target: &mut D) {
+            target.transformed(Affine2::from_scale(Vec2::splat(8.)), |t| {
+                t.stroke_circle(Vec2::splat(30.), 20., 2., Color::WHITE);
+            });
+        }
+        let (mut plain, mut replayed) = (Canvas::new(), Canvas::new());
+        draw(&mut plain);
+        DrawList::record(draw).replay(&mut replayed, &Replay::default());
+        assert!(plain.len() > 8);
+        assert_eq!(plain.len(), replayed.len());
+    }
 
     #[test]
     fn a_premultiplied_color_fades_as_a_whole() {

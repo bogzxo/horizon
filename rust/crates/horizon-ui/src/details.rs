@@ -5,7 +5,9 @@
 //! is different, and what somebody typed, where the keyboard is and how far it was scrolled stay as long as the page has the same id.
 //! Nothing here changes a value. [`DetailsEvent`] says what somebody wants, and the next page shows what came of it.
 mod access;
+mod color;
 mod draw;
+mod fold;
 mod held;
 mod place;
 #[cfg(test)]
@@ -15,7 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_syntax::SyntaxSpan;
@@ -27,6 +29,7 @@ use crate::motion::Glide;
 use crate::theme::Tone;
 use crate::units::Unit;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+use color::{Picked, Picking};
 use held::Slot;
 use place::Laid;
 
@@ -77,6 +80,20 @@ pub enum Holds {
         is_whole: bool,
     },
     Choice { names: Vec<String>, chosen: usize },
+    /// A color, for which a card opens beside the row.
+    Color {
+        /// Where the card begins, also while there is no color yet.
+        color: Color,
+        /// What it says in place of a color as long as none is set.
+        usual: String,
+        /// Whether it can be seen through.
+        has_opacity: bool,
+        /// Colors to take one of, and what they are.
+        offers: Vec<Color>,
+        title: String,
+    },
+    /// A button in the place of a value, such as one that says what is chosen and opens more [below](PageRow::below).
+    Button(Tool),
 }
 
 /// One line of facts, or one setting.
@@ -87,6 +104,8 @@ pub struct PageRow {
     pub name: String,
     /// What it means, in quiet words below the name.
     pub help: String,
+    /// The same as a tooltip of the name, for a page where such words have no room.
+    pub tip: String,
     /// It differs from what it is by default, which a point before the name says.
     pub is_changed: bool,
     pub holds: Holds,
@@ -131,6 +150,12 @@ impl PageRow {
     }
 
     #[must_use]
+    pub fn tipped(mut self, tip: impl Into<String>) -> Self {
+        self.tip = tip.into();
+        self
+    }
+
+    #[must_use]
     pub const fn changed(mut self, is_changed: bool) -> Self {
         self.is_changed = is_changed;
         self
@@ -156,6 +181,9 @@ pub enum Block {
     Words { says: String, tone: Option<Tone> },
     /// The name of what comes below it, over a line.
     Section { title: String, note: String },
+    /// The same for a part that opens and closes, under a line. What is in it comes below it as long as it is open. A press says
+    /// [`DetailsEvent::Pressed`] with its id.
+    Fold { id: String, title: String, note: String, is_open: bool },
     Row(PageRow),
     /// On a ground of its own, for what somebody has to decide. The path is shown in full.
     Card { title: String, tone: Tone, says: String, path: String, tools: Vec<Tool> },
@@ -202,6 +230,8 @@ pub struct Page {
     /// Beside the title, at the right.
     pub tools: Vec<Tool>,
     pub blocks: Vec<Block>,
+    /// It is in a small card. The names have a column, what they hold has the rest of the width, and there are no lines between them.
+    pub is_small: bool,
 }
 
 /// An image at the head of a [`Page`], a square with this side.
@@ -235,8 +265,15 @@ pub enum DetailsEvent {
     Typed(String, String),
     /// Enter was pressed in the field of a row.
     Entered(String),
+    /// Somebody typed in the field of a row and the keyboard is elsewhere now, for what counts only when it is all there. A program that
+    /// shows a page with another id meanwhile isn't told, it knows what was typed.
+    Left(String),
     Number(String, f64),
     Chose(String, usize),
+    /// Another color, as it is picked. All of them until the card closes belong together.
+    Colored(String, Color),
+    /// The card with the colors is closed.
+    Picked(String),
 }
 
 /// A [`Page`] that is read and used. See the [module](self).
@@ -256,12 +293,16 @@ pub struct Details {
     pointer: Option<Vec2>,
     /// The names to choose from for a row, and which row.
     menu: Option<(String, InnerMenu<usize>)>,
+    /// The colors to choose from for a row.
+    picking: Option<Picking>,
     scroll: f32,
     glide: Glide,
     /// The control with the keyboard comes into view with the next frame.
     follows: bool,
     beat: f32,
     events: Vec<DetailsEvent>,
+    /// The row somebody types in.
+    typing: Option<String>,
 }
 
 impl Default for Details {
@@ -283,11 +324,13 @@ impl Details {
             held: None,
             pointer: None,
             menu: None,
+            picking: None,
             scroll: 0.0,
             glide: Glide::default(),
             follows: false,
             beat: 0.0,
             events: Vec::new(),
+            typing: None,
         }
     }
 
@@ -301,13 +344,14 @@ impl Details {
         if page == self.page {
             return false;
         }
-        let kept = self.at.and_then(|at| self.slots.get(at)).map(|slot| slot.key.clone());
         if page.id != self.page.id {
             (self.scroll, self.menu, self.held, self.at) = (0.0, None, None, None);
+            (self.picking, self.typing) = (None, None);
             // What was typed was for the other one.
             self.slots.clear();
         }
-        let held = self.held.and_then(|at| self.slots.get(at)).map(|slot| slot.key.clone());
+        let key_of = |at: Option<usize>| at.and_then(|at| self.slots.get(at)).map(|slot| slot.key.clone());
+        let (kept, held) = (key_of(self.at), key_of(self.held));
         self.page = page;
         self.slots = held::slots(&self.page, std::mem::take(&mut self.slots), self.theme.as_ref());
         let find = |key: Option<String>| self.slots.iter().position(|slot| Some(&slot.key) == key.as_ref());
@@ -325,10 +369,10 @@ impl Details {
         std::mem::take(&mut self.events)
     }
 
-    /// Whether a list is open that has the pointer and the keyboard to itself.
+    /// Whether a list or a card is open that has the pointer and the keyboard to itself.
     #[must_use]
     pub const fn has_menu(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.picking.is_some()
     }
 
     /// Where a button or the control of a row is, by its id, for what a program shows beside it.
@@ -403,6 +447,23 @@ impl Details {
         }
     }
 
+    /// Takes the keyboard to the control of a row or to a button, by its id. False when the page has none that can have it.
+    pub fn go_to(&mut self, id: &str) -> bool {
+        let is_it = |slot: &Slot| slot.is_for(id) && slot.widget().focusable();
+        let Some(at) = self.slots.iter().position(is_it) else { return false };
+        self.go(at, false);
+        true
+    }
+
+    /// Says it when the keyboard went out of the field that somebody types in.
+    fn note_who_left(&mut self, ctx: &mut EventCtx) {
+        let is_in = |row: &String| ctx.focused && self.at.and_then(|at| self.slots.get(at)).is_some_and(|slot| slot.is_for(row));
+        if let Some(row) = self.typing.take_if(|row| !is_in(row)) {
+            self.events.push(DetailsEvent::Left(row));
+            ctx.emit(Action::Changed);
+        }
+    }
+
     /// Gives an event to the controls that `wants` names, and notes what came of it.
     fn run(&mut self, ctx: &mut EventCtx, wants: impl Fn(usize) -> bool, mut each: impl FnMut(&mut dyn Widget, &mut EventCtx)) {
         let laid = self.laid(ctx.bounds.width);
@@ -423,8 +484,17 @@ impl Details {
             ctx.absorb(child);
             for action in actions {
                 match slot.said(&action) {
-                    Some(held::Said::Event(event)) => self.events.push(event),
+                    Some(held::Said::Event(event)) => {
+                        if let DetailsEvent::Typed(row, _) = &event {
+                            self.typing = Some(row.clone());
+                        }
+                        self.events.push(event);
+                    }
                     Some(held::Said::Opens { row, names, chosen }) => opens = Some((area, row, names, chosen)),
+                    Some(held::Said::Picks { row, holds }) => {
+                        self.picking = Picking::open(row, &holds, area);
+                        ctx.redraw();
+                    }
                     None => {}
                 }
             }
@@ -437,6 +507,20 @@ impl Details {
             self.menu = InnerMenu::open_at(entries, Vec2::new(area.x, area.bottom())).map(|menu| (row, menu));
             ctx.redraw();
         }
+    }
+
+    /// Gives the card with the colors an event. False when there is none.
+    fn picking_takes(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let Some(picking) = &mut self.picking else { return false };
+        let Picked { color, is_done } = picking.event(ctx, event);
+        if let Some(color) = color {
+            self.events.push(DetailsEvent::Colored(picking.row.clone(), color));
+        }
+        if is_done && let Some(picking) = self.picking.take() {
+            self.events.push(DetailsEvent::Picked(picking.row));
+            ctx.redraw();
+        }
+        true
     }
 
     /// Gives an open list an event. False when the page goes on with it.
@@ -553,6 +637,9 @@ impl Widget for Details {
     }
 
     fn accepts_text(&self) -> bool {
+        if let Some(picking) = &self.picking {
+            return picking.accepts_text();
+        }
         self.at.and_then(|at| self.slots.get(at)).is_some_and(|slot| slot.widget().accepts_text())
     }
 
@@ -561,23 +648,38 @@ impl Widget for Details {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        if let Some(picking) = &self.picking {
+            return picking.cursor(point);
+        }
         let at = self.held.or_else(|| self.slot_at(bounds, point))?;
         let area = self.on_screen(bounds, self.laid(bounds.width).slots[at]);
         self.slots[at].cursor(area, point)
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let at = self.slot_at(bounds, point)?;
-        let area = self.on_screen(bounds, self.laid(bounds.width).slots[at]);
+        if let Some(picking) = &self.picking {
+            return picking.tooltip_at(point);
+        }
+        let laid = self.laid(bounds.width);
+        let Some(at) = self.slot_at(bounds, point) else {
+            let is_there = |(area, _): &&(Rect, String)| self.on_screen(bounds, *area).contains(point);
+            return laid.tips.iter().find(is_there).filter(|_| bounds.contains(point)).map(|(_, tip)| tip.clone());
+        };
+        let area = self.on_screen(bounds, laid.slots[at]);
         self.slots[at].tooltip_at(area, point)
     }
 
     fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref()?.1.bounds(viewport)
+        match &self.picking {
+            Some(picking) => Some(picking.card(viewport)),
+            None => self.menu.as_ref()?.1.bounds(viewport),
+        }
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        if let Some((_, menu)) = &self.menu {
+        if let Some(picking) = &self.picking {
+            picking.paint(ctx);
+        } else if let Some((_, menu)) = &self.menu {
             menu.paint(ctx);
         }
     }
@@ -602,15 +704,19 @@ impl Widget for Details {
         if let Some((_, menu)) = &mut self.menu {
             menu.tick(ctx, dt);
         }
+        if let Some(picking) = &mut self.picking {
+            picking.tick(ctx, dt);
+        }
         if self.laid(ctx.bounds.width).is_busy {
             self.beat = (self.beat + dt * 0.6).fract();
             ctx.redraw();
         }
+        self.note_who_left(ctx);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let before = self.events.len();
-        if !self.menu_takes(ctx, event) {
+        if !self.picking_takes(ctx, event) && !self.menu_takes(ctx, event) {
             self.take(ctx, event);
         }
         if self.events.len() > before {

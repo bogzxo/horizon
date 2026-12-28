@@ -81,7 +81,7 @@ pub use hotkey::{
     HotKeys, PlatformHotKeys,
 };
 pub(crate) use icon::SharedIcon;
-pub use icon::{WindowIconSource, WindowIconStatus, icon_frame, window_icon_support};
+pub use icon::{WindowIconSource, WindowIconStatus, window_icon_support};
 pub use paths::{FileAccessRetry, HostOs, PathRoots, PlatformPaths};
 pub use persistence::{BoundsStore, decode_bounds, encode_bounds};
 pub use power::{

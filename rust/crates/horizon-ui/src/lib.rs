@@ -15,10 +15,12 @@
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
 //! - **Platform and tooling**: [`platform`] (the system's appearance and native or browser dialogs) and [`tooling`]
 //!   (language servers and debuggers behind the editor).
+//! - **Over a scene**: `overlay` (handles, shapes, snapping and what a drag shows), behind the feature `tool-controls`.
 //! - **For screen readers and tests**: [`accessibility`] (what each control is, is called and holds).
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
 pub mod accessibility;
+pub mod app_icon;
 #[cfg(feature = "tool-controls")]
 pub mod chat;
 pub mod choices;
@@ -33,6 +35,7 @@ pub mod draw_list;
 pub mod navigation;
 pub mod runtime;
 mod scratch;
+pub mod tip;
 pub mod visual;
 pub mod widget;
 
@@ -51,6 +54,7 @@ pub mod look;
 pub mod menus;
 pub mod motion;
 pub mod palette;
+pub mod pane;
 pub mod panels;
 #[cfg(feature = "tool-controls")]
 pub mod terminal_tabs;
@@ -67,6 +71,7 @@ pub mod file_browser;
 mod empty_state;
 pub mod forms;
 pub mod fuzzy;
+pub mod image_view;
 pub mod keyboard;
 pub mod multibuffer;
 pub mod new_project;
@@ -85,13 +90,19 @@ pub mod steps_card;
 pub mod time_graph;
 pub mod tooling;
 #[cfg(feature = "tool-controls")]
+pub mod board;
+#[cfg(feature = "tool-controls")]
 pub mod details;
 #[cfg(feature = "tool-controls")]
 pub mod compare;
 #[cfg(feature = "tool-controls")]
+pub mod image_tools;
+#[cfg(feature = "tool-controls")]
 pub mod merge;
 #[cfg(feature = "tool-controls")]
 pub mod over_code;
+#[cfg(feature = "tool-controls")]
+pub mod overlay;
 #[cfg(feature = "tool-controls")]
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
