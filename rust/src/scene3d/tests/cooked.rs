@@ -9,6 +9,7 @@ use crate::assets3d::CookService;
 use crate::core::threading::WorkScheduler;
 use crate::nature::Weather;
 use crate::physics3d::{Collider3D, ColliderShape3D, Filter, Physics3D, RigidBody3D};
+use crate::scene::Entity;
 
 pub(super) struct Project(pub(super) PathBuf);
 
@@ -84,6 +85,49 @@ fn a_cooked_mesh_collides_in_the_engine_loop() {
         engine.tick(1.0 / 60.0);
     }
     let height = engine.scenes.world().unwrap().entity(ball).unwrap().transform3d().unwrap().position.y;
+    assert!((height - 1.5).abs() < 0.02, "the ball lies on the floor: {height}");
+}
+
+/// What a test of the scripts or a run without a window may have: a floor and something that breaks, and no camera.
+struct Cellar;
+
+impl Scene for Cellar {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let floor = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(floor, Mesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
+        ctx.world.add(floor, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+        let wall = place(ctx.world, Vec3::Y * 2.0);
+        ctx.world.add(wall, PrototypeBlock3D { size: Vec3::new(3.0, 2.0, 0.3), ..Default::default() });
+        ctx.world.add(wall, Breakable3D::default());
+        let ball = place(ctx.world, Vec3::new(4.0, 1.6, 4.0));
+        ctx.world.add(ball, RigidBody3D::default());
+        ctx.world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.5, ..Default::default() });
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+#[test]
+fn a_scene_without_a_camera_has_its_models_and_pieces_before_the_first_tick() {
+    let project = Project::new();
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(project.library());
+    engine.resize([800, 600], 1.0);
+    engine.start(Cellar);
+    engine.scenes.paused = true;
+    engine.tick(0.0);
+    until("the floor and the wall", || !engine.loads_models());
+    engine.scenes.paused = false;
+    let world = engine.scenes.world_mut().unwrap();
+    let find = |world: &World, is: fn(&Entity) -> bool| world.iter().find(|(_, entity)| is(entity)).unwrap().0;
+    let wall = find(world, |entity| entity.components::<Breakable3D>().next().is_some());
+    let ball = find(world, |entity| entity.components::<RigidBody3D>().next().is_some());
+    world.resources.get_mut::<Physics3D>().unwrap().shatter(wall, None, None);
+    for _ in 0..60 {
+        engine.tick(1.0 / 60.0);
+    }
+    let world = engine.scenes.world().unwrap();
+    assert!(world.resources.get::<Physics3D>().unwrap().is_broken(wall), "it was cut in time");
+    let height = world.entity(ball).unwrap().transform3d().unwrap().position.y;
     assert!((height - 1.5).abs() < 0.02, "the ball lies on the floor: {height}");
 }
 

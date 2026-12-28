@@ -186,6 +186,11 @@ impl StartupTrace {
         let _ = process_origin();
     }
 
+    /// How long ago that was.
+    pub fn age() -> Duration {
+        process_origin().elapsed()
+    }
+
     pub fn is_on() -> bool {
         startup_on().load(Ordering::Relaxed)
     }

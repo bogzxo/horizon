@@ -38,9 +38,10 @@
 //!   ([`LoadingService::activate`]) by the caller. A persistent scene is not special here: the engine
 //!   retires it when it is left.
 //! - The boot loading screen draws into the frame's screen canvas over the scene instead of before the
-//!   engine is made, so it needs a frame to show, and its picture is read through [`Assets2D`](crate::assets2d::Assets2D)
-//!   (PNG, JPEG, the first frame of Aseprite). It also shows a bar for the load that covers it. A
-//!   missing picture is the colour alone and says so in [`LoadingScreen::picture_status`], nothing is logged.
+//!   engine is made, so it needs a frame to show. It has the mark of Horizon, which is drawn and no file, unless the game brings an
+//!   image of its own, which is read through [`Assets2D`](crate::assets2d::Assets2D) (PNG, JPEG, the first frame of Aseprite). It also
+//!   shows how far the load is that it covers. A missing image is the color alone and says so in
+//!   [`LoadingScreen::picture_status`], nothing is logged.
 //! - No cache of the decoded first frame on disk (C# keeps one next to the shader cache).
 //!
 //! # Integration
@@ -53,12 +54,15 @@ mod error;
 mod ext;
 mod handle;
 mod plan;
-pub(crate) mod screen;
+#[cfg(feature = "nanite")]
+pub(crate) mod progress;
+mod screen;
 mod service;
+pub(crate) mod sunrise;
 
 pub use error::LoadError;
 pub use ext::{LoadingExt, pump_engine};
 pub use handle::{LoadHandle, LoadState};
 pub use plan::{Activation, Load, LoadContext, LoadPlan, LoadSuccess, Step, StepContext};
-pub use screen::{DEFAULT_IMAGE, LoadingScreen, PictureStatus, ScreenProgress};
+pub use screen::{LoadingScreen, PictureStatus};
 pub use service::{LoadingService, PumpStatus};

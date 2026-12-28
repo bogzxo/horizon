@@ -644,6 +644,25 @@ pub fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
     hidl_compiler::packages::parse_manifest(module).ok()?.entry_scene.filter(|scene| !scene.is_empty())
 }
 
+/// Gives the engine the loading screen that `project.hor` asks for.
+#[cfg(feature = "scripting")]
+pub fn take_loading_screen(engine: &mut horizon::GameEngine, assets: &SceneAssets) {
+    use horizon::{core::Color, loading::LoadingExt};
+    let Ok(source) = assets.text("project.hor") else { return };
+    let module = hidl_compiler::Module { path: "project.hor", source: &source };
+    // What is wrong in it was said when the scripts were compiled.
+    let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) else { return };
+    let wanted = manifest.loading;
+    if wanted.is_shown && wanted.image.is_none() && wanted.color.is_none() {
+        return;
+    }
+    engine.loading().with_assets(assets.assets().clone()).configure_screen(|screen| {
+        screen.enabled = wanted.is_shown;
+        screen.image = wanted.image;
+        screen.color = wanted.color.map(|[r, g, b]| Color::rgb8(r, g, b));
+    });
+}
+
 /// A scene that is read and not yet in a world.
 struct Opened {
     title: String,

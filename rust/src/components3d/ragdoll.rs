@@ -198,7 +198,7 @@ impl Ragdoll3D {
     }
 
     /// An impulse in newton seconds on the part that is nearest to a place, such as where a shot hit, or on its middle. It
-    /// counts in the next tick, and only if it is limp then.
+    /// counts in the next tick, and only if it is limp then. One whose model is still being loaded keeps it until it falls.
     pub fn apply_impulse(&mut self, impulse: Vec3, at: Option<Vec3>) {
         if impulse.is_finite() && self.pushes.len() < MOST_PUSHES {
             self.pushes.push((impulse, at));
@@ -282,7 +282,9 @@ fn settle(world: &mut World, id: EntityId, dt: f32) {
     }
     let Some(ragdoll) = world.get_mut::<Ragdoll3D>(id) else { return };
     let fade = if ragdoll.fade.is_finite() { ragdoll.fade.max(0.0) } else { 0.0 };
-    let pushes = std::mem::take(&mut ragdoll.pushes);
+    // One that is limp but not there yet, for want of its model, gets them when it is.
+    let waits = limp && lying.is_none();
+    let pushes = if waits { vec![] } else { std::mem::take(&mut ragdoll.pushes) };
     let lay_face_up = ragdoll.face_up;
     let gets_up = ragdoll.lying.take().filter(|_| lying.is_none());
     let rising = ragdoll.rising.take().filter(|_| lying.is_none());

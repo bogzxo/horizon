@@ -156,7 +156,13 @@ pub(super) fn carry_out(
             if pushes.is_empty() {
                 return Ok(());
             }
-            let Some(body) = world.get::<RigidBody2D>(entity).and_then(|body| body.body) else { return Ok(()) };
+            let Some(rigid) = world.get::<RigidBody2D>(entity) else { return Ok(()) };
+            let Some(body) = rigid.body else {
+                if let Some(rigid) = world.get_mut::<RigidBody2D>(entity) {
+                    pushes.into_iter().for_each(|impulse| rigid.push_when_made(impulse));
+                }
+                return Ok(());
+            };
             if let Some(physics) = world.resources.get_mut::<PhysicsWorld2D>()
                 && let Some(body) = physics.world.body_mut(body)
             {

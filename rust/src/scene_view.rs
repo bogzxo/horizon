@@ -36,11 +36,12 @@ use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 use web_time::Instant;
 
 pub use camera::{CameraSight, FlyKeys, ViewCamera};
-use loading::{Left, Loading};
+use loading::Loading;
 
 use crate::Frame;
 use crate::components3d::Quality3D;
 use crate::graphics::{Card, Font, OwnLayer};
+use crate::loading::progress::Seen;
 use crate::render3d::{Camera, DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D};
 use crate::scene::{EntityId, World};
 use crate::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
@@ -186,7 +187,9 @@ pub struct SceneView {
     /// Goes before any quality.
     pub detail: Option<Detail3D>,
     /// What is still on its way.
-    loading: Option<Loading>,
+    loading: Loading,
+    /// How many pixels a logical one is, for what is drawn in whole pixels.
+    scale: f32,
     /// What a click has asked the renderer, and what it has found.
     asked: Option<PickTicket>,
     found: Option<Option<EntityId>>,
@@ -253,7 +256,8 @@ impl SceneView {
             quality: Quality3D::Auto,
             for_card: Quality3D::Auto,
             detail: None,
-            loading: None,
+            loading: Loading::default(),
+            scale: 1.0,
             asked: None,
             found: None,
             name: "3D view".into(),
@@ -313,6 +317,7 @@ impl SceneView {
         let scale = frame.scale_factor;
         let extent = |area: Rect| (area.size() * scale).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent(area);
+        self.scale = scale;
         self.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
         let own = ViewRequest3D {
             layer: self.layer(),
@@ -353,10 +358,18 @@ impl SceneView {
             shown = self.extractor.extract(world, 1.0, &views);
         }
         frame.world3d = Some(shown);
-        let (meshes, textures) = self.extractor.left_to_load();
-        let was_drawn = self.extractor.was_drawn();
-        let work = if meshes > 0 { self.extractor.work_to_load()[0] } else { 0.0 };
-        self.loading = Loading::next(self.loading.take(), Left { meshes, textures, work, was_drawn }, Instant::now());
+        let (models, textures) = self.extractor.left_to_load();
+        let seen = Seen {
+            models,
+            work: if models > 0 { self.extractor.work_to_load() } else { [0.0; 2] },
+            textures,
+            compiled: crate::graphics::pipeline_store::compiled(),
+            drawn: self.extractor.was_drawn(),
+            // Somebody works in it before the last of these is there.
+            light: 1.0,
+            ..Seen::default()
+        };
+        self.loading.next(seen, Instant::now());
         if let Some(next) = self.next_frame() {
             wake(frame, next);
         }
@@ -364,21 +377,33 @@ impl SceneView {
 
     /// In how many seconds another frame is due although nobody does anything.
     pub fn next_frame(&self) -> Option<f32> {
+        if self.loading.is_ending() {
+            return Some(0.0);
+        }
         let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
-        sways.or(self.extractor.is_loading().then_some(LOADING))
+        sways.or((self.loading.is_going() || self.extractor.is_loading()).then_some(LOADING))
     }
 
     /// Whether anything of the scene isn't there yet.
-    pub const fn is_loading(&self) -> bool {
-        self.loading.is_some()
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_going()
+    }
+
+    /// Whether the loading screen is there in place of the scene, so that nothing that belongs to the scene is to be painted over it.
+    /// It has the name of the scene in this `file`.
+    pub fn shows_loading(&mut self, file: &std::path::Path) -> bool {
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let title = name.split('.').next().unwrap_or_default();
+        if self.loading.title != title {
+            title.clone_into(&mut self.loading.title);
+        }
+        self.loading.covers()
     }
 
     /// Shows the layer that [`draw`](Self::draw) has filled by the time the canvas is drawn, and what is still on its way.
     pub fn paint_in(&self, ctx: &mut Paint<'_>, area: Rect) {
         paint_layer(ctx, self.layer(), area);
-        if let Some(loading) = &self.loading {
-            loading.paint(ctx, area);
-        }
+        self.loading.paint(ctx, area, self.scale);
     }
 
     /// The box round an entity and everything below it, `None` while nothing of it is ready.
@@ -718,7 +743,7 @@ impl Widget for SceneView {
 
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let node = AccessNode::new(Role::Canvas, &*self.name, bounds);
-        Some(node.with_value(self.loading.as_ref().map(Loading::read_out).unwrap_or_default()))
+        Some(node.with_value(self.loading.read_out()))
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {

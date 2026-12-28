@@ -1038,9 +1038,9 @@ fn wait_for_models(engine: &mut GameEngine) {
     let began = Instant::now();
     let paused = std::mem::replace(&mut engine.scenes.paused, true);
     loop {
-        // A frame asks for the models it would show.
+        // The components of a scene that has just begun say what they need.
         engine.tick(0.0);
-        if !engine.is_loading_models() || engine.exiting() {
+        if !engine.loads_models() || engine.exiting() {
             break;
         }
         if began.elapsed() > LONGEST {
@@ -1426,6 +1426,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     if options.draws() {
         engine.resources.insert(horizon::scene3d::StartWithRenderer3D::default());
+        #[cfg(feature = "scripting")]
+        game::take_loading_screen(&mut engine, &scope);
     }
     #[cfg(feature = "audio")]
     if options.has_window() {
@@ -1830,6 +1832,8 @@ fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
 }
 
 fn main() -> ExitCode {
+    // The loading screen has to be there in time, counted from here.
+    horizon::core::diagnostics::StartupTrace::begin();
     #[cfg(windows)]
     let output::Output { log, unseen } = output::open();
     #[cfg(not(windows))]
