@@ -2,6 +2,12 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 18
+
+### New
+
+- **A game can talk to a server over web sockets**, with `ws.connect` in its scripts. The part for it is in every published game and makes the player 2.3 MB larger. Only `uses: [net]` in `project.hor` opens it. Without that line a script that names `ws` is refused before the game starts, and the message says what to write. What comes over the network is there at the start of a tick, so a game that goes back in time in the editor hears the same again.
+
 ## Release 17
 
 ### What a game has to change
