@@ -19,6 +19,9 @@ use horizon_text::{EditRange, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
+use crate::look::parts::{self, Face, Variant};
+use crate::look::{Icon, State, corner, line, space};
+use crate::theme::Elevation;
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 
 /// A text document more than one excerpt (or editor) works on.
@@ -2878,8 +2881,9 @@ impl Widget for MultibufferEditor {
         let focused = ctx.focused;
         let m = self.metrics(font);
         let content = Self::content_rect(bounds);
-        ctx.canvas.rounded_rect(bounds, 4.0, theme.surface);
-        ctx.canvas.stroke_rect(bounds, 4.0, 1.0, theme.border);
+        let round = theme.radius(corner::FIELD);
+        ctx.canvas.rounded_rect(bounds, round, theme.window());
+        ctx.canvas.stroke_rect(bounds, round, line::THIN, theme.line());
         if content.width <= 0.0 || content.height <= 0.0 {
             return;
         }
@@ -2894,7 +2898,7 @@ impl Widget for MultibufferEditor {
                     content.y + (content.height - size.y) * 0.5,
                 ),
                 m.px,
-                theme.muted,
+                theme.quiet(),
             );
             return;
         }
@@ -2922,18 +2926,19 @@ impl Widget for MultibufferEditor {
                         self.paint_header(canvas, font, theme, &m, content, rect, ex);
                     }
                     MultibufferRowKind::Gap => {
-                        canvas.fill_rect(rect, theme.elevated.with_alpha(0.45));
-                        canvas.fill_rect(
-                            Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0),
-                            theme.border.with_alpha(0.4),
-                        );
-                        let text = format!("⋯ {} hidden lines", row.gap_line_count);
+                        canvas.fill_rect(rect, theme.field());
+                        let foot = Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0);
+                        canvas.fill_rect(foot, theme.faint_line());
+                        let text = match row.gap_line_count {
+                            1 => "⋯ 1 hidden line".to_owned(),
+                            hidden => format!("⋯ {hidden} hidden lines"),
+                        };
                         canvas.text(
                             font,
                             &text,
                             Vec2::new(content.x + m.gutter + 8.0, rect.y + (h - m.line) * 0.5),
                             m.px * 0.9,
-                            theme.muted,
+                            theme.quiet(),
                         );
                     }
                     MultibufferRowKind::Code => {
@@ -2958,18 +2963,13 @@ impl Widget for MultibufferEditor {
         });
 
         // The scroll bar
-        if let Some((track, thumb)) = self.bar_geometry(&m, bounds, content) {
-            let held = self.bar_drag.is_some();
-            ctx.canvas.rounded_rect(
-                track,
-                track.width * 0.5,
-                theme.border.with_alpha(if held { 0.35 } else { 0.18 }),
-            );
-            ctx.canvas.rounded_rect(
-                thumb,
-                track.width * 0.5,
-                theme.muted.with_alpha(if held { 0.8 } else { 0.5 }),
-            );
+        if let Some((_, thumb)) = self.bar_geometry(&m, bounds, content) {
+            let state = if self.bar_drag.is_some() {
+                State::Pressed
+            } else {
+                State::Rest
+            };
+            parts::scroll(ctx.canvas, theme, thumb, state);
         }
         if let Some(find) = &self.find {
             let current = self.find_current();
@@ -2990,51 +2990,37 @@ impl MultibufferEditor {
         rect: Rect,
         ex: &MultibufferExcerpt,
     ) {
-        canvas.fill_rect(rect, theme.elevated.with_alpha(0.98));
-        canvas.fill_rect(
-            Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0),
-            theme.border.with_alpha(0.8),
-        );
-        let marker = if ex.collapsed { "▸" } else { "▾" };
-        let title = match &ex.file_path {
-            Some(path) => format!("{marker} {}  —  {path}", ex.title),
-            None => format!("{marker} {}", ex.title),
+        canvas.fill_rect(rect, theme.bar());
+        let y = rect.bottom() - line::THIN;
+        parts::rule(canvas, theme, rect.x, y, rect.width);
+        let arrow = Rect::new(rect.x + space::TIGHT, rect.y, 16.0, rect.height);
+        parts::fold(canvas, theme, arrow, !ex.collapsed);
+        let [narrower, wider, open] = Self::header_buttons(m, content, rect.y);
+        // The name, then in the quiet ink where it is and how much of it is shown.
+        let mut room = Rect::new(arrow.right() + space::TIGHT, rect.y, 0.0, rect.height);
+        let end = narrower.x - space::INNER;
+        room.width = (end - room.x).max(0.0);
+        let bold = font.semibold();
+        let after = parts::word(canvas, &bold, room, &ex.title, m.px, theme.ink());
+        let rest = Rect::new(after + space::GAP, rect.y, end - after - space::GAP, rect.height);
+        let lines = match (ex.collapsed, ex.line_count()) {
+            (true, _) => String::new(),
+            (_, 1) => "1 line".to_owned(),
+            (_, lines) => format!("{lines} lines"),
         };
-        let lines = if ex.collapsed {
-            String::new()
-        } else {
-            format!("  ({} lines)", ex.line_count())
-        };
-        let buttons = Self::header_buttons(m, content, rect.y);
-        let room = Rect::new(
-            rect.x,
-            rect.y,
-            (buttons[0].x - rect.x - 8.0).max(0.0),
-            rect.height,
-        );
-        canvas.clipped(room, |canvas| {
-            canvas.text(
-                font,
-                &format!("{title}{lines}"),
-                Vec2::new(rect.x + 8.0, rect.y + (rect.height - m.line) * 0.5),
-                m.px,
-                theme.text,
-            );
-        });
-        for (r, label) in buttons.iter().zip(["-", "+", "↗"]) {
-            canvas.rounded_rect(*r, 3.0, theme.accent.with_alpha(0.22));
-            canvas.stroke_rect(*r, 3.0, 1.0, theme.border.with_alpha(0.8));
-            let w = font.measure(label, m.px * 0.9).x;
-            canvas.text(
-                font,
-                label,
-                Vec2::new(
-                    r.x + (r.width - w) * 0.5,
-                    r.y + (r.height - m.line * 0.9) * 0.5,
-                ),
-                m.px * 0.9,
-                theme.text,
-            );
+        let place = ex.file_path.as_deref().unwrap_or_default();
+        let says = [place, &lines].into_iter().filter(|part| !part.is_empty());
+        let says = says.collect::<Vec<_>>().join(" · ");
+        if rest.width > 0.0 {
+            parts::word(canvas, font, rest, &says, m.px * 0.9, theme.quiet());
+        }
+        for (area, icon) in [
+            (narrower, Icon::DASH),
+            (wider, Icon::ADD),
+            (open, Icon::OWN_WINDOW),
+        ] {
+            let face = Face::icon(icon).at(14.0);
+            parts::button(canvas, font, theme, area, face, Variant::Ghost, State::Rest);
         }
     }
 
@@ -3057,7 +3043,7 @@ impl MultibufferEditor {
         found: &[FindMatch],
         current_found: Option<usize>,
     ) {
-        let ink = theme.syntax_ink(theme.surface);
+        let ink = theme.syntax_ink(theme.panel());
         let text_x = content.x + m.gutter - scroll_x;
         let y = rect.y + (rect.height - m.line) * 0.5;
         let code_area = Rect::new(
@@ -3136,7 +3122,7 @@ impl MultibufferEditor {
                         let end = floor_boundary(line, span.end());
                         if start > last {
                             self.paint_segment(
-                                canvas, font, m, line, last, start, text_x, y, theme.text,
+                                canvas, font, m, line, last, start, text_x, y, theme.ink(),
                             );
                         }
                         if end > start {
@@ -3164,12 +3150,12 @@ impl MultibufferEditor {
                             line.len(),
                             text_x,
                             y,
-                            theme.text,
+                            theme.ink(),
                         );
                     }
                 }
                 None => {
-                    canvas.text(font, line, Vec2::new(text_x, y), m.px, theme.text);
+                    canvas.text(font, line, Vec2::new(text_x, y), m.px, theme.ink());
                 }
             }
             // The caret
@@ -3183,7 +3169,7 @@ impl MultibufferEditor {
         });
         // The gutter over what scrolled under it
         let gutter = Rect::new(content.x, rect.y, m.gutter, rect.height);
-        canvas.fill_rect(gutter, theme.elevated.with_alpha(0.7));
+        canvas.fill_rect(gutter, theme.window());
         if self.line_numbers {
             let number = (row.source_line + 1).to_string();
             let w = font.measure(&number, m.px).x;
@@ -3193,7 +3179,7 @@ impl MultibufferEditor {
                 Vec2::new(gutter.right() - 10.0 - w, y),
                 m.px,
                 if index == self.caret.virtual_line {
-                    theme.text
+                    theme.ink()
                 } else {
                     theme.line_number()
                 },
@@ -3218,18 +3204,14 @@ impl MultibufferEditor {
         if layout.bar.width < 80.0 {
             return;
         }
-        canvas.shadow(layout.bar, 4.0, 10.0, Color::BLACK.with_alpha(0.3));
-        canvas.rounded_rect(layout.bar, 4.0, theme.elevated);
-        canvas.stroke_rect(
-            layout.bar,
-            4.0,
-            1.0,
-            if find.focused && focused {
-                theme.accent
-            } else {
-                theme.border
-            },
-        );
+        let round = theme.popup_radius(corner::FLOAT);
+        parts::lifted(canvas, theme, layout.bar, round, theme.popup(), Elevation::E2);
+        let state = if find.focused && focused {
+            State::Pressed
+        } else {
+            State::Rest
+        };
+        parts::field(canvas, theme, layout.field, true, state);
         let px = m.px * 0.95;
         let text_y = |r: Rect| r.y + (r.height - m.line * 0.95).max(0.0) * 0.5;
         // The count of matches, then the query in what room is left
@@ -3254,7 +3236,7 @@ impl MultibufferEditor {
                     "Find",
                     Vec2::new(query_room.x + 4.0, text_y(query_room)),
                     px,
-                    theme.muted,
+                    theme.quiet(),
                 );
             } else {
                 let width = font.measure(&find.query, px).x;
@@ -3265,7 +3247,7 @@ impl MultibufferEditor {
                     &find.query,
                     Vec2::new(x, text_y(query_room)),
                     px,
-                    theme.text,
+                    theme.ink(),
                 );
                 if find.focused && focused && self.caret_visible {
                     canvas.fill_rect(
@@ -3286,54 +3268,27 @@ impl MultibufferEditor {
             Vec2::new(layout.field.right() - count_w - 2.0, text_y(layout.field)),
             px * 0.9,
             if find.matches.is_empty() && !find.query.is_empty() {
-                theme.danger
+                theme.wrong()
             } else {
-                theme.muted
+                theme.quiet()
             },
         );
         for (rect, label, on) in [
             (layout.case, "Aa", find.options.case_sensitive),
             (layout.word, "W", find.options.whole_word),
         ] {
-            if on {
-                canvas.rounded_rect(rect, 3.0, theme.accent.with_alpha(0.35));
-            }
-            let w = font.measure(label, px * 0.85).x;
-            canvas.text(
-                font,
-                label,
-                Vec2::new(rect.x + (rect.width - w) * 0.5, text_y(rect)),
-                px * 0.85,
-                theme.text,
-            );
+            let variant = if on { Variant::Chosen } else { Variant::Ghost };
+            let face = Face::text(label).at(px * 0.85);
+            parts::button(canvas, font, theme, rect, face, variant, State::Rest);
         }
-        let ink = theme.text;
-        let (up, down) = (layout.previous.center(), layout.next.center());
-        canvas.fill_triangle(
-            Vec2::new(up.x - 4.0, up.y + 2.0),
-            Vec2::new(up.x + 4.0, up.y + 2.0),
-            Vec2::new(up.x, up.y - 3.0),
-            ink,
-        );
-        canvas.fill_triangle(
-            Vec2::new(down.x - 4.0, down.y - 2.0),
-            Vec2::new(down.x + 4.0, down.y - 2.0),
-            Vec2::new(down.x, down.y + 3.0),
-            ink,
-        );
-        let c = layout.close.center();
-        canvas.line(
-            Vec2::new(c.x - 3.5, c.y - 3.5),
-            Vec2::new(c.x + 3.5, c.y + 3.5),
-            1.4,
-            ink,
-        );
-        canvas.line(
-            Vec2::new(c.x - 3.5, c.y + 3.5),
-            Vec2::new(c.x + 3.5, c.y - 3.5),
-            1.4,
-            ink,
-        );
+        for (rect, icon) in [
+            (layout.previous, Icon::UP),
+            (layout.next, Icon::DOWN),
+            (layout.close, Icon::CLOSE),
+        ] {
+            let face = Face::icon(icon).at(14.0);
+            parts::button(canvas, font, theme, rect, face, Variant::Ghost, State::Rest);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

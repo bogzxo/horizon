@@ -21,6 +21,7 @@ hidl-aot = { path = "../../hidl/rust/crates/hidl-aot" }
 hidl-native = { path = "../../hidl/rust/crates/hidl-native" }
 hidl-std = { path = "../../hidl/rust/crates/hidl-std", default-features = false }
 hidl-debug = { path = "../../hidl/rust/crates/hidl-debug" }
+hidl-syntax = { path = "../../hidl/rust/crates/hidl-syntax" }
 horizon-physics2d = { path = "crates/horizon-physics2d" }
 horizon-input = { path = "crates/horizon-input" }
 horizon-audio = { path = "crates/horizon-audio" }
@@ -42,6 +43,7 @@ horizon-syntax = { path = "crates/horizon-syntax", default-features = false }
 horizon-atlas = { path = "crates/horizon-atlas" }
 horizon-lighting = { path = "crates/horizon-lighting" }
 horizon-tooling = { path = "crates/horizon-tooling" }
+horizon-agent = { path = "crates/horizon-agent" }
 horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
 horizon-bridge = { path = "crates/horizon-bridge" }
@@ -149,7 +151,7 @@ license.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting", "network"]
-scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
+scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug", "dep:hidl-syntax"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -190,6 +192,7 @@ hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
 hidl-debug = { workspace = true, optional = true }
+hidl-syntax = { workspace = true, optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }

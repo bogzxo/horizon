@@ -112,7 +112,7 @@ impl Row {
             glyphs: std::mem::take(&mut *glyphs),
             ..TextLayout::default()
         };
-        let mut style = theme.text;
+        let mut style = theme.ink();
         let (mut next, mut coloured) = (style, 0..0);
         let at = Vec2::new(self.origin, top);
         // Glyphs are made at the size of the display's pixels, not stretched up to them.
@@ -146,7 +146,7 @@ impl Row {
             }
             // The letters of a word have one colour, so it is looked for once and not for each of them.
             if !coloured.contains(&col) {
-                (next, coloured) = colour_at(col, spans, rich, theme.text, ink);
+                (next, coloured) = colour_at(col, spans, rich, theme.ink(), ink);
             }
             if style != next {
                 if !run.glyphs.is_empty() {
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn a_colour_counts_for_no_letter_that_has_another() {
         let theme = crate::Theme::default();
-        let ink = theme.syntax_ink(theme.background);
+        let ink = theme.syntax_ink(theme.window());
         let syntax = |kind, start, length| SyntaxSpan { kind, start, length, modifiers: Default::default() };
         let named = |kind, start, length, is| (SemanticSpan { line: 0, kind, start, length, modifiers: Default::default() }, is);
         let spans = [
@@ -233,7 +233,7 @@ mod tests {
             named(SyntaxKind::Keyword, 21, 2, SemanticTokenKind::Parameter),
         ];
         for rich in [&rich[..], &[]] {
-            let colour = |col| colour_at(col, &spans, rich, theme.text, &ink);
+            let colour = |col| colour_at(col, &spans, rich, theme.ink(), &ink);
             for col in 0..40 {
                 let (is, columns) = colour(col);
                 assert!(columns.contains(&col), "{col} in {columns:?}");
@@ -242,7 +242,7 @@ mod tests {
                 }
             }
         }
-        assert_ne!(colour_at(6, &spans, &rich, theme.text, &ink).0, theme.text);
+        assert_ne!(colour_at(6, &spans, &rich, theme.ink(), &ink).0, theme.ink());
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::look::{Face, Icon, OFF, corner, height, line, parts, text};
 use crate::scratch::Scratch;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -168,7 +169,7 @@ pub struct ListBox<T> {
 impl<T> Default for ListBox<T> {
     fn default() -> Self {
         Self {
-            text_size: 13.0,
+            text_size: text::NAME,
             items: Vec::new(),
             visible: Vec::new(),
             selected: Vec::new(),
@@ -983,6 +984,22 @@ impl<T> Table<T> {
         &mut self.columns
     }
 
+    /// Gives the table other columns. It stays sorted by the column it was sorted by, if there still is one at that place.
+    pub fn set_columns(&mut self, columns: Vec<Column>) {
+        self.columns = columns;
+        self.sort = self.sort.filter(|sort| sort.column < self.columns.len());
+        for (index, column) in self.columns.iter_mut().enumerate() {
+            column.sort_direction = match self.sort {
+                Some(sort) if sort.column == index => sort.direction,
+                _ => SortDirection::None,
+            };
+        }
+        if self.sort.is_none() {
+            self.clear_sort();
+        }
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+    }
+
     pub fn column(&self, index: usize) -> Option<&Column> {
         self.columns.get(index)
     }
@@ -1719,6 +1736,8 @@ pub struct TabItem<T = String> {
     pub disabled: bool,
     /// The title is in italics, as that of a tab which the next file takes over.
     pub slanted: bool,
+    /// What is in it isn't saved yet. Only a [`TabFace`](crate::lists::TabFace) shows it.
+    pub unsaved: bool,
 }
 
 impl<T> TabItem<T> {
@@ -1730,7 +1749,13 @@ impl<T> TabItem<T> {
             closable: true,
             disabled: false,
             slanted: false,
+            unsaved: false,
         }
+    }
+
+    pub fn with_unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
+        self
     }
 
     pub fn with_slanted(mut self, slanted: bool) -> Self {
@@ -1789,11 +1814,12 @@ pub struct TabStrip<T = String> {
     pub(crate) scroll_room: f32,
     /// The tab whose close box the pointer is over, lit while it is.
     pub(crate) hovered_close: Option<usize>,
+    /// The tab the pointer is over, which shows more of itself then.
+    pub(crate) hovered: Option<usize>,
+    /// How a tab looks.
+    pub(crate) face: crate::lists::TabFace,
     /// Extra space reserved at the trailing (right) edge for toolbar controls so tabs never slide under them.
     trailing_inset: f32,
-    /// Where the active tab's indicator is, in the row's own coordinates (apart from its scroll): the left end and
-    /// the width, eased toward the active tab.
-    pub(crate) indicator: Option<(f32, f32)>,
 }
 
 /// Persist identities independently of localized titles and current positions.
@@ -1858,8 +1884,9 @@ impl<T> Default for TabStrip<T> {
             revealed: (None, 0, 0.0),
             scroll_room: 0.0,
             hovered_close: None,
+            hovered: None,
+            face: crate::look::tabs::USUAL,
             trailing_inset: 0.0,
-            indicator: None,
         }
     }
 }
@@ -1881,8 +1908,9 @@ impl<T> TabStrip<T> {
             revealed: (None, 0, 0.0),
             scroll_room: 0.0,
             hovered_close: None,
+            hovered: None,
+            face: crate::look::tabs::USUAL,
             trailing_inset: 0.0,
-            indicator: None,
         }
     }
 
@@ -1940,6 +1968,11 @@ impl<T> TabStrip<T> {
         } else {
             1.0
         };
+    }
+
+    /// Makes the tabs look another way, such as those of files.
+    pub fn set_face(&mut self, face: crate::lists::TabFace) {
+        self.face = face;
     }
 
     pub fn trailing_inset(&self) -> f32 {
@@ -2215,7 +2248,7 @@ pub struct Dropdown<T> {
 impl<T> Default for Dropdown<T> {
     fn default() -> Self {
         Self {
-            text_size: 13.0,
+            text_size: text::NAME,
             max_rows: 8,
             first: 0,
             items: Vec::new(),
@@ -3072,10 +3105,7 @@ pub struct SegmentedControl {
 }
 
 impl SegmentedControl {
-    pub const HEIGHT: f32 = crate::theme::ThemeMetrics::CONTROL_H;
-    const TRACK_RADIUS: f32 = 8.0;
-    const THUMB_RADIUS: f32 = 6.0;
-    const INSET: f32 = 2.0;
+    pub const HEIGHT: f32 = height::BUTTON;
 
     #[must_use]
     pub fn new(items: Vec<SegmentedItem>) -> Self {
@@ -3085,7 +3115,7 @@ impl SegmentedControl {
             compact: false,
             hovered: None,
             thumb_spring: horizon_tween::UISpring::new(0.0),
-            font_px: 12.5,
+            font_px: text::NAME,
         }
     }
 
@@ -3128,21 +3158,18 @@ impl SegmentedControl {
         &self.items
     }
 
+    fn face<'a>(&self, item: &'a SegmentedItem) -> Face<'a> {
+        let icon = Icon::named(&item.icon);
+        let label = if self.compact && icon.is_some() { "" } else { item.label.as_str() };
+        Face { icon, ..Face::text(label) }.at(self.font_px)
+    }
+
     fn cell_widths(&self, font: &Font) -> impl Iterator<Item = f32> {
         self.items
             .iter()
             .map(|item| {
-                if self.compact || (item.label.is_empty() && !item.icon.is_empty()) {
-                    28.0
-                } else {
-                    let icon_w = if item.icon.is_empty() { 0.0 } else { 18.0 };
-                    let text_w = if item.label.is_empty() {
-                        0.0
-                    } else {
-                        font.measure(&item.label, self.font_px).x
-                    };
-                    (icon_w + text_w + 20.0).max(36.0)
-                }
+                let face = self.face(item);
+                if face.is_icon() { Self::HEIGHT } else { (face.width(font) + face.side() * 2.0).ceil() }
             })
     }
 
@@ -3151,10 +3178,10 @@ impl SegmentedControl {
             return Scratch::new();
         }
         let inner = Rect::new(
-            bounds.x + Self::INSET,
-            bounds.y + Self::INSET,
-            (bounds.width - Self::INSET * 2.0).max(0.0),
-            (bounds.height - Self::INSET * 2.0).max(0.0),
+            bounds.x + line::MARK,
+            bounds.y + line::MARK,
+            (bounds.width - line::MARK * 2.0).max(0.0),
+            (bounds.height - line::MARK * 2.0).max(0.0),
         );
         let total: f32 = self.cell_widths(font).sum();
         let scale = if total > inner.width && total > 0.0 {
@@ -3199,7 +3226,7 @@ impl crate::Widget for SegmentedControl {
 
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let total: f32 = self.cell_widths(font).sum();
-        Vec2::new(total + Self::INSET * 2.0, Self::HEIGHT)
+        Vec2::new(total + line::MARK * 2.0, Self::HEIGHT)
     }
 
     fn tick(&mut self, ctx: &mut crate::EventCtx, dt: f32) {
@@ -3224,11 +3251,8 @@ impl crate::Widget for SegmentedControl {
 
     fn paint(&self, ctx: &mut crate::Paint<'_>) {
         let theme = ctx.theme;
-        ctx.canvas
-            .rounded_rect(ctx.bounds, Self::TRACK_RADIUS, theme.sunken());
-        ctx.canvas
-            .stroke_rect(ctx.bounds, Self::TRACK_RADIUS, 1.0, theme.hairline());
-
+        let round = theme.radius(corner::FIELD);
+        ctx.canvas.rounded_rect(ctx.bounds, theme.radius(corner::BUTTON), theme.field());
         let rects = self.cell_rects(ctx.bounds, ctx.font);
         if rects.is_empty() {
             return;
@@ -3248,60 +3272,15 @@ impl crate::Widget for SegmentedControl {
             r0.width + (r1.width - r0.width) * frac,
             r0.height,
         );
-        crate::theme::paint_elevation(
-            ctx.canvas,
-            thumb,
-            Self::THUMB_RADIUS,
-            theme.raised(),
-            crate::theme::Elevation::E1,
-            theme,
-        );
-
-        let semibold = ctx.font.semibold();
-        for (i, (item, r)) in self.items.iter().zip(rects.iter()).enumerate() {
-            let active = i == self.selected;
-            let hovered = self.hovered == Some(i) && !active;
-            if hovered {
-                ctx.canvas
-                    .rounded_rect(*r, Self::THUMB_RADIUS, theme.hover);
-            }
-            let ink = if active {
-                theme.text
-            } else if hovered {
-                theme.text
-            } else {
-                theme.text_dim()
-            };
-            let show_label = !self.compact && !item.label.is_empty();
-            let icon_ch = if !item.icon.is_empty() {
-                crate::display::codicon_char(&item.icon)
-            } else {
-                None
-            };
-            let text_w = if show_label {
-                let f = if active { &semibold } else { ctx.font };
-                f.measure(&item.label, self.font_px).x
-            } else {
-                0.0
-            };
-            let icon_w = if icon_ch.is_some() { 14.0 } else { 0.0 };
-            let gap = if icon_ch.is_some() && show_label {
-                5.0
-            } else {
-                0.0
-            };
-            let mut x = r.center().x - (icon_w + gap + text_w) * 0.5;
-            if let Some(ch) = icon_ch {
-                let ir = Rect::new(x.round(), (r.center().y - 7.0).round(), 14.0, 14.0);
-                crate::display::draw_codicon(ctx.canvas, ch, ir, ink, ctx.scale);
-                x += icon_w + gap;
-            }
-            if show_label {
-                let f = if active { &semibold } else { ctx.font };
-                let ty = r.y + (r.height - f.line_height(self.font_px)) * 0.5;
-                ctx.canvas
-                    .text(f, &item.label, Vec2::new(x, ty), self.font_px, ink);
-            }
+        ctx.canvas.rounded_rect(thumb, round, theme.filled());
+        for (i, (item, room)) in self.items.iter().zip(rects.iter()).enumerate() {
+            let is_lit = i == self.selected || self.hovered == Some(i);
+            let ink = if is_lit { theme.ink() } else { theme.quiet() };
+            let ink = ink.with_alpha(if ctx.enabled { ink.a } else { ink.a * OFF });
+            self.face(item).paint(ctx.canvas, ctx.font, *room, ink, Vec2::splat(0.5));
+        }
+        if ctx.focus_visible() {
+            parts::ring(ctx.canvas, theme, ctx.bounds.expand(-line::MARK), round);
         }
     }
 
@@ -3348,309 +3327,6 @@ impl crate::Widget for SegmentedControl {
                     ctx.emit(crate::Action::Changed);
                     ctx.consume();
                     ctx.redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `30px` select dropdown widget (`sunken()` shell, `hairline_strong()` border, `chevron-down`
-/// Codicon) opening an `Elevation::E2` popup with `32px` rows and a Codicon checkmark on the active item.
-#[derive(Clone, Debug)]
-pub struct Select {
-    model: Dropdown<String>,
-    hovered_row: Option<usize>,
-    placeholder: String,
-    open_age: f32,
-}
-
-impl Select {
-    pub const HEIGHT: f32 = crate::theme::ThemeMetrics::CONTROL_H;
-    const ROW_H: f32 = crate::theme::ThemeMetrics::MENU_ROW_H;
-    const PAD: f32 = 6.0;
-
-    #[must_use]
-    pub fn new(items: Vec<String>) -> Self {
-        let mut model = Dropdown::new(items);
-        if !model.items().is_empty() {
-            model.set_selected(0);
-        }
-        Self {
-            model,
-            hovered_row: None,
-            placeholder: "Select...".to_owned(),
-            open_age: crate::motion::MotionTokens::DEFAULT.fast,
-        }
-    }
-
-    #[must_use]
-    pub fn with_placeholder(mut self, text: impl Into<String>) -> Self {
-        self.placeholder = text.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_selected(mut self, index: usize) -> Self {
-        self.model.set_selected(index);
-        self
-    }
-
-    #[must_use]
-    pub fn selected(&self) -> Option<usize> {
-        self.model.selected()
-    }
-
-    #[must_use]
-    pub fn selected_label(&self) -> Option<&str> {
-        self.model.selected_item().map(String::as_str)
-    }
-
-    pub fn set_selected(&mut self, index: usize) -> bool {
-        self.model.set_selected(index)
-    }
-
-    pub fn set_items(&mut self, items: Vec<String>) {
-        self.model.set_items(items);
-    }
-
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        self.model.is_open()
-    }
-
-    fn popup_rect(&self, bounds: Rect, viewport: Rect) -> Rect {
-        let count = self.model.items().len().min(8).max(1);
-        let h = count as f32 * Self::ROW_H + Self::PAD * 2.0;
-        let w = bounds.width.max(160.0);
-        let mut y = bounds.bottom() + 4.0;
-        if y + h > viewport.bottom() - 8.0 && bounds.y - 4.0 - h >= viewport.y + 8.0 {
-            y = bounds.y - 4.0 - h;
-        }
-        let x = bounds
-            .x
-            .min(viewport.right() - 8.0 - w)
-            .max(viewport.x + 8.0);
-        Rect::new(x, y, w, h.min((viewport.height - 16.0).max(Self::ROW_H)))
-    }
-}
-
-impl crate::Widget for Select {
-    fn opens_with_arrows(&self) -> bool {
-        !self.model.is_open()
-    }
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
-        Some(crate::Cursor::Pointer)
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let widest = self
-            .model
-            .items()
-            .iter()
-            .map(|s| font.measure(s, 13.0).x)
-            .fold(font.measure(&self.placeholder, 13.0).x, f32::max);
-        Vec2::new((widest + 46.0).max(120.0), Self::HEIGHT)
-    }
-
-    fn tick(&mut self, ctx: &mut crate::EventCtx, dt: f32) {
-        if self.model.is_open() && self.open_age < crate::motion::MotionTokens::DEFAULT.fast {
-            self.open_age =
-                (self.open_age + dt.max(0.0)).min(crate::motion::MotionTokens::DEFAULT.fast);
-            ctx.redraw();
-        }
-    }
-
-    fn paint(&self, ctx: &mut crate::Paint<'_>) {
-        let theme = ctx.theme;
-        let b = ctx.bounds;
-        let radius = crate::theme::ThemeMetrics::RADIUS_SM;
-        ctx.canvas.rounded_rect(b, radius, theme.sunken());
-        let border = if self.model.is_open() || ctx.focus_visible() {
-            theme.accent
-        } else {
-            theme.hairline_strong()
-        };
-        ctx.canvas.stroke_rect(b, radius, 1.0, border);
-        let label = self
-            .selected_label()
-            .unwrap_or(self.placeholder.as_str());
-        let ink = if self.selected_label().is_some() {
-            theme.text
-        } else {
-            theme.text_dim()
-        };
-        let px = 13.0;
-        let ty = b.y + (b.height - ctx.font.line_height(px)) * 0.5;
-        ctx.canvas
-            .text(ctx.font, label, Vec2::new(b.x + 10.0, ty), px, ink);
-        if let Some(ch) = crate::display::codicon_char("chevron-down") {
-            let ir = Rect::new(b.right() - 22.0, (b.center().y - 7.0).round(), 14.0, 14.0);
-            crate::display::draw_codicon(ctx.canvas, ch, ir, theme.text_dim(), ctx.scale);
-        }
-    }
-
-    fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.model
-            .is_open()
-            .then(|| self.popup_rect(bounds, viewport).expand(crate::theme::Elevation::E2.outset()))
-    }
-
-    fn overlay_hit_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.model
-            .is_open()
-            .then(|| self.popup_rect(bounds, viewport))
-    }
-
-    fn paint_overlay(&self, ctx: &mut crate::Paint<'_>) {
-        if !self.model.is_open() {
-            return;
-        }
-        let theme = ctx.theme;
-        let popup = self.popup_rect(ctx.bounds, ctx.viewport);
-        let dur = crate::motion::MotionTokens::DEFAULT.fast.max(0.001);
-        let e = if crate::Appearance::motion_speed() <= 0.0 {
-            1.0
-        } else {
-            crate::motion::ease_enter((self.open_age / dur).clamp(0.0, 1.0))
-        };
-        let scale = 0.96 + 0.04 * e;
-        let mid = popup.center();
-        let xform = glam::Affine2::from_scale_angle_translation(
-            Vec2::splat(scale),
-            0.0,
-            mid * (1.0 - scale),
-        );
-        ctx.canvas.transformed(xform, |canvas| {
-            canvas.with_opacity(e, |canvas| {
-                crate::theme::paint_elevation(
-                    canvas,
-                    popup,
-                    crate::theme::ThemeMetrics::RADIUS_LG,
-                    theme.floating(),
-                    crate::theme::Elevation::E2,
-                    theme,
-                );
-                let px = 13.0;
-                for (i, item) in self.model.items().iter().enumerate() {
-                    let y = popup.y + Self::PAD + i as f32 * Self::ROW_H;
-                    if y + Self::ROW_H > popup.bottom() {
-                        break;
-                    }
-                    let row = Rect::new(
-                        popup.x + Self::PAD,
-                        y,
-                        (popup.width - Self::PAD * 2.0).max(0.0),
-                        Self::ROW_H,
-                    );
-                    let active = self.model.selected() == Some(i);
-                    let hovered = self.hovered_row == Some(i);
-                    if hovered || active {
-                        canvas.rounded_rect(
-                            row,
-                            6.0,
-                            if hovered { theme.hover } else { theme.accent_tint() },
-                        );
-                    }
-                    if active {
-                        if let Some(ch) = crate::display::codicon_char("check") {
-                            let ir = Rect::new(row.x + 8.0, (row.center().y - 7.0).round(), 14.0, 14.0);
-                            crate::display::draw_codicon(canvas, ch, ir, theme.accent_text(), ctx.scale);
-                        }
-                    }
-                    let ty = row.y + (row.height - ctx.font.line_height(px)) * 0.5;
-                    canvas.text(ctx.font, item, Vec2::new(row.x + 28.0, ty), px, theme.text);
-                }
-            });
-        });
-    }
-
-    fn event(&mut self, ctx: &mut crate::EventCtx, event: &horizon_input::Event) {
-        use horizon_input::{InputEvent, Key, MouseButton, Phase};
-        match &event.event {
-            InputEvent::Pointer(p) if p.phase == Phase::Move && self.model.is_open() => {
-                let popup = self.popup_rect(ctx.bounds, ctx.viewport);
-                let hit = if popup.contains(p.position) {
-                    let idx = ((p.position.y - popup.y - Self::PAD) / Self::ROW_H).floor() as isize;
-                    (idx >= 0 && (idx as usize) < self.model.items().len()).then_some(idx as usize)
-                } else {
-                    None
-                };
-                if hit != self.hovered_row {
-                    self.hovered_row = hit;
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(p)
-                if p.phase == Phase::Down && p.button == MouseButton::Left =>
-            {
-                if self.model.is_open() {
-                    let popup = self.popup_rect(ctx.bounds, ctx.viewport);
-                    if popup.contains(p.position) {
-                        let idx = ((p.position.y - popup.y - Self::PAD) / Self::ROW_H).floor() as isize;
-                        if idx >= 0 && (idx as usize) < self.model.items().len() {
-                            let changed = self.model.selected() != Some(idx as usize);
-                            self.model.set_selected(idx as usize);
-                            self.model.close();
-                            if changed {
-                                ctx.emit(crate::Action::Changed);
-                            }
-                        }
-                        ctx.consume();
-                        ctx.redraw();
-                        return;
-                    }
-                    self.model.close();
-                    ctx.consume();
-                    ctx.redraw();
-                } else if ctx.bounds.contains(p.position) {
-                    ctx.focus();
-                    self.model.open();
-                    self.open_age = if crate::Appearance::motion_speed() <= 0.0 {
-                        crate::motion::MotionTokens::DEFAULT.fast
-                    } else {
-                        0.0
-                    };
-                    self.hovered_row = self.model.selected();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                match self.model.handle_key(*key, Modifiers::default()) {
-                    DropdownOutcome::SelectionChanged(_) => {
-                        ctx.emit(crate::Action::Changed);
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    DropdownOutcome::Opened => {
-                        self.open_age = if crate::Appearance::motion_speed() <= 0.0 {
-                            crate::motion::MotionTokens::DEFAULT.fast
-                        } else {
-                            0.0
-                        };
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    DropdownOutcome::Closed
-                    | DropdownOutcome::HighlightChanged
-                    | DropdownOutcome::FilterChanged => {
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    DropdownOutcome::None if *key == Key::Escape && self.model.is_open() => {
-                        self.model.close();
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    DropdownOutcome::None if self.model.keeps(*key) => ctx.consume(),
-                    DropdownOutcome::None => {}
                 }
             }
             _ => {}

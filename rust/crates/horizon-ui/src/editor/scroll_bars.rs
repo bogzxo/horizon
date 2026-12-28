@@ -3,6 +3,7 @@
 use super::blocks::Uneven;
 use super::{CodeEditor, LineChangeKind, minimap_rect};
 use crate::Theme;
+use crate::look::{State, parts};
 use horizon_core::{Rect, Vec2};
 use horizon_graphics::{Canvas, Color, Font};
 use horizon_tooling::DiagnosticSeverity;
@@ -153,7 +154,7 @@ impl CodeEditor {
             LineChangeKind::Deleted => (Lane::Changed, change.line, 0, theme.danger),
             _ => (Lane::Changed, change.line, change.count, theme.warning()),
         }));
-        marks.extend(some(self.symbol_places()).map(|place| (Lane::Found, place.start.line, 1, theme.text.with_alpha(0.35))));
+        marks.extend(some(self.symbol_places()).map(|place| (Lane::Found, place.start.line, 1, theme.ink().with_alpha(0.35))));
         marks.extend(some(&self.find.matches).map(|(start, _)| (Lane::Found, start.line, 1, theme.warning())));
         for (severity, color) in [(DiagnosticSeverity::Warning, theme.warning()), (DiagnosticSeverity::Error, theme.danger)] {
             let wrong = self.services.diagnostics().iter().filter(|found| found.severity == severity);
@@ -241,8 +242,7 @@ impl CodeEditor {
             self.level_bar(bounds, font, max),
         ];
         for bar in bars.into_iter().flatten() {
-            canvas.fill_rect(bar.track, theme.border);
-            canvas.fill_rect(bar.thumb(self.scroll.get()), theme.muted);
+            parts::scroll(canvas, theme, bar.thumb(self.scroll.get()), State::Rest);
             if bar.upright {
                 self.paint_bar_marks(canvas, &bar, (bounds, font), theme);
             }

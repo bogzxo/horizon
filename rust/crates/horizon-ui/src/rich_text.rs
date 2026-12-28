@@ -3,6 +3,7 @@ use crate::display::{
     paint_icon_glyph, split_icon_name,
 };
 use crate::draw_list::{PaintContext, SharedPaint};
+use crate::look::{State, parts, text};
 use crate::theme::Tone;
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 use glam::{Affine2, Vec2};
@@ -131,7 +132,7 @@ fn byte_to_char(text: &str, byte_index: usize) -> usize {
 
 /// Maps a syntax token kind to a theme-aware color matching `editor.rs`.
 pub fn syntax_color(theme: &Theme, kind: SyntaxKind) -> Color {
-    theme.syntax_ink(theme.background).color(kind)
+    theme.syntax_ink(theme.window()).color(kind)
 }
 
 /// How single-line text is truncated when it exceeds available width.
@@ -1397,9 +1398,9 @@ impl RichText {
         let align_x = self.align.factor().x;
         let base_ink = self.color.unwrap_or_else(|| {
             if self.muted {
-                ctx.theme.readable_muted()
+                ctx.theme.quiet()
             } else {
-                ctx.theme.text
+                ctx.theme.ink()
             }
         });
         let base_ink = disabled_color(base_ink, ctx.enabled);
@@ -1424,7 +1425,7 @@ impl RichText {
                         content.width.max(line.width),
                         line.height,
                     );
-                    canvas.fill_rect(bg, ctx.theme.elevated);
+                    canvas.fill_rect(bg, ctx.theme.field());
                 }
                 if line.quote_depth > 0 {
                     for d in 0..line.quote_depth {
@@ -1445,8 +1446,7 @@ impl RichText {
             let flush_code = |canvas: &mut D, active: &mut Option<(usize, usize, Rect)>| {
                 if let Some((_, _, rect)) = active.take() {
                     let pill = rect.expand(1.5);
-                    canvas.rounded_rect(pill, 4.0, ctx.theme.elevated);
-                    canvas.stroke_rect(pill, 4.0, 1.0, ctx.theme.border);
+                    canvas.rounded_rect(pill, 4.0, ctx.theme.field());
                 }
             };
             for piece in &layout.pieces {
@@ -1499,12 +1499,12 @@ impl RichText {
                 if piece.is_rule {
                     canvas.fill_rect(
                         Rect::new(origin.x, px_y, content.width, 1.0),
-                        ctx.theme.border,
+                        ctx.theme.line(),
                     );
                     continue;
                 }
                 if piece.bullet {
-                    canvas.circle(piece_rect.center(), 2.3, ctx.theme.readable_muted());
+                    canvas.circle(piece_rect.center(), 2.3, ctx.theme.quiet());
                     continue;
                 }
 
@@ -1557,7 +1557,7 @@ impl RichText {
                         .is_some_and(|u| focused_url.as_deref() == Some(u.as_str()));
 
                 if is_hovered || is_focused_link {
-                    canvas.rounded_rect(piece_rect.expand(1.5), 3.0, ctx.theme.hover);
+                    canvas.rounded_rect(piece_rect.expand(1.5), 3.0, ctx.theme.filled());
                 }
 
                 if let Some(ch) = piece.icon {
@@ -1658,15 +1658,11 @@ impl RichText {
                         SCROLLBAR_W,
                         track_h,
                     );
-                    canvas.rounded_rect(track, 2.5, ctx.theme.border.with_alpha(0.15));
                     let raw_thumb = content.height / layout.size.y * track_h;
                     let thumb_h = raw_thumb.clamp(18.0_f32.min(track_h), track_h);
                     let thumb_y = track.y + (scroll / max_scroll) * (track_h - thumb_h);
-                    canvas.rounded_rect(
-                        Rect::new(track.x, thumb_y, track.width, thumb_h),
-                        2.5,
-                        ctx.theme.muted.with_alpha(0.55),
-                    );
+                    let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
+                    parts::scroll(canvas, ctx.theme, thumb, State::Rest);
                 }
             }
         });
@@ -2782,6 +2778,11 @@ pub struct MarkdownDoc {
     pub blocks: Vec<MarkdownBlock>,
 }
 
+/// How high a line of a paragraph is with text of `px`.
+fn line_of(px: f32) -> f32 {
+    (px * 1.43).round()
+}
+
 impl MarkdownDoc {
     /// Parses Markdown text into structured blocks (headings, paragraphs, lists, blockquotes,
     /// GFM tables, fenced code blocks, and horizontal rules).
@@ -2957,15 +2958,14 @@ impl MarkdownDoc {
 
     /// The width a card needs for its blocks when that is less than `most`.
     #[must_use]
-    pub(crate) fn card_width(&self, most: f32, font: &Font, mono: &Font, theme: &Theme) -> f32 {
-        let scale = theme.type_scale();
+    pub(crate) fn card_width(&self, most: f32, font: &Font, mono: &Font) -> f32 {
         let wide = |block: &MarkdownBlock| match block {
             // Room for the letters on their well, and a little for the rounding of the wrap.
             MarkdownBlock::CodeBlock { code, .. } => code
                 .lines()
-                .map(|line| mono.measure(line, scale.code.size - 1.0).x + 34.0)
+                .map(|line| mono.measure(line, text::SIDE).x + 34.0)
                 .fold(0.0, f32::max),
-            MarkdownBlock::Paragraph(text) => font.measure(text, scale.body.size).x + 8.0,
+            MarkdownBlock::Paragraph(text) => font.measure(text, text::NAME).x + 8.0,
             _ => most,
         };
         self.blocks.iter().map(wide).fold(0.0, f32::max).min(most)
@@ -3005,7 +3005,6 @@ impl MarkdownDoc {
         theme: &Theme,
         mut copy_hits: Option<&mut Vec<(Rect, String)>>,
     ) -> f32 {
-        let scale = theme.type_scale();
         let w = rect.width.max(40.0);
         let mut y = rect.y;
         if let Some(hits) = copy_hits.as_deref_mut() {
@@ -3018,11 +3017,7 @@ impl MarkdownDoc {
                     if y > rect.y {
                         y += 8.0;
                     }
-                    let style = match level {
-                        1 => scale.title,
-                        2 => scale.subtitle,
-                        _ => scale.body_strong,
-                    };
+                    let px = if *level == 1 { text::HEAD } else { text::NAME };
                     let hf = font.semibold();
                     let h = paint_md_inline_flow(
                         canvas.as_deref_mut(),
@@ -3032,9 +3027,9 @@ impl MarkdownDoc {
                         rect.x,
                         y,
                         w,
-                        style.size,
-                        style.line_height,
-                        theme.text,
+                        px,
+                        line_of(px),
+                        theme.ink(),
                         theme,
                     );
                     y += h + 6.0;
@@ -3048,9 +3043,9 @@ impl MarkdownDoc {
                         rect.x,
                         y,
                         w,
-                        scale.body.size,
-                        scale.body.line_height,
-                        theme.text,
+                        text::NAME,
+                        line_of(text::NAME),
+                        theme.ink(),
                         theme,
                     );
                     y += h + 8.0;
@@ -3072,8 +3067,8 @@ impl MarkdownDoc {
                             font,
                             &marker,
                             Vec2::new(rect.x + *indent as f32 * 16.0 + 2.0, y),
-                            scale.body.size,
-                            theme.text_dim(),
+                            text::NAME,
+                            theme.quiet(),
                         );
                     }
                     let h = paint_md_inline_flow(
@@ -3084,9 +3079,9 @@ impl MarkdownDoc {
                         rect.x + pad_x,
                         y,
                         (w - pad_x).max(20.0),
-                        scale.body.size,
-                        scale.body.line_height,
-                        theme.text,
+                        text::NAME,
+                        line_of(text::NAME),
+                        theme.ink(),
                         theme,
                     );
                     y += h + 4.0;
@@ -3101,9 +3096,9 @@ impl MarkdownDoc {
                         rect.x + pad_x,
                         y,
                         (w - pad_x).max(20.0),
-                        scale.body.size,
-                        scale.body.line_height,
-                        theme.text_dim(),
+                        text::NAME,
+                        line_of(text::NAME),
+                        theme.quiet(),
                         theme,
                     );
                     if let Some(c) = canvas.as_deref_mut() {
@@ -3116,9 +3111,9 @@ impl MarkdownDoc {
                             rect.x + pad_x,
                             y,
                             (w - pad_x).max(20.0),
-                            scale.body.size,
-                            scale.body.line_height,
-                            theme.text_dim(),
+                            text::NAME,
+                            line_of(text::NAME),
+                            theme.quiet(),
                             theme,
                         );
                     }
@@ -3126,7 +3121,7 @@ impl MarkdownDoc {
                 }
                 MarkdownBlock::Rule => {
                     if let Some(c) = canvas.as_deref_mut() {
-                        c.fill_rect(Rect::new(rect.x, y + 6.0, w, 1.0), theme.hairline());
+                        c.fill_rect(Rect::new(rect.x, y + 6.0, w, 1.0), theme.line());
                     }
                     y += 14.0;
                 }
@@ -3137,21 +3132,21 @@ impl MarkdownDoc {
                     let total_h = (1 + rows.len()) as f32 * row_h;
                     let table_rect = Rect::new(rect.x, y, col_w * cols as f32, total_h);
                     if let Some(c) = canvas.as_deref_mut() {
-                        c.rounded_rect(table_rect, 6.0, theme.canvas());
+                        c.rounded_rect(table_rect, 6.0, theme.field());
                         let header_rect = Rect::new(table_rect.x, table_rect.y, table_rect.width, row_h);
-                        c.rounded_rect_corners(header_rect, [6.0, 6.0, 0.0, 0.0], theme.raised());
+                        c.rounded_rect_corners(header_rect, [6.0, 6.0, 0.0, 0.0], theme.filled());
                         let hf = font.semibold();
                         for (ci, cell) in headers.iter().enumerate() {
                             let cx = table_rect.x + ci as f32 * col_w;
                             c.text(
                                 &hf,
                                 cell,
-                                Vec2::new(cx + 8.0, y + (row_h - hf.line_height(scale.small.size)) * 0.5),
-                                scale.small.size,
-                                theme.text,
+                                Vec2::new(cx + 8.0, y + (row_h - hf.line_height(text::SMALL)) * 0.5),
+                                text::SMALL,
+                                theme.ink(),
                             );
                         }
-                        c.fill_rect(Rect::new(table_rect.x, y + row_h, table_rect.width, 1.0), theme.hairline());
+                        c.fill_rect(Rect::new(table_rect.x, y + row_h, table_rect.width, 1.0), theme.line());
                         for (ri, r) in rows.iter().enumerate() {
                             let ry = y + (ri + 1) as f32 * row_h;
                             for (ci, cell) in r.iter().enumerate() {
@@ -3159,27 +3154,27 @@ impl MarkdownDoc {
                                 c.text(
                                     font,
                                     cell,
-                                    Vec2::new(cx + 8.0, ry + (row_h - font.line_height(scale.small.size)) * 0.5),
-                                    scale.small.size,
-                                    theme.text,
+                                    Vec2::new(cx + 8.0, ry + (row_h - font.line_height(text::SMALL)) * 0.5),
+                                    text::SMALL,
+                                    theme.ink(),
                                 );
                             }
                             if ri + 1 < rows.len() {
-                                c.fill_rect(Rect::new(table_rect.x, ry + row_h, table_rect.width, 1.0), theme.hairline());
+                                c.fill_rect(Rect::new(table_rect.x, ry + row_h, table_rect.width, 1.0), theme.line());
                             }
                         }
                         for ci in 1..cols {
                             let cx = table_rect.x + ci as f32 * col_w;
-                            c.fill_rect(Rect::new(cx, table_rect.y, 1.0, table_rect.height), theme.hairline());
+                            c.fill_rect(Rect::new(cx, table_rect.y, 1.0, table_rect.height), theme.line());
                         }
-                        c.stroke_rect(table_rect, 6.0, 1.0, theme.hairline());
+                        c.stroke_rect(table_rect, 6.0, 1.0, theme.line());
                     }
                     y += total_h + 10.0;
                 }
                 MarkdownBlock::CodeBlock { language, code } => {
                     let card = copy_hits.is_none();
                     let header_h = if card { 0.0 } else { 28.0 };
-                    let code_px = scale.code.size - 1.0;
+                    let code_px = text::SIDE;
                     let line_h = mono.line_height(code_px).max(18.0);
                     let code_lines: Vec<&str> = if card {
                         let advance = mono.measure("0", code_px).x.max(1.0);
@@ -3194,8 +3189,8 @@ impl MarkdownDoc {
                         hits.push((copy_rect, code.clone()));
                     }
                     if let Some(c) = canvas.as_deref_mut() {
-                        c.rounded_rect(well, 8.0, theme.sunken());
-                        c.stroke_rect(well, 8.0, 1.0, theme.hairline());
+                        c.rounded_rect(well, 8.0, theme.field());
+                        c.stroke_rect(well, 8.0, 1.0, theme.line());
                     }
                     if !card && let Some(c) = canvas.as_deref_mut() {
                         let lang_label = if language.is_empty() {
@@ -3206,24 +3201,24 @@ impl MarkdownDoc {
                         c.text(
                             font,
                             lang_label,
-                            Vec2::new(well.x + 12.0, well.y + (header_h - font.line_height(scale.caption.size)) * 0.5),
-                            scale.caption.size,
-                            theme.text_dim(),
+                            Vec2::new(well.x + 12.0, well.y + (header_h - font.line_height(text::SMALL)) * 0.5),
+                            text::SMALL,
+                            theme.quiet(),
                         );
-                        c.rounded_rect(copy_rect, 5.0, theme.raised());
-                        c.stroke_rect(copy_rect, 5.0, 1.0, theme.hairline());
-                        let cw = font.measure("Copy", scale.caption.size).x;
+                        c.rounded_rect(copy_rect, 5.0, theme.filled());
+                        c.stroke_rect(copy_rect, 5.0, 1.0, theme.line());
+                        let cw = font.measure("Copy", text::SMALL).x;
                         c.text(
                             font,
                             "Copy",
                             Vec2::new(
                                 copy_rect.x + (copy_rect.width - cw) * 0.5,
-                                copy_rect.y + (copy_rect.height - font.line_height(scale.caption.size)) * 0.5,
+                                copy_rect.y + (copy_rect.height - font.line_height(text::SMALL)) * 0.5,
                             ),
-                            scale.caption.size,
-                            theme.text_dim(),
+                            text::SMALL,
+                            theme.quiet(),
                         );
-                        c.fill_rect(Rect::new(well.x + 1.0, well.y + header_h, (well.width - 2.0).max(0.0), 1.0), theme.hairline());
+                        c.fill_rect(Rect::new(well.x + 1.0, well.y + header_h, (well.width - 2.0).max(0.0), 1.0), theme.line());
                     }
                     if let Some(c) = canvas.as_deref_mut() {
                         let lang = (!language.is_empty())
@@ -3243,7 +3238,7 @@ impl MarkdownDoc {
                                     Vec::new()
                                 };
                                 if spans.is_empty() {
-                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.text);
+                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.ink());
                                 } else {
                                     let mut cursor = 0usize;
                                     for sp in &spans {
@@ -3252,7 +3247,7 @@ impl MarkdownDoc {
                                         if s > cursor {
                                             let seg = &ln[cursor..s];
                                             let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.text);
+                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
                                         }
                                         if e > s {
                                             let seg = &ln[s..e];
@@ -3264,7 +3259,7 @@ impl MarkdownDoc {
                                     if cursor < ln.len() {
                                         let seg = &ln[cursor..];
                                         let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.text);
+                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
                                     }
                                 }
                                 cy += line_h;
@@ -3317,10 +3312,10 @@ fn paint_md_inline_flow(
                 let pill_w = wide(text.trim_end());
                 if let Some(c) = canvas.as_deref_mut() {
                     let pill = Rect::new(x, y + 1.0, pill_w, (line_h - 2.0).max(14.0));
-                    c.rounded_rect(pill, 4.0, theme.sunken());
-                    c.stroke_rect(pill, 4.0, 1.0, theme.hairline());
+                    c.rounded_rect(pill, 4.0, theme.field());
+                    c.stroke_rect(pill, 4.0, 1.0, theme.line());
                     let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
-                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.text);
+                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.ink());
                 }
                 x += pill_w + 2.0;
             }
@@ -3328,7 +3323,7 @@ fn paint_md_inline_flow(
         }
         let run_font = if sp.bold { &semibold } else { font };
         let ink = if sp.link.is_some() {
-            theme.accent_text()
+            theme.chosen_ink()
         } else {
             base_ink
         };
@@ -3521,7 +3516,7 @@ mod card_tests {
         // No row of a real one is wider than its card.
         let doc = MarkdownDoc::parse("Moves it, as in `tween(me.at, to: place, time: 300ms, ease: out_back)`. It begins at once.");
         let (font, mono, theme) = (Font::ui(), Font::mono(), Theme::dark());
-        let row = theme.type_scale().body.line_height;
+        let row = line_of(text::NAME);
         let rows = |width: f32| (doc.measure_card(width, &font, &mono, &theme) / row).round();
         assert!(rows(2_000.0) == 1.0 && rows(400.0) > 1.0, "{} {}", rows(2_000.0), rows(400.0));
     }

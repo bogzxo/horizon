@@ -1153,9 +1153,8 @@ impl LanguageUi {
             What::Hover => {
                 if let Some(editor) = document.and_then(|id| editors.editor_mut(id)) {
                     let hover = answer.hover().map(|contents| HoverInfo {
-                        action: String::new(),
-                        range: None,
                         contents,
+                        ..HoverInfo::default()
                     });
                     editor.services_mut().set_hover(hover);
                 }

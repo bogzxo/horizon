@@ -495,7 +495,7 @@ impl UiCompositor {
         area.y += RISE * scale * (1.0 - eased);
         let fade = |c: Color| c.with_alpha(c.a * eased);
 
-        let radius = (6.0 * scale).min(area.height * 0.3);
+        let radius = (theme.radius(crate::look::corner::BUTTON) * scale).min(area.height * 0.3);
         // A skin that has a `tooltip` style paints it, the ramp and its edges, in place of the box of the theme
         let styled = self.module(shown.key.0).is_some_and(|m| {
             let styles = match (m.ui.skin(), m.ui.skin_renderer()) {
@@ -515,20 +515,13 @@ impl UiCompositor {
         canvas.with_opacity(eased, |canvas| {
             if !styled {
                 let fill = if appearance.reduce_transparency {
-                    theme.floating().with_alpha(1.0)
+                    theme.popup().with_alpha(1.0)
                 } else {
-                    theme.floating()
+                    theme.popup()
                 };
-                crate::theme::paint_elevation(
-                    canvas,
-                    area,
-                    radius,
-                    fill,
-                    crate::theme::Elevation::E2,
-                    &theme,
-                );
+                crate::look::parts::lifted(canvas, &theme, area, radius, fill, crate::theme::Elevation::E2);
                 if appearance.increase_contrast {
-                    canvas.stroke_rect(area, radius, 2.0, theme.hairline_strong());
+                    canvas.stroke_rect(area, radius, 2.0, theme.line());
                 }
             }
             canvas.draw_text(
@@ -537,7 +530,7 @@ impl UiCompositor {
                 Vec2::new(area.x + PADDING * scale, area.y + PADDING * scale),
                 px,
                 scale,
-                theme.text,
+                theme.ink(),
             );
         });
         self.tooltips.area = Some(area);

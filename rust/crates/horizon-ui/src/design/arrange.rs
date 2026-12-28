@@ -1,3 +1,5 @@
+use crate::look::parts::{self, Face, Variant};
+use crate::look::State;
 use crate::widget::{Action, EventCtx, Paint, Widget};
 use glam::{Vec2, vec2};
 use horizon_core::{Color, Rect};
@@ -471,12 +473,7 @@ impl ArrangeOverlay {
     }
 
     fn paint_bar(&self, ctx: &mut Paint<'_>, layout: &BarLayout) {
-        let shadow_color = Color::rgba(0.0, 0.0, 0.0, 0.38);
-        ctx.canvas.shadow(layout.bar, 12.0, 10.0, shadow_color);
-        ctx.canvas
-            .rounded_rect(layout.bar, 12.0, ctx.theme.elevated);
-        ctx.canvas
-            .stroke_rect(layout.bar, 12.0, 1.0, ctx.theme.border);
+        parts::popup(ctx.canvas, ctx.theme, layout.bar);
 
         let hint_clip = Rect::from_corners(
             vec2(layout.bar.left() + 8.0, layout.bar.top()),
@@ -493,69 +490,33 @@ impl ArrangeOverlay {
                 layout.hint_pos,
                 13.0,
                 ctx.scale,
-                ctx.theme.muted,
+                ctx.theme.quiet(),
             );
         });
 
-        let paint_btn = |canvas: &mut Canvas,
-                         rect: Rect,
-                         label: &str,
-                         primary: bool,
-                         hovered: bool,
-                         pressed: bool| {
-            let bg = if primary {
-                if pressed {
-                    ctx.theme.accent.lerp(Color::BLACK, 0.16)
-                } else if hovered {
-                    ctx.theme.accent.lerp(Color::WHITE, 0.12)
-                } else {
-                    ctx.theme.accent
-                }
-            } else if pressed {
-                ctx.theme.selection
-            } else if hovered {
-                ctx.theme.hover
+        for (area, name, button, variant) in [
+            (layout.done, "Done", ArrangeButton::Done, Variant::Primary),
+            (
+                layout.reset,
+                "Reset",
+                ArrangeButton::Reset,
+                Variant::Secondary,
+            ),
+            (
+                layout.cancel,
+                "Cancel",
+                ArrangeButton::Cancel,
+                Variant::Secondary,
+            ),
+        ] {
+            let state = if self.pressed_button == Some(button) {
+                State::Pressed
             } else {
-                ctx.theme.surface
+                State::over(self.hovered_button == Some(button))
             };
-            let fg = if primary {
-                ctx.theme.on_accent
-            } else {
-                ctx.theme.text
-            };
-            canvas.rounded_rect(rect, 7.0, bg);
-            if !primary {
-                canvas.stroke_rect(rect, 7.0, 1.0, ctx.theme.border);
-            }
-            let tl = ctx.font.layout(label, 13.0);
-            let pos = rect.center() - tl.size * 0.5;
-            canvas.draw_text(ctx.font, &tl, pos, 13.0, ctx.scale, fg);
-        };
-
-        paint_btn(
-            ctx.canvas,
-            layout.done,
-            "Done",
-            true,
-            self.hovered_button == Some(ArrangeButton::Done),
-            self.pressed_button == Some(ArrangeButton::Done),
-        );
-        paint_btn(
-            ctx.canvas,
-            layout.reset,
-            "Reset",
-            false,
-            self.hovered_button == Some(ArrangeButton::Reset),
-            self.pressed_button == Some(ArrangeButton::Reset),
-        );
-        paint_btn(
-            ctx.canvas,
-            layout.cancel,
-            "Cancel",
-            false,
-            self.hovered_button == Some(ArrangeButton::Cancel),
-            self.pressed_button == Some(ArrangeButton::Cancel),
-        );
+            let face = Face::text(name);
+            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, variant, state);
+        }
     }
 }
 

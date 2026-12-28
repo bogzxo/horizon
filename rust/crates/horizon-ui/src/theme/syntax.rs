@@ -83,6 +83,10 @@ impl Theme {
             light: crate::skin::palette::light_field(field, self.surface),
         }
     }
+    /// The color a kind of word has in the code editor, for code that is drawn somewhere else on `ground`.
+    pub fn syntax_color(&self, kind: SyntaxKind, ground: Color) -> Color {
+        self.syntax_ink(ground).color(kind)
+    }
     pub(crate) fn line_number(&self) -> Color {
         self.metrics
             .syntax
@@ -278,7 +282,7 @@ impl SyntaxInk<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ui, editor::CodeEditor, skin::SkinPack, work_cards::CodePreview};
+    use crate::{Ui, editor::CodeEditor, skin::SkinPack, code_preview::CodePreview};
 
     #[test]
     fn syntax_follows_the_field_even_on_a_contrasting_panel() {

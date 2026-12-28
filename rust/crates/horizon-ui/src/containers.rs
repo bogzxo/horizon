@@ -1,3 +1,4 @@
+use crate::look::{State, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::{Action, Appearance, EventCtx, Paint, Ui, Widget, WidgetId};
 use glam::Vec2;
@@ -8,7 +9,9 @@ use horizon_input::{
 };
 use horizon_layout::{Direction, Layout, Style, VirtualLayout, VirtualStack};
 
+mod splitter;
 mod virtual_stack;
+pub use splitter::{SplitAxis, Splitter};
 pub use virtual_stack::{VirtualStackSource, VirtualStackWidget};
 
 fn clamp01(v: f32) -> f32 {
@@ -20,207 +23,35 @@ fn point_in(rect: Rect, p: Vec2) -> bool {
 fn px(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
-fn draw_focus(canvas: &mut horizon_graphics::Canvas, rect: Rect, color: horizon_core::Color) {
-    canvas.stroke_rect(rect, 0.0, 1.5, color.with_alpha(0.85));
+
+/// The ground of a list and the line around it, in the accent while it has the keyboard.
+fn list_ground(ctx: &mut Paint<'_>) {
+    let ink = if ctx.focused {
+        ctx.theme.accent
+    } else {
+        ctx.theme.line()
+    };
+    ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
+    ctx.canvas.stroke_rect(ctx.bounds, 0.0, line::THIN, ink);
 }
 
-// Divider/TabPanel/Collapsible are owned by panels.rs (canonical). This file focuses on
-// Splitter, VirtualStackView, and layout/group helpers.
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SplitAxis {
-    Horizontal,
-    Vertical,
-}
-
-/// Two-pane splitter with pointer drag + keyboard resize.
-#[derive(Clone, Debug)]
-pub struct Splitter {
-    pub axis: SplitAxis,
-    pub ratio: f32,
-    pub min_first: f32,
-    pub min_second: f32,
-    pub handle_thickness: f32,
-    dragging: bool,
-}
-impl Splitter {
-    pub fn new(axis: SplitAxis, ratio: f32) -> Self {
-        Self {
-            axis,
-            ratio: clamp01(ratio),
-            min_first: 40.0,
-            min_second: 40.0,
-            handle_thickness: 6.0,
-            dragging: false,
-        }
+/// The scroll bar at the right of a list whose rows are `whole` high and scrolled by `offset`.
+fn list_scroll(ctx: &mut Paint<'_>, content: Rect, whole: f32, offset: f32) {
+    if whole <= content.height + 0.5 {
+        return;
     }
-    pub fn horizontal(ratio: f32) -> Self {
-        Self::new(SplitAxis::Horizontal, ratio)
-    }
-    pub fn vertical(ratio: f32) -> Self {
-        Self::new(SplitAxis::Vertical, ratio)
-    }
-    pub fn ratio(&self) -> f32 {
-        self.ratio
-    }
-    pub fn set_ratio(&mut self, ratio: f32, total: f32) {
-        let total = px(total);
-        let handle = self.handle_thickness.max(1.0);
-        let avail = (total - handle).max(0.0);
-        if avail <= 0.0 {
-            self.ratio = 0.5;
-            return;
-        }
-        let min_first = self.min_first.min(avail);
-        let min_second = self.min_second.min(avail - min_first).max(0.0);
-        let min_r = (min_first / avail).clamp(0.0, 1.0);
-        let max_r = 1.0 - (min_second / avail).clamp(0.0, 1.0);
-        self.ratio = if min_r <= max_r {
-            ratio.clamp(min_r, max_r)
-        } else {
-            0.5
-        };
-    }
-    fn total_for_bounds(&self, bounds: Rect) -> f32 {
-        match self.axis {
-            SplitAxis::Horizontal => bounds.width,
-            SplitAxis::Vertical => bounds.height,
-        }
-    }
-    pub fn handle_rect(&self, bounds: Rect) -> Rect {
-        let total = self.total_for_bounds(bounds);
-        let handle = self.handle_thickness.max(1.0);
-        let avail = (total - handle).max(0.0);
-        let first = avail * self.ratio;
-        match self.axis {
-            SplitAxis::Horizontal => Rect::new(bounds.x + first, bounds.y, handle, bounds.height),
-            SplitAxis::Vertical => Rect::new(bounds.x, bounds.y + first, bounds.width, handle),
-        }
-    }
-    pub fn first_rect(&self, bounds: Rect) -> Rect {
-        let h = self.handle_rect(bounds);
-        match self.axis {
-            SplitAxis::Horizontal => {
-                Rect::new(bounds.x, bounds.y, (h.x - bounds.x).max(0.0), bounds.height)
-            }
-            SplitAxis::Vertical => {
-                Rect::new(bounds.x, bounds.y, bounds.width, (h.y - bounds.y).max(0.0))
-            }
-        }
-    }
-    pub fn second_rect(&self, bounds: Rect) -> Rect {
-        let h = self.handle_rect(bounds);
-        match self.axis {
-            SplitAxis::Horizontal => Rect::new(
-                h.right(),
-                bounds.y,
-                (bounds.right() - h.right()).max(0.0),
-                bounds.height,
-            ),
-            SplitAxis::Vertical => Rect::new(
-                bounds.x,
-                h.bottom(),
-                bounds.width,
-                (bounds.bottom() - h.bottom()).max(0.0),
-            ),
-        }
-    }
-    fn ratio_from_point(&self, bounds: Rect, point: Vec2) -> f32 {
-        let total = self.total_for_bounds(bounds);
-        let handle = self.handle_thickness.max(1.0);
-        let avail = (total - handle).max(1.0);
-        let pos = match self.axis {
-            SplitAxis::Horizontal => point.x - bounds.x - handle * 0.5,
-            SplitAxis::Vertical => point.y - bounds.y - handle * 0.5,
-        };
-        (pos / avail).clamp(0.0, 1.0)
-    }
-}
-impl Widget for Splitter {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(px(available.x).max(100.0), px(available.y).max(40.0))
-    }
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let h = self.handle_rect(ctx.bounds);
-        let color = if self.dragging || ctx.pressed {
-            ctx.theme.accent.with_alpha(0.9)
-        } else if ctx.hovered {
-            ctx.theme.text.with_alpha(0.35)
-        } else {
-            ctx.theme.border.with_alpha(0.9)
-        };
-        ctx.canvas.fill_rect(h, color);
-        if ctx.focus_visible() {
-            draw_focus(ctx.canvas, h, ctx.theme.accent);
-        }
-    }
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match &event.event {
-            InputEvent::Pointer(p)
-                if p.kind == PointerKind::Mouse && p.button == MouseButton::Left =>
-            {
-                match p.phase {
-                    Phase::Down
-                        if point_in(self.handle_rect(ctx.bounds).expand(2.0), p.position) =>
-                    {
-                        self.dragging = true;
-                        self.set_ratio(
-                            self.ratio_from_point(ctx.bounds, p.position),
-                            self.total_for_bounds(ctx.bounds),
-                        );
-                        ctx.focus();
-                        ctx.capture();
-                        ctx.emit(Action::Changed);
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    Phase::Move if self.dragging || ctx.pressed => {
-                        let before = self.ratio;
-                        self.set_ratio(
-                            self.ratio_from_point(ctx.bounds, p.position),
-                            self.total_for_bounds(ctx.bounds),
-                        );
-                        if (before - self.ratio).abs() > 0.0001 {
-                            ctx.emit(Action::Changed);
-                        }
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    Phase::Up | Phase::Cancel => {
-                        if self.dragging {
-                            self.dragging = false;
-                            ctx.release();
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } if ctx.focused => {
-                let delta = match (self.axis, *key) {
-                    (SplitAxis::Horizontal, Key::Left) | (SplitAxis::Vertical, Key::Up) => -0.02,
-                    (SplitAxis::Horizontal, Key::Right) | (SplitAxis::Vertical, Key::Down) => 0.02,
-                    _ => 0.0,
-                };
-                if delta != 0.0 {
-                    let before = self.ratio;
-                    self.set_ratio(self.ratio + delta, self.total_for_bounds(ctx.bounds));
-                    if (before - self.ratio).abs() > 0.0001 {
-                        ctx.emit(Action::Changed);
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    fn focusable(&self) -> bool {
-        true
-    }
+    let track = Rect::new(
+        ctx.bounds.right() - 7.0,
+        content.y + space::HAIR,
+        5.0,
+        (content.height - space::TIGHT).max(0.0),
+    );
+    let least = 16.0_f32.min(track.height);
+    let high = (content.height / whole * track.height).clamp(least, track.height);
+    let share = offset / (whole - content.height).max(1.0);
+    let y = track.y + share * (track.height - high);
+    let thumb = Rect::new(track.x, y, track.width, high);
+    parts::scroll(ctx.canvas, ctx.theme, thumb, State::Rest);
 }
 
 fn content_rect(bounds: Rect, padding: Insets) -> Rect {
@@ -495,17 +326,7 @@ impl Widget for VirtualStackView {
         if b.width <= 0.0 || b.height <= 0.0 {
             return;
         }
-        ctx.canvas.fill_rect(b, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            b,
-            1.0,
-            1.0,
-            if ctx.focused {
-                ctx.theme.accent
-            } else {
-                ctx.theme.border
-            },
-        );
+        list_ground(ctx);
         let content = content_rect(b, self.padding);
         if content.width <= 0.0 || content.height <= 0.0 {
             return;
@@ -538,37 +359,19 @@ impl Widget for VirtualStackView {
                     row.height,
                 );
                 if Some(row.index) == self.selected {
-                    c.fill_rect(row_rect, ctx.theme.selection);
+                    parts::row(c, ctx.theme, row_rect, true, 0.0);
                 }
                 let _ = c.text_with(
                     ctx.font,
                     text,
                     Vec2::new(row_rect.x + 8.0, row_rect.y + 4.0),
-                    14.0,
+                    text::NAME,
                     &wrap_opts,
-                    ctx.theme.text,
+                    ctx.theme.ink(),
                 );
             }
         });
-        let content_h = layout.content_height;
-        if content_h > content.height + 0.5 {
-            let track = Rect::new(
-                b.right() - 7.0,
-                content.y + 2.0,
-                5.0,
-                (content.height - 4.0).max(0.0),
-            );
-            ctx.canvas
-                .rounded_rect(track, 2.0, ctx.theme.border.with_alpha(0.2));
-            let max_scroll = (content_h - content.height).max(1.0);
-            let thumb_h = (content.height / content_h * track.height).clamp(16.0_f32.min(track.height), track.height);
-            let thumb_y = track.y + ((layout.offset / max_scroll) * (track.height - thumb_h));
-            ctx.canvas.rounded_rect(
-                Rect::new(track.x, thumb_y, track.width, thumb_h),
-                2.0,
-                ctx.theme.muted.with_alpha(0.6),
-            );
-        }
+        list_scroll(ctx, content, layout.content_height, layout.offset);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let content = content_rect(ctx.bounds, self.padding);

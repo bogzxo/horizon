@@ -881,12 +881,12 @@ impl CodeEditor {
             if x + sw + w > max_right {
                 break;
             }
-            canvas.text(font, sep, Vec2::new(x, ty), px, theme.text_faint());
+            canvas.text(font, sep, Vec2::new(x, ty), px, theme.quiet());
             x += sw;
             let ink = if val.changed {
-                theme.accent_text()
+                theme.chosen_ink()
             } else {
-                theme.text_dim()
+                theme.quiet()
             };
             canvas.text(font, &val.text, Vec2::new(x, ty), px, ink);
             x += w;
@@ -914,9 +914,9 @@ impl CodeEditor {
         let sim_tint = (sim_hits > 0).then(|| {
             let t = heat_ratio(sim_hits, self.gutter.heat_max);
             let hue = if t < 0.45 {
-                theme.text_dim()
+                theme.quiet()
             } else if t < 0.8 {
-                color_mix(theme.text_dim(), theme.warning(), (t - 0.45) / 0.35)
+                color_mix(theme.quiet(), theme.warning(), (t - 0.45) / 0.35)
             } else {
                 color_mix(theme.warning(), theme.danger, (t - 0.8) / 0.2)
             };
@@ -968,8 +968,8 @@ impl CodeEditor {
 
         // Lane 2: Breakpoint / conditional / logpoint dot, lightbulb, or diagnostic mark.
         if breakpoint && !mark.is_plain() {
-            let colour = if mark.contains(BreakpointMark::UNBOUND) { theme.muted } else { red };
-            paint_breakpoint_mark(canvas, centre, side, mark, colour, theme.surface);
+            let colour = if mark.contains(BreakpointMark::UNBOUND) { theme.quiet() } else { red };
+            paint_breakpoint_mark(canvas, centre, side, mark, colour, theme.panel());
         } else if let Some((_, preferred)) = action.filter(|_| !breakpoint) {
             paint_lightbulb(canvas, centre, side, preferred, amber);
             self.gutter.action_bounds.set(Some(slot));
@@ -983,9 +983,9 @@ impl CodeEditor {
             canvas.circle(centre, radius, colour);
         } else if let Some(warning) = wrong {
             if warning {
-                paint_warning(canvas, centre, side, amber, theme.surface);
+                paint_warning(canvas, centre, side, amber, theme.panel());
             } else {
-                paint_error(canvas, centre, side, red, theme.surface);
+                paint_error(canvas, centre, side, red, theme.panel());
             }
         }
 
@@ -1002,7 +1002,7 @@ impl CodeEditor {
             let arrow_side = if breakpoint {
                 // Keep the breakpoint visible around the smaller execution glyph.
                 let ring = slot.expand(1.0);
-                canvas.rounded_rect(ring, ring.width * 0.5, theme.surface);
+                canvas.rounded_rect(ring, ring.width * 0.5, theme.panel());
                 canvas.stroke_rect(ring, ring.width * 0.5, 1.6, red);
                 side * 0.70
             } else {
@@ -1016,7 +1016,7 @@ impl CodeEditor {
                     paint_exec_arrow(canvas, centre, arrow_side, theme.info(), false)
                 }
                 ExecutionMarkerKind::Fault => {
-                    paint_error(canvas, centre, arrow_side, red, theme.surface)
+                    paint_error(canvas, centre, arrow_side, red, theme.panel())
                 }
             }
         }
@@ -1046,7 +1046,7 @@ impl CodeEditor {
             canvas.clipped(telemetry, |canvas| match worker_at {
                 Some(cut) => {
                     let (sim, worker) = text.split_at(cut);
-                    canvas.text(font, sim, at, px, theme.text_dim());
+                    canvas.text(font, sim, at, px, theme.quiet());
                     let worker_x = at.x + font.measure(sim, px).x;
                     canvas.text(font, worker, Vec2::new(worker_x, at.y), px, WORKER_HEAT_COLOR);
                 }
@@ -1054,7 +1054,7 @@ impl CodeEditor {
                     canvas.text(font, text, at, px, WORKER_HEAT_COLOR);
                 }
                 None => {
-                    canvas.text(font, text, at, px, theme.text_dim());
+                    canvas.text(font, text, at, px, theme.quiet());
                 }
             });
         }

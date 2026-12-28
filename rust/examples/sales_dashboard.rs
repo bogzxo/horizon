@@ -31,7 +31,7 @@ use horizon::ui::menus::MenuBar;
 use horizon::ui::panels::{Panel, StatusBar, window_action};
 use horizon::ui::pickers::Selector;
 use horizon::ui::theme::Tone;
-use horizon::ui::work_cards::NotificationFeed;
+use horizon::ui::notices::NotificationFeed;
 use horizon::ui::{Action, Ui, WidgetId};
 use theme::{BackdropKind, ThemeKind, build_palette, paint_backdrop_canvas};
 
@@ -477,7 +477,7 @@ impl DashboardScene {
         if let Some(tv) = self.ui.get_mut::<TableView>(pipeline_table) {
             let won = theme.success;
             let commit = theme.info();
-            let muted = theme.readable_muted();
+            let muted = theme.quiet();
             tv.set_cell_style(Some(CellStyler::new(move |row, col| {
                 if col == 2 {
                     match row.get(2).map(String::as_str) {

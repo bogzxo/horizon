@@ -6,6 +6,8 @@ use super::said::{localized, resolved};
 use super::search;
 use crate::Paint;
 use crate::commands::format_key_stroke;
+use crate::look::parts::{self, Face};
+use crate::look::{Icon, OFF, State, Variant, control, corner, icon, line};
 use crate::theme::Theme;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -92,21 +94,13 @@ fn inset(rect: Rect, by: f32) -> Rect {
     )
 }
 
-fn field(c: &mut Canvas, theme: &Theme, rect: Rect, focused: bool, dim: f32, radius: f32) {
-    c.rounded_rect(rect, radius, faded(theme.sunken(), dim));
-    c.stroke_rect(
-        rect,
-        radius,
-        if focused { 1.5 } else { 1.0 },
-        faded(
-            if focused {
-                theme.accent
-            } else {
-                theme.hairline_strong()
-            },
-            dim,
-        ),
-    );
+fn field(c: &mut Canvas, theme: &Theme, rect: Rect, focused: bool, dim: f32) {
+    let state = if focused {
+        State::Pressed
+    } else {
+        State::Rest
+    };
+    c.with_opacity(dim, |c| parts::field(c, theme, rect, true, state));
 }
 
 fn button(
@@ -118,26 +112,22 @@ fn button(
     px: f32,
     hot: bool,
     dim: f32,
-    radius: f32,
 ) {
-    let fill = if hot {
-        mix(theme.control(), theme.hover)
-    } else {
-        theme.control()
-    };
-    c.rounded_rect(rect, radius, faded(fill, dim));
-    c.stroke_rect(rect, radius, 1.0, faded(theme.border, dim));
-    put_center(c, font, label, rect, px, faded(theme.text, dim));
+    let face = Face::text(label).at(px);
+    c.with_opacity(dim, |c| {
+        parts::button(c, font, theme, rect, face, Variant::Secondary, State::over(hot));
+    });
 }
 
-fn mix(a: Color, b: Color) -> Color {
-    let t = b.a;
-    Color::rgba(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a,
-    )
+/// The ground of an icon that is under the pointer.
+fn icon_ground(c: &mut Canvas, theme: &Theme, rect: Rect, zoom: f32) {
+    let ground = inset(rect, line::THIN * 3.0 * zoom);
+    c.rounded_rect(ground, theme.radius(corner::FIELD), theme.filled());
+}
+
+/// An icon in the middle of its place.
+fn sign(c: &mut Canvas, rect: Rect, icon: Icon, zoom: f32, color: Color) {
+    parts::sign(c, rect, icon, icon::USUAL * zoom, color);
 }
 
 fn parse_swatch_color(value: &str) -> Option<Color> {
@@ -173,113 +163,23 @@ fn parse_swatch_color(value: &str) -> Option<Color> {
     }
 }
 
-fn chevron(c: &mut Canvas, rect: Rect, open: bool, color: Color) {
-    let s = (rect.height.min(rect.width) * 0.22).max(2.5);
-    let m = rect.center();
-    let (a, b, d) = if open {
-        (
-            Vec2::new(m.x - s, m.y - s * 0.5),
-            Vec2::new(m.x + s, m.y - s * 0.5),
-            Vec2::new(m.x, m.y + s * 0.7),
-        )
+fn chevron(c: &mut Canvas, rect: Rect, open: bool, zoom: f32, color: Color) {
+    let icon = if open { Icon::DOWN } else { Icon::RIGHT };
+    parts::sign(c, rect, icon, icon::ARROW * zoom, color);
+}
+
+/// Something of several, such as a filter: filled while it isn't chosen.
+fn chip(c: &mut Canvas, theme: &Theme, rect: Rect, on: bool, hot: bool, dim: f32) -> Color {
+    let variant = if on {
+        Variant::Chosen
     } else {
-        (
-            Vec2::new(m.x - s * 0.5, m.y - s),
-            Vec2::new(m.x - s * 0.5, m.y + s),
-            Vec2::new(m.x + s * 0.7, m.y),
-        )
+        Variant::Secondary
     };
-    c.fill_triangle(a, b, d, color);
-}
-
-fn cross(c: &mut Canvas, rect: Rect, color: Color) {
-    let m = rect.center();
-    let s = rect.width.min(rect.height) * 0.2;
-    c.line(
-        Vec2::new(m.x - s, m.y - s),
-        Vec2::new(m.x + s, m.y + s),
-        1.6,
-        color,
-    );
-    c.line(
-        Vec2::new(m.x - s, m.y + s),
-        Vec2::new(m.x + s, m.y - s),
-        1.6,
-        color,
-    );
-}
-
-/// A funnel, for the filters at the end of the search.
-fn funnel(c: &mut Canvas, rect: Rect, color: Color) {
-    let m = rect.center();
-    let s = rect.width.min(rect.height) * 0.2;
-    let top = m.y - s;
-    let neck = Vec2::new(m.x, m.y + s * 0.2);
-    c.line(Vec2::new(m.x - s, top), Vec2::new(m.x + s, top), 1.6, color);
-    c.line(
-        Vec2::new(m.x - s, top),
-        Vec2::new(m.x - s * 0.25, neck.y),
-        1.6,
-        color,
-    );
-    c.line(
-        Vec2::new(m.x + s, top),
-        Vec2::new(m.x + s * 0.25, neck.y),
-        1.6,
-        color,
-    );
-    c.line(neck, Vec2::new(m.x, m.y + s), 1.6, color);
-}
-
-fn pencil(c: &mut Canvas, rect: Rect, color: Color) {
-    let m = rect.center();
-    let s = rect.width.min(rect.height) * 0.22;
-    c.line(
-        Vec2::new(m.x - s, m.y + s),
-        Vec2::new(m.x + s, m.y - s),
-        2.0,
-        color,
-    );
-    c.line(
-        Vec2::new(m.x - s, m.y + s),
-        Vec2::new(m.x - s, m.y + s * 0.4),
-        1.4,
-        color,
-    );
-}
-
-fn check(c: &mut Canvas, rect: Rect, color: Color) {
-    let m = rect.center();
-    let s = rect.width.min(rect.height) * 0.25;
-    c.polyline(
-        &[
-            Vec2::new(m.x - s, m.y),
-            Vec2::new(m.x - s * 0.3, m.y + s * 0.8),
-            Vec2::new(m.x + s, m.y - s * 0.7),
-        ],
-        1.8,
-        color,
-    );
-}
-
-/// The way back to the default: an open circle with an arrow head.
-fn reset_icon(c: &mut Canvas, rect: Rect, color: Color, scale: f32) {
-    let m = rect.center();
-    let r = rect.width.min(rect.height) * 0.28 * scale;
-    let points: Vec<Vec2> = (0..=14)
-        .map(|i| {
-            let angle = (-60.0 + i as f32 * 20.0).to_radians() - std::f32::consts::FRAC_PI_2;
-            Vec2::new(m.x + r * angle.cos(), m.y + r * angle.sin())
-        })
-        .collect();
-    c.polyline(&points, 1.5, color);
-    let tip = points[0];
-    c.fill_triangle(
-        Vec2::new(tip.x - r * 0.6, tip.y - r * 0.1),
-        Vec2::new(tip.x + r * 0.3, tip.y - r * 0.7),
-        Vec2::new(tip.x + r * 0.4, tip.y + r * 0.5),
-        color,
-    );
+    let (fill, ink) = variant.colors(theme, State::over(hot));
+    if let Some(fill) = fill {
+        c.rounded_rect(rect, theme.radius(corner::BUTTON), faded(fill, dim));
+    }
+    faded(ink, dim)
 }
 
 impl SettingsPage {
@@ -457,8 +357,7 @@ impl SettingsPage {
         let editing = self.editor.as_ref().filter(|e| e.setting == index);
         match setting.kind {
             SettingKind::Flag => {
-                let th = (h * 0.7).round();
-                let tw = (th * 1.8).round();
+                let [tw, th] = control::SWITCH.map(|side| side * z);
                 parts.push((
                     Target::Toggle,
                     Rect::new(main.x, main.y + (h - th) * 0.5, tw, th),
@@ -688,11 +587,11 @@ impl SettingsPage {
         if let Some(title) = frame.title {
             put_left(
                 ctx.canvas,
-                font,
+                parts::bold(),
                 &resolved(&self.title),
                 title,
                 px * 1.25,
-                theme.text,
+                theme.ink(),
             );
             let close = Rect::new(
                 title.right() - title.height,
@@ -701,9 +600,9 @@ impl SettingsPage {
                 title.height,
             );
             if self.hover_chrome == Some(Chrome::Close) {
-                ctx.canvas.rounded_rect(close, self.radius(), theme.hover);
+                icon_ground(ctx.canvas, theme, close, z);
             }
-            cross(ctx.canvas, close, theme.muted);
+            sign(ctx.canvas, close, Icon::CLOSE, z, theme.quiet());
         }
 
         // The search
@@ -715,7 +614,6 @@ impl SettingsPage {
             search,
             searching_focus,
             1.0,
-            self.radius(),
         );
         let found = self.found_text();
         let (filter, clear) = self.search_buttons(search);
@@ -743,7 +641,7 @@ impl SettingsPage {
                 &resolved(placeholder),
                 inner,
                 px,
-                theme.muted,
+                theme.quiet(),
             );
         } else {
             self.paint_line(
@@ -764,57 +662,33 @@ impl SettingsPage {
                 found_w,
                 search.height,
             );
-            put_right(ctx.canvas, font, &found, r, help_px, theme.muted);
+            put_right(ctx.canvas, font, &found, r, help_px, theme.quiet());
         }
         if let Some(r) = clear {
             if self.hover_chrome == Some(Chrome::SearchClear) {
-                ctx.canvas
-                    .rounded_rect(inset(r, 4.0 * z), self.radius(), theme.hover);
+                icon_ground(ctx.canvas, theme, r, z);
             }
-            cross(ctx.canvas, r, theme.muted);
+            sign(ctx.canvas, r, Icon::CLOSE, z, theme.quiet());
         }
         let filtering = self.hover_chrome == Some(Chrome::Filter)
             || self.query.only_modified
             || self.query.only_common;
         if self.hover_chrome == Some(Chrome::Filter) {
-            ctx.canvas
-                .rounded_rect(inset(filter, 4.0 * z), self.radius(), theme.hover);
+            icon_ground(ctx.canvas, theme, filter, z);
         }
-        funnel(
-            ctx.canvas,
-            filter,
-            if filtering { theme.accent } else { theme.muted },
-        );
+        let ink = if filtering {
+            theme.chosen_ink()
+        } else {
+            theme.quiet()
+        };
+        sign(ctx.canvas, filter, Icon::FILTER, z, ink);
 
         // The chips
         if let Some(area) = frame.chips {
             for (chrome, label, on, r) in self.chip_rects(area, font) {
                 let hot = self.hover_chrome.as_ref() == Some(&chrome);
-                let fill = if on {
-                    theme.accent.with_alpha(0.18)
-                } else {
-                    theme.control()
-                };
-                ctx.canvas.rounded_rect(
-                    r,
-                    r.height * 0.5,
-                    if hot && !on {
-                        mix(fill, theme.hover)
-                    } else {
-                        fill
-                    },
-                );
-                ctx.canvas.stroke_rect(
-                    r,
-                    r.height * 0.5,
-                    1.0,
-                    if on {
-                        theme.accent.with_alpha(0.8)
-                    } else {
-                        theme.border
-                    },
-                );
-                put_center(ctx.canvas, font, &label, r, help_px, theme.text);
+                let ink = chip(ctx.canvas, theme, r, on, hot, 1.0);
+                put_center(ctx.canvas, font, &label, r, help_px, ink);
             }
             if let Some(r) = self.reset_all_rect(area, font) {
                 let hot = self.hover_chrome == Some(Chrome::ResetAll);
@@ -824,7 +698,7 @@ impl SettingsPage {
                     &resolved(&self.texts.reset_all),
                     r,
                     help_px,
-                    if hot { theme.accent } else { theme.muted },
+                    if hot { theme.ink() } else { theme.quiet() },
                 );
             }
         }
@@ -841,15 +715,15 @@ impl SettingsPage {
         c: &mut Canvas,
         font: &Font,
         theme: &Theme,
-        line: &super::edit::LineEdit,
+        typed: &super::edit::LineEdit,
         rect: Rect,
         px: f32,
         caret: bool,
         dim: f32,
     ) {
         let ty = text_y(font, px, rect);
-        let x = rect.x - line.scroll;
-        if let Some((from, to)) = line.selection_span(font, px) {
+        let x = rect.x - typed.scroll;
+        if let Some((from, to)) = typed.selection_span(font, px) {
             c.clipped(rect, |c| {
                 c.fill_rect(
                     Rect::new(
@@ -865,20 +739,26 @@ impl SettingsPage {
         put(
             c,
             font,
-            line.text(),
+            typed.text(),
             Vec2::new(x, ty),
             px,
-            faded(theme.text, dim),
+            faded(theme.ink(), dim),
             rect,
         );
         if caret {
-            let cx = x + line.caret_x(font, px);
-            self.caret_at.set(Some(Rect::new(cx, rect.y, 1.5, rect.height)));
+            let cx = x + typed.caret_x(font, px);
+            self.caret_at
+                .set(Some(Rect::new(cx, rect.y, line::CARET, rect.height)));
             c.clipped(
                 Rect::new(rect.x - 2.0, rect.y, rect.width + 4.0, rect.height),
                 |c| {
                     c.fill_rect(
-                        Rect::new(cx, rect.y + 4.0, 1.5, (rect.height - 8.0).max(1.0)),
+                        Rect::new(
+                            cx,
+                            rect.y + 4.0,
+                            line::CARET,
+                            (rect.height - 8.0).max(1.0),
+                        ),
                         theme.accent,
                     );
                 },
@@ -908,17 +788,10 @@ impl SettingsPage {
                     (Chrome::NavPart(p, r), Some(Focus::Part(f, fr))) => p == f && r == fr,
                     _ => false,
                 };
-                if item.lit {
-                    c.rounded_rect(*r, self.radius(), theme.accent.with_alpha(0.12));
-                    c.fill_rect(
-                        Rect::new(r.x, r.y + 5.0 * z, 3.0 * z, r.height - 10.0 * z),
-                        theme.accent,
-                    );
-                } else if hot {
-                    c.rounded_rect(*r, self.radius(), theme.hover);
-                }
+                parts::row(c, theme, *r, item.lit, f32::from(hot));
                 if keyed {
-                    c.stroke_rect(*r, self.radius(), 1.5, theme.accent);
+                    let round = theme.radius(corner::FIELD);
+                    c.stroke_rect(*r, round, line::THIN, theme.accent);
                 }
                 let indent = if item.indent { 18.0 * z } else { 0.0 };
                 let mut label = Rect::new(
@@ -932,7 +805,8 @@ impl SettingsPage {
                         c,
                         Rect::new(r.x + 2.0 * z, r.y, 16.0 * z, r.height),
                         !folded,
-                        theme.muted,
+                        z,
+                        theme.quiet(),
                     );
                     label.x += 12.0 * z;
                     label.width = (label.width - 12.0 * z).max(1.0);
@@ -943,24 +817,20 @@ impl SettingsPage {
                     String::new()
                 };
                 if !count.is_empty() {
-                    let w = font.measure(&count, px * 0.85).x + 12.0 * z;
-                    let pill = Rect::new(
-                        r.right() - w - 6.0 * z,
-                        r.y + 5.0 * z,
-                        w,
-                        r.height - 10.0 * z,
-                    );
-                    c.rounded_rect(pill, pill.height * 0.5, theme.accent.with_alpha(0.22));
-                    put_center(c, font, &count, pill, px * 0.85, theme.text);
-                    label.width = (label.width - w - 6.0 * z).max(1.0);
+                    let w = font.measure(&count, px).x + 12.0 * z;
+                    let place = Rect::new(r.right() - w, r.y, w, r.height);
+                    put_left(c, font, &count, place, px, theme.chosen_ink());
+                    label.width = (label.width - w).max(1.0);
                 }
-                let color = if item.folded.is_some() {
-                    theme.text
-                } else if item.lit {
-                    theme.text
+                let is_part = item.folded.is_some();
+                let color = if item.lit {
+                    theme.chosen_ink()
+                } else if is_part {
+                    theme.ink()
                 } else {
-                    theme.muted
+                    theme.quiet()
                 };
+                let font = if is_part { parts::bold() } else { font };
                 put_left(c, font, &item.label, label, px, color);
             }
         });
@@ -977,19 +847,18 @@ impl SettingsPage {
         ctx.canvas.clipped(clip, |c| {
             for (at, rect) in &visible {
                 match &self.entries[*at] {
-                    Entry::Heading(group) => self.paint_heading(c, font, theme, group, *rect),
+                    Entry::Heading(group) => self.paint_heading(c, theme, group, *rect),
                     Entry::Advanced(group) => {
                         let open = self.advanced_open.contains(group);
                         let hot =
                             self.hover_chrome.is_none() && self.hover == Some((*at, Target::Title));
-                        if hot {
-                            c.rounded_rect(*rect, self.radius(), theme.hover);
-                        }
+                        parts::row(c, theme, *rect, false, f32::from(hot));
                         chevron(
                             c,
                             Rect::new(rect.x + 6.0 * z, rect.y, 18.0 * z, rect.height),
                             open,
-                            theme.muted,
+                            z,
+                            theme.quiet(),
                         );
                         put_left(
                             c,
@@ -1002,7 +871,7 @@ impl SettingsPage {
                                 rect.height,
                             ),
                             self.body_px(),
-                            theme.muted,
+                            theme.quiet(),
                         );
                     }
                     Entry::Nothing => {
@@ -1013,7 +882,7 @@ impl SettingsPage {
                             &self.nothing_text(),
                             r,
                             self.body_px() * 1.1,
-                            theme.muted,
+                            theme.quiet(),
                         );
                         let w = font
                             .measure(&resolved(&self.texts.clear_search), self.help_px())
@@ -1035,7 +904,6 @@ impl SettingsPage {
                             self.help_px(),
                             hot,
                             1.0,
-                            self.radius(),
                         );
                     }
                     Entry::Row(index) => {
@@ -1051,11 +919,8 @@ impl SettingsPage {
         // The scroll bar
         if let Some((_, thumb)) = self.scrollbar_parts(clip) {
             let lit = matches!(self.capture, Some(Capture::Scrollbar(_)));
-            ctx.canvas.rounded_rect(
-                thumb,
-                thumb.width * 0.5,
-                theme.muted.with_alpha(if lit { 0.85 } else { 0.5 }),
-            );
+            let state = if lit { State::Pressed } else { State::Rest };
+            parts::scroll(ctx.canvas, theme, thumb, state);
         }
     }
 
@@ -1078,7 +943,7 @@ impl SettingsPage {
         Some((track, Rect::new(track.x, thumb_y, track.width, thumb_h)))
     }
 
-    fn paint_heading(&self, c: &mut Canvas, font: &Font, theme: &Theme, group: &str, rect: Rect) {
+    fn paint_heading(&self, c: &mut Canvas, theme: &Theme, group: &str, rect: Rect) {
         let z = self.zoom;
         let px = self.body_px() * 1.2;
         let title = self.group_title(group);
@@ -1093,7 +958,8 @@ impl SettingsPage {
                 c,
                 Rect::new(text.x, text.y, 18.0 * z, text.height),
                 !self.folded.contains(group),
-                theme.muted,
+                z,
+                theme.quiet(),
             );
             text.x += 22.0 * z;
             text.width -= 22.0 * z;
@@ -1103,10 +969,15 @@ impl SettingsPage {
         } else {
             title
         };
-        put_left(c, font, &shown, text, px, theme.text);
+        put_left(c, parts::bold(), &shown, text, px, theme.ink());
         c.fill_rect(
-            Rect::new(rect.x, rect.bottom() - 1.0, (rect.width - 16.0).max(0.0), 1.0),
-            theme.hairline(),
+            Rect::new(
+                rect.x,
+                rect.bottom() - line::THIN,
+                (rect.width - 16.0).max(0.0),
+                line::THIN,
+            ),
+            theme.line(),
         );
     }
 
@@ -1125,7 +996,7 @@ impl SettingsPage {
         let geo = self.row_geo(index, rect, font);
         let parts = self.row_parts(index, rect, &geo, font);
         let dim = if self.disabled_reason(&setting.key).is_some() {
-            0.45
+            OFF
         } else if self.parent_off(setting) {
             // C# SettingRow.cs:34 DIMMED = 0.65f ("At half it was near enough gone, and it can still be set")
             0.65
@@ -1142,13 +1013,7 @@ impl SettingsPage {
         );
 
         let hovered = self.hover.is_some_and(|(h, _)| h == at);
-        if hovered {
-            c.rounded_rect(
-                row,
-                self.radius(),
-                theme.hover.with_alpha(theme.hover.a * 0.5),
-            );
-        }
+        parts::row(c, theme, row, false, f32::from(hovered));
         if let Some((flashing, left)) = self.flash
             && flashing == index
         {
@@ -1162,19 +1027,16 @@ impl SettingsPage {
         }
         let modified = self.modified.contains(&setting.key);
         if modified {
-            c.fill_rect(
-                Rect::new(
-                    row.x,
-                    row.y + 4.0 * z,
-                    3.0 * z,
-                    (row.height - 8.0 * z).max(1.0),
-                ),
-                theme.accent,
+            // The dot that a changed value has everywhere.
+            let dot = Vec2::new(
+                rect.x + geo.pad_x * 0.5,
+                rect.y + geo.pad_y + geo.block.title_h * 0.5,
             );
+            c.circle(dot, control::DOT * z, theme.accent);
         }
         let row_focused = focused && self.focus == Focus::Row(index);
         if row_focused {
-            c.stroke_rect(row, self.radius(), 1.5, theme.accent.with_alpha(0.8));
+            c.stroke_rect(row, self.radius(), line::THIN, theme.accent);
         }
 
         // The name, lit where the search found it, then what it was found by and a note
@@ -1208,8 +1070,8 @@ impl SettingsPage {
                 w,
                 (title.height - 4.0 * z).max(1.0),
             );
-            c.rounded_rect(r, r.height * 0.5, theme.accent.with_alpha(0.16));
-            put_center(c, font, &pill, r, help_px * 0.9, faded(theme.text, dim));
+            c.rounded_rect(r, theme.radius(corner::FIELD), theme.filled());
+            put_center(c, font, &pill, r, help_px * 0.9, faded(theme.quiet(), dim));
             pill_x += w + 6.0 * z;
         }
 
@@ -1225,7 +1087,7 @@ impl SettingsPage {
                 text,
                 Vec2::new(title.x, y),
                 help_px,
-                faded(theme.readable_muted(), dim),
+                faded(theme.quiet(), dim),
                 Rect::new(title.x, y, geo.text_w + 2.0, line_h),
             );
             y += line_h;
@@ -1237,7 +1099,7 @@ impl SettingsPage {
                 &block.choice_help[range.clone()],
                 Vec2::new(title.x, y),
                 help_px,
-                faded(theme.text, dim),
+                faded(theme.ink(), dim),
                 Rect::new(title.x, y, geo.text_w + 2.0, line_h),
             );
             y += line_h;
@@ -1249,7 +1111,7 @@ impl SettingsPage {
                 &block.status[range.clone()],
                 Vec2::new(title.x, y),
                 help_px,
-                faded(theme.warning(), dim),
+                faded(theme.held(), dim),
                 Rect::new(title.x, y, geo.text_w + 2.0, line_h),
             );
             y += line_h;
@@ -1280,7 +1142,7 @@ impl SettingsPage {
                 &resolved(&self.texts.pair_key),
                 Rect::new(head.x + 8.0 * z, head.y, half, head.height),
                 help_px,
-                theme.muted,
+                theme.quiet(),
             );
             put_left(
                 c,
@@ -1288,7 +1150,7 @@ impl SettingsPage {
                 &resolved(&self.texts.pair_value),
                 Rect::new(head.x + half + 24.0 * z, head.y, half, head.height),
                 help_px,
-                theme.muted,
+                theme.quiet(),
             );
         }
         c.fill_rect(
@@ -1298,7 +1160,7 @@ impl SettingsPage {
                 (row.width - 4.0 * z - 16.0).max(0.0),
                 1.0,
             ),
-            theme.hairline(),
+            theme.line(),
         );
     }
 
@@ -1321,7 +1183,7 @@ impl SettingsPage {
                 title,
                 Vec2::new(rect.x, ty),
                 px,
-                faded(theme.text, dim),
+                faded(theme.ink(), dim),
                 rect,
             );
             return;
@@ -1338,7 +1200,14 @@ impl SettingsPage {
                 text,
                 Vec2::new(*x, ty),
                 px,
-                faded(if lit { theme.accent } else { theme.text }, dim),
+                faded(
+                    if lit {
+                        theme.chosen_ink()
+                    } else {
+                        theme.ink()
+                    },
+                    dim,
+                ),
                 rect,
             );
             *x += font.measure(text, px).x;
@@ -1391,55 +1260,15 @@ impl SettingsPage {
         match target {
             Target::Title => {}
             Target::Reset => {
-                if hot {
-                    c.rounded_rect(r, r.height * 0.5, theme.hover);
-                }
-                reset_icon(
-                    c,
-                    r,
-                    if hot { theme.accent } else { theme.muted },
-                    self.icon_scale(),
-                );
+                let ink = if hot { theme.ink() } else { theme.quiet() };
+                let size = icon::ARROW * z * self.icon_scale();
+                parts::sign(c, r, Icon::RESET, size, ink);
             }
             Target::Toggle => {
-                let on = matches!(value, Some(Value::Bool(true)));
-                let track = if on { theme.accent } else { theme.control() };
-                c.rounded_rect(
-                    r,
-                    r.height * 0.5,
-                    faded(
-                        if hot && !on {
-                            mix(track, theme.hover)
-                        } else {
-                            track
-                        },
-                        dim,
-                    ),
-                );
-                c.stroke_rect(
-                    r,
-                    r.height * 0.5,
-                    1.0,
-                    faded(if on { theme.accent } else { theme.border }, dim),
-                );
-                let knob = (r.height - 6.0).max(2.0);
-                let x = if on {
-                    r.right() - knob - 3.0
-                } else {
-                    r.x + 3.0
-                };
-                c.circle(
-                    Vec2::new(x + knob * 0.5, r.center().y),
-                    knob * 0.5,
-                    faded(
-                        if on {
-                            Color::rgb(0.98, 0.98, 1.0)
-                        } else {
-                            theme.muted
-                        },
-                        dim,
-                    ),
-                );
+                let on = f32::from(matches!(value, Some(Value::Bool(true))));
+                c.with_opacity(dim, |c| {
+                    parts::switch_at(c, theme, r, [on, on], State::over(hot));
+                });
             }
             Target::Dropdown => {
                 let open = self.dropdown.as_ref().is_some_and(|d| d.setting == index);
@@ -1449,11 +1278,7 @@ impl SettingsPage {
                     r,
                     open || (row_focused && editing.is_none()),
                     dim,
-                    self.radius(),
                 );
-                if hot {
-                    c.rounded_rect(r, self.radius(), theme.hover.with_alpha(0.04));
-                }
                 let chosen = match value {
                     Some(Value::String(chosen)) => resolved(&setting.label_of(chosen)).into_owned(),
                     _ => String::new(),
@@ -1464,13 +1289,14 @@ impl SettingsPage {
                     &chosen,
                     Rect::new(r.x + 10.0 * z, r.y, r.width - 34.0 * z, r.height),
                     px,
-                    faded(theme.text, dim),
+                    faded(theme.ink(), dim),
                 );
                 chevron(
                     c,
                     Rect::new(r.right() - 26.0 * z, r.y, 20.0 * z, r.height),
-                    open,
-                    faded(theme.muted, dim),
+                    true,
+                    z,
+                    faded(theme.quiet(), dim),
                 );
             }
             Target::Number | Target::Text | Target::Component(_) => {
@@ -1486,7 +1312,7 @@ impl SettingsPage {
                     c.rounded_rect(
                         r,
                         self.radius(),
-                        theme.sunken().with_alpha(0.5),
+                        theme.field().with_alpha(0.5),
                     );
                 } else {
                     field(
@@ -1495,7 +1321,6 @@ impl SettingsPage {
                         r,
                         caret || (row_focused && editing.is_none()),
                         dim,
-                        self.radius(),
                     );
                 }
                 let inner = Rect::new(r.x + 8.0 * z, r.y, (r.width - 16.0 * z).max(1.0), r.height);
@@ -1524,10 +1349,10 @@ impl SettingsPage {
                         &resolved(&setting.placeholder),
                         inner,
                         px,
-                        faded(theme.muted, dim),
+                        faded(theme.quiet(), dim),
                     );
                 } else {
-                    put_left(c, font, &shown, inner, px, faded(theme.text, dim));
+                    put_left(c, font, &shown, inner, px, faded(theme.ink(), dim));
                 }
                 if target == Target::Number {
                     // What it can be and its unit, dim before the box
@@ -1551,7 +1376,7 @@ impl SettingsPage {
                         (r.x - control.x - 8.0 * z).max(1.0),
                         r.height,
                     );
-                    put_right(c, font, &said_text, label, help_px, faded(theme.muted, dim));
+                    put_right(c, font, &said_text, label, help_px, faded(theme.quiet(), dim));
                 }
             }
             Target::Slider => {
@@ -1568,38 +1393,22 @@ impl SettingsPage {
                     &said(setting, now),
                     label,
                     px,
-                    faded(theme.text, dim),
+                    faded(theme.ink(), dim),
                 );
-                let track = Rect::new(
-                    r.x + 8.0 * z,
-                    r.center().y - 2.0 * z,
-                    (r.width - 16.0 * z).max(1.0),
-                    4.0 * z,
-                );
-                c.rounded_rect(
-                    track,
-                    track.height * 0.5,
-                    faded(theme.border.with_alpha(0.5), dim),
-                );
-                c.rounded_rect(
-                    Rect::new(track.x, track.y, track.width * share, track.height),
-                    track.height * 0.5,
-                    faded(theme.accent, dim),
-                );
-                let thumb = Vec2::new(track.x + track.width * share, track.center().y);
-                let radius = if hot || self.capture == Some(Capture::Slider(index)) {
-                    9.0 * z
+                let state = if self.capture == Some(Capture::Slider(index)) {
+                    State::Pressed
                 } else {
-                    8.0 * z
+                    State::over(hot)
                 };
-                c.circle(thumb, radius, faded(theme.accent, dim));
-                c.circle(thumb, radius * 0.45, faded(theme.on_accent_for(), dim));
+                c.with_opacity(dim, |c| {
+                    parts::slider(c, theme, r, Some(share), state);
+                });
                 if row_focused {
                     c.stroke_rect(
-                        inset(r, 0.0),
-                        self.radius(),
-                        1.0,
-                        theme.accent.with_alpha(0.5),
+                        r,
+                        theme.radius(corner::FIELD),
+                        line::THIN,
+                        theme.accent,
                     );
                 }
             }
@@ -1611,7 +1420,6 @@ impl SettingsPage {
                     r,
                     waiting || (row_focused && editing.is_none()),
                     dim,
-                    self.radius(),
                 );
                 let inner = Rect::new(r.x + 10.0 * z, r.y, (r.width - 20.0 * z).max(1.0), r.height);
                 if waiting {
@@ -1619,7 +1427,7 @@ impl SettingsPage {
                         Some((first, _)) => format!("{} …", format_key_stroke(first)),
                         None => resolved(&self.texts.press_a_key).into_owned(),
                     };
-                    put_left(c, font, &said, inner, px, faded(theme.accent, dim));
+                    put_left(c, font, &said, inner, px, faded(theme.chosen_ink(), dim));
                 } else {
                     let text = self.text_shown(setting);
                     if text.is_empty() && !setting.placeholder.is_empty() {
@@ -1629,7 +1437,7 @@ impl SettingsPage {
                             &resolved(&setting.placeholder),
                             inner,
                             px,
-                            faded(theme.muted, dim),
+                            faded(theme.quiet(), dim),
                         );
                     } else {
                         // Each key of the chord on a key cap
@@ -1637,9 +1445,9 @@ impl SettingsPage {
                         for key in text.split_whitespace() {
                             let w = font.measure(key, help_px).x + 14.0 * z;
                             let cap = Rect::new(x, r.y + 4.0 * z, w, (r.height - 8.0 * z).max(1.0));
-                            c.rounded_rect(cap, 4.0 * z, faded(theme.elevated, dim));
-                            c.stroke_rect(cap, 4.0 * z, 1.0, faded(theme.border, dim));
-                            put_center(c, font, key, cap, help_px, faded(theme.text, dim));
+                            let round = theme.radius(corner::FIELD);
+                            c.rounded_rect(cap, round, faded(theme.filled(), dim));
+                            put_center(c, font, key, cap, help_px, faded(theme.ink(), dim));
                             x += w + 4.0 * z;
                         }
                     }
@@ -1647,9 +1455,9 @@ impl SettingsPage {
             }
             Target::ShortcutClear => {
                 if hot {
-                    c.rounded_rect(inset(r, 3.0 * z), self.radius(), theme.hover);
+                    icon_ground(c, theme, r, z);
                 }
-                cross(c, r, faded(theme.muted, dim));
+                sign(c, r, Icon::CLOSE, z, faded(theme.quiet(), dim));
             }
             Target::Chip(at) => {
                 let on = match value {
@@ -1663,57 +1471,24 @@ impl SettingsPage {
                     }),
                     _ => false,
                 };
-                let radius = (self.radius()).min(r.height * 0.5);
-                let fill = if on {
-                    theme.accent.with_alpha(0.16)
-                } else {
-                    theme.control()
-                };
-                c.rounded_rect(
-                    r,
-                    radius,
-                    faded(
-                        if hot && !on {
-                            mix(fill, theme.hover)
-                        } else {
-                            fill
-                        },
-                        dim,
-                    ),
-                );
-                c.stroke_rect(
-                    r,
-                    radius,
-                    if on { 1.5 } else { 1.0 },
-                    faded(
-                        if on {
-                            theme.accent.with_alpha(0.85)
-                        } else {
-                            theme.border
-                        },
-                        dim,
-                    ),
-                );
+                let ink = chip(c, theme, r, on, hot, dim);
                 let label = setting.choices.get(at).map_or("", String::as_str);
                 if on {
                     let w = font.measure(label, px).x;
                     let total = 14.0 * z + 5.0 * z + w;
                     let x = r.x + ((r.width - total) * 0.5).max(6.0 * z);
-                    check(
-                        c,
-                        Rect::new(x, r.y, 14.0 * z, r.height),
-                        faded(theme.accent, dim),
-                    );
+                    let place = Rect::new(x, r.y, 14.0 * z, r.height);
+                    parts::sign(c, place, Icon::CHECK, icon::ARROW * z, ink);
                     put_left(
                         c,
                         font,
                         label,
                         Rect::new(x + 19.0 * z, r.y, r.width - (x - r.x) - 19.0 * z, r.height),
                         px,
-                        faded(theme.text, dim),
+                        ink,
                     );
                 } else {
-                    put_center(c, font, label, r, px, faded(theme.text, dim));
+                    put_center(c, font, label, r, px, ink);
                 }
             }
             Target::Card(at) => {
@@ -1725,33 +1500,17 @@ impl SettingsPage {
                     .and_then(|of| of(&setting.key, &choice));
                 let cdim = if reason.is_some() { dim * 0.5 } else { dim };
                 let radius = self.card_radius();
-                c.rounded_rect(
-                    r,
-                    radius,
-                    faded(
-                        if on {
-                            theme.accent.with_alpha(0.12)
-                        } else {
-                            theme.control()
-                        },
-                        cdim,
-                    ),
-                );
-                c.stroke_rect(
-                    r,
-                    radius,
-                    if on { 2.0 } else { 1.0 },
-                    faded(
-                        if on {
-                            theme.accent
-                        } else if hot {
-                            theme.muted
-                        } else {
-                            theme.border
-                        },
-                        cdim,
-                    ),
-                );
+                let ground = if on {
+                    theme.chosen()
+                } else if hot {
+                    theme.filled_over()
+                } else {
+                    theme.filled()
+                };
+                c.rounded_rect(r, radius, faded(ground, cdim));
+                if on {
+                    c.stroke_rect(r, radius, line::MARK, faded(theme.accent, cdim));
+                }
                 let mut text = inset(r, self.card_inset());
                 let parsed_swatch = parse_swatch_color(&choice);
                 if let Some(preview) = &self.card_preview_of {
@@ -1763,13 +1522,13 @@ impl SettingsPage {
                     {
                         c.rounded_rect(swatch, 4.0, faded(col, cdim));
                     }
-                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.hairline_strong(), cdim));
+                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.line(), cdim));
                     text.x += swatch.width + self.card_inset();
                     text.width = (text.width - swatch.width - self.card_inset()).max(1.0);
                 } else if let Some(col) = parsed_swatch {
                     let swatch = Rect::new(text.x, text.y, text.height, text.height);
                     c.rounded_rect(swatch, 4.0, faded(col, cdim));
-                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.hairline_strong(), cdim));
+                    c.stroke_rect(swatch, 4.0, 1.0, faded(theme.line(), cdim));
                     text.x += swatch.width + self.card_inset();
                     text.width = (text.width - swatch.width - self.card_inset()).max(1.0);
                 }
@@ -1780,7 +1539,7 @@ impl SettingsPage {
                     &resolved(&setting.label_at(Some(at), &choice)),
                     title,
                     px,
-                    faded(theme.text, cdim),
+                    faded(theme.ink(), cdim),
                 );
                 let help = reason.unwrap_or_else(|| setting.help_at(Some(at)).to_owned());
                 let help = resolved(&help).into_owned();
@@ -1804,22 +1563,19 @@ impl SettingsPage {
                             &help[range.clone()],
                             Vec2::new(area.x, area.y + i as f32 * lh),
                             help_px * 0.92,
-                            faded(theme.muted, cdim),
+                            faded(theme.quiet(), cdim),
                             area,
                         );
                     }
                 }
                 if on {
-                    check(
-                        c,
-                        Rect::new(r.right() - 22.0 * z, r.y + 4.0 * z, 16.0 * z, 16.0 * z),
-                        faded(theme.accent, cdim),
-                    );
+                    let place = Rect::new(r.right() - 22.0 * z, r.y + 4.0 * z, 16.0 * z, 16.0 * z);
+                    sign(c, place, Icon::CHECK, z, faded(theme.chosen_ink(), cdim));
                 }
             }
             Target::Button(which) => {
                 let label = resolved(setting.buttons.get(which).map_or("", String::as_str));
-                button(c, font, theme, r, &label, px, hot, dim, self.radius());
+                button(c, font, theme, r, &label, px, hot, dim);
             }
             Target::StatusAction => {
                 let label = self.status_action_label(&setting.key).unwrap_or_default();
@@ -1832,7 +1588,6 @@ impl SettingsPage {
                     help_px,
                     hot,
                     dim,
-                    self.radius(),
                 );
             }
             Target::ListItem(i) | Target::PairItem(i) => {
@@ -1842,23 +1597,18 @@ impl SettingsPage {
                 let is_button = r.width <= self.control_height() + 1.0;
                 if is_button {
                     if hot {
-                        c.rounded_rect(inset(r, 3.0 * z), self.radius(), theme.hover);
+                        icon_ground(c, theme, r, z);
                     }
-                    pencil(c, r, faded(theme.muted, dim));
+                    sign(c, r, Icon::EDIT, z, faded(theme.quiet(), dim));
                     return;
                 }
                 if editing_line {
                     self.paint_editor_fields(c, font, theme, r, px, is_pair, dim);
                     return;
                 }
-                c.rounded_rect(
-                    r,
-                    self.radius(),
-                    faded(theme.field().with_alpha(theme.field().a * 0.6), dim),
-                );
-                if hot {
-                    c.rounded_rect(r, self.radius(), theme.hover.with_alpha(0.05));
-                }
+                c.with_opacity(dim, |c| {
+                    parts::field(c, theme, r, true, State::over(hot));
+                });
                 if is_pair {
                     let (key, text) = pairs_of(value).get(i).cloned().unwrap_or_default();
                     let half = r.width * 0.42;
@@ -1868,7 +1618,7 @@ impl SettingsPage {
                         &key,
                         Rect::new(r.x + 8.0 * z, r.y, half - 12.0 * z, r.height),
                         px,
-                        faded(theme.text, dim),
+                        faded(theme.ink(), dim),
                     );
                     put_left(
                         c,
@@ -1876,7 +1626,7 @@ impl SettingsPage {
                         "=",
                         Rect::new(r.x + half - 6.0 * z, r.y, 12.0 * z, r.height),
                         px,
-                        faded(theme.muted, dim),
+                        faded(theme.quiet(), dim),
                     );
                     put_left(
                         c,
@@ -1889,7 +1639,7 @@ impl SettingsPage {
                             r.height,
                         ),
                         px,
-                        faded(theme.text, dim),
+                        faded(theme.ink(), dim),
                     );
                 } else {
                     let items = list_items(value);
@@ -1899,19 +1649,16 @@ impl SettingsPage {
                         items.get(i).map_or("", String::as_str),
                         Rect::new(r.x + 8.0 * z, r.y, r.width - 16.0 * z, r.height),
                         px,
-                        faded(theme.text, dim),
+                        faded(theme.ink(), dim),
                     );
                 }
             }
             Target::ListRemove(_) | Target::PairRemove(_) => {
                 if hot {
-                    c.rounded_rect(inset(r, 3.0 * z), self.radius(), theme.hover);
+                    icon_ground(c, theme, r, z);
                 }
-                cross(
-                    c,
-                    r,
-                    faded(if hot { theme.danger } else { theme.muted }, dim),
-                );
+                let ink = if hot { theme.wrong() } else { theme.quiet() };
+                sign(c, r, Icon::CLOSE, z, faded(ink, dim));
             }
             Target::ListAdd | Target::PairAdd => {
                 if typing_here(target) {
@@ -1934,21 +1681,20 @@ impl SettingsPage {
                         px,
                         hot,
                         dim,
-                        self.radius(),
                     );
                 }
             }
             Target::EditorOk => {
                 if hot {
-                    c.rounded_rect(inset(r, 3.0 * z), self.radius(), theme.hover);
+                    icon_ground(c, theme, r, z);
                 }
-                check(c, r, faded(theme.success, dim));
+                sign(c, r, Icon::CHECK, z, faded(theme.go(), dim));
             }
             Target::EditorCancel => {
                 if hot {
-                    c.rounded_rect(inset(r, 3.0 * z), self.radius(), theme.hover);
+                    icon_ground(c, theme, r, z);
                 }
-                cross(c, r, faded(theme.muted, dim));
+                sign(c, r, Icon::CLOSE, z, faded(theme.quiet(), dim));
             }
         }
     }
@@ -1985,7 +1731,7 @@ impl SettingsPage {
         };
         for (i, (rect, line)) in boxes.iter().zip(&editor.fields).enumerate() {
             let active = i == editor.active;
-            field(c, theme, *rect, active, dim, self.radius());
+            field(c, theme, *rect, active, dim);
             let inner = Rect::new(
                 rect.x + 8.0 * z,
                 rect.y,
@@ -1998,7 +1744,7 @@ impl SettingsPage {
                     (true, _) => &setting.value_placeholder,
                     _ => &setting.placeholder,
                 };
-                put_left(c, font, &resolved(hint), inner, px, faded(theme.muted, dim));
+                put_left(c, font, &resolved(hint), inner, px, faded(theme.quiet(), dim));
             }
             self.paint_line(c, font, theme, line, inner, px, active, dim);
         }
@@ -2084,16 +1830,7 @@ impl SettingsPage {
         let theme = ctx.theme;
         let z = self.zoom;
         let setting = self.dropdown.as_ref().map(|d| &self.settings[d.setting]);
-        ctx.canvas.shadow(
-            list,
-            self.popup_radius(),
-            12.0,
-            Color::rgba(0.0, 0.0, 0.0, 0.35),
-        );
-        ctx.canvas
-            .rounded_rect(list, self.popup_radius(), theme.elevated);
-        ctx.canvas
-            .stroke_rect(list, self.popup_radius(), 1.0, theme.border);
+        parts::popup(ctx.canvas, theme, list);
         let options = self.dropdown_options(ctx.bounds);
         let chosen = setting.and_then(|s| match self.values.get(&s.key) {
             Some(Value::String(v)) => s.choices.iter().position(|c| c == v),
@@ -2107,13 +1844,13 @@ impl SettingsPage {
                     .and_then(|of| of(&s.key, &s.choices[i]))
             });
             if i == highlight {
-                ctx.canvas
-                    .rounded_rect(*rect, 5.0 * z, theme.accent.with_alpha(0.2));
+                let round = theme.radius(corner::FIELD);
+                ctx.canvas.rounded_rect(*rect, round, theme.filled());
             }
             let color = if reason.is_some() {
-                theme.muted.with_alpha(0.5)
+                faded(theme.ink(), OFF)
             } else {
-                theme.text
+                theme.ink()
             };
             put_left(
                 ctx.canvas,
@@ -2124,11 +1861,8 @@ impl SettingsPage {
                 color,
             );
             if chosen == Some(i) {
-                check(
-                    ctx.canvas,
-                    Rect::new(rect.right() - 24.0 * z, rect.y, 18.0 * z, rect.height),
-                    theme.accent,
-                );
+                let place = Rect::new(rect.right() - 24.0 * z, rect.y, 18.0 * z, rect.height);
+                sign(ctx.canvas, place, Icon::CHECK, z, theme.chosen_ink());
             }
         }
         // A list longer than its viewport shows where it is
@@ -2143,11 +1877,8 @@ impl SettingsPage {
             let thumb_h = (track.height * options.len() as f32 / labels.len() as f32).max(12.0);
             let travel = (labels.len() - options.len()).max(1) as f32;
             let thumb_y = track.y + first as f32 / travel * (track.height - thumb_h);
-            ctx.canvas.rounded_rect(
-                Rect::new(track.x, thumb_y, track.width, thumb_h),
-                2.0,
-                theme.muted.with_alpha(0.6),
-            );
+            let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
+            parts::scroll(ctx.canvas, theme, thumb, State::Rest);
         }
     }
 }
@@ -2185,16 +1916,7 @@ impl SettingsPage {
         let px = self.help_px();
         let line = px * 1.5;
         let inset = self.card_inset();
-        ctx.canvas.shadow(
-            card,
-            self.popup_radius(),
-            12.0,
-            Color::rgba(0.0, 0.0, 0.0, 0.35),
-        );
-        ctx.canvas
-            .rounded_rect(card, self.popup_radius(), theme.elevated);
-        ctx.canvas
-            .stroke_rect(card, self.popup_radius(), 1.0, theme.border);
+        parts::popup(ctx.canvas, theme, card);
         let keys_w = card.width * 0.4;
         let mut y = card.y + inset;
         put_left(
@@ -2203,7 +1925,7 @@ impl SettingsPage {
             &localized("@settings.help.title", "Keyboard"),
             Rect::new(card.x + inset, y, card.width - 2.0 * inset, line),
             px,
-            theme.muted,
+            theme.quiet(),
         );
         y += line;
         for help in self.keyboard_help() {
@@ -2213,7 +1935,7 @@ impl SettingsPage {
                 &resolved(&help.keys),
                 Rect::new(card.x + inset, y, keys_w - inset, line),
                 px,
-                theme.accent,
+                theme.ink(),
             );
             put_left(
                 ctx.canvas,
@@ -2221,7 +1943,7 @@ impl SettingsPage {
                 &resolved(&help.does),
                 Rect::new(card.x + keys_w, y, card.width - keys_w - inset, line),
                 px,
-                theme.text,
+                theme.quiet(),
             );
             y += line;
         }

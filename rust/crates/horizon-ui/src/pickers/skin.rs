@@ -359,7 +359,7 @@ impl Widget for SkinPicker {
         if swatch_rect.width > 0.0 {
             if let Some(skin) = self.selected_skin() {
                 let colors = if skin.swatches.is_empty() {
-                    vec![ctx.theme.background, ctx.theme.surface, ctx.theme.accent]
+                    vec![ctx.theme.window(), ctx.theme.panel(), ctx.theme.accent]
                 } else {
                     skin.swatches.clone()
                 };
@@ -375,7 +375,7 @@ impl Widget for SkinPicker {
                         Rect::from_min_size(center - Vec2::splat(dot_r), Vec2::splat(dot_r * 2.0)),
                         dot_r,
                         1.0,
-                        ctx.theme.border,
+                        ctx.theme.line(),
                     );
                 }
             }

@@ -4,29 +4,19 @@ use horizon_graphics::{Canvas, Font, WrapArea};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
 use unicode_segmentation::UnicodeSegmentation;
 
-use glam::Affine2;
-use horizon_tween::{UISpring, UISpringPreset};
-
 use crate::commands::CaretReach;
-use crate::theme::{
-    READABLE_CONTRAST, TextRole, Theme, Tone, composite, contrast_ratio, ensure_contrast,
-};
+use crate::look::{Face, Icon, OFF, State, Variant, control, corner, height, icon, ink_on, line, parts, space, text, width};
+use crate::theme::{TextRole, Theme, Tone};
 use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
+
+mod button;
+mod toolbar;
+
+pub use button::{Button, Shape};
+pub use toolbar::{Tool, Toolbar};
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
-}
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-fn mix_color(a: Color, b: Color, t: f32) -> Color {
-    let t = clamp01(t);
-    Color::rgba(
-        lerp(a.r, b.r, t),
-        lerp(a.g, b.g, t),
-        lerp(a.b, b.b, t),
-        lerp(a.a, b.a, t),
-    )
 }
 /// One `dt` step of an exponential ease toward `target` (about 120ms to settle), snapping once within 0.005.
 /// True while it is still moving and a frame is wanted.
@@ -44,25 +34,19 @@ fn ease_toward(current: &mut f32, target: f32, dt: f32) -> bool {
 fn with_alpha(color: Color, a: f32) -> Color {
     Color::rgba(color.r, color.g, color.b, clamp01(a))
 }
-fn contrasting_text(fill: Color) -> Color {
-    let l = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b;
-    if l > 0.58 {
-        Color::rgb8(24, 24, 28)
-    } else {
-        Color::WHITE
-    }
+/// How wide the two arrows at the end of a [`NumericBox`] are.
+const STEPPERS: f32 = icon::USUAL + space::TIGHT + space::HAIR;
+/// How high a field is for text of `px`.
+fn field_height(font: &Font, px: f32) -> f32 {
+    (font.line_height(px) + space::TIGHT * 2.0).ceil().max(height::BUTTON)
 }
-fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, radius: f32, color: Color) {
-    canvas.stroke_rect(rect, radius, 1.5, with_alpha(color, 0.85));
+/// The ink of the text of a control.
+fn ink(theme: &Theme, is_off: bool) -> Color {
+    let ink = theme.ink();
+    ink.with_alpha(if is_off { ink.a * OFF } else { ink.a })
 }
 fn point_in(rect: Rect, pos: Vec2) -> bool {
     rect.contains(pos)
-}
-/// How tall an icon in text is against the line, and the gap between icon and label.
-const ICON_IN_TEXT: f32 = 0.9;
-const ICON_LABEL_GAP_PX: f32 = 7.0;
-fn icon_side(font: &Font, px: f32) -> f32 {
-    (font.line_height(px) * ICON_IN_TEXT).round().max(1.0)
 }
 /// The Codicon a label begins with and the label that is left of it, for a layout script that writes the icon in
 /// front of the label as the character the icon font has it at.
@@ -923,7 +907,7 @@ impl Widget for Label {
         }
         if self.wraps_round() && ctx.bounds.width > 0.0 {
             self.shaped_at.set(Some(ctx.bounds));
-            let color = self.color.unwrap_or(ctx.theme.text);
+            let color = self.color.unwrap_or(ctx.theme.ink());
             let lines = self.shaped_lines(ctx.font, ctx.bounds, ctx.bounds.width);
             let bounds = ctx.bounds;
             ctx.canvas.clipped(bounds, |canvas| {
@@ -947,7 +931,7 @@ impl Widget for Label {
             origin,
             self.size,
             ctx.scale,
-            self.color.unwrap_or(ctx.theme.text),
+            self.color.unwrap_or(ctx.theme.ink()),
         );
     }
     fn hit_test_visible(&self) -> bool {
@@ -1037,220 +1021,8 @@ impl Widget for Label {
     }
 }
 
-/// What a button is for, which decides how it looks. At most one [`Primary`](ButtonVariant::Primary) per view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ButtonVariant {
-    /// The one thing to press: filled with the accent.
-    Primary,
-    /// An ordinary button with a body.
-    #[default]
-    Secondary,
-    /// No body until the pointer is on it.
-    Ghost,
-    /// Destroys something.
-    Danger,
-    /// A square ghost button that shows only its icon.
-    Icon,
-}
-
-/// The face and label of a button, for a widget that draws and hit-tests its own controls, so its buttons look
-/// like a [`Button`] of the same [`ButtonVariant`].
-#[derive(Clone, Copy, Debug)]
-pub struct ButtonFace<'a> {
-    pub label: &'a str,
-    /// A Codicon drawn before the label.
-    pub icon: Option<&'a str>,
-    pub variant: ButtonVariant,
-    /// The size of the label.
-    pub px: f32,
-    pub hovered: bool,
-    /// The chosen one of a group, filled neutrally.
-    pub selected: bool,
-    pub enabled: bool,
-    /// What a filled button is filled with when it is neither the accent nor the danger colour.
-    pub fill: Option<Color>,
-}
-
-impl<'a> ButtonFace<'a> {
-    pub const RADIUS: f32 = 6.0;
-    const ICON_GAP: f32 = 6.0;
-
-    #[must_use]
-    pub fn new(label: &'a str, variant: ButtonVariant) -> Self {
-        Self {
-            label,
-            icon: None,
-            variant,
-            px: 12.5,
-            hovered: false,
-            selected: false,
-            enabled: true,
-            fill: None,
-        }
-    }
-
-    /// The accent button of a view when `primary`, an ordinary one otherwise.
-    #[must_use]
-    pub fn primary_if(label: &'a str, primary: bool) -> Self {
-        let variant = if primary {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        };
-        Self::new(label, variant)
-    }
-
-    #[must_use]
-    pub fn hovered(mut self, hovered: bool) -> Self {
-        self.hovered = hovered;
-        self
-    }
-
-    #[must_use]
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    #[must_use]
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    #[must_use]
-    pub fn icon(mut self, icon: Option<&'a str>) -> Self {
-        self.icon = icon;
-        self
-    }
-
-    #[must_use]
-    pub fn px(mut self, px: f32) -> Self {
-        self.px = px;
-        self
-    }
-
-    #[must_use]
-    pub fn fill(mut self, fill: Color) -> Self {
-        self.fill = Some(fill);
-        self
-    }
-
-    pub fn paint(&self, canvas: &mut Canvas, font: &Font, theme: &crate::Theme, rect: Rect) {
-        let base = self.fill.or(match self.variant {
-            ButtonVariant::Primary => Some(theme.accent),
-            ButtonVariant::Danger => Some(theme.danger),
-            _ => None,
-        });
-        let bare = matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Icon);
-        let (body, edge, ink) = if !self.enabled {
-            let edge = (!bare).then(|| theme.hairline());
-            (None, edge, with_alpha(theme.text, 0.45))
-        } else if let Some(base) = base {
-            let body = if self.hovered {
-                base.lerp(theme.text, 0.12)
-            } else {
-                base
-            };
-            let ink = if base == theme.accent {
-                theme.on_accent_for()
-            } else if body.luminance() > 0.35 {
-                Color::rgb8(14, 20, 16)
-            } else {
-                Color::WHITE
-            };
-            (Some(body), None, ink)
-        } else if self.selected {
-            let body = with_alpha(theme.text, 0.12);
-            (Some(body), Some(theme.hairline_strong()), theme.text)
-        } else if bare {
-            (self.hovered.then_some(theme.hover), None, theme.text)
-        } else {
-            let body = if self.hovered {
-                theme.hover
-            } else {
-                theme.raised()
-            };
-            (Some(body), Some(theme.hairline_strong()), theme.text)
-        };
-        if let Some(body) = body {
-            canvas.rounded_rect(rect, Self::RADIUS, body);
-        }
-        if let Some(edge) = edge {
-            canvas.stroke_rect(rect, Self::RADIUS, 1.0, edge);
-        }
-
-        let glyph = self.icon.and_then(crate::display::codicon_char);
-        let lead = match glyph {
-            Some(_) if self.label.is_empty() => self.px + 1.0,
-            Some(_) => self.px + 1.0 + Self::ICON_GAP,
-            None => 0.0,
-        };
-        let width = font.measure(self.label, self.px).x + lead;
-        let x = (rect.x + ((rect.width - width) * 0.5).max(4.0)).round();
-        let y = (rect.y + (rect.height - font.line_height(self.px)) * 0.5).round();
-        canvas.clipped(rect, |canvas| {
-            if let Some(glyph) = glyph {
-                let size = self.px + 1.0;
-                let icons = Font::icons();
-                let mut bytes = [0; 4];
-                let top = (rect.y + (rect.height - icons.line_height(size)) * 0.5).round();
-                canvas.text(
-                    &icons,
-                    glyph.encode_utf8(&mut bytes),
-                    Vec2::new(x, top),
-                    size,
-                    ink,
-                );
-            }
-            canvas.text(font, self.label, Vec2::new(x + lead, y), self.px, ink);
-        });
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Button {
-    pub label: String,
-    pub enabled: bool,
-    pub primary: bool,
-    label_scale: f32,
-    align: Origin,
-    danger: bool,
-    tone: Tone,
-    tinted: bool,
-    flat: bool,
-    style: String,
-    suppress_selected_fill: bool,
-    indicator: ResizeEdges,
-    animated: bool,
-    selected: bool,
-    focusable: bool,
-    over: bool,
-    was_pressed: bool,
-    press_scale: UISpring,
-    press_depth: UISpring,
-    /// How lit the pointer's hover has made it, 0 to 1, eased over time.
-    hover_t: f32,
-    // What the theme says, derived, never the caller's own numbers: the size of text at scale 1 and the padding
-    body_px: f32,
-    padding: Insets,
-    custom_padding: bool,
-    // The Codicon in front of the label (C# `Icon`) and its own colour (C# `IconColor`)
-    icon: Option<char>,
-    icon_color: Option<Color>,
-    icon_size: Option<f32>,
-}
-
-/// The size of text at scale 1 and the padding of a button when the theme says nothing.
-const BASE_TEXT_PX: f32 = 14.0;
-const BUTTON_PADDING: Insets = Insets::new(12.0, 6.0, 12.0, 6.0);
-
-/// How much a press squeezes an animated button, and how hard a press with the keyboard bumps it.
-const PRESS_SQUEEZE: f32 = 0.025;
-const PRESS_BUMP: f32 = 0.35;
-/// How far the label of a pressed button sinks, and how thick the line of its indicator is.
-const BUTTON_SINK: f32 = 2.0;
-const BUTTON_INDICATOR: f32 = 2.0;
+/// The size of text at scale 1.
+const BASE_TEXT_PX: f32 = text::NAME;
 
 /// The tone a name stands for (`neutral`, `accent`, `success`, `warning`, `danger`, `info`), in any case.
 #[must_use]
@@ -1312,19 +1084,6 @@ pub fn edges_name(edges: ResizeEdges) -> String {
     .join(", ")
 }
 
-/// The fill and the outline of a tinted pill, brighter under the pointer and brighter again pressed.
-fn tinted_pill(base: Color, hovered: bool, pressed: bool) -> (Color, Color) {
-    let fill = if pressed {
-        0.28
-    } else if hovered {
-        0.22
-    } else {
-        0.13
-    };
-    let border = if hovered || pressed { 0.50 } else { 0.32 };
-    (with_alpha(base, fill), with_alpha(base, border))
-}
-
 /// The origin a name stands for, as a layout script writes it (`center`, `top_left`, `TopLeft`, `bottom-right`),
 /// in any case.
 #[must_use]
@@ -1346,907 +1105,6 @@ pub fn parse_origin(name: &str) -> Option<Origin> {
         "bottomright" => Origin::BottomRight,
         _ => return None,
     })
-}
-
-impl Button {
-    pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            enabled: true,
-            primary: false,
-            label_scale: 0.0,
-            align: Origin::Center,
-            danger: false,
-            tone: Tone::Neutral,
-            tinted: false,
-            flat: false,
-            style: "button".to_owned(),
-            suppress_selected_fill: false,
-            indicator: ResizeEdges::NONE,
-            animated: true,
-            selected: false,
-            focusable: true,
-            over: false,
-            was_pressed: false,
-            press_scale: UISpring::new(1.0),
-            press_depth: UISpring::new(0.0),
-            hover_t: 0.0,
-            body_px: BASE_TEXT_PX,
-            padding: BUTTON_PADDING,
-            custom_padding: false,
-            icon: None,
-            icon_color: None,
-            icon_size: None,
-        }
-    }
-    /// The Codicon in front of the label, by its name (`home`, `git-branch`, `git_branch`; the C# `Icon`). An empty
-    /// name takes the icon off. A name that is no icon leaves the button as it was and says so, where C# shows the
-    /// label alone. The icon is drawn from the icon font whatever font the UI text has.
-    pub fn set_icon(&mut self, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() {
-            self.icon = None;
-            return Ok(());
-        }
-        let base = name.split('~').next().unwrap_or(name);
-        match crate::display::codicon_char(base) {
-            Some(ch) => {
-                self.icon = Some(ch);
-                Ok(())
-            }
-            None => Err(format!("icon '{name}' is not a Codicon")),
-        }
-    }
-    #[must_use]
-    pub fn with_icon(mut self, name: &str) -> Self {
-        let _ = self.set_icon(name);
-        self
-    }
-    #[must_use]
-    pub fn icon_size(&self) -> Option<f32> {
-        self.icon_size
-    }
-    pub fn set_icon_size(&mut self, px: Option<f32>) {
-        self.icon_size = px.filter(|v| v.is_finite() && *v > 0.0);
-    }
-    #[must_use]
-    pub fn with_icon_size(mut self, px: f32) -> Self {
-        self.set_icon_size(Some(px));
-        self
-    }
-    #[must_use]
-    pub fn padding(&self) -> Insets {
-        self.padding
-    }
-    pub fn set_padding(&mut self, padding: Insets) {
-        self.padding = padding;
-        self.custom_padding = true;
-    }
-    #[must_use]
-    pub fn with_padding(mut self, padding: Insets) -> Self {
-        self.set_padding(padding);
-        self
-    }
-    #[must_use]
-    pub fn is_focusable(&self) -> bool {
-        self.focusable
-    }
-    pub fn set_focusable(&mut self, focusable: bool) {
-        self.focusable = focusable;
-    }
-    #[must_use]
-    pub fn with_focusable(mut self, focusable: bool) -> Self {
-        self.focusable = focusable;
-        self
-    }
-    #[must_use]
-    pub fn with_icon_color(mut self, color: Option<Color>) -> Self {
-        self.icon_color = color;
-        self
-    }
-    #[must_use]
-    pub fn with_selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-    #[must_use]
-    pub fn with_enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-    fn resolved_icon_side(&self, font: &Font, px: f32) -> f32 {
-        self.icon_size
-            .map(|s| s.round().max(1.0))
-            .unwrap_or_else(|| icon_side(font, px))
-    }
-    /// The icon in front of the label: the one set, or one a layout script put at the head of the label as its
-    /// Codicon character.
-    #[must_use]
-    pub fn icon(&self) -> Option<char> {
-        self.face().0
-    }
-    /// The colour of the icon alone, the label keeping the button's own (C# `IconColor`).
-    #[must_use]
-    pub fn icon_color(&self) -> Option<Color> {
-        self.icon_color
-    }
-    pub fn set_icon_color(&mut self, color: Option<Color>) {
-        self.icon_color = color;
-    }
-    /// The icon and the label that is left, by what C# writes as `$(icon) label`. A label that begins with a character
-    /// of the icon font (a layout script writes the icon there) has it taken off, and the blank after it.
-    fn face(&self) -> (Option<char>, &str) {
-        if self.icon.is_some() {
-            return (self.icon, &self.label);
-        }
-        icon_in(&self.label)
-    }
-    /// What goes on the button: the icon and the label as shown in the locale, with no phantom
-    /// side padding inside the icon room so left and right button margins match symmetrically.
-    fn content(&self, font: &Font, icon: Option<char>, label: &str, px: f32) -> Vec2 {
-        let text = text_size(font, label, px);
-        match icon {
-            None => text,
-            Some(_) => {
-                let line = font.line_height(px);
-                let side = self.resolved_icon_side(font, px);
-                if label.is_empty() {
-                    Vec2::new(side, line.max(side))
-                } else {
-                    Vec2::new(side + ICON_LABEL_GAP_PX + text.x, text.y.max(line).max(side))
-                }
-            }
-        }
-    }
-    /// Make the label bigger or smaller by a factor of the default size (1.0). Zero, or anything that is not a
-    /// positive number, is the default (C# `LabelScale` zero is the skin's).
-    pub fn set_label_scale(&mut self, scale: f32) {
-        self.label_scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            0.0
-        };
-    }
-    /// The factor of the default label size, zero for the default.
-    #[must_use]
-    pub fn label_scale(&self) -> f32 {
-        self.label_scale
-    }
-    /// Where on the button its label sits, by the name of an origin (`center`, `left`, `top_left`, `bottom_right`
-    /// and so on; the C# `Align`). An unknown name leaves the button as it was and says so.
-    pub fn set_align(&mut self, name: &str) -> Result<(), String> {
-        match parse_origin(name) {
-            Some(origin) => {
-                self.align = origin;
-                Ok(())
-            }
-            None => Err(format!(
-                "align must be an origin name like center, left, top_left (got '{name}')"
-            )),
-        }
-    }
-    pub fn set_align_origin(&mut self, origin: Origin) {
-        self.align = origin;
-    }
-    #[must_use]
-    pub fn align(&self) -> Origin {
-        self.align
-    }
-    /// Dress the button as one of the design system's kinds.
-    pub fn set_variant(&mut self, variant: ButtonVariant) {
-        self.primary = variant == ButtonVariant::Primary;
-        self.danger = variant == ButtonVariant::Danger;
-        self.set_flat(matches!(variant, ButtonVariant::Ghost | ButtonVariant::Icon));
-    }
-
-    #[must_use]
-    pub fn with_variant(mut self, variant: ButtonVariant) -> Self {
-        self.set_variant(variant);
-        self
-    }
-
-    #[must_use]
-    pub fn variant(&self) -> ButtonVariant {
-        if self.danger {
-            ButtonVariant::Danger
-        } else if self.primary {
-            ButtonVariant::Primary
-        } else if !self.flat {
-            ButtonVariant::Secondary
-        } else if self.label.is_empty() && self.icon.is_some() {
-            ButtonVariant::Icon
-        } else {
-            ButtonVariant::Ghost
-        }
-    }
-
-    /// Whether the button is the one to press for a destructive thing (Reset all, Don't save, Delete): filled with
-    /// the theme's danger colour (C# `Danger`).
-    #[must_use]
-    pub fn danger(&self) -> bool {
-        self.danger
-    }
-    pub fn set_danger(&mut self, danger: bool) {
-        self.danger = danger;
-    }
-    /// The semantic colour of the button: what a filled button is filled with, what a tinted one is tinted with
-    /// (C# `Tone`), neutral unless told.
-    #[must_use]
-    pub fn tone(&self) -> Tone {
-        self.tone
-    }
-    pub fn set_tone(&mut self, tone: Tone) {
-        self.tone = tone;
-    }
-    /// Set the tone by its name (`neutral`, `accent`, `success`, `warning`, `danger`, `info`, in any case). An
-    /// unknown name leaves the button as it was and says so.
-    pub fn set_tone_name(&mut self, name: &str) -> Result<(), String> {
-        match parse_tone(name) {
-            Some(tone) => {
-                self.tone = tone;
-                Ok(())
-            }
-            None => Err(format!(
-                "tone has to be one of: neutral, accent, success, warning, danger, info (got '{name}')"
-            )),
-        }
-    }
-    /// Whether the button is a soft pill of its tone with a hairline outline (C# `Tinted`).
-    #[must_use]
-    pub fn tinted(&self) -> bool {
-        self.tinted
-    }
-    pub fn set_tinted(&mut self, tinted: bool) {
-        self.tinted = tinted;
-    }
-    /// The skin region name the button uses (`"button"`, `"button_flat"`, etc.).
-    /// Styles ending in `"_flat"` automatically enable [`flat`](Self::flat).
-    #[must_use]
-    pub fn style(&self) -> &str {
-        &self.style
-    }
-    pub fn set_style(&mut self, style: impl Into<String>) {
-        let style = style.into();
-        let trimmed = style.trim();
-        let next = if trimmed.is_empty() {
-            "button"
-        } else {
-            trimmed
-        };
-        if self.style == next {
-            return;
-        }
-        self.style = next.to_owned();
-        self.flat = self.style.ends_with("_flat");
-    }
-    #[must_use]
-    pub fn with_style(mut self, style: impl Into<String>) -> Self {
-        self.set_style(style);
-        self
-    }
-    /// Whether the button uses the borderless flat style (`button_flat`): no body or border at
-    /// rest or when disabled, hover/press fill from the theme, and accent tint + rim when selected.
-    #[must_use]
-    pub fn flat(&self) -> bool {
-        self.flat
-    }
-    pub fn set_flat(&mut self, flat: bool) {
-        self.flat = flat;
-        if flat && !self.style.ends_with("_flat") {
-            self.style = "button_flat".to_owned();
-        } else if !flat && self.style.ends_with("_flat") {
-            self.style = "button".to_owned();
-        }
-    }
-    #[must_use]
-    pub fn with_flat(mut self, flat: bool) -> Self {
-        self.set_flat(flat);
-        self
-    }
-    /// Suppresses the flat button's own static selected fill/border when an external
-    /// matched-geometry pill renders the active background (C# `Button.SuppressSelectedFill`).
-    #[must_use]
-    pub fn suppress_selected_fill(&self) -> bool {
-        self.suppress_selected_fill
-    }
-    pub fn set_suppress_selected_fill(&mut self, suppress: bool) {
-        self.suppress_selected_fill = suppress;
-    }
-    #[must_use]
-    pub fn with_suppress_selected_fill(mut self, suppress: bool) -> Self {
-        self.suppress_selected_fill = suppress;
-        self
-    }
-    /// The edges that get a line in the text colour while the button is [`selected`](Self::selected), the bar down
-    /// the left of the open view of an activity bar (C# `Indicator`).
-    #[must_use]
-    pub fn indicator(&self) -> ResizeEdges {
-        self.indicator
-    }
-    pub fn set_indicator(&mut self, edges: ResizeEdges) {
-        self.indicator = edges;
-    }
-    /// Set the indicator by the edges' names (`left`, `right, bottom`, `horizontal`, `all`, `none`). An unknown
-    /// name leaves the button as it was and says so.
-    pub fn set_indicator_name(&mut self, names: &str) -> Result<(), String> {
-        match ResizeEdges::from_names(names) {
-            Some(edges) => {
-                self.indicator = edges;
-                Ok(())
-            }
-            None => Err(format!(
-                "indicator has to be one of: none, left, right, top, bottom, horizontal, vertical, all (got '{names}')"
-            )),
-        }
-    }
-    /// Whether the button gives a little when something happens to it, a squeeze when it is pressed and a bump
-    /// when it is pressed with the keyboard (C# `Animated`, on unless told). Motion that is reduced stops it.
-    #[must_use]
-    pub fn animated(&self) -> bool {
-        self.animated
-    }
-    pub fn set_animated(&mut self, animated: bool) {
-        self.animated = animated;
-    }
-    /// Shows the button as the chosen one of a group, for what is driven by the keyboard or a gamepad (C#
-    /// `Selected`).
-    #[must_use]
-    pub fn selected(&self) -> bool {
-        self.selected
-    }
-    pub fn set_selected(&mut self, selected: bool) {
-        self.selected = selected;
-    }
-    /// How much the press has squeezed the button, 1 at rest.
-    #[must_use]
-    pub fn press_scale(&self) -> f32 {
-        self.press_scale.value()
-    }
-    /// How far the label has sunk with the press, 0 at rest and 1 pressed.
-    #[must_use]
-    pub fn press_depth(&self) -> f32 {
-        self.press_depth.value()
-    }
-    /// Whether the button is held down with the pointer on it.
-    fn is_down(&self, held: bool) -> bool {
-        self.enabled && held && self.over
-    }
-    /// A press with the keyboard gives the button a bump, where the pointer has squeezed it already.
-    fn bump(&mut self) {
-        if !self.was_pressed && self.animated && Appearance::motion_speed() > 0.0 {
-            let velocity = self.press_scale.velocity();
-            self.press_scale.set_velocity(velocity - PRESS_BUMP);
-            self.press_scale.set_target(1.0);
-        }
-    }
-    /// What the button is filled with when it is a filled one (primary, danger or toned).
-    fn fill_of(&self, theme: &crate::Theme) -> Color {
-        let base = if self.danger {
-            theme.danger
-        } else if self.tone != Tone::Neutral {
-            theme.tone(self.tone)
-        } else {
-            theme.accent
-        };
-        with_alpha(base, 1.0)
-    }
-    fn paint_face(&self, ctx: &mut Paint<'_>) {
-        let theme = ctx.theme;
-        let disabled = !self.enabled || !ctx.enabled;
-        let down = !disabled && ctx.pressed && self.over;
-        let pointer_on = if ctx.pressed { self.over } else { ctx.hovered };
-        let chosen = self.selected && !disabled;
-        let lit = !disabled && (pointer_on || chosen) && !down;
-        // How far the hover has come: eased while it animates, as it is when it doesn't.
-        let eased = self.animated && Appearance::motion_speed() > 0.0;
-        let hover = if disabled || down {
-            0.0
-        } else if chosen {
-            1.0
-        } else if eased {
-            self.hover_t
-        } else {
-            f32::from(pointer_on)
-        };
-        let radius = theme.radius(8.0);
-        let bounds = ctx.bounds;
-        let filled = self.primary || self.danger;
-        let ink;
-        let mut ink_already_disabled = false;
-        if filled && !disabled {
-            let accent = self.fill_of(theme);
-            let fill = if down {
-                mix_color(accent, Color::BLACK, 0.15)
-            } else {
-                mix_color(accent, Color::WHITE, 0.12 * hover)
-            };
-            ctx.canvas.rounded_rect(bounds, radius, fill);
-            ctx.canvas
-                .stroke_rect(bounds, radius, 1.0, mix_color(fill, Color::BLACK, 0.15));
-            ink = Some(if self.danger || self.tone != Tone::Neutral {
-                on_fill(theme, fill)
-            } else {
-                theme.on_accent_for()
-            });
-        } else if self.flat && !filled {
-            // Match C# `Button.PaintFlat` for `*_flat` styles: no body or border at rest or disabled.
-            if disabled {
-                ink = Some(disabled_button_label(theme, theme.surface));
-                ink_already_disabled = true;
-            } else {
-                let base = if self.tone == Tone::Neutral {
-                    theme.accent
-                } else {
-                    theme.tone(self.tone)
-                };
-                if chosen && !self.suppress_selected_fill {
-                    let on = pointer_on || down;
-                    ctx.canvas.rounded_rect(
-                        bounds,
-                        radius,
-                        with_alpha(base, if on { 0.26 } else { 0.18 }),
-                    );
-                    ctx.canvas
-                        .stroke_rect(bounds, radius, 1.0, with_alpha(base, 0.45));
-                } else if chosen {
-                    if pointer_on || down {
-                        let fill = if self.tone == Tone::Neutral {
-                            theme.hover
-                        } else {
-                            with_alpha(base, if down { 0.24 } else { 0.15 })
-                        };
-                        ctx.canvas.rounded_rect(bounds, radius, fill);
-                    }
-                } else if self.tinted {
-                    let (fill, border) = tinted_pill(base, pointer_on && !down, down);
-                    ctx.canvas.rounded_rect(bounds, radius, fill);
-                    ctx.canvas.stroke_rect(bounds, radius, 1.0, border);
-                } else if down || hover > 0.004 {
-                    let fill = if self.tone == Tone::Neutral {
-                        theme.hover
-                    } else {
-                        with_alpha(base, if down { 0.24 } else { 0.15 })
-                    };
-                    let fill = if down {
-                        fill
-                    } else {
-                        with_alpha(fill, fill.a * hover)
-                    };
-                    ctx.canvas.rounded_rect(bounds, radius, fill);
-                }
-                ink = Some(theme.control_text());
-            }
-        } else if self.tinted && !disabled && !filled {
-            let base = if self.tone == Tone::Neutral {
-                theme.accent
-            } else {
-                theme.tone(self.tone)
-            };
-            if chosen {
-                let on = pointer_on || down;
-                ctx.canvas.rounded_rect(
-                    bounds,
-                    radius,
-                    with_alpha(base, if on { 0.26 } else { 0.18 }),
-                );
-                ctx.canvas
-                    .stroke_rect(bounds, radius, 1.0, with_alpha(base, 0.45));
-            } else {
-                let (fill, border) = tinted_pill(base, pointer_on && !down, down);
-                ctx.canvas.rounded_rect(bounds, radius, fill);
-                ctx.canvas.stroke_rect(bounds, radius, 1.0, border);
-            }
-            ink = Some(theme.control_text());
-        } else {
-            let mut fill = if filled {
-                // A filled button that is off falls to the plain control, so its fill and its label do not meet
-                theme.control()
-            } else {
-                self.base_fill(theme)
-            };
-            if disabled {
-                fill = with_alpha(fill, fill.a * 0.7);
-                ink = Some(disabled_button_label(theme, theme.control()));
-                ink_already_disabled = true;
-            } else if down {
-                fill = mix_color(fill, Color::BLACK, 0.12);
-                ink = Some(theme.control_text());
-            } else if lit || hover > 0.0 {
-                fill = mix_color(fill, Color::WHITE, 0.08 * hover);
-                ink = Some(theme.control_text());
-            } else {
-                ink = Some(theme.control_text());
-            }
-            // A skin that authored a style for the button paints it in place of the flat face, as C#
-            // `PaintFlat` does for a button that is not filled; the label's colour stays the theme's.
-            let state = if disabled {
-                crate::skin::SurfaceState::Disabled
-            } else if down {
-                crate::skin::SurfaceState::Pressed
-            } else if chosen {
-                crate::skin::SurfaceState::Selected
-            } else if pointer_on {
-                crate::skin::SurfaceState::Hover
-            } else if ctx.focused {
-                crate::skin::SurfaceState::Default
-            } else {
-                crate::skin::SurfaceState::Normal
-            };
-            let styled = !filled
-                && crate::skin::semantic::paint_style(
-                    ctx,
-                    &self.style,
-                    state,
-                    bounds,
-                    Color::WHITE,
-                    Some(radius),
-                    false,
-                );
-            if !styled {
-                if chosen {
-                    // Translucent Aero glass active pill instead of loud opaque solid fill.
-                    ctx.canvas.rounded_rect(
-                        bounds,
-                        radius,
-                        Color::rgba(37.0 / 255.0, 99.0 / 255.0, 235.0 / 255.0, 0.22),
-                    );
-                    ctx.canvas.stroke_rect(
-                        bounds,
-                        radius,
-                        1.0,
-                        Color::rgba(59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0, 0.52),
-                    );
-                } else {
-                    ctx.canvas.rounded_rect(bounds, radius, fill);
-                    if theme.border.a > 0.0 {
-                        let edge = if theme.is_dark() {
-                            Color::rgba(1.0, 1.0, 1.0, if disabled { 0.05 } else { 0.09 })
-                        } else {
-                            with_alpha(
-                                theme.border,
-                                theme.border.a * if disabled { 0.35 } else { 0.5 },
-                            )
-                        };
-                        ctx.canvas.stroke_rect(bounds, radius, 1.0, edge);
-                    }
-                }
-            }
-        }
-        if ctx.focus_visible() && !disabled {
-            draw_focus_ring(ctx.canvas, bounds, radius, theme.accent);
-        }
-        // The edge of the chosen one marked in the text's colour, the pill under it says it is chosen and the
-        // accent is for what is on
-        if chosen && !self.indicator.is_empty() {
-            let line = with_alpha(theme.text, 0.85);
-            let t = BUTTON_INDICATOR;
-            if self.indicator.contains(ResizeEdges::LEFT) {
-                ctx.canvas
-                    .fill_rect(Rect::new(bounds.x, bounds.y, t, bounds.height), line);
-            }
-            if self.indicator.contains(ResizeEdges::RIGHT) {
-                ctx.canvas.fill_rect(
-                    Rect::new(bounds.right() - t, bounds.y, t, bounds.height),
-                    line,
-                );
-            }
-            if self.indicator.contains(ResizeEdges::TOP) {
-                ctx.canvas
-                    .fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, t), line);
-            }
-            if self.indicator.contains(ResizeEdges::BOTTOM) {
-                ctx.canvas.fill_rect(
-                    Rect::new(bounds.x, bounds.bottom() - t, bounds.width, t),
-                    line,
-                );
-            }
-        }
-        let tc = ink.unwrap_or_else(|| self.text_color(theme, self.base_fill(theme)));
-        let tc = if disabled && !ink_already_disabled {
-            with_alpha(tc, 0.7)
-        } else {
-            tc
-        };
-        let px = self.label_px();
-        let (icon, rest) = self.face();
-        let label = shown(rest);
-        let size = self.content(ctx.font, icon, &label, px);
-        // Placed by its origin inside the button's padding; the label is cut at the button's edge, not
-        // spilled over what is next to it
-        let sink = if self.animated && Appearance::motion_speed() > 0.0 {
-            self.press_depth.value().clamp(0.0, 1.0) * BUTTON_SINK
-        } else if down {
-            BUTTON_SINK
-        } else {
-            0.0
-        };
-        let pad = self.padding;
-        let icon_ink = match self.icon_color {
-            Some(c) if disabled => with_alpha(c, 0.7 * c.a),
-            Some(c) => c,
-            None if !self.primary && self.tone != Tone::Neutral && !disabled => {
-                ctx.theme.tone(self.tone)
-            }
-            None => tc,
-        };
-        // Icon-only buttons center the glyph dead-center in `bounds` regardless of horizontal padding.
-        if label.is_empty()
-            && let Some(glyph) = icon
-        {
-            let side = self
-                .resolved_icon_side(ctx.font, px)
-                .min((bounds.width - 2.0).max(1.0))
-                .min((bounds.height - 2.0).max(1.0));
-            let f = self.align.factor();
-            let area = if self.align == Origin::Center
-                || bounds.width < side + pad.left + pad.right
-                || bounds.height < side + pad.top + pad.bottom
-            {
-                Rect::new(bounds.x, bounds.y + sink, bounds.width, bounds.height)
-            } else {
-                Rect::new(
-                    bounds.x + pad.left,
-                    bounds.y + pad.top + sink,
-                    (bounds.width - pad.left - pad.right).max(0.0),
-                    (bounds.height - pad.top - pad.bottom).max(0.0),
-                )
-            };
-            let corner = Vec2::new(
-                (area.x + (area.width - side) * f.x).round(),
-                (area.y + (area.height - side) * f.y).round(),
-            );
-            ctx.canvas.clipped(bounds, |c| {
-                crate::display::draw_codicon(
-                    c,
-                    glyph,
-                    Rect::new(corner.x, corner.y, side, side),
-                    icon_ink,
-                    ctx.scale,
-                );
-            });
-            return;
-        }
-        let area = Rect::new(
-            bounds.x + pad.left,
-            bounds.y + pad.top + sink,
-            (bounds.width - pad.left - pad.right).max(0.0),
-            (bounds.height - pad.top - pad.bottom).max(0.0),
-        );
-        let f = self.align.factor();
-        let pos_x = if size.x <= area.width {
-            area.x + (area.width - size.x) * f.x
-        } else if (f.x - 0.5).abs() < 0.01 {
-            // Narrower than preferred padding: split available room symmetrically instead of slamming right.
-            (bounds.x + (bounds.width - size.x) * 0.5).max(bounds.x + 2.0)
-        } else {
-            let slack = (bounds.width - size.x).max(0.0);
-            bounds.x + pad.left.min((slack * 0.5).max(2.0))
-        };
-        let pos = Vec2::new(pos_x, area.y + (area.height - size.y) * f.y);
-        ctx.canvas.clipped(bounds, |c| {
-            let Some(glyph) = icon else {
-                let _ = c.text(ctx.font, &label, pos, px, tc);
-                return;
-            };
-            let side = self.resolved_icon_side(ctx.font, px);
-            let corner = Vec2::new(pos.x.round(), (pos.y + (size.y - side) * 0.5).round());
-            crate::display::draw_codicon(
-                c,
-                glyph,
-                Rect::new(corner.x, corner.y, side, side),
-                icon_ink,
-                ctx.scale,
-            );
-            let at = pos.x + side + ICON_LABEL_GAP_PX;
-            let _ = c.text(ctx.font, &label, Vec2::new(at, pos.y), px, tc);
-        });
-    }
-    fn label_px(&self) -> f32 {
-        if self.label_scale > 0.0 {
-            self.body_px * self.label_scale
-        } else {
-            self.body_px
-        }
-    }
-    fn base_fill(&self, theme: &crate::Theme) -> Color {
-        if self.primary {
-            theme.accent
-        } else {
-            theme.control()
-        }
-    }
-    fn text_color(&self, theme: &crate::Theme, _fill: Color) -> Color {
-        if self.primary {
-            theme.on_accent
-        } else {
-            theme.control_text()
-        }
-    }
-}
-
-/// Match C# `Button.OnFill`: pick whichever of `bar_text` and `text` contrasts better on `fill`,
-/// falling back to opaque `field` only when neither reaches 4.5:1 and `field` beats `best`.
-fn on_fill(theme: &Theme, fill: Color) -> Color {
-    let bar = theme.bar_text();
-    let best = if contrast_ratio(bar, fill) >= contrast_ratio(theme.text, fill) {
-        bar
-    } else {
-        theme.text
-    };
-    let dark_ink = theme.field().with_alpha(1.0);
-    if contrast_ratio(best, fill) < READABLE_CONTRAST
-        && contrast_ratio(dark_ink, fill) > contrast_ratio(best, fill)
-    {
-        dark_ink
-    } else {
-        best
-    }
-}
-
-/// Match C# `Button.DisabledLabel`: full `muted` (no double-fade), nudged toward `control_text`
-/// only if `surface` would pull contrast below 4.5:1.
-fn disabled_button_label(theme: &Theme, surface: Color) -> Color {
-    let ground = surface.with_alpha(1.0);
-    let dim = theme.muted;
-    if contrast_ratio(composite(dim, ground), ground) >= READABLE_CONTRAST {
-        return dim;
-    }
-    let target = theme.control_text().with_alpha(1.0);
-    let opaque_dim = composite(dim, ground);
-    for step in 1..=10 {
-        let share = step as f32 * 0.1;
-        let lifted = mix_color(opaque_dim, target, share).with_alpha(1.0);
-        if contrast_ratio(lifted, ground) >= READABLE_CONTRAST {
-            return lifted;
-        }
-    }
-    target
-}
-impl Widget for Button {
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
-        Some(crate::Cursor::Pointer)
-    }
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.body_px = theme.text_size(BASE_TEXT_PX, TextRole::Body);
-        if !self.custom_padding {
-            self.padding = theme.button_padding(BUTTON_PADDING);
-        }
-    }
-    fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let (icon, rest) = self.face();
-        let shown_label = shown(rest);
-        let t = self.content(font, icon, &shown_label, self.label_px());
-        let pad = self.padding;
-        let height = (t.y + pad.top + pad.bottom + 2.0).max(32.0);
-        let width = if shown_label.is_empty() && icon.is_some() {
-            (t.x + pad.left + pad.right).max(height)
-        } else {
-            (t.x + pad.left + pad.right).max(72.0)
-        };
-        Vec2::new(width, height)
-    }
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        // The squeeze of a press, about the middle of the button: what the pointer hits stays where it is
-        let squeeze = self.press_scale.value();
-        if (squeeze - 1.0).abs() <= 1.0e-4 {
-            self.paint_face(ctx);
-            return;
-        }
-        let matrix = Affine2::from_scale_angle_translation(
-            Vec2::splat(squeeze),
-            0.0,
-            ctx.bounds.center() * (1.0 - squeeze),
-        );
-        let (font, theme, bounds, viewport, density) =
-            (ctx.font, ctx.theme, ctx.bounds, ctx.viewport, ctx.scale);
-        let (focused, hovered, pressed, enabled) =
-            (ctx.focused, ctx.hovered, ctx.pressed, ctx.enabled);
-        ctx.canvas.transformed(matrix, |canvas| {
-            let mut inner = Paint {
-                canvas,
-                font,
-                theme,
-                bounds,
-                viewport,
-                scale: density,
-                focused,
-                hovered,
-                pressed,
-                enabled,
-            };
-            self.paint_face(&mut inner);
-        });
-    }
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        let speed = Appearance::motion_speed();
-        let pressed = self.is_down(ctx.pressed && ctx.enabled);
-        let (scale_before, depth_before) = (self.press_scale.value(), self.press_depth.value());
-        let target_depth = if pressed { 1.0 } else { 0.0 };
-        let mut moving = false;
-        if speed <= 0.0 || !self.animated {
-            self.press_scale.snap(1.0);
-            self.press_depth.snap(target_depth);
-        } else {
-            self.press_scale
-                .set_target(if pressed { 1.0 - PRESS_SQUEEZE } else { 1.0 });
-            self.press_depth.set_target(target_depth);
-            moving |= self.press_scale.step_preset(
-                dt,
-                UISpringPreset::INTERACTIVE,
-                speed,
-                UISpring::POSITION_EPSILON,
-            );
-            moving |= self
-                .press_depth
-                .step_preset(dt, UISpringPreset::INTERACTIVE, speed, 0.005);
-        }
-        self.was_pressed = pressed;
-        let hover_target = f32::from(ctx.hovered && self.enabled && ctx.enabled);
-        if speed <= 0.0 || !self.animated {
-            self.hover_t = hover_target;
-        } else if ease_toward(&mut self.hover_t, hover_target, dt) {
-            moving = true;
-        }
-        if moving {
-            ctx.redraw_after(0.0);
-        }
-        if moving
-            || scale_before != self.press_scale.value()
-            || depth_before != self.press_depth.value()
-        {
-            ctx.redraw();
-        }
-    }
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let ev = &event.event;
-        if !self.enabled || !ctx.enabled {
-            return;
-        }
-        match ev {
-            InputEvent::Pointer(p) => match p.phase {
-                // What a press has hold of is the button while the pointer is on it
-                Phase::Move if ctx.pressed => {
-                    let over = point_in(ctx.bounds, p.position);
-                    if over != self.over {
-                        self.over = over;
-                        ctx.redraw();
-                    }
-                }
-                Phase::Down
-                    if p.button == MouseButton::Left && point_in(ctx.bounds, p.position) =>
-                {
-                    self.over = true;
-                    ctx.focus();
-                    ctx.capture();
-                    ctx.consume();
-                }
-                Phase::Up if p.button == MouseButton::Left && point_in(ctx.bounds, p.position) => {
-                    self.over = false;
-                    ctx.release();
-                    self.bump();
-                    ctx.emit(Action::Pressed);
-                    ctx.consume();
-                }
-                Phase::Up | Phase::Cancel if self.over => {
-                    self.over = false;
-                    ctx.release();
-                    ctx.redraw();
-                }
-                _ => {}
-            },
-            InputEvent::Key { key, down, .. }
-                if *down && (*key == Key::Enter || *key == Key::Space) =>
-            {
-                self.bump();
-                ctx.emit(Action::Pressed);
-                ctx.consume();
-            }
-            _ => {}
-        }
-    }
-    fn focusable(&self) -> bool {
-        self.enabled && self.focusable
-    }
 }
 
 pub struct TextBox {
@@ -2295,6 +1153,8 @@ pub struct TextBox {
     /// Where Tab goes from here when it is not to the next tab stop (C# `TabTo`), the way a field
     /// hands Tab to the next field of its own form.
     tab_to: Option<Box<dyn Fn(i32) -> Option<crate::WidgetId>>>,
+    /// How much of its right end belongs to what a [`NumericBox`] has there.
+    room_at_end: f32,
 }
 
 impl std::fmt::Debug for TextBox {
@@ -2347,6 +1207,7 @@ impl Clone for TextBox {
             style: self.style.clone(),
             read_only: self.read_only,
             tab_to: None,
+            room_at_end: self.room_at_end,
         }
     }
 }
@@ -2396,6 +1257,7 @@ impl TextBox {
             style: "textbox".to_owned(),
             read_only: false,
             tab_to: None,
+            room_at_end: 0.0,
         }
     }
     /// Whether the text is only there to be read, selected and copied, nothing typed, pasted, cut
@@ -2637,21 +1499,21 @@ impl TextBox {
     /// Where the text goes in a box laid out in `bounds`: inside its padding, and beside the button.
     #[must_use]
     pub fn content_bounds(&self, bounds: Rect) -> Rect {
-        let mut left = bounds.x + 12.0;
-        let mut right = bounds.right() - 12.0;
+        let mut left = bounds.x + space::INNER;
+        let mut right = bounds.right() - space::INNER - self.room_at_end;
         if self.has_button() {
             let button = self.button_bounds(bounds);
             if self.button_right {
-                right = right.min(button.x - 4.0);
+                right = right.min(button.x - space::TIGHT);
             } else {
-                left = left.max(button.right() + 4.0);
+                left = left.max(button.right() + space::TIGHT);
             }
         }
         Rect::new(
             left,
-            bounds.y + 6.0,
+            bounds.y + space::NEAR,
             (right - left).max(0.0),
-            (bounds.height - 12.0).max(0.0),
+            (bounds.height - space::NEAR * 2.0).max(0.0),
         )
     }
     /// Make the text bigger or smaller by a factor of the default size (1.0). Zero, or anything that is not a
@@ -3103,7 +1965,7 @@ impl Widget for TextBox {
         Some(crate::Cursor::Text)
     }
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let h = (font.line_height(self.text_px()) + 14.0).max(32.0);
+        let h = field_height(font, self.text_px());
         let placeholder;
         let sample: &str = if self.text.is_empty() {
             placeholder = shown(&self.placeholder);
@@ -3112,32 +1974,23 @@ impl Widget for TextBox {
             &self.text
         };
         let text_w = text_size(font, sample, self.text_px()).x;
-        // The button takes its end of the box plus a 4px gap; the text keeps 12px padding on each side.
+        // The button takes its end of the box and a little room beside it, the text keeps its own on both sides.
         let button = if self.has_button() {
             let w = if self.button_width > 0.0 {
                 self.button_width
             } else {
                 h
             };
-            w + 4.0
+            w + space::TIGHT
         } else {
             0.0
         };
-        Vec2::new((text_w + 24.0).clamp(120.0, 320.0) + button, h)
+        Vec2::new((text_w + space::INNER * 2.0).clamp(width::FIELD[0], width::FIELD[1]) + button, h)
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let mut fill = ctx.theme.field();
-        let mut border = ctx.theme.border;
         let disabled = !self.enabled || !ctx.enabled;
-        if disabled {
-            fill = with_alpha(fill, 0.55);
-        } else if ctx.focused {
-            border = ctx.theme.accent;
-        } else if ctx.hovered {
-            border = mix_color(border, ctx.theme.accent, 0.35);
-        }
-        let radius = ctx.theme.radius(8.0);
+        let radius = ctx.theme.radius(corner::FIELD);
         // The skin's own style for the box first (C# `list.Surface(style, state, Bounds)`), the flat box
         // and its ring when it has none.
         let state = if disabled {
@@ -3160,9 +2013,9 @@ impl Widget for TextBox {
             false,
         );
         if !styled {
-            ctx.canvas.rounded_rect(ctx.bounds, radius, fill);
-            ctx.canvas.stroke_rect(ctx.bounds, radius, 1.0, border);
-            // The ring fades in and out with the focus rather than coming on in a frame.
+            let rest = State::over(ctx.hovered && !ctx.focused).unless_off(disabled);
+            parts::field(ctx.canvas, ctx.theme, ctx.bounds, true, rest);
+            // The line of the keyboard fades in and out rather than coming on in a frame.
             let ring = if disabled {
                 0.0
             } else if Appearance::motion_speed() > 0.0 {
@@ -3171,51 +2024,17 @@ impl Widget for TextBox {
                 f32::from(ctx.focused)
             };
             if ring > 0.004 {
-                draw_focus_ring(
-                    ctx.canvas,
-                    ctx.bounds,
-                    radius,
-                    with_alpha(ctx.theme.accent, 0.45 * ring),
-                );
+                ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, with_alpha(ctx.theme.accent, ring));
             }
         }
 
         if self.has_button() {
             let button = self.button_bounds(ctx.bounds);
-            let face = Rect::new(
-                button.x + 3.0,
-                button.y + 3.0,
-                (button.width - 6.0).max(0.0),
-                (button.height - 6.0).max(0.0),
-            );
-            let live = !disabled;
-            let mut fill = if live && ctx.hovered && self.button_hover {
-                ctx.theme.hover
-            } else {
-                let c = ctx.theme.control();
-                with_alpha(c, c.a * 0.35)
-            };
-            if live && self.button_down {
-                fill = mix_color(fill, Color::BLACK, 0.12);
-            }
-            if disabled {
-                fill = with_alpha(fill, fill.a * 0.55);
-            }
-            ctx.canvas.rounded_rect(face, 5.0, fill);
-            let button_label = shown(&self.button_label);
-            let size = text_size(ctx.font, &button_label, self.text_px());
-            let pos = Vec2::new(
-                face.x + (face.width - size.x) * 0.5,
-                face.y + (face.height - size.y) * 0.5,
-            );
-            let ink = if disabled {
-                with_alpha(ctx.theme.text, 0.6)
-            } else {
-                ctx.theme.text
-            };
-            ctx.canvas.clipped(face, |c| {
-                let _ = c.text(ctx.font, &button_label, pos, self.text_px(), ink);
-            });
+            let face = button.expand(-line::MARK);
+            let state = if self.button_down { State::Pressed } else { State::over(ctx.hovered && self.button_hover) };
+            let label = shown(&self.button_label);
+            let words = Face::text(&label).at(self.text_px());
+            parts::button(ctx.canvas, ctx.font, ctx.theme, face, words, Variant::Secondary, state.unless_off(disabled));
         }
         let inner = self.content_bounds(ctx.bounds);
         let px = self.text_px();
@@ -3231,7 +2050,7 @@ impl Widget for TextBox {
                     &shown(&self.placeholder),
                     Vec2::new(inner.x - self.scroll_x, y),
                     px,
-                    with_alpha(ctx.theme.muted, 0.9),
+                    ctx.theme.quiet(),
                 );
             } else {
                 let origin = Vec2::new(inner.x - self.scroll_x, y);
@@ -3262,19 +2081,15 @@ impl Widget for TextBox {
                     origin,
                     px,
                     ctx.scale,
-                    if disabled {
-                        with_alpha(ctx.theme.text, 0.6)
-                    } else {
-                        ctx.theme.text
-                    },
+                    ink(ctx.theme, disabled),
                 );
             }
             if ctx.focused && !disabled && self.caret_visible {
                 let caret_x = layout.caret(byte(self.caret)).position.x;
                 let x = inner.x + caret_x - self.scroll_x;
                 c.fill_rect(
-                    Rect::new(x, inner.y + 3.0, 1.5, (inner.height - 6.0).max(1.0)),
-                    ctx.theme.text,
+                    Rect::new(x, y, line::CARET, ctx.font.line_height(px).min(inner.height)),
+                    ctx.theme.accent,
                 );
             }
         });
@@ -3654,6 +2469,22 @@ impl Widget for TextBox {
         self.enabled
     }
 }
+/// How large the box to tick is.
+const TICK: f32 = icon::USUAL;
+
+/// A box to tick or a round one, with its label at the right of it.
+fn paint_tick(ctx: &mut Paint<'_>, label: &str, px: f32, is_round: bool, is_on: bool, is_off: bool) {
+    let (t, area) = (ctx.theme, ctx.bounds);
+    let place = Rect::new(area.x, area.center().y - TICK * 0.5, TICK, TICK);
+    parts::tick(ctx.canvas, t, place, is_round, is_on, State::over(ctx.hovered).unless_off(is_off));
+    if ctx.focus_visible() && !is_off {
+        parts::ring(ctx.canvas, t, place, if is_round { TICK * 0.5 } else { t.radius(corner::FIELD) });
+    }
+    let x = place.right() + space::INNER;
+    let room = Rect::new(x, area.y, (area.right() - x).max(0.0), area.height);
+    parts::word(ctx.canvas, ctx.font, room, &shown(label), px, ink(t, is_off));
+}
+
 #[derive(Debug, Clone)]
 pub struct CheckBox {
     pub label: String,
@@ -3685,67 +2516,11 @@ impl Widget for CheckBox {
     }
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let t = text_size(font, &self.label, self.body_px);
-        Vec2::new(t.x + 28.0, t.y.max(18.0))
+        Vec2::new(TICK + space::INNER + t.x, t.y.max(TICK + space::HAIR))
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         let disabled = !self.enabled || !ctx.enabled;
-        let box_rect = Rect::new(
-            ctx.bounds.x,
-            ctx.bounds.y + (ctx.bounds.height - 16.0) * 0.5,
-            16.0,
-            16.0,
-        );
-        let mut fill = if self.checked {
-            ctx.theme.accent
-        } else {
-            ctx.theme.field()
-        };
-        let mut border = if self.checked {
-            ctx.theme.accent
-        } else {
-            ctx.theme.border
-        };
-        if disabled {
-            fill = with_alpha(fill, 0.5);
-            border = with_alpha(border, 0.5);
-        } else if ctx.hovered {
-            border = mix_color(border, ctx.theme.accent, 0.4);
-        }
-        ctx.canvas.rounded_rect(box_rect, 4.0, fill);
-        ctx.canvas.stroke_rect(box_rect, 4.0, 1.0, border);
-        if self.checked {
-            let mark = contrasting_text(fill);
-            ctx.canvas.line(
-                Vec2::new(box_rect.x + 3.0, box_rect.y + 8.0),
-                Vec2::new(box_rect.x + 6.5, box_rect.y + 12.0),
-                2.0,
-                mark,
-            );
-            ctx.canvas.line(
-                Vec2::new(box_rect.x + 6.5, box_rect.y + 12.0),
-                Vec2::new(box_rect.x + 13.0, box_rect.y + 4.0),
-                2.0,
-                mark,
-            );
-        }
-        if ctx.focus_visible() && !disabled {
-            draw_focus_ring(ctx.canvas, box_rect, 4.0, with_alpha(ctx.theme.accent, 0.6));
-        }
-        let color = if disabled {
-            with_alpha(ctx.theme.text, 0.6)
-        } else {
-            ctx.theme.text
-        };
-        let _ = ctx.canvas.text(
-            ctx.font,
-            &self.label,
-            Vec2::new(
-                box_rect.right() + 8.0,
-                ctx.bounds.y + (ctx.bounds.height - ctx.font.line_height(self.body_px)) * 0.5,
-            ),
-            self.body_px,
-            color,
-        );
+        paint_tick(ctx, &self.label, self.body_px, false, self.checked, disabled);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let ev = &event.event;
@@ -3808,60 +2583,11 @@ impl Widget for RadioButton {
     }
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let t = text_size(font, &self.label, self.body_px);
-        Vec2::new(t.x + 28.0, t.y.max(18.0))
+        Vec2::new(TICK + space::INNER + t.x, t.y.max(TICK + space::HAIR))
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         let disabled = !self.enabled || !ctx.enabled;
-        let center = Vec2::new(ctx.bounds.x + 8.0, ctx.bounds.y + ctx.bounds.height * 0.5);
-        let mut border = if self.selected {
-            ctx.theme.accent
-        } else {
-            ctx.theme.border
-        };
-        if disabled {
-            border = with_alpha(border, 0.5);
-        }
-        ctx.canvas.circle(center, 8.0, ctx.theme.field());
-        ctx.canvas.stroke_rect(
-            Rect::new(center.x - 8.0, center.y - 8.0, 16.0, 16.0),
-            8.0,
-            1.0,
-            border,
-        );
-        if self.selected {
-            ctx.canvas.circle(
-                center,
-                4.0,
-                if disabled {
-                    with_alpha(ctx.theme.accent, 0.5)
-                } else {
-                    ctx.theme.accent
-                },
-            );
-        }
-        if ctx.focus_visible() && !disabled {
-            draw_focus_ring(
-                ctx.canvas,
-                Rect::new(center.x - 8.0, center.y - 8.0, 16.0, 16.0),
-                8.0,
-                with_alpha(ctx.theme.accent, 0.6),
-            );
-        }
-        let color = if disabled {
-            with_alpha(ctx.theme.text, 0.6)
-        } else {
-            ctx.theme.text
-        };
-        let _ = ctx.canvas.text(
-            ctx.font,
-            &self.label,
-            Vec2::new(
-                center.x + 14.0,
-                ctx.bounds.y + (ctx.bounds.height - ctx.font.line_height(self.body_px)) * 0.5,
-            ),
-            self.body_px,
-            color,
-        );
+        paint_tick(ctx, &self.label, self.body_px, true, self.selected, disabled);
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let ev = &event.event;
@@ -3905,8 +2631,8 @@ pub struct Toggle {
     thumb_spring: Option<horizon_tween::UISpring>,
 }
 
-/// How tall the track of a toggle is when the theme says nothing; it is 1.8 times as wide (`36×20`).
-const TOGGLE_HEIGHT: f32 = 20.0;
+/// How tall the track of a toggle is when the theme says nothing.
+const TOGGLE_HEIGHT: f32 = control::SWITCH[1];
 
 impl Toggle {
     pub fn new(label: impl Into<String>) -> Self {
@@ -3922,7 +2648,7 @@ impl Toggle {
         }
     }
     fn track_width(&self) -> f32 {
-        self.track_height * 1.8
+        (self.track_height * control::SWITCH[0] / control::SWITCH[1]).round()
     }
     /// Make the label bigger or smaller by a factor of the default size (1.0). Zero, or anything that is not a
     /// positive number, is the default (C# `LabelScale`, `lbl_scale`).
@@ -3991,8 +2717,8 @@ impl Widget for Toggle {
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let t = text_size(font, &shown(&self.label), self.label_px());
         Vec2::new(
-            t.x + self.track_width() + 16.0,
-            t.y.max(self.track_height + 2.0),
+            t.x + self.track_width() + space::GAP,
+            t.y.max(self.track_height + space::HAIR),
         )
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -4004,70 +2730,16 @@ impl Widget for Toggle {
             track_w,
             track_h,
         );
-        let knob = track_h - 4.0;
-        let thumb = self
-            .thumb_spring
-            .map_or_else(|| f32::from(self.on), |s| s.value());
-        let thumb_color = thumb.clamp(0.0, 1.0);
-        // Three to one against the surface, and dark enough on light paper for a white knob to read.
-        let off_edge = ensure_contrast(ctx.theme.text_dim().with_alpha(1.0), ctx.theme.surface, 3.0);
-        let off_track = if ctx.theme.is_dark() {
-            ctx.theme.hairline_strong()
-        } else {
-            off_edge
-        };
-        let mut fill = mix_color(off_track, ctx.theme.accent, thumb_color);
-        if !disabled {
-            fill = mix_color(fill, Color::WHITE, 0.07 * self.hover_t);
-        }
-        if disabled {
-            fill = with_alpha(fill, 0.5);
-        }
-        ctx.canvas.rounded_rect(track, track_h * 0.5, fill);
-        ctx.canvas.stroke_rect(
-            track,
-            track_h * 0.5,
-            1.0,
-            mix_color(off_edge, with_alpha(ctx.theme.accent, 0.8), thumb_color),
-        );
-        let travel = track.width - 4.0 - knob;
-        let knob_x = (track.x + 2.0 + travel * thumb).clamp(track.x + 1.0, track.right() - knob - 1.0);
-        // White in both states: a dark knob reads as off. A faint rim holds it on a pale accent.
-        let knob_rect = Rect::new(knob_x, track.y + 2.0, knob, knob);
-        ctx.canvas.rounded_rect(
-            knob_rect.expand(0.5),
-            knob * 0.5 + 0.5,
-            Color::rgba(0.0, 0.0, 0.0, if disabled { 0.12 } else { 0.28 }),
-        );
-        ctx.canvas.rounded_rect(
-            knob_rect,
-            knob * 0.5,
-            with_alpha(Color::WHITE, if disabled { 0.7 } else { 1.0 }),
-        );
+        let at = self.thumb_spring.map_or_else(|| f32::from(self.on), |spring| spring.value());
+        let state = State::over(self.hover_t > 0.5).unless_off(disabled);
+        // The knob may spring past its end a little, but stays on its track.
+        parts::switch_at(ctx.canvas, ctx.theme, track, [clamp01(at), at.clamp(-0.05, 1.05)], state);
         if ctx.focus_visible() && !disabled {
-            draw_focus_ring(
-                ctx.canvas,
-                track,
-                track_h * 0.5,
-                with_alpha(ctx.theme.accent, 0.6),
-            );
+            parts::ring(ctx.canvas, ctx.theme, track, track_h * 0.5);
         }
-        let color = if disabled {
-            with_alpha(ctx.theme.text, 0.6)
-        } else {
-            ctx.theme.text
-        };
-        let px = self.label_px();
-        let _ = ctx.canvas.text(
-            ctx.font,
-            &shown(&self.label),
-            Vec2::new(
-                track.right() + 10.0,
-                ctx.bounds.y + (ctx.bounds.height - ctx.font.line_height(px)) * 0.5,
-            ),
-            px,
-            color,
-        );
+        let x = track.right() + space::GAP;
+        let room = Rect::new(x, ctx.bounds.y, (ctx.bounds.right() - x).max(0.0), ctx.bounds.height);
+        parts::word(ctx.canvas, ctx.font, room, &shown(&self.label), self.label_px(), ink(ctx.theme, disabled));
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let ev = &event.event;
@@ -4096,7 +2768,7 @@ impl Widget for Toggle {
     }
 }
 
-/// The one list row of the design system: 24 px, an optional Codicon, a label and a dim detail at the right.
+/// The one row of a list: an optional icon, a label and a quiet detail at the right.
 /// A press, `Enter` or `Space` emits [`Action::Pressed`].
 #[derive(Debug, Clone, Default)]
 pub struct ListRow {
@@ -4105,14 +2777,13 @@ pub struct ListRow {
     pub icon: String,
     pub selected: bool,
     pub enabled: bool,
-    /// How many steps of 12 px the row is indented.
+    /// How many steps further in the row begins.
     pub depth: u16,
     hovered: bool,
 }
 
 impl ListRow {
     pub const HEIGHT: f32 = 24.0;
-    const PAD: f32 = 12.0;
 
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
@@ -4143,11 +2814,7 @@ impl ListRow {
         selected: bool,
         hovered: bool,
     ) {
-        if selected {
-            canvas.rounded_rect(row, 6.0, theme.selection);
-        } else if hovered {
-            canvas.rounded_rect(row, 6.0, theme.hover);
-        }
+        parts::row(canvas, theme, row, selected, f32::from(hovered));
     }
 }
 
@@ -4175,39 +2842,27 @@ impl Widget for ListRow {
             self.selected,
             ctx.hovered && self.hovered && enabled,
         );
-        let px = 13.0;
-        let ink = if enabled {
-            theme.text
-        } else {
-            with_alpha(theme.text, 0.5)
+        let mut room = Rect::new(b.x + space::INNER, b.y, (b.width - space::INNER * 2.0).max(0.0), b.height);
+        let mut step = |by: f32| {
+            room.x += by;
+            room.width = (room.width - by).max(0.0);
+            room
         };
-        let top = (b.y + (b.height - ctx.font.line_height(px)) * 0.5).round();
-        let mut x = b.x + Self::PAD + f32::from(self.depth) * 12.0;
-        if let Some(glyph) = crate::display::codicon_char(&self.icon) {
-            let icon = Rect::new(x.round(), (b.center().y - 8.0).round(), 16.0, 16.0);
-            crate::display::draw_codicon(ctx.canvas, glyph, icon, theme.text_dim(), ctx.scale);
-            x += 24.0;
+        let mut room = step(f32::from(self.depth) * space::STEP);
+        if let Some(sign) = Icon::named(&self.icon) {
+            let place = Rect::new(room.x, b.y, icon::USUAL, b.height);
+            let ink = if self.selected { theme.chosen_ink() } else { theme.quiet() };
+            parts::sign(ctx.canvas, place, sign, icon::USUAL, ink);
+            room = step(icon::USUAL + space::NEAR);
         }
-        let mut right = b.right() - Self::PAD;
         if !self.detail.is_empty() {
-            right -= ctx.font.measure(&self.detail, 11.5).x;
-            ctx.canvas.text(
-                ctx.font,
-                &self.detail,
-                Vec2::new(right.round(), top + 1.0),
-                11.5,
-                theme.readable_muted(),
-            );
-            right -= 8.0;
+            let from = parts::word_at_end(ctx.canvas, ctx.font, room, &self.detail, text::SIDE, theme.quiet());
+            room.width = (from - space::INNER - room.x).max(0.0);
         }
-        let font = ctx.font;
-        let label = shown(&self.label);
-        ctx.canvas
-            .clipped(Rect::new(x, b.y, (right - x).max(0.0), b.height), |canvas| {
-                canvas.text(font, &label, Vec2::new(x.round(), top), px, ink);
-            });
+        let words = if self.selected { theme.chosen_ink() } else { ink(theme, !enabled) };
+        parts::word(ctx.canvas, ctx.font, room, &shown(&self.label), text::NAME, words);
         if ctx.focus_visible() {
-            draw_focus_ring(ctx.canvas, b.expand(-1.0), 6.0, theme.accent);
+            parts::ring(ctx.canvas, theme, b.expand(-line::MARK * 2.0), theme.radius(corner::FIELD));
         }
     }
 
@@ -4314,7 +2969,7 @@ impl Slider {
         if self.max <= self.min {
             return;
         }
-        let t = ((x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0);
+        let t = parts::share_at(bounds, x);
         let new = self.clamp_value(self.min + t * (self.max - self.min));
         if (new - self.value).abs() > f32::EPSILON {
             self.value = new;
@@ -4353,72 +3008,28 @@ impl Widget for Slider {
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         let disabled = !self.enabled || !ctx.enabled;
-        let track = Rect::new(
-            ctx.bounds.x,
-            ctx.bounds.y + ctx.bounds.height * 0.5 - 3.0,
-            ctx.bounds.width,
-            6.0,
-        );
-        ctx.canvas
-            .rounded_rect(track, 3.0, with_alpha(ctx.theme.border, 0.9));
-        let t = if self.max > self.min {
-            ((self.value - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        let (theme, area) = (ctx.theme, ctx.bounds);
+        let share = if self.max > self.min {
+            clamp01((self.value - self.min) / (self.max - self.min))
         } else {
             0.0
         };
-        let fill = Rect::new(track.x, track.y, track.width * t, track.height);
-        let accent = if disabled {
-            with_alpha(ctx.theme.accent, 0.5)
-        } else {
-            ctx.theme.accent
-        };
-        ctx.canvas.rounded_rect(fill, 3.0, accent);
-        let knob_x = track.x + track.width * t;
-        let knob_y = track.y + track.height * 0.5;
-        // A handle the skin has art for is as big as its art, and gets a ring while it is lit
-        let art = skin_art_size(&self.handle_style).and_then(|size| {
-            let dest = Rect::new(knob_x - size.x * 0.5, knob_y - size.y * 0.5, size.x, size.y);
-            let tint = if disabled {
-                with_alpha(Color::WHITE, 0.5)
-            } else {
-                Color::WHITE
-            };
-            ctx.skin(
-                &self.handle_style,
-                crate::skin::renderer::SkinState::Normal,
-                dest,
-                tint,
-            )
-            .then_some(dest)
-        });
-        if let Some(dest) = art {
+        // A handle the skin has art for is as big as its art, and gets a line around it while it is lit.
+        let art = skin_art_size(&self.handle_style);
+        let state = if self.dragging.is_some() { State::Pressed } else { State::over(ctx.hovered) }.unless_off(disabled);
+        parts::slider(ctx.canvas, theme, area, art.is_none().then_some(share), state);
+        if let Some(size) = art {
+            let x = parts::slider_x(area, share);
+            parts::slider_track(ctx.canvas, theme, area, Some(x), state);
+            let dest = Rect::new(x - size.x * 0.5, area.center().y - size.y * 0.5, size.x, size.y);
+            let tint = with_alpha(Color::WHITE, if disabled { OFF } else { 1.0 });
+            ctx.skin(&self.handle_style, crate::skin::renderer::SkinState::Normal, dest, tint);
             if !disabled && (ctx.hovered || ctx.pressed || ctx.focused) {
-                ctx.canvas.stroke_rect(dest, 0.0, 2.0, ctx.theme.accent);
+                ctx.canvas.stroke_rect(dest, 0.0, line::MARK, theme.accent);
             }
-        } else {
-            ctx.canvas.circle(
-                Vec2::new(knob_x, knob_y),
-                8.0,
-                if disabled {
-                    with_alpha(Color::WHITE, 0.7)
-                } else {
-                    Color::WHITE
-                },
-            );
-            ctx.canvas.stroke_rect(
-                Rect::new(knob_x - 8.0, knob_y - 8.0, 16.0, 16.0),
-                8.0,
-                1.0,
-                accent,
-            );
         }
         if ctx.focus_visible() && !disabled {
-            draw_focus_ring(
-                ctx.canvas,
-                ctx.bounds,
-                ctx.theme.radius(6.0),
-                with_alpha(ctx.theme.accent, 0.5),
-            );
+            parts::ring(ctx.canvas, theme, area.expand(-line::MARK), theme.radius(corner::FIELD));
         }
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -4538,19 +3149,11 @@ impl NumericBox {
     }
     /// Increment and decrement hit targets in UI coordinates.
     pub fn stepper_bounds(&self, bounds: Rect) -> (Rect, Rect) {
-        let bw = 20.0;
-        let up = Rect::new(
-            bounds.right() - bw - 4.0,
-            bounds.y + 4.0,
-            bw,
-            bounds.height * 0.5 - 5.0,
-        );
-        let down = Rect::new(
-            bounds.right() - bw - 4.0,
-            bounds.y + bounds.height * 0.5 + 1.0,
-            bw,
-            bounds.height * 0.5 - 5.0,
-        );
+        let wide = STEPPERS - space::HAIR;
+        let high = (bounds.height * 0.5 - space::HAIR).max(0.0);
+        let x = bounds.right() - STEPPERS;
+        let up = Rect::new(x, bounds.y + space::HAIR, wide, high);
+        let down = Rect::new(x, bounds.center().y, wide, high);
         (up, down)
     }
     pub fn new(value: f64) -> Self {
@@ -4569,6 +3172,7 @@ impl NumericBox {
             editing: false,
             body_px: BASE_TEXT_PX,
         };
+        n.field.room_at_end = STEPPERS;
         n.value = n.clamp_value(value);
         n.sync_text();
         n
@@ -4700,69 +3304,21 @@ impl Widget for NumericBox {
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
         let t = text_size(font, self.text(), self.body_px);
         Vec2::new(
-            (t.x + 44.0).max(96.0),
-            (font.line_height(self.body_px) + 14.0).max(32.0),
+            (t.x + space::INNER * 2.0 + STEPPERS).max(width::NUMBER),
+            field_height(font, self.body_px),
         )
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         let disabled = !self.enabled || !ctx.enabled;
-        let mut fill = ctx.theme.field();
-        let mut border = ctx.theme.border;
-        if disabled {
-            fill = with_alpha(fill, 0.55);
-        } else if ctx.focused {
-            border = ctx.theme.accent;
-        }
-        let radius = ctx.theme.radius(8.0);
-        ctx.canvas.rounded_rect(ctx.bounds, radius, fill);
-        ctx.canvas.stroke_rect(ctx.bounds, radius, 1.0, border);
-        if ctx.focused && !disabled {
-            draw_focus_ring(
-                ctx.canvas,
-                ctx.bounds,
-                radius,
-                with_alpha(ctx.theme.accent, 0.45),
-            );
-        }
-        let (up, down) = self.stepper_bounds(ctx.bounds);
-        let bw = up.width;
-        ctx.canvas
-            .rounded_rect(up, 4.0, with_alpha(ctx.theme.control(), 0.9));
-        ctx.canvas
-            .rounded_rect(down, 4.0, with_alpha(ctx.theme.control(), 0.9));
-        let arrow = if disabled {
-            with_alpha(ctx.theme.muted, 0.6)
-        } else {
-            ctx.theme.text
-        };
-        ctx.canvas.line(
-            Vec2::new(up.x + 5.0, up.bottom() - 3.0),
-            Vec2::new(up.x + bw * 0.5, up.y + 3.0),
-            1.5,
-            arrow,
-        );
-        ctx.canvas.line(
-            Vec2::new(up.x + bw * 0.5, up.y + 3.0),
-            Vec2::new(up.right() - 5.0, up.bottom() - 3.0),
-            1.5,
-            arrow,
-        );
-        ctx.canvas.line(
-            Vec2::new(down.x + 5.0, down.y + 3.0),
-            Vec2::new(down.x + bw * 0.5, down.bottom() - 3.0),
-            1.5,
-            arrow,
-        );
-        ctx.canvas.line(
-            Vec2::new(down.x + bw * 0.5, down.bottom() - 3.0),
-            Vec2::new(down.right() - 5.0, down.y + 3.0),
-            1.5,
-            arrow,
-        );
-        let bounds = ctx.bounds;
-        ctx.bounds.width = (bounds.width - bw - 8.0).max(0.0);
+        let (theme, bounds) = (ctx.theme, ctx.bounds);
+        let state = if ctx.focused { State::Pressed } else { State::over(ctx.hovered) }.unless_off(disabled);
+        // The whole of it is one field, with the text in it and the two arrows at its end.
         self.field.paint(ctx);
-        ctx.bounds = bounds;
+        let (up, down) = self.stepper_bounds(bounds);
+        let quiet = theme.quiet();
+        let ink = with_alpha(quiet, if state == State::Off { quiet.a * OFF } else { quiet.a });
+        parts::sign(ctx.canvas, up, Icon::UP, icon::ARROW, ink);
+        parts::sign(ctx.canvas, down, Icon::DOWN, icon::ARROW, ink);
     }
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.field.tick(ctx, dt);
@@ -4847,10 +3403,7 @@ impl Widget for NumericBox {
             },
             _ => {}
         }
-        let bounds = ctx.bounds;
-        ctx.bounds.width = (bounds.width - 28.0).max(0.0);
         self.field.event(ctx, event);
-        ctx.bounds = bounds;
         for action in ctx.take_actions() {
             match action {
                 Action::Changed => {
@@ -4880,7 +3433,8 @@ impl Widget for NumericBox {
 #[derive(Debug, Clone)]
 pub struct ProgressBar {
     pub ghost: f32,
-    pub ghost_color: Color,
+    /// The color of what was there a moment ago, that of something wrong unless told.
+    pub ghost_color: Option<Color>,
     pub fill_color: Option<Color>,
     /// Empty track fill override; falls back to [`Theme::track`].
     pub track_color: Option<Color>,
@@ -4906,13 +3460,13 @@ impl ProgressBar {
             label: None,
             show_text: true,
             ghost: 0.0,
-            ghost_color: Color::rgba(1.0, 0.3, 0.25, 0.85),
+            ghost_color: None,
             fill_color: None,
             track_color: None,
             reverse: false,
             segments: 1,
             segment_gap: 3.0,
-            text_size: 11.0,
+            text_size: text::SMALL,
             style: "progress".to_owned(),
             inset: Insets::ZERO,
         }
@@ -4973,12 +3527,12 @@ impl Widget for ProgressBar {
         false
     }
     fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::new(180.0, 18.0)
+        Vec2::new(width::NUMBER * 2.0, height::BADGE)
     }
     fn paint(&self, ctx: &mut Paint<'_>) {
         use crate::skin::renderer::SkinState;
         let t = self.fraction();
-        let radius = ctx.theme.radius(6.0);
+        let radius = ctx.theme.radius(corner::FIELD);
         let tint = if ctx.enabled {
             Color::WHITE
         } else {
@@ -5004,7 +3558,7 @@ impl Widget for ProgressBar {
             ctx.canvas.rounded_rect(
                 self.covered(track, self.ghost),
                 radius,
-                self.ghost_color * tint,
+                self.ghost_color.unwrap_or(ctx.theme.danger) * tint,
             );
         }
         if t > 0.0 {
@@ -5065,7 +3619,7 @@ impl Widget for ProgressBar {
             ctx.bounds.x + (ctx.bounds.width - size.x) * 0.5,
             ctx.bounds.y + (ctx.bounds.height - size.y) * 0.5,
         );
-        let text_ink = contrasting_text(ink);
+        let text_ink = ink_on(ink);
         let _ = ctx
             .canvas
             .text(ctx.font, &label, pos, self.text_size, text_ink);
@@ -5093,34 +3647,7 @@ impl Widget for Spacer {
     fn paint(&self, _ctx: &mut Paint<'_>) {}
 }
 
-/// Paints a compact keycap badge (`20px` tall, `4px` radius, `sunken` fill, `hairline` border, `11px` caption).
-pub fn paint_keycap(
-    canvas: &mut Canvas,
-    font: &Font,
-    label: &str,
-    origin: Vec2,
-    theme: &Theme,
-) -> Rect {
-    let px = theme.type_scale().caption.size;
-    let h = 20.0;
-    let pad_x = 6.0;
-    let text_w = font.measure(label, px).x;
-    let w = (text_w + pad_x * 2.0).max(20.0);
-    let rect = Rect::new(origin.x, origin.y, w, h);
-    canvas.rounded_rect(rect, 4.0, theme.sunken());
-    canvas.stroke_rect(rect, 4.0, 1.0, theme.hairline());
-    let ty = (rect.y + (rect.height - font.line_height(px)) * 0.5).round();
-    canvas.text(
-        font,
-        label,
-        Vec2::new((rect.x + (rect.width - text_w) * 0.5).round(), ty),
-        px,
-        theme.text_dim(),
-    );
-    rect
-}
-
-/// Shortcut keycap chip widget (`20px` tall, `4px` radius, `sunken` fill, `hairline` border).
+/// The keys that do something, on a ground of their own.
 #[derive(Debug, Clone)]
 pub struct Keycap {
     pub label: String,
@@ -5140,13 +3667,11 @@ impl Widget for Keycap {
     }
 
     fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let px = crate::theme::TypeScale::DEFAULT.caption.size;
-        let w = (font.measure(&self.label, px).x + 12.0).max(20.0);
-        Vec2::new(w, 20.0)
+        Vec2::new(parts::keys_width(font, &self.label), height::BADGE)
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        paint_keycap(ctx.canvas, ctx.font, &self.label, ctx.bounds.min(), ctx.theme);
+        parts::keys(ctx.canvas, ctx.font, ctx.theme, ctx.bounds.right(), ctx.bounds.center().y, &self.label);
     }
 }
 
@@ -5275,64 +3800,6 @@ mod property_cases {
         assert!(
             widest_below > 150.0,
             "the rows under it have the whole width again"
-        );
-    }
-
-    #[test]
-    fn icon_only_button_centers_without_slammed_right_offset_and_does_not_force_72px() {
-        let font = Font::ui();
-        let mut btn = Button::new("");
-        btn.set_icon("arrow-left").expect("arrow-left codicon");
-        let measured = btn.measure(&font, Vec2::new(200.0, 40.0));
-        assert!(
-            measured.x < 72.0,
-            "icon-only button should stay compact (got {})",
-            measured.x
-        );
-        // Verify painted icon quads sit symmetrically inside a 26x24 toolbar button.
-        let mut canvas = Canvas::new();
-        let theme = Theme::default();
-        let bounds = Rect::new(100.0, 10.0, 26.0, 24.0);
-        let mut paint = Paint {
-            canvas: &mut canvas,
-            font: &font,
-            theme: &theme,
-            bounds,
-            viewport: Rect::new(0.0, 0.0, 400.0, 100.0),
-            scale: 1.0,
-            focused: true,
-            hovered: true,
-            pressed: false,
-            enabled: true,
-        };
-        let _fg = crate::widget::enter_focus_visible(false);
-        btn.paint(&mut paint);
-        let _ = canvas;
-        let content = btn.content(&font, btn.icon(), "", btn.label_px());
-        let side = icon_side(&font, btn.label_px());
-        assert_eq!(content.x, side, "icon-only content has no phantom side gap");
-    }
-
-    #[test]
-    fn icon_label_button_content_matches_tight_symmetric_geometry() {
-        let font = Font::ui();
-        let mut btn = Button::new("New Project...");
-        btn.set_icon("new-folder").expect("new-folder codicon");
-        let px = btn.label_px();
-        let side = icon_side(&font, px);
-        let text_w = font.measure("New Project...", px).x;
-        let content = btn.content(&font, btn.icon(), "New Project...", px);
-        assert!(
-            (content.x - (side + ICON_LABEL_GAP_PX + text_w)).abs() < 0.01,
-            "expected tight side+gap+text ({}), got {}",
-            side + ICON_LABEL_GAP_PX + text_w,
-            content.x
-        );
-        let measured = btn.measure(&font, Vec2::new(400.0, 60.0));
-        assert!(
-            measured.x >= content.x + btn.padding.left + btn.padding.right - 0.01,
-            "measure ({}) must cover icon + gap + text + padding",
-            measured.x
         );
     }
 

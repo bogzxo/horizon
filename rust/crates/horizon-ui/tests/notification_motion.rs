@@ -2,7 +2,7 @@ use glam::{Vec2, vec2};
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, MouseButton, Phase, Pointer};
 use horizon_tween::MotionPolicy;
-use horizon_ui::work_cards::NotificationFeed;
+use horizon_ui::notices::NotificationFeed;
 use horizon_ui::{Action, Ui, WidgetId};
 
 // MotionPolicy is process-wide. Keep the motion-dependent fixtures independent
@@ -286,4 +286,51 @@ fn notification_text_scale_overrides_the_theme_and_resets() {
     feed.set_text_scale(0.);
     assert_eq!(feed.text_scale(), 0.);
     assert_eq!(measure(&feed), themed);
+}
+
+/// A card stays its seconds, then fades and is gone. One with zero seconds stays until it is closed.
+#[test]
+fn a_card_goes_when_its_seconds_are_over() {
+    use horizon_ui::theme::Tone;
+    let _motion = motion(false);
+    let mut ui = Ui::new();
+    let mut feed = NotificationFeed::new();
+    let short = feed.show("saved", "info", Tone::Success, 1.0, vec![]);
+    let long = feed.show("held", "info", Tone::Accent, 0.0, vec![]);
+    let id = ui.add(feed);
+    ui.style_mut(id).unwrap().size = SCREEN.size();
+    let shown = |ui: &Ui| {
+        let feed = ui.get::<NotificationFeed>(id).unwrap();
+        feed.cards().iter().map(|card| card.id).collect::<Vec<_>>()
+    };
+    for _ in 0..50 {
+        frame_dt(&mut ui, DT);
+    }
+    assert_eq!(shown(&ui), [short, long]);
+    for _ in 0..30 {
+        frame_dt(&mut ui, DT);
+    }
+    assert_eq!(shown(&ui), [long]);
+    ui.get_mut::<NotificationFeed>(id).unwrap().close(long);
+    for _ in 0..30 {
+        frame_dt(&mut ui, DT);
+    }
+    assert!(shown(&ui).is_empty());
+}
+
+#[test]
+fn cards_are_no_wider_than_their_room_and_grow_with_their_words() {
+    use horizon_ui::Widget;
+    use horizon_ui::theme::Tone;
+    let font = horizon_graphics::Font::ui();
+    let size = |text: &str, room: f32| {
+        let mut feed = NotificationFeed::new();
+        feed.width = 300.0;
+        feed.show(text, "info", Tone::Accent, 0.0, vec!["Undo".into()]);
+        feed.measure(&font, vec2(room, 600.0))
+    };
+    assert_eq!(size("Saved", 800.0).x, 300.0);
+    assert_eq!(size("Saved", 200.0).x, 200.0);
+    let long = "a long sentence that does not fit on one line of a narrow card ".repeat(3);
+    assert!(size(&long, 800.0).y > size("Saved", 800.0).y * 2.0);
 }

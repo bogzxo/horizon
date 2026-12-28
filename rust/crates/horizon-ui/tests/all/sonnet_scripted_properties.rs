@@ -265,24 +265,40 @@ fn shipped_layouts_load_with_their_live_properties() {
     }
 }
 
+// Until release 18 the skin wrote corners of 8 and 14, rows of 28, the padding of a button and more, and every control
+// had them on top of its own. They come from the table of Horizon UI now, so the skin must not say them again.
 #[test]
-fn the_flat_skin_says_its_metrics() {
+fn the_flat_skin_leaves_distances_to_the_table_and_has_its_sizes_of_text() {
+    use horizon_graphics::Font;
+    use horizon_ui::look::text;
     let pack = SkinPack::from_hidl(asset!("Horizon/Assets/uix/flat/skin.hor"))
         .unwrap_or_else(|e| panic!("{e}"));
     let metrics = &pack.metrics;
-    assert_eq!(metrics.corner_radius, Some(8.0));
-    assert_eq!(metrics.popup_radius, Some(14.0));
-    assert_eq!(metrics.card_radius, Some(14.0));
-    assert_eq!(metrics.card_inset, Some(5.0));
-    assert_eq!(metrics.pane_header_height, Some(28.0));
-    assert_eq!(metrics.row_height, Some(28.0));
-    assert_eq!(metrics.caption_scale, Some(0.13));
-    assert_eq!(metrics.heading_scale, Some(0.19));
-    assert_eq!(metrics.title_scale, Some(0.24));
-    assert_eq!(metrics.toggle_size, Some(18.0));
-    assert_eq!(metrics.spacing, Some(8.0));
-    let padding = metrics.button_padding.expect("button_padding");
-    assert_eq!((padding.left, padding.top), (12.0, 7.0));
+    let sizes = [
+        metrics.corner_radius,
+        metrics.popup_radius,
+        metrics.card_radius,
+        metrics.card_inset,
+        metrics.pane_header_height,
+        metrics.row_height,
+        metrics.toggle_size,
+        metrics.spacing,
+    ];
+    assert_eq!(sizes, [None; 8]);
+    assert!(metrics.button_padding.is_none() && metrics.progress_inset.is_none());
+
+    // A size of text is a share of the 96 pixels that a line of the font is high.
+    let font = Font::inter();
+    let line = font.ascent(1.0) + font.descent(1.0);
+    for (scale, px) in [
+        (metrics.body_scale, text::NAME),
+        (metrics.caption_scale, text::SMALL),
+        (metrics.heading_scale, text::HEAD),
+        (metrics.title_scale, text::PAGE),
+    ] {
+        let drawn = scale.expect("a size of text") * 96.0 / line;
+        assert!((drawn - px).abs() < 0.05, "{drawn} for {px}");
+    }
     assert!(metrics.syntax.contains_key("keyword"));
     assert_ne!(metrics.syntax["keyword"], Color::TRANSPARENT);
 }
@@ -599,7 +615,8 @@ let doc = compositor.label({ text: "x", code_language: "hidl" });
 "#,
     );
     let ok = read::<Button>(&ui, layout.get("ok").unwrap()).unwrap();
-    assert!(ok.danger() && ok.tinted() && ok.selected() && !ok.animated() && !ok.flat());
+    assert_eq!(ok.variant(), horizon_ui::look::Variant::Danger);
+    assert!(ok.tinted() && ok.selected() && !ok.animated() && !ok.is_flat());
     let (flat_ui, flat_layout) = load(
         r#"
 let plain = compositor.button({ label: "Plain" });
@@ -611,19 +628,19 @@ let spaced = compositor.button({ label: "Trimmed", style: "  button_flat  " });
     assert!(
         !read::<Button>(&flat_ui, flat_layout.get("plain").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     let flat_btn = read::<Button>(&flat_ui, flat_layout.get("flat").unwrap()).unwrap();
-    assert!(flat_btn.flat() && flat_btn.selected());
+    assert!(flat_btn.is_flat() && flat_btn.selected());
     assert!(
         read::<Button>(&flat_ui, flat_layout.get("custom").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     assert!(
         read::<Button>(&flat_ui, flat_layout.get("spaced").unwrap())
             .unwrap()
-            .flat()
+            .is_flat()
     );
     assert_eq!(
         read::<Slider>(&ui, layout.get("volume").unwrap())
@@ -738,7 +755,7 @@ seen.text = list.fade;
 
 #[test]
 fn a_notification_feed_takes_a_width_and_a_text_size_that_the_theme_does_not_override() {
-    use horizon_ui::work_cards::NotificationFeed;
+    use horizon_ui::notices::NotificationFeed;
     let (ui, layout) = load(
         r#"
 let wide = compositor.notifications({ width: 320, text_scale: 1.5 });
@@ -1642,15 +1659,15 @@ mod frames {
         assert!(close(raised.border, dark.border));
         let overlay = Tokens::new(dark).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, dark.elevated.with_alpha(1.0)));
-        assert!(close(overlay.border, dark.hairline_strong()));
-        assert!(overlay.border.a > dark.hairline().a);
+        assert!(close(overlay.border, dark.line()));
+        assert!(overlay.border.a > dark.line().a);
 
         let raised = Tokens::new(light).resolve_surface(SurfaceRole::Raised);
         assert!(raised.fill.a >= 0.96);
         let overlay = Tokens::new(light).resolve_surface(SurfaceRole::Overlay);
         assert!(close(overlay.fill, light.elevated.with_alpha(1.0)));
-        assert!(close(overlay.border, light.hairline_strong()));
-        assert!(overlay.border.a > light.hairline().a);
+        assert!(close(overlay.border, light.line()));
+        assert!(overlay.border.a > light.line().a);
 
         // A theme no skin dressed keeps the fill and the edge it always had.
         let plain = Theme::dark();

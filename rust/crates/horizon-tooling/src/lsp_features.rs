@@ -1514,6 +1514,8 @@ pub struct CodeDiagnostic {
     pub deprecated: bool,
     pub related: Vec<Place>,
     pub documentation_url: Option<String>,
+    /// Which tool says so, such as `rustc`. Empty when the server doesn't tell.
+    pub source: String,
 }
 
 /// What a `publishDiagnostics` (or a pulled report) says as underlines. Entries with no message,
@@ -1582,6 +1584,7 @@ pub fn parse_diagnostics(diagnostics: &Value) -> Vec<CodeDiagnostic> {
             deprecated,
             related,
             documentation_url,
+            source: text(diagnostic.get("source")).unwrap_or_default().to_owned(),
         });
     }
     found

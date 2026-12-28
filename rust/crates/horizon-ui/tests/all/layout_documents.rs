@@ -12,7 +12,7 @@ use horizon_ui::controls::{Label, ProgressBar};
 use horizon_ui::layout_script::{
     Design, LayoutDocument, LayoutScope, LayoutTree, LayoutView, Reading, UiLayout, is_layout_document, read,
 };
-use horizon_ui::{Ui, WidgetId};
+use horizon_ui::{Action, Ui, WidgetId};
 
 /// `scene.Hero.stats` with some numbers, and what has a tag.
 #[derive(Default)]
@@ -144,6 +144,19 @@ fn without_a_game_there_are_the_values_of_the_preview_and_names() {
     let mut ui = Ui::new();
     let layout = UiLayout::load(&mut ui, HUD, "hud.layout.hor").unwrap();
     assert_eq!(says(&ui, layout.get("coins").unwrap()), "COINS 7");
+}
+
+#[test]
+fn a_field_that_hides_its_text_says_so_with_it() {
+    let text = "layout\nstack form { textbox word { secret: true, on_changed: \"word\" }, textbox name { on_changed: \"name\" } }";
+    let mut ui = Ui::new();
+    let view = LayoutView::build(&mut ui, document(text).evaluate(&Game::default()).unwrap(), None).unwrap();
+    let is_secret = |name| {
+        let said = view.said(&ui, view.get(name).unwrap(), &Action::Changed);
+        assert_eq!(said.len(), 1, "{name}");
+        said[0].is_secret
+    };
+    assert_eq!((is_secret("word"), is_secret("name")), (true, false));
 }
 
 #[test]

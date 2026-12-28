@@ -5,23 +5,24 @@ use std::fmt;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_docking::{
-    DockDropTarget, DockDropZone, DockExternalZone, DockHit, DockPane, DockSide, DockWorkspace,
+    DockDropTarget, DockDropZone, DockExternalZone, DockHit, DockPane, DockSide,
+    DockSplitOrientation, DockWorkspace,
 };
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, InputState, Key, Modifiers, MouseButton, Phase};
 
-use crate::display::{codicon_char, draw_codicon};
+use crate::containers::SplitAxis;
+use crate::look::parts::{self, Variant};
+use crate::look::{Density, Icon, State, corner, height, icon, line, space, text};
+use crate::theme::Elevation;
 use crate::{Action, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
-const HEADER_H: f32 = 28.0;
+const HEADER_H: f32 = Density::Comfortable.row();
 const SPLITTER_SIZE: f32 = 4.0;
 const MIN_HEADER_H: f32 = 18.0;
 const MIN_SPLITTER: f32 = 1.0;
 const MAX_SPLITTER: f32 = 16.0;
-const TAB_PAD_X: f32 = 10.0;
 const BTN_SIZE: f32 = 18.0;
-const TAB_FONT: f32 = 12.0;
-const TITLE_FONT: f32 = 13.0;
 const CARD_INSET_DEFAULT: f32 = 0.0;
 
 /// Visual chrome style for [DockHost], mirroring C# DockChromeStyle.
@@ -48,6 +49,13 @@ struct DockChromeMetrics {
     style: DockChromeStyle,
     card_inset: f32,
     radius: f32,
+}
+
+fn split_axis(orientation: DockSplitOrientation) -> SplitAxis {
+    match orientation {
+        DockSplitOrientation::Horizontal => SplitAxis::Horizontal,
+        DockSplitOrientation::Vertical => SplitAxis::Vertical,
+    }
 }
 
 fn inset_rect(rect: Rect, inset: f32) -> Rect {
@@ -1150,60 +1158,19 @@ impl DockHost {
         }
     }
 
-    fn draw_collapse_button(
-        canvas: &mut Canvas,
-        font: &Font,
-        theme: &crate::Theme,
-        rect: Rect,
-        hovered: bool,
-        scale: f32,
-    ) {
-        if hovered {
-            canvas.rounded_rect(rect, 6.0, theme.hover);
+    /// A small button at the end of a header.
+    fn draw_button(canvas: &mut Canvas, theme: &Theme, rect: Rect, icon: Icon, is_hovered: bool) {
+        let (fill, ink) = Variant::Ghost.colors(theme, State::over(is_hovered));
+        if let Some(fill) = fill {
+            canvas.rounded_rect(rect, theme.radius(corner::FIELD), fill);
         }
-        let ink = if hovered { theme.text } else { theme.muted };
-        if let Some(ch) = codicon_char("chevron-down") {
-            let icon_rect = rect.inset(horizon_core::Insets::all(4.0));
-            draw_codicon(canvas, ch, icon_rect, ink, scale);
-        } else {
-            let cx = rect.center().x;
-            let cy = rect.center().y;
-            let half = 4.0;
-            canvas.stroke_polyline(
-                &[
-                    Vec2::new(cx - half, cy - 2.0),
-                    Vec2::new(cx, cy + 2.5),
-                    Vec2::new(cx + half, cy - 2.0),
-                ],
-                1.5,
-                ink,
-                false,
-            );
-            let _ = font;
-        }
+        parts::sign(canvas, rect, icon, icon::USUAL * theme.icon_scale(), ink);
     }
 
-    fn draw_chrome_icon(
-        canvas: &mut Canvas,
-        font: &Font,
-        theme: &crate::Theme,
-        rect: Rect,
-        codicon: &str,
-        fallback: &str,
-        scale: f32,
-    ) {
-        canvas.rounded_rect(rect, 3.0, theme.hover);
-        if let Some(ch) = codicon_char(codicon) {
-            let icon_rect = rect.inset(horizon_core::Insets::all(2.0));
-            draw_codicon(canvas, ch, icon_rect, theme.muted, scale);
-        } else {
-            canvas.text(
-                font,
-                fallback,
-                Vec2::new(rect.x + 5.0, rect.y + 3.0),
-                10.0,
-                theme.muted,
-            );
+    /// The ground of a header. Over a card or a surface of its host it has none of its own.
+    fn draw_header_ground(canvas: &mut Canvas, theme: &Theme, rect: Rect, style: DockChromeStyle) {
+        if !matches!(style, DockChromeStyle::Carded | DockChromeStyle::Embedded) {
+            canvas.fill_rect(rect, theme.bar());
         }
     }
 
@@ -1212,64 +1179,38 @@ impl DockHost {
         font: &Font,
         theme: &crate::Theme,
         rect: Rect,
-        _pane_id: &str,
         title: &str,
         active: bool,
         floating: bool,
         closable: bool,
         can_float: bool,
-        scale: f32,
         style: DockChromeStyle,
     ) {
-        let bg = if active {
-            theme.elevated
-        } else {
-            theme.surface
-        };
-        match style {
-            DockChromeStyle::Flat | DockChromeStyle::Auto | DockChromeStyle::None => {
-                canvas.fill_rect(rect, bg);
-                canvas.stroke_rect(rect, 0.0, 1.0, theme.border);
-            }
-            DockChromeStyle::Carded => {
-                // Card surface is already painted by caller; keep header band subtle.
-                canvas.fill_rect(rect, bg);
-            }
-            DockChromeStyle::Embedded => {
-                // Transparent header on embedded host.
-            }
-        }
-
+        Self::draw_header_ground(canvas, theme, rect, style);
         let btn_size = Self::button_size(theme);
         let (float_r, close_r) = Self::button_rects(rect, btn_size);
-        let text_x = rect.x + 8.0;
-        let max_w = (float_r.x - text_x - 8.0).max(20.0);
-        let mut shown = title.to_string();
-        while !shown.is_empty() && font.measure(&shown, TITLE_FONT).x > max_w {
-            shown.pop();
-        }
-        if shown.len() < title.len() && !shown.is_empty() {
-            shown.push('\u{2026}');
-        }
-        let text_y = rect.y + (rect.height - TITLE_FONT).max(0.0) * 0.5;
-        canvas.text(
-            font,
-            &shown,
-            Vec2::new(text_x, text_y),
-            TITLE_FONT,
-            if active { theme.text } else { theme.muted },
+        let words = Rect::new(
+            rect.x + space::GAP,
+            rect.y,
+            (float_r.x - rect.x - space::GAP - space::INNER).max(20.0),
+            rect.height,
         );
-
+        let (font, ink) = if active {
+            (parts::bold(), theme.ink())
+        } else {
+            (font, theme.quiet())
+        };
+        parts::word(canvas, font, words, title, text::NAME, ink);
         if can_float {
-            let (icon_name, fallback) = if floating {
-                ("editor-layout", "D")
+            let icon = if floating {
+                Icon::DOCK
             } else {
-                ("multiple-windows", "F")
+                Icon::OWN_WINDOW
             };
-            Self::draw_chrome_icon(canvas, font, theme, float_r, icon_name, fallback, scale);
+            Self::draw_button(canvas, theme, float_r, icon, false);
         }
         if closable {
-            Self::draw_chrome_icon(canvas, font, theme, close_r, "close", "X", scale);
+            Self::draw_button(canvas, theme, close_r, Icon::CLOSE, false);
         }
     }
 
@@ -1283,46 +1224,41 @@ impl DockHost {
         if r.width <= 0.0 || r.height <= 0.0 {
             return;
         }
-        let mut fill = theme.accent;
-        fill.a = 0.20;
-        let mut stroke = theme.accent;
-        stroke.a = 0.9;
-        canvas.fill_rect(r, fill);
-        canvas.stroke_rect(r, 4.0, 2.0, stroke);
+        let round = theme.radius(corner::FIELD);
+        canvas.rounded_rect(r, round, theme.chosen());
+        canvas.stroke_rect(r, round, line::MARK, theme.accent);
         if target.zone == DockDropZone::ExternalZone {
             let label = target
                 .external_label
                 .as_deref()
                 .or(target.external_zone_id.as_deref())
                 .unwrap_or("");
-            if !label.is_empty() && r.width >= 36.0 && r.height >= 24.0 {
-                let text_size = font.measure(label, 12.0);
-                let badge_w = (text_size.x + 16.0).min((r.width - 8.0).max(24.0));
-                let badge_h = 22.0;
-                let badge = Rect::new(
-                    r.x + (r.width - badge_w) * 0.5,
-                    r.y + (r.height - badge_h) * 0.5,
-                    badge_w,
-                    badge_h,
-                );
-                let mut bg = theme.elevated;
-                bg.a = 0.94;
-                canvas.rounded_rect(badge, 4.0, bg);
-                canvas.stroke_rect(badge, 4.0, 1.0, stroke);
-                canvas.clipped(badge, |c| {
-                    c.text(
-                        font,
-                        label,
-                        Vec2::new(
-                            badge.x + (badge.width - text_size.x) * 0.5,
-                            badge.y + (badge.height - font.line_height(12.0)) * 0.5,
-                        ),
-                        12.0,
-                        theme.text,
-                    );
-                });
+            if !label.is_empty() && r.width >= 36.0 && r.height >= height::CHIP {
+                Self::draw_tag(canvas, font, theme, label, r.center(), r.width);
             }
         }
+    }
+
+    /// A small text on a ground of its own around `middle`: where something would be dropped, and what is carried.
+    fn draw_tag(
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        said: &str,
+        middle: Vec2,
+        room: f32,
+    ) {
+        let size = Self::tag_size(font, said);
+        let size = Vec2::new(size.x.min(room), size.y);
+        let tag = Rect::from_min_size(middle - size * 0.5, size);
+        parts::popup(canvas, theme, tag);
+        let words = tag.inset(horizon_core::Insets::symmetric(space::INNER, 0.0));
+        parts::word(canvas, font, words, said, text::SIDE, theme.ink());
+    }
+
+    fn tag_size(font: &Font, said: &str) -> Vec2 {
+        let wide = font.measure(said, text::SIDE).x + space::INNER * 2.0;
+        Vec2::new(wide.ceil() + 1.0, height::CHIP)
     }
 
     fn draw_group_tabs(
@@ -1332,22 +1268,12 @@ impl DockHost {
         tabs: &[horizon_docking::ArrangedTab],
         header: Rect,
         active_id: Option<&str>,
+        is_in_use: bool,
         views: &HashMap<String, DockPaneView>,
         style: DockChromeStyle,
         clip_right: f32,
     ) {
-        match style {
-            DockChromeStyle::Flat | DockChromeStyle::Auto | DockChromeStyle::None => {
-                canvas.fill_rect(header, theme.surface);
-                canvas.stroke_rect(header, 0.0, 1.0, theme.border);
-            }
-            DockChromeStyle::Carded => {
-                // Card/header already painted.
-            }
-            DockChromeStyle::Embedded => {
-                // transparent header band
-            }
-        }
+        Self::draw_header_ground(canvas, theme, header, style);
         let clip_rect = Rect::new(
             header.x,
             header.y,
@@ -1358,40 +1284,16 @@ impl DockHost {
         canvas.clipped(clip_rect, |canvas| {
             for tab in tabs {
                 let active = active_id == Some(tab.pane_id.as_str());
-                let bg = if active {
-                    theme.raised()
-                } else {
-                    theme.surface
-                };
-                canvas.fill_rect(tab.rect, bg);
-                canvas.stroke_rect(tab.rect, 0.0, 1.0, theme.hairline());
-                if active {
-                    canvas.fill_rect(
-                        Rect::new(tab.rect.x, tab.rect.y, tab.rect.width, 2.0),
-                        theme.accent,
-                    );
-                }
                 let title = locale.resolve_text(Self::pane_title(views, &tab.pane_id));
-                let max_w = (tab.rect.width - TAB_PAD_X * 2.0).max(10.0);
-                let mut shown = title.to_string();
-                while !shown.is_empty() && font.measure(&shown, TAB_FONT).x > max_w {
-                    shown.pop();
-                }
-                if shown.len() < title.len() && !shown.is_empty() {
-                    shown.push('\u{2026}');
-                }
-                let ty = tab.rect.y + (tab.rect.height - TAB_FONT).max(0.0) * 0.5;
-                let ink = if active {
-                    crate::theme::ensure_contrast(theme.text, bg, 7.5)
-                } else {
-                    theme.readable_muted()
-                };
-                canvas.text(
+                parts::tab(
+                    canvas,
                     font,
-                    &shown,
-                    Vec2::new(tab.rect.x + TAB_PAD_X, ty),
-                    TAB_FONT,
-                    ink,
+                    theme,
+                    tab.rect,
+                    title,
+                    active,
+                    is_in_use,
+                    State::Rest,
                 );
             }
         });
@@ -1483,14 +1385,7 @@ impl Widget for DockHost {
         // 2. Splitters.
         for splitter in inner.workspace.arranged_splitters() {
             if splitter.hit_rect.contains(point) {
-                return Some(match splitter.orientation {
-                    horizon_docking::DockSplitOrientation::Horizontal => {
-                        crate::Cursor::ResizeHorizontal
-                    }
-                    horizon_docking::DockSplitOrientation::Vertical => {
-                        crate::Cursor::ResizeVertical
-                    }
-                });
+                return Some(split_axis(splitter.orientation).cursor());
             }
         }
         // 3. Docked group header buttons.
@@ -1564,7 +1459,7 @@ impl Widget for DockHost {
         let show_chrome = self.chrome && style != DockChromeStyle::None;
 
         if style != DockChromeStyle::Embedded {
-            ctx.canvas.fill_rect(ctx.bounds, ctx.theme.surface);
+            ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
         }
 
         // Docked groups
@@ -1583,13 +1478,9 @@ impl Widget for DockHost {
             match style {
                 DockChromeStyle::Carded => {
                     gp.canvas
-                        .rounded_rect(group.rect, group_radius, gp.theme.surface);
+                        .rounded_rect(group.rect, group_radius, gp.theme.panel());
                     gp.canvas
-                        .stroke_rect(group.rect, group_radius, 1.0, gp.theme.border);
-                    // Header band (opaque carded header).
-                    if show_chrome && group.header_rect.height > 0.0 {
-                        gp.canvas.fill_rect(group.header_rect, gp.theme.surface);
-                    }
+                        .stroke_rect(group.rect, group_radius, line::THIN, gp.theme.line());
                 }
                 DockChromeStyle::Flat => {
                     // legacy flat: body fill/border drawn below (kept for compatibility)
@@ -1642,6 +1533,7 @@ impl Widget for DockHost {
                         &group.tabs,
                         group.header_rect,
                         group.active_pane_id.as_deref(),
+                        inner.workspace.active_pane_id() == group.active_pane_id.as_deref(),
                         &views,
                         style,
                         clip_right,
@@ -1651,27 +1543,18 @@ impl Widget for DockHost {
                         let closable = views.get(active).map(|v| v.closable).unwrap_or(true);
                         let can_float = views.get(active).map(|v| v.can_float).unwrap_or(true);
                         if can_float {
-                            Self::draw_chrome_icon(
-                                gp.canvas,
-                                gp.font,
-                                &header_theme,
-                                float_r,
-                                "multiple-windows",
-                                "F",
-                                gp.scale,
-                            );
+                            let icon = Icon::OWN_WINDOW;
+                            Self::draw_button(gp.canvas, &header_theme, float_r, icon, false);
                         }
                         if closable {
-                            Self::draw_chrome_icon(
-                                gp.canvas, gp.font, &header_theme, close_r, "close", "X", gp.scale,
-                            );
+                            let icon = Icon::CLOSE;
+                            Self::draw_button(gp.canvas, &header_theme, close_r, icon, false);
                         }
                         if let Some(cr) = collapse_r {
                             let hovered =
                                 inner.hovered_collapse.as_deref() == Some(active.as_str());
-                            Self::draw_collapse_button(
-                                gp.canvas, gp.font, &header_theme, cr, hovered, gp.scale,
-                            );
+                            let icon = Icon::DOWN;
+                            Self::draw_button(gp.canvas, &header_theme, cr, icon, hovered);
                         }
                     }
                 } else if let Some(active) = &group.active_pane_id {
@@ -1695,27 +1578,23 @@ impl Widget for DockHost {
                         gp.font,
                         &header_theme,
                         header_for_draw,
-                        active,
                         title,
                         inner.workspace.active_pane_id() == Some(active.as_str()),
                         false,
                         closable,
                         can_float,
-                        gp.scale,
                         style,
                     );
                     if let Some(cr) = collapse_r {
                         let hovered = inner.hovered_collapse.as_deref() == Some(active.as_str());
-                        Self::draw_collapse_button(
-                            gp.canvas, gp.font, &header_theme, cr, hovered, gp.scale,
-                        );
+                        Self::draw_button(gp.canvas, &header_theme, cr, Icon::DOWN, hovered);
                     }
                 }
                 // Separator line under header (style-specific visibility).
                 if group.header_rect.height > 0.0 {
                     let line_y = (group.header_rect.max().y - 1.0).floor();
                     let sep = Rect::new(group.header_rect.x, line_y, group.header_rect.width, 1.0);
-                    gp.canvas.fill_rect(sep, gp.theme.border);
+                    gp.canvas.fill_rect(sep, gp.theme.line());
                 }
             }
 
@@ -1723,17 +1602,15 @@ impl Widget for DockHost {
             match style {
                 DockChromeStyle::Carded => {
                     if body_rect.width > 0.0 && body_rect.height > 0.0 {
-                        gp.canvas.fill_rect(body_rect, gp.theme.background);
+                        gp.canvas.fill_rect(body_rect, gp.theme.window());
                     }
                 }
                 DockChromeStyle::Flat | DockChromeStyle::Auto | DockChromeStyle::None => {
-                    gp.canvas.fill_rect(group.body_rect, gp.theme.background);
-                    gp.canvas
-                        .stroke_rect(group.body_rect, 0.0, 1.0, gp.theme.border);
+                    gp.canvas.fill_rect(group.body_rect, gp.theme.window());
                 }
                 DockChromeStyle::Embedded => {
                     if body_rect.width > 0.0 && body_rect.height > 0.0 {
-                        gp.canvas.fill_rect(body_rect, gp.theme.background);
+                        gp.canvas.fill_rect(body_rect, gp.theme.window());
                     }
                 }
             }
@@ -1809,57 +1686,33 @@ impl Widget for DockHost {
             }
         }
 
-        // Splitters: slim 1px hairline at rest (with 8px hit_rect), 2px accent when hovered/dragged.
+        // The lines between the panes.
         let dragging_idx = inner.workspace.dragging_splitter_index();
         for (idx, splitter) in inner.workspace.arranged_splitters().iter().enumerate() {
             let active = dragging_idx == Some(idx);
             let hovered = dragging_idx.is_none() && inner.hovered_splitter == Some(idx);
-            let (thickness, color) = if active || hovered {
-                (2.0, ctx.theme.accent)
-            } else {
-                (1.0, ctx.theme.hairline())
-            };
-            let vr = splitter.visual_rect;
-            let line = match splitter.orientation {
-                horizon_docking::DockSplitOrientation::Horizontal => {
-                    let x = (vr.center().x - thickness * 0.5).round();
-                    Rect::new(x, vr.y, thickness, vr.height)
-                }
-                horizon_docking::DockSplitOrientation::Vertical => {
-                    let y = (vr.center().y - thickness * 0.5).round();
-                    Rect::new(vr.x, y, vr.width, thickness)
-                }
-            };
-            ctx.canvas.fill_rect(line, color);
+            parts::split_line(
+                ctx.canvas,
+                ctx.theme,
+                splitter.visual_rect,
+                split_axis(splitter.orientation),
+                active || hovered,
+            );
         }
 
         // Floating windows
         let floating = inner.workspace.arranged_floating().to_vec();
         for win in &floating {
             let body_rect = inset_rect(win.body_rect, metrics.card_inset);
-            let radius = if style == DockChromeStyle::Carded {
-                metrics.radius.max(2.0)
-            } else {
-                2.0
-            };
-            match style {
-                DockChromeStyle::Carded => {
-                    ctx.canvas
-                        .rounded_rect(win.window_rect, radius, ctx.theme.surface);
-                    ctx.canvas
-                        .stroke_rect(win.window_rect, radius, 1.0, ctx.theme.border);
-                }
-                DockChromeStyle::Embedded => {
-                    ctx.canvas.fill_rect(win.window_rect, ctx.theme.surface);
-                    ctx.canvas
-                        .stroke_rect(win.window_rect, 0.0, 1.0, ctx.theme.border);
-                }
-                DockChromeStyle::Flat | DockChromeStyle::Auto | DockChromeStyle::None => {
-                    ctx.canvas.fill_rect(win.window_rect, ctx.theme.background);
-                    ctx.canvas
-                        .stroke_rect(win.window_rect, 2.0, 1.0, ctx.theme.border);
-                }
-            }
+            let radius = ctx.theme.popup_radius(corner::FLOAT);
+            parts::lifted(
+                ctx.canvas,
+                ctx.theme,
+                win.window_rect,
+                radius,
+                ctx.theme.popup(),
+                Elevation::E3,
+            );
             let view = views.get(&win.pane_id);
             let title = locale.resolve_text(
                 view.map(|v| v.title.as_str())
@@ -1873,21 +1726,19 @@ impl Widget for DockHost {
                     ctx.font,
                     ctx.theme,
                     win.title_rect,
-                    &win.pane_id,
                     title,
                     inner.workspace.active_pane_id() == Some(win.pane_id.as_str()),
                     true,
                     closable,
                     can_float,
-                    ctx.scale,
                     style,
                 );
                 let line_y = (win.title_rect.max().y - 1.0).floor();
                 let sep = Rect::new(win.title_rect.x, line_y, win.title_rect.width, 1.0);
-                ctx.canvas.fill_rect(sep, ctx.theme.border);
+                ctx.canvas.fill_rect(sep, ctx.theme.line());
             }
             if body_rect.width > 0.0 && body_rect.height > 0.0 {
-                ctx.canvas.fill_rect(body_rect, ctx.theme.background);
+                ctx.canvas.fill_rect(body_rect, ctx.theme.window());
             }
             let mut drawn = false;
             if let Some(ui) = inner.pane_uis.get_mut(&win.pane_id) {
@@ -1921,13 +1772,13 @@ impl Widget for DockHost {
             // resize grip
             let grip = win.grip_rect;
             if grip.width > 0.0 && grip.height > 0.0 {
-                match style {
-                    DockChromeStyle::Carded | DockChromeStyle::Embedded => {
-                        ctx.canvas.fill_rect(grip, ctx.theme.border.with_alpha(0.6));
-                    }
-                    _ => {
-                        ctx.canvas.fill_rect(grip, ctx.theme.border);
-                    }
+                // Two strokes across the corner that is pulled.
+                let corner = grip.max() - Vec2::splat(space::HAIR);
+                for far in [space::TIGHT, space::INNER] {
+                    let (from, to) = (Vec2::new(-far, 0.0), Vec2::new(0.0, -far));
+                    let ink = ctx.theme.quiet();
+                    ctx.canvas
+                        .line(corner + from, corner + to, line::THIN, ink);
                 }
             }
         }
@@ -2747,24 +2598,9 @@ impl Widget for DockHost {
             let views = self.views.borrow();
             let locale = crate::localization::current();
             let label = locale.resolve_text(Self::pane_title(&views, &drag.pane_id));
-            let size = ctx.font.measure(label, 12.0);
-            let rect = Rect::new(
-                drag.pointer.x + 12.0,
-                drag.pointer.y + 12.0,
-                size.x + 16.0,
-                24.0,
-            );
-            let mut bg = ctx.theme.elevated;
-            bg.a = 0.95;
-            ctx.canvas.rounded_rect(rect, 6.0, bg);
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.border);
-            ctx.canvas.text(
-                ctx.font,
-                label,
-                Vec2::new(rect.x + 8.0, rect.y + 5.0),
-                12.0,
-                ctx.theme.text,
-            );
+            let size = Self::tag_size(ctx.font, label);
+            let middle = drag.pointer + Vec2::splat(12.0) + size * 0.5;
+            Self::draw_tag(ctx.canvas, ctx.font, ctx.theme, label, middle, size.x);
         }
     }
 }

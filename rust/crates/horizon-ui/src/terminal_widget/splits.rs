@@ -787,7 +787,7 @@ impl Widget for TerminalSplits {
                 let ink = if ctx.focused {
                     ctx.theme.accent
                 } else {
-                    ctx.theme.border
+                    ctx.theme.line()
                 };
                 ctx.canvas.stroke_rect(bounds, 0.0, 1.0, ink);
             }
@@ -810,7 +810,7 @@ impl Widget for TerminalSplits {
                 } else {
                     Rect::new(area.x, a.bottom(), area.width, (b.y - a.bottom()).max(0.0))
                 };
-                ctx.canvas.fill_rect(line, ctx.theme.border);
+                ctx.canvas.fill_rect(line, ctx.theme.line());
             }
         }
     }

@@ -9,6 +9,8 @@ use horizon_input::{
     Event, InputEvent, InputState, Key, Modifiers, MouseButton, Phase, PointerKind,
 };
 
+use crate::look::parts::Variant;
+use crate::look::{OFF, State};
 use crate::panels::glass_fill;
 use crate::skin::renderer::SkinState;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
@@ -2410,29 +2412,32 @@ impl OnScreenKeyboard {
     ) -> (Color, Color, Color) {
         let is_active_mod = self.is_latched(key);
         let is_primary = key.types == KEY_ENTER;
-        let mut fill = if is_active_mod || is_primary {
-            theme.accent
-        } else if is_named_key(&key.types) {
-            theme.surface.lerp(theme.text, 0.08)
-        } else {
-            theme.control()
-        };
-        if !enabled {
-            fill = fill.with_alpha(0.45);
+        let state = if !enabled {
+            State::Off
         } else if pressed {
-            fill = fill.lerp(Color::BLACK, 0.22);
-        } else if hovered {
-            fill = fill.lerp(Color::WHITE, 0.10);
-        }
-        let border = if selected { theme.accent } else { theme.border };
-        let ink = if is_active_mod || is_primary {
-            theme.on_accent_for()
-        } else if enabled {
-            theme.text
+            State::Pressed
         } else {
-            theme.muted
+            State::over(hovered)
         };
-        (fill, border, ink)
+        let variant = if is_active_mod || is_primary {
+            Variant::Primary
+        } else {
+            Variant::Secondary
+        };
+        let (fill, ink) = variant.colors(theme, state);
+        let mut fill = fill.unwrap_or_else(|| theme.filled());
+        // The keys that type nothing themselves lie a little deeper.
+        if variant == Variant::Secondary && state == State::Rest && is_named_key(&key.types) {
+            fill = theme.field();
+        }
+        let strength = if enabled { 1.0 } else { OFF };
+        let border = if selected {
+            theme.accent
+        } else {
+            theme.line()
+        };
+        let faded = |color: Color| color.with_alpha(color.a * strength);
+        (faded(fill), border, faded(ink))
     }
 
     fn is_cell_pressed(&self, row: usize, col: usize) -> bool {
@@ -2600,7 +2605,7 @@ impl Widget for OnScreenKeyboard {
                     ctx.canvas.circle(
                         Vec2::new(rect.right() - 6.0, rect.y + 6.0),
                         1.5,
-                        t.readable_muted(),
+                        t.quiet(),
                     );
                 }
             }

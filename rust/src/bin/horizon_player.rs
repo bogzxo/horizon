@@ -4,11 +4,17 @@ mod output;
 #[cfg(feature = "scripting")]
 #[path = "horizon_player/dap.rs"]
 mod dap;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/driver.rs"]
+mod driver;
 #[path = "horizon_player/game.rs"]
 mod game;
 #[cfg(feature = "scripting")]
 #[path = "horizon_player/repeat.rs"]
 mod repeat;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/kept_inputs.rs"]
+mod kept_inputs;
 #[cfg(feature = "scripting")]
 #[path = "horizon_player/scene_test.rs"]
 mod scene_test;
@@ -30,7 +36,7 @@ use horizon::{
     EngineConfig, GameEngine, LocalBridge, RenderJob,
     assets2d::{SceneAssets, standard_snapshot_codecs},
     bridge::{self, BridgeMessage, HelloMessage},
-    content::DiskSource,
+    content::{DiskSource, OverlaySource},
     scene::{World, WorldSnapshot},
     scene2d::Scene2D,
 };
@@ -40,7 +46,7 @@ use horizon::{
     camera::{ActiveCamera2D, Camera2D},
     core::Rect,
     gameplay::{
-        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, Reloaded, ReplayChange, SavedState, ScriptProject,
+        DirFiles, FieldOverride, GameplayHost, Pack, Place, ProjectFiles, Question, Reloaded, ReplayChange, SavedState, ScriptProject,
         ScriptSource, ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
         parse_manifest_actions,
     },
@@ -56,7 +62,7 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--render FOLDER [--size WxH] [--fps N] [--frames N] [--after TIME] [--scale N]] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--scene-test NAME [--test-limit TIME]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth\n                  or Yard.StartNorth\n  --render        write frames of the game into this folder without a window, 30 of them at 1920x1080 and\n                  60 a second unless --frames, --size and --fps say otherwise, and the sound that belongs\n                  to them. The game runs for the time behind --after before the first one. The interface is\n                  as large in the frame as at 1080p, or --scale times its own size\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --scene-test    with --scene, run this test of the scripts in it without a window, as `hidl test` does, and\n                  say on standard output how it went. It may take 60s, or the time behind --test-limit\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT [--no-window]] [--unsaved FOLDER] [--headless-ticks N] [--render FOLDER [--size WxH] [--fps N] [--frames N] [--after TIME] [--scale N]] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--scene-test NAME [--test-limit TIME]] [--keep-inputs FILE] [--play-inputs FILE] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth\n                  or Yard.StartNorth\n  --render        write frames of the game into this folder without a window, 30 of them at 1920x1080 and\n                  60 a second unless --frames, --size and --fps say otherwise, and the sound that belongs\n                  to them. The game runs for the time behind --after before the first one. The interface is\n                  as large in the frame as at 1080p, or --scale times its own size\n  --no-window     with --bridge, make no window. The game stands still until ticks are asked for over the bridge, and\n                  a frame is drawn when one is\n  --unsaved       with --project, files in this folder stand for those of the project with the same path, for an\n                  editor whose text isn't written yet\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --scene-test    with --scene, run this test of the scripts in it without a window, as `hidl test` does, and\n                  say on standard output how it went. It may take 60s, or the time behind --test-limit. With\n                  --dap it runs under a debugger for as long as that wants\n  --keep-inputs   write what is pressed into this file, tick by tick, but no text that its field hides. With it the\n                  game can be played again when its program has ended\n  --play-inputs   play what such a file says, with the same chance, before anybody else plays\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -64,6 +70,10 @@ struct Options {
     pack: Option<PathBuf>,
     scene: Option<String>,
     bridge: Option<String>,
+    /// Whoever is behind the bridge plays it, and nobody sees it.
+    no_window: bool,
+    /// Files that stand for those of the project.
+    unsaved: Option<PathBuf>,
     /// The file that takes what the program prints, when nobody could see it.
     log: Option<PathBuf>,
     /// The entity whoever plays begins at.
@@ -98,6 +108,12 @@ struct Options {
     /// The file, how many ticks lie between two sums, and the tick whose state is kept.
     #[cfg(feature = "scripting")]
     repeat: Option<(PathBuf, u32, Option<u32>)>,
+    /// The file that says what was pressed, for a run that is played again.
+    #[cfg(feature = "scripting")]
+    keep_inputs: Option<PathBuf>,
+    /// The file of such a run, which is played as it was.
+    #[cfg(feature = "scripting")]
+    play_inputs: Option<PathBuf>,
     /// The name of a test in the scene, and how long it may take.
     #[cfg(feature = "scripting")]
     scene_test: Option<(String, Duration)>,
@@ -108,11 +124,11 @@ struct Options {
 impl Options {
     /// Whether somebody plays the game in a window.
     fn has_window(&self) -> bool {
-        self.headless_ticks.is_none() && self.render.is_none()
+        self.headless_ticks.is_none() && self.render.is_none() && !self.no_window
     }
     /// Whether its frames are drawn, in a window or into files.
     fn draws(&self) -> bool {
-        self.headless_ticks.is_none()
+        self.headless_ticks.is_none() && !self.no_window
     }
     /// Whether an editor or a debugger is there from the start.
     #[cfg(feature = "scripting")]
@@ -134,12 +150,15 @@ fn options() -> Result<Option<Options>, String> {
     let mut frames = RenderJob { folder: PathBuf::new(), size: [1920, 1080], scale: None, fps: 60.0, frames: 30, after: 0.0 };
     let mut of_frames = None;
     let mut verify_replay = None;
+    let (mut no_window, mut unsaved) = (false, None);
     #[cfg(feature = "scripting")]
     let (mut wait_for_debugger, mut dap, mut watch, mut emit_hni) = (false, false, false, None);
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
     #[cfg(feature = "scripting")]
     let (mut scene_test, mut test_limit) = (None, Duration::from_secs(60));
+    #[cfg(feature = "scripting")]
+    let (mut keep_inputs, mut play_inputs) = (None, None);
     #[cfg(feature = "scripting")]
     let (mut history, mut history_memory, mut snapshots, mut code) = (None, None, None, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
@@ -148,6 +167,10 @@ fn options() -> Result<Option<Options>, String> {
     while let Some(argument) = args.next() {
         if argument == "--help" || argument == "-h" {
             return Ok(None);
+        }
+        if argument == "--no-window" {
+            no_window = true;
+            continue;
         }
         #[cfg(feature = "scripting")]
         if argument == "--wait-for-debugger" {
@@ -172,6 +195,10 @@ fn options() -> Result<Option<Options>, String> {
             project = Some(PathBuf::from(value));
             continue;
         }
+        if key == "--unsaved" {
+            unsaved = Some(PathBuf::from(value));
+            continue;
+        }
         if key == "--pack" {
             pack = Some(PathBuf::from(value));
             continue;
@@ -183,6 +210,16 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         if key == "--emit-hni" {
             emit_hni = Some(PathBuf::from(value));
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if key == "--keep-inputs" {
+            keep_inputs = Some(PathBuf::from(value));
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if key == "--play-inputs" {
+            play_inputs = Some(PathBuf::from(value));
             continue;
         }
         #[cfg(feature = "scripting")]
@@ -251,6 +288,12 @@ fn options() -> Result<Option<Options>, String> {
     } else if let Some(key) = of_frames {
         return Err(format!("{key} requires --render"));
     }
+    if no_window && (bridge.is_none() || headless_ticks.is_some()) {
+        return Err("--no-window requires --bridge, and whoever is behind it says how many ticks there are".into());
+    }
+    if unsaved.is_some() && project.is_none() {
+        return Err("--unsaved requires --project".into());
+    }
     if verify_replay.is_some() && headless_ticks.is_none() {
         return Err("--verify-replay requires --headless-ticks".into());
     }
@@ -260,11 +303,14 @@ fn options() -> Result<Option<Options>, String> {
     }
     #[cfg(feature = "scripting")]
     if scene_test.is_some() {
-        if scene.is_none() || headless_ticks.is_some() || is_rendered || bridge.is_some() || dap || watch {
-            return Err("--scene-test requires --scene, and nobody looks into a test or says how long it runs".into());
+        // With --no-window somebody lets it run tick by tick and looks into it meanwhile.
+        if scene.is_none() || !no_window && (headless_ticks.is_some() || is_rendered || bridge.is_some() || watch) {
+            return Err("--scene-test requires --scene, and nobody looks into a test or says how long it runs, except with --no-window or a debugger with --dap".into());
         }
-        // It has no window and nobody plays, and it runs until the test is over.
-        headless_ticks = Some(0);
+        if !no_window {
+            // It has no window and nobody plays, and it runs until the test is over.
+            headless_ticks = Some(0);
+        }
     }
     #[cfg(feature = "scripting")]
     if watch && (project.is_none() || bridge.is_some() || dap) {
@@ -294,6 +340,8 @@ fn options() -> Result<Option<Options>, String> {
         pack,
         scene,
         bridge,
+        no_window,
+        unsaved,
         log: None,
         #[cfg(feature = "scripting")]
         from,
@@ -318,6 +366,10 @@ fn options() -> Result<Option<Options>, String> {
         emit_hni,
         #[cfg(feature = "scripting")]
         repeat: repeat.map(|file| (file, sums_every, keep_state)),
+        #[cfg(feature = "scripting")]
+        keep_inputs,
+        #[cfg(feature = "scripting")]
+        play_inputs,
         #[cfg(feature = "scripting")]
         scene_test: scene_test.map(|name| (name, test_limit)),
         #[cfg(all(feature = "nanite", target_os = "windows"))]
@@ -638,6 +690,36 @@ fn pick_at(
 }
 
 #[cfg(feature = "scripting")]
+fn place_json(place: &Place) -> bridge::json::Value {
+    bridge::json::json!({ "path": place.path, "line": place.line, "function": place.function })
+}
+
+/// What was pressed, by the ticks in which it changed: `[{tick, held: [[action, value]…], said}]`. What an axis does in between
+/// is left out unless it turns round.
+#[cfg(feature = "scripting")]
+fn pressed_json(ticks: &[(u64, Rc<TickInput>)]) -> bridge::json::Value {
+    let mut last: Vec<(&str, f32)> = Vec::new();
+    let mut told = Vec::new();
+    for (tick, input) in ticks {
+        // Where the mouse is matters only when something is pressed there.
+        let is_place = |action: &str| ["look_x", "look_y", "pointer_x", "pointer_y"].contains(&action);
+        let held = input.actions.iter().filter(|(action, axis, held, _)| (*held || axis.abs() > 0.05) && !is_place(action));
+        let held: Vec<(&str, f32)> = held.map(|(action, axis, ..)| (action.as_str(), (axis * 10.0).round() / 10.0)).collect();
+        let is_same = held.len() == last.len() && held.iter().zip(&last).all(|(now, before)| now.0 == before.0 && (now.1 > 0.0) == (before.1 > 0.0));
+        if is_same && input.said.is_empty() && input.button.is_none() {
+            continue;
+        }
+        let mut change = bridge::json::json!({ "tick": tick, "held": held.iter().map(|(action, value)| bridge::json::json!([action, value])).collect::<Vec<_>>() });
+        if !input.said.is_empty() {
+            change["layouts"] = input.said.iter().map(|said| said.name.as_str()).collect::<Vec<_>>().into();
+        }
+        told.push(change);
+        last = held;
+    }
+    told.into()
+}
+
+#[cfg(feature = "scripting")]
 fn state_name(args: &bridge::json::Value) -> Result<&str, String> {
     args.get("name").and_then(bridge::json::Value::as_str).ok_or_else(|| "missing 'name'".into())
 }
@@ -820,6 +902,62 @@ fn handle_time_travel(
             }
         }
         "states" => Ok(states_json(host)),
+        // Which line gave a value what it holds.
+        "last_change" => {
+            let expression = args.get("expression").and_then(bridge::json::Value::as_str).ok_or("missing 'expression'")?;
+            let until = args.get("tick").and_then(bridge::json::Value::as_u64).unwrap_or(u64::MAX);
+            let change = host.last_change(world, Question::new(expression)?, until).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "change": change.map(|change| bridge::json::json!({
+                    "tick": change.tick,
+                    "before": change.before,
+                    "after": change.after,
+                    "writes": change.writes.iter().map(|write| bridge::json::json!({
+                        "places": write.places.iter().map(place_json).collect::<Vec<_>>(),
+                        "before": write.before,
+                        "after": write.after,
+                    })).collect::<Vec<_>>(),
+                })),
+            }))
+        }
+        // The last crash of a script, also if it was repaired since.
+        "crash" => {
+            let Some(fault) = host.crash().cloned() else { return Ok(bridge::json::json!({ "status": status_json(&host.time_travel_status()) })) };
+            let ticks = args.get("ticks").and_then(bridge::json::Value::as_u64).unwrap_or(180);
+            let stood = host.look_at_crash(world);
+            let pressed = pressed_json(&host.pressed_before_crash(fault.tick.saturating_sub(ticks)));
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "fault": { "tick": fault.tick, "path": fault.path, "line": fault.line, "message": fault.message, "hook": fault.hook, "typeName": fault.type_name },
+                "entity": fault.entity.and_then(|id| Some(world.entity(id)?.name.clone())),
+                "stands": host.fault().is_some(),
+                "why": stood.as_ref().err().map(ToString::to_string),
+                "stack": stood.unwrap_or_default().iter().map(|stood| {
+                    let mut place = place_json(&stood.place);
+                    place["values"] = stood.values.iter().map(|(name, value)| [name.as_str(), value.as_str()]).collect::<Vec<_>>().into();
+                    place
+                }).collect::<Vec<_>>(),
+                "pressed": pressed,
+            }))
+        }
+        "try_again" => {
+            let sources = match args.get("sources") {
+                Some(_) => parse_sources(args)?,
+                None => Vec::new(),
+            };
+            let from = args.get("tick").and_then(bridge::json::Value::as_u64).ok_or("missing 'tick'")?;
+            let after = args.get("after").and_then(bridge::json::Value::as_u64).unwrap_or(0).min(36_000) as u32;
+            let keeps = args.get("keeps").and_then(bridge::json::Value::as_bool).unwrap_or(false);
+            let again = host.try_again(world, from, after, &sources, keeps).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "from": again.from,
+                "crashed": again.crashed,
+                "to": again.to,
+                "fault": again.fault.map(|f| bridge::json::json!({ "tick": f.tick, "path": f.path, "line": f.line, "message": f.message })),
+            }))
+        }
         "heatmap" => {
             let lines: Vec<bridge::json::Value> = host
                 .heatmap()
@@ -1056,6 +1194,31 @@ fn begin_graphics(options: &Options) {
     }
 }
 
+/// The files of a project with those before them that an editor hasn't written yet.
+#[cfg(feature = "scripting")]
+struct WithUnsaved {
+    project: DirFiles,
+    unsaved: Option<DirFiles>,
+}
+
+#[cfg(feature = "scripting")]
+impl ProjectFiles for WithUnsaved {
+    fn list(&self) -> Vec<String> {
+        let mut all = self.project.list();
+        if let Some(unsaved) = &self.unsaved {
+            all.extend(unsaved.list());
+            all.sort();
+            all.dedup();
+        }
+        all
+    }
+
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        let unsaved = self.unsaved.as_ref().and_then(|unsaved| unsaved.read(path).ok());
+        unsaved.map_or_else(|| self.project.read(path), Ok)
+    }
+}
+
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     // Before anything is read, so that it hears what is wrong with the game.
     #[cfg(feature = "scripting")]
@@ -1101,7 +1264,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let project = options.project.as_ref().ok_or("missing --project")?;
         begin_graphics(options);
         let project = dunce::canonicalize(project)?;
-        let files = DirFiles(project.clone());
+        let files = WithUnsaved { project: DirFiles(project.clone()), unsaved: options.unsaved.clone().map(DirFiles) };
         let scene = match &options.scene {
             Some(scene) => scene_in(&project, scene)?,
             None => entry_scene_from_manifest(&files).ok_or_else(|| why_no_scene(&project))?,
@@ -1116,7 +1279,13 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             scripts,
             actions: manifest.as_deref().map(parse_manifest_actions).unwrap_or_default(),
             image: wants_native.then(|| native_image(&files)).flatten(),
-            source: Arc::new(DiskSource::with_root(project)),
+            source: match &options.unsaved {
+                Some(unsaved) => {
+                    let unsaved = DiskSource::with_root(dunce::canonicalize(unsaved)?);
+                    Arc::new(OverlaySource::new(vec![Box::new(unsaved), Box::new(DiskSource::with_root(project))])?)
+                }
+                None => Arc::new(DiskSource::with_root(project)),
+            },
         }
     };
     #[cfg(not(feature = "scripting"))]
@@ -1136,10 +1305,25 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         None => None,
     };
     #[cfg(feature = "scripting")]
+    let kept = options.play_inputs.as_deref().map(kept_inputs::Kept::read).transpose()?;
+    #[cfg(feature = "scripting")]
+    let mut keeper = None;
+    #[cfg(feature = "scripting")]
     let files = {
         let mut files = files;
         let of_a_test = options.scene_test.as_ref().map(|_| scene_test::SEED);
-        files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed).or(of_a_test);
+        let of_a_run = kept.as_ref().map(|kept| kept.head.seed);
+        files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed).or(of_a_run).or(of_a_test);
+        if let Some(path) = &options.keep_inputs {
+            let seed = *files.scripts.seed.get_or_insert_with(hidl_std::math::any_seed);
+            let from = options.from.clone().or_else(|| kept.as_ref()?.head.from.clone());
+            let head = kept_inputs::Head { seed, scene: files.scene.clone(), from };
+            // A game runs also where nothing can be written.
+            match kept_inputs::Keeper::create(path, &head) {
+                Ok(made) => keeper = Some(Rc::new(RefCell::new(made))),
+                Err(why) => eprintln!("horizon-player: the inputs aren't kept: {}: {why}", path.display()),
+            }
+        }
         files
     };
     #[cfg(feature = "scripting")]
@@ -1153,18 +1337,28 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let mut read = Game::read(files)?;
     #[cfg(feature = "scripting")]
     {
-        read.from = options.from.clone();
+        read.from = options.from.clone().or_else(|| kept.as_ref()?.head.from.clone());
+        read.keeper = keeper;
+        if let Some(mut kept) = kept {
+            read.made_up = Some(Rc::new(RefCell::new(move |tick| kept.next(tick))));
+        }
     }
     #[cfg(feature = "scripting")]
     if let Some(repeat) = &repeat {
         let mut player = repeat::Inputs::new(repeat.seed(), &read.actions, read.is_3d);
-        read.made_up = Some(Rc::new(RefCell::new(move || player.next())));
+        read.made_up = Some(Rc::new(RefCell::new(move |_| Some(player.next()))));
         if let Some(host) = &read.scripts {
             repeat.begin(&mut host.borrow_mut());
         }
     }
     #[cfg(feature = "scripting")]
     let gameplay = read.scripts.clone();
+    #[cfg(feature = "scripting")]
+    let pushed = options.bridge.is_some().then(Rc::<RefCell<game::Pushed>>::default);
+    #[cfg(feature = "scripting")]
+    {
+        read.pushed = pushed.clone();
+    }
     #[cfg(feature = "scripting")]
     if let Some(host) = &gameplay {
         let mut host = host.borrow_mut();
@@ -1337,9 +1531,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         } else {
             local
         };
+        #[cfg(feature = "scripting")]
+        let local = match pushed {
+            Some(pushed) => {
+                let mut driver = driver::Driver::new(gameplay.clone(), pushed);
+                local.with_driver(move |engine, asked| driver.answer(engine, asked))
+            }
+            None => local,
+        };
         engine.resources.insert(local);
     }
-    let (game, progress) = read.begin(options.has_window());
+    let (game, progress) = read.begin(options.has_window() || options.no_window, options.has_window());
     Ok(Loaded {
         engine,
         game,
@@ -1467,11 +1669,18 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     } = load(&options)?;
     #[cfg(feature = "scripting")]
     if let Some((name, limit)) = &options.scene_test {
-        let host = gameplay.ok_or("the game has no scripts")?;
+        let host = gameplay.as_ref().ok_or("the game has no scripts")?;
         host.borrow_mut().run_test(name)?;
-        engine.start(game);
+        if !options.no_window {
+            engine.start(game);
+            progress.result.borrow().clone()?;
+            return scene_test::run(&mut engine, host, *limit, options.dap);
+        }
+    }
+    if options.no_window {
+        engine.run_unseen(game)?;
         progress.result.borrow().clone()?;
-        return scene_test::run(&mut engine, &host, *limit);
+        return Ok(());
     }
     if let Some(job) = &options.render {
         let rendered = engine.render(game, job)?;

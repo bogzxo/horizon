@@ -16,6 +16,7 @@ use crate::controls::{Button, Label, NumericBox, ProgressBar, Slider, Spacer, Te
 use crate::design::DrawingPanel;
 use crate::dialogs::ColorPicker;
 use crate::forms::FormPanel;
+use crate::look::{Variant, text};
 use crate::menus::MenuBar;
 use crate::panels::{
     Collapsible, Divider, Orientation, Panel, ScrollPanel, StatusBar, TabPanel, TitleBar,
@@ -741,7 +742,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             readout.value = text;
         } else if let Ok(badge) = control_mut::<crate::display::Badge>(self.ui, id) {
             badge.text = text;
-        } else if let Ok(view) = control_mut::<crate::work_cards::CodePreview>(self.ui, id) {
+        } else if let Ok(view) = control_mut::<crate::code_preview::CodePreview>(self.ui, id) {
             view.set_text(text);
         } else if let Ok(editor) = control_mut::<crate::editor::CodeEditor>(self.ui, id) {
             editor.set_text(text);
@@ -1139,19 +1140,12 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             ],
             true,
         )?;
-        let mut label = prop_text(props, "label")?.unwrap_or_default();
-        // The icon is a glyph of the icon font in front of the label.
+        let mut button = Button::new(prop_text(props, "label")?.unwrap_or_default());
         if let Some(icon) = prop_text(props, "icon")? {
-            let glyph = resolve_icon_text(&icon);
-            label = if label.is_empty() {
-                glyph
-            } else {
-                format!("{glyph}  {label}")
-            };
+            button.set_icon(&icon)?;
         }
-        let mut button = Button::new(label);
         if let Some(value) = prop_value(props, "primary") {
-            button.primary = to_bool(value, "primary")?;
+            button.set_as(Variant::Primary, to_bool(value, "primary")?);
         }
         button.set_label_scale(self.relative_text_scale(
             14.0,
@@ -1162,7 +1156,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             button.set_align(&align)?;
         }
         if let Some(value) = prop_value(props, "danger") {
-            button.set_danger(to_bool(value, "danger")?);
+            button.set_as(Variant::Danger, to_bool(value, "danger")?);
         }
         if let Some(tone) = prop_text(props, "tone")? {
             button.set_tone_name(&tone)?;
@@ -1184,7 +1178,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         let region = self.region_of("button", props)?;
         button.set_style(&region);
         if let Some(value) = prop_value(props, "flat") {
-            button.set_flat(to_bool(value, "flat")?);
+            button.set_as(Variant::Ghost, to_bool(value, "flat")?);
         }
         if let Some(value) = prop_value(props, "suppress_selected_fill") {
             button.set_suppress_selected_fill(to_bool(value, "suppress_selected_fill")?);
@@ -1277,6 +1271,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 "style",
                 "text_scale",
                 "max_length",
+                "secret",
                 "button",
                 "button_side",
                 "button_width",
@@ -1291,6 +1286,9 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         ));
         if let Some(length) = prop_f32(props, "max_length")? {
             textbox.set_max_length(length.max(0.0) as usize);
+        }
+        if let Some(secret) = prop_value(props, "secret") {
+            textbox.set_secret(to_bool(secret, "secret")?);
         }
         if let Some(placeholder) = prop_text(props, "placeholder")? {
             textbox.placeholder = placeholder;
@@ -1592,7 +1590,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         )?;
         let mut list = ListBox::<String>::default();
         let items = prop_texts(props, "items")?.unwrap_or_default();
-        list.text_size = self.text_px(13.0, prop_f32(props, "text_scale")?.unwrap_or_default());
+        list.text_size = self.text_px(text::NAME, prop_f32(props, "text_scale")?.unwrap_or_default());
         list.set_items(items.clone());
         if let Some(height) = prop_f32(props, "row_height")? {
             list.set_row_height(height.max(1.0));
@@ -1629,7 +1627,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         )?;
         let options = options_of(props)?;
         let mut dropdown = Dropdown::<String>::new(options.clone());
-        dropdown.text_size = self.text_px(13.0, prop_f32(props, "text_scale")?.unwrap_or_default());
+        dropdown.text_size = self.text_px(text::NAME, prop_f32(props, "text_scale")?.unwrap_or_default());
         if let Some(rows) = prop_f32(props, "max_rows")? {
             dropdown.set_max_rows(rows.max(1.0) as usize);
         }
@@ -2138,13 +2136,6 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             .map(|style| style.trim().to_owned())
             .filter(|style| !style.is_empty())
             .unwrap_or_else(|| default.to_owned()))
-    }
-
-    /// Whether the skin the layout is loaded with has art called `region`.
-    fn has_region(&self, region: &str) -> bool {
-        self.skin
-            .as_ref()
-            .is_some_and(|skin| skin.renderer().region(region, SkinState::Normal).is_some())
     }
 
     /// A panel with the skin's art for its `background` where the skin has some. It is wrapped only then, since

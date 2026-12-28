@@ -300,7 +300,7 @@ impl CodeEditor {
         };
         let theme = ctx.theme;
         ctx.canvas.clipped(visible, |canvas| {
-            canvas.fill_rect(full, theme.sunken());
+            canvas.fill_rect(full, theme.field());
         });
         if let Some(content) = self.room.content.as_ref() {
             let (font, viewport, scale) = (ctx.font, ctx.viewport, ctx.scale);
@@ -324,7 +324,7 @@ impl CodeEditor {
         let edge = if self.room_has_focus() && ctx.focused {
             theme.accent
         } else {
-            theme.hairline_strong()
+            theme.line()
         };
         ctx.canvas.clipped(ctx.bounds, |canvas| {
             canvas.fill_rect(Rect::new(full.x, full.y, full.width, 1.0), edge);
