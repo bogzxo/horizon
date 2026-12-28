@@ -252,14 +252,14 @@ fn lines_hold_a_part_and_control_lets_go_of_them() {
     let mut open = page();
     open.snaps = true;
     let mut shown = Shown::new(open);
-    // Two units from the middle of the board.
-    let said = shown.drags([310.0, 30.0], [152.0, 30.0]);
-    assert_eq!(said[1], moved(&["logo"], -160.0, 0.0));
+    // Its middle comes to two units from the middle of the board.
+    let said = shown.drags([310.0, 30.0], [182.0, 30.0]);
+    assert_eq!(said[1], moved(&["logo"], -130.0, 0.0));
     shown.button(MouseButton::Left, true, 330.0, 50.0);
     shown.moves(300.0, 50.0);
     shown.holds(CONTROL);
-    shown.moves(172.0, 50.0);
-    assert_eq!(shown.button(MouseButton::Left, false, 172.0, 50.0), [moved(&["logo"], -158.0, 0.0)]);
+    shown.moves(202.0, 50.0);
+    assert_eq!(shown.button(MouseButton::Left, false, 202.0, 50.0), [moved(&["logo"], -128.0, 0.0)]);
 }
 
 #[test]

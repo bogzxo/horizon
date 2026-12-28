@@ -839,7 +839,7 @@ impl ProjectForm {
 
     fn on_pointer(&mut self, ctx: &mut EventCtx, event: &Event, pointer: &Pointer) -> bool {
         let at = pointer.position;
-        self.pointer = Some(at);
+        let was = self.pointer.replace(at).and_then(|at| self.part_at(at));
         let part = self.part_at(at);
         match pointer.phase {
             Phase::Move => {
@@ -847,7 +847,9 @@ impl ProjectForm {
                 if let Some(field) = field {
                     self.ask_field(ctx, event, field);
                 }
-                ctx.redraw();
+                if part != was {
+                    ctx.redraw();
+                }
                 false
             }
             Phase::Down if pointer.button == MouseButton::Left => {
@@ -934,8 +936,8 @@ impl Widget for ProjectForm {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.bounds = ctx.bounds;
-        if !ctx.hovered {
-            self.pointer = None;
+        if !ctx.hovered && self.pointer.take().is_some_and(|at| self.part_at(at).is_some()) {
+            ctx.redraw();
         }
         let places = self.places(ctx.bounds);
         let reached = self.progress.is_none().then_some(self.has_keyboard);
