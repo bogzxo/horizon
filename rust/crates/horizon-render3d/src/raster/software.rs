@@ -9,17 +9,22 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureForm
 
 use crate::at_once::join;
 use crate::frame::{FrameContext, Occlusion};
+use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::resources::{Gpu, uniform_buffer};
-use crate::shaders::{BRICK, COMMON, DETAIL, GEOMETRY, GUSTS, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE, WIND};
+use crate::shaders::{BRICK, COMMON, DETAIL, GEOMETRY, GUSTS, RESOLVE, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE, TYPES, WIND};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
-const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C)];
+const SLOTS: usize = 2048;
+const VIEW: &[BindGroupLayoutEntry] = &[
+    uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C), uniform::<[[u32; 8]; SLOTS]>(2, C),
+];
+const MAPS: &[BindGroupLayoutEntry] = &map_bindings(C);
 
 const fn variant(
     also: &'static [&'static str],
@@ -31,17 +36,26 @@ const fn variant(
 
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
-    variant(&[], &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(
+        &[],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64],
+        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
+    ),
     variant(
         &["cs_forget"],
-        &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64_TEXTURE],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
             &geometry_bindings(C, C),
             &[storage_texture(0, C, StorageTextureAccess::Atomic, TextureFormat::R64Uint)],
+            MAPS,
         ],
     ),
-    variant(&[], &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE32], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(
+        &[],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE32],
+        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
+    ),
 ];
 
 /// Bytes a pixel takes, whichever way it is kept.
@@ -155,6 +169,48 @@ impl Pixels {
     }
 }
 
+/// All eight storage bindings are in use. One uniform holds the part of each
+/// material needed for alpha testing, in slot order. cull.wgsl keeps instances
+/// beyond the table on hardware. Templates share their slots across cells.
+struct Cutouts {
+    buffer: wgpu::Buffer,
+    slots: Vec<[u32; 8]>,
+    versions: [u64; 2],
+}
+
+fn cutout_slot(m: &horizon_nanite::gpu::GpuMaterial) -> [u32; 8] {
+    [
+        m.uv_scale[0].to_bits(), m.uv_scale[1].to_bits(), m.base_color[3].to_bits(), m.alpha_cutoff.to_bits(),
+        m.base_color_map, m.flags, m.shader_class, 0,
+    ]
+}
+
+impl Cutouts {
+    fn new(gpu: &Gpu) -> Self {
+        let buffer = uniform_buffer(gpu, "software cutouts", size_of::<[[u32; 8]; SLOTS]>() as u64);
+        Self { buffer, slots: vec![[0; 8]; SLOTS], versions: [0; 2] }
+    }
+
+    fn update(&mut self, ctx: &FrameContext<'_>) {
+        let world = ctx.world;
+        if !self.versions.contains(&0) && self.versions == world.material_versions {
+            return;
+        }
+        self.versions = world.material_versions;
+        let mut end = 0;
+        for (i, &id) in world.instance_materials.iter().take(SLOTS).enumerate() {
+            let slot = world.materials.get(id as usize).map_or([0; 8], cutout_slot);
+            if self.slots[i] != slot {
+                self.slots[i] = slot;
+                end = i + 1;
+            }
+        }
+        if end != 0 {
+            ctx.gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots[..end]));
+        }
+    }
+}
+
 struct Variant {
     layouts: Vec<wgpu::BindGroupLayout>,
     pipeline: wgpu::ComputePipeline,
@@ -162,6 +218,7 @@ struct Variant {
     forget: Option<wgpu::ComputePipeline>,
     /// Each with the generation it was made for.
     geometry: Option<(u64, wgpu::BindGroup)>,
+    maps: Option<(u64, wgpu::BindGroup)>,
     views: Vec<Option<(u64, wgpu::BindGroup)>>,
     pixels: Option<(Pixels, wgpu::BindGroup)>,
 }
@@ -198,13 +255,14 @@ impl Variant {
             forget,
             layouts,
             geometry: None,
+            maps: None,
             views: vec![],
             pixels: None,
         }
     }
 
     /// Makes the bind groups again whose buffers were replaced, and lets go of those of closed views.
-    fn update(&mut self, ctx: &FrameContext<'_>, params: &Params) {
+    fn update(&mut self, ctx: &FrameContext<'_>, params: &Params, cutouts: &Cutouts) {
         let device = &ctx.gpu.device;
         let scene = &*ctx.scene;
         if self.geometry.as_ref().is_none_or(|(made_for, _)| *made_for != scene.generation()) {
@@ -229,6 +287,10 @@ impl Variant {
             });
             self.geometry = Some((scene.generation(), group));
         }
+        let maps = &scene.material_maps;
+        if self.maps.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
+            self.maps = Some((maps.generation(), maps.bind_group(ctx.gpu, &self.layouts[3])));
+        }
         self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
         let view = &mut self.views[ctx.view_index];
         if view.as_ref().is_none_or(|(made_for, _)| *made_for != ctx.targets.generation()) {
@@ -238,6 +300,7 @@ impl Variant {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: ctx.targets.uniform.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: params.binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: cutouts.buffer.as_entire_binding() },
                 ],
             });
             *view = Some((ctx.targets.generation(), group));
@@ -268,6 +331,7 @@ impl Variant {
 /// Holds the pixels, which [`Merge`](super::merge::Merge) reads.
 pub struct Software {
     pub(super) params: Params,
+    cutouts: Cutouts,
     /// Made when a view first asks for them.
     variants: [Option<Variant>; 3],
     generations: u64,
@@ -276,7 +340,7 @@ pub struct Software {
 
 impl Software {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { params: Params::new(gpu), variants: [None, None, None], generations: 0, card: Card::new(gpu) }
+        Self { params: Params::new(gpu), cutouts: Cutouts::new(gpu), variants: [None, None, None], generations: 0, card: Card::new(gpu) }
     }
 
     /// The pipelines, ahead of the first frame.
@@ -303,10 +367,13 @@ impl Software {
         }
         let Some(number) = number(ctx.software) else { return };
         let variant = self.variants[number].get_or_insert_with(|| Variant::new(ctx.gpu, number));
-        variant.update(ctx, &self.params);
+        if pass == Occlusion::First {
+            self.cutouts.update(ctx);
+        }
+        variant.update(ctx, &self.params, &self.cutouts);
         variant.make_room(ctx.gpu, number, ctx.targets.size, &mut self.generations);
-        let (Some((_, geometry)), Some((_, view)), Some((pixels, group))) =
-            (&variant.geometry, &variant.views[ctx.view_index], &mut variant.pixels)
+        let (Some((_, geometry)), Some((_, view)), Some((pixels, group)), Some((_, maps))) =
+            (&variant.geometry, &variant.views[ctx.view_index], &mut variant.pixels, &variant.maps)
         else {
             return;
         };
@@ -329,6 +396,7 @@ impl Software {
         compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
         compute.set_bind_group(1, geometry, &[]);
         compute.set_bind_group(2, &*group, &[]);
+        compute.set_bind_group(3, maps, &[]);
         if forget && let Some(pipeline) = &variant.forget {
             compute.set_pipeline(pipeline);
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);

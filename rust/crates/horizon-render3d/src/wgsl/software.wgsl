@@ -1,4 +1,4 @@
-// software.wgsl: the compute rasteriser for small clusters without holes (plan section 5.5). One workgroup draws one
+// software.wgsl: the compute rasteriser for small clusters (plan section 5.5). One workgroup draws one
 // cluster. Those of bricks are drawn by brick.wgsl. `plot` comes from one of software64.wgsl, software64_texture.wgsl and software32.wgsl.
 //
 // Pixels are kept from frame to frame and are not cleared. Each carries the epoch in which it was written, and
@@ -15,6 +15,26 @@ struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
 @group(1) @binding(5) var<storage, read> raster_list: array<u32>;
 @group(1) @binding(6) var<storage, read> counters: array<u32, 64>;
+
+// One record per slot, as cutout_slot in raster/software.rs. Only plant
+// clusters with all slots in this table may arrive here with holes.
+const TRIAL_CUTOUT_PX = 48.0;
+struct Cutout { scale: vec2<f32>, alpha: f32, cutoff: f32, map: u32, flags: u32, shader_class: u32, pad: u32 }
+@group(0) @binding(2) var<uniform> cutouts: array<Cutout, 2048>;
+var<workgroup> clips: array<vec4<f32>, 64>;
+var<workgroup> texcoords: array<vec2<f32>, 64>;
+
+/// Interpolate before snapping, as in the hardware pixel shader. A sample
+/// spans the same mip footprint even when no neighbour hits this triangle.
+fn leaf_covers(pixel: vec2<u32>, v: vec3<u32>, slot: u32) -> bool {
+    let m = cutouts[slot];
+    if m.cutoff <= 0.0 { return true; }
+    let l = barycentrics(clips[v.x], clips[v.y], clips[v.z], ndc_of(pixel), view.viewport.zw);
+    let uv = mat3x2<f32>(texcoords[v.x], texcoords[v.y], texcoords[v.z]);
+    let alpha = sample_map(COLOR_MAP, m.map, (uv * l.value) * m.scale, (uv * l.ddx) * m.scale,
+        (uv * l.ddy) * m.scale, vec4<f32>(1.0)).a;
+    return alpha * m.alpha >= m.cutoff;
+}
 
 var<workgroup> corners: array<vec4<f32>, 64>;     // snapped x, y in 1/256 px, y down; depth; `other_step`
 var<workgroup> edges: array<atomic<u32>, 128>;    // 64 by 64 bits: a triangle goes from this corner to that one
@@ -106,9 +126,16 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let item = visible_clusters[visible];
     if has_bricks(item.cluster) { draw_bricks(visible, item, local); return; }
     let data = cluster_data(item.cluster);
+    let flags = instances[item.instance].flags;
+    let both_sides = (headers[item.cluster].layout_bits & CLUSTER_MASKED) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
+    let cut = TRIAL_CUTOUT_PX > 0.0 && both_sides && (flags & INSTANCE_NO_HOLES) == 0u;
     atomicStore(&edges[local], 0u);
     if local < vertex_count(item.cluster) {
         let clip = clip_position(instances[item.instance].world, bent(item.cluster, data, local, item.instance, false));
+        if cut {
+            clips[local] = clip;
+            texcoords[local] = uv_of(item.cluster, data, local);
+        }
         let snapped = snap(clip);
         corners[local] = vec4<f32>(snapped.xy, divide(clip.zz, clip.w).x, snapped.z);
     }
@@ -116,8 +143,11 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
 
     let drawn = local < triangle_count(item.cluster);
     var v = vec3<u32>(0u);
+    var slot = 0u;
     if drawn {
-        v = triangle(item.cluster, data, local).vertices;
+        let t = triangle(item.cluster, data, local);
+        v = t.vertices;
+        slot = instances[item.instance].material_base + t.material_slot;
         add_edge(v.x, v.y); add_edge(v.y, v.z); add_edge(v.z, v.x);
     }
     workgroupBarrier();
@@ -125,12 +155,13 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     if !drawn { return; }
     let given = v;
     // Counter-clockwise faces have a negative area once y points down, so two corners trade places.
-    var turned = (instances[item.instance].flags & INSTANCE_MIRRORED) == 0u;
+    var turned = (flags & INSTANCE_MIRRORED) == 0u;
     if turned { v = v.xzy; }
     var area = edge(vec2<i32>(corners[v.x].xy), vec2<i32>(corners[v.y].xy), vec2<i32>(corners[v.z].xy));
-    // The masked clusters that come here show their backs too.
-    let both_sides = ((headers[item.cluster].layout_bits >> 8u) & 1u) != 0u ||
-        (instances[item.instance].flags & INSTANCE_FORCE_MASKED) != 0u;
+    // As in is_cut_out of raster.wgsl. Glass draws later, one-sided
+    // triangles in mixed clusters still hide their backs.
+    if cut && ((cutouts[slot].shader_class & 15u) == 4u ||
+        (area < 0 && (cutouts[slot].flags & MATERIAL_TWO_SIDED) == 0u)) { return; }
     if both_sides && area < 0 { area = -area; v = v.xzy; turned = !turned; }
     let pa = corners[v.x]; let pb = corners[v.y]; let pc = corners[v.z];
     let a = vec2<i32>(pa.xy); let b = vec2<i32>(pb.xy); let c = vec2<i32>(pc.xy);
@@ -182,7 +213,8 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
                 // A pixel in the margin is the neighbour's, and shows only if the neighbour missed it.
                 let owned = from_edge + owed;
                 if area == 0 || (owned.x | owned.y | owned.z) < 0 { depth *= MARGIN_DEPTH; }
-                plot(vec2<u32>(vec2<i32>(x, y)), bitcast<u32>(depth), payload);
+                let pixel = vec2<u32>(vec2<i32>(x, y));
+                if !cut || leaf_covers(pixel, v, slot) { plot(pixel, bitcast<u32>(depth), payload); }
             }
             inside += right;
         }

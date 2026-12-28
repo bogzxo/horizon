@@ -1082,6 +1082,13 @@ pub static GRASS_PIXELS: Switch = Switch::new(
     1.0,
     "TRIAL_GRASS_PIXELS",
 );
+pub static CUTOUT_PX: Switch = Switch::new(
+    "cutout_px",
+    "Largest masked plant cluster in pixels for the software alpha test. 0 keeps these clusters on hardware",
+    [0.0, 128.0, 1.0],
+    48.0,
+    "TRIAL_CUTOUT_PX",
+);
 pub static DISTANT_GRASS: Switch = Switch::new(
     "distant_grass",
     "Streamed meadows. 0 keeps blades and ground layers, 1 also draws distant tufts and shades the grass between them",
@@ -1146,7 +1153,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 153] = [
+pub static ALL: [&Switch; 154] = [
     &TREE_PX, &GROVE_PX, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
@@ -1156,6 +1163,7 @@ pub static ALL: [&Switch; 153] = [
     &WIND_MOTION,
     &LAYER_READS,
     &GRASS_PIXELS,
+    &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
@@ -1476,6 +1484,15 @@ mod tests {
             assert_eq!(value("canopy_light=0", true, true), 0.0);
             assert_eq!(value("canopy_light=1", true, false), 1.0);
         }
+    }
+
+    #[test]
+    fn cutouts_can_return_to_hardware_without_changing_the_other_bins() {
+        let index = ALL.iter().position(|s| s.name == CUTOUT_PX.name).unwrap();
+        let mut off = with_defaults("cutout_px=0", false, true, true).unwrap();
+        assert_eq!(off[index], 0.0);
+        off[index] = 48.0;
+        assert_eq!(off, with_defaults("", false, true, true).unwrap());
     }
 
     #[test]

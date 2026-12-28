@@ -434,6 +434,7 @@ fn meets_no_pixel(screen: ScreenBox) -> bool {
 /// How much larger than other clusters those of leaves without holes may be for the compute rasteriser, and the most
 /// its numbers allow, which is `software::MAX_CLUSTER_PX`.
 const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
+const TRIAL_CUTOUT_PX = 48.0;
 
 // Lists of cs_cluster_cull: the three bins by their numbers, then these. Triangles are only counted.
 const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u; const CUBES = 6u;
@@ -531,7 +532,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, comes: bool) -> u32 {
         // Leaves that show both sides and have no holes don't need a pixel shader. The hardware has one for all of the
         // masked bin, so for them the compute rasteriser pays up to a larger size.
         var most = view.sw_max_px;
-        if masked { most = select(0.0, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u); }
+        if masked {
+            // Slots are eight bits. Keep every possible slot inside the software table,
+            // even when only some of a mesh's materials have holes.
+            let tests_alpha = most > 0.0 && (flags & INSTANCE_LEAVES) != 0u
+                && (view.flags & VIEW_OF_PROBE) == 0u && instances[instance].material_base <= 2048u - 256u;
+            let cutout = select(0.0, TRIAL_CUTOUT_PX, tests_alpha);
+            most = select(cutout, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u);
+        }
         if most > 0.0 && max(size.x, size.y) <= most { bin = BIN_SOFTWARE; }
     }
     // Nothing else can draw the cells of a brick.
