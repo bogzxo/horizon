@@ -116,7 +116,29 @@ struct Hit {
     look: u32,                        // of a brick, the vertex whose normal, UV and colour the pixel shows
 }
 /// The corners of its triangle in the space of the mesh, bent by the wind or the bones of this frame or of the last one.
+const TRIAL_WIND_MOTION = 1u;
+
+// The raster moves the lattice as a whole. The four vertices have the
+// same wind word, independent of which side of a cell is visible.
+fn brick_steps(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<i32> {
+    let word = wind_word(cluster, data, vertex);
+    let sway = (headers[cluster].layout_bits >> SWAY_SHIFT) & 31u;
+    return sway_steps(word, instance, sway, gust_of(instance, before), before);
+}
+
+fn wind_brick(cluster: u32, instance: u32) -> bool {
+    return TRIAL_WIND_MOTION != 0u && has_bricks(cluster) && sways(cluster, instance)
+        && !is_posed(cluster, instance) && !canopy_surface(instance);
+}
+
 fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
+    if wind_brick(h.cluster, h.instance) {
+        let shift = brick_steps(h.cluster, h.data, h.vertices.x, h.instance, before);
+        let a = vec3<i32>(grid_place(h.cluster, h.data, h.vertices.x)) + shift;
+        let b = vec3<i32>(grid_place(h.cluster, h.data, h.vertices.y)) + shift;
+        let c = vec3<i32>(grid_place(h.cluster, h.data, h.vertices.z)) + shift;
+        return mat3x3<f32>(on_grid(h.data, vec3<f32>(a)), on_grid(h.data, vec3<f32>(b)), on_grid(h.data, vec3<f32>(c)));
+    }
     var gust = vec2<i32>(0);
     if sways(h.cluster, h.instance) { gust = gust_of(h.instance, before); }
     return mat3x3<f32>(bent_by(h.cluster, h.data, h.vertices.x, h.instance, gust, before),
