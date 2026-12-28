@@ -1,32 +1,36 @@
 scene 2d
 
-// The scene of the gameplay2d example. What each component means is decided by the example's Registry, anything it
-// has no factory for is reported when the scene is spawned. The map's own objects (crystals, braziers, slimes,
-// crates, the gate and the way out) are not listed here, the Tiled map says where those are.
+// The scene of the example gameplay2d. The `Registry` of the example defines what each component does. One that isn't
+// registered is reported when the scene is loaded. Crystals, braziers, slimes, crates, the gate and the exit are objects of
+// the Tiled map.
 entity Rules {
     DungeonRules rules {
-        // How many art pixels a screen pixel is, the camera shows the window divided by this
-        pixel: 3.0,
+        // Screen pixels per pixel of the images.
+        pixel: 3,
         max_health: 5,
         mercy: 1.1,
-        // How near a slime has to be to go for the blob, how far it kicks off and how often
-        slime_sight: 105.0,
-        slime_hop: 92.0,
+        // Distance at which a slime attacks the blob, speed of its hop and the pause between two hops.
+        slime_sight: 105,
+        slime_hop: 92,
         slime_rest: 0.85,
-        // The sparks he throws
-        spark_speed: 215.0,
+        // The sparks that the blob throws.
+        spark_speed: 215,
         spark_life: 1.3,
         spark_every: 0.26,
-        blast: 46.0,
-        blast_push: 150.0,
-        kindle: 24.0,
-        burst: 20.0,
+        blast: 46,
+        blast_push: 150,
+        kindle: 24,
+        burst: 20,
     },
 }
 
 entity Floor {
-    // One world for everything and nothing pulling on any of it, things lean on each other
-    DungeonFloor floor { gravity: (0, 0), bodies_push: true, step_hz: 120 },
+    // No gravity, and bodies push each other.
+    DungeonFloor floor {
+        gravity: (0, 0),
+        bodies_push: true,
+        step_hz: 120,
+    },
 }
 
 entity Blob {
@@ -34,27 +38,60 @@ entity Blob {
     position: (0, 0),
     origin: center,
 
-    // A body seen from above, the box of him that bumps into things is around his middle
-    Walker walker { size: (10, 8), top_down: true, max_speed: 76.0, acceleration: 520.0, deceleration: 600.0 },
+    // Seen from above, so the collider is around the middle of the body.
+    Walker walker {
+        size: (10, 8),
+        top_down: true,
+        max_speed: 76,
+        acceleration: 520,
+        deceleration: 600,
+    },
 
-    // The sprite stands on his feet, five pixels under the middle of the box, so it is lifted three
-    Picture look { image: "Assets/examples/sprites/blob.png", cell: (16, 16), offset: (0, 3), layer: 3 },
+    // The feet of the sprite are five pixels below the middle of the collider, so the sprite moves up by three.
+    Picture look {
+        image: "Assets/examples/sprites/blob.png",
+        cell: (16, 16),
+        offset: (0, 3),
+        layer: 3,
+    },
     PictureClips clips {
         image: "Assets/examples/sprites/blob.png",
         cell: (16, 16),
         clips: [
-            { name: "idle", column: 0, row: 0, frames: 4, frame_time: 0.18 },
-            { name: "hop", column: 0, row: 1, frames: 6, frame_time: 0.10 },
-            { name: "blink", column: 0, row: 2, frames: 8, frame_time: 0.12 },
+            {
+                name: "idle",
+                column: 0,
+                row: 0,
+                frames: 4,
+                frame_time: 0.18,
+            },
+            {
+                name: "hop",
+                column: 0,
+                row: 1,
+                frames: 6,
+                frame_time: 0.10,
+            },
+            {
+                name: "blink",
+                column: 0,
+                row: 2,
+                frames: 8,
+                frame_time: 0.12,
+            },
         ],
     },
 
-    // The lantern he carries. It throws shadows of the walls and the pillars and not of the sprites, it is in the
-    // middle of the one that carries it
+    // The lantern. Walls and pillars cast shadows, sprites don't, because it is in the middle of the blob.
     entity Lantern {
         position: (0, 3),
         Lamp lamp {
-            color: (1.0, 0.82, 0.55), range: 96.0, intensity: 0.9, size: 3.0, flicker: 0.06, sprite_shadow: 0.0,
+            color: (1, 0.82, 0.55),
+            range: 96,
+            intensity: 0.9,
+            size: 3,
+            flicker: 0.06,
+            sprite_shadow: 0,
         },
     },
 }

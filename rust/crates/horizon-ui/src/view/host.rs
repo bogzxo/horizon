@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
+use std::panic::Location;
 use std::rc::Rc;
 
 use glam::Vec2;
@@ -14,8 +15,11 @@ use super::parts::{Ground, Hosted, Kind, Part, Parts};
 use super::places::{Place, layer_at};
 use super::{Ask, Said, Spot, ViewModel};
 use crate::accessibility::AccessNode;
+use crate::costs;
 use crate::details::Details;
-use crate::lists::{LineList, Taken};
+use crate::controls::Slider;
+use crate::lists::{CardGrid, LineList, Taken};
+use crate::log_view::LogView;
 use crate::menus::{InnerMenu, MenuAnswer};
 use crate::notices::Pressed;
 use crate::theme::Theme;
@@ -45,7 +49,7 @@ pub struct View<M: ViewModel> {
     last_field: Option<Spot>,
     /// What was pressed and has the pointer until it is let go.
     pub(super) held: Option<Spot>,
-    menu: Option<InnerMenu<M::Pick>>,
+    pub(super) menu: Option<InnerMenu<M::Pick>>,
     /// The part that the menu is about.
     pub(super) menu_of: Option<&'static str>,
     /// The line that goes with the pointer.
@@ -53,7 +57,9 @@ pub struct View<M: ViewModel> {
     /// The button whose menu the model wants.
     wants_menu: Option<(&'static str, usize)>,
     /// The model may be another one than the parts show.
-    is_stale: bool,
+    pub(super) is_stale: bool,
+    /// Who borrowed it last, while it is counted who asks for frames.
+    stale_by: Option<&'static Location<'static>>,
     /// It had the keyboard when it was last asked to do something.
     pub(super) is_active: bool,
     /// How large it was at last.
@@ -81,8 +87,12 @@ impl<M: ViewModel> Deref for View<M> {
 }
 
 impl<M: ViewModel> DerefMut for View<M> {
+    #[track_caller]
     fn deref_mut(&mut self) -> &mut M {
         self.is_stale = true;
+        if costs::is_on() {
+            self.stale_by = Some(Location::caller());
+        }
         &mut self.model
     }
 }
@@ -108,6 +118,7 @@ impl<M: ViewModel> View<M> {
             carry: None,
             wants_menu: None,
             is_stale: true,
+            stale_by: None,
             is_active: false,
             size: Vec2::ZERO,
         };
@@ -138,6 +149,15 @@ impl<M: ViewModel> View<M> {
         let part = self.parts.iter().find(|part| part.name == name)?;
         part.hosted.iter().find_map(|hosted| match hosted {
             Hosted::List(list) => Some(&**list),
+            _ => None,
+        })
+    }
+
+    /// The cards of a part, for what the model doesn't know, such as where one is.
+    pub fn cards(&self, name: &str) -> Option<&CardGrid> {
+        let part = self.parts.iter().find(|part| part.name == name)?;
+        part.hosted.iter().find_map(|hosted| match hosted {
+            Hosted::Cards(cards) => Some(&**cards),
             _ => None,
         })
     }
@@ -300,21 +320,21 @@ impl<M: ViewModel> View<M> {
                     details.go_to(&id);
                 }
             }
-            Ask::Reveal(name) => {
-                if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
-                    list.reveal();
-                }
-            }
-            Ask::RevealAround(name) => {
-                if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
-                    list.reveal_around();
-                }
-            }
-            Ask::Top(name) => {
-                if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
-                    list.scroll_to_top();
-                }
-            }
+            Ask::Reveal(name) => match self.hosted_mut(Spot::List(name)) {
+                Some(Hosted::List(list)) => list.reveal(),
+                Some(Hosted::Cards(cards)) => cards.reveal(),
+                _ => {}
+            },
+            Ask::RevealAround(name) => match self.hosted_mut(Spot::List(name)) {
+                Some(Hosted::List(list)) => list.reveal_around(),
+                Some(Hosted::Cards(cards)) => cards.reveal(),
+                _ => {}
+            },
+            Ask::Top(name) => match self.hosted_mut(Spot::List(name)) {
+                Some(Hosted::List(list)) => list.scroll_to_top(),
+                Some(Hosted::Cards(cards)) => cards.scroll_to_top(),
+                _ => {}
+            },
             Ask::Scroll(name, lines) => {
                 if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
                     list.scroll_lines(lines);
@@ -361,7 +381,11 @@ impl<M: ViewModel> View<M> {
     /// Where the menu of a line opens, if the line can be seen.
     fn below_line(&self, bounds: Rect, name: &'static str, at: usize) -> Option<Vec2> {
         let area = self.place_of(bounds, Spot::List(name))?;
-        let line = self.list(name)?.place(area, at);
+        let line = match self.hosted(Spot::List(name))? {
+            Hosted::Cards(cards) => cards.place(area, at)?,
+            Hosted::List(list) => list.place(area, at),
+            _ => return None,
+        };
         let corner = Vec2::new(line.x + line.width * 0.3, line.bottom());
         area.contains(line.center()).then_some(corner)
     }
@@ -399,7 +423,7 @@ impl<M: ViewModel> View<M> {
         })
     }
 
-    fn hosted(&self, spot: Spot) -> Option<&Hosted> {
+    pub(super) fn hosted(&self, spot: Spot) -> Option<&Hosted> {
         self.parts.iter().find_map(|part| {
             part.hosted
                 .iter()
@@ -412,6 +436,7 @@ impl<M: ViewModel> View<M> {
         let all = self.parts.iter().flat_map(|part| {
             let can = part.hosted.iter().filter(|hosted| match hosted {
                 Hosted::List(list) => list.count() > 0,
+                Hosted::Cards(cards) => cards.count() > 0,
                 hosted => hosted.widget().focusable(),
             });
             can.map(|hosted| hosted.spot(part.name))
@@ -544,7 +569,12 @@ impl<M: ViewModel> View<M> {
                 };
                 let (before, was_writing) = match hosted {
                     Hosted::List(list) => (list.chosen(), list.is_editing()),
+                    Hosted::Cards(cards) => (cards.chosen(), false),
                     _ => (None, false),
+                };
+                let was_on = match hosted {
+                    Hosted::Cards(cards) => cards.pointed(area),
+                    _ => None,
                 };
                 each(hosted.widget_mut(), &mut child);
                 let actions = child.take_actions();
@@ -560,6 +590,15 @@ impl<M: ViewModel> View<M> {
                     && !is_more(list)
                 {
                     heard.push((part.name, Said::Chose(list.chosen())));
+                }
+                if let Hosted::Cards(cards) = hosted {
+                    if cards.chosen() != before {
+                        heard.push((part.name, Said::Chose(cards.chosen())));
+                    }
+                    let is_on = cards.pointed(area);
+                    if is_on != was_on {
+                        heard.push((part.name, Said::Pointed(is_on)));
+                    }
                 }
                 if let Hosted::Details(details) = hosted {
                     let wants = details.take_events().into_iter();
@@ -752,7 +791,11 @@ impl<M: ViewModel> View<M> {
             Key::Menu | Key::F10 => {
                 // The menu of a line opens at the line.
                 let Spot::List(name) = spot else { return false };
-                let chosen = self.list(name).and_then(LineList::chosen);
+                let chosen = match self.hosted(spot) {
+                    Some(Hosted::List(list)) => list.chosen(),
+                    Some(Hosted::Cards(cards)) => cards.chosen(),
+                    _ => None,
+                };
                 let line = chosen.and_then(|at| Some((at, self.below_line(ctx.bounds, name, at)?)));
                 let Some((at, corner)) = line.filter(|_| key == Key::Menu || mods.shift) else {
                     return false;
@@ -825,6 +868,7 @@ impl<M: ViewModel> View<M> {
         let hosted = under.and_then(|(spot, area)| Some((spot, area, self.hosted(spot)?)));
         let at = match hosted {
             Some((_, area, Hosted::List(list))) => list.owner_at(area, point),
+            Some((_, area, Hosted::Cards(cards))) => cards.card_at(area, point),
             Some((_, area, Hosted::Bar(bar))) => bar.tool_at(area, &Font::ui(), point),
             // The model may have a menu for a widget of its own, such as for what it shows instead of a list.
             Some((Spot::Own(name), _, _)) if !self.model.menu(name, None).is_empty() => None,
@@ -857,6 +901,14 @@ impl<M: ViewModel> View<M> {
                 && !list.line(line).is_selected
             {
                 list.mark(at);
+                self.hear(ctx, name, Said::Chose(at));
+                self.settle();
+            }
+            if let Some(Hosted::Cards(cards)) = self.hosted_mut(spot)
+                && at.is_some()
+                && cards.chosen() != at
+            {
+                cards.choose(at);
                 self.hear(ctx, name, Said::Chose(at));
                 self.settle();
             }
@@ -964,7 +1016,18 @@ fn said(hosted: &Hosted, action: Action) -> Option<Said> {
             }
             _ => return None,
         },
-        (Hosted::Own(_), action) => Said::Own(action),
+        (Hosted::Cards(cards), Action::Submitted(_)) => Said::Took(cards.chosen()?, cards.taken()),
+        (Hosted::Cards(_), Action::Command(at)) => Said::Tool(at as usize, 0),
+        (Hosted::Own(own), action) => {
+            let own: &dyn std::any::Any = &**own;
+            if let (Some(slider), Action::Changed) = (own.downcast_ref::<Slider>(), &action) {
+                return Some(Said::Slid(slider.value));
+            }
+            if let (Some(log), Action::Selected(_)) = (own.downcast_ref::<LogView>(), &action) {
+                return Some(Said::Leads(log.link()?.clone()));
+            }
+            Said::Own(action)
+        }
         _ => return None,
     })
 }
@@ -1092,6 +1155,11 @@ impl<M: ViewModel> Widget for View<M> {
             return self.message_at(bounds, point);
         };
         let hosted = self.hosted(spot)?;
+        if let Spot::Own(name) = spot
+            && let Some(Kind::Slider(tip)) = self.parts.iter().find(|part| part.name == name).map(|part| &part.kind)
+        {
+            return Some(tip.clone()).filter(|tip| !tip.is_empty());
+        }
         let Hosted::List(list) = hosted else {
             return hosted.widget().tooltip_at(area, point);
         };
@@ -1152,7 +1220,11 @@ impl<M: ViewModel> Widget for View<M> {
             self.is_stale |= self.model.sized(self.size);
         }
         self.is_stale |= self.model.passed(ctx, dt);
+        let stale_by = self.stale_by.take();
         if self.settle() {
+            if let Some(place) = stale_by {
+                costs::asked_at(place, 0.0);
+            }
             ctx.redraw();
         }
         self.run(ctx, |_, _| true, |widget, child| widget.tick(child, dt));
@@ -1255,7 +1327,7 @@ impl<M: ViewModel> View<M> {
         let lists = self
             .parts
             .iter()
-            .filter(|part| matches!(part.kind, Kind::List));
+            .filter(|part| matches!(part.kind, Kind::List | Kind::Cards));
         let mut lists = lists.map(|part| Spot::List(part.name));
         let (Some(list), None) = (lists.next(), lists.next()) else {
             return;

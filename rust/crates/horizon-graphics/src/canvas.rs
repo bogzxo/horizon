@@ -216,6 +216,34 @@ fn fade(color: &mut [f32; 4], blend: BlendMode, opacity: f32) {
 
 #[cfg(test)]
 #[test]
+fn a_canvas_draws_the_same_until_something_in_it_is_another() {
+    let image = Image::solid(Color::WHITE);
+    let paint = |left: f32, tint: Color| {
+        let mut canvas = Canvas::new();
+        canvas.fill_rect(Rect::new(left, 0., 10., 10.), Color::BLACK);
+        canvas.clipped(Rect::new(0., 0., 50., 50.), |c| c.image(&image, Rect::new(1., 2., 3., 4.), tint));
+        canvas.circle(Vec2::splat(20.), 5., Color::WHITE);
+        canvas
+    };
+    let first = paint(1., Color::WHITE);
+    assert!(first.draws_the_same(&paint(1., Color::WHITE)));
+    assert!(!first.draws_the_same(&paint(1.25, Color::WHITE)));
+    assert!(!first.draws_the_same(&paint(1., Color::WHITE.with_alpha(0.5))));
+    let mut more = paint(1., Color::WHITE);
+    more.fill_rect(Rect::new(0., 0., 1., 1.), Color::WHITE);
+    assert!(!first.draws_the_same(&more));
+
+    let before = first.images_revision();
+    assert_eq!(before, paint(1., Color::WHITE).images_revision());
+    image.update(0, 0, 1, 1, &[10, 20, 30, 255]).unwrap();
+    assert_ne!(before, first.images_revision());
+
+    let mut layer = Canvas::new();
+    layer.gpu_layer(GpuLayer(1), Rect::new(0., 0., 9., 9.));
+    assert!(!layer.draws_the_same(&layer.clone()), "nobody knows what is on it");
+}
+#[cfg(test)]
+#[test]
 fn held_canvas_keeps_the_same_live_image_after_source_clear() {
     let image = Image::solid(Color::WHITE);
     let weak = std::sync::Arc::downgrade(&image.0);
@@ -541,6 +569,62 @@ impl Canvas {
         }
         Some(parts)
     }
+    /// Whether `other` comes out pixel for pixel like this one, as long as no image of theirs was updated in between, which
+    /// [`images_revision`](Self::images_revision) tells. Two that show a [`gpu_layer`](Self::gpu_layer) are never the same,
+    /// nobody here knows what is on it. It compares the memory of both and allocates nothing.
+    #[must_use]
+    pub fn draws_the_same(&self, other: &Canvas) -> bool {
+        let same_image = |a: &Option<Image>, b: &Option<Image>| a.as_ref().map(Image::key) == b.as_ref().map(Image::key);
+        let same_batch = |(a, b): (&Batch, &Batch)| {
+            let drawn = match (&a.draw, &b.draw) {
+                (Draw::Quads(a), Draw::Quads(b)) | (Draw::Mesh(a), Draw::Mesh(b)) => a == b,
+                _ => false,
+            };
+            drawn
+                && a.layer.is_none()
+                && b.layer.is_none()
+                && (a.fade, a.clip, a.blend, a.mask, a.depth, a.pop) == (b.fade, b.clip, b.blend, b.mask, b.depth, b.pop)
+                && a.factors == b.factors
+                && same_image(&a.image, &b.image)
+                && same_image(&a.surface, &b.surface)
+        };
+        self.quads.len() == other.quads.len()
+            && self.batches.len() == other.batches.len()
+            && self.mesh_vertices.len() == other.mesh_vertices.len()
+            && self.fades.len() == other.fades.len()
+            && self.mask_count == other.mask_count
+            && self.glass == other.glass
+            && self.batches.iter().zip(&other.batches).all(same_batch)
+            && self
+                .fades
+                .iter()
+                .zip(&other.fades)
+                .all(|(a, b)| (a.parent, a.row, a.lengths) == (b.parent, b.row, b.lengths))
+            && bytemuck::cast_slice::<_, u8>(&self.quads) == bytemuck::cast_slice::<_, u8>(&other.quads)
+            && bytemuck::cast_slice::<_, u8>(&self.mesh_vertices) == bytemuck::cast_slice::<_, u8>(&other.mesh_vertices)
+            && match (&self.geometry, &other.geometry) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.draws_the_same(b),
+                _ => false,
+            }
+    }
+
+    /// A number that is another once one of the images in here was updated in place.
+    #[must_use]
+    pub fn images_revision(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        let mut previous = None;
+        for batch in &self.batches {
+            for image in batch.image.iter().chain(&batch.surface) {
+                // Neighbours mostly share one, such as the page with the letters.
+                if previous.replace(image.key()) != Some(image.key()) {
+                    image.revision().hash(&mut hash);
+                }
+            }
+        }
+        hash.finish()
+    }
+
     pub fn batch_count(&self) -> usize {
         self.batches.len()
     }

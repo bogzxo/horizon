@@ -295,6 +295,12 @@ impl<T: Clone> InnerMenu<T> {
         self.menu.overlay_bounds(Rect::ZERO, viewport)
     }
 
+    /// The menu as data, for what the widget says of itself. `bounds` is the widget.
+    #[must_use]
+    pub fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        self.menu.access_node(bounds)
+    }
+
     pub fn paint(&self, ctx: &mut Paint<'_>) {
         self.menu.paint_overlay(ctx);
     }

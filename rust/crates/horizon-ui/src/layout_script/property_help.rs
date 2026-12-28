@@ -142,7 +142,7 @@ const HELP: &[(&str, &str)] = &[
     ("text", "text, text(\"what\", at, scale, color)"),
     (
         "text_scale",
-        "how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin",
+        "how big its text is written, 0 for the skin's size, otherwise a multiple of the size the skin gives its font",
     ),
     (
         "style",

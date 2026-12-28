@@ -23,6 +23,7 @@ pub use self::shape::tenths;
 use crate::Ui;
 use crate::controls::{Tool, Toolbar};
 use crate::look::{Icon, space};
+use crate::overlay::FlatSight;
 
 /// How wide the rulers are.
 const RULER: f32 = 22.0;
@@ -183,25 +184,6 @@ impl BoardLink {
     }
 }
 
-/// Where the board is on the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Sight {
-    /// Its upper left corner.
-    origin: Vec2,
-    /// How many pixels a unit is.
-    zoom: f32,
-}
-
-impl Sight {
-    fn on_screen(self, area: Rect) -> Rect {
-        Rect::from_min_size(self.origin + area.min() * self.zoom, area.size() * self.zoom)
-    }
-
-    fn on_board(self, point: Vec2) -> Vec2 {
-        (point - self.origin) / self.zoom
-    }
-}
-
 /// The canvas. A press chooses, a drag moves what is chosen or pulls at its edges, and one that begins on nothing chooses all
 /// it goes over. The wheel moves the board, with Ctrl it changes how large it is.
 ///
@@ -261,7 +243,12 @@ impl Board {
             self.drag = None;
         }
         if let Some(zoom) = self.link.0.zoom.take() {
-            self.zoom_to(self.bounds.get(), zoom);
+            // Before the first frame nobody knows how large it stands there, so what needs that waits for the next page.
+            if self.bounds.get().is_empty() && matches!(zoom, Zoom::By(_) | Zoom::Whole) {
+                self.link.0.zoom.set(Some(zoom));
+            } else {
+                self.zoom_to(self.bounds.get(), zoom);
+            }
         }
         self.tell_look();
     }
@@ -314,7 +301,7 @@ impl Board {
         Rect::from_min_size(bounds.min() + Vec2::splat(RULER), size)
     }
 
-    fn exact_sight(&self, bounds: Rect) -> Sight {
+    fn exact_sight(&self, bounds: Rect) -> FlatSight {
         let room = Self::room(bounds);
         let size = self.page.size.max(Vec2::ONE);
         let zoom = self.zoom.unwrap_or_else(|| {
@@ -322,13 +309,13 @@ impl Board {
             fits.min_element().clamp(ZOOM[0], FITS)
         });
         let origin = room.center() - size * zoom * 0.5 + self.pan;
-        Sight { origin, zoom }
+        FlatSight { origin, zoom, is_up: false }
     }
 
     /// Where it is drawn: on whole pixels, so that its edge is one line and not two weak ones.
-    fn sight(&self, bounds: Rect) -> Sight {
+    fn sight(&self, bounds: Rect) -> FlatSight {
         let sight = self.exact_sight(bounds);
-        Sight { origin: sight.origin.round(), ..sight }
+        FlatSight { origin: sight.origin.round(), ..sight }
     }
 
     /// Draws it larger by a factor while what is at `point` stays there.
@@ -336,7 +323,7 @@ impl Board {
         let before = self.exact_sight(bounds);
         let zoom = (before.zoom * by).clamp(ZOOM[0], ZOOM[1]);
         self.zoom = Some(zoom);
-        let stays = point - before.on_board(point) * zoom;
+        let stays = point - before.place(point) * zoom;
         self.pan += stays - self.exact_sight(bounds).origin;
     }
 

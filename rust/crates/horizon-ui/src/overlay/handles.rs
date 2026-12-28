@@ -101,6 +101,14 @@ pub struct Handle<Id> {
     pub cursor: Cursor,
 }
 
+impl<Id> Handle<Id> {
+    /// The rectangle around it in the window.
+    #[must_use]
+    pub fn bounds(&self) -> Rect {
+        self.form.bounds()
+    }
+}
+
 /// The handles that are there at the moment, those on top last.
 ///
 /// A program makes them anew from what is chosen and from where it looks, which costs little, since there are a few of them.
@@ -188,7 +196,7 @@ impl<Id: Copy + PartialEq> Handles<Id> {
     /// What a screen reader says of them, and where they are.
     #[must_use]
     pub fn access(&self) -> Vec<AccessNode> {
-        let node = |handle: &Handle<Id>| AccessNode::new(Role::Slider, handle.name.as_ref(), handle.form.bounds());
+        let node = |handle: &Handle<Id>| AccessNode::new(Role::Slider, handle.name.as_ref(), handle.bounds());
         self.list.iter().map(node).collect()
     }
 }

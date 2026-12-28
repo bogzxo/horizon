@@ -164,6 +164,8 @@ const TITLE_LINE: f32 = 20.0;
 const HELP_LINE: f32 = 18.0;
 /// The least width of a card with a color and its name.
 const COLOR_CARD: f32 = 112.0;
+/// So many of them stand beside each other at the most.
+const COLOR_COLUMNS: usize = 6;
 /// So many short choices stand beside each other in place of a list that opens, and so many letters are short.
 const BESIDE: [usize; 2] = [2, 3];
 const SHORT: usize = 13;
@@ -992,6 +994,11 @@ impl SettingsPage {
             }
     }
 
+    /// Whether it stands on the page without a search for it.
+    fn is_there(&self, setting: &UiSetting) -> bool {
+        !(setting.goes_away && self.parent_off(setting))
+    }
+
     // ----- what the search leaves ------------------------------------------------------------------------------
 
     pub fn search_text(&self) -> &str {
@@ -1312,6 +1319,9 @@ impl SettingsPage {
                 .as_ref()
                 .is_some_and(|hidden| hidden(&setting.key))
             {
+                continue;
+            }
+            if !searching && !self.is_there(setting) {
                 continue;
             }
             let modified = self.modified.contains(&setting.key);
@@ -2528,8 +2538,10 @@ impl SettingsPage {
     pub(super) fn card_grid(&self, setting: &UiSetting, width: f32) -> (usize, f32) {
         let want = if setting.choice_card_columns > 0 {
             setting.choice_card_columns
-        } else {
+        } else if setting.choice_colors.is_empty() {
             3
+        } else {
+            COLOR_COLUMNS
         };
         let gap = self.card_gap(setting);
         let least = if setting.choice_colors.is_empty() { 150.0 } else { COLOR_CARD } * self.zoom;
@@ -2695,7 +2707,7 @@ impl SettingsPage {
 
     /// What the heading of a section says of its settings, `None` for a section that is only a panel of the program.
     pub(super) fn section_says(&self, group: &str) -> Option<String> {
-        let own = || self.settings.iter().filter(|setting| setting.group == group);
+        let own = || self.settings.iter().filter(|setting| setting.group == group && self.is_there(setting));
         let total = own().filter(|setting| !setting.buttons_only).count();
         let changed = own().filter(|setting| self.modified.contains(&setting.key)).count();
         (total > 0).then(|| resolved(&self.texts.section(changed, total)).into_owned())

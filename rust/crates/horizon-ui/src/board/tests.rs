@@ -1,5 +1,6 @@
 use glam::Vec2;
 use horizon_core::Rect;
+use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton, Scroll};
 
 use super::draw::step_of;
@@ -54,6 +55,7 @@ impl Shown {
         ui.style_mut(id).expect("a style").fill = horizon_layout::Fill::Both;
         let mut shown = Self { ui, id, link, input: InputState::default(), time: 0.0 };
         shown.frame();
+        shown.ui.draw(&mut Canvas::new(), 1.0);
         shown.ui.set_keyboard_focus(Some(id));
         shown.frame();
         shown
@@ -86,7 +88,7 @@ impl Shown {
     /// A point of the board on the screen.
     fn at(&self, x: f32, y: f32) -> Vec2 {
         let sight = self.ui.get::<Board>(self.id).expect("the board").sight(BOUNDS);
-        sight.origin + Vec2::new(x, y) * sight.zoom
+        sight.point(Vec2::new(x, y))
     }
 
     fn button(&mut self, button: MouseButton, down: bool, x: f32, y: f32) -> Vec<BoardEvent> {
@@ -331,7 +333,7 @@ fn control_and_the_wheel_change_the_size_around_the_pointer() {
     shown.frame();
     let sight = shown.board().sight(BOUNDS);
     assert!(sight.zoom > 1.0);
-    assert!(sight.on_board(at).distance(Vec2::new(310.0, 30.0)) < 1.0, "it stays under the pointer");
+    assert!(sight.place(at).distance(Vec2::new(310.0, 30.0)) < 1.0, "it stays under the pointer");
     shown.holds(NONE);
     shown.push(InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, 1.0))));
     shown.frame();
@@ -357,6 +359,18 @@ fn a_program_and_the_buttons_change_the_size_too() {
         assert_eq!(shown.frame(), NOTHING, "a press on them is none on the board");
     }
     assert_eq!(shown.board().sight(BOUNDS).zoom, 1.0 / STEP);
+}
+
+#[test]
+fn a_zoom_that_comes_before_the_first_frame_waits_for_it() {
+    let link = BoardLink::default();
+    let mut board = Board::new(link.clone());
+    link.zoom_in();
+    board.show(page());
+    assert_eq!(link.look().zoom, None);
+    board.bounds.set(BOUNDS);
+    board.show(page());
+    assert_eq!(link.look().zoom, Some(STEP));
 }
 
 #[test]

@@ -798,6 +798,8 @@ pub struct GameplayHost {
     last: Option<scenes::Last>,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
+    /// Whether scripts have become live since the last writeback, at the end of a tick.
+    has_spawned: bool,
     /// How long scripts ran since somebody asked.
     script_time: Duration,
     /// Entities the scene had before the first tick, with their names from the root.
@@ -1607,6 +1609,7 @@ impl GameplayHost {
             has_ended: false,
             last: None,
             wrote_in: Lifecycle::Ready,
+            has_spawned: false,
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
             is_3d,
@@ -2072,6 +2075,12 @@ impl GameplayHost {
     }
 
     fn end_fixed(&mut self, world: &mut World) -> Result<(), Halt> {
+        if std::mem::take(&mut self.has_spawned) {
+            // What `on ready` of the new ones wrote and asked for. Physics makes their bodies in the step that comes now, and the views
+            // show what became of those in the next tick, so it would be lost.
+            self.writeback(world)?;
+            self.carry_out(world)?;
+        }
         self.drive_bodies(world);
         let drawn = self.hand_drawings(world);
         self.trap(drawn, "debug", None)?;
@@ -4502,6 +4511,7 @@ impl GameplayHost {
         self.carry_out(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
+        self.has_spawned = true;
         self.with_physics(world, Self::bind_new)
     }
 

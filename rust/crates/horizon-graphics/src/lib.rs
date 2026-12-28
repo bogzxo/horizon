@@ -50,7 +50,7 @@ pub use devicons::{DEVICONS, devicon_char};
 mod device;
 mod font;
 pub use font::{
-    Affinity, AtlasStats, Caret, ClusterMetrics, Font, FontFeatures, GlyphCoverage, GlyphStyle,
+    Affinity, AtlasStats, Caret, ClusterMetrics, Font, FontFeatures, GlyphCoverage, GlyphStyle, TextWork,
     Hit, LineMetrics, PositionedGlyph, TextAlign, TextBuilder, TextDirection, TextLayout,
     TextOptions, TextSmoothing, TextWrap,
 };

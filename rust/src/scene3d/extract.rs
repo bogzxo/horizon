@@ -529,6 +529,11 @@ impl Extractor3D {
         self.link.pages()
     }
 
+    /// How much of the light that a loading screen waits for is there, from 0 to 1.
+    pub(crate) fn lit(&self) -> f32 {
+        self.link.lit()
+    }
+
     /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
     /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
     pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {

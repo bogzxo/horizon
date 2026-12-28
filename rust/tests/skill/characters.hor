@@ -1,0 +1,47 @@
+namespace Coins;
+
+@scene(scenes.Main)
+test "the hero walks where the camera looks" {
+    scene.Hero.hero.yaw = 90;
+    await 5fr;
+    input.press(move_y);
+    await 1s;
+    assert scene.Hero.position.x < -3;
+    assert abs(scene.Hero.position.z) < 0.2;
+}
+
+@scene(scenes.Main)
+test "a jump takes the hero up and down again" {
+    await 10fr;
+    input.press(jump);
+    await 2fr;
+    input.release(jump);
+    await 15fr;
+    assert scene.Hero.position.y > 0.8;
+    await 1s;
+    assert scene.Hero.position.y < 0.1;
+}
+
+@scene(scenes.Hall)
+test "the guard walks its route" {
+    await 3s;
+    assert scene.Guard.position.z > 4;
+}
+
+@scene(scenes.Hall)
+test "the guard hunts a player that it sees" {
+    spawn(prefabs.hero, at: vec3(6, 0.05, 0));
+    await 3s;
+    assert scene.Guard.guard.mood == Mood.hunting;
+    assert scene.Guard.position.x > 3;
+}
+
+@scene(scenes.Hall)
+test "the guard falls and gets up" {
+    await 1s;
+    scene.Guard.guard.strike(vec3(0, 0, 100));
+    await 1s;
+    assert scene.Guard.guard.mood == Mood.down;
+    await 6s;
+    assert scene.Guard.guard.mood == Mood.calm;
+}

@@ -1,0 +1,7 @@
+Where the mark of Horizon comes from
+
+The mark:
+- drawn for Horizon and made by mark.py, every size and every format. To exchange it, change the script or put other files under the
+  same names.
+- The mark of Horizon isn't covered by the MIT license. It may be used to refer to Horizon, but not as the mark of another product.
+  Games made with Horizon may show it on their loading screen or replace it.

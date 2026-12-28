@@ -2,8 +2,10 @@
 //!
 //! All of it is in the units of the board, with y going down.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use horizon_core::Rect;
+
+use crate::overlay::{Line, Meeting, Snap, Span, stepped};
 
 /// How near an edge the pointer has hold of it, in pixels of the screen: inside of the part and outside.
 const INSIDE: f32 = 7.0;
@@ -135,14 +137,14 @@ pub(super) fn on_tenths(area: Rect) -> Rect {
 
 /// How far a part goes when its step has to be a whole number of `grid`. `free` says which axes a line has hold of already.
 pub(super) fn step_on_grid(by: Vec2, grid: f32, is_held: [bool; 2]) -> Vec2 {
-    let on = |value: f32, is_held: bool| if is_held { value } else { (value / grid).round() * grid };
+    let on = |value: f32, is_held: bool| if is_held { value } else { stepped(value, Some(grid)) };
     Vec2::new(on(by.x, is_held[0]), on(by.y, is_held[1]))
 }
 
 /// The size on the grid, while the edges that aren't pulled stay.
 pub(super) fn size_on_grid(start: Rect, now: Rect, grip: Grip, grid: f32, from_middle: bool, is_held: [bool; 2]) -> Rect {
     let on = |value: f32, is_pulled: bool| {
-        if is_pulled { (value / grid).round().max(1.0) * grid } else { value }
+        if is_pulled { stepped(value, Some(grid)).max(grid) } else { value }
     };
     let size = Vec2::new(
         on(now.width, grip.is_wide() && !is_held[0]),
@@ -165,50 +167,31 @@ pub(super) struct Guide {
     pub span: [f32; 2],
 }
 
-/// The lines of a rectangle along an axis: its edges and its middle.
-fn lines(area: Rect, axis: usize) -> [f32; 3] {
-    let (at, long) = if axis == 0 { (area.x, area.width) } else { (area.y, area.height) };
-    [at, at + long * 0.5, at + long]
+/// A part as [`Snap`] knows it, which counts along three axes.
+fn span(area: Rect) -> Span {
+    (area.min().extend(0.0), area.max().extend(0.0))
 }
 
 /// Moves `now` to the nearest lines of what is beside it and of what it is in, where they are within `near`.
 ///
 /// A part that is moved keeps to them with its edges and its middle, one that is sized with the edges that are pulled.
 pub(super) fn to_lines(now: Rect, grip: Grip, around: Option<Rect>, beside: &[Rect], near: f32) -> (Rect, Vec<Guide>, [bool; 2]) {
+    let beside = beside.iter().filter(|area| !area.is_empty()).map(|area| span(*area));
+    let mut snap = Snap::new(span(now), beside.collect()).mixed();
+    if let Some(around) = around {
+        snap = snap.inside(span(around));
+    }
     let mut to = now;
-    let mut guides = Vec::new();
-    let mut is_held = [false; 2];
-    let others = around.into_iter().map(|area| (area, true));
-    let others = others.chain(beside.iter().filter(|area| !area.is_empty()).map(|area| (*area, false)));
-    let others: Vec<_> = others.collect();
-    for axis in 0..2 {
+    let met: [Option<Meeting>; 2] = std::array::from_fn(|axis| {
         let (first, last) = if axis == 0 { (grip.left, grip.right) } else { (grip.top, grip.bottom) };
-        let mine: &[usize] = match (grip.is_whole(), first, last) {
-            (true, ..) => &[0, 1, 2],
-            (_, true, _) => &[0],
-            (_, _, true) => &[2],
-            _ => continue,
+        let mine: &[Line] = match (grip.is_whole(), first, last) {
+            (true, ..) => &[Line::Low, Line::Middle, Line::High],
+            (_, true, _) => &[Line::Low],
+            (_, _, true) => &[Line::High],
+            _ => return None,
         };
-        let own = lines(now, axis);
-        let mut best: Option<(f32, f32, Rect)> = None;
-        for (other, is_around) in &others {
-            for (which, line) in lines(*other, axis).into_iter().enumerate() {
-                // An edge that is pulled across the middle of all that is around it isn't meant for it.
-                if *is_around && which == 1 && !grip.is_whole() {
-                    continue;
-                }
-                for &mine in mine {
-                    let by = line - own[mine];
-                    if by.abs() <= near && best.is_none_or(|(best, ..)| by.abs() < best.abs()) {
-                        best = Some((by, line, *other));
-                    }
-                }
-            }
-        }
-        let Some((by, at, other)) = best else {
-            continue;
-        };
-        is_held[axis] = true;
+        let meeting = snap.meet(axis, mine, Vec3::ZERO, near)?;
+        let by = meeting.by;
         match (axis, grip.is_whole(), first) {
             (0, true, _) => to.x += by,
             (0, _, true) => (to.x, to.width) = (to.x + by, (to.width - by).max(LEAST)),
@@ -217,14 +200,15 @@ pub(super) fn to_lines(now: Rect, grip: Grip, around: Option<Rect>, beside: &[Re
             (_, _, true) => (to.y, to.height) = (to.y + by, (to.height - by).max(LEAST)),
             _ => to.height = (to.height + by).max(LEAST),
         }
-        let [mine, theirs] = [to, other].map(|area| lines(area, 1 - axis));
-        guides.push(Guide {
-            axis,
-            at,
-            span: [mine[0].min(theirs[0]), mine[2].max(theirs[2])],
-        });
-    }
-    (to, guides, is_held)
+        Some(meeting)
+    });
+    let (low, high) = span(to);
+    let guides = met.iter().enumerate().filter_map(|(axis, meeting)| {
+        let (meeting, along) = ((*meeting)?, 1 - axis);
+        let (first, last) = snap.other(meeting.other)?;
+        Some(Guide { axis, at: meeting.at, span: [low[along].min(first[along]), high[along].max(last[along])] })
+    });
+    (to, guides.collect(), met.map(|meeting| meeting.is_some()))
 }
 
 /// The room between a part and what is next to it.

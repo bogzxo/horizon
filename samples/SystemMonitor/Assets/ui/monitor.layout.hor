@@ -1,4 +1,4 @@
-// Pulse System Monitor layout — open directly in Hex's visual layout designer.
+// The window of Pulse System Monitor.
 layout
 group page {
     fill: both,
@@ -17,7 +17,7 @@ group page {
         padding: (14, 44, 14, 34),
         spacing: 12,
         stretch,
-        // Top control strip
+        // Toolbar
         panel toolbar_card {
             padding: (12, 8),
             radius: 6,
@@ -38,7 +38,7 @@ group page {
                 button gc_btn { label: "GC Collect", icon: "trash" },
             },
         },
-        // Main horizontal split: Subsystem Tree + Live Telemetry
+        // The tree of subsystems, and their live values
         stack main_row {
             direction: horizontal,
             spacing: 12,
@@ -59,7 +59,7 @@ group page {
                 spacing: 12,
                 stretch,
                 fill: both,
-                // 3 Live Telemetry KPI cards
+                // Three live values
                 stack metrics_row {
                     direction: horizontal,
                     spacing: 12,
@@ -71,7 +71,7 @@ group page {
                             spacing: 6,
                             stretch,
                             label heap_lbl { text: "Managed GC Heap", dim, text_scale: 0.13 },
-                            readout heap_val { },
+                            readout heap_val {},
                         },
                     },
                     panel ws_card {
@@ -82,7 +82,7 @@ group page {
                             spacing: 6,
                             stretch,
                             label ws_lbl { text: "Process Working Set", dim, text_scale: 0.13 },
-                            readout ws_val { },
+                            readout ws_val {},
                         },
                     },
                     panel th_card {
@@ -97,12 +97,12 @@ group page {
                                 dim,
                                 text_scale: 0.13,
                             },
-                            readout th_val { },
-                            badge th_badge { },
+                            readout th_val {},
+                            badge th_badge {},
                         },
                     },
                 },
-                // Rolling Load Graph & Memory Breakdown
+                // The load over time, and where the memory goes
                 panel chart_card {
                     size: (860, 236),
                     padding: 14,
@@ -125,7 +125,7 @@ group page {
                         progress_bar cpu_prog { size: (830, 22), progress: 0.34 },
                     },
                 },
-                // Collapsible Diagnostics Cards
+                // Diagnostics, each section can be collapsed
                 collapsible env_section {
                     padding: 12,
                     spacing: 6,

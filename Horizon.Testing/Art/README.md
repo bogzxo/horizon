@@ -14,9 +14,13 @@ Run a script from the `Horizon.Testing` folder, it writes over what is there.
   furnished by where things go, both near the bottom of the script. What glows in it is on a layer that says
   so, and that is all it takes for it to light the place.
 
+- `make_test_skins.py` draws the art of the three small skins in `skins/`, for the tests and the gallery, and the
+  bitmap font in `fonts/blocks`. It needs nothing but Python. Where a sprite is, is written in the `sprites.hor` of
+  its skin as well.
+
 The rest was painted by code the examples used to carry about with them and has been files since, `sprites/`
 (the blob and the scenery), `camera/` (the island, its minimap and its props) and everything under `checks/`.
 Those are edited like any other picture. The numbers in `Checks/TileMapChecks.cs` are the numbers in the maps of
 `checks/tilemap`, change one and the other wants changing too.
 
-Needs Python with Pillow and numpy.
+The others need Python with Pillow and numpy.

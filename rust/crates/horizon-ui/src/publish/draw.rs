@@ -17,7 +17,7 @@ const HEADING: f32 = height::BUTTON;
 /// A place with what comes out of it.
 const PLACE: f32 = 48.0;
 /// How wide the names before the fields are, and the share of the width for the left side.
-const LABEL: f32 = 92.0;
+const LABEL: f32 = 112.0;
 const LEFT: f32 = 0.5;
 const BAR: f32 = 14.0;
 /// A kind of files below the bar, and the square with its color.
@@ -239,7 +239,7 @@ impl PublishForm {
         let (font, theme) = (ctx.font, ctx.theme);
         let left = places.left;
         let label = |y: f32, high: f32| Rect::new(left.x + EDGE, y, LABEL, high);
-        parts::word(ctx.canvas, font, label(left.y + space::INNER, HEADING), "For", text::SIDE, theme.quiet());
+        parts::word(ctx.canvas, font, label(left.y + space::INNER, HEADING), "Platform", text::SIDE, theme.quiet());
         let is_off = self.is_running();
         for (at, place) in self.places.iter().enumerate() {
             let Some(area) = places.area_of(Part::Place(at)) else { continue };
@@ -258,7 +258,7 @@ impl PublishForm {
             parts::word(ctx.canvas, font, below(room, LINE), &place.says, text::SIDE, theme.quiet());
         }
         if let Some(area) = places.area_of(Part::Folder) {
-            parts::word(ctx.canvas, font, label(area.y, area.height), "Into", text::NAME, theme.quiet());
+            parts::word(ctx.canvas, font, label(area.y, area.height), "Output Folder", text::NAME, theme.quiet());
             self.folder.paint(&mut Paint {
                 canvas: &mut *ctx.canvas,
                 bounds: area,
@@ -287,7 +287,7 @@ impl PublishForm {
             let count = self.steps.len().max(1);
             let now = self.steps.iter().position(|step| step.state == StepState::Runs);
             let done = self.steps.iter().filter(|step| matches!(step.state, StepState::Done | StepState::Skipped)).count();
-            let says = now.map_or_else(|| "Begins".to_owned(), |at| format!("Step {} of {count}, {}", at + 1, self.steps[at].name.to_lowercase()));
+            let says = now.map_or_else(|| "Starting".to_owned(), |at| format!("Step {} of {count}, {}", at + 1, self.steps[at].name.to_lowercase()));
             parts::word(ctx.canvas, font, heading, &says, text::NAME, theme.ink());
             let track = Rect::new(bar.x, bar.center().y - space::TIGHT * 0.5, bar.width, space::TIGHT);
             // Within a step nobody knows how far it is, so the first one shows that something is going on.
@@ -298,7 +298,7 @@ impl PublishForm {
         }
         match &self.run {
             PublishRun::Ready => {
-                parts::word(ctx.canvas, font, places.below, "Before you publish", text::SIDE, theme.quiet());
+                parts::word(ctx.canvas, font, places.below, "Checks", text::SIDE, theme.quiet());
                 self.draw_checks(ctx, places);
             }
             PublishRun::Runs => self.draw_steps(ctx, places),
@@ -332,7 +332,7 @@ impl PublishForm {
     /// What is in the package, as a bar in which each kind has the room that it takes, with its name below.
     fn draw_package(&self, ctx: &mut Paint<'_>, heading: Rect, bar: Rect) {
         let (font, theme) = (ctx.font, ctx.theme);
-        let end = parts::word(ctx.canvas, font, heading, "In the package", text::SIDE, theme.quiet());
+        let end = parts::word(ctx.canvas, font, heading, "Package Contents", text::SIDE, theme.quiet());
         let Package::Is { says, parts: files } = &self.package else {
             let track = Rect::new(bar.x, bar.center().y - space::TIGHT * 0.5, bar.width, space::TIGHT);
             parts::progress(ctx.canvas, theme, track, None, self.beat);

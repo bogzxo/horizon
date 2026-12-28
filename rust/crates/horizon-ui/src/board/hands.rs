@@ -128,7 +128,7 @@ impl Board {
 
     fn press(&mut self, ctx: &mut EventCtx, event: &Event, point: Vec2) {
         let sight = self.sight(ctx.bounds);
-        let on_board = sight.on_board(point);
+        let on_board = sight.place(point);
         let grip = self.grip_under(ctx.bounds, point);
         if let Some(id) = self.single().map(|part| part.id.clone()).filter(|_| !grip.is_whole()) {
             self.grab(&id, grip, on_board, false);
@@ -165,12 +165,12 @@ impl Board {
     /// The edges of the chosen part at a point of the screen.
     pub(super) fn grip_under(&self, bounds: Rect, point: Vec2) -> Grip {
         let part = self.single().filter(|part| !part.is_locked && Self::room(bounds).contains(point));
-        part.map_or(Grip::WHOLE, |part| shape::grip_at(self.sight(bounds).on_screen(part.area), point))
+        part.map_or(Grip::WHOLE, |part| shape::grip_at(self.sight(bounds).area(part.area), point))
     }
 
     fn follow(&mut self, ctx: &mut EventCtx, point: Vec2) {
         let sight = self.sight(ctx.bounds);
-        let on_board = sight.on_board(point);
+        let on_board = sight.place(point);
         let far = FAR / sight.zoom;
         let (keys, grid, snaps) = (self.keys, self.page.grid, self.page.snaps);
         match &mut self.drag {
@@ -248,7 +248,7 @@ impl Board {
             }
             (Phase::Down, MouseButton::Right) => {
                 // The menu is about what is under the pointer, or about all that is chosen when that is one of them.
-                let under = self.part_at(self.sight(ctx.bounds).on_board(point)).map(|part| part.id.clone());
+                let under = self.part_at(self.sight(ctx.bounds).place(point)).map(|part| part.id.clone());
                 if !under.as_ref().is_some_and(|under| self.page.chosen.contains(under)) {
                     self.choose(ctx, under.into_iter().collect());
                 }
@@ -256,7 +256,7 @@ impl Board {
             }
             (Phase::Move, _) if self.drag.is_some() => self.follow(ctx, point),
             (Phase::Move, _) => {
-                let over = self.part_at(self.sight(ctx.bounds).on_board(point)).filter(|_| is_inside);
+                let over = self.part_at(self.sight(ctx.bounds).place(point)).filter(|_| is_inside);
                 let over = over.map(|part| part.id.clone());
                 let grip = self.grip_under(ctx.bounds, point);
                 if (&over, grip) != (&self.over, self.grip) {
@@ -485,7 +485,7 @@ impl Widget for Board {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let sight = self.sight(bounds);
         let parts = self.page.parts.iter().filter(|part| !part.is_hidden).map(|part| {
-            let node = AccessNode::new(Role::ListBoxOption, &*part.id, sight.on_screen(part.area));
+            let node = AccessNode::new(Role::ListBoxOption, &*part.id, sight.area(part.area));
             let node = node.with_value(&*part.text).describing(&*part.kind);
             node.selected(self.page.chosen.contains(&part.id))
         });

@@ -64,21 +64,16 @@ pub struct StartWithRenderer3D {
     /// How many meshes and textures were still to come, and for how many seconds none of them has.
     left: (usize, usize),
     stuck: f32,
-    /// The most meshes and textures there were to come at once, and whether the renderer has drawn anything yet.
-    most: (usize, usize),
-    drawn: bool,
     /// Whether models are cooked, which a large one takes minutes for. They are only read when they were cooked before.
     cooks: bool,
     /// The most pages of geometry the renderer has held.
     pages: u32,
     /// How many models workers still make collision shapes of, once they were asked.
     pub(crate) shapes: Option<usize>,
-    /// How much of the work on the models is done, and on models and textures together, from 0 to 1. Neither goes back when a
-    /// script asks for more.
-    models: f32,
-    share: f32,
     /// After how many seconds the first step of the game was made, behind the cover.
     pub(crate) begun: Option<f32>,
+    /// What the loading screen shows, from the first frame on.
+    pub(crate) progress: Option<Box<crate::loading::progress::Progress>>,
 }
 
 impl StartWithRenderer3D {
@@ -108,8 +103,6 @@ impl StartWithRenderer3D {
         /// Reading a cooked model doesn't take as long as this.
         const COOKED_BY_THEN: f32 = 4.0;
         self.held += elapsed;
-        self.drawn = drawn;
-        self.most = (self.most.0.max(left.0), self.most.1.max(left.1));
         // Only more pages than ever count. In a memory that is too small one page drives out another for ever.
         if left != self.left || pages > self.pages {
             (self.stuck, self.unfinished) = (0.0, 0.0);
@@ -141,43 +134,9 @@ impl StartWithRenderer3D {
         self.unfinished -= seconds;
     }
 
-    /// Tells it how much work the models are that aren't there yet, and all of them.
-    pub(crate) fn has_left(&mut self, [left, all]: [f32; 2]) {
-        let done = |left: f32, all: f32| if all > 0.0 { 1.0 - left / all } else { 0.0 };
-        self.models = self.models.max(done(left, all));
-        self.share = self.share.max(done(left + self.left.1 as f32, all + self.most.1 as f32));
-    }
-
-    /// What the bar shows. Something moves over it all the same, as a large model can take seconds for a percent and nobody knows
-    /// how long a GPU driver takes for its shaders.
-    pub(crate) fn progress(&self) -> crate::loading::ScreenProgress {
-        crate::loading::ScreenProgress { fraction: self.share, indeterminate: true }
-    }
-
-    /// What is waited for, for somebody who has looked at the bar for a while. `compiled` is how many pipelines are done, or 0 if
-    /// that isn't known. How many there will be nobody knows, as each part of the renderer makes its own when it is needed.
-    pub(crate) fn says(&self, compiled: u32) -> Option<String> {
-        /// Before this many seconds a text would only flash.
-        const WORTH_A_WORD: f32 = 1.5;
-        let ((meshes, textures), most) = (self.left, self.most.1);
-        // A few large models can be most of the work, so counting them would stand still for minutes.
-        let models = (self.models * 100.0) as u32;
-        (self.held > WORTH_A_WORD).then(|| {
-            if meshes > 0 && models == 100 {
-                "Preparing the shapes for collisions".into()
-            } else if meshes > 0 && self.cooks {
-                format!("Preparing models, {models} %. The first start takes the longest.")
-            } else if meshes > 0 {
-                format!("Loading models, {models} %")
-            } else if textures > 0 {
-                format!("Loading textures, {} of {most}", most - textures)
-            } else if !self.drawn {
-                let done = if compiled > 0 { format!(", {compiled} done") } else { String::new() };
-                format!("Compiling shaders{done}. This happens once and can take up to a minute.")
-            } else {
-                "Almost there".into()
-            }
-        })
+    /// Whether models are cooked and not only read, which takes minutes for a large one.
+    pub(crate) fn cooks(&self) -> bool {
+        self.cooks
     }
 }
 

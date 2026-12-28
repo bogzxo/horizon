@@ -1,0 +1,52 @@
+namespace Coins;
+
+@scene(scenes.Main)
+test "the lift takes somebody up" {
+    spawn(prefabs.lift, at: vec3(0, 0.2, 0));
+    await 2300ms;
+    assert scene.Hero.position.y > 2.5;
+}
+
+@scene(scenes.Main)
+test "a crate falls and lies" {
+    spawn(prefabs.crate, at: vec3(6, 4, 0));
+    await 3s;
+    let hit = physics3d.raycast(vec3(6, 4, 0), vec3(0, -1, 0), 10);
+    assert hit != null && hit.entity.name == "Crate";
+    assert abs(hit.point.y - 1) < 0.1;
+    let speed = length(hit.entity.body.velocity);
+    hit.entity.body.apply_impulse(vec3(2000, 0, 0));
+    await 2fr;
+    assert length(hit.entity.body.velocity) > speed + 1;
+}
+
+@scene(scenes.Gate)
+test "the wing swings and stays at its hinge" {
+    scene.Wing.body.apply_impulse(vec3(0, 0, 200), scene.Wing.position + vec3(0.6, 0, 0));
+    await 1s;
+    assert abs(scene.Wing.rotation.y) > 5;
+    assert distance(scene.Wing.position, vec3(0, 1, 0)) < 0.9;
+}
+
+@scene(scenes.Store, limit: 3600s)
+test "a barrel sets off the next one and not one that is far away" {
+    let (first, second, far) = (scene.First, scene.Second, scene.Far);
+    // The chunks are made beside the game, which takes a while on a busy computer.
+    while first.enabled {
+        first.breaks.shatter();
+        await 1s;
+    }
+    await 1s;
+    assert !first.enabled && !second.enabled;
+    assert far.enabled;
+}
+
+@scene(scenes.Shelf)
+test "a bomb flies as it is thrown, and only a hard contact sets it off" {
+    let (strong, weak) = (scene.Strong, scene.Weak);
+    await 6fr;
+    assert abs(strong.body.velocity.z + 5) < 0.2;
+    assert weak.enabled;
+    await 2s;
+    assert strong.enabled && !weak.enabled;
+}

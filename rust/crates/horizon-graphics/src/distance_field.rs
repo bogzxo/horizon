@@ -3,7 +3,7 @@
 //!
 //! Mirrors C# `Horizon.Rendering.Text.DistanceFieldFont`, kept cleanly separate from [`crate::Font`]
 //! (FreeType/fontdue/rustybuzz outline text). Uses the Felzenszwalb–Huttenlocher parabolic
-//! distance transform over BMFont glyph pages so pixel-art skins (`klaxon_mono`, `vcr_mono`)
+//! distance transform over BMFont glyph pages so the bitmap fonts of pixel-art skins
 //! scale crisply without mipmap blur.
 
 use std::collections::HashMap;

@@ -140,6 +140,24 @@ thread_local! {
         std::cell::RefCell::new(GrowCache::default());
     static MEASURE_CACHE: std::cell::RefCell<GrowCache<MeasureSlot>> =
         std::cell::RefCell::new(GrowCache::default());
+    static TEXT_WORK: std::cell::Cell<TextWork> = const { std::cell::Cell::new(TextWork { asked: 0, shaped: 0, rastered: 0 }) };
+}
+
+/// What this thread did for text since it began, see [`Font::text_work`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextWork {
+    /// How often a layout was asked for, also when it was there already.
+    pub asked: u64,
+    /// Layouts made anew, which is what costs time.
+    pub shaped: u64,
+    /// Glyphs whose image was made for the atlas.
+    pub rastered: u64,
+}
+
+fn count_text(add: impl FnOnce(&mut TextWork)) {
+    let mut work = TEXT_WORK.get();
+    add(&mut work);
+    TEXT_WORK.set(work);
 }
 
 fn measure_cache_key(font_uid: u64, px_bits: u32, text: &str) -> u64 {
@@ -1258,6 +1276,7 @@ impl Font {
     /// Layouts of recent calls are kept, so measuring and then drawing the same label
     /// shapes it once.
     pub fn layout_shared(&self, text: &str, px: f32, options: &TextOptions) -> Arc<TextLayout> {
+        count_text(|work| work.asked += 1);
         if *options == TextOptions::default()
             && text.len() <= LAYOUT_TLS_TEXT
             && px.is_finite()
@@ -1458,6 +1477,11 @@ impl Font {
     /// compare this to know when to bake again.
     pub fn atlas_generation() -> u64 {
         locked(atlas()).evictions
+    }
+    /// What this thread has done for text so far. The difference of two calls is what lies between them, and a UI
+    /// that doesn't change shapes and rasters nothing.
+    pub fn text_work() -> TextWork {
+        TEXT_WORK.get()
     }
     /// What the shared glyph atlas holds right now.
     pub fn atlas_stats() -> AtlasStats {
@@ -2048,6 +2072,7 @@ impl Font {
         options: &TextOptions,
         splits: &[Range<usize>],
     ) -> TextLayout {
+        count_text(|work| work.shaped += 1);
         let mut extra_faces: Option<Vec<Arc<Face>>> = None;
         #[cfg(not(target_arch = "wasm32"))]
         if self.0.lazy_emoji
@@ -2533,6 +2558,7 @@ impl Atlas {
             self.pages[slot.page].last_use = self.clock;
             return Some((self.pages[slot.page].image.clone(), slot));
         }
+        count_text(|work| work.rastered += 1);
         let base_px = size as f32 / 4.;
         if let Some((w, h, offset, pixels)) = emoji::raster(face, index, base_px) {
             let (page, x, y) = self.place(w, h, Filter::Linear)?;

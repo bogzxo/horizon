@@ -290,6 +290,10 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlCanvasElement", "Window", "console"] }
 
+[build-dependencies]
+# The name and the version in the player for Windows. Without its reader of Cargo.toml, which nothing here needs.
+winresource = { version = "0.1.34", default-features = false }
+
 [[bin]]
 name = "horizon-player"
 path = "src/bin/horizon_player.rs"

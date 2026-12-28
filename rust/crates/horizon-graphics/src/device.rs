@@ -47,6 +47,9 @@ pub enum GraphicsError {
     },
     #[error("readback source is not readable: {0}")]
     ReadbackSource(String),
+    /// DX12 has no shader compiler for 3D.
+    #[error("Can't draw 3D. {0}.")]
+    NoCompiler(String),
 }
 
 /// The tag of the line [`announce_adapter`] prints. `scripts/verify.ps1` matches it per test case.
@@ -193,10 +196,26 @@ impl GraphicsDevice {
                      without mesh shaders and 64-bit atomics"
                 );
             }
-            Self::windows_instance(dxc.as_deref(), Self::flags_3d())
+            Self::windows_instance_3d(dxc.as_deref())
         }
         #[cfg(not(target_os = "windows"))]
         Self::instance_3d_on(wgpu::Backends::all().with_env())
+    }
+    #[cfg(target_os = "windows")]
+    fn windows_instance_3d(dxc: Option<&std::path::Path>) -> wgpu::Instance {
+        crate::dxc::note(dxc.is_some());
+        Self::windows_instance(dxc, Self::flags_3d())
+    }
+    /// Whether this device can draw a scene in 3D in a time that anybody waits for. On DX12 that takes `dxcompiler.dll`. The compiler
+    /// that wgpu has without the file is at the shaders of a scene for minutes, and the frame stays empty meanwhile.
+    pub fn can_draw_3d(&self) -> Result<(), GraphicsError> {
+        #[cfg(target_os = "windows")]
+        if let Some(why) = crate::dxc::what_is_missing()
+            && self.adapter.get_info().backend == wgpu::Backend::Dx12
+        {
+            return Err(GraphicsError::NoCompiler(why));
+        }
+        Ok(())
     }
     /// `dxc` is a compiler library for DX12, or none to leave the choice to wgpu.
     #[cfg(target_os = "windows")]
@@ -239,6 +258,7 @@ impl GraphicsDevice {
         {
             // wgpu drops the whole backend when the library does not load.
             horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
+            crate::dxc::note(false);
             return Self::windows_instance(None, flags);
         }
         // Fall back to Vulkan only if no DX12 adapter exists.

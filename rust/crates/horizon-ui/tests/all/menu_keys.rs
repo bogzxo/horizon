@@ -198,6 +198,19 @@ fn one_escape_closes_a_menu_that_a_letter_opened() {
 }
 
 #[test]
+fn a_press_beside_closes_a_menu_that_a_letter_opened() {
+    let mut rig = Rig::new(vec![menu("File", &["New", "Exit"]), git()], 900.0, 600.0);
+    rig.key(Key::AltLeft, true);
+    rig.press(Key::F);
+    rig.key(Key::AltLeft, false);
+    assert!(rig.popup().is_some());
+    rig.click(Vec2::new(500.0, 300.0));
+    assert!(rig.is_shut());
+    assert_eq!(rig.ui.focused(), Some(rig.text));
+    assert!(rig.picked().is_empty());
+}
+
+#[test]
 fn a_letter_nobody_has_seen_only_goes_to_its_row() {
     let mut rig = Rig::new(vec![menu("File", &["New", "Delete", "Duplicate"])], 900.0, 600.0);
     rig.click(Vec2::new(12.0, 14.0));

@@ -26,9 +26,9 @@ fn check_section(skinned: bool) {
     section.header_height = 28.;
     let id = if skinned {
         use horizon_ui::skin::{FsResolver, Skin};
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon/Assets/uix");
-        let skin = Skin::load("kenney/skin.hor", &FsResolver::new(root)).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../Horizon.Testing/Assets/examples/skins");
+        let skin = Skin::load("blocks/skin.hor", &FsResolver::new(root)).unwrap();
         skin.apply(&mut ui);
         ui.add(skin.surface("panel", section))
     } else {

@@ -1,0 +1,17 @@
+namespace Coins;
+
+@scene(scenes.Valley)
+test "somebody stands on the terrain and the pond is wet" {
+    spawn(prefabs.hero, at: vec3(0, 1, 0));
+    await 2s;
+    let hit = physics3d.raycast(vec3(0, 5, 0), vec3(0, -1, 0), 10);
+    assert hit != null && abs(hit.entity.position.y) < 0.1;
+    let pond = water3d.at(vec3(12, -0.5, 0));
+    assert pond != null && pond.depth > 0.4;
+}
+
+@scene(scenes.Main)
+test "the cart moves" {
+    spawn(prefabs.cart, at: vec3(0, 1, 0));
+    await 2s;
+}

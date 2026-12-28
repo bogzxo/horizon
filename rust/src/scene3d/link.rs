@@ -43,6 +43,8 @@ pub(super) struct Link {
     without: AtomicBool,
     /// How many pages of geometry the renderer held after the last picture, and how many it lacked.
     pages: [AtomicU32; 2],
+    /// How much of the light that a cover waits for is there, from 0 to 1 as the bits of an `f32`.
+    lit: AtomicU32,
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
     bc7: AtomicU8,
     /// Which texture the extraction put behind which handle, and the epoch in which it was sent.
@@ -190,6 +192,10 @@ impl Link {
         let before = self.whole.load(Ordering::Acquire);
         self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
     }
+    /// How much of the light that a loading screen waits for was there with the last picture, from 0 to 1.
+    pub(super) fn lit(&self) -> f32 {
+        f32::from_bits(self.lit.load(Ordering::Acquire))
+    }
     /// Whether nothing but the light of the probes was missing in the last picture. The renderer knows how long that may take.
     pub(super) fn waits_for_light(&self) -> bool {
         self.lights.load(Ordering::Acquire)
@@ -223,6 +229,13 @@ pub struct WorldFrame3D {
     pub(super) link: Arc<Link>,
     /// Where the light of its probes is kept.
     pub(super) light: Option<Arc<dyn LightStore>>,
+}
+
+impl WorldFrame3D {
+    /// Whether it is the view of an editor, see [`Extractor3D::rest_when_still`](super::Extractor3D::rest_when_still).
+    pub(crate) fn rests(&self) -> bool {
+        self.link.rests.load(Ordering::Acquire)
+    }
 }
 
 impl Deref for WorldFrame3D {
@@ -844,6 +857,7 @@ impl SceneRenderer3D {
         let waits_for_light = self.waits_for_light(frame, lacks);
         frame.link.drew(lacks || waits_for_light);
         frame.link.lacks_only_light(!lacks && waits_for_light);
+        frame.link.lit.store(self.light_share().to_bits(), Ordering::Release);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
@@ -877,6 +891,16 @@ impl SceneRenderer3D {
         }
         let is_enough = |waited: f32| self.render.has_first_light() && waited >= LONGEST_DARK;
         self.dark.as_ref().is_some_and(|(since, _, waited)| !is_enough(*waited) && since.elapsed() < LONGEST_COVERED)
+    }
+
+    /// How far a loading screen is with the light that it waits for, see [`waits_for_light`](Self::waits_for_light). It ends when all is
+    /// there or the time for it is up.
+    fn light_share(&self) -> f32 {
+        if !self.render.is_dark() {
+            return 1.0;
+        }
+        let waited = self.dark.as_ref().map_or(0.0, |(.., waited)| waited / LONGEST_DARK);
+        self.render.light_progress().0.max(waited).min(0.99)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
