@@ -2,14 +2,14 @@
 struct PostInputs {                   // 112 bytes, uniform
     seconds: f32,                     // since the last frame
     bias: f32,                        // stops
-    automatic: u32,
+    automatic: u32,                   // 0 manual, 1 automatic, 2 automatic in daylight
     cut: u32,                         // the image has nothing to do with the last one
     keep_history: u32,
     stride: u32,                      // of the pixels that are counted
     threshold: f32,
     bloom_intensity: f32,
     curve: u32,                       // for tone_map_linear
-    ev100: f32,                       // where the exposure isn't automatic
+    ev100: f32,                       // manual value or lower limit in daylight
     memory: u32,                      // whether TAA knows the jumps of each pixel for eight frames
     ignored: f32,                     // the share of the picture at each end that says nothing about how bright it is
     white: mat3x3<f32>,               // the white balance, for light

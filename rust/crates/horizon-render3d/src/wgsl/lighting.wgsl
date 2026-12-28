@@ -400,6 +400,14 @@ fn nearby_light(pixel: vec2<i32>, centre: f32) -> vec4<f32> {
     return vec4<f32>(roots * roots * weight, weight * 0.25 * f32(countOneBits(mask)));
 }
 
+// Low leaves filter the blue of the sky. The diffuse part of the sunlight
+// they send down is green. The G-buffer already holds how much sky is open.
+fn through_crown(sky: vec3<f32>, crossed: f32) -> vec3<f32> {
+    let sun = sky_light.sun * max(-environment.sun_direction.y, 0.0);
+    let leaf = vec3<f32>(1.05, 1.15, 0.59);
+    return mix(sky, sky * leaf, min(3.0 * crossed, 1.0)) + sun * leaf * (0.55 * crossed);
+}
+
 fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
     let pixel = vec2<i32>(place * view.viewport.xy);
     let metres = view.near / max(textureLoad(depth, pixel, 0), 1.0e-8);
@@ -409,13 +417,13 @@ fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
     let lower = nearby_light(pixel + step_px, metres);
     // Tint only the light that crossed a leaf. The rest came through gaps.
     // As in shade.wgsl, T is 0.053 and open = exp(-layers * (1 - T)).
-    let crossed = 1.0 - pow(max(p.occlusion, 1.0e-4), 0.053 / (1.0 - 0.053));
+    let crossed = 1.0 - pow(max(p.occlusion, 1.0e-4), LEAF_TRANSMISSION / (1.0 - LEAF_TRANSMISSION));
     let leaf = upper.rgb;
     let colour = leaf / max(dot(leaf, LUMA), 1.0e-4);
     let green = smoothstep(0.0, 0.04, leaf.g - max(leaf.r, leaf.b));
     let tint = mix(vec3<f32>(1.0), min(colour, vec3<f32>(2.0)), green);
     let sun = sky_light.sun * max(-environment.sun_direction.y, 0.0);
-    let through = mix(sky, (sky + sun) * tint, crossed);
+    let through = through_crown(sky, crossed) * mix(vec3<f32>(1.0), tint, crossed);
     // The ground fills more of the lower hemisphere as the normal tilts downwards.
     let above = 0.5 + 0.5 * p.lit.normal.y;
     let bounce = mix(lower.rgb * lower.a, upper.rgb * upper.a, above);
@@ -423,7 +431,7 @@ fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
 }
 
 /// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
-fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
+fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32> {
     let n = p.lit.normal;
     // GTAO gives how much is closed, and the way that is most open.
     var closed = vec4<f32>(0.0);
@@ -449,10 +457,13 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
             sky_share = found.a;
         } else {
             arriving = sky_irradiance(sky_light, bent);
-            if (view.flags & VIEW_CANOPY_LIGHT) != 0u && p.crown < 1.0 && inputs.capture == 0u
-                && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
-                let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
-                if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
+            if (view.flags & VIEW_CANOPY_LIGHT) != 0u && inputs.capture == 0u {
+                if stand > 0.0 {
+                    arriving = through_crown(arriving, 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand));
+                } else if p.crown < 1.0 && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+                    let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
+                    if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
+                }
             }
             if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
@@ -530,7 +541,11 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         seen = seen_around(pixel, textureLoad(depth, pixel, 0));
     }
     var around = vec3<f32>(0.0);
-    if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw, seen.whole); }
+    if !is_left_out(LEFT_AMBIENT) {
+        // Only generated ground stores stand density in place of clearcoat roughness.
+        let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
+        around = ambient(p, at.xy * view.viewport.zw, seen.whole, select(0.0, p.coat_roughness, kind == 6u));
+    }
     if TRIAL_CONE_SHADOW > 0.0 {
         let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
         // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.
