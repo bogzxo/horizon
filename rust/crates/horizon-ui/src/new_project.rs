@@ -659,10 +659,11 @@ impl ProjectForm {
             (along > 1.0 && (by.x == 0.0 || aside < 1.0)).then_some((at, along + aside * 0.01))
         });
         let next = near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(at, _)| *at);
-        // At the end of a row the arrows go on in the next one.
+        // At the end of a row the arrows go on in the next one. Where there is no other row, up and down go to the one beside, since
+        // left and right belong to the caret while a name is typed.
         let next = next.or_else(|| {
-            let now = now? as f32 + by.x;
-            (by.x != 0.0 && now >= 0.0 && (now as usize) < all.len()).then_some(now as usize)
+            let now = now? as f32 + by.x + by.y;
+            (now >= 0.0 && (now as usize) < all.len()).then_some(now as usize)
         });
         if let Some(next) = next {
             self.light(next);
