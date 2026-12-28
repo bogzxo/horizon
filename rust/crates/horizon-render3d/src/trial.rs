@@ -1008,7 +1008,7 @@ pub static CANOPY_LIGHT: Switch = Switch::new(
     "Light through and reflected by the leaves above streamed plants, 0 off, 1 on",
     [0.0, 1.0, 1.0],
     0.0,
-    "TRIAL_CANOPY_LIGHT",
+    "",
 );
 
 /// In the order a panel shows them.
@@ -1326,6 +1326,8 @@ mod tests {
 
     #[test]
     fn an_explicit_light_setting_wins_over_the_streaming_preset() {
+        // The scene can change this while a renderer makes its pipelines.
+        assert!(CANOPY_LIGHT.constant.is_empty());
         let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();
         for dx12 in [false, true] {
             let value = |s, streaming, enabled| with_defaults(s, dx12, streaming, enabled).unwrap()[index];

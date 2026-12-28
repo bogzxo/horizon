@@ -224,6 +224,8 @@ pub const VIEW_NO_OCCLUSION: u32 = 4;
 pub const VIEW_COARSER_LEAVES: u32 = 8;
 /// What a light probe sees. The small plants around the camera, which come and go with it, are left out.
 pub const VIEW_OF_PROBE: u32 = 16;
+/// The sky reaches the ground and plants through the same stand of trees.
+pub const VIEW_CANOPY_LIGHT: u32 = 32;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

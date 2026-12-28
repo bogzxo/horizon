@@ -197,7 +197,6 @@ fn sight(at: vec3<f32>) -> vec3<f32> {
     return normalize(select(at, along, (view.flags & VIEW_ORTHO) != 0u));
 }
 const TRIAL_PLANT_SKY = 0.0;
-const TRIAL_CANOPY_LIGHT = 0u;
 
 // Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
 // For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
@@ -206,7 +205,7 @@ const LEAF_TRANSMISSION = 0.053;
 const CLOSED_LAYERS = 4.55;
 
 fn stand_sky(density: f32) -> f32 {
-    if TRIAL_CANOPY_LIGHT == 0u || TRIAL_PLANT_SKY == 0.0 || density <= 0.0 { return 1.0; }
+    if (view.flags & VIEW_CANOPY_LIGHT) == 0u || TRIAL_PLANT_SKY == 0.0 || density <= 0.0 { return 1.0; }
     let layers = CLOSED_LAYERS * clamp(density, 0.0, 1.0);
     return mix(1.0, exp(-layers * (1.0 - LEAF_TRANSMISSION)), TRIAL_PLANT_SKY);
 }
