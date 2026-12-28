@@ -1,11 +1,12 @@
 //! Tooltips of a [`UiCompositor`]: the next one comes at once, a press or a key puts them away.
 use glam::{Vec2, vec2};
 use horizon_core::{Origin, Rect};
+use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key};
-use horizon_layout::Style;
-use horizon_ui::WidgetId;
+use horizon_layout::{Fill, Style};
+use horizon_ui::{Ui, WidgetId};
 use horizon_ui::compositor::{ModuleId, UiCompositor};
-use horizon_ui::controls::Button;
+use horizon_ui::controls::{Button, Label};
 
 struct Shown {
     compositor: UiCompositor,
@@ -54,4 +55,34 @@ fn the_next_tooltip_comes_at_once_until_somebody_types() {
     assert_eq!(shown.after(0.01, at(140.0)), None, "after a key it takes its time");
     assert_eq!(shown.after(0.3, None), None);
     assert_eq!(shown.after(0.3, None), Some(open));
+}
+
+/// Nothing is seen of a tooltip until it is due, so nothing is drawn for it.
+#[test]
+fn waiting_for_a_tooltip_draws_nothing() {
+    let mut ui = Ui::new();
+    let id = ui.add(Label::new("Save"));
+    ui.set_style(id, Style { fill: Fill::Both, ..Style::default() });
+    ui.set_tooltip(id, Some("Save (Ctrl+S)"));
+    let mut input = InputState::default();
+    let mut after = |ui: &mut Ui, seconds: f32, event: Option<InputEvent>| {
+        event.into_iter().for_each(|event| input.push(event));
+        ui.update(&input, Rect::new(0.0, 0.0, 200.0, 40.0), seconds);
+        input.end_frame();
+        let draws = ui.needs_redraw();
+        ui.draw(&mut Canvas::new(), 1.0);
+        draws
+    };
+    after(&mut ui, 0.01, Some(InputEvent::moved(vec2(40.0, 15.0))));
+    // The first frames show the words.
+    while after(&mut ui, 0.01, None) {
+        assert_eq!(ui.tip_shown(), None, "it rests before its tooltip is due");
+    }
+    let due = ui.redraw_after_seconds().expect("a time to come back at");
+    assert!(due > 0.05 && due < 0.5, "{due}");
+    assert!(after(&mut ui, due + 0.02, None), "it comes");
+    assert_eq!(ui.tip_shown(), Some("Save (Ctrl+S)"));
+    assert!(ui.redraw_after_seconds().is_some_and(|next| next < 0.02), "it fades in");
+    assert!(after(&mut ui, 0.2, None), "the last step of it is drawn too");
+    assert!(!after(&mut ui, 1.0, None), "then it rests");
 }

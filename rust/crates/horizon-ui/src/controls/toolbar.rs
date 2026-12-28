@@ -484,10 +484,13 @@ pub struct Toolbar {
 
 impl Toolbar {
     pub fn new(tools: Vec<Tool>) -> Self {
-        Self {
+        let mut bar = Self {
             tools,
             ..Self::default()
-        }
+        };
+        // A program that gives the bar the keyboard doesn't come through `focus_entered`.
+        bar.go_to_end(false);
+        bar
     }
 
     /// On a plate, for a bar over something else.
@@ -506,8 +509,13 @@ impl Toolbar {
         let stays = |at: &usize| id(&self.tools, *at) == id(&tools, *at);
         self.under = self.under.filter(stays);
         self.held = self.held.filter(stays);
+        let was_nowhere = self.tools.get(self.at).is_none_or(Tool::is_dead);
         self.tools = tools;
         self.at = self.at.min(self.tools.len().saturating_sub(1));
+        // A button that goes off keeps the keyboard, as it may be on again soon.
+        if was_nowhere && self.tools.get(self.at).is_none_or(Tool::is_dead) {
+            self.go_to_end(false);
+        }
     }
 
     /// Over the whole width, for the main button of a view with what belongs to it.

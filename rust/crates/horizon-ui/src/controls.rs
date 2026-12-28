@@ -3105,6 +3105,17 @@ fn step_precision(step: f32) -> usize {
         .min(6)
 }
 impl Widget for Slider {
+    /// What it slides is said by its tooltip or by who puts it somewhere. One from 0 to 1 is said as a share.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let value = if (self.min, self.max) == (0.0, 1.0) {
+            format!("{:.0} %", self.value * 100.0)
+        } else {
+            let places = if self.step > 0.0 { step_precision(self.step) } else { 2 };
+            format!("{:.places$}", self.value)
+        };
+        Some(AccessNode::new(Role::Slider, "", bounds).with_value(value).disabled(!self.enabled))
+    }
+
     fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
         Vec2::new(180.0, 24.0)
     }

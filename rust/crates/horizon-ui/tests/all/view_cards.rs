@@ -281,7 +281,8 @@ fn the_line_of_pages_is_said_to_who_doesnt_see_it() {
     let find = |role: Role| node.children.iter().filter(|child| child.role == role).collect::<Vec<_>>();
     let tabs = find(Role::Tab);
     assert_eq!(tabs.iter().map(|tab| (&*tab.name, tab.is_selected)).collect::<Vec<_>>(), [("Files", true), ("Log", false)]);
-    assert_eq!(find(Role::Slider)[0].name, "How large the cards are");
+    let size = find(Role::Slider)[0];
+    assert_eq!((&*size.name, &*size.value), ("How large the cards are", "50 %"));
     let cards = find(Role::ListBox);
     assert_eq!(cards[0].children.iter().map(|card| &*card.name).collect::<Vec<_>>(), ["file 0", "file 1", "file 2"]);
 }
