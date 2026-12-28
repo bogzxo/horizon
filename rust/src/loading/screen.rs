@@ -141,12 +141,12 @@ impl LoadingScreen {
             if source.x >= 1.0 && source.y >= 1.0 {
                 // At its own shape, as big as fits or as big as it was asked to be, never bigger than the window
                 let fits = (size.x / source.x).min(size.y / source.y);
-                let scale = if self.image_scale > 0.0 {
+                let times = if self.image_scale > 0.0 {
                     self.image_scale.min(fits)
                 } else {
                     fits
                 };
-                let drawn = source * scale;
+                let drawn = source * times;
                 // On whole device pixels, or pixel art comes out with rows of uneven height
                 let device = if scale > 0.0 { scale } else { 1.0 };
                 let corner = Vec2::new(
