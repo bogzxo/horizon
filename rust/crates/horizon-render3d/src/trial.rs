@@ -103,6 +103,18 @@ pub static PLANT_SELF: Switch = Switch::new(
     0.75,
     "TRIAL_PLANT_SELF",
 );
+pub static PLANT_SHADOW_M: Switch = Switch::new(
+    "plant_shadow_m", "Move sun shadows in levels with half-width up to this many metres. 0 keeps every level moving.",
+    [0.0, 2048.0, 4.0], 0.0, "",
+);
+pub static TREE_PX: Switch = Switch::new(
+    "tree_px", "Projected cell size for individual streamed plants in pixels. 0 uses the preset.",
+    [0.0, 8.0, 0.05], 0.0, "",
+);
+pub static GROVE_PX: Switch = Switch::new(
+    "grove_px", "Projected cell size for grouped streamed plants in pixels. 0 uses the preset.",
+    [0.0, 8.0, 0.05], 0.0, "",
+);
 pub static PLANT_SHADOWS: Switch =
     Switch::new("plant_shadows", "Shadows of plants. 0 they stand still, 1 they move in the wind", [0.0, 1.0, 1.0], 1.0, "");
 pub static TILE_AWAY: Switch = Switch::new(
@@ -1106,7 +1118,8 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 146] = [
+pub static ALL: [&Switch; 149] = [
+    &TREE_PX, &GROVE_PX, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,

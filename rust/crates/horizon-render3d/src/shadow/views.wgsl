@@ -25,7 +25,7 @@ struct SunLevel {                     // 32 bytes
     moved: vec2<i32>,                 // pages the window went since the last frame
     inside: vec2<i32>,                // this window's first page, counted from twice that of the next level
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
-    pad0: u32, pad1: u32, pad2: u32,
+    fixed_plants: u32, pad1: u32, pad2: u32,
 }
 /// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it. `source_radius` is below 0
 /// for a lamp that is on its way somewhere.
@@ -100,6 +100,11 @@ const ROW = 32768u;
 fn number(group: vec3<u32>, local: u32) -> u32 { return (group.y * ROW + group.x) * 64u + local; }
 fn is_drawn(mask: u32, page: u32) -> bool { return ((draw_mask[mask + page / 128u][page / 32u % 4u] >> (page % 32u)) & 1u) != 0u; }
 
+fn wind_in_page(aim: u32) -> bool {
+    if (shadows.flags & FLAG_PLANTS) == 0u { return false; }
+    if aim >= SUN_VIEWS { return true; }
+    return shadows.levels[aim].fixed_plants == 0u;
+}
 fn view_of_aim(aim: u32) -> u32 { return select(SUN_VIEWS + (aim - SUN_VIEWS) % LOCAL_VIEWS, aim, aim < SUN_VIEWS); }
 /// 0 is the finest. The sun's levels are views of their own.
 fn level_of_aim(aim: u32) -> u32 { return select((aim - SUN_VIEWS) / LOCAL_VIEWS, 0u, aim < SUN_VIEWS); }

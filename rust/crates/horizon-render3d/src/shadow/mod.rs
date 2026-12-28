@@ -503,6 +503,7 @@ pub struct Shadow {
     pub thorough: bool,
     /// There has been an instance that sways.
     plants: bool,
+    wind_range: f32,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -782,6 +783,7 @@ impl Shadow {
             finer: false,
             thorough: false,
             plants: false,
+            wind_range: 0.0,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -847,7 +849,11 @@ impl Shadow {
         let plants = self.plants;
         let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
             && kit.pool.distant.is_some() == crate::trial::DISTANT_SUN.on();
-        let mut everything = false;
+        // A change moves plants between the still and wind atlases.
+        // Invalidate once, then keep the same pages as the camera moves.
+        let range = if plants { crate::trial::PLANT_SHADOW_M.get() } else { 0.0 };
+        let mut everything = self.wind_range != range;
+        self.wind_range = range;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
             match &mut self.kit {
@@ -1128,8 +1134,10 @@ impl Shadow {
                     kind: 0,
                     light: 0,
                 };
+                let half = view.texel * f64::from(PAGE_TEXELS) * f64::from(PAGES / 2);
+                let fixed = self.wind_range > 0.0 && half > f64::from(self.wind_range);
                 shadows.levels[level] =
-                    SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [0; 3] };
+                    SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [fixed.into(), 0, 0] };
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);

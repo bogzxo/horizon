@@ -83,6 +83,10 @@ fn error_scale(instance: u32) -> f32 {
         let delta = vec3<f32>(world[0].w, world[1].w, world[2].w) - view.camera_pos;
         let depth = (view.view_proj * vec4<f32>(delta, 1.0)).w;
         let distance = length(delta);
+        // Use the same cut for traversal, requests, drawing and fades.
+        // A zero scale in an ordinary view leaves its projection alone.
+        let ratio = select(view.weather.reserved.x, view.weather.reserved.y, ring == 2u);
+        scale *= select(1.0, ratio, ratio > 0.0);
         // List pressure can raise both the geometric error and the brick
         // threshold. Keep the first row of plants sharp independently of
         // their height. A cell grows by 1.15 in the rasteriser and the

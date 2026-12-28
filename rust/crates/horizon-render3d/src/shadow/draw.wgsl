@@ -115,9 +115,10 @@ fn pull_listed(place: u32) -> Pulled {
 }
 fn pull_page(pair: u32, index: u32) -> Pulled {
     var item = visible_clusters[pair & 0x7ffffu];
+    let aim = aim_in(item.instance);
     let moves = (item.instance & MOVER) != 0u;
     item.instance &= (1u << VIEW_SHIFT) - 1u;
-    let sways = !moves && (shadows.flags & FLAG_PLANTS) != 0u && (instances[item.instance].flags & INSTANCE_SWAYS) != 0u
+    let sways = !moves && wind_in_page(aim) && (instances[item.instance].flags & INSTANCE_SWAYS) != 0u
         && (headers[item.cluster].layout_bits & CLUSTER_SWAYS) != 0u;
     let slot = (pair & ~PAIR_UNDER) >> PAIR_SLOT;
     let under = (pair & PAIR_UNDER) != 0u;

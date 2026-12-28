@@ -429,6 +429,13 @@ impl Render3D {
                 uniform.glow[3] = ((inputs.frame.wrapping_mul(3) & 7) as f32) / 8.0;
             }
             uniform.weather = weather;
+            if let Some(tier) = view.settings.vegetation {
+                // Relative to the preset so that the list pressure response
+                // still works. Zero leaves the regular cut alone.
+                let ratio = |pixels: f32| if pixels > 0.0 { tier.brick_px / pixels.max(0.5) } else { 1.0 };
+                uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
+                uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
+            }
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             if let Some(frozen) = &targets.frozen {
