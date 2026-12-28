@@ -624,8 +624,9 @@ impl Widget for PublishForm {
         }
         let places = self.places(ctx.bounds);
         if let Some(area) = places.area_of(Part::Folder) {
+            let is_reached = self.has_keyboard == Part::Folder && !self.is_running();
             let folder = &mut self.folder;
-            ctx.forward(area, |child| folder.tick(child, dt));
+            ctx.forward_to(area, is_reached, |child| folder.tick(child, dt));
         }
         let (was, most) = (self.scroll, places.most());
         self.scroll = self.scroll.clamp(0.0, most);
