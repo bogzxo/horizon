@@ -231,6 +231,45 @@ const AROUND: u32 = 48;
 const RING: f32 = 2.0;
 /// The most of `Settings3D::foliage` that counts.
 pub const MOST_AMOUNT: f32 = 4.0;
+// The foliage presets select both the blade budget and the transitions.
+// The same world samples and colours stay in use on every card.
+#[derive(Clone, Copy)]
+struct Meadow {
+    blades: f32,
+    reach: f32,
+    ends: [f32; 3],
+    spacing: f32,
+}
+
+impl Meadow {
+    fn for_view(foliage: f32) -> Self {
+        if foliage < 0.5 {
+            Self { blades: 0.32, reach: 0.48, ends: [92.0, 184.0, 368.0], spacing: 2.0 }
+        } else if foliage < 0.85 {
+            Self { blades: 0.43, reach: 0.56, ends: [112.0, 224.0, 448.0], spacing: 1.6 }
+        } else if foliage <= 1.0 {
+            Self { blades: 0.56, reach: 0.64, ends: [136.0, 272.0, 544.0], spacing: 4.0 / 3.0 }
+        } else {
+            Self { blades: 1.0, reach: 1.0, ends: [176.0, 344.0, TUFT_REACH], spacing: 1.0 }
+        }
+    }
+
+    fn field(self, field: &GrassField) -> GrassField {
+        let mut out = field.clone();
+        if field.has_diagonals() {
+            out.blades *= self.blades;
+            out.blade_width /= self.blades.sqrt();
+            out.reach *= self.reach;
+        }
+        out
+    }
+
+    fn bands(self, reach: f32) -> [f32; 4] {
+        let [first, second, last] = self.ends;
+        [reach.min(first * 0.75), first, second, last]
+    }
+}
+
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
 /// End of the last tuft band on streamed terrain, in metres.
@@ -369,24 +408,20 @@ impl GrassField {
 
     // Each scale gives way to the next over its last quarter. The camera
     // can be above a meadow, so the intervals count height as well.
-    fn bands(&self, reach: f32) -> [f32; 4] {
-        [reach.min(120.0), 176.0, 344.0, TUFT_REACH]
-    }
-
-    fn tufts(&self, eye: Vec3, reach: f32) -> [u32; 3] {
+    fn tufts(&self, eye: Vec3, reach: f32, meadow: Meadow) -> [u32; 3] {
         let [low, high] = self.corners();
         let a = Vec3::new(low.x, self.low, low.y);
         let b = Vec3::new(high.x, self.low + self.range, high.y);
         let first = self.away(eye);
         let last = (eye - a).abs().max((eye - b).abs()).length();
-        let bands = self.bands(reach);
+        let bands = meadow.bands(reach);
         std::array::from_fn(|i| {
             if last <= 0.75 * bands[i] || first >= bands[i + 1] {
                 return 0;
             }
             // Two tapering fans from each root. Twice the spacing in
             // each direction leaves one quarter as many clumps.
-            let roots = ((high - low) / (1 << i) as f32).ceil().as_uvec2();
+            let roots = ((high - low) / (meadow.spacing * (1 << i) as f32)).ceil().as_uvec2();
             roots.x.saturating_mul(roots.y).saturating_mul(6)
         })
     }
@@ -682,7 +717,7 @@ struct GpuField {
 
 impl GpuField {
     #[allow(clippy::too_many_arguments)]
-    fn new(field: &GrassField, eye: Vec3, reach: f32, full: f32, amount: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
+    fn new(field: &GrassField, eye: Vec3, reach: f32, full: f32, amount: f32, soft: [f32; 4], sun_direction: [f32; 3], meadow: Meadow) -> Self {
         let [r, g, b] = field.tip;
         let (start, squares) = field.squares(eye, reach);
         Self {
@@ -715,12 +750,12 @@ impl GpuField {
                 0.0,
             ],
             eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
-            bands: field.bands(reach),
+            bands: meadow.bands(reach),
             patches: [
                 if field.patch_size > 0.0 { 1.0 / field.patch_size.max(0.5) } else { 0.0 },
                 field.patch_height.clamp(0.0, 0.95),
                 field.patch_color.clamp(0.0, 1.0),
-                if field.has_diagonals() { 1.0 } else { 0.0 },
+                if field.has_diagonals() { meadow.spacing } else { 0.0 },
             ],
         }
     }
@@ -1185,7 +1220,9 @@ impl Grass {
         self.views.resize_with(crate::capture::view_slots(ctx), Vec::new);
         let patches = &mut self.views[ctx.view_index];
         // Light probes don't look at grass. It is no occluder to speak of, and it would be in the way of their faces.
-        let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
+        let meadow = Meadow::for_view(ctx.view.settings.foliage);
+        let adjusted: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).map(|field| meadow.field(field)).collect();
+        let fields: Vec<_> = adjusted.iter().collect();
         patches.resize_with(fields.len(), || None);
         let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
         let far_ground = crate::trial::FAR_GROUND.get();
@@ -1199,7 +1236,7 @@ impl Grass {
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
             let tints = field.ground_reach(far_ground);
             let away = field.away(eye) - 8.0 * field.blade_height;
-            let end = if field.has_diagonals() { TUFT_REACH } else { tints * reach };
+            let end = if field.has_diagonals() { meadow.ends[2] } else { tints * reach };
             if amount <= 0.0 {
                 patches[at] = None;
             } else if away < end {
@@ -1284,7 +1321,7 @@ impl Grass {
                     field.blades
                 );
             }
-            let mut given = GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction);
+            let mut given = GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction, meadow);
             given.eye[..3].copy_from_slice(&(camera.position - eye).to_array());
             given.made[3] = if pool.is_some() { 1.0 } else { 0.0 };
             patch.uniform.write(0, bytemuck::bytes_of(&given));
@@ -1418,7 +1455,7 @@ impl Grass {
         for (_, groups, field) in drawn.iter().filter(|(.., field)| field.has_diagonals()) {
             pass.set_bind_group(0, &groups.draw, &[]);
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
-            for (tier, vertices) in (0u32..).zip(field.tufts(eye, reach)) {
+            for (tier, vertices) in (0u32..).zip(field.tufts(eye, reach, meadow)) {
                 if vertices > 0 {
                     pass.draw(0..vertices, tier..tier + 1);
                 }
