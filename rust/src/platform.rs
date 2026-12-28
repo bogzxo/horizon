@@ -494,6 +494,11 @@ impl Presenter {
 
     /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
     fn device_instance() -> wgpu::Instance {
+        // How long the steps of each start took, for the progress of the next one.
+        #[cfg(all(feature = "nanite", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
+            crate::loading::progress::keep_in(cache.join("loading"));
+        }
         // One folder for all games and for Hex, because most of their shaders are the same.
         #[cfg(all(feature = "nanite", target_os = "windows"))]
         if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {

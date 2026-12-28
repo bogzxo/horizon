@@ -1356,6 +1356,9 @@ pub struct GameEngine {
     stands_still: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
+    /// The loading screen of a 3D scene that is whole now, and for how many more seconds it fades out over it.
+    #[cfg(feature = "nanite")]
+    loading_ends: Option<(Box<crate::loading::progress::Progress>, f32)>,
     /// Seconds of the game that were made behind the cover of a scene and that no frame has shown yet.
     ahead: f32,
     /// Whether the first step of a scene was made behind its cover, and that is still there. And for how many seconds that was so.
@@ -1461,6 +1464,8 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            #[cfg(feature = "nanite")]
+            loading_ends: None,
             waited: false,
             ahead: 0.,
             unseen: false,
@@ -2648,26 +2653,14 @@ impl GameEngine {
         }
         #[cfg(feature = "nanite")]
         if waits {
-            // A picture that stands still for longer looks as if the game had crashed.
+            // A frame that stands still for longer looks as if the game had crashed.
             if self.held_for_3d() > Fade::MAX_STILL && self.scenes.fade.as_ref().is_some_and(|fade| fade.step == Step::Holding) {
                 self.scenes.fade = None;
             }
-            // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
-            if self.scenes.fade.is_none() {
-                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
-            }
-            if self.waits_noticeably() {
-                let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
-                let unknown = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-                let progress = start.map_or(unknown, |start| start.progress());
-                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
-                if let Some(text) = start.and_then(|start| start.says(crate::graphics::pipeline_store::compiled())) {
-                    let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
-                    crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
-                }
-            }
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
         }
+        #[cfg(feature = "nanite")]
+        self.draw_loading_3d(&mut frame, waits, real);
         self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
             self.scenes
@@ -2779,7 +2772,9 @@ impl GameEngine {
         };
         let scene = &mut self.scenes.layers[i].scene3d;
         let work = scene.work_to_load();
-        let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
+        let (drawn, mut left, whole, light) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole(), scene.lit());
+        let ((models, textures), compiled) = (left, crate::graphics::pipeline_store::compiled());
+        let title = &self.config.window.title;
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
         let goes_without = scene.goes_without_pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
@@ -2787,7 +2782,9 @@ impl GameEngine {
         left.0 += start.shapes.unwrap_or(0);
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
-        start.has_left(work);
+        let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
+        let progress = start.progress.get_or_insert_with(|| Box::new(crate::loading::progress::Progress::new(title, compiled)));
+        progress.next(crate::loading::progress::Seen { models, work, cooks, shapes, textures, compiled, drawn, pages: pages_of, light }, elapsed);
         if !waits && drawn && whole && start.begun.is_none() && !self.scenes.paused && !self.stands_still {
             start.begins();
             scene.looks_again();
@@ -2809,7 +2806,16 @@ impl GameEngine {
                     if drawn { "has drawn it" } else { "hasn't drawn it" },
                 );
             }
-            self.resources.remove::<StartWithRenderer3D>();
+            let is_whole = drawn && whole;
+            let was_up = self.shows_loading_3d();
+            if let Some(progress) = self.resources.remove::<StartWithRenderer3D>().and_then(|start| start.progress) {
+                if is_whole {
+                    progress.ends();
+                }
+                // Each frame of a film counts, also the first ones.
+                let is_seen = was_up && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
+                self.loading_ends = is_seen.then_some((progress, Self::LOADING_ENDS));
+            }
             self.scenes.starts_with_3d = true;
         }
         [waits, false]
@@ -2829,11 +2835,50 @@ impl GameEngine {
         }
     }
 
-    /// Going to another scene is mostly over before a bar would mean anything.
+    /// Seconds in which the loading screen fades out over the first whole frame.
     #[cfg(feature = "nanite")]
-    fn waits_noticeably(&self) -> bool {
+    const LOADING_ENDS: f32 = 0.15;
+
+    /// Whether the loading screen shows more than its ground. A wait that is over at once has none. The first one of a program counts
+    /// from its start, as somebody has looked at nothing since then.
+    #[cfg(feature = "nanite")]
+    fn shows_loading_3d(&self) -> bool {
         const NOTICED: f32 = 0.3;
-        self.scenes.fade.is_none() || self.held_for_3d() > NOTICED
+        const LATEST: Duration = Duration::from_millis(800);
+        let is_late = !self.scenes.starts_with_3d && crate::core::diagnostics::StartupTrace::age() > LATEST;
+        self.scenes.fade.is_none() && (is_late || self.held_for_3d() > NOTICED)
+    }
+
+    /// The loading screen of a 3D scene that isn't whole yet, over all that is drawn, and how it goes away. A fade to the scene covers it
+    /// itself.
+    #[cfg(feature = "nanite")]
+    fn draw_loading_3d(&mut self, frame: &mut Frame, waits: bool, elapsed: f32) {
+        use crate::loading::{LoadingExt, sunrise::Showing};
+        if !waits && self.loading_ends.is_none() {
+            return;
+        }
+        let screen = self.loading();
+        let name = &*self.config.window.title;
+        if waits {
+            self.loading_ends = None;
+            if self.scenes.fade.is_some() {
+                return;
+            }
+            let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
+            let Some(progress) = start.and_then(|start| start.progress.as_ref()) else { return };
+            let (says, is_up) = (progress.says(), self.shows_loading_3d());
+            if !screen.draw_showing(frame, &Showing { name, says: &says, share: progress.share(), is_up, opacity: 1.0 }) {
+                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
+            }
+        } else if let Some((progress, left)) = &mut self.loading_ends {
+            let (says, opacity) = (progress.says(), *left / Self::LOADING_ENDS);
+            screen.draw_showing(frame, &Showing { name, says: &says, share: progress.share(), is_up: true, opacity });
+            *left -= elapsed;
+            if *left <= 0.0 {
+                self.loading_ends = None;
+            }
+            self.scenes.commands.request_redraw();
+        }
     }
 
     /// For how many seconds the scene has waited for its first 3D picture.

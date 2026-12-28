@@ -15,7 +15,8 @@ use super::plan::{
     Activation, BuildFn, FinishedFn, HeldScene, LoadContext, LoadPlan, LoadSuccess, Payload, Stage,
     StageKind, StepContext, StepFn, StepResult,
 };
-use super::screen::{LoadingScreen, ScreenProgress};
+use super::screen::LoadingScreen;
+use super::sunrise::{Says, Showing};
 use crate::core::threading::{WorkItem, WorkPump, WorkScheduler};
 use crate::scene::Resources;
 use crate::{Frame, Scene, SceneCommands};
@@ -869,30 +870,32 @@ impl LoadingService {
     }
 
     /// Draws the loading screen over the frame's screen-space canvas when it is up (see
-    /// [`LoadingService::screen_visible`]), with a bar for the newest covering load. Returns whether it drew.
+    /// [`LoadingService::screen_visible`]), with the progress of the newest covering load. Returns whether it drew.
     /// Render thread, after the scenes drew.
     pub fn draw(&self, frame: &mut Frame) -> bool {
+        let share = {
+            let core = self.core.borrow();
+            let covering = core.registry.iter().rev().find(|handle| handle.covers_screen() && handle.is_active());
+            if !core.screen.is_up() && covering.is_none() {
+                return false;
+            }
+            covering.map(LoadHandle::progress)
+        };
+        let numbers = share.map_or(String::new(), |share| format!("{} %", (share * 100.0) as u32));
+        let says = Says { step: "Loading", numbers };
+        self.draw_showing(frame, &Showing { name: "", says: &says, share: share.unwrap_or(0.0), is_up: true, opacity: 1.0 })
+    }
+
+    /// Draws it with what somebody else has to say. Nothing, if the game wants none.
+    pub(crate) fn draw_showing(&self, frame: &mut Frame, showing: &Showing<'_>) -> bool {
         let mut core = self.core.borrow_mut();
-        let covering = core
-            .registry
-            .iter()
-            .rev()
-            .find(|handle| handle.covers_screen() && handle.is_active())
-            .cloned();
-        if !core.screen.is_up() && covering.is_none() {
-            return false;
-        }
-        let progress = covering.map(|handle| ScreenProgress {
-            fraction: handle.progress(),
-            indeterminate: handle.is_indeterminate(),
-        });
         #[cfg(feature = "assets")]
         {
             let assets = core.assets.clone().or_else(|| core.seen_assets.clone());
-            core.screen.draw(frame, progress, assets.as_ref())
+            core.screen.draw(frame, showing, assets.as_ref())
         }
         #[cfg(not(feature = "assets"))]
-        core.screen.draw(frame, progress)
+        core.screen.draw(frame, showing)
     }
 }
 

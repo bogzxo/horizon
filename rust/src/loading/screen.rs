@@ -1,19 +1,10 @@
+use super::sunrise::{Showing, Sunrise, paint_foot};
 use crate::Frame;
-use crate::core::{Color, Rect};
+use crate::core::Color;
+#[cfg(feature = "assets")]
+use crate::core::Rect;
+#[cfg(feature = "assets")]
 use glam::Vec2;
-
-/// The picture the engine brings, for a game that has none of its own.
-pub const DEFAULT_IMAGE: &str = "Assets/global/loading.aseprite";
-
-/// How far the load the screen covers is, for the bar.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenProgress {
-    /// 0 to 1, what has really finished.
-    pub fraction: f32,
-    /// The running stage cannot say how far it is: the bar shows a marker moving along the track instead
-    /// of a fill.
-    pub indeterminate: bool,
-}
 
 /// Where the screen's picture is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,10 +23,12 @@ pub enum PictureStatus {
     Ready,
 }
 
-/// What the window shows while something has nothing else to show: a colour with a picture over it,
-/// the engine's own unless the game brings one, and a bar for the real progress of the load it
-/// covers. Port of C# `LoadingScreen`, which is the boot screen only, so here it is also what a
-/// load that [covers the screen](super::LoadPlan::cover_screen) puts up.
+/// What the window shows while something has nothing else to show: the mark of Horizon, whose sun rises as far as the loading is,
+/// with the name of the game, what is being done and a line for how much of it. It is up while a 3D scene waits for its first whole
+/// frame, before the first scene, and while a load that [covers the screen](super::LoadPlan::cover_screen) goes.
+///
+/// A game can have an image of its own in place of the mark, another color, or no loading screen at all. Nothing in the license asks
+/// for the mark.
 ///
 /// It is drawn into the frame's screen-space canvas by [`LoadingService::draw`](super::LoadingService::draw),
 /// over whatever the scenes drew, until the first scene has drawn
@@ -43,27 +36,26 @@ pub enum PictureStatus {
 ///
 /// ```ignore
 /// ctx.loading().configure_screen(|screen| {
-///     screen.image = Some("Assets/loading.png".into());
-///     screen.color = Color::rgb(0.02, 0.02, 0.03);
+///     screen.image = Some("assets/loading.png".into());
+///     screen.color = Some(Color::rgb(0.02, 0.02, 0.03));
 /// });
 /// ```
 #[derive(Debug, Clone)]
 pub struct LoadingScreen {
-    /// Whether there is one at all. Off, nothing is drawn.
+    /// Whether there is one at all. Off, nothing is drawn, and a 3D scene that isn't whole yet stays behind the color that the window is
+    /// cleared with.
     pub enabled: bool,
-    /// The colour of the window while it waits, wherever the picture is not or is see-through. The
-    /// night blue of the engine's own picture unless told otherwise.
-    pub color: Color,
-    /// The path of a PNG, JPEG or Aseprite file (its first frame), `None` for the colour alone.
+    /// The color of the window while it waits. Without one it is the dark ground of the mark.
+    pub color: Option<Color>,
+    /// The path of a PNG, JPEG or Aseprite file (its first frame) in place of the mark.
     pub image: Option<String>,
     /// How many pixels of the screen a pixel of the picture takes, 0 for as big as fits the window at
     /// its own shape. A picture bigger than the window is shrunk to fit whatever this says.
     pub image_scale: f32,
     /// Whether the picture is smoothed when it is drawn bigger or smaller than it is. Pixel art wants this off.
     pub smooth: bool,
-    /// Whether a load that has a fraction gets a bar.
-    pub show_progress: bool,
     up: bool,
+    mark: Sunrise,
     status: PictureStatus,
     loaded_for: Option<(Option<String>, bool)>,
     #[cfg(feature = "assets")]
@@ -74,12 +66,12 @@ impl Default for LoadingScreen {
     fn default() -> Self {
         Self {
             enabled: true,
-            color: Color::rgb(0.05, 0.08, 0.13),
-            image: Some(DEFAULT_IMAGE.to_owned()),
+            color: None,
+            image: None,
             image_scale: 0.0,
             smooth: true,
-            show_progress: true,
             up: false,
+            mark: Sunrise::default(),
             status: PictureStatus::Unloaded,
             loaded_for: None,
             #[cfg(feature = "assets")]
@@ -110,16 +102,15 @@ impl LoadingScreen {
         &self.status
     }
 
-    /// Draws the screen over the whole viewport of `frame`'s screen-space canvas. Returns whether it drew.
+    /// Draws the screen over the whole of `frame`'s screen-space canvas. Returns whether it drew.
     pub(crate) fn draw(
         &mut self,
         frame: &mut Frame,
-        progress: Option<ScreenProgress>,
+        showing: &Showing<'_>,
         #[cfg(feature = "assets")] assets: Option<&crate::assets2d::Assets2D>,
     ) -> bool {
         let viewport = frame.viewport;
-        let size = viewport.size();
-        if !self.enabled || size.x < 1.0 || size.y < 1.0 {
+        if !self.enabled || viewport.width < 1.0 || viewport.height < 1.0 {
             return false;
         }
         #[cfg(feature = "assets")]
@@ -132,19 +123,21 @@ impl LoadingScreen {
                 PictureStatus::NoPicture
             };
         }
+        if self.status == PictureStatus::NoPicture {
+            self.mark.paint(&mut frame.ui_canvas, viewport, frame.scale_factor, self.color, showing);
+            return true;
+        }
+        let scale = frame.scale_factor;
+        frame.ui_canvas.with_opacity(showing.opacity, |canvas| self.paint_own(canvas, viewport, scale, showing));
+        true
+    }
 
-        let canvas = &mut frame.ui_canvas;
-        canvas.fill_rect(
-            viewport,
-            Color {
-                a: 1.0,
-                ..self.color
-            },
-        );
-
+    /// The game's own image, as soon as it is read.
+    fn paint_own(&self, canvas: &mut crate::graphics::Canvas, viewport: crate::core::Rect, scale: f32, showing: &Showing<'_>) {
+        canvas.fill_rect(viewport, self.color.unwrap_or(Color::rgb8(0x0d, 0x0b, 0x0b)).with_alpha(1.0));
         #[cfg(feature = "assets")]
         if let Some(picture) = &self.picture {
-            let source = picture.size();
+            let (size, source) = (viewport.size(), picture.size());
             if source.x >= 1.0 && source.y >= 1.0 {
                 // At its own shape, as big as fits or as big as it was asked to be, never bigger than the window
                 let fits = (size.x / source.x).min(size.y / source.y);
@@ -155,11 +148,7 @@ impl LoadingScreen {
                 };
                 let drawn = source * scale;
                 // On whole device pixels, or pixel art comes out with rows of uneven height
-                let device = if frame.scale_factor > 0.0 {
-                    frame.scale_factor
-                } else {
-                    1.0
-                };
+                let device = if scale > 0.0 { scale } else { 1.0 };
                 let corner = Vec2::new(
                     ((size.x - drawn.x) * 0.5 * device).floor() / device,
                     ((size.y - drawn.y) * 0.5 * device).floor() / device,
@@ -172,10 +161,11 @@ impl LoadingScreen {
             }
         }
 
-        if let (true, Some(progress)) = (self.show_progress, progress) {
-            draw_bar(canvas, viewport, progress, frame.time);
+        #[cfg(not(feature = "assets"))]
+        let _ = scale;
+        if showing.is_up {
+            paint_foot(canvas, viewport, showing);
         }
-        true
     }
 
     #[cfg(feature = "assets")]
@@ -239,58 +229,5 @@ impl LoadingScreen {
                 .map_err(|e| e.to_string());
         }
         assets.image(path, filter, None).map_err(|e| e.to_string())
-    }
-}
-
-/// What the words under the bar are written with.
-#[cfg(feature = "nanite")]
-#[derive(Default)]
-pub(crate) struct BarFont(pub crate::graphics::Font);
-
-/// Says under the bar of [`draw_bar`] what is waited for.
-#[cfg(feature = "nanite")]
-pub(crate) fn draw_words(canvas: &mut crate::graphics::Canvas, viewport: Rect, font: &crate::graphics::Font, text: &str) {
-    const SIZE: f32 = 13.0;
-    let size = viewport.size();
-    let width = font.measure(text, SIZE).x;
-    let top = viewport.bottom() - (size.y * 0.1).max(36.0) + 10.0;
-    let at = Vec2::new((viewport.left() + (size.x - width) * 0.5).max(viewport.left()).round(), top.round());
-    canvas.text(font, text, at, SIZE, Color::rgba(1.0, 1.0, 1.0, 0.7));
-}
-
-pub(crate) fn draw_bar(
-    canvas: &mut crate::graphics::Canvas,
-    viewport: Rect,
-    progress: ScreenProgress,
-    time: f64,
-) {
-    let size = viewport.size();
-    let width = (size.x * 0.4).clamp(80.0, 360.0).min(size.x);
-    let height = 4.0;
-    let left = viewport.left() + (size.x - width) * 0.5;
-    let top = viewport.bottom() - (size.y * 0.1).max(36.0) - height;
-    let track = Rect::new(left, top, width, height);
-    canvas.rounded_rect(track, height * 0.5, Color::rgba(1.0, 1.0, 1.0, 0.15));
-    let fill = if progress.indeterminate {
-        // Not a measure of anything: a marker that says it is going, over the part that is known
-        let known = progress.fraction.clamp(0.0, 1.0);
-        if known > 0.0 {
-            canvas.rounded_rect(
-                Rect::new(left, top, width * known, height),
-                height * 0.5,
-                Color::rgba(1.0, 1.0, 1.0, 0.45),
-            );
-        }
-        let marker = width * 0.2;
-        let at = ((time * 0.9).fract() as f32) * (width + marker) - marker;
-        let from = at.max(0.0);
-        let to = (at + marker).min(width);
-        (to > from).then(|| Rect::new(left + from, top, to - from, height))
-    } else {
-        let known = progress.fraction.clamp(0.0, 1.0);
-        (known > 0.0).then(|| Rect::new(left, top, width * known, height))
-    };
-    if let Some(fill) = fill {
-        canvas.rounded_rect(fill, height * 0.5, Color::rgba(1.0, 1.0, 1.0, 0.85));
     }
 }

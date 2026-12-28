@@ -1591,6 +1591,46 @@ fn a_film_waits_for_its_scene_in_real_time() {
     assert_eq!(engine.total_time, 0.25, "from then on each frame is as long as it says");
 }
 
+/// The loading screen covers a scene that isn't whole, fades out over its first whole frame and is gone then.
+#[test]
+fn a_loading_screen_is_there_until_the_scene_is_whole() {
+    use crate::loading::LoadingExt;
+    let start = |options: crate::CaptureOptions| {
+        let mut engine = engine_with(Hall { in_3d: true }).with_capture(options);
+        engine.resources.insert(StartWithRenderer3D::default());
+        (engine, FakeRenderer::default())
+    };
+    // How much lies over the scene, and whether it is still waited for.
+    let picture = |(engine, renderer): &mut (GameEngine, FakeRenderer), lacks: bool| {
+        let frame = engine.tick(0.05);
+        let world = frame.world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(lacks);
+        let over = frame.ui_canvas.len();
+        (over, engine.resources.contains::<StartWithRenderer3D>())
+    };
+    let mut game = start(crate::CaptureOptions::default());
+    let ground = picture(&mut game, true);
+    assert!(ground.1 && ground.0 > 0, "nobody sees half a scene");
+    let (most, _) = (0..20).map(|_| picture(&mut game, true)).max().unwrap();
+    assert!(most > 10, "the mark, the texts and the line: {most}");
+    let whole = (0..40).map(|_| picture(&mut game, false)).find(|(_, waits)| !waits).unwrap();
+    assert!(whole.0 > 10, "it is still there over the first whole frame");
+    let over: Vec<_> = (0..5).map(|_| picture(&mut game, false).0).collect();
+    assert!(over[0] > 10 && over[4] == 0, "and gone after 0.15 s: {over:?}");
+
+    // Each frame of a film counts.
+    let mut film = start(crate::CaptureOptions { frame_time: Some(0.05), ..Default::default() });
+    (0..20).for_each(|_| _ = picture(&mut film, true));
+    let whole = (0..40).map(|_| picture(&mut film, false)).find(|(_, waits)| !waits).unwrap();
+    assert_eq!(whole.0, 0);
+
+    // Who wants none has only the color of the window over the scene.
+    let mut plain = start(crate::CaptureOptions::default());
+    plain.0.loading().configure_screen(|screen| screen.enabled = false);
+    assert!((0..20).all(|_| picture(&mut plain, true) == (1, true)));
+}
+
 #[test]
 fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
     let mut engine = engine_with(Hall { in_3d: true });
@@ -1653,36 +1693,13 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert!(!cooks.clone().waits(true, (1, 0), 0, false, false, 1.0) && !cooks.clone().waits(false, (1, 0), 0, false, true, 1.0));
     assert!(!cooks.waits(true, (1, 0), 0, false, true, 3.0 * StartWithRenderer3D::LONGEST));
 
-    // Who waits for longer reads what for.
-    let mut told = StartWithRenderer3D::default();
-    let mut after = |drawn, left, work| {
-        told.waits(drawn, left, 0, false, false, 1.0);
-        told.has_left(work);
-        // The work is added up in f32, so the last digits aren't what is asked.
-        (told.says(42).unwrap_or_default(), (told.progress().fraction * 1000.0).round() / 1000.0)
-    };
-    assert_eq!(after(false, none, [0.0; 2]), (String::new(), 0.0));
-    assert_eq!(after(false, none, [0.0; 2]).0, "Compiling shaders, 42 done. This happens once and can take up to a minute.");
-    assert_eq!(after(false, (12, 9), [91.0; 2]), ("Loading models, 0 %".into(), 0.0));
-    // A large one alone is most of the work.
-    assert_eq!(after(true, (1, 9), [81.0, 91.0]), ("Loading models, 10 %".into(), 0.1));
-    assert_eq!(after(true, (1, 9), [41.0, 91.0]), ("Loading models, 54 %".into(), 0.5));
-    // A script asks for more, and nothing goes back.
-    assert_eq!(after(true, (2, 9), [90.0, 140.0]).0, "Loading models, 54 %");
-    assert_eq!(after(true, (2, 0), [0.0, 91.0]).0, "Preparing the shapes for collisions");
-    assert_eq!(after(true, (0, 2), [0.0, 91.0]), ("Loading textures, 7 of 9".into(), 1.0));
-    assert_eq!(after(true, none, [0.0, 91.0]).0, "Almost there");
     // Nothing is said about cooking before a model takes longer than reading a cooked one does. From then on it stays.
     let mut told = StartWithRenderer3D::default();
-    let mut after = |left, work, works| {
-        told.waits(true, left, 0, false, works, 2.5);
-        told.has_left([work, 100.0]);
-        told.says(42).unwrap_or_default()
+    let mut cooks = |left| {
+        told.waits(true, left, 0, false, true, 2.5);
+        told.cooks()
     };
-    assert_eq!([after((3, 0), 100.0, true), after((3, 0), 100.0, true)], ["Loading models, 0 %"; 2]);
-    assert_eq!(after((3, 0), 88.5, true), "Preparing models, 11 %. The first start takes the longest.");
-    assert_eq!(after((1, 0), 3.0, true), "Preparing models, 97 %. The first start takes the longest.");
-    assert_eq!(after((0, 4), 0.0, true), "Loading textures, 0 of 4");
+    assert_eq!([(3, 0), (3, 0), (3, 0), (1, 0), (0, 4)].map(&mut cooks), [false, false, true, true, true]);
 
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());

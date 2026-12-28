@@ -1824,6 +1824,8 @@ fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
 }
 
 fn main() -> ExitCode {
+    // The loading screen has to be there in time, counted from here.
+    horizon::core::diagnostics::StartupTrace::begin();
     #[cfg(windows)]
     let output::Output { log, unseen } = output::open();
     #[cfg(not(windows))]
