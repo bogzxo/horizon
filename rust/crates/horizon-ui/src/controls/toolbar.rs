@@ -1,13 +1,20 @@
 //! A row of buttons in one widget.
 
+use std::sync::LazyLock;
+
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::look::{Face, Icon, State, Variant, corner, height, line, parts, space, text};
 use crate::theme::{Elevation, Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
+
+/// How wide a switch with letters is.
+const LETTERS: f32 = 26.0;
+static CODE: LazyLock<Font> = LazyLock::new(Font::mono);
 
 /// What a [`Tool`] of a bar is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +25,8 @@ pub enum ToolShape {
     Words,
     /// One of several names of which one is chosen. Those beside each other lie on one ground.
     Choice,
+    /// A switch with two letters in the font of code, such as `.*` for a regular expression.
+    Letters,
 }
 
 /// One button of a [`Toolbar`].
@@ -87,6 +96,15 @@ impl Tool {
         }
     }
 
+    /// A switch with letters such as `Aa` beside a field to search in.
+    pub fn letters(id: impl Into<String>, letters: impl Into<String>, is_on: bool) -> Self {
+        Self {
+            shape: ToolShape::Letters,
+            is_chosen: is_on,
+            ..Self::new(id, letters)
+        }
+    }
+
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
@@ -136,6 +154,26 @@ impl Tool {
         self
     }
 
+    /// The button as data. One with only an icon is called what its tooltip says.
+    fn access_node(&self, place: Rect) -> AccessNode {
+        let role = match self.shape {
+            ToolShape::Button => Role::Button,
+            ToolShape::Words => Role::Label,
+            ToolShape::Choice => Role::RadioButton,
+            ToolShape::Letters => Role::Switch,
+        };
+        // Two letters say nothing to somebody who hears them.
+        let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
+        let (name, more) = if has_name { (&self.text, &self.tip) } else { (&self.tip, &self.text) };
+        let mut node = AccessNode::new(role, name, place)
+            .describing(more)
+            .with_keys(&self.keys)
+            .disabled(self.is_off);
+        node.is_selected = self.is_chosen;
+        node.is_checked = (self.shape == ToolShape::Letters).then_some(self.is_chosen);
+        node
+    }
+
     fn face(&self) -> Face<'_> {
         let face = Face::text(&self.text).with_keys(&self.keys);
         match self.icon {
@@ -163,6 +201,7 @@ impl Tool {
             ToolShape::Button => parts::button_width(font, self.face(), self.shown_as()),
             ToolShape::Words => around(text::SIDE),
             ToolShape::Choice => around(text::NAME),
+            ToolShape::Letters => LETTERS,
         }
     }
 
@@ -194,6 +233,28 @@ impl Tool {
                     place,
                     &self.text,
                     text::NAME,
+                    ink,
+                );
+            }
+            ToolShape::Letters => {
+                let is_over = matches!(state, State::Over | State::Pressed);
+                let ink = match (self.is_chosen, is_over) {
+                    (true, _) => t.chosen_ink(),
+                    (false, true) => t.ink(),
+                    (false, false) => t.quiet(),
+                };
+                if self.is_chosen || is_over {
+                    let side = Vec2::splat(place.width.min(place.height));
+                    let ground = Rect::from_center_size(place.center(), side);
+                    let fill = if self.is_chosen { t.chosen() } else { t.filled() };
+                    ctx.canvas.rounded_rect(ground, t.radius(corner::FIELD), fill);
+                }
+                return parts::word_in_middle(
+                    ctx.canvas,
+                    &CODE,
+                    place,
+                    &self.text,
+                    text::SMALL,
                     ink,
                 );
             }
@@ -316,11 +377,25 @@ impl Toolbar {
         grounds
     }
 
-    fn tool_at(&self, bounds: Rect, font: &Font, point: Vec2) -> Option<usize> {
+    pub(crate) fn tool_at(&self, bounds: Rect, font: &Font, point: Vec2) -> Option<usize> {
         let (places, _) = self.places(font, bounds.width);
         places
             .iter()
             .position(|place| place.translate(bounds.min()).contains(point))
+    }
+
+    /// Whether there is a button at a point that does something.
+    #[cfg(feature = "tool-controls")]
+    pub(crate) fn is_live_at(&self, bounds: Rect, font: &Font, point: Vec2) -> bool {
+        let tool = self.tool_at(bounds, font, point);
+        tool.is_some_and(|at| !self.tools[at].is_dead())
+    }
+
+    /// Where a button is.
+    #[cfg(feature = "tool-controls")]
+    pub(crate) fn place_of(&self, bounds: Rect, font: &Font, index: usize) -> Option<Rect> {
+        let (places, _) = self.places(font, bounds.width);
+        Some(places.get(index)?.translate(bounds.min()))
     }
 
     fn press(&self, ctx: &mut EventCtx, index: usize) {
@@ -355,7 +430,31 @@ fn paint_gap(canvas: &mut Canvas, t: &Theme, first: Rect) {
     );
 }
 
+impl Toolbar {
+    /// Its buttons as data, for a widget that has the bar as a part of itself and knows whether it has the keyboard.
+    pub(crate) fn buttons_aloud(
+        &self,
+        bounds: Rect,
+        font: &Font,
+        has_keyboard: bool,
+    ) -> Vec<AccessNode> {
+        let (places, _) = self.places(font, bounds.width);
+        let buttons = self.tools.iter().zip(places).enumerate();
+        let buttons = buttons.map(|(index, (tool, place))| {
+            let mut node = tool.access_node(place.translate(bounds.min()));
+            node.is_focused = has_keyboard && self.at == index;
+            node
+        });
+        buttons.collect()
+    }
+}
+
 impl Widget for Toolbar {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let bar = AccessNode::new(Role::Toolbar, "", bounds);
+        Some(bar.with_children(self.buttons_aloud(bounds, &Font::ui(), false)))
+    }
+
     fn visual_outset(&self) -> f32 {
         if self.floats {
             Elevation::E2.outset()
