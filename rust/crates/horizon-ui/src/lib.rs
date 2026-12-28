@@ -15,6 +15,7 @@
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
 //! - **Platform and tooling**: [`platform`] (the system's appearance and native or browser dialogs) and [`tooling`]
 //!   (language servers and debuggers behind the editor).
+//! - **Over a scene**: `overlay` (handles, shapes, snapping and what a drag shows), behind the feature `tool-controls`.
 //! - **For screen readers and tests**: [`accessibility`] (what each control is, is called and holds).
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
@@ -88,6 +89,8 @@ pub mod image_tools;
 pub mod merge;
 #[cfg(feature = "tool-controls")]
 pub mod over_code;
+#[cfg(feature = "tool-controls")]
+pub mod overlay;
 #[cfg(feature = "tool-controls")]
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
