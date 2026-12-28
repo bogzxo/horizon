@@ -3119,6 +3119,44 @@ behaviour Probe {
     }
 }
 
+/// `on ready` runs at the end of the tick that spawns an entity, before physics has a body for it.
+#[test]
+fn a_spawned_body_takes_what_on_ready_gives_it() {
+    const SCRIPT: &str = "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { spawn(prefabs.ball); spawn(prefabs.stone); spawn(prefabs.walker); spawn(prefabs.figure); }
+    }
+}
+behaviour Thrown { on ready { me.body.velocity = vec3(6.0, 0.0, 0.0); } }
+behaviour Kicked { on ready { me.body.apply_impulse(vec3(12.0, 0.0, 0.0)); } }
+behaviour Limp { on ready { me.ragdoll.active = true; me.ragdoll.apply_impulse(vec3(0.0, 0.0, 200.0)); } }";
+    let mut files = Files::scene(SCRIPT, "entity Probe { Probe probe {} }");
+    for (name, entity) in [
+        ("ball", "Ball { position: (0, 5, 0), Thrown thrown {}, RigidBody3D body { gravity_scale: 0 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("stone", "Stone { position: (0, 8, 0), Kicked kicked {}, RigidBody3D body { gravity_scale: 0, mass: 2 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("walker", "Walker { position: (0, 11, 0), Thrown thrown {}, CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 } }"),
+        ("figure", "Figure { position: (0, 0, 20), Limp limp {}, Mesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll {} }"),
+    ] {
+        files.0.insert(format!("prefabs/{name}.prefab.hor"), format!("prefab 3d\nentity {entity}").into_bytes());
+    }
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    let model = AssetPath::new("assets/models/doll.glb");
+    (0..5).for_each(|_| game.step());
+    // The model of the figure comes later, and until then it keeps its push.
+    provide_rig(&mut game.world, &model, Some(&Arc::new(doll())));
+    (0..57).for_each(|_| game.step());
+    for name in ["Ball", "Stone", "Walker"] {
+        let x = game.at(name).x;
+        assert!((5.5..6.5).contains(&x), "{name} has gone {x} m in a second");
+    }
+    let mut parts = vec![];
+    let figure = game.entity("Figure");
+    assert!(game.world.resources.get::<Physics3D>().unwrap().ragdoll(figure, &mut parts), "it is limp");
+    assert!(parts[0].position.z > 20.3, "{:?}", parts[0]);
+}
+
 /// `me.Left.Hat` is the way down to an entity, `nodes.Hat` finds a name that is there once. Both cost what a field
 /// costs, and both follow a game that renames, moves, makes and destroys.
 #[test]

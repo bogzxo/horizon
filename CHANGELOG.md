@@ -112,6 +112,7 @@ What a game or a program has to change when it takes a new version of the engine
 - `assets3d::flatten` puts the parts of an imported model together into one mesh, as the cook does it, for a tool that wants to show a model without cooking it.
 - **A game waits for the pieces of what can break** before its first tick, as it does for models. On a busy computer `shatter()` in the first ticks broke nothing, and the test of a scene with a `Breakable3D` failed.
 - **A run without a window waits for the models of a scene without a `Camera3D`.** Before, a test of such a scene ran for thousands of ticks without them.
+- **What `on ready` gives to a body of a spawned prefab counts.** A velocity of a `RigidBody3D` or a `CharacterBody3D` and an impulse for a `RigidBody2D` were lost there without a word, because the body is only made after it. A ragdoll keeps an impulse too until its model is loaded. Nothing has to wait with `await 1fr` for it.
 - **A game in 3D says when `dxcompiler.dll` is missing.** On DX12 it showed an empty window, and `--render` wrote empty images and ended well. Both end with an error that names the file and its folder now.
 
 ### Known faults
