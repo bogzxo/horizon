@@ -370,6 +370,11 @@ const MUST_DRAW = 32768u;
 fn needs_sun_page(page: u32) -> bool {
     let view = view_of(page);
     if view >= LEVELS || pages[page] != 0u { return false; }
+    // A hardware list that filled is different from a discretionary limit:
+    // the entire previous batch is invalid. Submit its coarsest coverage
+    // first, then subdivide it in batches that fit. Forcing the same full
+    // batch again here would invalidate every page on every frame.
+    if atomicLoad(&state[S_BUDGET]) < shadows.slots { return view + 1u == LEVELS; }
     // Keep the requested texel size on visible surfaces. An intermediate
     // level may wait if its entire footprint already has a parent. When the
     // sun turns, the footprint can straddle several pages, so draw it now.

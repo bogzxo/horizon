@@ -42,7 +42,10 @@ impl CrownTable {
                 let shape = (radius / tree.depth.max(0.01)).clamp(0.1, 3.0);
                 table.centres[next] = centre.extend(shape * shape).to_array();
                 let rgb = tree.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-                table.colors[next / 4][next % 4] = u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 255]);
+                // The shader already fetches the leaf colour. Its last byte
+                // holds the local radius in eighths of a metre.
+                let width = (radius * 8.0).round().clamp(1.0, 255.0) as u8;
+                table.colors[next / 4][next % 4] = u32::from_le_bytes([rgb[0], rgb[1], rgb[2], width]);
                 extent = extent.max(centre.x.abs().max(centre.z.abs()) + radius);
                 next += 1;
             }
@@ -85,6 +88,8 @@ mod tests {
         assert_eq!(table.cells[8][3], 0x03030303);
         assert_eq!(table.centres[2][0], -4.0);
         assert_eq!(table.centres[3][0], 4.0);
+        assert_eq!(table.colors[0][1].to_le_bytes(), [26, 51, 10, 24]);
+        assert_eq!(table.colors[0][1], table.colors[0][3]);
         assert!(size_of::<CrownTable>() <= 16384);
     }
 }

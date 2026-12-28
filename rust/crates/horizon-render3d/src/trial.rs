@@ -1287,6 +1287,22 @@ pub static SKY_FILL: Switch = Switch::new(
     "TRIAL_SKY_FILL",
 );
 
+pub static CROWN_FILL: Switch = Switch::new(
+    "crown_fill",
+    "Return diffuse skylight through nearby crowns and soften the colour transmitted by their leaves",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_CROWN_FILL",
+);
+
+pub static CROWN_RELIEF: Switch = Switch::new(
+    "crown_relief",
+    "Shade the hollows and lower branches of distant tree crowns",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_CROWN_RELIEF",
+);
+
 pub static CROWN_NORMALS: Switch = Switch::new(
     "crown_normals",
     "Streamed trees. Shade leaves as part of their own crown, including trees in grouped meshes",
@@ -1296,7 +1312,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 183] = [
+pub static ALL: [&Switch; 185] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
@@ -1315,7 +1331,7 @@ pub static ALL: [&Switch; 183] = [
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1374,7 +1390,7 @@ pub fn set(text: &str) -> Result<(), String> {
 fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
-        "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" => 1.0,
+        "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1648,7 +1664,7 @@ mod tests {
     fn streamed_filter_controls_change_only_their_own_pass() {
         let usual = with_defaults("", false, true, true).unwrap();
         let ordinary = with_defaults("", false, false, false).unwrap();
-        for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND, &SWAY_EDGES] {
+        for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND, &SWAY_EDGES, &CROWN_FILL, &CROWN_RELIEF] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             assert_eq!((ordinary[index], usual[index]), (0.0, 1.0));
             let mut off = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();

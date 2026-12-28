@@ -269,7 +269,7 @@ struct Shadows {
     ranges: [[[u32; 2]; 2]; MOVED_RANGES / 2],
     lights: [MarkLight; SHADOW_LIGHTS],
 }
-/// Keep explicit tighter limits. A cut needs the coarse covering pages immediately.
+/// The streamed sun takes its limits from the two controls. A cut needs all levels immediately.
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
     if whole { return ([u32::MAX; 2], false); }
     let limit = |value| if value == 0 { u32::MAX } else { value };
