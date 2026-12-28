@@ -29,6 +29,7 @@ override PLAIN: bool = false;
 
 const GI_OFF = 0u; const GI_PROBES = 2u;
 const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
+const TRIAL_LEAF_LIGHT = 1.0;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -97,6 +98,15 @@ fn point_at(pixel: vec2<u32>) -> Point {
     // A leaf gives no more than it gets, so what comes through is at most what it doesn't send back.
     if leaf {
         p.through = min(color.rgb * params.z, 1.0 - color.rgb) * (1.0 - color.a);
+        if TRIAL_LEAF_LIGHT != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+            // A bright albedo texel describes the face of the leaf. The
+            // opposite face cannot transmit that much of the beam. Keep
+            // the material hue and ease from 3% towards 9% transmission.
+            let light = dot(p.through, LUMA);
+            let excess = max(light - 0.03, 0.0);
+            let left = excess / (1.0 + excess / 0.06);
+            p.through *= 1.0 - (excess - left) / max(light, 0.03);
+        }
         // Leaves have no coat, so its roughness says how much of what they mirror is lost in the shade of others.
         p.lit.boost *= 1.0 - p.coat_roughness;
         p.lit.reflected *= 1.0 - p.coat_roughness;
@@ -303,6 +313,19 @@ fn arrival(i: u32, to_light: vec3<f32>) -> Arrival {
     return Arrival(to_light / distance, part, min(lights[i].source_radius / distance, 1.0));
 }
 
+// A quarter of the transmitted sun goes into a forward lobe. Its
+// cosine-weighted integral at normal incidence equals the diffuse one
+// (2 * integral of 5 x^9 over 0..1). Overlapping leaves still need a
+// clear path through the sun pages and clouds for either term.
+fn leaf_sun(p: Point, behind: f32, to_sun: vec3<f32>) -> vec3<f32> {
+    let diffuse = p.through / PI * behind;
+    if TRIAL_LEAF_LIGHT == 0.0 || (view.flags & VIEW_LANDSCAPE_SKY) == 0u { return diffuse; }
+    let cosine = clamp(dot(-p.to_eye, to_sun), 0.0, 1.0);
+    let square = cosine * cosine;
+    let fourth = square * square;
+    return diffuse * (0.75 + 1.25 * fourth * fourth);
+}
+
 fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let to_sun = -environment.sun_direction;
@@ -322,8 +345,9 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                     open = distant_sun(pages, p.position, view.camera_pos, p.crown, to_sun.y);
                 }
                 if open > 0.0 {
-                    var response = p.through / PI * behind;
-                    if !through { response = answer_to(p.lit, to_sun, spread); }
+                    var response: vec3<f32>;
+                    if through { response = leaf_sun(p, behind, to_sun); }
+                    else { response = answer_to(p.lit, to_sun, spread); }
                     sum += response * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
                 }
             }
@@ -341,7 +365,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                     if TRIAL_LEAF_BITS != 0u { lit = open; }
                     else { lit = distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y); }
                 }
-                if lit > 0.0 { sum += p.through / PI * behind * sky_light.sun * lit * cloud_light_at(pixel, p.position, to_sun); }
+                if lit > 0.0 { sum += leaf_sun(p, behind, to_sun) * sky_light.sun * lit * cloud_light_at(pixel, p.position, to_sun); }
             }
         }
     }
