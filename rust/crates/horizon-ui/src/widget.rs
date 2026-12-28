@@ -312,6 +312,7 @@ pub struct EventCtx {
     consumed: bool,
     pub(crate) text_focus: bool,
     request_focus: Option<bool>,
+    hands_back_focus: bool,
     capture: Option<bool>,
     redraw: bool,
     smooth: bool,
@@ -345,6 +346,7 @@ impl EventCtx {
             consumed: false,
             text_focus: false,
             request_focus: None,
+            hands_back_focus: false,
             capture: None,
             redraw: false,
             smooth: false,
@@ -373,6 +375,15 @@ impl EventCtx {
     /// Does not clear navigation selection or another widget's focus.
     pub fn blur(&mut self) {
         self.request_focus = Some(false);
+    }
+
+    /// Gives the keyboard to the widget that had it before this one took it, for a menu that is put away.
+    pub fn hand_back_focus(&mut self) {
+        self.hands_back_focus = true;
+    }
+
+    pub(crate) fn hands_back_focus(&self) -> bool {
+        self.hands_back_focus
     }
 
     pub(crate) fn wants_blur(&self) -> bool {
@@ -475,6 +486,7 @@ impl EventCtx {
     pub fn absorb(&mut self, mut child: EventCtx) -> bool {
         self.actions.append(&mut child.actions);
         self.consumed |= child.consumed;
+        self.hands_back_focus |= child.hands_back_focus;
         match child.request_focus {
             Some(true) => self.request_focus = Some(true),
             Some(false) if self.request_focus != Some(true) => self.request_focus = Some(false),
@@ -658,7 +670,7 @@ pub trait Widget: std::any::Any {
     /// A key press, offered once to every shown, enabled widget before the focused widget has it (inside the
     /// modal widget while there is one, the front widgets first), for accelerators that work wherever the
     /// keyboard is, a menu bar's shortcuts. [`EventCtx::consume`] it to end the pass and keep the press from the
-    /// focused widget. Called for key presses only.
+    /// focused widget. Besides presses it gets the moment Alt is let go of, if nothing else happened while it was held.
     fn shortcut(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
     /// What the pointer looks like at `point` while it is over the widget (or over a child that says nothing),
     /// `None` for what the parent says, in the end the ordinary arrow.

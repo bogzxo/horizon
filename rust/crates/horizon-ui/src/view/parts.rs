@@ -32,6 +32,8 @@ pub struct Field<'a> {
     pub is_search: bool,
     /// The buttons behind it.
     pub tools: Vec<Tool>,
+    /// How wide it is at least. Where its buttons leave less, they stand in a line of their own below it.
+    pub least: f32,
     /// What the arrow keys up and down bring back.
     pub recalls: Option<Recalled>,
 }
@@ -205,6 +207,7 @@ pub(super) enum Kind {
     Head(String, Option<Tone>),
     Field {
         label: String,
+        least: f32,
         is_code: bool,
         recalls: Option<Recalled>,
     },
@@ -340,6 +343,7 @@ impl Parts<'_> {
     pub fn field(&mut self, name: &'static str, of: Field) {
         let kind = Kind::Field {
             label: of.label.to_owned(),
+            least: of.least,
             is_code: of.is_code,
             recalls: of.recalls,
         };

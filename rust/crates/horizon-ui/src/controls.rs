@@ -13,6 +13,7 @@ use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
 
 mod breadcrumbs;
 mod button;
+mod rail;
 mod row_button;
 mod share_bar;
 mod text_area;
@@ -20,6 +21,7 @@ mod toolbar;
 
 pub use breadcrumbs::{Breadcrumbs, Crumb, crumbs, paint_crumbs};
 pub use button::{Button, Shape};
+pub use rail::{Rail, RailEntry};
 pub use row_button::{RowButton, RowFace};
 pub use share_bar::{Share, ShareBar};
 pub use text_area::TextArea;
@@ -2130,9 +2132,10 @@ impl Widget for TextBox {
         ctx.canvas.clipped(inner, |c| {
             let y = inner.y + (inner.height - ctx.font.line_height(px)).max(0.0) * 0.5;
             if self.text.is_empty() && !self.placeholder.is_empty() && self.composition.is_none() {
+                // A hint that is longer than the field says so, where a cut letter looked like a mistake.
                 let _ = c.text(
                     ctx.font,
-                    &shown(&self.placeholder),
+                    &parts::fit(ctx.font, &shown(&self.placeholder), px, inner.width),
                     Vec2::new(inner.x - self.scroll_x, y),
                     px,
                     ctx.theme.quiet(),

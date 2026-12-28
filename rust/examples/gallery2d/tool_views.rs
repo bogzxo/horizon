@@ -5,6 +5,7 @@
 //! can be done with the keyboard alone: Tab goes from part to part, the arrow keys from line to line, Left and Right open and
 //! close, Space switches a point, and Up at the beginning of the message brings back the one before.
 
+#[path = "tool_views/changes.rs"]
 mod changes;
 
 use std::rc::Rc;

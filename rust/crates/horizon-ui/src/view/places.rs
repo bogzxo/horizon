@@ -110,18 +110,23 @@ fn place(part: &Part, bounds: Rect, y: f32, rest: f32, keyboard: Option<Spot>) -
             );
             (whole, vec![at_end(part, &mut line)])
         }
-        Kind::Field { label, .. } => {
+        Kind::Field { label, least, .. } => {
+            let before = if label.is_empty() { 0.0 } else { LABEL };
             let mut line = Rect::new(inner.x, y, inner.width, height::BUTTON);
-            let whole = Rect::new(bounds.x, y, bounds.width, line.height);
-            let bar = at_end(part, &mut line);
+            let mut whole = Rect::new(bounds.x, y, bounds.width, line.height);
+            let mut bar = at_end(part, &mut line);
             if bar.width > 0.0 {
                 line.width -= space::TIGHT;
+                if line.width - before < *least {
+                    line.width = inner.width;
+                    let size = bar_size(part, inner.width);
+                    let below = line.bottom() + space::TIGHT;
+                    bar = Rect::new(inner.right() - size.x, below, size.x, size.y);
+                    whole.height = bar.bottom() - y;
+                }
             }
-            if !label.is_empty() {
-                line.x += LABEL;
-                line.width -= LABEL;
-            }
-            line.width = line.width.max(FIELD);
+            line.x += before;
+            line.width = (line.width - before).max(FIELD);
             (whole, vec![line, bar])
         }
         Kind::Tools => {
@@ -276,6 +281,14 @@ const fn takes_the_rest(kind: &Kind) -> bool {
     matches!(kind, Kind::List | Kind::Own(None))
 }
 
+/// The room below the last part. A list goes down to the edge.
+fn foot(last: Option<&Kind>) -> f32 {
+    match last {
+        Some(kind) if !takes_the_rest(kind) => space::INNER,
+        _ => 0.0,
+    }
+}
+
 /// The places of all parts.
 fn places(parts: &[Part], bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
     let gaps: Vec<f32> = (0..parts.len())
@@ -296,7 +309,8 @@ fn places(parts: &[Part], bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
         .iter()
         .filter(|part| !takes_the_rest(&part.kind) && !is_notice(part));
     let taken: f32 = fixed.map(|part| high(part, 0.0)).sum();
-    let left = bounds.height - taken - gaps.iter().sum::<f32>();
+    let foot = foot(parts.last().map(|part| &part.kind));
+    let left = bounds.height - taken - gaps.iter().sum::<f32>() - foot;
     // A notice may take all that is left, as there is something to answer first.
     let for_notice = (left - space::INNER).max(0.0);
     let notices: f32 = parts
@@ -441,7 +455,7 @@ impl<M: ViewModel> View<M> {
             }
             Kind::Field { label, .. } if !label.is_empty() => {
                 let x = place.whole.x + space::EDGE;
-                let area = Rect::new(x, place.whole.y, LABEL, place.whole.height);
+                let area = Rect::new(x, place.whole.y, LABEL, height::BUTTON);
                 parts::word(ctx.canvas, &Font::ui(), area, label, text::SIDE, t.quiet());
             }
             Kind::Words(said, tone) => {

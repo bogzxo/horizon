@@ -15,6 +15,7 @@ use super::said::resolved;
 use super::search::{self, Query};
 use super::source::SettingsSource;
 use super::state::{SettingsState, Snapshot};
+use crate::accessibility::AccessNode;
 use crate::commands::KeyStroke;
 use crate::motion::Glide;
 use crate::look::{Density, control, corner, height, line, space, text, width};
@@ -158,6 +159,11 @@ const SHORTCUT_WIDTH: f32 = 220.0;
 const SLIDER_WIDTH: f32 = 248.0;
 /// A list of choices, at least and at most.
 const CHOICE_WIDTH: [f32; 2] = [width::NUMBER, 240.0];
+/// The lines of a row at least: its name, and what explains it.
+const TITLE_LINE: f32 = 20.0;
+const HELP_LINE: f32 = 18.0;
+/// The least width of a card with a color and its name.
+const COLOR_CARD: f32 = 112.0;
 /// So many short choices stand beside each other in place of a list that opens, and so many letters are short.
 const BESIDE: [usize; 2] = [2, 3];
 const SHORT: usize = 13;
@@ -165,6 +171,8 @@ const SHORT: usize = 13;
 const NARROW: f32 = 480.0;
 /// Over the heading of a section.
 const OVER_HEADING: f32 = space::APART - space::HAIR;
+/// The same over the first one, which has the line below the search above it and no row.
+const OVER_FIRST: f32 = 16.0;
 /// How long a revealed row flashes, as `SettingRow.FLASH_TIME` does.
 pub(super) const FLASH_SECONDS: f32 = 0.8;
 /// How bright a flash starts, of the accent's own alpha, as `SettingRow.FLASH_STRENGTH` does.
@@ -951,40 +959,37 @@ impl SettingsPage {
         let (Some(setting), Some(usual)) = (self.setting(key), self.defaults.get(key)) else {
             return self.texts.reset_to_default.clone();
         };
-        let said_text = match usual {
-            Value::Bool(on) => Some(if *on {
-                self.texts.on.clone()
-            } else {
-                self.texts.off.clone()
-            }),
-            Value::Number(n) if setting.slider => Some(said(setting, *n as f32)),
-            Value::Number(n) => {
-                let written = trim_number(*n as f32, 2);
-                Some(if setting.unit.is_empty() {
-                    written
-                } else {
-                    format!("{written} {}", setting.unit)
-                })
-            }
-            Value::String(text) if !text.is_empty() && !setting.choices.is_empty() => {
-                Some(setting.label_of(text))
-            }
-            Value::String(text) if !text.is_empty() => Some(text.clone()),
-            _ => None,
-        };
-        match said_text {
+        match self.said_value(setting, usual) {
             Some(said_text) => SettingsTexts::fill(&self.texts.reset_to, &[("value", &said_text)]),
             None => self.texts.reset_to_default.clone(),
         }
     }
 
+    /// A value as the page says it, "On", "15 px" or a choice's label. `None` for one that is empty.
+    pub(super) fn said_value(&self, setting: &UiSetting, value: &Value) -> Option<String> {
+        let text = match value {
+            Value::Bool(on) => if *on { &self.texts.on } else { &self.texts.off }.clone(),
+            Value::Number(n) if setting.slider => said(setting, *n as f32),
+            Value::Number(n) => {
+                let written = setting.number_text(*n as f32);
+                if setting.unit.is_empty() { written } else { format!("{written} {}", setting.unit) }
+            }
+            Value::String(text) if !setting.choices.is_empty() => setting.label_of(text),
+            Value::String(text) => text.clone(),
+            Value::Object(_) => pairs_of(Some(value)).into_iter().map(|(name, value)| format!("{name} = {value}")).collect::<Vec<_>>().join(", "),
+            _ => list_items(Some(value)).join(", "),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
     /// Whether a row's controls are faint, its switch is off or it can't be edited.
     pub(super) fn parent_off(&self, setting: &UiSetting) -> bool {
+        let on = self.values.get(&setting.depends_on);
         !setting.depends_on.is_empty()
-            && matches!(
-                self.values.get(&setting.depends_on),
-                Some(Value::Bool(false))
-            )
+            && match on {
+                Some(Value::String(chosen)) if !setting.depends_value.is_empty() => *chosen != setting.depends_value,
+                on => matches!(on, Some(Value::Bool(false))),
+            }
     }
 
     // ----- what the search leaves ------------------------------------------------------------------------------
@@ -1317,7 +1322,7 @@ impl SettingsPage {
             let score = if query.words.is_empty() {
                 0
             } else {
-                search::row_score(setting, &query.words, home.as_deref(), &self.texts.general)
+                search::row_rank(setting, &query.words, home.as_deref(), &self.texts.general)
             };
             visible.push((at, score));
             if !query.words.is_empty()
@@ -2127,7 +2132,7 @@ impl SettingsPage {
         let mut active = 0;
         let mut fields: Vec<LineEdit> = match (setting.kind, target) {
             (SettingKind::Number | SettingKind::Whole, _) => vec![LineEdit::new(match value {
-                Some(Value::Number(n)) => trim_number(*n as f32, 3),
+                Some(Value::Number(n)) => setting.number_text(*n as f32),
                 _ => String::new(),
             })],
             (SettingKind::Vec, target) => {
@@ -2200,7 +2205,7 @@ impl SettingsPage {
         };
         let value = match setting.kind {
             SettingKind::Number | SettingKind::Whole => match texts[0].trim().parse::<f64>() {
-                Ok(n) if n.is_finite() => Value::Number(n),
+                Ok(n) if n.is_finite() => Value::Number(setting.as_kept(n)),
                 _ => return refuse(self, format!("{:?} isn't a number", texts[0])),
             },
             SettingKind::Vec => {
@@ -2417,9 +2422,9 @@ impl SettingsPage {
     /// The row's text laid out: its name, its sentence and the lines under it.
     pub(super) fn text_block(&self, index: usize, text_w: f32, font: &Font) -> TextBlock {
         let setting = &self.settings[index];
-        let title_h = font.line_height(self.body_px()) + 4.0 * self.zoom;
+        let title_h = (font.line_height(self.body_px()) + 4.0 * self.zoom).max(TITLE_LINE * self.zoom);
         let help_px = self.help_px();
-        let line = font.line_height(help_px);
+        let line = self.help_line(font);
         let room = text_w.max(40.0);
         let help_text = if setting.help.is_empty() || self.compact_rows {
             String::new()
@@ -2469,6 +2474,11 @@ impl SettingsPage {
         }
     }
 
+    /// The height of a line that explains something.
+    pub(super) fn help_line(&self, font: &Font) -> f32 {
+        font.line_height(self.help_px()).max(HELP_LINE * self.zoom).round()
+    }
+
     /// How high what sets a setting is when it has `width` to be in.
     pub(super) fn controls_height(&self, index: usize, width: f32, font: &Font) -> f32 {
         let setting = &self.settings[index];
@@ -2487,7 +2497,7 @@ impl SettingsPage {
             SettingKind::Cards => {
                 let (cols, _) = self.card_grid(setting, width);
                 let rows = setting.choices.len().div_ceil(cols).max(1) as f32;
-                rows * (self.card_height() + self.row_gap()) - self.row_gap()
+                rows * (self.card_height(setting) + self.card_gap(setting)) - self.card_gap(setting)
             }
             SettingKind::List => {
                 let items = list_items(self.values.get(&setting.key)).len() as f32;
@@ -2506,8 +2516,12 @@ impl SettingsPage {
         }
     }
 
-    pub(super) fn card_height(&self) -> f32 {
-        64.0 * self.zoom
+    pub(super) fn card_height(&self, setting: &UiSetting) -> f32 {
+        if setting.choice_colors.is_empty() { 64.0 * self.zoom } else { self.control_height() }
+    }
+
+    pub(super) fn card_gap(&self, setting: &UiSetting) -> f32 {
+        if setting.choice_colors.is_empty() { self.row_gap() } else { space::NEAR * self.zoom }
     }
 
     /// How many columns of cards fit and how wide each is.
@@ -2517,10 +2531,10 @@ impl SettingsPage {
         } else {
             3
         };
-        let least = 150.0 * self.zoom;
-        let fit = (((width + GAP) / (least + GAP)).floor() as usize).max(1);
+        let gap = self.card_gap(setting);
+        let least = if setting.choice_colors.is_empty() { 150.0 } else { COLOR_CARD } * self.zoom;
+        let fit = (((width + gap) / (least + gap)).floor() as usize).max(1);
         let cols = want.min(fit).min(setting.choices.len().max(1)).max(1);
-        let gap = self.row_gap();
         (
             cols,
             ((width - gap * (cols - 1) as f32) / cols as f32).max(1.0),
@@ -2602,7 +2616,7 @@ impl SettingsPage {
             }
             SettingKind::Number | SettingKind::Whole if setting.slider && setting.most > setting.least => SLIDER_WIDTH * z,
             SettingKind::Number | SettingKind::Whole => {
-                let ends = [setting.least, setting.most].map(|end| wide(&trim_number(end, 2))).into_iter().fold(0.0, f32::max);
+                let ends = [setting.least, setting.most].map(|end| wide(&setting.number_text(end))).into_iter().fold(0.0, f32::max);
                 (ends + self.unit_width(setting, font) + space::INNER * 2.0 * z).max(width::NUMBER * z)
             }
             SettingKind::Shortcut => SHORTCUT_WIDTH * z,
@@ -2628,7 +2642,7 @@ impl SettingsPage {
         let [left, right] = self.edges(rect.width);
         let indent = if setting.depends_on.is_empty() { 0.0 } else { space::STEP * z };
         let pad_x = left + indent;
-        let pad_y = (if self.compact_rows { space::NEAR } else { space::GAP }) * z;
+        let pad_y = (if self.compact_rows { space::NEAR } else { space::GAP + space::HAIR }) * z;
         let inner = (rect.width - pad_x - right).max(1.0);
         let own = self.control_width(setting, font);
         // A column of the same width for all of them in an inspector.
@@ -2679,11 +2693,6 @@ impl SettingsPage {
         crate::look::parts::bold().line_height(self.heading_px()).ceil()
     }
 
-    /// Where the name of a section begins in the area of its heading.
-    pub(super) fn heading_top(&self) -> f32 {
-        OVER_HEADING * self.zoom
-    }
-
     /// What the heading of a section says of its settings, `None` for a section that is only a panel of the program.
     pub(super) fn section_says(&self, group: &str) -> Option<String> {
         let own = || self.settings.iter().filter(|setting| setting.group == group);
@@ -2697,8 +2706,9 @@ impl SettingsPage {
         let z = self.zoom;
         match entry {
             Entry::Heading(group) => {
-                let says = if self.section_says(group).is_some() { font.line_height(self.help_px()) } else { 0.0 };
-                (OVER_HEADING + space::INNER) * z + self.heading_line() + says
+                let says = if self.section_says(group).is_some() { self.help_line(font) } else { 0.0 };
+                let over = if self.entries.first() == Some(entry) { OVER_FIRST } else { OVER_HEADING };
+                (over + space::INNER) * z + self.heading_line() + says
             }
             Entry::Advanced(_) => 30.0 * z,
             Entry::Nothing => 96.0 * z,
@@ -2846,6 +2856,10 @@ impl SettingsPage {
 }
 
 impl Widget for SettingsPage {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.node(bounds))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.use_theme(theme);
     }

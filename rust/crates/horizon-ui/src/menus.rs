@@ -1,11 +1,15 @@
+mod access;
 mod context;
+mod pick;
 
 pub use context::{ContextMenu, InnerMenu, MenuAnswer, MenuEntries};
+pub use pick::{PickList, PickPart, PickPlaces, PickRow, PickSign};
 
+use crate::accessibility::AccessNode;
 use crate::commands::{
     Choice, ChooserSearchResults, ChooserState, MenuBarController, MenuBarModel, MenuItemModel,
-    MenuKey, MenuKeyResult, MenuModel, MenuPanelState, MenuPlacement, Rect as UiRect,
-    ShortcutRegistry, ShortcutResolve, match_spans, place_popup,
+    MenuKey, MenuKeyResult, MenuModel, MenuPlacement, Rect as UiRect, ShortcutRegistry,
+    ShortcutResolve, match_spans, place_popup, shown_label,
 };
 use crate::look::{Icon, OFF, corner, height, icon, line, parts, space, text};
 use crate::skin::{SurfaceState, has_style, paint_style_on};
@@ -21,10 +25,16 @@ pub struct ContextMenuEntry {
     pub id: String,
     pub label: String,
     pub shortcut: Option<String>,
+    /// A word at its end where it has no keys, for how things stand.
+    pub end: String,
     pub icon: Option<String>,
     pub enabled: bool,
+    /// Why it can't be used now, said in place of the keys while it is lit.
+    pub why: String,
     pub danger: bool,
     pub separator_before: bool,
+    /// What is in the menu that it opens. One with entries does nothing itself.
+    pub entries: Vec<ContextMenuEntry>,
 }
 
 impl ContextMenuEntry {
@@ -33,15 +43,31 @@ impl ContextMenuEntry {
             id: id.into(),
             label: label.into(),
             shortcut: None,
+            end: String::new(),
             icon: None,
             enabled: true,
+            why: String::new(),
             danger: false,
             separator_before: false,
+            entries: Vec::new(),
+        }
+    }
+
+    /// One that opens a menu of its own.
+    pub fn menu(label: impl Into<String>, entries: Vec<ContextMenuEntry>) -> Self {
+        Self {
+            entries,
+            ..Self::new("", label)
         }
     }
 
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn with_end(mut self, end: impl Into<String>) -> Self {
+        self.end = end.into();
         self
     }
 
@@ -52,6 +78,15 @@ impl ContextMenuEntry {
 
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Off unless `is_on`, for a reason of a few words.
+    pub fn off_unless(mut self, is_on: bool, why: impl Into<String>) -> Self {
+        if !is_on {
+            self.enabled = false;
+            self.why = why.into();
+        }
         self
     }
 
@@ -66,127 +101,32 @@ impl ContextMenuEntry {
     }
 }
 
+/// The menu of a widget while it is up, see [`Widget::context_menu_at`].
 pub(crate) struct ContextPopup {
     pub owner: crate::WidgetId,
-    pub anchor: Vec2,
-    pub entries: Vec<ContextMenuEntry>,
-    pub hot: Option<usize>,
-    pub pressed: Option<usize>,
-    pub first: usize,
+    pub menu: InnerMenu<String>,
 }
 
-impl ContextPopup {
-    const ROW: f32 = MENU_ROW;
-    const PX: f32 = text::NAME;
-
-    pub fn visible_rows(&self, viewport: Rect) -> usize {
-        (((viewport.height - 2.0 * POPUP_PAD) / Self::ROW).floor() as usize)
-            .clamp(1, self.entries.len())
-    }
-
-    pub fn bounds(&self, viewport: Rect, font: &Font) -> Rect {
-        let icons = self.entries.iter().any(|entry| entry.icon.is_some());
-        let label_x = if icons { TEXT_X_ICON } else { TEXT_X_PLAIN };
-        let width = self
-            .entries
-            .iter()
-            .map(|entry| {
-                let shortcut = entry
-                    .shortcut
-                    .as_deref()
-                    .map_or(0.0, |keys| space::APART + parts::keys_width(font, keys));
-                label_x + font.measure(&entry.label, Self::PX).x + shortcut + ROW_PAD
-            })
-            .fold(150.0, f32::max);
-        let w = (width + 2.0 * POPUP_PAD).min(viewport.width);
-        let h =
-            (self.visible_rows(viewport) as f32 * Self::ROW + 2.0 * POPUP_PAD).min(viewport.height);
-        Rect::new(
-            self.anchor.x.clamp(viewport.x, viewport.right() - w),
-            self.anchor.y.clamp(viewport.y, viewport.bottom() - h),
-            w,
-            h,
-        )
-    }
-
-    fn rows_rect(&self, bounds: Rect) -> Rect {
-        let inset = POPUP_PAD.min(bounds.width * 0.25).min(bounds.height * 0.25);
-        Rect::new(
-            bounds.x + inset,
-            bounds.y + inset,
-            bounds.width - inset * 2.0,
-            bounds.height - inset * 2.0,
-        )
-    }
-
-    pub fn row_at(&self, bounds: Rect, point: Vec2, count: usize) -> Option<usize> {
-        let rows = self.rows_rect(bounds);
-        if !rows.contains(point) {
-            return None;
+/// The same entries as the rows of a menu, each with its id.
+pub(crate) fn rows_of(entries: Vec<ContextMenuEntry>) -> MenuEntries<String> {
+    let mut rows = MenuEntries::new();
+    for entry in entries {
+        if entry.separator_before {
+            rows.add_separator();
         }
-        let row = ((point.y - rows.y) / Self::ROW) as usize;
-        (row < count).then_some(self.first + row)
+        let row = if entry.entries.is_empty() {
+            rows.add(entry.label, entry.id)
+        } else {
+            rows.add_menu(entry.label, rows_of(entry.entries))
+        };
+        row.shortcut = entry.shortcut.unwrap_or_default();
+        row.end = entry.end;
+        row.icon = entry.icon.unwrap_or_default();
+        row.enabled = entry.enabled;
+        row.why = entry.why;
+        row.is_destructive = entry.danger;
     }
-
-    pub fn step(&mut self, backwards: bool, count: usize) {
-        let total = self.entries.len();
-        let current = self.hot.unwrap_or(if backwards { 0 } else { total - 1 });
-        self.hot = (1..=total)
-            .map(|offset| {
-                if backwards {
-                    (current + total - offset) % total
-                } else {
-                    (current + offset) % total
-                }
-            })
-            .find(|&i| self.entries[i].enabled);
-        if let Some(hot) = self.hot {
-            self.first = self.first.min(hot).max((hot + 1).saturating_sub(count));
-        }
-    }
-
-    pub fn paint(
-        &self,
-        canvas: &mut Canvas,
-        font: &Font,
-        theme: &crate::Theme,
-        viewport: Rect,
-    ) {
-        let bounds = self.bounds(viewport, font);
-        if bounds.is_empty() {
-            return;
-        }
-        paint_popup_surface(canvas, bounds, theme);
-        let rows = self.rows_rect(bounds);
-        let icons = self.entries.iter().any(|entry| entry.icon.is_some());
-        let label_x = if icons { TEXT_X_ICON } else { TEXT_X_PLAIN };
-        canvas.clipped(rows, |canvas| {
-            for (index, entry) in self
-                .entries
-                .iter()
-                .enumerate()
-                .skip(self.first)
-                .take(self.visible_rows(viewport))
-            {
-                let y = rows.y + (index - self.first) as f32 * Self::ROW;
-                let row = Rect::new(rows.x, y, rows.width, Self::ROW);
-                if entry.separator_before && index != self.first {
-                    parts::rule(canvas, theme, row.x + SEPARATOR_INSET, y, row.width - SEPARATOR_INSET * 2.0);
-                }
-                let says = MenuRow {
-                    sign: entry.icon.as_deref().and_then(Icon::named),
-                    dot: None,
-                    label: &entry.label,
-                    keys: entry.shortcut.as_deref().unwrap_or_default(),
-                    opens: false,
-                    is_enabled: entry.enabled,
-                    is_risky: entry.danger,
-                    is_lit: self.hot == Some(index) && entry.enabled,
-                };
-                says.paint(canvas, font, theme, row, label_x, Self::PX);
-            }
-        });
-    }
+    rows
 }
 
 pub(crate) fn clipboard_entries(
@@ -247,15 +187,7 @@ pub(crate) fn clipboard_menu_event(id: &str, point: Vec2, copied: Option<&str>) 
 
 /// What a menu shows: one `&` marks the letter that chooses, two are one that is shown.
 fn menu_text(authored: &str) -> String {
-    crate::localization::with_text(authored, |shown| {
-        let mut parts = shown.split("&&").map(|part| part.replace('&', ""));
-        let mut text = parts.next().unwrap_or_default();
-        for part in parts {
-            text.push('&');
-            text.push_str(&part);
-        }
-        text
-    })
+    shown_label(authored).0
 }
 
 fn union_rect(acc: Option<Rect>, r: Rect) -> Rect {
@@ -332,80 +264,146 @@ fn optical_text_y(font: &Font, px: f32, rect: Rect) -> f32 {
 
 /// Outer padding of a popup around its inner row pills, top, bottom and sides.
 const POPUP_PAD: f32 = space::TIGHT;
-/// Maximum fraction of viewport height a menu popup may occupy before scrolling.
-const MAX_POPUP_HEIGHT_FRAC: f32 = 0.70;
-/// Narrowest a dropdown gets.
-const POPUP_MIN_WIDTH: f32 = 230.0;
-/// How high a row is.
+/// How far a popup stays from the edges of the window.
+const POPUP_MARGIN: f32 = 4.0;
+/// Narrowest and widest a menu gets, and the narrowest of one inside of another.
+const POPUP_WIDTH: [f32; 2] = [216.0, 440.0];
+const INNER_MIN_WIDTH: f32 = 150.0;
+/// How high a row is, and a line that only says what the rows below it are about.
 const MENU_ROW: f32 = 28.0;
+const HEAD_ROW: f32 = 26.0;
 /// The room at both ends of a row.
-const ROW_PAD: f32 = space::INNER;
+const ROW_PAD: f32 = space::GAP;
 /// Where a label starts in a row, with and without a column of icons.
-const TEXT_X_ICON: f32 = ROW_PAD + icon::USUAL + space::INNER;
-const TEXT_X_PLAIN: f32 = ROW_PAD + space::HAIR;
-/// Least room between the longest label and its right-aligned shortcut, and before a submenu chevron.
-const SHORTCUT_GAP: f32 = 40.0;
-const SUBMENU_GAP: f32 = 24.0;
+const TEXT_X_ICON: f32 = ROW_PAD + icon::USUAL + space::NEAR;
+const TEXT_X_PLAIN: f32 = ROW_PAD;
+/// Least room between a label and what stands at the end of its row.
+const END_GAP: f32 = space::APART;
 /// The height of the line between two parts of a menu with the room around it, and how far it stays from the ends of a row.
-const SEPARATOR_SLOT: f32 = space::INNER + line::THIN;
-const SEPARATOR_INSET: f32 = 4.0;
+const SEPARATOR_SLOT: f32 = space::TIGHT * 2.0 + line::THIN;
+const SEPARATOR_INSET: f32 = space::NEAR;
 /// Half as wide as the dot of a menu of colors.
 const DOT: f32 = 5.0;
+/// How high the strip is that says there is more above or below, and how fast the menu goes there with the pointer on it.
+const MORE_STRIP: f32 = 20.0;
+const MORE_SPEED: f32 = 480.0;
+/// The ground of a row under the pointer that can't be used now.
+const OFF_LIT: f32 = 0.05;
+/// The ground of a row under the pointer that destroys something.
+const RISKY_LIT: f32 = 0.17;
 
-fn measure_shortcut_width(font: &Font, shortcut: &str, _font_px: f32) -> f32 {
-    if shortcut.is_empty() {
-        return 0.0;
-    }
+/// The strokes of some keys as they are shown, each with a ground of its own.
+fn strokes(shortcut: &str) -> Vec<String> {
     let shown = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
-    parts::keys_width(font, &shown)
+    shown.split(' ').filter(|stroke| !stroke.is_empty()).map(str::to_owned).collect()
 }
 
-/// What one row of a menu shows: an icon or a check, what it does, and at the right its keys or the arrow of the menu that it
-/// opens.
+/// How wide the end of a row is without the gap before it, with its keys or a word and with the arrow of a menu.
+fn end_width(font: &Font, item: &MenuItemModel, px: f32) -> f32 {
+    let end = if item.shortcut.is_empty() {
+        font.measure(&item.end, side(px)).x
+    } else {
+        let wide = |stroke: &String| parts::keys_width(font, stroke) + space::TIGHT;
+        strokes(&item.shortcut).iter().map(wide).sum::<f32>() - space::TIGHT
+    };
+    let why = if item.enabled { 0.0 } else { font.measure(&item.why, side(px)).x };
+    let arrow = match (item.submenu.is_some(), end > 0.0) {
+        (true, true) => icon::ARROW + space::TIGHT,
+        (true, false) => icon::ARROW,
+        (false, _) => 0.0,
+    };
+    (end + arrow).max(why)
+}
+
+/// The size of the words at the end of a row whose label is `px` high.
+fn side(px: f32) -> f32 {
+    text::SIDE * px / text::NAME
+}
+
+/// A row of a menu while it is painted.
 struct MenuRow<'a> {
-    sign: Option<Icon>,
-    /// A dot of a color, and whether it is on.
-    dot: Option<([u8; 3], bool)>,
-    label: &'a str,
-    keys: &'a str,
-    opens: bool,
-    is_enabled: bool,
-    /// It destroys something.
-    is_risky: bool,
+    item: &'a MenuItemModel,
     /// The pointer or the keyboard is on it.
     is_lit: bool,
+    /// Where the letter is that picks it, if the letters are shown.
+    letter: Option<usize>,
 }
 
 impl MenuRow<'_> {
     fn paint(&self, c: &mut Canvas, font: &Font, t: &crate::Theme, row: Rect, text_x: f32, px: f32) {
+        let item = self.item;
+        let is_risky = item.is_destructive && item.enabled && self.is_lit;
         if self.is_lit {
-            let fill = if self.is_risky { t.danger.with_alpha(0.18) } else { t.filled() };
+            let fill = match (item.enabled, item.is_destructive) {
+                (false, _) => t.ink().with_alpha(OFF_LIT),
+                (true, true) => t.danger.with_alpha(RISKY_LIT),
+                (true, false) => t.chosen(),
+            };
             c.rounded_rect(row, t.radius(corner::FIELD), fill);
         }
-        let strength = if self.is_enabled { 1.0 } else { OFF };
-        let ink = if self.is_risky { t.wrong() } else { t.ink() };
-        let quiet = if self.is_risky { ink } else { t.quiet() };
-        let [ink, quiet] = [ink, quiet].map(|ink| ink.with_alpha(ink.a * strength));
+        let strength = if item.enabled { 1.0 } else { OFF };
+        let ink = if is_risky { t.wrong() } else { t.ink() };
+        let quiet = if is_risky { ink } else { t.quiet() };
+        let [ink, faint] = [ink, quiet].map(|ink| ink.with_alpha(ink.a * strength));
         let place = Rect::new(row.x + ROW_PAD, row.y, icon::USUAL, row.height);
-        if let Some(([red, green, blue], is_on)) = self.dot {
-            if is_on {
+        if let Some([red, green, blue]) = item.dot {
+            if item.checked {
                 c.circle(place.center(), DOT + line::MARK, ink);
                 c.circle(place.center(), DOT + line::THIN, t.popup());
             }
             let color = Color::rgb8(red, green, blue);
             c.circle(place.center(), DOT, color.with_alpha(strength));
-        } else if let Some(sign) = self.sign {
-            parts::sign(c, place, sign, icon::USUAL, quiet);
+        } else if item.checked {
+            parts::sign(c, place, Icon::CHECK, icon::USUAL, t.accent.with_alpha(strength));
+        } else if let Some(sign) = Icon::named(&item.icon).filter(|_| !item.icon.is_empty()) {
+            parts::sign(c, place, sign, icon::USUAL, faint);
         }
+
         let mut end = row.right() - ROW_PAD;
-        if self.opens {
-            end -= icon::ARROW;
-            parts::sign(c, Rect::new(end, row.y, icon::ARROW, row.height), Icon::RIGHT, icon::ARROW, quiet);
-        } else if !self.keys.is_empty() {
-            end = parts::keys(c, font, t, end, row.center().y, self.keys).x;
+        if self.is_lit && !item.enabled && !item.why.is_empty() {
+            let area = Rect::new(row.x, row.y, end - row.x, row.height);
+            end = parts::word_at_end(c, font, area, &item.why, side(px), quiet);
+        } else {
+            let mut room = 0.0;
+            if item.submenu.is_some() {
+                end -= icon::ARROW;
+                let arrow = Rect::new(end, row.y, icon::ARROW, row.height);
+                parts::sign(c, arrow, Icon::RIGHT, icon::ARROW, faint);
+                room = space::TIGHT;
+            }
+            if !item.shortcut.is_empty() {
+                for stroke in strokes(&item.shortcut).iter().rev() {
+                    end = parts::keys(c, font, t, end - room, row.center().y, stroke).x;
+                    room = space::TIGHT;
+                }
+            } else if !item.end.is_empty() {
+                let its = if is_risky { ink } else { t.ink_of(item.end_tone) };
+                let area = Rect::new(row.x, row.y, end - room - row.x, row.height);
+                end = parts::word_at_end(c, font, area, &item.end, side(px), its.with_alpha(its.a * strength));
+            }
         }
+
+        let label = menu_text(&item.label);
         let x = row.x + text_x;
-        parts::word(c, font, Rect::new(x, row.y, (end - space::INNER - x).max(0.0), row.height), self.label, px, ink);
+        let room = Rect::new(x, row.y, (end - space::INNER - x).max(0.0), row.height);
+        let until = parts::word(c, font, room, &label, px, ink);
+        if let Some(at) = self.letter {
+            underline(c, font, &label, at, px, Vec2::new(x, row.center().y), until, ink);
+        }
+    }
+}
+
+/// The line under the letter that stands `at` a place of a label, unless the label ends before it.
+#[allow(clippy::too_many_arguments)]
+fn underline(c: &mut Canvas, font: &Font, label: &str, at: usize, px: f32, left_middle: Vec2, until: f32, ink: Color) {
+    let Some(letter) = label.get(at..).and_then(|rest| rest.chars().next()) else {
+        return;
+    };
+    let from = left_middle.x + font.offset_of(label, at, px);
+    let wide = font.measure(letter.encode_utf8(&mut [0; 4]), px).x;
+    if from + wide <= until + 0.5 {
+        let base = left_middle.y - font.line_height(px) * 0.5 + font.ascent(px);
+        c.fill_rect(Rect::new(from, (base + space::HAIR).round(), wide, line::THIN), ink);
     }
 }
 
@@ -413,35 +411,67 @@ fn draw_menu_rows(
     c: &mut Canvas,
     font: &Font,
     theme: &crate::Theme,
-    menu: &MenuModel,
-    rows: &[Rect],
+    popup: &Popup,
     keyed: Option<usize>,
+    shows_letters: bool,
     font_px: f32,
 ) {
+    let menu = &popup.menu;
     let text_x = if menu_has_icon_column(menu) { TEXT_X_ICON } else { TEXT_X_PLAIN };
+    let letters = if shows_letters { menu.letters() } else { Vec::new() };
     for (i, item) in menu.items.iter().enumerate() {
         if !menu.is_item_shown(i) {
             continue;
         }
-        let Some(row) = rows.get(i).copied() else {
+        let Some(row) = popup.rows.get(i).copied() else {
             continue;
         };
         if item.is_separator {
             let y = (row.y + row.height * 0.5).floor();
             parts::rule(c, theme, row.x + SEPARATOR_INSET, y, row.width - SEPARATOR_INSET * 2.0);
-            continue;
+        } else if item.is_head {
+            let area = Rect::new(row.x + text_x, row.y, row.width - text_x - ROW_PAD, row.height);
+            parts::word(c, font, area, &menu_text(&item.label), side(font_px), theme.quiet());
+        } else {
+            let says = MenuRow {
+                item,
+                is_lit: keyed == Some(i),
+                letter: letters.get(i).copied().flatten().map(|letter| letter.at),
+            };
+            says.paint(c, font, theme, row, text_x, font_px);
         }
-        let says = MenuRow {
-            sign: if item.checked { Some(Icon::CHECK) } else { Icon::named(&item.icon).filter(|_| !item.icon.is_empty()) },
-            dot: item.dot.map(|color| (color, item.checked)),
-            label: &menu_text(&item.label),
-            keys: &crate::display::shortcut_shown(&item.shortcut, cfg!(target_os = "macos")),
-            opens: item.submenu.is_some(),
-            is_enabled: item.enabled,
-            is_risky: item.is_destructive,
-            is_lit: keyed == Some(i),
-        };
-        says.paint(c, font, theme, row, text_x, font_px);
+    }
+}
+
+/// One of the menus that are open, the first one or one inside of it, and where it is.
+#[derive(Clone, Debug)]
+struct Popup {
+    menu: MenuModel,
+    rect: Rect,
+    rows: Vec<Rect>,
+    level: usize,
+    /// How much of it is out of view above and below.
+    hidden: [f32; 2],
+}
+
+impl Popup {
+    /// The strips at its top and its bottom that say there is more, with the way they go.
+    fn strips(&self) -> impl Iterator<Item = (Rect, f32)> {
+        let rect = self.rect;
+        let strip = move |y: f32| Rect::new(rect.x, y, rect.width, MORE_STRIP);
+        let [above, below] = self.hidden.map(|hidden| hidden > 0.5);
+        let up = above.then(|| (strip(rect.y), -1.0));
+        let down = below.then(|| (strip(rect.bottom() - MORE_STRIP), 1.0));
+        up.into_iter().chain(down)
+    }
+
+    /// The row at a place, one that can be picked or that opens something.
+    fn row_at(&self, place: Vec2) -> Option<usize> {
+        if self.strips().any(|(strip, _)| rect_contains(strip, place)) {
+            return None;
+        }
+        let is_it = |at: &usize| self.menu.items[*at].is_row() && rect_contains(self.rows[*at], place);
+        (0..self.menu.items.len().min(self.rows.len())).find(is_it)
     }
 }
 
@@ -511,16 +541,25 @@ pub struct MenuBar {
     row_h: f32,
     font_px: f32,
     text_scale: f32,
-    open_panel: MenuPanelState,
     hovered_title: Option<usize>,
+    /// All menus are in one button, however much room there is.
+    is_compact: bool,
+    /// Alt with a letter opens a menu. Off where such keys mean something else, as in a terminal.
+    takes_letters: bool,
     text_focus: bool,
     chord_hint: Option<ChordHint>,
     last_shortcut: Option<(u64, Key)>,
     /// Which menu the entrance animation is of, and how far along it is (seconds).
     popup_open: Option<usize>,
     popup_age: f32,
-    /// Vertical scroll offset for tall popups exceeding 70% viewport height.
-    popup_scroll: f32,
+    /// How far down each menu is that is higher than the window, the first one and those inside of it.
+    popup_scroll: Vec<f32>,
+    /// The pointer is on a strip with more behind it: of which menu, and the way it goes.
+    pull: Option<(usize, f32)>,
+    /// Where the pointer was before, to see where it is going.
+    last_pointer: Option<Vec2>,
+    /// The pointer crosses other rows on its way to the menu inside: where it is, and how long that menu waits for it.
+    on_the_way: Option<(Vec2, f32)>,
     /// What was painted last, and what is going (with how far it has gone) after the menu was put away.
     last_painted: std::cell::RefCell<Option<MenuSnapshot>>,
     closing: Option<MenuSnapshot>,
@@ -547,9 +586,31 @@ fn popup_exit(age: f32) -> (f32, f32) {
 /// The popups of a menu as they were last painted, kept to paint them going once they are put away.
 #[derive(Clone, Debug)]
 struct MenuSnapshot {
-    stack: Vec<(MenuModel, Rect, Vec<Rect>, usize)>,
+    stack: Vec<Popup>,
     keyed: Vec<Option<usize>>,
+    shows_letters: bool,
 }
+
+/// How long a menu that is open waits for the pointer that is on its way to it, in seconds.
+const WAIT_FOR_POINTER: f32 = 0.3;
+
+/// Whether the pointer goes from one place to another toward a menu that stands beside: inside of the triangle between where it
+/// was and the near edge of that menu.
+fn goes_toward(from: Vec2, to: Vec2, menu: Rect) -> bool {
+    let near = if menu.x >= from.x { menu.x } else { menu.right() };
+    let [way, whole] = [to.x - from.x, near - from.x];
+    if way == 0.0 || way.signum() != whole.signum() || whole.abs() < 1.0 {
+        return false;
+    }
+    let along = (way / whole).min(1.0);
+    let [top, bottom] = [menu.y, menu.bottom()].map(|edge| from.y + (edge - from.y) * along);
+    (top - 1.0..=bottom + 1.0).contains(&to.y)
+}
+
+/// How wide the button is for the menus there is no room for.
+const MORE_WIDTH: f32 = 34.0;
+/// With room for fewer titles than this, all menus go into that button.
+const FEWEST_TITLES: usize = 3;
 
 /// Opacity, scale, and vertical offset of a popup `age` seconds into its entrance (`0.96 -> 1.0` over `140ms`).
 fn popup_entrance(age: f32) -> (f32, f32, f32) {
@@ -656,14 +717,18 @@ impl MenuBar {
             row_h: 28.0,
             font_px: text::NAME,
             text_scale: 1.0,
-            open_panel: MenuPanelState::root(),
             hovered_title: None,
+            is_compact: false,
+            takes_letters: true,
             text_focus: false,
             chord_hint: None,
             last_shortcut: None,
             popup_open: None,
             popup_age: POPUP_TIME,
-            popup_scroll: 0.0,
+            popup_scroll: Vec::new(),
+            pull: None,
+            last_pointer: None,
+            on_the_way: None,
             last_painted: std::cell::RefCell::new(None),
             closing: None,
             closing_age: POPUP_EXIT_TIME,
@@ -674,6 +739,40 @@ impl MenuBar {
 
     pub fn add_menu(&mut self, menu: MenuModel) {
         self.controller.model.menus.push(menu);
+    }
+
+    /// All menus at once. One that is open stays open, with what it says now.
+    pub fn set_menus(&mut self, menus: Vec<MenuModel>) {
+        let fold = self.controller.model.fold;
+        self.controller.set_model(MenuBarModel { menus, fold });
+    }
+
+    /// The menus from the left, with or without room for their titles.
+    #[must_use]
+    pub fn menus(&self) -> &[MenuModel] {
+        &self.controller.model.menus
+    }
+
+    /// Puts all menus into one button, however much room there is.
+    pub fn set_compact(&mut self, is_compact: bool) {
+        self.is_compact = is_compact;
+    }
+
+    #[must_use]
+    pub const fn is_compact(&self) -> bool {
+        self.is_compact
+    }
+
+    /// Whether Alt with a letter opens a menu, which it does unless this is turned off. Alt alone always goes to the bar.
+    pub fn set_takes_letters(&mut self, takes_letters: bool) {
+        self.takes_letters = takes_letters;
+    }
+
+    /// Puts away what is open.
+    pub fn close(&mut self) {
+        self.controller.close();
+        self.on_the_way = None;
+        self.pull = None;
     }
 
     pub fn add_menu_title(&mut self, title: impl Into<String>) -> usize {
@@ -741,58 +840,56 @@ impl MenuBar {
         font.measure(title, px).x + space::INNER * 2.0 * px / text::NAME
     }
 
+    /// The visible menus with the width of their titles, from the left.
+    fn title_widths(&self, font: &Font) -> Vec<(usize, f32)> {
+        let model = &self.controller.model;
+        let width = |menu: usize| Self::title_width(font, &menu_text(&model.menus[menu].title), self.font_px);
+        model.visible_menus().into_iter().map(|menu| (menu, width(menu))).collect()
+    }
+
     /// Intrinsic width needed to show all visible menu titles (no folding).
     pub fn ideal_width(&self, font: &Font) -> f32 {
-        let mut w = 0.0f32;
-        for menu in &self.controller.model.menus {
-            if !menu.visible {
-                continue;
-            }
-            let title = menu_text(&menu.title);
-            w += Self::title_width(font, &title, self.font_px);
+        if self.is_compact {
+            return MORE_WIDTH;
         }
-        w
+        self.title_widths(font).iter().map(|(_, width)| width).sum()
+    }
+
+    /// How much of `room` the bar takes: up to the last title that fits and the button for the other menus.
+    #[must_use]
+    pub fn width_in(&self, font: &Font, room: f32) -> f32 {
+        match self.fold_in(font, room) {
+            Some(fold) => self.title_widths(font).iter().take(fold).map(|(_, width)| width).sum::<f32>() + MORE_WIDTH,
+            None => self.ideal_width(font),
+        }
+    }
+
+    /// How many menus have a title with `room` for all of them, `None` if it is enough for every one.
+    fn fold_in(&self, font: &Font, room: f32) -> Option<usize> {
+        if self.is_compact {
+            return Some(0);
+        }
+        let widths = self.title_widths(font);
+        if self.stands_at.is_some() || widths.iter().map(|(_, width)| width).sum::<f32>() <= room + 0.5 {
+            return None;
+        }
+        let mut used = MORE_WIDTH;
+        let fits = widths.iter().take_while(|(_, width)| {
+            used += width;
+            used <= room
+        });
+        Some(fits.count()).map(|fits| if fits < FEWEST_TITLES { 0 } else { fits })
     }
 
     /// Number of visible top-level menus (max fold = all visible menus can collapse into overflow).
     pub fn max_fold_count(&self) -> usize {
-        self.controller
-            .model
-            .menus
-            .iter()
-            .filter(|m| m.visible)
-            .count()
+        self.controller.model.visible_menus().len()
     }
 
     /// How many visible menus would be folded (hidden into overflow) for `available_width`.
     pub fn folded_count_for_width(&self, font: &Font, available_width: f32) -> usize {
-        let visible: Vec<f32> = self
-            .controller
-            .model
-            .menus
-            .iter()
-            .filter(|m| m.visible)
-            .map(|m| {
-                let title = menu_text(&m.title);
-                Self::title_width(font, &title, self.font_px)
-            })
-            .collect();
-        if visible.is_empty() {
-            return 0;
-        }
-        let overflow_w = 34.0f32;
-        let mut x = 0.0f32;
-        let mut shown = 0usize;
-        for (idx, w) in visible.iter().enumerate() {
-            let remaining = visible.len() - idx - 1;
-            let reserve = if remaining > 0 { overflow_w } else { 0.0 };
-            if x + *w + reserve > available_width && shown > 0 {
-                break;
-            }
-            x += *w;
-            shown += 1;
-        }
-        visible.len().saturating_sub(shown)
+        let fold = self.fold_in(font, available_width);
+        fold.map_or(0, |fold| self.max_fold_count() - fold)
     }
 
     /// Install both the live availability snapshot and its keyboard bindings.
@@ -807,7 +904,6 @@ impl MenuBar {
             MenuBarController::new(registry.build_menu_bar(enabled, checked, visible));
         self.shortcuts = registry.shortcuts().clone();
         self.shortcuts.clear_pending();
-        self.open_panel = MenuPanelState::root();
         self.chord_hint = None;
         self.last_shortcut = None;
     }
@@ -815,307 +911,260 @@ impl MenuBar {
         &mut self.shortcuts
     }
 
-    fn localized_mnemonic(&self, letter: char) -> Option<usize> {
-        let menus = &self.controller.model.menus;
-        let start = self.controller.state.open.map_or(0, |i| i + 1);
-        (0..menus.len())
-            .map(|i| (i + start) % menus.len())
-            .find(|&i| {
-                let menu = &menus[i];
-                menu.is_visible()
-                    && crate::localization::with_text(&menu.title, |title| {
-                        MenuBarController::mnemonic_of(title) == Some(letter.to_ascii_lowercase())
-                    })
-            })
-    }
-
+    /// Opens a menu for the keyboard, with its first row lit and the letters shown.
     pub fn open_menu(&mut self, index: usize) -> bool {
-        let ok = self.controller.open_with_keys(index);
-        if ok {
-            self.open_panel = self.controller.panel.clone();
-        }
-        ok
+        self.popup_scroll.clear();
+        self.controller.open_with_keys(index)
     }
 
     /// Opens a menu for the pointer: no row is lit until the pointer is over one or a key moves the highlight
     /// (the keyboard's [`open_menu`](Self::open_menu) lights the first).
     fn open_menu_pointer(&mut self, index: usize) -> bool {
-        let ok = self.controller.open(index);
-        if ok {
-            self.controller.panel.reset();
-            self.open_panel = self.controller.panel.clone();
-        }
-        ok
+        self.popup_scroll.clear();
+        self.controller.open(index)
     }
 
     fn title_rects(&self, bounds: Rect, font: &Font) -> Vec<(usize, Rect)> {
         if let Some(place) = self.stands_at {
             return vec![(0, place)];
         }
-        let mut out = Vec::new();
         let mut x = bounds.x;
-        let overflow_w = 34.0;
-        let visible: Vec<(usize, String)> = self
-            .controller
-            .model
-            .menus
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.visible)
-            .map(|(i, m)| (i, menu_text(&m.title)))
-            .collect();
-        let mut used = 0usize;
-        for (idx, (i, title)) in visible.iter().enumerate() {
-            let w = Self::title_width(font, title, self.font_px);
-            let remaining = visible.len() - idx - 1;
-            let reserve = if remaining > 0 { overflow_w } else { 0.0 };
-            if x + w + reserve > bounds.right() && !out.is_empty() {
-                break;
-            }
-            let r = Rect::new(x, bounds.y, w, bounds.height.max(self.row_h));
-            out.push((*i, r));
-            x = r.right();
-            used += 1;
-            if x > bounds.right() {
-                break;
-            }
+        let mut place = |menu: usize, width: f32| {
+            let title = Rect::new(x, bounds.y, width, bounds.height.max(self.row_h));
+            x = title.right();
+            (menu, title)
+        };
+        let widths = self.title_widths(font);
+        let fold = self.fold_in(font, bounds.width);
+        let titles = widths.into_iter().take(fold.unwrap_or(usize::MAX));
+        let mut titles: Vec<_> = titles.map(|(menu, width)| place(menu, width)).collect();
+        if fold.is_some() {
+            titles.push(place(self.controller.model.more(), MORE_WIDTH));
         }
-        if used < visible.len() {
-            let r = Rect::new(
-                (bounds.right() - overflow_w).max(x),
-                bounds.y,
-                overflow_w,
-                bounds.height.max(self.row_h),
-            );
-            out.push((usize::MAX, r)); // overflow sentinel
-        }
-        out
+        titles
     }
 
-    fn layout_popup_for_menu(
-        &self,
-        menu: &MenuModel,
-        anchor: Rect,
-        viewport: Rect,
-        placement: MenuPlacement,
-        parent: Rect,
-    ) -> (Rect, Vec<Rect>) {
-        let mut w: f32 = POPUP_MIN_WIDTH;
-        let mut h: f32 = POPUP_PAD * 2.0;
-        let row_h = MENU_ROW * self.text_scale;
-        let font_px = self.font_px;
-        let reserve_icon = menu_has_icon_column(menu);
-        let extra_left = if reserve_icon {
-            TEXT_X_ICON
-        } else {
-            TEXT_X_PLAIN
-        } + POPUP_PAD * 2.0;
+    fn layout_popup(&self, menu: MenuModel, anchor: Rect, viewport: Rect, level: usize, parent: Rect) -> Popup {
+        let scaled = |high: f32| high * self.text_scale;
+        let text_x = if menu_has_icon_column(&menu) { TEXT_X_ICON } else { TEXT_X_PLAIN };
+        let mut w = if level == 0 { POPUP_WIDTH[0] } else { INNER_MIN_WIDTH };
+        let mut heights = Vec::with_capacity(menu.items.len());
         for (i, item) in menu.items.iter().enumerate() {
-            if !menu.is_item_shown(i) {
-                continue;
-            }
-            if item.is_separator {
-                h += SEPARATOR_SLOT;
-                continue;
-            }
-            let label = menu_text(&item.label);
-            let sc_w = if item.submenu.is_some() {
-                SUBMENU_GAP + icon::ARROW + ROW_PAD
-            } else if !item.shortcut.is_empty() {
-                SHORTCUT_GAP
-                    + ROW_PAD
-                    + measure_shortcut_width(&self.popup_font, &item.shortcut, font_px)
+            heights.push(if !menu.is_item_shown(i) {
+                0.0
+            } else if item.is_separator {
+                SEPARATOR_SLOT
             } else {
-                ROW_PAD
-            };
-            w = w.max(self.popup_font.measure(&label, font_px).x + extra_left + sc_w);
-            h += row_h;
+                let px = if item.is_head { side(self.font_px) } else { self.font_px };
+                let label = self.popup_font.measure(&menu_text(&item.label), px).x;
+                let end = end_width(&self.popup_font, item, self.font_px);
+                let end = if end > 0.0 { END_GAP + end } else { 0.0 };
+                w = w.max(text_x + label + end + ROW_PAD + POPUP_PAD * 2.0);
+                scaled(if item.is_head { HEAD_ROW } else { MENU_ROW })
+            });
         }
-        let max_h = (viewport.height * MAX_POPUP_HEIGHT_FRAC).max(row_h);
-        let shown_h = h.min(max_h);
-        let max_scroll = (h - shown_h).max(0.0);
-        let scroll = self.popup_scroll.clamp(0.0, max_scroll);
-        let placement = if matches!(placement, MenuPlacement::Below)
-            && anchor.bottom() + shown_h > viewport.bottom() - 4.0
-        {
-            MenuPlacement::Above
+        let h = heights.iter().sum::<f32>() + POPUP_PAD * 2.0;
+
+        let whole = viewport.height - POPUP_MARGIN * 2.0;
+        let below = viewport.bottom() - POPUP_MARGIN - anchor.bottom();
+        let above = anchor.y - viewport.y - POPUP_MARGIN;
+        let (placement, room) = if level > 0 {
+            (MenuPlacement::BesideItem, whole)
+        } else if h <= below {
+            (MenuPlacement::Below, whole)
+        } else if anchor.height <= 0.0 {
+            // At a point there is nothing it could cover.
+            (MenuPlacement::Above, whole)
+        } else if above > below {
+            (MenuPlacement::Above, above)
         } else {
-            placement
+            (MenuPlacement::Below, below)
         };
+        let shown_h = h.min(room.max(scaled(MENU_ROW) + MORE_STRIP * 2.0));
         let placed = place_popup(
             placement,
-            w.min(440.0),
+            w.min(POPUP_WIDTH[1]),
             shown_h,
             to_ui_rect(anchor),
             to_ui_rect(parent),
             to_ui_rect(viewport),
-            4.0,
+            POPUP_MARGIN,
         );
         let rect = clamp_rect_to_viewport(from_ui_rect(placed), viewport);
-        let mut rows = Vec::new();
+        let outside = (h - rect.height).max(0.0);
+        let scroll = self.popup_scroll.get(level).copied().unwrap_or(0.0).clamp(0.0, outside);
         let mut y = rect.y + POPUP_PAD - scroll;
-        for (i, item) in menu.items.iter().enumerate() {
-            if !menu.is_item_shown(i) {
-                rows.push(Rect::ZERO);
-                continue;
-            }
-            let rh = if item.is_separator {
-                SEPARATOR_SLOT
-            } else {
-                row_h
-            };
-            rows.push(Rect::new(
-                rect.x + POPUP_PAD,
-                y,
-                rect.width - POPUP_PAD * 2.0,
-                rh,
-            ));
-            y += rh;
+        let row = |height: f32| {
+            let row = Rect::new(rect.x + POPUP_PAD, y, rect.width - POPUP_PAD * 2.0, height);
+            y += height;
+            if height > 0.0 { row } else { Rect::ZERO }
+        };
+        Popup {
+            rows: heights.into_iter().map(row).collect(),
+            menu,
+            rect,
+            level,
+            hidden: [scroll, outside - scroll],
         }
-        (rect, rows)
     }
 
-    fn compute_popup_stack(
-        &self,
-        bounds: Rect,
-        viewport: Rect,
-        font: &Font,
-    ) -> Vec<(MenuModel, Rect, Vec<Rect>, usize)> {
-        let mut out = Vec::new();
-        let Some(open_idx) = self.controller.state.open else {
+    fn compute_popup_stack(&self, bounds: Rect, viewport: Rect, font: &Font) -> Vec<Popup> {
+        let mut out: Vec<Popup> = Vec::new();
+        let Some(open) = self.controller.state.open else {
             return out;
         };
-        let Some(root) = self.controller.model.menus.get(open_idx) else {
+        let Some(root) = self.controller.model.menu(open) else {
             return out;
         };
         let titles = self.title_rects(bounds, font);
         let anchor = titles
             .iter()
-            .find(|(i, _)| *i == open_idx)
+            .find(|(i, _)| *i == open)
             .map(|(_, r)| *r)
             .unwrap_or(Rect::new(bounds.x, bounds.bottom(), 120.0, bounds.height));
-        let (root_rect, root_rows) = self.layout_popup_for_menu(
-            root,
-            anchor,
-            viewport,
-            MenuPlacement::Below,
-            Rect::default(),
-        );
-        out.push((root.clone(), root_rect, root_rows.clone(), 0));
-
-        // Walk active submenu path.
-        let mut cur_menu = root.clone();
-        let mut cur_rect = root_rect;
-        let mut cur_rows = root_rows.clone();
-        for (level, &sub_idx) in self.open_panel.active_path.iter().enumerate() {
-            let Some(item) = cur_menu.items.get(sub_idx) else {
+        out.push(self.layout_popup(root.into_owned(), anchor, viewport, 0, Rect::default()));
+        for &row in &self.controller.panel.active_path {
+            let outer = &out[out.len() - 1];
+            let Some(inner) = outer.menu.items.get(row).and_then(|item| item.submenu.clone()) else {
                 break;
             };
-            let Some(sub) = item.submenu.clone() else {
-                break;
-            };
-            let anchor_row = cur_rows.get(sub_idx).copied().unwrap_or(Rect::new(
-                cur_rect.right(),
-                cur_rect.y,
-                1.0,
-                24.0 * self.text_scale,
-            ));
-            let (sub_rect, sub_rows) = self.layout_popup_for_menu(
-                &sub,
-                anchor_row,
-                viewport,
-                MenuPlacement::BesideItem,
-                cur_rect,
-            );
-            out.push((sub.clone(), sub_rect, sub_rows.clone(), level + 1));
-            cur_menu = sub;
-            cur_rect = sub_rect;
-            cur_rows = sub_rows;
+            let inner = self.layout_popup(inner, outer.rows[row], viewport, out.len(), outer.rect);
+            out.push(inner);
         }
-        let _ = bounds;
         out
     }
 
-    fn set_keyed(&mut self, level: usize, idx: Option<usize>) {
-        while self.open_panel.keyed.len() <= level {
-            self.open_panel.keyed.push(None);
+    /// Moves the highlight to the row of the open popups the pointer is over, and opens the menu of that row. One that is
+    /// open already stays for a moment while the pointer is on its way to it across the rows between.
+    fn hover_popup_row(&mut self, pos: Vec2, ctx: &mut EventCtx) {
+        let from = self.last_pointer.replace(pos);
+        self.on_the_way = None;
+        let stack = self.compute_popup_stack(ctx.bounds, ctx.viewport, &ctx.font);
+        let Some(popup) = stack.iter().rev().find(|popup| rect_contains(popup.rect, pos)) else {
+            self.pull = None;
+            return;
+        };
+        let strip = popup.strips().find(|(strip, _)| rect_contains(*strip, pos));
+        self.pull = strip.map(|(_, way)| (popup.level, way));
+        let Some(row) = popup.row_at(pos) else {
+            ctx.redraw();
+            return;
+        };
+        let panel = &self.controller.panel;
+        let keyed = panel.keyed.get(popup.level).copied().flatten();
+        let inner = stack.get(popup.level + 1);
+        if keyed == Some(row) && (inner.is_some() || popup.menu.items[row].submenu.is_none()) {
+            return;
         }
-        self.open_panel.keyed[level] = idx;
-        self.open_panel.keyed.truncate(level + 1);
-        self.open_panel.active_path.truncate(level);
-        self.controller.panel = self.open_panel.clone();
+        if let (Some(from), Some(inner)) = (from, inner)
+            && goes_toward(from, pos, inner.rect)
+        {
+            self.on_the_way = Some((pos, WAIT_FOR_POINTER));
+            ctx.redraw();
+            return;
+        }
+        self.light(popup, row);
+        ctx.redraw();
     }
 
-    /// Moves the highlight to the row of the open popups the pointer is over, and opens the
-    /// submenu of that row, the way the keyboard does. Rows that can't be picked are skipped.
-    fn hover_popup_row(&mut self, bounds: Rect, viewport: Rect, pos: Vec2, ctx: &mut EventCtx) {
-        let stack = self.compute_popup_stack(bounds, viewport, &ctx.font);
-        // The topmost popup the pointer is in
-        let Some((menu, _, rows, level)) = stack
-            .iter()
-            .rev()
-            .find(|(_, rect, _, _)| rect_contains(*rect, pos))
-        else {
-            return;
-        };
-        let Some(index) = rows.iter().enumerate().find_map(|(i, row)| {
-            let item = menu.items.get(i)?;
-            (menu.is_item_shown(i) && !item.is_separator && rect_contains(*row, pos)).then_some(i)
-        }) else {
-            return;
-        };
-        let keyed = self.open_panel.keyed.get(*level).copied().flatten();
-        let deeper = self.open_panel.active_path.len() > *level;
-        if keyed == Some(index) && (deeper || menu.items[index].submenu.is_none()) {
-            return;
+    /// Lights a row of an open menu and opens the menu that it has.
+    fn light(&mut self, popup: &Popup, row: usize) {
+        let panel = &mut self.controller.panel;
+        panel.active_path.truncate(popup.level);
+        panel.keyed.truncate(popup.level);
+        panel.keyed.resize(popup.level, None);
+        let item = &popup.menu.items[row];
+        if item.enabled && item.submenu.is_some() {
+            self.popup_scroll.truncate(popup.level + 1);
+            panel.enter(row);
+        } else {
+            panel.keyed.push(Some(row));
         }
-        self.set_keyed(*level, Some(index));
-        if menu.items[index].enabled && menu.items[index].submenu.is_some() {
-            self.pick_item(menu, index, ctx);
+    }
+
+    /// Moves a menu that is higher than the window. Says whether it did.
+    fn scroll_popup(&mut self, stack: &[Popup], level: usize, by: f32) -> bool {
+        let Some(popup) = stack.get(level) else {
+            return false;
+        };
+        let [above, below] = popup.hidden;
+        let to = (above + by).clamp(0.0, above + below);
+        if self.popup_scroll.len() <= level {
+            self.popup_scroll.resize(level + 1, 0.0);
+        }
+        self.popup_scroll[level] = to;
+        (to - above).abs() > 0.01
+    }
+
+    /// Brings the row the keyboard is on into view.
+    fn show_keyed(&mut self, ctx: &EventCtx) {
+        let stack = self.compute_popup_stack(ctx.bounds, ctx.viewport, &ctx.font);
+        let Some(popup) = stack.last() else {
+            return;
+        };
+        let keyed = self.controller.panel.keyed.get(popup.level).copied().flatten();
+        let Some(row) = keyed.and_then(|row| popup.rows.get(row)) else {
+            return;
+        };
+        let above = row.y - (popup.rect.y + MORE_STRIP);
+        let below = row.bottom() - (popup.rect.bottom() - MORE_STRIP);
+        let by = if above < 0.0 { above } else { below.max(0.0) };
+        self.scroll_popup(&stack, popup.level, by);
+    }
+
+    /// Takes a press on a row of an open menu.
+    fn pick(&mut self, popup: &Popup, row: usize, ctx: &mut EventCtx) {
+        self.light(popup, row);
+        let item = &popup.menu.items[row];
+        if item.can_pick()
+            && let Some(id) = item.id
+        {
+            ctx.emit(Action::Command(id));
+            self.leave(ctx);
         }
         ctx.redraw();
     }
 
-    fn pick_item(&mut self, menu: &MenuModel, item_index: usize, ctx: &mut EventCtx) {
-        let Some(item) = menu.items.get(item_index) else {
-            return;
+    /// Closes the menus, and gives the keyboard back to who had it before.
+    fn leave(&mut self, ctx: &mut EventCtx) {
+        self.close();
+        ctx.release();
+        if self.stands_at.is_none() {
+            ctx.hand_back_focus();
+        }
+        ctx.redraw();
+    }
+
+    /// Alt alone goes to the bar and back, and with a letter it opens a menu.
+    fn handle_alt(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let InputEvent::Key { key, down, repeat } = event.event else {
+            return false;
         };
-        if item.is_separator || !item.enabled {
-            return;
-        }
-        if let Some(sub) = &item.submenu {
-            // Open nested submenu.
-            let level = self.open_panel.active_path.len();
-            self.open_panel.active_path.truncate(level);
-            self.open_panel.active_path.push(item_index);
-            while self.open_panel.keyed.len() <= level + 1 {
-                self.open_panel.keyed.push(None);
+        let state = &self.controller.state;
+        if key == Key::AltLeft && !down {
+            if state.armed || state.is_open() {
+                self.leave(ctx);
+            } else if self.controller.arm() {
+                ctx.focus();
+                ctx.redraw();
             }
-            self.open_panel.keyed[level] = Some(item_index);
-            // select first enabled child
-            let mut first = None;
-            for (i, it) in sub.items.iter().enumerate() {
-                if sub.is_item_shown(i)
-                    && !it.is_separator
-                    && it.enabled
-                    && (it.id.is_some() || it.submenu.is_some())
-                {
-                    first = Some(i);
-                    break;
-                }
-            }
-            self.open_panel.keyed[level + 1] = first;
-            self.controller.panel = self.open_panel.clone();
-            ctx.redraw();
-            return;
+            return true;
         }
-        if let Some(id) = item.id {
-            ctx.emit(Action::Command(id));
-            self.controller.close();
-            self.open_panel.reset();
-            ctx.release();
-            ctx.redraw();
+        let held = event.modifiers;
+        if !down || repeat || !held.alt || held.control || held.shift || held.super_key {
+            return false;
         }
+        let Some(MenuKey::Letter(letter)) = key_to_menu_key(key).filter(|_| self.takes_letters) else {
+            return false;
+        };
+        let Some(menu) = self.controller.menu_for_letter(letter) else {
+            return false;
+        };
+        self.open_menu(menu);
+        ctx.focus();
+        ctx.capture();
+        ctx.redraw();
+        true
     }
 
     /// Tells the bar whether a text control has the keyboard. While one does, only the shortcuts
@@ -1214,29 +1263,22 @@ impl MenuBar {
         ))
     }
 
-    fn draw_menu_panel(
-        &self,
-        paint: &mut Paint<'_>,
-        menu: &MenuModel,
-        rect: Rect,
-        rows: &[Rect],
-        keyed: Option<usize>,
-    ) {
+    fn draw_popup(&self, paint: &mut Paint<'_>, popup: &Popup, keyed: Option<usize>, shows_letters: bool) {
         let c = &mut *paint.canvas;
         let theme = paint.theme;
-        paint_popup_surface(c, rect, theme);
-        let inner = rect.inset(horizon_core::Insets::new(0.0, POPUP_PAD, 0.0, POPUP_PAD));
+        paint_popup_surface(c, popup.rect, theme);
+        let inner = popup.rect.inset(horizon_core::Insets::new(0.0, POPUP_PAD, 0.0, POPUP_PAD));
         c.clipped(inner, |c| {
-            draw_menu_rows(
-                c,
-                paint.font,
-                theme,
-                menu,
-                rows,
-                keyed,
-                self.font_px,
-            );
+            draw_menu_rows(c, paint.font, theme, popup, keyed, shows_letters, self.font_px);
         });
+        for (strip, way) in popup.strips() {
+            let is_lit = self.pull == Some((popup.level, way));
+            let ink = if is_lit { theme.ink() } else { theme.quiet() };
+            let sign = if way < 0.0 { Icon::UP } else { Icon::DOWN };
+            let ground = strip.inset(horizon_core::Insets::all(line::THIN));
+            c.rounded_rect(ground, theme.popup_radius(corner::FLOAT) - line::THIN, theme.popup());
+            parts::sign(c, strip, sign, icon::ARROW, ink);
+        }
     }
 }
 
@@ -1283,6 +1325,10 @@ impl Default for MenuBar {
 }
 
 impl Widget for MenuBar {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(self.bar_node(bounds))
+    }
+
     fn prepare_measure(&mut self, font: &Font) -> bool {
         if self.popup_font.id() == font.id() {
             return false;
@@ -1299,20 +1345,9 @@ impl Widget for MenuBar {
     }
 
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
-        let mut w = 0.0f32;
-        for menu in &self.controller.model.menus {
-            if !menu.visible {
-                continue;
-            }
-            let title = menu_text(&menu.title);
-            w += Self::title_width(font, &title, self.font_px);
-        }
-        let max_w = if available.x.is_finite() && available.x > 0.0 {
-            available.x
-        } else {
-            w
-        };
-        Vec2::new(w.min(max_w), self.row_h)
+        let ideal = self.ideal_width(font);
+        let has_room = !available.x.is_finite() || available.x <= 0.0 || available.x >= ideal;
+        Vec2::new(if has_room { ideal } else { available.x }, self.row_h)
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -1321,8 +1356,11 @@ impl Widget for MenuBar {
             c.fill_rect(ctx.bounds, ctx.theme.panel());
         }
         // No full-width bottom border line under the menu titles (unified titlebar chrome).
-        let titles = self.title_rects(ctx.bounds, ctx.font);
-        for (i, full) in titles {
+        let state = &self.controller.state;
+        let more = self.controller.model.more();
+        let by_keyboard = state.armed || (state.is_open() && self.controller.panel.shows_letters);
+        let letters = if by_keyboard { self.controller.model.title_letters() } else { Vec::new() };
+        for (i, full) in self.title_rects(ctx.bounds, ctx.font) {
             // C#: a compact 24px pill centred in the bar, 2px apart, never the whole bar height.
             let pill_h = 24.0f32.min(full.height);
             let r = Rect::new(
@@ -1331,57 +1369,59 @@ impl Widget for MenuBar {
                 (full.width - 2.0).max(0.0),
                 pill_h,
             );
-            let active = self.controller.state.open == Some(i)
-                || (ctx.hovered && self.hovered_title == Some(i));
-            if active {
+            let is_open = state.open == Some(i);
+            let is_keyed = by_keyboard && (is_open || (state.armed && state.hot == i));
+            let radius = ctx.theme.radius(corner::FIELD);
+            if is_open || is_keyed || (ctx.hovered && self.hovered_title == Some(i)) {
                 // The open menu's title is the picked one, the one under the pointer lights up
-                let state = if self.controller.state.open == Some(i) {
-                    SurfaceState::Selected
-                } else {
-                    SurfaceState::Hover
-                };
+                let look = if is_open { SurfaceState::Selected } else { SurfaceState::Hover };
                 if !(has_style("selection")
-                    && paint_style_on(c, "selection", state, r, Color::WHITE, None, false))
+                    && paint_style_on(c, "selection", look, r, Color::WHITE, None, false))
                 {
-                    c.rounded_rect(r, ctx.theme.radius(corner::FIELD), ctx.theme.filled());
+                    c.rounded_rect(r, radius, ctx.theme.filled());
                 }
             }
-            let title = if i == usize::MAX {
-                "…".to_string()
-            } else {
-                self.controller
-                    .model
-                    .menus
-                    .get(i)
-                    .map(|m| menu_text(&m.title))
-                    .unwrap_or_default()
-            };
+            if is_keyed {
+                parts::ring(c, ctx.theme, r, radius);
+            }
+            let ink = ctx.theme.ink();
+            if i == more {
+                if self.is_compact || self.controller.model.fold == Some(0) {
+                    parts::codicon(c, r, "menu", icon::USUAL, ink);
+                } else {
+                    parts::sign(c, r, Icon::MORE, icon::USUAL, ink);
+                }
+                continue;
+            }
+            let title = menu_text(&self.controller.model.menus[i].title);
             let tw = ctx.font.measure(&title, self.font_px).x;
-            c.text(
-                ctx.font,
-                &title,
-                Vec2::new(
-                    (r.x + (r.width - tw) * 0.5).round(),
-                    optical_text_y(ctx.font, self.font_px, r),
-                ),
-                self.font_px,
-                ctx.theme.ink(),
+            let at = Vec2::new(
+                (r.x + (r.width - tw) * 0.5).round(),
+                optical_text_y(ctx.font, self.font_px, r),
             );
+            c.text(ctx.font, &title, at, self.font_px, ink);
+            let letter = letters.iter().find(|(menu, _)| *menu == i).and_then(|(_, letter)| *letter);
+            if let Some(letter) = letter {
+                let middle = at.y + ctx.font.line_height(self.font_px) * 0.5;
+                underline(c, ctx.font, &title, letter.at, self.font_px, Vec2::new(at.x, middle), at.x + tw, ink);
+            }
         }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let bounds = ctx.bounds;
         let viewport = ctx.viewport;
+        self.controller.set_fold(self.fold_in(&ctx.font, bounds.width));
         match &event.event {
             InputEvent::Scroll(scroll) if self.controller.state.is_open() => {
                 let step = -menu_scroll(scroll, viewport);
-                if step.abs() > 0.01 {
-                    self.popup_scroll = (self.popup_scroll + step).max(0.0);
-                    ctx.consume();
+                let stack = self.compute_popup_stack(bounds, viewport, &ctx.font);
+                let under = stack.iter().rev().find(|popup| rect_contains(popup.rect, event.mouse));
+                let level = under.map_or(stack.len().saturating_sub(1), |popup| popup.level);
+                if self.scroll_popup(&stack, level, step) {
                     ctx.redraw();
                 }
-                return;
+                ctx.consume();
             }
             InputEvent::Pointer(p) => {
                 if p.kind != PointerKind::Mouse
@@ -1398,121 +1438,86 @@ impl Widget for MenuBar {
                         .find(|(_, r)| rect_contains(*r, pos))
                         .map(|(i, _)| *i);
                     if self.controller.state.is_open() {
-                        if let Some(i) = self.hovered_title {
-                            if self.controller.state.open != Some(i) {
-                                let _ = self.open_menu_pointer(i);
-                                ctx.redraw();
-                            }
+                        if let Some(i) = self.hovered_title
+                            && self.controller.state.open != Some(i)
+                        {
+                            let _ = self.open_menu_pointer(i);
+                            ctx.redraw();
                         }
-                        self.hover_popup_row(bounds, viewport, pos, ctx);
+                        self.hover_popup_row(pos, ctx);
                     }
                 }
                 if p.phase == Phase::Down {
                     let titles = self.title_rects(bounds, &ctx.font);
                     if let Some((i, _)) = titles.into_iter().find(|(_, r)| rect_contains(*r, pos)) {
-                        if i == usize::MAX {
-                            if let Some(last) =
-                                self.controller.model.menus.iter().rposition(|m| m.visible)
-                            {
-                                let _ = self.open_menu_pointer(last);
-                            }
-                        } else if self.controller.state.open == Some(i) {
-                            self.controller.close();
-                            self.open_panel.reset();
-                        } else {
-                            let _ = self.open_menu_pointer(i);
-                        }
-                        ctx.focus();
-                        if self.is_open() {
-                            ctx.capture();
-                        } else {
-                            ctx.release();
-                        }
                         ctx.consume();
+                        if self.controller.state.open == Some(i) {
+                            self.leave(ctx);
+                        } else if self.open_menu_pointer(i) {
+                            self.last_pointer = Some(pos);
+                            ctx.focus();
+                            ctx.capture();
+                        }
                         ctx.redraw();
                         return;
                     }
-
-                    // Click inside open popup stack.
                     if self.controller.state.is_open() {
+                        ctx.consume();
                         let stack = self.compute_popup_stack(bounds, viewport, &ctx.font);
-                        for (menu, rect, rows, level) in stack.iter().rev() {
-                            if rect_contains(*rect, pos) {
-                                for (idx, row) in rows.iter().enumerate() {
-                                    if menu.is_item_shown(idx) && rect_contains(*row, pos) {
-                                        // update keyed path to this level.
-                                        while self.open_panel.keyed.len() <= *level {
-                                            self.open_panel.keyed.push(None);
-                                        }
-                                        self.open_panel.keyed[*level] = Some(idx);
-                                        self.open_panel.active_path.truncate(*level);
-                                        self.controller.panel = self.open_panel.clone();
-                                        self.pick_item(menu, idx, ctx);
-                                        ctx.consume();
-                                        return;
-                                    }
+                        match stack.iter().rev().find(|popup| rect_contains(popup.rect, pos)) {
+                            Some(popup) => {
+                                if let Some(row) = popup.row_at(pos) {
+                                    self.pick(popup, row, ctx);
                                 }
-                                ctx.consume();
-                                return;
+                            }
+                            None => {
+                                self.hovered_title = None;
+                                self.leave(ctx);
                             }
                         }
-                        // click-out dismissal
-                        self.controller.close();
-                        self.open_panel.reset();
-                        self.hovered_title = None;
-                        ctx.release();
-                        ctx.consume();
-                        ctx.redraw();
                     }
                 }
                 if p.phase == Phase::Cancel && self.hovered_title.take().is_some() {
                     ctx.redraw();
                 }
             }
-            InputEvent::Key { key, down, .. } if *down => {
+            // Another window is in front, or something else has the keyboard now.
+            InputEvent::Focus(false) if self.controller.state.is_open() || self.controller.state.armed => {
+                self.close();
+                ctx.release();
+                ctx.redraw();
+            }
+            InputEvent::Key { key, down: true, .. } => {
                 // Shortcut/chord handling (global-ish within focused widget).
                 if self.handle_shortcut(event, ctx) {
                     return;
                 }
-                // Alt+letter mnemonic opens menu directly.
-                if event.modifiers.alt {
-                    if let Some(menu_key) = key_to_menu_key(*key) {
-                        if let MenuKey::Letter(ch) = menu_key {
-                            if let Some(index) = self.localized_mnemonic(ch) {
-                                let _ = self.open_menu(index);
-                                ctx.focus();
-                                ctx.consume();
-                                ctx.redraw();
-                                return;
-                            }
-                        }
-                    }
-                }
-                if !self.controller.state.is_open() && !self.controller.state.armed {
-                    // Alt arms menu bar.
-                    if matches!(key, Key::AltLeft | Key::AltRight) {
-                        if self.controller.arm() {
-                            ctx.focus();
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                    }
+                let was_open = self.controller.state.open;
+                if was_open.is_none() && !self.controller.state.armed {
                     return;
                 }
-                if let Some(menu_key) = key_to_menu_key(*key) {
-                    let before_open = self.controller.state.open;
-                    let (result, picked) = self.controller.on_key(menu_key);
-                    self.open_panel = self.controller.panel.clone();
-                    if let Some(id) = picked {
-                        ctx.emit(Action::Command(id));
-                    }
-                    if before_open.is_some() && !self.is_open() {
-                        ctx.release();
-                    }
-                    if result != MenuKeyResult::None || before_open != self.controller.state.open {
-                        ctx.consume();
-                        ctx.redraw();
-                    }
+                let Some(menu_key) = key_to_menu_key(*key) else {
+                    return;
+                };
+                self.on_the_way = None;
+                let depth = self.controller.panel.active_path.len();
+                let (result, picked) = self.controller.on_key(menu_key);
+                if let Some(id) = picked {
+                    ctx.emit(Action::Command(id));
+                }
+                let state = &self.controller.state;
+                if state.open != was_open {
+                    self.popup_scroll.clear();
+                }
+                self.popup_scroll.truncate(depth.max(self.controller.panel.active_path.len()) + 1);
+                if state.is_open() {
+                    self.show_keyed(ctx);
+                } else if !state.armed {
+                    self.leave(ctx);
+                }
+                if result != MenuKeyResult::None || was_open != self.controller.state.open {
+                    ctx.consume();
+                    ctx.redraw();
                 }
             }
             _ => {}
@@ -1520,13 +1525,36 @@ impl Widget for MenuBar {
     }
 
     fn shortcut(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let _ = self.route_shortcut(ctx, event);
+        if self.route_shortcut(ctx, event) || self.stands_at.is_some() {
+            return;
+        }
+        self.controller.set_fold(self.fold_in(&ctx.font, ctx.bounds.width));
+        if self.handle_alt(ctx, event) {
+            ctx.consume();
+        }
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        self.controller.set_fold(self.fold_in(&ctx.font, ctx.bounds.width));
         let open = self.controller.state.open;
+        if let Some((level, way)) = self.pull.filter(|_| open.is_some()) {
+            let stack = self.compute_popup_stack(ctx.bounds, ctx.viewport, &ctx.font);
+            if !self.scroll_popup(&stack, level, way * MORE_SPEED * dt.max(0.0)) && dt > 0.0 {
+                self.pull = None;
+            }
+            ctx.redraw();
+        }
+        if let Some((place, left)) = &mut self.on_the_way {
+            *left -= dt.max(0.0);
+            if *left <= 0.0 {
+                let place = *place;
+                // It has stayed on the row it crossed.
+                self.last_pointer = None;
+                self.hover_popup_row(place, ctx);
+            }
+            ctx.redraw();
+        }
         if open != self.popup_open {
-            self.popup_scroll = 0.0;
             if self.popup_open.is_some() && Appearance::motion_speed() > 0.0 {
                 self.closing = self.last_painted.borrow_mut().take();
                 self.closing_age = 0.0;
@@ -1581,8 +1609,8 @@ impl Widget for MenuBar {
     fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
         let mut out = self.overlay_hit_bounds(bounds, viewport);
         if let Some(going) = &self.closing {
-            for (_, r, _, _) in &going.stack {
-                out = Some(union_rect(out, *r));
+            for popup in &going.stack {
+                out = Some(union_rect(out, popup.rect));
             }
         }
         out
@@ -1593,17 +1621,8 @@ impl Widget for MenuBar {
         let font = self.popup_font.clone();
         let stack = self.compute_popup_stack(bounds, viewport, &font);
         let mut out: Option<Rect> = self.hint_rect(viewport, &font);
-        for (_, r, _, _) in stack {
-            out = Some(match out {
-                Some(acc) => {
-                    let min_x = acc.x.min(r.x);
-                    let min_y = acc.y.min(r.y);
-                    let max_x = acc.right().max(r.right());
-                    let max_y = acc.bottom().max(r.bottom());
-                    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
-                }
-                None => r,
-            });
+        for popup in stack {
+            out = Some(union_rect(out, popup.rect));
         }
         out
     }
@@ -1635,7 +1654,8 @@ impl Widget for MenuBar {
             return;
         }
         let snapshot = MenuSnapshot {
-            keyed: self.open_panel.keyed.clone(),
+            keyed: self.controller.panel.keyed.clone(),
+            shows_letters: self.controller.panel.shows_letters,
             stack,
         };
         let (alpha, scale, dy) = popup_entrance(self.popup_age);
@@ -1654,9 +1674,9 @@ impl MenuBar {
         scale: f32,
         dy: f32,
     ) {
-        for (menu, rect, rows, level) in &snapshot.stack {
-            let keyed = snapshot.keyed.get(*level).copied().flatten();
-            let mid = rect.center();
+        for popup in &snapshot.stack {
+            let keyed = snapshot.keyed.get(popup.level).copied().flatten();
+            let mid = popup.rect.center();
             let xform = glam::Affine2::from_scale_angle_translation(
                 Vec2::splat(scale),
                 0.0,
@@ -1677,7 +1697,7 @@ impl MenuBar {
                             pressed: ctx.pressed,
                             enabled: ctx.enabled,
                         };
-                        self.draw_menu_panel(&mut p, menu, *rect, rows, keyed);
+                        self.draw_popup(&mut p, popup, keyed, snapshot.shows_letters);
                     })
                 })
             });
@@ -2669,11 +2689,9 @@ mod tests {
             ("A && &B", "A & B", 'b'),
         ] {
             assert_eq!(menu_text(authored), shown);
-            assert_eq!(
-                MenuBarController::mnemonic_of(authored),
-                Some(letter),
-                "{authored}"
-            );
+            let mut menu = MenuModel::new("");
+            menu.add_item(MenuItemModel::action(1, authored));
+            assert_eq!(menu.letters()[0].map(|its| its.letter), Some(letter), "{authored}");
         }
     }
 

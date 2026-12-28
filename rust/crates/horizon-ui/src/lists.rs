@@ -417,6 +417,7 @@ pub struct TableView {
     /// Single cells that are chosen and typed in, in place of whole rows.
     cells: Option<Cells>,
     has_numbers: bool,
+    is_page: bool,
     menu: Vec<ContextMenuEntry>,
 }
 
@@ -433,8 +434,17 @@ impl TableView {
             last_fit_scale: Cell::new(0.0),
             cells: None,
             has_numbers: false,
+            is_page: false,
             menu: Vec::new(),
         }
+    }
+
+    /// Whether it is the whole of a document, on the ground of a text and without a line around it. The line around the chosen
+    /// cell says where the keyboard is.
+    #[must_use]
+    pub const fn as_page(mut self, is_page: bool) -> Self {
+        self.is_page = is_page;
+        self
     }
 
     /// Shows the number of each row at the left, as the rows are in the table and not as they are sorted.
@@ -872,7 +882,12 @@ impl Widget for TableView {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let b = ctx.bounds;
-        list_ground(ctx);
+        let ground = if self.is_page { ctx.theme.window() } else { ctx.theme.panel() };
+        if self.is_page {
+            ctx.canvas.fill_rect(b, ground);
+        } else {
+            list_ground(ctx);
+        }
 
         let px = self.text_px();
         let header = self.header_rect(b);
@@ -967,7 +982,7 @@ impl Widget for TableView {
         if freeze && frozen_width > 0.0 {
             ctx.canvas.fill_rect(
                 Rect::new(columns.x, body.y, frozen_width, body.height),
-                ctx.theme.panel(),
+                ground,
             );
         }
         let range = crate::choices::visible_range(

@@ -63,13 +63,13 @@ impl Spot {
 
 /// The ink of a piece of what is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ink {
+pub(super) enum Ink {
     Quiet,
     Mine,
     Theirs,
 }
 
-type Said = Vec<(String, Ink)>;
+pub(super) type Said = Vec<(String, Ink)>;
 
 /// The button over a conflict in the text of a side.
 struct Plate {
@@ -856,23 +856,38 @@ fn listed(names: &[&str]) -> String {
     }
 }
 
+/// Where each piece of a line begins. It is measured with what stands before it, since a space at the end of a text has no
+/// width.
+pub(super) fn begins(said: &Said) -> Vec<f32> {
+    let font = Font::ui();
+    let wide = |piece: &str| font.measure(piece.trim_end(), text::SIDE).x;
+    let mut line = String::new();
+    said.iter()
+        .map(|(piece, _)| {
+            line.push_str(piece);
+            wide(&line) - wide(piece)
+        })
+        .collect()
+}
+
 /// Writes pieces of different inks one after the other.
 fn write(
     canvas: &mut horizon_graphics::Canvas,
     theme: &Theme,
     colors: &Colors,
-    mut room: Rect,
+    room: Rect,
     said: &Said,
 ) {
     let font = Font::ui();
-    for (said, ink) in said {
+    for ((said, ink), begins) in said.iter().zip(begins(said)) {
         let ink = match ink {
             Ink::Quiet => theme.quiet(),
             Ink::Mine => colors.mine,
             Ink::Theirs => colors.theirs,
         };
-        let end = parts::word(canvas, &font, room, said, text::SIDE, ink);
-        room = Rect::new(end, room.y, (room.right() - end).max(0.0), room.height);
+        let left = (room.width - begins).max(0.0);
+        let place = Rect::new(room.x + begins, room.y, left, room.height);
+        parts::word(canvas, &font, place, said, text::SIDE, ink);
     }
 }
 

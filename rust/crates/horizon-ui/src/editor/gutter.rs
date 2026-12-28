@@ -307,6 +307,10 @@ impl Gutter {
         self.redraw = true;
     }
 
+    pub(super) fn ask_redraw(&mut self) {
+        self.redraw = true;
+    }
+
     pub(super) fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.redraw)
     }
@@ -391,7 +395,7 @@ impl CodeEditor {
         let biggest = if self.gutter.diff_numbers.is_some() {
             self.gutter.diff_biggest as usize
         } else {
-            self.doc.line_count().max(1)
+            self.biggest_number()
         };
         (biggest.checked_ilog10().unwrap_or(0) as usize + 1).max(2)
     }

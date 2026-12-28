@@ -14,10 +14,11 @@ use horizon_ui::look::{Icon, Variant};
 use horizon_ui::menus::MenuEntries;
 use horizon_ui::notices::{NoticeCard, Pressed, Words};
 use horizon_ui::theme::Tone;
-use horizon_ui::view::{Area, Asks, Parts, Rows, Said, Spot, View, ViewModel};
+use horizon_ui::view::{Area, Asks, Field, Parts, Rows, Said, Spot, View, ViewModel};
 use horizon_ui::{EventCtx, Ui, Widget, WidgetId};
 
 const BRANCH: &str = "branch";
+const TO: &str = "to";
 const MESSAGE: &str = "message";
 const SEND: &str = "send";
 const LINES: &str = "lines";
@@ -30,6 +31,8 @@ struct Letter {
     text: String,
     older: Vec<&'static str>,
     caret: usize,
+    /// What the button behind the address says, for a letter that has one.
+    finds: &'static str,
     /// The number of the card, and whether it asks.
     card: Option<(u64, bool)>,
     said: Vec<(&'static str, Said)>,
@@ -48,6 +51,17 @@ impl ViewModel for Letter {
                 ..RowFace::default()
             },
         );
+        if !self.finds.is_empty() {
+            let tools = vec![Tool::new("find", self.finds).with_variant(Variant::Secondary)];
+            parts.field(
+                TO,
+                Field {
+                    tools,
+                    least: 140.0,
+                    ..Field::new("")
+                },
+            );
+        }
         parts.area(
             MESSAGE,
             Area {
@@ -262,6 +276,73 @@ fn up_at_the_beginning_of_a_text_asks_for_an_older_one() {
         shown.key(Key::Down),
         [(MESSAGE, Said::Left { is_up: false })]
     );
+}
+
+/// The buttons below a list stood on the edge of the window.
+#[test]
+fn what_stands_below_a_list_keeps_away_from_the_edge() {
+    let mut ui = Ui::new();
+    let id = ui.add(View::of(Planner(Asks::default())));
+    let fills = Style {
+        fill: Fill::Both,
+        ..Style::default()
+    };
+    ui.set_style(id, fills);
+    ui.update(&InputState::default(), ROOM, 1.0 / 60.0);
+    let view: &View<Planner> = ui.get(id).unwrap();
+    let list = view.place_of(ROOM, Spot::List(LINES)).unwrap();
+    let buttons = view.place_of(ROOM, Spot::Bar(SEND)).unwrap();
+    assert!(list.bottom() < buttons.y);
+    assert_eq!(ROOM.bottom() - buttons.bottom(), 8.0);
+}
+
+/// A list with buttons below it.
+struct Planner(Asks);
+
+impl ViewModel for Planner {
+    type Pick = &'static str;
+
+    fn build(&self, parts: &mut Parts) {
+        let lines: Vec<_> = (0..90)
+            .map(|at| ListLine {
+                name: at.to_string(),
+                ..ListLine::default()
+            })
+            .collect();
+        parts.list(LINES, Rows::new(Rc::new(lines)));
+        parts.actions(SEND, vec![Tool::new("send", "Send")]);
+    }
+
+    fn heard(&mut self, _part: &'static str, _said: Said, _ctx: &mut EventCtx) {}
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.0
+    }
+}
+
+/// A long button left a few letters of the field beside it.
+#[test]
+fn a_field_keeps_its_room_and_the_buttons_go_below_it() {
+    let field = Spot::Field(TO);
+    let of = |finds| {
+        let mut shown = Shown::new(Letter {
+            finds,
+            ..Letter::default()
+        });
+        let button = shown.view().button_place(ROOM, TO, 0).unwrap();
+        (shown.place(field), button, shown.place(Spot::Area(MESSAGE)))
+    };
+    let (line, button, next) = of("Find");
+    assert!(line.right() < button.x && line.width >= 140.0);
+    assert_eq!(line.center().y, button.center().y);
+
+    let (long, below, after) = of("Find somebody in the book of addresses");
+    assert!(below.width > line.width - 140.0, "it is too long for one line");
+    assert_eq!((long.x, long.right()), (line.x, button.right()));
+    assert_eq!(below.right(), long.right());
+    assert!(below.y >= long.bottom());
+    // What comes next has gone down with it.
+    assert!(after.y >= below.bottom() && after.y > next.y);
 }
 
 #[test]

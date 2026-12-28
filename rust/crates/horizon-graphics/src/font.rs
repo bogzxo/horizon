@@ -10,8 +10,8 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 use unicode_bidi::{BidiInfo, Level};
@@ -165,6 +165,9 @@ pub enum TextSmoothing {
 }
 
 static TEXT_SMOOTHING: AtomicU32 = AtomicU32::new(0);
+/// The font of the interface in place of the one that is shipped, and whether there is one, which nearly nobody has.
+static OTHER_UI: RwLock<Option<Font>> = RwLock::new(None);
+static HAS_OTHER_UI: AtomicBool = AtomicBool::new(false);
 /// Set while the window presents to a translucent (acrylic/mica) surface: LCD text is two blended
 /// passes over the backdrop, which only reads right over opaque pixels, so it is off there.
 static TRANSLUCENT_SURFACE: AtomicU32 = AtomicU32::new(0);
@@ -1152,7 +1155,26 @@ impl Font {
     /// Inter with Codicons for icon code points and Hack for symbols Inter lacks.
     /// The OS colour emoji font (`seguiemj.ttf` / `NotoColorEmoji.ttf`) is attached lazily
     /// only when a non-PUA symbol/emoji (`>= 0x2000`) misses every loaded face.
+    ///
+    /// Another one that was chosen with [`Font::set_ui`] comes before Inter.
     pub fn ui() -> Self {
+        if HAS_OTHER_UI.load(Ordering::Acquire)
+            && let Some(font) = &*OTHER_UI.read().unwrap_or_else(PoisonError::into_inner)
+        {
+            return font.clone();
+        }
+        Self::shipped_ui()
+    }
+    /// Another font for all of the interface, `None` for the usual one. What it has no glyph for comes from the usual one. It
+    /// holds for the whole process and from the next [`Font::ui`] on, so a program that changes it while it runs gives its
+    /// interfaces their theme again.
+    pub fn set_ui(font: Option<&Font>) {
+        let font = font.map(|font| font.with_fallback(&Self::shipped_ui()));
+        let mut other = OTHER_UI.write().unwrap_or_else(PoisonError::into_inner);
+        HAS_OTHER_UI.store(font.is_some(), Ordering::Release);
+        *other = font;
+    }
+    fn shipped_ui() -> Self {
         static FONT: OnceLock<Font> = OnceLock::new();
         FONT.get_or_init(|| {
             let base = Self::inter()

@@ -251,15 +251,15 @@ impl SettingsPage {
     pub(super) fn nav_rects(&self, nav: Rect, items: &[NavItem]) -> Vec<Rect> {
         let h = self.nav_item_height();
         let mut y = nav.y - self.nav_scroll;
-        let place = |(at, item): (usize, &NavItem)| {
-            if at > 0 && item.folded.is_some() {
+        let place = |item: &NavItem| {
+            if item.folded.is_some() {
                 y += space::INNER * self.zoom;
             }
             let place = Rect::new(nav.x, y, nav.width, h);
             y += h;
             place
         };
-        items.iter().enumerate().map(place).collect()
+        items.iter().map(place).collect()
     }
 
     pub(super) fn nav_total(&self) -> f32 {
@@ -431,16 +431,16 @@ impl SettingsPage {
             }
             SettingKind::Cards => {
                 let (cols, w) = self.card_grid(setting, main.width);
-                let gap = self.row_gap();
+                let gap = self.card_gap(setting);
                 for at in 0..setting.choices.len() {
                     let (col, line) = (at % cols, at / cols);
                     parts.push((
                         Target::Card(at),
                         Rect::new(
                             main.x + col as f32 * (w + gap),
-                            main.y + line as f32 * (self.card_height() + gap),
+                            main.y + line as f32 * (self.card_height(setting) + gap),
                             w,
-                            self.card_height(),
+                            self.card_height(setting),
                         ),
                     ));
                 }
@@ -520,7 +520,7 @@ impl SettingsPage {
         if let Some(label) = &geo.block.action {
             // On a line of its own under the status
             let help_px = self.help_px();
-            let line_h = font.line_height(help_px);
+            let line_h = self.help_line(font);
             let lines =
                 geo.block.help.len() + geo.block.choice_lines.len() + geo.block.status_lines.len();
             let w = (font.measure(label, help_px).x + 20.0 * z).min(geo.text_w.max(40.0));
@@ -736,16 +736,10 @@ impl SettingsPage {
                 let indent = if item.indent { space::STEP * z } else { 0.0 };
                 let mut room = Rect::new(r.x + edge + indent, r.y, (r.width - edge * 2.0 - indent).max(1.0), r.height);
                 if item.count > 0 {
-                    let from = parts::word_at_end(c, font, room, &item.count.to_string(), px, theme.chosen_ink());
+                    let from = parts::word_at_end(c, parts::bold(), room, &item.count.to_string(), px, theme.chosen_ink());
                     room.width = (from - room.x - space::NEAR * z).max(1.0);
                 }
-                let ink = if item.lit {
-                    theme.chosen_ink()
-                } else if is_part {
-                    theme.ink()
-                } else {
-                    theme.quiet()
-                };
+                let ink = if item.lit || is_part { theme.ink() } else { theme.quiet() };
                 let font = if is_part { parts::bold() } else { font };
                 let end = parts::word(c, font, room, &item.label, px, ink);
                 // Every part can be folded, but only one that is or that somebody looks at says so.
@@ -875,22 +869,18 @@ impl SettingsPage {
         } else {
             title.rsplit(" · ").next().unwrap_or_default().to_owned()
         };
-        let name = Rect::new(
-            rect.x + left,
-            rect.y + self.heading_top(),
-            (rect.width - left - right).max(1.0),
-            self.heading_line(),
-        );
+        let (says, line) = (self.section_says(group), self.help_line(&Font::ui()));
+        // From below, as there is less above the first one.
+        let high = self.heading_line() + if says.is_some() { line } else { 0.0 };
+        let name = Rect::new(rect.x + left, rect.bottom() - space::INNER * z - high, (rect.width - left - right).max(1.0), self.heading_line());
         if self.collapsible_sections {
             let place = Rect::new(name.x - 20.0 * z, name.y, 18.0 * z, name.height);
             chevron(c, place, !self.folded.contains(group), z, theme.quiet());
         }
         parts::word(c, parts::bold(), name, &resolved(&shown), self.heading_px(), theme.ink());
-        if let Some(says) = self.section_says(group) {
-            let px = self.help_px();
-            let font = Font::ui();
-            let below = Rect::new(name.x, name.bottom(), name.width, font.line_height(px));
-            parts::word(c, &font, below, &says, px, theme.quiet());
+        if let Some(says) = says {
+            let below = Rect::new(name.x, name.bottom(), name.width, line);
+            parts::word(c, &Font::ui(), below, &says, self.help_px(), theme.quiet());
         }
     }
 
@@ -984,8 +974,9 @@ impl SettingsPage {
         }
 
         // Its sentence and the lines under it
-        let line_h = font.line_height(help_px);
-        let mut y = title.bottom();
+        let line_h = self.help_line(font);
+        // A line is higher than its letters, which stand in its middle.
+        let mut y = title.bottom() + ((line_h - font.line_height(help_px)) * 0.5).floor();
         let block = &geo.block;
         for range in &block.help {
             let text = &block.help_text[range.clone()];
@@ -1115,7 +1106,7 @@ impl SettingsPage {
                     text.clone()
                 }
             }
-            Some(Value::Number(n)) => trim_number(*n as f32, 3),
+            Some(Value::Number(n)) => setting.number_text(*n as f32),
             Some(Value::Null) | None => String::new(),
             Some(other) => horizon_hidl::write_value(other),
         }
@@ -1253,7 +1244,7 @@ impl SettingsPage {
                     (Target::Component(i), Some(Value::Vector(v))) => {
                         trim_number(v.get(i).copied().unwrap_or(0.0), 3)
                     }
-                    (Target::Number, Some(Value::Number(n))) => trim_number(*n as f32, 3),
+                    (Target::Number, Some(Value::Number(n))) => setting.number_text(*n as f32),
                     (Target::Component(_), _) | (Target::Number, _) => String::new(),
                     _ => self.text_shown(setting),
                 };
@@ -1402,6 +1393,17 @@ impl SettingsPage {
                 c.rounded_rect(r, radius, faded(ground, cdim));
                 if on {
                     c.stroke_rect(r, radius, line::MARK, faded(theme.accent, cdim));
+                }
+                if let Some(color) = setting.choice_colors.get(at) {
+                    let side = control::SWATCH * z;
+                    let inner = Rect::new(r.x + space::INNER * z, r.y, (r.width - space::INNER * 2.0 * z).max(1.0), r.height);
+                    let swatch = Rect::new(inner.x, r.y + (r.height - side) * 0.5, side, side);
+                    c.rounded_rect(swatch, theme.radius(corner::FIELD), faded(*color, cdim));
+                    c.stroke_rect(swatch, theme.radius(corner::FIELD), line::THIN, faded(theme.line(), cdim));
+                    let words = Rect { x: inner.x + side + space::INNER * z, width: (inner.width - side - space::INNER * z).max(1.0), ..inner };
+                    let name = setting.label_at(Some(at), &choice);
+                    parts::word(c, font, words, &resolved(&name), px, faded(theme.ink(), cdim));
+                    return;
                 }
                 let mut text = inset(r, self.card_inset());
                 let parsed_swatch = parse_swatch_color(&choice);

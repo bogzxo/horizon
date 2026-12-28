@@ -21,7 +21,7 @@
 
 use crate::accessibility::AccessNode;
 use crate::compositor::{OFFSCREEN, is_offscreen};
-use crate::menus::ContextPopup;
+use crate::menus::{ContextPopup, InnerMenu, MenuAnswer, rows_of};
 use crate::scratch::Scratch;
 use crate::navigation::{FocusNavigator, NavAction, NavDirection, UiFocusHost};
 use crate::panels::{WindowPanel, window_action};
@@ -246,12 +246,18 @@ pub struct Ui {
     display_scale: f32,
     pub theme: Theme,
     pub font: Font,
+    /// The font of the interface when it was last looked at. As long as `font` is this one it follows [`Font::set_ui`].
+    usual_font: Font,
     last_pointer: Vec2,
     /// Hover help for a standalone tree (a compositor draws its own).
     tip: StandaloneTip,
     tooltip_dismiss_requested: bool,
     context_menu: Option<ContextPopup>,
     context_menu_actions: Vec<(WidgetId, String)>,
+    /// Alt went down and nothing else has happened since, so letting go of it is for the menu bar.
+    alt_alone: bool,
+    /// Who took the keyboard last, and who had it before.
+    focus_before: Option<(WidgetId, Option<WidgetId>)>,
     last_copied_text: Option<String>,
     /// Widgets put away with [`dismiss`](Self::dismiss), still painted while they leave, and the seconds they have left.
     leaving: Vec<(WidgetId, f32)>,
@@ -383,12 +389,15 @@ impl Ui {
             scale: 1.0,
             display_scale: 1.,
             theme: Theme::default(),
-            font: Font::default(),
+            font: Font::ui(),
+            usual_font: Font::ui(),
             last_pointer: Vec2::ZERO,
             tip: StandaloneTip::default(),
             tooltip_dismiss_requested: false,
             context_menu: None,
             context_menu_actions: Vec::new(),
+            alt_alone: false,
+            focus_before: None,
             last_copied_text: None,
             leaving: Vec::new(),
             touch: false,
@@ -1445,7 +1454,10 @@ impl Ui {
         if let Some(menu) = &self.context_menu
             && self.is_visible_enabled(menu.owner)
         {
-            menu.paint(canvas, &self.font, &self.theme, self.viewport);
+            let owner = self.node(menu.owner).expect("a widget that is visible");
+            let mut ctx = self.paint_ctx(menu.owner, owner, canvas, &self.theme);
+            ctx.font = &self.font;
+            menu.menu.paint(&mut ctx);
         }
         self.redraw = false;
         if let Some(after) = crate::widget::take_paint_wake() {
@@ -3261,6 +3273,11 @@ impl Ui {
             self.actions.push_back((id, action));
         }
         let blur = ctx.wants_blur() && ctx.focused && self.focused == Some(id);
+        if ctx.hands_back_focus() && self.focused == Some(id) {
+            let before = self.focus_before.filter(|(taker, _)| *taker == id);
+            let before = before.and_then(|(_, before)| before);
+            self.change_focus(before.filter(|before| self.can_take_focus(*before)));
+        }
         let is_left = self.keys == Keys::OverAGame && !self.focus_visible && !self.accepts_text(id);
         if ctx.wants_focus() && !is_left && !self.preserves_focus(id) && self.can_take_focus(id) {
             self.change_focus(Some(id));
@@ -3301,6 +3318,7 @@ impl Ui {
         self.dismiss_hover_tip();
         self.close_context_menu();
         let old = std::mem::replace(&mut self.focused, next);
+        self.focus_before = next.map(|next| (next, old));
         self.invalidate();
         if let Some(id) = old {
             let mut out = FrameOutput::default();
@@ -3352,6 +3370,13 @@ impl Ui {
         }
         order.clear();
         self.scratch_order = order;
+        if let Some(mut open) = self.context_menu.take() {
+            if let Some(mut ctx) = self.make_ctx(open.owner) {
+                open.menu.tick(&mut ctx, dt);
+                out.redraw |= ctx.needs_redraw();
+            }
+            self.context_menu = Some(open);
+        }
     }
 
     /// Give one widget an event. Says whether it consumed it.
@@ -3413,8 +3438,24 @@ impl Ui {
         }
     }
 
+    /// Sees whether Alt is pressed and let go of with nothing in between.
+    fn note_alt(&mut self, event: &Event) {
+        match &event.event {
+            InputEvent::Key { key: Key::AltLeft, down, repeat } => {
+                let held = event.modifiers;
+                if *down && !repeat {
+                    self.alt_alone = !(held.control || held.shift || held.super_key);
+                }
+            }
+            InputEvent::Key { down: true, .. } | InputEvent::Scroll(_) | InputEvent::Focus(_) => self.alt_alone = false,
+            InputEvent::Pointer(p) if p.phase == Phase::Down => self.alt_alone = false,
+            _ => {}
+        }
+    }
+
     fn route_placed(&mut self, event: &Event, out: &mut FrameOutput) {
         out.captured = false;
+        self.note_alt(event);
         if Self::dismisses_tooltip(event) {
             self.dismiss_hover_tip();
         }
@@ -3847,23 +3888,11 @@ impl Ui {
                 self.dismiss_hover_tip();
                 self.navigator.clear_repeat();
                 self.arrow_held = false;
-                let hot = if keyboard {
-                    entries.iter().position(|entry| entry.enabled)
-                } else {
-                    None
+                let Some(menu) = InnerMenu::open_at(rows_of(entries), point) else {
+                    return false;
                 };
-                let mut menu = ContextPopup {
-                    owner,
-                    anchor: point,
-                    entries,
-                    hot,
-                    pressed: None,
-                    first: 0,
-                };
-                if let Some(row) = hot {
-                    menu.first = (row + 1).saturating_sub(menu.visible_rows(self.viewport));
-                }
-                self.context_menu = Some(menu);
+                let menu = if keyboard { menu.with_keys() } else { menu };
+                self.context_menu = Some(ContextPopup { owner, menu });
                 self.invalidate();
                 return true;
             }
@@ -3878,15 +3907,7 @@ impl Ui {
         }
     }
 
-    fn activate_context_menu(&mut self, row: usize, out: &mut FrameOutput) {
-        let Some(menu) = self.context_menu.as_ref() else {
-            return;
-        };
-        let Some(entry) = menu.entries.get(row).filter(|entry| entry.enabled) else {
-            return;
-        };
-        let (owner, id) = (menu.owner, entry.id.clone());
-        self.close_context_menu();
+    fn activate_context_menu(&mut self, owner: WidgetId, id: String, out: &mut FrameOutput) {
         let Some(mut ctx) = self.make_ctx(owner) else {
             return;
         };
@@ -3913,87 +3934,38 @@ impl Ui {
             self.close_context_menu();
             return false;
         }
-        let menu = self.context_menu.as_mut().unwrap();
-        let bounds = menu.bounds(self.viewport, &self.font);
-        let count = menu.visible_rows(self.viewport);
+        let is_press = matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down);
         match &event.event {
-            InputEvent::Pointer(p) => {
-                self.last_pointer = p.position;
-                let row = menu
-                    .row_at(bounds, p.position, count)
-                    .filter(|&i| menu.entries[i].enabled);
-                match p.phase {
-                    Phase::Down if !bounds.contains(p.position) => {
-                        self.close_context_menu();
-                        self.blocked_releases.push((p.kind, p.id, p.button));
-                    }
-                    Phase::Down if p.button == horizon_input::MouseButton::Left => {
-                        menu.pressed = row;
-                        menu.hot = row;
-                        self.invalidate();
-                    }
-                    Phase::Move => {
-                        if menu.hot != row {
-                            menu.hot = row;
-                            self.invalidate();
-                        }
-                    }
-                    Phase::Up if p.button == horizon_input::MouseButton::Left => {
-                        if let Some(row) =
-                            menu.pressed.take().filter(|pressed| Some(*pressed) == row)
-                        {
-                            self.activate_context_menu(row, out);
-                        }
-                    }
-                    Phase::Cancel => self.close_context_menu(),
-                    _ => {}
-                }
-            }
-            InputEvent::MouseMotion(point) => {
-                self.last_pointer = *point;
-                let row = menu
-                    .row_at(bounds, *point, count)
-                    .filter(|&i| menu.entries[i].enabled);
-                if menu.hot != row {
-                    menu.hot = row;
-                    self.invalidate();
-                }
-            }
-            InputEvent::Scroll(scroll) => {
-                let delta = scroll.delta.y;
-                let first = if delta < 0.0 {
-                    (menu.first + 1).min(menu.entries.len() - count)
-                } else if delta > 0.0 {
-                    menu.first.saturating_sub(1)
-                } else {
-                    menu.first
-                };
-                if first != menu.first {
-                    menu.first = first;
-                    menu.hot = None;
-                    self.invalidate();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => match key {
-                Key::Up | Key::Down => {
-                    menu.step(*key == Key::Up, count);
-                    self.invalidate();
-                }
-                Key::Enter | Key::KeypadEnter => {
-                    if let Some(row) = menu.hot {
-                        self.activate_context_menu(row, out);
-                    }
-                }
-                Key::Escape => self.close_context_menu(),
-                _ => {}
-            },
-            InputEvent::Focus(_) => {
+            InputEvent::Pointer(p) => self.last_pointer = p.position,
+            InputEvent::MouseMotion(point) => self.last_pointer = *point,
+            _ => {}
+        }
+        let Some(mut ctx) = self.make_ctx(owner) else {
+            return false;
+        };
+        ctx.font = self.font.clone();
+        let menu = &mut self.context_menu.as_mut().expect("a menu that is open").menu;
+        let answer = menu.event(&mut ctx, event);
+        if ctx.needs_redraw() {
+            self.invalidate();
+        }
+        match answer {
+            MenuAnswer::Open => return true,
+            MenuAnswer::Passed => {
                 self.close_context_menu();
                 return false;
             }
-            _ => {}
+            MenuAnswer::Closed => self.close_context_menu(),
+            MenuAnswer::Picked(id) => {
+                self.close_context_menu();
+                self.activate_context_menu(owner, id, out);
+            }
+        }
+        // Whoever is below the menu doesn't get the end of a press that was the menu's.
+        if let InputEvent::Pointer(p) = &event.event
+            && is_press
+        {
+            self.blocked_releases.push((p.kind, p.id, p.button));
         }
         true
     }
@@ -4191,7 +4163,8 @@ impl Ui {
             return true;
         }
         // Shortcuts come before the keyboard, once for a press, so they work with a text box focused.
-        if down && self.dispatch_shortcut(event, out) {
+        let is_alt_alone = !down && key == Key::AltLeft && std::mem::take(&mut self.alt_alone);
+        if (down || is_alt_alone) && self.dispatch_shortcut(event, out) {
             return true;
         }
         // Not even a button that the mouse holds down, which elsewhere would get the key.
@@ -4657,6 +4630,10 @@ impl Ui {
     /// Set the theme the UI is built on. A skin, the system's appearance and the accessibility flags are applied
     /// over it, so [`theme`](Self::theme) can differ from what was given.
     pub fn set_theme(&mut self, theme: Theme) {
+        if self.font.id() == self.usual_font.id() {
+            self.usual_font = Font::ui();
+            self.font = self.usual_font.clone();
+        }
         self.base_theme = theme;
         self.refresh_theme();
     }
@@ -7146,7 +7123,7 @@ mod tests {
         menu_pointer(&mut ui, Phase::Down, MouseButton::Right, corner);
         let popup = ui.context_menu.as_ref().unwrap();
         assert_eq!(popup.owner, id);
-        let card = popup.bounds(view, &ui.font);
+        let card = popup.menu.bounds(view).unwrap();
         assert_eq!(card.intersection(view), Some(card));
         menu_pointer(&mut ui, Phase::Up, MouseButton::Right, corner);
         let first = Vec2::new(card.x + 20.0, card.y + 20.0);
@@ -7172,7 +7149,7 @@ mod tests {
             },
             mouse: corner,
         });
-        assert_eq!(ui.context_menu.as_ref().unwrap().hot, Some(1));
+        // The first row is off, so the keyboard begins at the second one.
         ui.route_event_for_test(&key_event(Key::Down, true, false));
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
         assert_eq!(
@@ -7200,23 +7177,11 @@ mod tests {
         let id = fill_widget(&mut ui, text, view);
         let point = ui.bounds(id).unwrap().center();
         menu_pointer(&mut ui, Phase::Down, MouseButton::Right, point);
-        let entries = &ui.context_menu.as_ref().unwrap().entries;
-        assert_eq!(
-            entries
-                .iter()
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>(),
-            ["cut", "copy", "paste", "select-all"]
-        );
-        assert!(entries.iter().all(|entry| entry.enabled));
-        assert_eq!(
-            entries[1].shortcut.as_deref(),
-            Some(if cfg!(target_os = "macos") {
-                "Cmd+C"
-            } else {
-                "Ctrl+C"
-            })
-        );
+        let entries = ui.context_menu.as_ref().unwrap().menu.entries();
+        assert_eq!(entries.labels(), ["Cut", "Copy", "Paste", "Select All"]);
+        let rows: Vec<_> = entries.model().items.iter().filter(|item| item.is_row()).collect();
+        assert!(rows.iter().all(|row| row.enabled));
+        assert_eq!(rows[1].shortcut, if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" });
         menu_pointer(&mut ui, Phase::Up, MouseButton::Right, point);
         ui.route_event_for_test(&key_event(Key::Down, true, false));
         ui.route_event_for_test(&key_event(Key::Down, true, false));
@@ -7231,9 +7196,9 @@ mod tests {
         assert_eq!(ui.get_mut::<TextBox>(id).unwrap().text(), " beta");
         ui.get_mut::<TextBox>(id).unwrap().set_read_only(true);
         ui.route_event_for_test(&key_event(Key::Menu, true, false));
-        let entries = &ui.context_menu.as_ref().unwrap().entries;
-        assert!(!entries[0].enabled && !entries[1].enabled && !entries[2].enabled);
-        assert!(entries[3].enabled);
+        let entries = ui.context_menu.as_ref().unwrap().menu.entries();
+        let rows = entries.model().items.iter().filter(|item| item.is_row());
+        assert_eq!(rows.map(|row| row.enabled).collect::<Vec<_>>(), [false, false, false, true]);
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
         ui.route_event_for_test(&key_event(Key::Menu, true, false));
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
