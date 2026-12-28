@@ -9,7 +9,7 @@ use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::{RowFace, Tool};
-use horizon_ui::lists::{Lead, LineGraph, ListLine};
+use horizon_ui::lists::{Lead, LineGraph, LineList, LineSource, ListLine};
 use horizon_ui::look::{Icon, Variant};
 use horizon_ui::menus::MenuEntries;
 use horizon_ui::notices::{NoticeCard, Pressed, Words};
@@ -321,6 +321,36 @@ impl ViewModel for Planner {
 }
 
 /// A long button left a few letters of the field beside it.
+#[test]
+fn the_lines_of_a_text_stand_closer_than_those_of_a_list() {
+    struct Told(bool);
+    impl LineSource for Told {
+        fn count(&self) -> usize {
+            100
+        }
+        fn line(&self, at: usize) -> ListLine {
+            ListLine {
+                name: at.to_string(),
+                is_code: self.0,
+                ..ListLine::default()
+            }
+        }
+        fn is_text(&self) -> bool {
+            self.0
+        }
+    }
+    let mut ui = Ui::new();
+    let mut high = |is_text| {
+        let mut list = LineList::new("");
+        list.set_source(Rc::new(Told(is_text)));
+        let id = ui.add(list);
+        ui.update(&InputState::default(), Rect::new(0.0, 0.0, 400.0, 800.0), 0.016);
+        ui.get::<LineList>(id).expect("the list").height_with(100)
+    };
+    let (text, list) = (high(true), high(false));
+    assert!(text > 1500.0 && text < list * 0.8, "{text} beside {list}");
+}
+
 #[test]
 fn a_field_keeps_its_room_and_the_buttons_go_below_it() {
     let field = Spot::Field(TO);

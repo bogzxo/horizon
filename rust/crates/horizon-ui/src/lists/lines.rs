@@ -330,6 +330,8 @@ pub struct LineList {
     /// It comes into the middle then.
     is_amid: bool,
     high: f32,
+    /// How high a line is that isn't one of a text.
+    row: f32,
     /// How far down each line begins, and where the last one ends. `None` where one follows the other without a gap.
     tops: Option<Vec<f32>>,
     /// Whether the heads stand apart from what is above them.
@@ -370,6 +372,7 @@ impl LineList {
             follows: false,
             is_amid: false,
             high: Density::default().row() - line::THIN,
+            row: Density::default().row() - line::THIN,
             tops: None,
             is_airy: false,
             is_ruled: true,
@@ -621,6 +624,14 @@ impl LineList {
         self.change_source(Rc::new(lines), now);
     }
 
+    fn measure(&mut self) {
+        self.high = if self.lines.is_text() {
+            self.code.line_height(text::SIDE).ceil() + space::HAIR
+        } else {
+            self.row
+        };
+    }
+
     /// Takes its lines from somewhere else. With the source it has already nothing is done.
     pub fn set_source(&mut self, lines: Rc<dyn LineSource>) {
         self.change_source(lines, Some);
@@ -638,6 +649,7 @@ impl LineList {
         self.many = lines.count();
         self.lines = lines;
         self.made.borrow_mut().clear();
+        self.measure();
         self.lay();
         let many = self.many;
         let mut kept = |at: usize| now(at).filter(|&at| at < many);
@@ -1064,7 +1076,8 @@ impl Widget for LineList {
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
-        self.high = theme.rows().list;
+        self.row = theme.rows().list;
+        self.measure();
         self.lay();
         let below = self.below.take();
         self.below = below.map(|below| {

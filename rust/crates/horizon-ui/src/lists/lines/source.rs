@@ -22,6 +22,11 @@ pub trait LineSource {
         self.line(at).is_head
     }
 
+    /// Whether these are the lines of a text, which stand as close to each other as in an editor.
+    fn is_text(&self) -> bool {
+        false
+    }
+
     /// Which line it is, whatever stands above it by then. A list that gets other lines leaves the one that is read where it is,
     /// if its source knows that.
     fn id(&self, _at: usize) -> Option<u64> {
