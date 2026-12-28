@@ -5,7 +5,7 @@ use crate::render3d::nanite::{
     self, CookOptions, NaniteMesh, SerialJobs,
     mesh3d::{MaterialSlot, TriMesh},
 };
-use glam::{Affine3, Vec2, Vec3};
+use glam::{Affine3, Vec2, Vec3, Vec4};
 use std::sync::Arc;
 
 const STEPS: usize = 64;
@@ -38,12 +38,10 @@ impl Field {
         let centre = p - self.origin;
         let rotation = glam::Mat2::from_angle(yaw);
         let to_grid = rotation * (4.5 / core);
-        let variation = noise(p, 2.0, 32541);
-        let filter = Vec3::new(0.76 + 0.41 * variation, 0.90 + 0.16 * variation, 1.0);
         let lo = ((centre - Vec2::splat(radius)) / STEP).ceil().as_uvec2();
         let hi = ((centre + Vec2::splat(radius)) / STEP).floor().as_uvec2();
         let [r, g, b, _] = tint.to_le_bytes();
-        let color = filter * Vec3::from(crown.color) * Vec3::new(r as f32, g as f32, b as f32) / 255.0;
+        let color = Vec3::from(crown.color) * Vec3::new(r as f32, g as f32, b as f32) / 255.0;
         let peak = scale * crown.height;
         for z in lo.y as usize..=(hi.y as usize).min(STEPS) {
             for x in lo.x as usize..=(hi.x as usize).min(STEPS) {
@@ -140,7 +138,7 @@ struct Crown {
     threshold: f32,
     radius_sq: f32,
     height: f32,
-    hue: f32,
+    light: f32,
 }
 
 impl Crown {
@@ -153,8 +151,8 @@ impl Crown {
             centre: origin + spacing * (Vec2::splat(0.09) + Vec2::new(rand(253), rand(822)) * 0.82),
             threshold: rand(991),
             radius_sq: radius * radius,
-            height: 5.2 + 3.5 * rand(824),
-            hue: rand(220),
+            height: 0.83 + 0.26 * rand(824),
+            light: 0.95 + 0.10 * rand(220),
         }
     }
 }
@@ -165,6 +163,7 @@ pub(super) fn build(
     world: &World,
     tile: &Tile,
     stands: Option<&Field>,
+    forest: &[Vec4],
 ) -> Option<(Placement, Arc<NaniteMesh>)> {
     let n = if stands.is_some() { STEPS } else { 32 };
     let width = key.size() / n as f32;
@@ -204,7 +203,9 @@ pub(super) fn build(
                 let base = (p / spacing).floor().as_ivec2() - start;
                 let first = (base.y as usize - 1) * cols + base.x as usize - 1;
                 let mut top = 0.0;
-                let mut hue = 0.0;
+                let row = |j: usize| forest[j].lerp(forest[j + 1], f.x);
+                let stand = row(i).lerp(row(i + 17), f.y);
+                let mut light = 1.0;
                 for j in 0..3 {
                     let row = first + j * cols;
                     for crown in &crowns[row..row + 3] {
@@ -215,19 +216,18 @@ pub(super) fn build(
                         if share <= 0.0 {
                             continue;
                         }
-                        let h = 1.6 + crown.height * share.sqrt();
+                        let h = stand.w * (0.15 + 0.85 * crown.height * share.sqrt());
                         if h > top {
                             top = h;
-                            hue = crown.hue;
+                            light = crown.light;
                         }
                     }
                 }
                 // A cell wider than a crown represents a mixture of trees. Keep
                 // continuous cover across a dense stand even between its peaks.
                 let cover = ((sample.x - 0.38) / 0.36).clamp(0.0, 1.0);
-                top = top.max(6.4 * cover);
-                let color = Vec3::new(0.036 + 0.055 * hue, 0.069 + 0.038 * hue, 0.016 + 0.009 * hue) * (1.0 - 0.39 * sample.y);
-                Column { top, light: 10.3, color }
+                top = top.max(0.68 * stand.w * cover);
+                Column { top, light: stand.w.max(0.1), color: stand.truncate() * light }
             };
             let top = column.top;
             if top <= 0.0 || world.network.bank(p, seed).distance < 3.0 {

@@ -106,6 +106,16 @@ impl Tile {
     }
 
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
+        Self::with_sites(key, detail, template, world, |_, _| {})
+    }
+
+    pub(in crate::scene3d::streaming) fn with_sites(
+        key: Node,
+        detail: Detail,
+        template: usize,
+        world: &World,
+        mut visit: impl FnMut(Vec2, Site),
+    ) -> Self {
         let part = super::mesh::streamed_grid(key, detail, world);
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
@@ -149,6 +159,7 @@ impl Tile {
                 let site = world.sample(p);
                 bank_height.push(site.bank_height);
                 if x % stride == 0 && z % stride == 0 {
+                    visit(p, site);
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
                 // A coarse triangle spans several gullies. The normal and rock

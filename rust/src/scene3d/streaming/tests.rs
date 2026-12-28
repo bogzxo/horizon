@@ -12,6 +12,7 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         side,
         trees,
         groups: vec![PlantGroup {
+            habitat: Default::default(),
             template: 2,
             members: (0..10)
                 .map(|i| Member {

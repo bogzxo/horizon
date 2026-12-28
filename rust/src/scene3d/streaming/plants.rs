@@ -2,6 +2,10 @@
 use super::*;
 use std::sync::OnceLock;
 
+#[path = "stand.rs"]
+mod stand;
+use stand::Forest;
+
 /// Bounds and linear reflectance of the leafy part of a source model.
 #[derive(Clone, Deserialize)]
 pub struct CrownProfile {
@@ -23,8 +27,22 @@ pub struct Member {
     pub scale: f32,
 }
 
+/// Matching groups can have different proportions of conifers. Other
+/// habitats are optional and fall back to the ordinary woodland mix.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Habitat {
+    #[default]
+    Mixed,
+    Bank,
+    Edge,
+    Snag,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct PlantGroup {
+    #[serde(default)]
+    pub habitat: Habitat,
     pub template: usize,
     pub members: Vec<Member>,
 }
@@ -62,6 +80,7 @@ struct Stand {
     yaw: f32,
     scale: f32,
     tint: u32,
+    density: f32,
 }
 
 impl Stand {
@@ -92,6 +111,7 @@ struct Centres {
 struct Terrain {
     centres: Mutex<Centres>,
     biome: Biome,
+    forest: Forest,
     world: OnceLock<World>,
     counts: OnceLock<[Vec<u64>; 2]>,
     comparison: Option<Detail>,
@@ -143,6 +163,7 @@ impl Biome {
             active: Default::default(),
             names: self.names.clone(),
             source: Arc::new(Terrain {
+                forest: Forest::new(&self.groups, self.seed),
                 biome: self,
                 centres: Mutex::default(),
                 world: OnceLock::new(),
@@ -190,15 +211,22 @@ fn samples(base: Vec2) -> impl Iterator<Item = Vec2> + Clone {
 }
 
 // The fallback uses exactly the quadrature sites that gave this cell a positive weight.
-fn site(world: &World, base: Vec2, rand: &mut impl FnMut() -> f32, weight: impl Fn(Site) -> f32) -> Vec2 {
+fn site(world: &World, base: Vec2, rand: &mut impl FnMut() -> f32, weight: impl Fn(Site) -> f32) -> (Vec2, Site) {
     for _ in 0..32 {
         let p = base + Vec2::new(rand(), rand()) * CELL;
-        if rand() < weight(world.sample(p)) {
-            return p;
+        let sample = world.sample(p);
+        if rand() < weight(sample) {
+            return (p, sample);
         }
     }
     let start = (rand() * 16.0) as usize;
-    samples(base).cycle().skip(start).take(16).find(|&p| weight(world.sample(p)) > 0.0).expect("a populated cell has a dry sample")
+    samples(base)
+        .cycle()
+        .skip(start)
+        .take(16)
+        .map(|p| (p, world.sample(p)))
+        .find(|&(_, sample)| weight(sample) > 0.0)
+        .expect("a populated cell has a dry sample")
 }
 
 impl Terrain {
@@ -287,13 +315,20 @@ impl Terrain {
         let count = self.groups(key);
         let mut groups = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            let spot = site(world, base, &mut rand, |s| s.trees);
-            let f = (world.land.biome(spot) + (rand() - 0.5) * 0.64).clamp(0.0, 0.99999);
-            let group = (f * b.groups.len() as f32) as usize;
+            let (spot, sample) = site(world, base, &mut rand, |s| s.trees);
+            // Keep the same number and order of draws as the placement
+            // sequence so a palette change never relocates a tree or shrub.
+            let choice = rand();
             let yaw = rand() * std::f32::consts::TAU;
-            let scale = 0.78 + 0.35 * rand();
-            let tint = u32::from_le_bytes([(197.0 + rand() * 58.0) as u8, (215.0 + rand() * 40.0) as u8, 208, 255]);
-            groups.push(Stand { spot, group, yaw, scale, tint });
+            let stand = self.forest.select(spot, sample, [choice, rand(), rand(), rand()]);
+            groups.push(Stand {
+                spot,
+                group: stand.group,
+                yaw,
+                scale: stand.scale,
+                tint: stand.tint,
+                density: sample.trees,
+            });
         }
         Stands { groups, state }
     }
@@ -336,7 +371,7 @@ impl Terrain {
             unit(hash(state))
         };
         for stand in &stands.groups {
-            let &Stand { spot, group, yaw, scale, tint } = stand;
+            let &Stand { spot, group, yaw, scale, tint, density } = stand;
             if stand.in_surface(detail) {
                 out.surface_trees += b.groups[group].members.len() as u64;
                 continue;
@@ -344,7 +379,7 @@ impl Terrain {
             let group = &b.groups[group];
             let (y, grad) = world.surface(spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
-            let tint = super::visibility::tint(tint, world.sample(spot).trees);
+            let tint = super::visibility::tint(tint, density);
             if detail != Detail::Trees {
                 out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
             } else {
@@ -364,8 +399,8 @@ impl Terrain {
             let mut local = 0.0;
             for _ in 0..out.bushes {
                 if left == 0 {
-                    centre = site(world, base, &mut rand, |s| s.bushes);
-                    let stand = world.sample(centre);
+                    let (p, stand) = site(world, base, &mut rand, |s| s.bushes);
+                    centre = p;
                     local = (stand.wetness + (rand() - 0.5) * 0.32).clamp(0.0, 1.0);
                     let bank = stand.bank < 26.0;
                     // Colonies run along the local contour at a shore. A centre can be
@@ -396,8 +431,7 @@ impl Terrain {
                 let shrub = b.shrubs.iter().min_by(|a, b| (a.moisture - moisture).abs().total_cmp(&(b.moisture - moisture).abs())).unwrap();
                 let template = if detail == Detail::Trees { shrub.template } else { shrub.proxy };
                 let height = 1.0 + 3.0 * (0.42 * sample.understory + 0.58 * rand());
-                let warm = noise(p, 21.0, b.seed ^ 926);
-                let tint = u32::from_le_bytes([(158.0 + 94.0 * warm) as u8, (180.0 + 67.0 * rand()) as u8, 154, 255]);
+                let tint = self.forest.shrub(p, sample, rand());
                 out.plants.push(placed(
                     template,
                     Vec3::new(p.x, world.surface(p, detail).0, p.y),
@@ -441,7 +475,14 @@ impl CellSource for Terrain {
         cell.waters = world.network.cells(key);
         // Even a closed stand needs the same relief as the next clearing. A single
         // sloping triangle can otherwise cut straight across a neighbouring valley.
-        let tile = ground::Tile::new(key, detail, b.terrain, world);
+        // Coarse crowns reuse the same 17 by 17 site samples as the terrain.
+        // Keep these summaries only until this node's surface is cooked.
+        let mut forest = Vec::new();
+        let tile = ground::Tile::with_sites(key, detail, b.terrain, world, |p, site| {
+            if key.level > 0 && trees > 0 {
+                forest.push(self.forest.column(p, site));
+            }
+        });
         tile.scatter(&b.cover, world, &mut cell.plants);
         cell.tile = Some(Arc::new(tile));
         if self.isolate.is_some_and(|selected| selected != detail) {
@@ -458,7 +499,7 @@ impl CellSource for Terrain {
             && let Some(tile) = &cell.tile
         {
             let field = (key.level == 0).then(|| self.crown_field(key, detail));
-            cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref());
+            cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref(), &forest);
         }
         cell
     }
