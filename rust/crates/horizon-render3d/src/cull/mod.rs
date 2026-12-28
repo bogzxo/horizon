@@ -120,11 +120,11 @@ pub const PASSES: &[PassDesc] = &[
     },
     PassDesc {
         entry: "cs_winners",
-        also: &[],
+        also: &["cs_known"],
         kind: PassKind::Compute,
-        max_storage: 2,
+        max_storage: 5,
         shader: &[COMMON, include_str!("winners.wgsl")],
-        groups: &[&[texture_uint(0, C)], &[storage(0, C), storage_mut(1, C)]],
+        groups: &[&[texture_uint(0, C)], &[storage(0, C), storage_mut(1, C), storage(2, C), storage(3, C), storage(4, C)]],
     },
 ];
 
@@ -240,6 +240,7 @@ fn stands_still(view: &View3D) -> bool {
 pub struct Cull {
     /// In the order of [`PASSES`].
     stages: Vec<Stage>,
+    known: Stage,
     /// `cs_cluster_cull` for the faces of a cube.
     both_sides: Late<Stage>,
     /// Made when somebody first wants to see what isn't drawn.
@@ -343,6 +344,7 @@ impl Cull {
         let still: Vec<[u32; 4]> = (0..STILL_STEPS).map(|i| [i, 0, 0, 0]).collect();
         Self {
             stages,
+            known: Stage::of(gpu, &PASSES[WINNERS], "cs_known", &winners),
             both_sides: Late::default(),
             left_out: Late::default(),
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
@@ -385,7 +387,9 @@ impl Cull {
                     ],
                 ),
             ],
-            winners: bind(WINNERS, 1, &[(0, &s.visible_clusters), (1, &s.raster_list)]),
+            winners: bind(WINNERS, 1, &[
+                (0, &s.visible_clusters), (1, &s.raster_list), (2, &s.instances), (3, &s.counters), (4, &s.headers),
+            ]),
             args: self.stages[MAKE_ARGS].bind(
                 gpu,
                 0,
@@ -607,6 +611,17 @@ impl Cull {
             ctx.encoder.clear_buffer(&ctx.scene.raster_list, offset, Some(u64::from(VISIBLE_CAP) / 8 * 4));
             let (scene, view) = self.groups(ctx.view_index);
             let [x, y] = ctx.targets.size.map(|n| n.div_ceil(8));
+            let records = u64::from(VISIBLE_CAP * 4 + VISIBLE_CAP / 8) * 4;
+            if ctx.scene.raster_list.size() > records {
+                ctx.encoder.clear_buffer(&ctx.scene.raster_list, records, None);
+                if crate::trial::BRICK_RETRY.on() {
+                    let compute = ctx.encoder.compute("seen brick clusters");
+                    compute.set_pipeline(&self.known.pipeline);
+                    compute.set_bind_group(0, &view.winners, &[]);
+                    compute.set_bind_group(1, &scene.winners, &[]);
+                    compute.dispatch_workgroups(VISIBLE_CAP.div_ceil(64), 1, 1);
+                }
+            }
             let compute = self.begin(ctx, WINNERS);
             compute.set_bind_group(0, &view.winners, &[]);
             compute.set_bind_group(1, &scene.winners, &[]);
@@ -634,6 +649,16 @@ impl Cull {
         ];
         let entries: Vec<_> = entries.into_iter().chain(outputs).collect();
         self.stages[HZB_STILL].bind(gpu, 0, &entries)
+    }
+
+    pub(crate) fn after_hardware(&mut self, ctx: &mut FrameContext<'_>) {
+        if ctx.view.settings.vegetation.is_some() && ctx.view.settings.occlusion_culling
+            && crate::trial::BRICK_FRONT.on() && crate::trial::BRICK_DEPTH.on()
+            && !ctx.targets.capture && ctx.targets.frozen.is_none()
+        {
+            self.refresh(ctx);
+            self.pyramid(ctx, None);
+        }
     }
 
     /// Every level of the HZB, the first one from the depth or by a step of the still camera.

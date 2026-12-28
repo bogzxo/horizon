@@ -429,7 +429,10 @@ impl Passes {
             MakeArgs(step) => self.cull.make_args(ctx, step),
             ClusterCull(pass) => self.cull.clusters(ctx, pass),
             HardwareRaster(pass) => self.raster.hardware.record(ctx, pass),
-            SoftwareRaster(pass) => self.raster.software.record(ctx, pass),
+            SoftwareRaster(pass) => {
+                if pass == Occlusion::Second { self.cull.after_hardware(ctx); }
+                self.raster.software.record(ctx, pass);
+            }
             MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
             Hzb(pass) => self.cull.hzb(ctx, pass),
             ShadowPages => self.shadow.record(ctx, self.stream.loaded(), self.stream.stats().pages_missing),

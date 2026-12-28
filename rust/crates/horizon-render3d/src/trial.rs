@@ -108,15 +108,23 @@ pub static PLANT_SHADOW_M: Switch = Switch::new(
     [0.0, 2048.0, 4.0], 0.0, "",
 );
 pub static PLANT_HISTORY: Switch = Switch::new(
-    "plant_history", "Draw previously visible plant clusters first and test the rest against current depth.",
-    [0.0, 1.0, 1.0], 1.0, "",
+    "plant_history", "Draw visible groves and distant crowns first and test the rest against current depth.",
+    [0.0, 1.0, 1.0], 0.0, "",
 );
 pub static BRICK_DEPTH: Switch = Switch::new(
     "brick_depth", "Reject occupied brick halves against the first pass before rasterization.",
-    [0.0, 1.0, 1.0], 1.0, "",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
+pub static BRICK_FRONT: Switch = Switch::new(
+    "brick_front", "Refresh depth after the second hardware pass before testing vegetation.",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
+pub static BRICK_READS: Switch = Switch::new(
+    "brick_reads", "Read the finished raster list and masks without interlocked operations.",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_BRICK_READS",
 );
 pub static BRICK_RETRY: Switch = Switch::new(
-    "brick_retry", "Retest long-hidden grouped bricks once in four frames during slow camera movement.",
+    "brick_retry", "Retest individual losing bricks once in four frames during slow camera movement.",
     [0.0, 1.0, 1.0], 0.0, "",
 );
 pub static SCENE_CLOCK: Switch = Switch::new(
@@ -1226,8 +1234,8 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 167] = [
-    &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
+pub static ALL: [&Switch; 169] = [
+    &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
@@ -1513,6 +1521,14 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
             let new = written(number, switch.get());
             text.to_mut().replace_range(from..to, &new);
         }
+    }
+    // The write and the reads are in separate dispatches. Keep the old
+    // atomic declaration available for an otherwise identical comparison.
+    if !BRICK_READS.on() && own.starts_with("// software.wgsl:") {
+        let code = text.to_mut();
+        *code = code.replace("raster_list: array<u32>", "raster_list: array<atomic<u32>>")
+            .replace("return raster_list[index];", "return atomicLoad(&raster_list[index]);")
+            .replace("raster_list[index] = value;", "atomicStore(&raster_list[index], value);");
     }
     let ways = [(1.0, "", VIEW_LINES), (2.0, "// shadow_bits.wgsl", LAMP_LINES), (3.0, "// lighting.wgsl", LAMP_LINES)];
     for (least, shader, [stored, uniform]) in ways {

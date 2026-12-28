@@ -35,7 +35,6 @@ fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
 @group(0) @binding(3) var brick_hzb: texture_2d<f32>;
 
 @group(0) @binding(4) var plant_depth: texture_depth_2d;
-const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
 
 // The pyramid already contains the minimum of every full 2 by 2 tile.
 // Only the edge tiles can include pixels outside the rectangle. Check
@@ -121,71 +120,32 @@ fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
     return behind_leaves(lo, hi, (center.z + bound.z) * 1.00001 / near);
 }
 
-const RETRIES = BRICK_MASKS + VISIBLE_CAP;
 var<workgroup> half_mask: atomic<u32>;
-var<workgroup> wait_for_turn: u32;
-
-// Only a second-pass loser can extend the run. First-pass admission,
-// a missing frame or any change of level breaks it. The first lane to
-// claim a slot this frame owns the record. Collisions draw immediately.
-fn retry_later(item: GpuVisibleCluster) -> bool {
-    let model = instances[item.instance];
-    if (model.user & 8192u) == 0u || model.pose != 0u || (model.user >> 16u) != 0u
-        || any(model.world[0] != model.prev_world[0]) || any(model.world[1] != model.prev_world[1])
-        || any(model.world[2] != model.prev_world[2]) { return false; }
-    let bit = winner_bit(item.instance, item.cluster);
-    let word = atomicLoad(&raster_list[3u * VISIBLE_CAP + (bit >> 5u)]);
-    if (word & (1u << (bit & 31u))) != 0u { return false; }
-    let slot = RETRIES + (bit & (VISIBLE_CAP - 1u)) * 4u;
-    let now = view.frame << 2u;
-    let old = atomicExchange(&raster_list[slot], now);
-    if (old & ~3u) == now { return false; }
-    let position = bitcast<u32>(model.world[0].w) ^ (bitcast<u32>(model.world[2].w) * 0x9e3779b9u)
-        ^ (bitcast<u32>(model.world[1].w) * 0x85ebca6bu) ^ model.entity ^ model.tint;
-    let same = atomicLoad(&raster_list[slot + 1u]) == item.instance
-        && atomicLoad(&raster_list[slot + 2u]) == item.cluster
-        && atomicLoad(&raster_list[slot + 3u]) == position;
-    let run = select(1u, min((old & 3u) + 1u, 3u), same && (old & ~3u) + 4u == now);
-    atomicStore(&raster_list[slot + 1u], item.instance);
-    atomicStore(&raster_list[slot + 2u], item.cluster);
-    atomicStore(&raster_list[slot + 3u], position);
-    atomicStore(&raster_list[slot], now | run);
-    return run == 3u && ((view.frame + bit) & 3u) != 0u;
-}
 
 // Same indirect grid as the software raster. One lane decides for four
 // raster lanes. Empty halves never enter the cell or pixel loops.
 @compute @workgroup_size(32)
 fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let entry = counters[C_RASTER_P1 + BIN_SOFTWARE] + group.y * 128u + group.x;
+    if local == 0u { atomicStore(&half_mask, 0u); }
+    workgroupBarrier();
     var visible = NONE;
-    var item = GpuVisibleCluster(0u, 0u);
-    var plant = false;
     if entry < counters[C_RASTER + BIN_SOFTWARE] {
-        let at = atomicLoad(&raster_list[BIN_SOFTWARE * VISIBLE_CAP + entry]);
-        item = visible_clusters[at];
+        let at = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
+        let item = visible_clusters[at];
         if has_bricks(item.cluster) {
             visible = at;
             let flags = instances[item.instance].flags;
             let ring = (instances[item.instance].user >> 12u) & 3u;
-            plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+            let plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+            if !plant || !hidden_half(item, local) { atomicOr(&half_mask, 1u << local); }
         }
-    }
-    if local == 0u {
-        atomicStore(&half_mask, 0u);
-        wait_for_turn = 0u;
-        if plant && (view.flags & VIEW_BRICK_RETRY) != 0u && retry_later(item) {
-            wait_for_turn = 1u;
-            atomicAdd(&raster_list[RETRIES + 4u * VISIBLE_CAP], triangle_count(item.cluster) / BRICK_TRIANGLES);
-        }
-    }
-    workgroupBarrier();
-    if visible != NONE && wait_for_turn == 0u && (!plant || !hidden_half(item, local)) {
-        atomicOr(&half_mask, 1u << local);
     }
     workgroupBarrier();
     if local == 0u && visible != NONE {
-        atomicStore(&raster_list[BRICK_MASKS + visible], atomicLoad(&half_mask));
+        var keep = atomicLoad(&half_mask);
+        if (view.flags & VIEW_BRICK_RETRY) != 0u { keep &= listed_cluster(BRICK_MASKS + visible); }
+        save_mask(BRICK_MASKS + visible, keep);
     }
 }
 

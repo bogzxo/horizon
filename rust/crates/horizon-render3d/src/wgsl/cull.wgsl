@@ -557,7 +557,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     // Keep the previous HZB path for triangles. Deferring all masked
     // leaves would move the near occluders out of the first pass.
     if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
-        && (instances[instance].user & 12288u) != 0u
+        && (instances[instance].user & 8192u) != 0u
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
         // A new instance or LOD may have no history at all. It must
         // still go through the second pass, never directly to DROP.
@@ -566,6 +566,27 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         return select(CLUSTER_LATER, bin, (word & (1u << (bit & 31u))) != 0u);
     }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
+}
+
+// A camera cut or new placement invalidates the old brick mask. Only
+// groups and distant crowns can reuse it. Always keep nearby singles.
+fn retry_mask(item: GpuVisibleCluster) -> u32 {
+    let model = instances[item.instance];
+    if (model.user & 8192u) == 0u || (model.user >> 16u) != 0u || model.pose != 0u
+        || (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) != 0u
+        || any(model.world[0] != model.prev_world[0]) || any(model.world[1] != model.prev_world[1])
+        || any(model.world[2] != model.prev_world[2]) { return 0xffffffffu; }
+    let key = brick_key(item, model);
+    let record = raster_list[key.x];
+    if (record & 0xffff0000u) != key.y { return 0xffffffffu; }
+    let phase = (view.frame + key.x) & 3u;
+    var keep = (record & 65535u) | (0x1111u << phase);
+    // Each remembered bit keeps both halves of its brick.
+    keep = (keep | (keep << 8u)) & 0x00ff00ffu;
+    keep = (keep | (keep << 4u)) & 0x0f0f0f0fu;
+    keep = (keep | (keep << 2u)) & 0x33333333u;
+    keep = (keep | (keep << 1u)) & 0x55555555u;
+    return keep | (keep << 1u);
 }
 
 @compute @workgroup_size(64)
@@ -639,4 +660,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
     raster_list[kind * VISIBLE_CAP + at] = visible;
+    if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
+        raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
+    }
 }

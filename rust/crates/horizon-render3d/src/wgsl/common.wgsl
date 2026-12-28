@@ -92,6 +92,19 @@ fn winner_bit(instance: u32, cluster: u32) -> u32 {
     let h = (instance * 0x9e3779b9u) ^ (cluster * 0x85ebca6bu);
     return (h ^ (h >> 16u)) & (VISIBLE_CAP * 4u - 1u);
 }
+// After the three raster bins and their winner bits comes a mask of
+// two halves per brick. The optional table remembers one winner bit
+// per brick and a tag for the cluster that used this slot last frame.
+const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
+const BRICK_RECORDS = BRICK_MASKS + VISIBLE_CAP;
+fn brick_key(item: GpuVisibleCluster, model: GpuInstance) -> vec2<u32> {
+    let h = winner_bit(item.instance, item.cluster);
+    var tag = (item.instance * 0xc2b2ae35u) + (item.cluster * 0x27d4eb2fu) + model.entity;
+    tag ^= bitcast<u32>(model.world[0].w) ^ (bitcast<u32>(model.world[2].w) * 0x9e3779b9u)
+        ^ (bitcast<u32>(model.world[1].w) * 0x85ebca6bu) ^ model.tint;
+    tag = (tag ^ (tag >> 16u)) * 0x85ebca6bu;
+    return vec2<u32>(BRICK_RECORDS + h, (tag & 0xffff0000u) | 65536u);
+}
 /// In the number of a page that is asked for before anybody misses it.
 const REQUEST_AHEAD = 0x80000000u;
 /// Quarters of a metre in the highest byte of `GpuView::flags`, see `travel` in cull.wgsl.

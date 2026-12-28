@@ -367,18 +367,18 @@ impl Render3D {
         // Allocate the retry table only for its trial. A cut starts with
         // fresh evidence even when the frame clock also starts over.
         let retry = world.views.len() == 1 && world.views[0].settings.vegetation.is_some()
-            && crate::trial::BRICK_RETRY.on() && crate::trial::BRICK_DEPTH.on() && crate::trial::PLANT_HISTORY.on();
+            && world.views[0].settings.occlusion_culling && !world.views[0].freeze_culling
+            && crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on();
         if retry {
             let start = u64::from(VISIBLE_CAP * 4 + VISIBLE_CAP / 8) * 4;
-            let bytes = start + u64::from(VISIBLE_CAP) * 16 + 4;
+            let bytes = start + u64::from(VISIBLE_CAP) * 16;
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
                 scene.changed();
             }
             if world.views[0].cut {
                 encoder.clear_buffer(&scene.raster_list, start, None);
-            } else {
-                encoder.clear_buffer(&scene.raster_list, bytes - 4, Some(4));
+
             }
         }
         self.gpu.inputs.free();

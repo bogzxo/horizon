@@ -13,7 +13,10 @@ const WIDE_BOX = 4;
 struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
-@group(1) @binding(5) var<storage, read_write> raster_list: array<atomic<u32>>;
+const TRIAL_BRICK_READS = 1.0;
+@group(1) @binding(5) var<storage, read_write> raster_list: array<u32>;
+fn listed_cluster(index: u32) -> u32 { return raster_list[index]; }
+fn save_mask(index: u32, value: u32) { raster_list[index] = value; }
 @group(1) @binding(6) var<storage, read> counters: array<u32, 64>;
 
 // One record per slot, as cutout_slot in raster/software.rs. Only plant
@@ -122,11 +125,11 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let second = raster.second_pass == 1u;
     let entry = select(0u, latched, second) + group.y * 128u + group.x;
     if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
-    let visible = atomicLoad(&raster_list[BIN_SOFTWARE * VISIBLE_CAP + entry]);
+    let visible = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
     let item = visible_clusters[visible];
     if has_bricks(item.cluster) {
-        if second && (view.flags & VIEW_BRICK_DEPTH) != 0u {
-            let keep = atomicLoad(&raster_list[BRICK_MASKS + visible]);
+        if (view.flags & VIEW_BRICK_RETRY) != 0u || (second && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
+            let keep = listed_cluster(BRICK_MASKS + visible);
             if (keep & (1u << (local >> 2u))) == 0u { return; }
         }
         draw_bricks(visible, item, local);

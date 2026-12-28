@@ -76,7 +76,7 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
     let all_hidden = mask == 0u;
     let first_count = counts[C_RASTER_P1] + counts[C_RASTER_P1+1u] + counts[C_RASTER_P1+2u];
     var kept = 0xffffffffu;
-    if at >= first_count && (view.flags & VIEW_BRICK_DEPTH) != 0u {
+    if (view.flags & VIEW_BRICK_RETRY) != 0u || (at >= first_count && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
         kept = atomicLoad(&wins[VISIBLE_CAP + at]);
     }
     let summary = 257u * 40u + 16u * 8u;
@@ -88,6 +88,9 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&totals[summary + 1u], u32(at < first_count));
         atomicAdd(&totals[summary + 6u], countOneBits(occupied));
         if halves == 0u {
+            if (view.flags & (VIEW_BRICK_RETRY | VIEW_BRICK_DEPTH)) == VIEW_BRICK_RETRY {
+                atomicAdd(&totals[summary + 7u], 1u);
+            }
             atomicAdd(&totals[summary + 2u], 1u);
             atomicAdd(&totals[summary + 3u], u32((mask & (1u << i)) != 0u));
             continue;
@@ -177,10 +180,6 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     encoder.clear_buffer(&totals, summary, None);
     encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_OVERFLOW), &totals, summary + 32, 4);
     encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_CLUSTERS), &totals, summary + 36, 12);
-    let after_masks = 4 * slots + slots / 8;
-    if scene.raster_list.size() > after_masks && crate::trial::BRICK_RETRY.on() {
-        encoder.copy_buffer_to_buffer(&scene.raster_list, after_masks + 4 * slots, &totals, summary + 28, 4);
-    }
     gpu.queue.write_buffer(&totals, limit, bytemuck::cast_slice(&probes));
     encoder.clear_buffer(&totals, 0, Some(limit));
     {
