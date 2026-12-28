@@ -61,6 +61,8 @@ test "both coins are there at the start" {
 - The chunks of a `Breakable3D` are made beside the game, and until then a blow breaks nothing. Repeat it:
   `while wall.breaks.broken == 0 { wall.breaks.shatter(); await 1s; }`, with `limit: 3600s` for a busy computer.
 - `input.pointer()` is the middle of the view in a test. Give a function that aims the point as a parameter.
+- To follow a game through several scenes, copy the project, add a behaviour that calls `on_pressed` and prints with `println`, and run it with
+  `--headless-ticks 2000`.
 - To test a restart, let it reset the state in place. `change_scene` ends the test.
 - Move the player to the place of interest instead of walking there for a minute.
 - `hidl test . --only coins` runs the tests with this word in their name.
@@ -71,7 +73,8 @@ test "both coins are there at the start" {
 horizon-player --project . --render shots --frames 1 --after 2s --size 1280x720
 ```
 
-writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window opens. The first start of a 3D game takes about half a minute.
+writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window opens. With `--frames 1` the sound has the
+length of one frame, `--frames 60 --fps 30` gives two seconds. The first start of a 3D game takes about half a minute.
 
 - `--scene scenes/Cave.scene.hor` renders another scene, `--from StartNorth` lets the entity with the tag `player` start at that entity.
 - `--frames 60 --fps 10` makes a series. `--fps` goes from 5 to 1000. Look at a few of them to judge a movement.

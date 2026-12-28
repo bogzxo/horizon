@@ -97,7 +97,7 @@ public:
   entity may be destroyed right away. Without `at` it is the same everywhere.
 - `AudioSource3D` belongs to an entity: `play()`, `stop()`, `loop`, `autoplay`. Walls muffle it (`occlusion`), rooms echo (`reverb`).
 - 3D sound needs one `AudioListener3D`, beside the camera.
-- `bus` is `music`, `effects` or `interface`, whose volume the player sets.
+- `bus` is `music`, `effects` or `interface`. Scripts can't set the volume of a bus: keep it in the settings and pass it as `volume`.
 - `Footsteps3D` beside a `CharacterBody3D` plays a step each time a foot comes down. A `FootstepSound3D { surface: gravel, audio: … }` beside
   it is for one kind of ground. The ground says it by its `surface`.
 - Paths of files are written out in full. The checker finds a wrong one, and publishing packs only files that it finds named. For a path

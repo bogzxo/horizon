@@ -118,7 +118,7 @@ behaviour Supply(team: Team = red) {
 - A `component` holds data for others to read. A `behaviour` has code. Both take parameters that a scene sets.
 - `expects` names the components that have to be on the same entity. A scene without one is an error.
 - `for prefabs.chest` tells the checker what `me` has, and lets `spawn(prefabs.chest, …)` pass the parameters.
-- `world.query(chest)` finds entities by tag, `world.all(TeamStart)` by a component from a script. Its `entity` is what it is on.
+- `world.query(chest)` finds entities by tag, `world.all(TeamStart)` by a `component` from a script, not by a behaviour. Its `entity` is what it is on.
 - `@fixed` before a component states that its entity never moves. The checker then reports whatever moves it (T024).
 
 Add `chest` to the `tags` of the project before you use it:

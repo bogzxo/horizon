@@ -222,7 +222,8 @@ Then a brick is an entity with `size: (36, 10)` and `Sprite2D look { asset: "ass
 
 - `Animator2D` beside a `Sprite2D` plays the animations of an Aseprite file or a sheet: `me.motion.play("run")`. The clip that plays already goes
   on, so it can be called in every tick. `loop: false` calls `func on_finished(clip)` at the end.
-- `sorting_layer` and `order_in_layer` decide what is in front. `y_sort: true` puts what stands lower in front, for a view from above.
+- `sorting_layer` and `order_in_layer` decide what is in front, after the `layer` of the entity. A child doesn't take over the `layer` of its
+  parent, so an eye on a hero with `layer: actors` needs it too. `y_sort: true` puts what stands lower in front, for a view from above.
 - `tiled: true` repeats an image over the `size` instead of stretching it. `nine_slice_border` keeps corners.
 - `Tilemap2D { asset: "assets/maps/cave.tmx", collision: true }` shows a map from Tiled, and its tiles are walls.
 - Light needs one `RenderPipeline2D` in the scene, then `Light2D` is a lamp. Without a `RenderPipeline2D` everything is evenly bright.

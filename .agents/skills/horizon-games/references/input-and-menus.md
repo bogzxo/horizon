@@ -132,9 +132,84 @@ behaviour Menu for scenes.Menu {
 }
 ```
 
-- `input.next_button()` gives `null` when the player pressed Escape.
+- `input.next_button()` gives `null` when the player pressed Escape. It may also be `Mouse.Left`.
+- `input.rebind(jump, button)` replaces the key and keeps the button of the gamepad. It lasts until the game ends. An action that had the key
+  loses it, so refuse those that another needs: `button in input.buttons_of(move_x, minus)`.
+- `play_sound` doesn't know about the slider: pass `volume: settings.volume`. No function sets the volume of a whole `bus`.
 - `input.reset(jump)` gives an action the keys of the project back.
 - A click on a button or a key that did something in a layout doesn't reach the actions.
+
+## Pausing
+
+No function stops the whole game. A variable says that it is paused, and everything that moves by itself asks for it:
+
+```hor file=layouts/pause.layout.hor
+layout
+@design { size: (960, 540), fit: contain }
+panel shade {
+    fill: both,
+    color: 0x0b0e15c0,
+    stack choices {
+        anchor: center,
+        spacing: 12,
+        button resume { label: "Resume", on_pressed: "resume", primary, size: (240, 40) },
+        button to_menu { label: "Menu", on_pressed: "to_menu", size: (240, 40) },
+    },
+}
+```
+
+```hor file=prefabs/pause.prefab.hor
+prefab 3d
+entity Pause {
+    CanvasLayer page {
+        layout: "layouts/pause.layout.hor",
+        menu: true,
+        order: 10,
+    },
+    Pause pause {},
+}
+```
+
+```hor file=scripts/Pause.hor
+namespace Coins;
+
+/// Everything that moves by itself asks for it.
+public var is_paused: bool = false;
+
+/// The menu over a level. The action `pause` opens and closes it.
+behaviour Pause for prefabs.pause {
+    on ready { this.show(false); }
+    on fixed_tick(dt) { if input.pressed(pause) { this.show(!is_paused); } }
+
+    func on_pressed(name) {
+        match name {
+            "resume" => this.show(false),
+            "to_menu" => change_scene(scenes.Menu),
+            _ => {},
+        }
+    }
+
+    func show(is_open: bool) {
+        is_paused = is_open;
+        me.page.visible = is_open;
+    }
+}
+
+/// Goes up and down, and stands still in a pause.
+behaviour Platform(speed: f32 = 1) {
+    var time: f32 = 0;
+
+    on fixed_tick(dt) {
+        if is_paused { return; }
+        this.time += dt;
+        me.position.y = sin(this.time * this.speed * 90deg) as f32;
+    }
+}
+```
+
+- A body stands still with `me.body.enabled = !is_paused;` and keeps its velocity.
+- `await 2s` goes on during a pause. Count with `dt` where that matters.
+- Only arrows, Enter, Space, the left stick and `A` of the gamepad belong to a `menu: true`. Escape still reaches `pause`.
 
 ## Layouts
 
@@ -161,10 +236,13 @@ stack status {
 - `anchor` puts a part at the parent's `center`, `top_left`, `bottom` and so on. `stack` is a column, or a row with `direction: horizontal`.
 - `if condition { … } else { … }` holds values or parts, `for i in [0, 1, 2] { … }` repeats a part, `...name` puts in a `style`.
 - `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
-- `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it a part keeps its size in points.
+- `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it the viewport is 1080 high,
+  so a button of 300 is 150 wide in a window of 960x540. Take a small `size` such as `(960, 540)`, and normal text is easy to read.
+- `style` stands above `@design` and `@preview`, and these right above the part. Above a `style` they have no effect, without a message.
+- A part that takes a `style` needs all fields of it. A `button` has no `color`: the check says nothing, and the layout is missing.
 - A row of lives: `for i in [0, 1, 2] { symbol life { icon: "circle-filled", size: (24, 24), color: i < scene.Hero.hero.lives ? 0xffffff : 0x5a6068 } }`.
 - A color with eight digits ends with its opacity, `0x14181ecc`.
-- `text_scale: 1.5` is a heading, `2` a title. Without it a text has the size of the skin.
+- `text_scale`: a normal text is about `0.45`, `0.6` a large one, `1` a heading, `1.5` a title. It doesn't multiply the normal size.
 - `@preview` holds numbers, texts and `bool` values for the editor. The game ignores them. A value of an enum there breaks the layout.
 - To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
 
