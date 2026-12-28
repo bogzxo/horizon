@@ -32,10 +32,14 @@ fn occluded(box: ScreenBox) -> bool {
     // A gap beside the box can keep a whole stand alive. Test only the
     // intersecting subtiles, covering the entire rectangle at most 5 by 5.
     let fine = max(mip, 2u) - 2u;
-    let from = lo >> vec2<u32>(fine + 1u);
-    let to = hi >> vec2<u32>(fine + 1u);
-    for (var y = from.y; y <= to.y; y++) {
-        for (var x = from.x; x <= to.x; x++) {
+    let start = lo >> vec2<u32>(fine + 1u);
+    let end_tile = hi >> vec2<u32>(fine + 1u);
+    for (var i = 0u; i < 5u; i++) {
+        let y = start.y + i;
+        if y > end_tile.y { break; }
+        for (var k = 0u; k < 5u; k++) {
+            let x = start.x + k;
+            if x > end_tile.x { break; }
             if depth >= textureLoad(hzb, vec2<u32>(x, y), i32(fine)).x { return false; }
         }
     }

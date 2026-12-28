@@ -133,7 +133,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         if hidden_slice(first, step_x, step_y, step_z, stretch * max(reaches.x, reaches.y)) { return; }
     }
     var remaining = cells;
-    for (var next = 0u; next < 8u && remaining != 0u; next++) {
+    while remaining != 0u {
         let bit = firstTrailingBit(remaining);
         remaining &= remaining - 1u;
         var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);

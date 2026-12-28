@@ -295,7 +295,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var kind = 0u; kind < 4u; kind++) {",
         "for (var layer = 0u; layer < 6u; layer++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
-        "for (var bit = 0u; bit < 8u; bit++) {",
+        "while remaining != 0u {",
         // The clusters of a leaf, whose count has 5 bits.
         "for (var i = 0u; i < found.count; i++) {",
         // At most one node from each of the 64 invocations.
