@@ -54,6 +54,55 @@ pub(crate) fn bake(mesh: &mut TriMesh) {
     }
 }
 
+/// Heights used for the distant sun. The worker reads the actual terrain mesh
+/// and its habitat or the two planes used to place a shared canopy. The field
+/// represents mean crown height, with openings weighted by the local density.
+pub(crate) fn heights(cell: &super::Cell) -> Vec<f32> {
+    use super::CELL;
+    use crate::render3d::shadow::SUN_SPACING;
+    if !trial::DISTANT_SUN.on() {
+        return vec![];
+    }
+    let (width, planes) = match (&cell.tile, cell.terrain.as_slice()) {
+        (Some(tile), _) => (tile.key.size(), None),
+        (None, [a, b]) => (a.transform.matrix3.x_axis.x * CELL, Some([a.transform, b.transform])),
+        _ => return vec![],
+    };
+    let n = (width / SUN_SPACING as f32).round() as usize;
+    if !(1..=256).contains(&n) {
+        return vec![];
+    }
+    let mut heights = Vec::with_capacity(n * n);
+    let crowns = if cell.trees > 0 { 8.0 } else { 0.0 };
+    if let Some(tile) = &cell.tile {
+        for z in 0..n {
+            for x in 0..n {
+                let uv = glam::Vec2::new(x as f32, z as f32) / n as f32;
+                let p = tile.key.min() + uv * width;
+                let i = (uv * 16.0).round().as_uvec2();
+                let cover = tile.habitat()[(i.y * 17 + i.x) as usize].x;
+                let y = tile.part.surface_at(p).map_or(-1.0e6, |s| s.0);
+                heights.push(y + crowns * cover);
+            }
+        }
+    } else if let Some(planes) = planes {
+        let cover = planes.map(|m| {
+            cell.plants.iter().find(|p| p.transform == m).map_or(0.0, |p| {
+                ((p.tint >> 24) as f32 / 254.0).min(1.0)
+            })
+        });
+        for z in 0..n {
+            for x in 0..n {
+                let i = usize::from(x + z > n);
+                let (x, z) = if i == 0 { (x, z) } else { (n - x, n - z) };
+                let local = Vec3::new(x as f32, 0.0, z as f32) * (CELL / n as f32);
+                heights.push(planes[i].transform_point3(local).y + crowns * cover[i]);
+            }
+        }
+    }
+    heights
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

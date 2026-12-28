@@ -79,7 +79,7 @@ fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
     lit.reflected = vec3<f32>(reflected);
     lit.boost = vec3<f32>(reflected / (f0 * table.x + table.y));
     lit.diffuse = tint * opacity * (1.0 - reflected);
-    pane.point = Point(position, to_eye, lit, params.x, 0.0, 1.0, false, vec3<f32>(0.0));
+    pane.point = Point(position, to_eye, lit, params.x, 0.0, 1.0, false, 1.0, vec3<f32>(0.0));
     let inside = refract(-to_eye, n, 1.0 / ior);
     let dyed = mix(vec3<f32>(1.0), tint, pow(1.0 - opacity, 8.0));
     let absorbed = pow(max(tint, vec3<f32>(1.0e-4)), vec3<f32>(max(-dot(n, inside), 0.0)));

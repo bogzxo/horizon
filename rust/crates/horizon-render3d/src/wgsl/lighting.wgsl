@@ -47,6 +47,7 @@ fn vs_lighting(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32
 }
 
 struct Point { position: vec3<f32>, to_eye: vec3<f32>, lit: Lit, roughness: f32, coat_roughness: f32, occlusion: f32, unlit: bool,
+    crown: f32,
     through: vec3<f32>,               // the part of the light on the other side of a leaf that comes out on this one
 }
 
@@ -68,6 +69,11 @@ fn point_at(pixel: vec2<u32>) -> Point {
     // The gloss that a light probe happens to see is not there for the points around it.
     p.roughness = select(params.x, 1.0, !PLAIN && inputs.capture != 0u);
     p.coat_roughness = f32(packed >> 4u) / 15.0;
+    p.crown = 1.0;
+    if (packed & 15u) == 0u {
+        p.crown = 1.0 - p.coat_roughness;
+        p.coat_roughness = 0.0;
+    }
     p.occlusion = params.y;
     let roots = textureLoad(gb_color, pixel, 0);
     let color = roots * roots;
@@ -270,7 +276,9 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        let open = select(1.0, sun_open(seen), (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW));
+        let shadows = (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW);
+        var open = 1.0;
+        if shadows { open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, to_sun.y); }
         if open > 0.0 {
             sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open * sun_past_clouds(p.position, to_sun);
         }
@@ -279,7 +287,8 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
             var lit = 1.0;
             if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
-                if TRIAL_LEAF_BITS != 0u { lit = sun_open(seen); } else { lit = sun_behind(p, noise); }
+                if TRIAL_LEAF_BITS != 0u { lit = open; }
+                else { lit = distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y); }
             }
             if lit > 0.0 { sum += p.through / PI * behind * sky_light.sun * lit * sun_past_clouds(p.position, to_sun); }
         }

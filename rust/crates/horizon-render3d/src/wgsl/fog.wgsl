@@ -68,8 +68,12 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         // Pages are only drawn for the surfaces that are seen, at levels that fit their distance. Those are the level for this
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
-        if (environment.flags & SUN_SHADOWS) == 0u || sun_lit(p, up) {
-            sum += sky_light.sun * fog_turned(dot(environment.sun_direction, onward)) * sun_past_clouds(p, up);
+        var lit = 1.0;
+        if (environment.flags & SUN_SHADOWS) != 0u {
+            lit = distant_sun(select(0.0, 1.0, sun_lit(p, up)), p, view.camera_pos, 1.0, up.y);
+        }
+        if lit > 0.0 {
+            sum += lit * sky_light.sun * fog_turned(dot(environment.sun_direction, onward)) * sun_past_clouds(p, up);
         }
     }
     let words = (froxel.light_count + 31u) / 32u;

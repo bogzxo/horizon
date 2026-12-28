@@ -1,5 +1,6 @@
 //! Apply changes to instance ranges without rebuilding the list of instances.
 use super::*;
+use crate::render3d::shadow::{SUN_SPACING, SunGround};
 use crate::render3d::{nanite::NaniteMesh, water::Water};
 use crate::scene3d::streaming::Change;
 use crate::scene3d::streaming::ground::{ActiveGround, Tile};
@@ -11,6 +12,7 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 struct Prepared {
+    heights: Vec<f32>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
     meshes: Vec<Arc<NaniteMesh>>,
@@ -22,6 +24,7 @@ struct Prepared {
 }
 
 fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
+    let heights = crate::scene3d::streaming::visibility::heights(&cell);
     let mut triangles = 0;
     let mut ground: Vec<_> = cell.terrain.iter().enumerate().map(|(i, p)| (i, p.template)).collect();
     let mut instances: Vec<_> = cell
@@ -48,7 +51,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         instances.push(instance(templates[place.template].0, place));
         meshes.push(mesh);
     }
-    Prepared { tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
+    Prepared { heights, tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
 }
 
 struct Upload {
@@ -58,6 +61,7 @@ struct Upload {
 }
 
 struct Loaded {
+    heights: Vec<f32>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
     meshes: Vec<MeshHandle>,
@@ -130,6 +134,7 @@ impl Loaded {
 }
 
 pub(super) struct Resident {
+    pub(super) sun_ground: Option<Arc<SunGround>>,
     active: ActiveGround,
     grass: BTreeMap<Node, Arc<Tile>>,
     earths: BTreeMap<usize, Arc<[Earth]>>,
@@ -181,6 +186,7 @@ impl Resident {
             Some(out)
         });
         Self {
+            sun_ground: None,
             active: config.active.clone(),
             grass: BTreeMap::new(),
             earths: BTreeMap::new(),
@@ -348,6 +354,7 @@ impl Resident {
                     upload.staged.push((
                         *key,
                         Loaded {
+                            heights: std::mem::take(&mut cell.heights),
                             tile: cell.tile.take(),
                             ground: std::mem::take(&mut cell.ground),
                             meshes,
@@ -411,7 +418,19 @@ impl Resident {
                     Self::release(renderer, old);
                 }
             }
-            for (key, entry) in upload.staged {
+            for (key, mut entry) in upload.staged {
+                // A split or a merge replaces the same rectangle. Do not expose
+                // a new shadow until all the replacement meshes are in place.
+                let heights = std::mem::take(&mut entry.heights);
+                if !heights.is_empty() {
+                    let field = self.sun_ground.get_or_insert_with(Arc::default);
+                    let step = CELL as usize / SUN_SPACING;
+                    let origin = glam::IVec2::new(key.x, key.z) * step as i32;
+                    let width = step << key.level;
+                    if heights.len() == width * width {
+                        Arc::make_mut(field).write(origin, width, &heights);
+                    }
+                }
                 entry.refresh_ground(renderer, &self.templates);
                 if blend {
                     entry.fade(renderer, 1, true);
