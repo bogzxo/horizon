@@ -263,6 +263,24 @@ mod relief_tests {
     }
 
     #[test]
+    fn valley_pastures_leave_space_between_the_woods() {
+        let land = Land::new(112, 4831);
+        let mut open = 0;
+        let mut count = 0;
+        // Cross the valley on regular eight metre transects, counting
+        // the interiors of clearings separately from their sparse rims.
+        for distance in (200..=1000).step_by(8) {
+            let width = distance * 11 / 100;
+            for across in -width..=width {
+                let p = Vec2::new((480 - distance) as f32, (288 + across * 8) as f32);
+                open += usize::from(land.density(p) < 0.01);
+                count += 1;
+            }
+        }
+        assert!((count / 4..=count / 3).contains(&open), "{open} of {count} samples in clearings");
+    }
+
+    #[test]
     fn upper_beds_do_not_move_channels_or_low_openings() {
         let land = Land::new(112, 4831);
         let mut raised = 0;
@@ -316,11 +334,10 @@ mod relief_tests {
                     forest += usize::from(d > 0.85);
                 }
             }
-            assert!(max - min > 300.0 && meadow > 120 && forest > 600);
-            // The connected crests expose more rock than the former
-            // rounded hills. Leave at least 72% of the world below the
-            // rock threshold while retaining the meadow and bank checks.
-            assert!(scarps > 5 && scarps * 100 <= 28 * 4096, "seed {seed}, {scarps} steep samples");
+            assert!(max - min > 300.0);
+            // Keep both open slopes and dense stands across world seeds.
+            assert!(meadow > 4096 / 5 && forest > 4096 / 4, "seed {seed}, {meadow} open and {forest} wooded samples");
+            assert!(scarps > 5 && scarps <= 4096 / 4, "seed {seed}, {scarps} steep samples");
         }
     }
 }
