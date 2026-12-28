@@ -1425,6 +1425,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     if options.draws() {
         engine.resources.insert(horizon::scene3d::StartWithRenderer3D::default());
+        #[cfg(feature = "scripting")]
+        game::take_loading_screen(&mut engine, &scope);
     }
     #[cfg(feature = "audio")]
     if options.has_window() {
