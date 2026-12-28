@@ -52,7 +52,7 @@ If the CPU time is as long as the frame, the scripts, the physics or the number 
 - Ask `world.query(…)` once in a tick and pass the list on. Don't ask it from each entity of a crowd.
 - Something that needn't happen in each tick waits: `while true { this.look_around(); await 200ms; }`.
 - Reuse lists. `spawn` for each bullet is fine, a thousand in one tick isn't.
-- `thread func` takes files, servers and hashing off the frame. For a loop of your own measure first, it is often slower there. More in the skill `hidl`.
+- `thread func` takes work for longer than a frame to another core, such as finding many paths or reading large files. More in the skill `hidl`.
 
 `on fixed_tick` runs 60 times a second whatever the frame rate is. If a tick takes longer than 16 ms the game runs in slow motion, so
 measure on the slowest computer that has to play it.

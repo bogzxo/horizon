@@ -56,9 +56,9 @@ const PAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "api-layouts",
-        "Layouts: what every part has, and the parts of a HUD",
+        "Layouts: properties of every element, and the elements of a HUD",
         &[
-            "CanvasLayer", "What every part has", "label", "button", "toggle", "slider", "progress_bar", "image", "panel", "group",
+            "CanvasLayer", "Properties of every element", "label", "button", "toggle", "slider", "progress_bar", "image", "panel", "group",
             "stack", "grid", "include",
         ],
     ),
@@ -72,9 +72,9 @@ const PAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "api-layouts-tools",
-        "Layouts: parts for tools",
+        "Layouts: elements for tools",
         &[
-            "tab_strip", "tree_view", "code_editor", "breadcrumbs", "drawing", "dock_workspace", "code", "color_picker", "menu_bar",
+            "text_area", "tab_strip", "tree_view", "code_editor", "breadcrumbs", "drawing", "dock_workspace", "code", "color_picker", "menu_bar",
             "status_bar", "title_bar",
         ],
     ),
@@ -98,7 +98,7 @@ fn sections(reference: &str) -> BTreeMap<String, String> {
     let mut sections = BTreeMap::new();
     for part in reference.replace("\r\n", "\n").split("\n## ").skip(1) {
         let (title, text) = part.split_once('\n').expect("a title and its text");
-        if title.ends_with(": components") || title.ends_with(": the parts") {
+        if title.ends_with(": components") || title.ends_with(": elements") {
             for section in text.split("\n### ").skip(1) {
                 let (heading, _) = section.split_once('\n').expect("a heading and its text");
                 let before = sections.insert(name(heading).to_owned(), format!("## {}\n", section.trim_end()).replace("\n#### ", "\n### "));

@@ -6,231 +6,231 @@ Looks along the entity's -Z.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `fov` | angle | `70deg` | Vertical, for a perspective camera. |
-| `near` | float | `0.05` | Metres. What is closer is not drawn. |
-| `active` | bool | `true` | Whether the game is seen through it. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `fov` | angle | `70deg` | Vertical field of view of a perspective camera. |
+| `near` | float | `0.05` | Near plane in meters. Anything closer isn't drawn. |
+| `active` | bool | `true` | Whether this is the active camera. |
 | `projection` | perspective, orthographic | `perspective` |  |
-| `height` | float | `10` | From the bottom of the view to its top, for an orthographic camera. |
-| `focal_length` | float? | `null` | Millimetres, as on a camera for 35 mm film: 24 for a wide view, 50 as the eye sees, 85 for a face. It stands in for `fov`, so a camera has one of the two. |
-| `aperture` | float? | `null` | The f-number: 1.4 blurs much of what is out of focus and 16 hardly any. Left out, everything is sharp. |
-| `focus_distance` | float | `10` | Metres to what is sharp, for a camera with an `aperture`. |
-| `bokeh_blades` | int | `0` | The blades of the aperture, which give lamps out of focus their shape: 5 to 12, or 0 for a round one. |
-| `motion_blur` | float | `0` | The share of a frame for which the shutter is open, from 0 to 1. What moves is blurred along its way. Film has 0.5. |
-| `vignette` | float | `0` | How much darker the corners are, from 0 to 1. |
-| `chromatic_aberration` | float | `0` | How far red and blue lie apart towards the edge of the image, from 0 to 1. |
-| `lens_dirt_intensity` | float | `0` | How much dirt on the glass catches of what glows, from 0 to 1. It needs the `bloom` of the `Environment3D`. |
-| `lens_dirt_texture` | asset | `""` | An image that is bright where the lens is dirty. Without one there is dust, and spots that dried. |
-| `show(fade?: duration, ease?: choice): Task<bool>` |  | | Shows the game through this camera, and switches off the one that was `active`. With a `fade` the view goes over from there within that time, as in `scene.Door.eye.show(fade: 800ms)`, and without one it is a cut. `await` gives `true` once it is there, or `false` if another camera was shown before that. |
-| `look_at(place?: place)` |  | | Keeps it turned to a place in the world or to an entity from now on, as the head of a `Locomotion3D`. Without one it stays as it is. |
-| `screen_to_ray(point: vec2): Ray3D?` |  | | Where a point of the viewport looks from, and which way, as for `physics3d.raycast`. `(0, 0)` is the middle and 1 up is the upper edge, as `input.pointer()` has it. |
-| `world_to_screen(place: vec3): vec2?` |  | | Where a place in the world is in the viewport, in the same numbers. `null` behind the camera. |
+| `height` | float | `10` | Height of the view of an orthographic camera. |
+| `focal_length` | float? | `null` | Focal length in millimeters for 35 mm film: 24 for wide angle, 50 for normal, 85 for portraits. An alternative to `fov`, so only one of the two can be set. |
+| `aperture` | float? | `null` | The f-number. 1.4 blurs strongly out of focus, 16 hardly. If not set, everything is in focus. |
+| `focus_distance` | float | `10` | Focus distance in meters. Requires `aperture`. |
+| `bokeh_blades` | int | `0` | Number of aperture blades, which shape blurred lights: 5 to 12, or 0 for a round aperture. |
+| `motion_blur` | float | `0` | Motion blur as the fraction of a frame the shutter is open, from 0 to 1. Film uses 0.5. |
+| `vignette` | float | `0` | Strength of darker corners, from 0 to 1. |
+| `chromatic_aberration` | float | `0` | Offset of red and blue towards the edge of the image, from 0 to 1. |
+| `lens_dirt_intensity` | float | `0` | Strength of lens dirt in glowing areas, from 0 to 1. Requires `bloom` of the `Environment3D`. |
+| `lens_dirt_texture` | asset | `""` | Texture of the lens dirt, bright where the lens is dirty. By default, dust and dried spots. |
+| `show(fade?: duration, ease?: choice): Task<bool>` |  | | Makes this camera active and deactivates the previous one. With `fade`, the view blends within that time, for example `scene.Door.eye.show(fade: 800ms)`. Without it, the view cuts. `await` returns `true` when finished, or `false` if another camera was shown first. |
+| `look_at(place?: place)` |  | | Keeps the camera turned towards a world position or an entity, like the head of a `Locomotion3D`. Without an argument, it stops following. |
+| `screen_to_ray(point: vec2): Ray3D?` |  | | Converts viewport coordinates to a ray for `physics3d.raycast`. `(0, 0)` is the center and Y 1 the top edge, as in `input.pointer()`. |
+| `world_to_screen(place: vec3): vec2?` |  | | Converts a world position to viewport coordinates. Returns `null` behind the camera. |
 
 ## `SpringArm3D`
 
-Holds a camera behind its pivot and pulls it in when something is in between.
+Keeps a camera at a distance behind its pivot and moves it closer if something is in between.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `length` | float | `4` | Metres from the pivot to the camera, when nothing is in between. |
-| `radius` | float | `0.2` | Metres of room the camera keeps to walls. |
-| `layer` | layers | `all` | The layers that stop it. |
-| `return_speed` | float | `8` | Metres a second at which it gets longer again. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `length` | float | `4` | Maximum distance from the pivot to the camera in meters. |
+| `radius` | float | `0.2` | Minimum distance to walls in meters. |
+| `layer` | layers | `all` | The layers that block it. |
+| `return_speed` | float | `8` | Speed at which it returns to its full length, in m/s. |
 
 ## `DirectionalLight3D`
 
-Shines along the entity's -Z, like the sun.
+Directional light along the entity's -Z, like the sun.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `color` | color | `0xffffff` | The color of its light. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `color` | color | `0xffffff` | Light color. |
 | `illuminance` | float | `90000` | Lux. |
-| `angular_size` | angle | `0.53deg` | How large it looks in the sky, which softens its shadows. |
+| `angular_size` | angle | `0.53deg` | Apparent size in the sky. Larger values have softer shadows. |
 | `cast_shadows` | bool | `true` | Whether it casts shadows. |
 
 ## `OmniLight3D`
 
-Shines in every direction.
+Light in all directions.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `color` | color | `0xffffff` | The color of its light. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `color` | color | `0xffffff` | Light color. |
 | `intensity` | float | `800` | Candela. |
-| `range` | float | `10` | Metres its light reaches. |
-| `source_radius` | float | `0.05` | Metres. A larger lamp has softer shadows and a larger highlight. What glows within 30 cm of it counts as its shade and lights nothing itself. |
+| `range` | float | `10` | Range in meters. |
+| `source_radius` | float | `0.05` | Size in meters. Larger lights have softer shadows and larger highlights. Glowing objects within 30 cm count as its lampshade and emit no light of their own. |
 | `cast_shadows` | bool | `false` | Whether it casts shadows. |
 
 ## `SpotLight3D`
 
-Shines in a cone along the entity's -Z.
+Light in a cone along the entity's -Z.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `color` | color | `0xffffff` | The color of its light. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `color` | color | `0xffffff` | Light color. |
 | `intensity` | float | `800` | Candela. |
-| `range` | float | `10` | Metres its light reaches. |
-| `source_radius` | float | `0.05` | Metres. A larger lamp has softer shadows and a larger highlight. What glows within 30 cm of it counts as its shade and lights nothing itself. |
+| `range` | float | `10` | Range in meters. |
+| `source_radius` | float | `0.05` | Size in meters. Larger lights have softer shadows and larger highlights. Glowing objects within 30 cm count as its lampshade and emit no light of their own. |
 | `cast_shadows` | bool | `false` | Whether it casts shadows. |
-| `inner_angle` | angle | `20deg` | The angle from the axis to where the light starts to fall off. |
-| `outer_angle` | angle | `35deg` | The angle from the axis to where it ends. |
+| `inner_angle` | angle | `20deg` | Angle from the axis at which the light starts to fall off. |
+| `outer_angle` | angle | `35deg` | Angle from the axis at which the light ends. |
 
 ## `Environment3D`
 
-Sky, light from everywhere, fog, wind, weather, and how the camera shows it all, for the whole scene. What belongs together stands in a block, as in `fog: { density: 0.02 }`. A scene has one: of several that are switched on, the first counts.
+Sky, ambient light, fog, wind, weather and camera settings of the scene. Related values are grouped, for example `fog: { density: 0.02 }`. If several are enabled, the first is used.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `time_of_day` | float? | `null` | Hours from 0 to 24, which say where sun, moon and stars are and how bright they are. Left out, the `DirectionalLight3D` of the scene is the sun. |
-| `day_length` | float | `0` | Seconds that a whole day takes. With 0 it stays the `time_of_day` that it is. |
-| `day_phase` | night, dawn, day, dusk | | Only to read. What part of the day it is, or `null` without a `time_of_day`. `on_day_phase` is told of each new one. |
-| `blend_to(preset: asset, time?: duration): Task<bool>` |  | | Goes over to a preset of the project, as in `environment.blend_to(environments.storm, time: 20s)`, which is the file `storm.environment.hor`. What the preset doesn't name stays as it is. Without `time` it is there at once. `await` waits for it and gives `true` when all of it is there. Whoever sets one of its values on the way keeps that value. |
-| `sky` | [a group](#environment3dsky) | | What is behind everything, and the light that comes from there. |
-| `gi` | [a group](#environment3dgi) | | Global illumination: light that bounced off something, or comes from everywhere. |
-| `fog` | [a group](#environment3dfog) | | Fog over the whole scene, which light shines through. |
-| `wind` | [a group](#environment3dwind) | | The wind. Plants, smoke, light bodies, water and rain go by it. |
-| `weather` | [a group](#environment3dweather) | | Clouds, rain, snow and thunder. They make the ground wet and fall as drops on the camera. |
-| `exposure` | [a group](#environment3dexposure) | | How bright the camera shows what it sees. |
-| `bloom` | [a group](#environment3dbloom) | | The glow around bright things. |
-| `grading` | [a group](#environment3dgrading) | | The look of the finished colors. |
-| `quality` | auto, performance, balanced, quality, cinematic | `auto` | How much of the GPU the scene may use. `auto` takes what suits the GPU. The other fields go before it, and `pipeline3d.set_preset` before all of them. |
-| `shadows` | auto, performance, balanced, quality, cinematic | `auto` | Shadows as this quality has them. `auto` for that of the scene. |
-| `textures` | auto, performance, balanced, quality, cinematic | `auto` | How sharp textures are, in the same way. |
-| `foliage` | auto, performance, balanced, quality, cinematic | `auto` | How many plants there are, in the same way: blades of grass and what is painted among them. Those of a lower quality stand at the same places in a higher one. |
-| `foliage_amount` | float | `1` | More or fewer plants than the quality has. `0.5` is half of them, and `0` leaves only the kinds with `scales_with_quality: false`. |
-| `ambient_occlusion` | auto, on, off | `auto` | Whether corners and gaps are darker. `auto` leaves it to `quality`. |
-| `reflections` | auto, on, off | `auto` | Whether smooth surfaces mirror what the screen shows. Without it only probes and the sky. `auto` leaves it to `quality`. |
-| `antialiasing` | bool | `true` | Whether edges are smoothed. |
-| `lod_error` | float? | `null` | How far, in pixels, the drawn meshes may be from the finest ones. Left out, `quality` decides. |
-| `triangle_budget` | int? | `null` | The triangles to draw at most. Left out, `quality` decides. |
-| `lod_distance` | float? | `null` | Metres from which on meshes get coarser with the distance. Left out, `quality` decides. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `time_of_day` | float? | `null` | Time of day in hours, 0 to 24. Controls position and brightness of sun, moon and stars. If not set, the `DirectionalLight3D` of the scene is the sun. |
+| `day_length` | float | `0` | Length of a day in seconds. With 0, `time_of_day` doesn't change. |
+| `day_phase` | night, dawn, day, dusk | | Only to read. The current phase of the day, or `null` without `time_of_day`. `on_day_phase` is called on each change. |
+| `blend_to(preset: asset, time?: duration): Task<bool>` |  | | Blends to a preset of the project, for example `environment.blend_to(environments.storm, time: 20s)` for the file `storm.environment.hor`. Values that aren't in the preset stay unchanged. Without `time`, the change is immediate. `await` returns `true` when finished. Values set during the blend are kept. |
+| `sky` | [a group](#environment3dsky) | | The sky and its light. |
+| `gi` | [a group](#environment3dgi) | | Global illumination: bounced and ambient light. |
+| `fog` | [a group](#environment3dfog) | | Volumetric fog in the whole scene. |
+| `wind` | [a group](#environment3dwind) | | Wind for plants, smoke, light bodies, water and rain. |
+| `weather` | [a group](#environment3dweather) | | Clouds, rain, snow and thunder. Makes surfaces wet and adds drops to the camera. |
+| `exposure` | [a group](#environment3dexposure) | | Exposure of the camera. |
+| `bloom` | [a group](#environment3dbloom) | | Glow around bright areas. |
+| `grading` | [a group](#environment3dgrading) | | Color grading of the final image. |
+| `quality` | auto, performance, balanced, quality, cinematic | `auto` | Rendering quality. `auto` selects it for the GPU. The other fields override it, and `pipeline3d.set_preset` overrides all of them. |
+| `shadows` | auto, performance, balanced, quality, cinematic | `auto` | Shadow quality. `auto` uses the quality of the scene. |
+| `textures` | auto, performance, balanced, quality, cinematic | `auto` | Texture quality. `auto` uses the quality of the scene. |
+| `foliage` | auto, performance, balanced, quality, cinematic | `auto` | Plant density for grass and painted plants. `auto` uses the quality of the scene. Plants of a lower quality have the same positions in a higher one. |
+| `foliage_amount` | float | `1` | Factor for the plant density. `0.5` is half, `0` only keeps kinds with `scales_with_quality: false`. |
+| `ambient_occlusion` | auto, on, off | `auto` | Ambient occlusion: darkens corners and gaps. `auto` uses `quality`. |
+| `reflections` | auto, on, off | `auto` | Screen-space reflections on smooth surfaces. If off, only probes and the sky are reflected. `auto` uses `quality`. |
+| `antialiasing` | bool | `true` | Antialiasing. |
+| `lod_error` | float? | `null` | Maximum LOD error of meshes in pixels. If not set, `quality` decides. |
+| `triangle_budget` | int? | `null` | Maximum number of triangles. If not set, `quality` decides. |
+| `lod_distance` | float? | `null` | Distance in meters from which the mesh LOD is reduced. If not set, `quality` decides. |
 
 ### `Environment3D.sky`
 
-What is behind everything, and the light that comes from there.
+The sky and its light.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `mode` | atmosphere, color, none | `atmosphere` | `atmosphere` goes by the sun, and `color` is the same everywhere. |
-| `color` | color | `(0.4, 0.6, 0.9, 1)` | The color of a sky with the `mode: color`. |
-| `intensity` | float | `1` | How bright the sky is. |
-| `sun_color` | color | `0xffffff` | The color of the sun that a `time_of_day` moves. The air makes it red by itself when it is low. |
-| `sun_intensity` | float | `90000` | How bright that sun is, in lux. At noon it has 90000, and an overcast day a few thousand. |
+| `mode` | atmosphere, color, none | `atmosphere` | `atmosphere` depends on the sun, `color` is a single color. |
+| `color` | color | `(0.4, 0.6, 0.9, 1)` | Sky color for `mode: color`. |
+| `intensity` | float | `1` | Brightness of the sky. |
+| `sun_color` | color | `0xffffff` | Color of the sun controlled by `time_of_day`. The atmosphere adds red automatically when it is low. |
+| `sun_intensity` | float | `90000` | Brightness of that sun in lux. 90000 at noon, a few thousand on an overcast day. |
 
 ### `Environment3D.gi`
 
-Global illumination: light that bounced off something, or comes from everywhere.
+Global illumination: bounced and ambient light.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `mode` | auto, off, sky, probes | `auto` | How light that bounced is worked out. `auto` leaves it to `quality`. |
-| `intensity` | float | `1` | How strong bounced light is. |
-| `ambient_color` | color | `0x000000` | The color of light from everywhere, for a scene without bounced light. |
-| `ambient_intensity` | float | `10000` | How strong that light is, in lux. The sun has 90000. |
+| `mode` | auto, off, sky, probes | `auto` | Method for bounced light. `auto` uses `quality`. |
+| `intensity` | float | `1` | Strength of bounced light. |
+| `ambient_color` | color | `0x000000` | Ambient light color for scenes without bounced light. |
+| `ambient_intensity` | float | `10000` | Ambient light in lux. The sun has 90000. |
 
 ### `Environment3D.fog`
 
-Fog over the whole scene, which light shines through.
+Volumetric fog in the whole scene.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `density` | float | `0` | How thick it is. 0 is no fog, 0.02 a haze over the land, and 0.2 hides what is 20 metres away. |
-| `height` | float | `0` | Up to here the fog is as thick as `density` says. |
-| `falloff` | float | `0.1` | How fast the fog gets thinner above `height`. |
-| `anisotropy` | float | `0.3` | Where fog sends the light that falls into it, from -1, back towards the light, to 1, straight on. |
-| `color` | color | `0xffffff` | The color of the fog. |
+| `density` | float | `0` | Density of the fog. 0 is off, 0.02 is light haze, 0.2 hides everything beyond 20 meters. |
+| `height` | float | `0` | Height up to which the fog has its full `density`. |
+| `falloff` | float | `0.1` | Falloff of the fog above `height`. |
+| `anisotropy` | float | `0.3` | Scattering direction of light in fog, from -1 (back to the light) to 1 (forward). |
+| `color` | color | `0xffffff` | Color of the fog. |
 
 ### `Environment3D.wind`
 
-The wind. Plants, smoke, light bodies, water and rain go by it.
+Wind for plants, smoke, light bodies, water and rain.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `strength` | float | `0` | How strong the wind is, from 0 for none to 1 for a gale of 17 metres a second. |
-| `direction` | angle | `0deg` | Where the wind blows to, around the y axis. `0deg` is along x, `90deg` along z. |
-| `gusts` | float | `1` | How much the wind comes and goes, from 0 for a steady one to 1. |
+| `strength` | float | `0` | Wind strength, from 0 (none) to 1 (gale, 17 m/s). |
+| `direction` | angle | `0deg` | Wind direction around the y axis. `0deg` is along x, `90deg` along z. |
+| `gusts` | float | `1` | Current strength of gusts, from 0 (steady wind) to 1. |
 
 ### `Environment3D.weather`
 
-Clouds, rain, snow and thunder. They make the ground wet and fall as drops on the camera.
+Clouds, rain, snow and thunder. Makes surfaces wet and adds drops to the camera.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `clouds` | float | `0` | How much of the sky clouds cover, from 0 to 1. Under them it is darker, and everything dries more slowly. Rain doesn't bring any by itself. |
-| `rain` | float | `0` | How much it rains, from 0 for not at all to 1 for a cloudburst. What lies under the open sky gets wet. |
-| `snow` | float | `0` | How much it snows, from 0 for not at all to 1. |
-| `thunder` | float | `0` | How much lightning comes by itself, from 0 for none to 1, where it strikes about every 5 seconds somewhere around the camera. |
-| `temperature` | float | `15` | Degrees Celsius. Warm air dries faster, and snow melts above 0. |
-| `dry_time` | float | `180` | Seconds after which soaked ground is dry again, at 20 degrees in the sun and without wind. |
-| `volume` | float | `1` | How loud wind, rain and thunder are heard, from 0 for not at all to 1. |
+| `clouds` | float | `0` | Cloud cover, from 0 to 1. Clouds darken the scene and slow down drying. Rain doesn't add clouds automatically. |
+| `rain` | float | `0` | Rain, from 0 (none) to 1 (cloudburst). Makes surfaces under the open sky wet. |
+| `snow` | float | `0` | Snowfall, from 0 to 1. |
+| `thunder` | float | `0` | Frequency of automatic lightning, from 0 (none) to 1 (about every 5 seconds around the camera). |
+| `temperature` | float | `15` | Temperature in °C. Warm air dries surfaces faster, and snow melts above 0. |
+| `dry_time` | float | `180` | Time in seconds until soaked ground is dry, at 20 °C in the sun without wind. |
+| `volume` | float | `1` | Volume of wind, rain and thunder, from 0 to 1. |
 
 ### `Environment3D.exposure`
 
-How bright the camera shows what it sees.
+Exposure of the camera.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `mode` | auto, manual | `auto` | `auto` goes by how bright the view is, as eyes do, and `manual` by `ev100`. |
-| `ev100` | float | `15` | Of a `manual` exposure, as a camera has it at ISO 100: 15 for full sun, 5 to 8 for a lit room. |
-| `bias` | float | `0` | Makes the view brighter above 0 and darker below. 1 is twice as bright. |
-| `speed_up` | float | `3` | How fast an `auto` exposure follows when it gets brighter. With 3 it is most of the way there in a second. |
-| `speed_down` | float | `1` | How fast it follows when it gets darker. Eyes take longer for that. |
-| `histogram_clip` | float | `0.05` | The share of the darkest and of the brightest pixels that doesn't count for an `auto` exposure, from 0 to 0.45. |
+| `mode` | auto, manual | `auto` | `auto` adapts to the brightness of the view, `manual` uses `ev100`. |
+| `ev100` | float | `15` | Exposure value at ISO 100 for `manual`: 15 for full sun, 5 to 8 for a lit room. |
+| `bias` | float | `0` | Exposure compensation in stops. 1 is twice as bright, -1 half as bright. |
+| `speed_up` | float | `3` | Adaptation speed of `auto` when the view gets brighter. 3 reaches most of the change within a second. |
+| `speed_down` | float | `1` | Adaptation speed when the view gets darker. Eyes adapt more slowly in this case. |
+| `histogram_clip` | float | `0.05` | Fraction of the darkest and brightest pixels that `auto` ignores, from 0 to 0.45. |
 
 ### `Environment3D.bloom`
 
-The glow around bright things.
+Glow around bright areas.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `intensity` | float | `0.3` | How strong the glow around bright things is. 0 is none. |
-| `threshold` | float | `1` | How bright something has to be to glow. |
+| `intensity` | float | `0.3` | Strength of the glow around bright areas. 0 is off. |
+| `threshold` | float | `1` | Minimum brightness for bloom. |
 
 ### `Environment3D.grading`
 
-The look of the finished colors.
+Color grading of the final image.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `tonemap` | none, aces, agx, reinhard | `aces` | How bright light is brought into what a screen can show. `reinhard` only softens the brightest, for a look that is graded by hand. |
-| `white_temperature` | float | `6500` | The color of light that looks white, in kelvin. |
-| `white_tint` | float | `0` | How much greener that light is, from -1 to 1. |
-| `lift` | vec3 | `(0, 0, 0)` | What black becomes in red, green and blue. White stays as it is. |
-| `gamma` | vec3 | `(1, 1, 1)` | Above 1, what lies between black and white gets brighter, in red, green and blue. |
-| `gain` | vec3 | `(1, 1, 1)` | Times the light in red, green and blue, before `tonemap`. |
-| `saturation` | float | `1` | 0 is grey, and 1 leaves colors as they are. |
-| `contrast` | float | `1` | How much further apart dark and bright get. 1 leaves them. |
-| `lut` | asset | `""` | A `.cube` file with a table for the finished colors, from any program for grading. |
-| `lut_intensity` | float | `1` | How much of that table counts, from 0 to 1. |
-| `storm_response` | float | `0.5` | How much clouds and rain make the colors duller and cooler, from 0 for not at all to 1. |
+| `tonemap` | none, aces, agx, reinhard | `aces` | The tone mapping curve. `reinhard` only compresses highlights, for manual grading. |
+| `white_temperature` | float | `6500` | White balance in kelvin. |
+| `white_tint` | float | `0` | Green tint of the white balance, from -1 to 1. |
+| `lift` | vec3 | `(0, 0, 0)` | Offset for dark tones in red, green and blue. White stays unchanged. |
+| `gamma` | vec3 | `(1, 1, 1)` | Midtones in red, green and blue. Values above 1 are brighter. |
+| `gain` | vec3 | `(1, 1, 1)` | Factor for red, green and blue, applied before `tonemap`. |
+| `saturation` | float | `1` | 0 is grayscale, 1 is unchanged. |
+| `contrast` | float | `1` | 1 is unchanged. Higher values increase the difference between dark and bright. |
+| `lut` | asset | `""` | A color lookup table for the final image, as a `.cube` file. |
+| `lut_intensity` | float | `1` | Strength of the lookup table, from 0 to 1. |
+| `storm_response` | float | `0.5` | How much clouds and rain desaturate and cool the colors, from 0 to 1. |
 
 ## `EnvironmentVolume3D`
 
-A place with fog, exposure, bloom and color grading of its own. Its shape is that of the `Collider3D` beside it: a box, a sphere, a capsule or a cylinder.
+An area with its own fog, exposure, bloom and color grading. Uses the shape of the `Collider3D` on the same entity: box, sphere, capsule or cylinder.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `preset` | asset | `""` | The preset that counts in there, as in `environments/cave.environment.hor`: what it says about fog, exposure, bloom and color grading. |
-| `blend` | float | `2` | Metres outside of the shape over which it fades in. |
-| `priority` | int | `0` | One with a higher number lies over the others. Those with the same number share the place where they overlap. |
-| `intensity` | float | `1` | How much of the preset counts, from 0 to 1. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `preset` | asset | `""` | The preset for this area, for example `environments/cave.environment.hor`. Only its fog, exposure, bloom and color grading are used. |
+| `blend` | float | `2` | Fade distance outside the shape in meters. |
+| `priority` | int | `0` | Higher priorities override lower ones. Areas with the same priority are blended where they overlap. |
+| `intensity` | float | `1` | Weight of the preset, from 0 to 1. |
 
 ## `LightProbeVolume3D`
 
-Bounced light for everything inside its box, also the walls at its edge.
+Bounced light for everything inside its box, including walls at its edge.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `size` | vec3 | `(10, 4, 10)` | Of its box, around the entity. |
-| `spacing` | float | `1` | Metres from one probe to the next. |
-| `blend` | float | `0.5` | How far outside the box it fades. |
-| `priority` | int | `0` | The higher one wins where boxes overlap. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `size` | vec3 | `(10, 4, 10)` | Size of the box around the entity. |
+| `spacing` | float | `1` | Distance between two probes in meters. |
+| `blend` | float | `0.5` | Fade distance outside the box. |
+| `priority` | int | `0` | The highest priority applies where boxes overlap. |
 
 ## `ReflectionProbe3D`
 
@@ -238,8 +238,8 @@ Reflections for everything inside its box.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `size` | vec3 | `(10, 10, 10)` | Of its box, around the entity. |
-| `blend` | float | `1` | How far inside the box's edge it fades. |
-| `refresh` | once, always | `once` | `once` is when it is placed or moved. |
-| `priority` | int | `0` | The higher one wins where boxes overlap. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `size` | vec3 | `(10, 10, 10)` | Size of the box around the entity. |
+| `blend` | float | `1` | Fade distance inside the edge of the box. |
+| `refresh` | once, always | `once` | `once` updates it when it is placed or moved. |
+| `priority` | int | `0` | The highest priority applies where boxes overlap. |

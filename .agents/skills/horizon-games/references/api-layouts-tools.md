@@ -1,4 +1,21 @@
-# Layouts: parts for tools
+# Layouts: elements for tools
+
+## `text_area` in a layout
+
+A field for a text of several lines.
+
+| | Type | |
+| --- | --- | --- |
+| `text` | text | what is in it at the start |
+| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
+| `label` | text | the words over it that say what goes in it |
+| `placeholder` | text | the faint text shown while it is empty, to say what goes in it |
+| `read_only` | bool | whether the text can only be read, selected and copied |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | text | called on every change, `value` is the current text |
 
 ## `tab_strip` in a layout
 
@@ -35,11 +52,17 @@ Code or text to write in, with line numbers and colors.
 | `text` | text | what is in it at the start |
 | `color` | color | what it is filled with behind the code, nothing for the skin's field color |
 | `check_syntax` | bool | whether the code is parsed a moment after every change and what the parser doesn't like is underlined |
+| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
 | `highlight` | bool | whether the code is colored as HIDL, off for any other kind of text |
+| `label` | text | the words over it that say what goes in it |
 | `line_numbers` | bool | numbers the lines down the left |
 | `read_only` | bool | whether the code can only be read, the caret and the selection still go about it |
 | `text_scale` | number | how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | text | called on every change, `value` is the current text |
 
 ## `breadcrumbs` in a layout
 
@@ -62,7 +85,7 @@ An empty area the program or the layout draws on itself.
 
 ## `dock_workspace` in a layout
 
-Dockable panes with tabs and splitters. Other parts can stand in it.
+Dockable panes with tabs and splitters. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -91,7 +114,11 @@ A color, picked by hue, shade and how solid it is.
 | `intensity` | number | the HDR brightness multiplier applied to the color, from 1 for standard range up to 4 |
 | `show_alpha` | bool | whether it has a strip for how see-through the color is |
 | `show_intensity` | bool | whether it shows the HDR intensity strip and gamut readout even for a standard range color |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | what it holds | called on every color change, `value` is the new color |
 
 ## `menu_bar` in a layout
 
@@ -113,7 +140,7 @@ The strip along the bottom of an editor, pieces on the left and the right.
 
 ## `title_bar` in a layout
 
-The strip along the top of a window, with its title and buttons. Other parts can stand in it.
+The strip along the top of a window, with its title and buttons. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |

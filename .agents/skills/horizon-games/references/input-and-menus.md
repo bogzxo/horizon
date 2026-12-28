@@ -238,12 +238,11 @@ stack status {
 - `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
 - `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it the viewport is 1080 high,
   so a button of 300 is 150 wide in a window of 960x540. Take a small `size` such as `(960, 540)`, and normal text is easy to read.
-- `style` stands above `@design` and `@preview`, and these right above the part. Above a `style` they have no effect, without a message.
-- A part that takes a `style` needs all fields of it. A `button` has no `color`: the check says nothing, and the layout is missing.
+- `style` stands first, then `@design` and `@preview`, right above the part. A part that takes a `style` needs all fields of it, and a `button` has no `color`.
 - A row of lives: `for i in [0, 1, 2] { symbol life { icon: "circle-filled", size: (24, 24), color: i < scene.Hero.hero.lives ? 0xffffff : 0x5a6068 } }`.
 - A color with eight digits ends with its opacity, `0x14181ecc`.
 - `text_scale`: a normal text is about `0.45`, `0.6` a large one, `1` a heading, `1.5` a title. It doesn't multiply the normal size.
-- `@preview` holds numbers, texts and `bool` values for the editor. The game ignores them. A value of an enum there breaks the layout.
+- `@preview` holds numbers, texts and `bool` values for the editor. A case of an enum is a text there, `"calm"`. The game ignores them.
 - To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
 
 All parts: [api-layouts.md](api-layouts.md), more of them in [api-layouts-more.md](api-layouts-more.md).

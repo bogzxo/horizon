@@ -1,18 +1,18 @@
-# Layouts: what every part has, and the parts of a HUD
+# Layouts: properties of every element, and the elements of a HUD
 
 ## `CanvasLayer`
 
-A layout drawn over the game, such as a HUD.
+A layout drawn over the game, for example a HUD.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it takes part in the game. |
-| `layout` | asset | `""` | The layout, a file such as `layouts/hud.layout.hor`. |
-| `order` | int | `0` | A higher one is drawn over a lower one. |
-| `visible` | bool | `true` | Whether it is drawn. |
-| `menu` | bool | `false` | Whether the arrows, Enter, Space and the gamepad are for it and not for the game while it is visible. |
+| `enabled` | bool | `true` | Whether it is active. |
+| `layout` | asset | `""` | The layout file, for example `layouts/hud.layout.hor`. |
+| `order` | int | `0` | Higher values are drawn on top. |
+| `visible` | bool | `true` | Whether it is visible. |
+| `menu` | bool | `false` | While visible, arrow keys, Enter, Space and the gamepad control the layout instead of the game. |
 
-## What every part has
+## Properties of every element
 
 | | Type | |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ A layout drawn over the game, such as a HUD.
 
 ## `label` in a layout
 
-A piece of text, which can wrap. A value without a name is its `text`.
+A piece of text, which can wrap. A value without a name sets `text`.
 
 | | Type | |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ A piece of text, which can wrap. A value without a name is its `text`.
 
 ## `button` in a layout
 
-A button with a label, pressed by a click or the navigator. Other parts can stand in it. A value without a name is its `label`.
+A button with a label, pressed by a click or the navigator. Can contain other elements. A value without a name sets `label`.
 
 | | Type | |
 | --- | --- | --- |
@@ -90,11 +90,15 @@ A button with a label, pressed by a click or the navigator. Other parts can stan
 | `suppress_selected_fill` | bool | leaves out the tint and the border a flat button gets while it is chosen, for a layout that marks the chosen one itself |
 | `tinted` | bool | whether the button wears a soft tinted pill background and outline in its tone |
 | `tone` | neutral, accent, success, warning, danger, info | the semantic color role (neutral, accent, success, warning, danger, info), resolved through the skin's palette |
-| `on_pressed` | text | the name that `on_pressed` of every behaviour of the scene gets when it is pressed |
+| `on_pressed` | text | Name passed to `on_pressed` of all behaviours in the scene when the element is pressed |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_pressed` | none | called on press, as in `on_pressed: add()` |
 
 ## `toggle` in a layout
 
-A box that is ticked or isn't. A value without a name is its `label`.
+A box that is ticked or isn't. A value without a name sets `label`.
 
 | | Type | |
 | --- | --- | --- |
@@ -103,7 +107,11 @@ A box that is ticked or isn't. A value without a name is its `label`.
 | `spr_scale` | vec2 | the old name of scale, still read so old layouts load |
 | `state` | bool | whether it is on |
 | `style` | text | which pair of the skin's art its box wears, the name less the _on and _off its two pieces end in |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | bool | called on toggle, `value` is the new state |
 
 ## `slider` in a layout
 
@@ -114,14 +122,20 @@ A number between two ends, slid along.
 | `value` | number | where the handle is, between min and max |
 | `min` | number | the value at the left end |
 | `max` | number | the value at the right end |
+| `error` | text | what is wrong with what is in it, in red below it, nothing while it is right |
 | `handle` | text | which piece of the skin's art the handle wears, the bar under it goes by style |
+| `label` | text | the words over it that say what goes in it |
 | `step` | number | what the value goes up and down in, 0 for anything in between |
 | `style` | text | which set of the skin's art the bar under the handle wears, the name less _frame and _fill |
-| `on_changed` | text | the name that `on_changed` of every behaviour of the scene gets with its new value |
+| `on_changed` | text | Name passed to `on_changed` of all behaviours in the scene, together with the new value |
+
+| Event in an app | `value` | |
+| --- | --- | --- |
+| `on_changed` | what it holds | called when the user changes the number, `value` is the new number |
 
 ## `progress_bar` in a layout
 
-How full something is, a health bar say. A value without a name is its `progress`.
+How full something is, a health bar say. A value without a name sets `progress`.
 
 | | Type | |
 | --- | --- | --- |
@@ -139,7 +153,7 @@ How full something is, a health bar say. A value without a name is its `progress
 
 ## `image` in a layout
 
-An image, a sprite of the skin or a file. A value without a name is its `file`.
+An image, a sprite of the skin or a file. A value without a name sets `file`.
 
 | | Type | |
 | --- | --- | --- |
@@ -150,7 +164,7 @@ An image, a sprite of the skin or a file. A value without a name is its `file`.
 
 ## `panel` in a layout
 
-A box to put things in, or a backdrop. Other parts can stand in it.
+A box to put things in, or a backdrop. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -167,11 +181,11 @@ A box to put things in, or a backdrop. Other parts can stand in it.
 
 ## `group` in a layout
 
-Holds others without a look of its own, to move or hide them together. Other parts can stand in it.
+Holds others without a look of its own, to move or hide them together. Can contain other elements.
 
 ## `stack` in a layout
 
-A row or a column of things, with a gap between them. Other parts can stand in it.
+A row or a column of things, with a gap between them. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -191,7 +205,7 @@ A row or a column of things, with a gap between them. Other parts can stand in i
 
 ## `grid` in a layout
 
-Cells in rows and columns, so many across. Other parts can stand in it.
+Cells in rows and columns, so many across. Can contain other elements.
 
 | | Type | |
 | --- | --- | --- |
@@ -210,10 +224,10 @@ Cells in rows and columns, so many across. Other parts can stand in it.
 
 ## `include` in a layout
 
-Another layout file built in here, its parts yours by name. A value without a name is its `file`.
+Another layout file built in here, its parts yours by name. A value without a name sets `file`.
 
 | | Type | |
 | --- | --- | --- |
 | `file` | text | the layout file to build in here, from the folder of this layout, its parts found by name as if they were written here |
 
-It has no `anchor`, `pivot`, `pos`, `size`, `fill`, `padding`, `visible`, `enabled`, `glass`, `grip_reach`, `grip_size`, `hover`, `hover_amount`, `hover_time`, `intro`, `intro_delay`, `intro_easing`, `intro_offset`, `intro_time`, `layer`, `lift`, `max_size`, `min_size`, `parent`, `preserve_focus`, `resizable`, `resize`, `scale`, `shown`, `slide`, `slide_as_unit`, `slide_time`, `tooltip`, `z`.
+Not supported: `anchor`, `pivot`, `pos`, `size`, `fill`, `padding`, `visible`, `enabled`, `glass`, `grip_reach`, `grip_size`, `hover`, `hover_amount`, `hover_time`, `intro`, `intro_delay`, `intro_easing`, `intro_offset`, `intro_time`, `layer`, `lift`, `max_size`, `min_size`, `parent`, `preserve_focus`, `resizable`, `resize`, `scale`, `shown`, `slide`, `slide_as_unit`, `slide_time`, `tooltip`, `z`.
