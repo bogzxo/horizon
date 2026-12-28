@@ -26,6 +26,7 @@ const HEADROOM = 3.0;
 // Leave more room above the last retained bin for silver edges and glints.
 const TRIAL_DAYLIGHT_STOPS = 1.65;
 const TRIAL_DAYLIGHT_LAND = 1.0;
+const TRIAL_SHADE_STOPS = 1.2;
 /// Below this mean, 4 cd/m² as in a dim room, a dark scene stays darker than grey, by this part of the stops it is below.
 const DIM = 2.0;
 const KEPT_DARK = 0.33;
@@ -140,5 +141,11 @@ fn cs_exposure_adapt() {
         now.ground_gain = gain;
     }
     now.exposure = GREY * exp2(inputs.bias - now.mean - KEPT_DARK * max(DIM - now.mean, 0.0));
+    // In daylight the same grey card should still look darker in shade.
+    // Use the adapted value so the correction follows the eye through a cut.
+    if inputs.automatic == 2u {
+        let dark = 1.0 - smoothstep(8.0, 12.0, now.mean + 3.0);
+        now.exposure *= exp2(-TRIAL_SHADE_STOPS * dark);
+    }
     counted.now = now;
 }

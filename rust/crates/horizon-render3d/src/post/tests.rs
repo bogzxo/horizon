@@ -445,6 +445,13 @@ fn streamed_daylight_keeps_adaptation_across_a_camera_cut() {
         flood(&rig, &mut stage, 64.0, 1);
         let before = counted(&rig, &stage).mean;
         assert!((5.8..6.4).contains(&before), "{before}");
+        let exposure = |mean: f32| {
+            let t = ((mean + 3.0 - 8.0) / 4.0).clamp(0.0, 1.0);
+            let darker = 1.2 * (1.0 - t * t * (3.0 - 2.0 * t));
+            0.18 * (-mean - darker).exp2()
+        };
+        let first = counted(&rig, &stage).exposure;
+        assert!((first / exposure(before) - 1.0).abs() < 0.001, "{first}");
         stage.world.views[0].cut = true;
         flood(&rig, &mut stage, 4096.0, 1);
         let after = counted(&rig, &stage).mean;
@@ -453,6 +460,8 @@ fn streamed_daylight_keeps_adaptation_across_a_camera_cut() {
         flood(&rig, &mut stage, 4096.0, 210);
         let settled = counted(&rig, &stage).mean;
         assert!((11.8..12.4).contains(&settled), "{settled}");
+        let last = counted(&rig, &stage).exposure;
+        assert!((last / exposure(settled) - 1.0).abs() < 0.001, "{last}");
     });
 }
 
