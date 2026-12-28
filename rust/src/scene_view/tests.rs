@@ -9,6 +9,7 @@ use super::*;
 use crate::assets3d::CookService;
 use crate::components3d::PrototypeBlock3D;
 use crate::scene::{Spatial, Transform3D};
+use crate::scene3d::FakeRenderer;
 
 const AREA: Rect = Rect::new(100.0, 50.0, 800.0, 600.0);
 const MIDDLE: Vec2 = Vec2::new(500.0, 350.0);
@@ -67,7 +68,7 @@ fn a_world_that_no_document_made_is_drawn_and_seen_whole() {
     let mut view = viewport(Steering::NONE);
     let mut frame = Frame { scale_factor: 1.5, ..Frame::default() };
     draw_whole(&mut view, &world, &mut frame);
-    assert_eq!(frame.wake_after, None, "nothing moves in it");
+    assert_eq!(frame.wake_after, Some(LOADING), "the renderer hasn't drawn it yet");
     let shown = frame.world3d.as_ref().unwrap();
     assert_eq!(shown.views.len(), 1);
     let drawn = &shown.views[0];
@@ -77,6 +78,20 @@ fn a_world_that_no_document_made_is_drawn_and_seen_whole() {
     let seen = view.camera.on_screen((low + high) * 0.5, AREA.size()).expect("before the camera");
     assert!(seen.distance(AREA.size() * 0.5) < 1.0, "{seen}");
     assert_eq!(drawn.camera, view.camera.render_camera(), "the frame was drawn before the camera went there");
+
+    // Nothing moves in it, so no frame is due once the renderer has drawn it and a loading screen has faded out.
+    let (mut renderer, until) = (FakeRenderer::default(), Instant::now() + Duration::from_secs(20));
+    loop {
+        renderer.draw(frame.world3d.as_ref().unwrap());
+        frame.wake_after = None;
+        view.draw(&world, AREA, &[], None, &mut frame);
+        if !view.loading.is_ending() {
+            break;
+        }
+        assert!(Instant::now() < until, "the loading screen never goes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(frame.wake_after, None, "nothing moves in it");
 
     // Somebody else wants a frame sooner, and what is still doesn't put that off.
     frame.wake_after = Some(0.01);

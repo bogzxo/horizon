@@ -2224,7 +2224,8 @@ fn a_closed_model_breaks_and_an_open_one_says_why_not() {
     };
     let things = [thing("crate.obj", Vec3::ONE), thing("crate.obj", Vec3::new(-1.0, 2.0, 0.1)), thing("open.obj", Vec3::ONE)];
     let started = std::time::Instant::now();
-    // Whoever waits for them can break everything in the first tick. The mirrored one has other pieces.
+    // Whoever waits for them can break everything in the first tick, once the world has begun. The mirrored one has other pieces.
+    world.initialize_all();
     assert_eq!(service.provide_pieces(&mut world), 3, "nothing is cut yet");
     while service.provide_pieces(&mut world) > 0 {
         assert!(started.elapsed() < std::time::Duration::from_secs(60), "they are never cut");

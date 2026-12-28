@@ -36,6 +36,8 @@ pub mod window_test;
 
 pub use extract::{Detail3D, Extractor3D, ViewRequest3D, instance_of};
 pub use link::{SceneRenderer3D, WorldFrame3D};
+#[cfg(test)]
+pub(crate) use link::FakeRenderer;
 pub(crate) use link::{Making3D, STANDS_STILL};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};

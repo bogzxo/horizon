@@ -703,7 +703,7 @@ fn a_spawned_body_takes_what_on_ready_gives_it() {
         PROJECT,
         "behaviour Probe {
     var tick: int = 0;
-    on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { spawn(prefabs.stone); spawn(prefabs.walker); } }
+    on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { spawn(prefabs.stone, at: vec2(0, 0)); spawn(prefabs.walker, at: vec2(0, 100)); } }
 }
 behaviour Kicked { on ready { me.body.apply_impulse(vec2(60.0, 0.0)); } }
 behaviour Walks { on ready { me.body.velocity = vec2(30.0, 0.0); } }",
@@ -711,7 +711,7 @@ behaviour Walks { on ready { me.body.velocity = vec2(30.0, 0.0); } }",
         None,
         vec![
             ("prefabs/stone.prefab.hor", prefab("Stone { Kicked kicked {}, RigidBody2D body { mass: 2, gravity_scale: 0, box_size: (8, 8) } }")),
-            ("prefabs/walker.prefab.hor", prefab("Walker { position: (0, 100), Walks walks {}, CharacterBody2D body {} }")),
+            ("prefabs/walker.prefab.hor", prefab("Walker { Walks walks {}, CharacterBody2D body {} }")),
         ],
     );
     game.steps(62);
@@ -1850,7 +1850,7 @@ fn a_line_from_outside_runs_in_the_game_and_leaves_nothing_behind() {
     game.host.record_time(std::time::Duration::from_secs(10));
     game.steps(3);
     assert_eq!(ran(&mut game, "scene.P.probe.n >= 3"), Ok(Some("true".into())));
-    assert_eq!(ran(&mut game, "[scene.P.position.x, 2.0]"), Ok(Some("[5.0, 2.0]".into())));
+    assert_eq!(ran(&mut game, "[scene.P.position.x, 2.0]"), Ok(Some("[5, 2]".into())));
     // One statement alone is right with a semicolon and without.
     for (code, x) in [("scene.P.position = (40, 20)", 40.0), ("scene.P.position = (41, 20);", 41.0)] {
         assert_eq!(ran(&mut game, code), Ok(None), "{code}");

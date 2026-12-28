@@ -1025,7 +1025,7 @@ impl SceneRenderer3D {
 /// Stands in for the renderer in tests without a GPU.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct FakeRenderer {
+pub(crate) struct FakeRenderer {
     receiver: Receiver,
     pub meshes: std::collections::BTreeMap<u32, Arc<dyn crate::render3d::nanite::MeshAsset>>,
     pub textures: std::collections::BTreeMap<u16, Arc<crate::render3d::CookedTexture>>,

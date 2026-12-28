@@ -3126,7 +3126,12 @@ fn a_spawned_body_takes_what_on_ready_gives_it() {
     var tick: int = 0;
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 2 { spawn(prefabs.ball); spawn(prefabs.stone); spawn(prefabs.walker); spawn(prefabs.figure); }
+        if this.tick == 2 {
+            spawn(prefabs.ball, at: vec3(0, 5, 0));
+            spawn(prefabs.stone, at: vec3(0, 8, 0));
+            spawn(prefabs.walker, at: vec3(0, 11, 0));
+            spawn(prefabs.figure, at: vec3(0, 0, 20));
+        }
     }
 }
 behaviour Thrown { on ready { me.body.velocity = vec3(6.0, 0.0, 0.0); } }
@@ -3134,10 +3139,10 @@ behaviour Kicked { on ready { me.body.apply_impulse(vec3(12.0, 0.0, 0.0)); } }
 behaviour Limp { on ready { me.ragdoll.active = true; me.ragdoll.apply_impulse(vec3(0.0, 0.0, 200.0)); } }";
     let mut files = Files::scene(SCRIPT, "entity Probe { Probe probe {} }");
     for (name, entity) in [
-        ("ball", "Ball { position: (0, 5, 0), Thrown thrown {}, RigidBody3D body { gravity_scale: 0 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
-        ("stone", "Stone { position: (0, 8, 0), Kicked kicked {}, RigidBody3D body { gravity_scale: 0, mass: 2 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
-        ("walker", "Walker { position: (0, 11, 0), Thrown thrown {}, CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 } }"),
-        ("figure", "Figure { position: (0, 0, 20), Limp limp {}, Mesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll {} }"),
+        ("ball", "Ball { Thrown thrown {}, RigidBody3D body { gravity_scale: 0 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("stone", "Stone { Kicked kicked {}, RigidBody3D body { gravity_scale: 0, mass: 2 }, Collider3D hull { shape: sphere, radius: 0.25 } }"),
+        ("walker", "Walker { Thrown thrown {}, CharacterBody3D body {}, Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 } }"),
+        ("figure", "Figure { Limp limp {}, Mesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll {} }"),
     ] {
         files.0.insert(format!("prefabs/{name}.prefab.hor"), format!("prefab 3d\nentity {entity}").into_bytes());
     }
