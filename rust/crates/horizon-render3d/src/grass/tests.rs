@@ -60,6 +60,46 @@ fn tuft_bands_overlap_above_a_meadow_and_stop_at_the_same_distance_on_both_grids
     }
 }
 
+// Compare the power in eight equally spaced directions. The centre square
+// spans eight metres. Exclude wavelengths longer than a blade (soil and
+// broad patches) and shorter than three pixels (the sampling grid).
+fn grain_energy(side: usize, luminance: &[f32]) -> [f32; 8] {
+    use rustfft::{FftPlanner, num_complex::Complex32};
+    assert_eq!(luminance.len(), side * side);
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(side);
+    let mut values: Vec<_> = luminance.iter().map(|&y| Complex32::new(y, 0.0)).collect();
+    // A cosine taper avoids a seam where the Fourier transform repeats
+    // the square. The two axes have the same window.
+    let taper: Vec<_> = (0..side).map(|i| (std::f32::consts::PI * i as f32 / side as f32).sin().powi(2)).collect();
+    for (i, v) in values.iter_mut().enumerate() {
+        *v *= taper[i % side] * taper[i / side];
+    }
+    fft.process(&mut values);
+    for y in 0..side {
+        for x in 0..y {
+            values.swap(y * side + x, x * side + y);
+        }
+    }
+    fft.process(&mut values);
+    let mut energy = [0.0; 8];
+    let freq = |i: usize| if i > side / 2 { i as f32 - side as f32 } else { i as f32 };
+    for (i, v) in values.iter().enumerate() {
+        let k = Vec2::new(freq(i / side), freq(i % side));
+        if (16.0..side as f32 / 3.0).contains(&k.length()) {
+            let angle = k.y.atan2(k.x) * (8.0 / std::f32::consts::PI);
+            energy[(angle.round() as i32).rem_euclid(8) as usize] += v.norm_sqr();
+        }
+    }
+    energy
+}
+
+#[test]
+fn the_spectrum_finds_parallel_strands() {
+    let stripe: Vec<_> = (0..128 * 128).map(|i| (i % 4) as f32).collect();
+    let power = grain_energy(128, &stripe);
+    assert!(power[0] > 100.0 * power[1..].iter().sum::<f32>());
+}
+
 /// Look into a single streamed tile at ground level. Compare depth with
 /// the same bare tile so darkening the roots cannot fake blade coverage.
 #[test]
@@ -147,6 +187,29 @@ fn streamed_meadow_covers_the_ground() {
         let low = luma.into_iter().fold(f32::INFINITY, f32::min);
         let high = luma.into_iter().fold(0.0, f32::max);
         println!("{} grass from 2, 10 and 30 m: {colors:.1?} luminance {luma:.1?}", rig.name);
+        // Inspect just the terrain under the blades. Use the colour buffer
+        // so the sun cannot impose its direction on the spectrum.
+        let top = Camera {
+            position: Vec3::new(0.0, 12.0, -10.0),
+            rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            projection: crate::Projection3D::Orthographic { height: 8.0 },
+            ..Default::default()
+        };
+        stage.world.views[0].camera = top;
+        stage.world.views[0].previous = top;
+        stage.world.grass.clear();
+        stage.settle(&rig);
+        let floor = stage.shoot(&rig);
+        let [width, side] = SIZE.map(|n| n as usize);
+        let left = (width - side) / 2;
+        let square: Vec<_> = floor.color.chunks_exact(width).flat_map(|row| &row[left..left + side]).map(|color| {
+            let [r, g, b, _] = color.to_le_bytes().map(f32::from);
+            Vec3::new(r * r, g * g, b * b).dot(Vec3::new(0.2126, 0.7152, 0.0722)) / (255.0 * 255.0)
+        }).collect();
+        let energy = grain_energy(side, &square);
+        let ratio = energy.into_iter().fold(0.0, f32::max) / energy.into_iter().fold(f32::INFINITY, f32::min);
+        println!("{} grain by angle {energy:.2?}, strongest / weakest {ratio:.3}", rig.name);
+        assert!(ratio <= 1.5);
         // Count just the raised blades. The surface carries the rest.
         assert!(coverage >= 0.75);
         assert!(low > 0.0 && high <= 1.05 * low);

@@ -37,6 +37,21 @@ fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
 /// Where `drift` is asked for a place in the world. Walls get other numbers than the floor below them.
 fn drift_at(here: vec3<f32>) -> vec2<f32> { return here.xz + here.y * vec2<f32>(0.6, 0.8); }
 
+fn mixed(v: vec3<u32>) -> vec3<u32> {     // pcg3d, Jarzynski and Olano 2020
+    var a = v * 1664525u + 1013904223u;
+    a.x += a.y * a.z; a.y += a.z * a.x; a.z += a.x * a.y;
+    a ^= a >> vec3<u32>(16u);
+    a.x += a.y * a.z; a.y += a.z * a.x; a.z += a.x * a.y;
+    return a;
+}
+fn chances(v: vec3<u32>) -> vec3<f32> { return vec3<f32>(mixed(v) >> vec3<u32>(8u)) / 16777216.0; }
+
+// One seed per third of a metre. The leading shoot and the short
+// strands visible between roots follow the same direction.
+fn tuft_seed(cell: vec2<i32>) -> vec3<f32> {
+    return chances(vec3<u32>(vec2<u32>(cell), 77u));
+}
+
 // The ragged boundary between tall and short plants continues from the
 // roots into the terrain, even when the last mesh has gone.
 fn tall_meadow(place: vec2<f32>) -> f32 {
@@ -64,9 +79,12 @@ fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
 // distance law as the root draw, projected onto the line of sight.
 // At grazing angles even a few shoots can hide the ground. Looking
 // straight down we see the crown of the grass, not a bed of cut stalks.
+fn meadow_roots(distance: f32) -> f32 {
+    return pow(min(6.4 / max(distance, 0.01), 1.0), 1.25);
+}
+
 fn resolved_grass(distance: f32, steep: f32) -> f32 {
-    let roots = pow(min(6.4 / max(distance, 0.01), 1.0), 1.25);
-    return roots * (1.0 - smoothstep(0.18, 0.94, steep));
+    return meadow_roots(distance) * (1.0 - smoothstep(0.18, 0.94, steep));
 }
 
 // Even a distant slope shows some of the shade between its blades.
