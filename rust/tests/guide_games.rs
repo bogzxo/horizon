@@ -281,7 +281,7 @@ fn the_test_of_the_2d_game_plays_it() {
     let (before, behind) = hero.split_once("speed: f32 in 10 to 600 = 180,").expect("the speed of the hero");
     *hero = format!("{before}speed: f32 in 10 to 600 = 18,{behind}");
     let why = "`scene.Hero.purse.coins == 1` isn't so\n  left:  0\n  right: 1".into();
-    let failed = TestEnd::Failed { why, at: Some(("scripts/Tests.hor".into(), 9)) };
+    let failed = TestEnd::Failed { why, at: Some(("scripts/Tests.hor".into(), 8)) };
     assert_eq!(ends("2d-test-slow", &slow), failed);
 }
 
