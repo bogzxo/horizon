@@ -42,7 +42,8 @@ const SHADOW_GUSTS = 122243u;
 /// branch there, ten bits each in steps of 1 / 256 m, and the phases of both. The second has where in the gusts the plant
 /// stands, in eighths of a cell along x and z, and whether it is a large one, and then the most that a stem and a branch move in
 /// the cells around, seven bits each in steps of 1 / 32 m. sways.wgsl fills them.
-const SHADOW_FIELDS = 123392u;
+const SHADOW_DEPTH_SHIFT = 123392u;
+const SHADOW_FIELDS = 127488u;
 const FIELD_CELLS = 16u;
 const SHADOW_LOCAL_VIEWS = 11u;       // where the views of local lights start
 const SHADOW_LOCAL_STRIDE = 96u;      // answers for each of them
@@ -338,7 +339,7 @@ const TRIAL_SWAY_EDGES = 0u;
 /// The depth of the plants over a place. The receiver's page is resident.
 fn sun_plants(map: SunMap, clip: vec3<f32>, home: u32, push: vec4<f32>) -> f32 {
     var place = clip - map.push;
-    let entry = sun_page(map, place);
+    var entry = sun_page(map, place);
     var sways = 0u;
     if entry != 0u { sways = shadow_table[SHADOW_SWAYS + entry - 1u]; }
     // An adjoining page may be absent or have its plants mixed with
@@ -346,20 +347,23 @@ fn sun_plants(map: SunMap, clip: vec3<f32>, home: u32, push: vec4<f32>) -> f32 {
     // upright caster. Restore all three coordinates before testing depth.
     // A real hole in a resident crown remains a hole.
     if TRIAL_SWAY_EDGES != 0u && sways == 0u && entry != home {
+        entry = home;
         sways = shadow_table[SHADOW_SWAYS + home - 1u];
         place = clip;
     }
     if sways == 0u { return 0.0; }
     if COUNTS_READS { shadow_reads += 1u; }
-    let depth = textureLoad(shadow_atlas, shadow_texel(sways & 0xffffu, vec2<u32>(sun_texel(place))), 0);
-    if depth == 0.0 { return 0.0; }
+    let raw = textureLoad(shadow_atlas, shadow_texel(sways & 0xffffu, vec2<u32>(sun_texel(place))), 0);
+    if raw == 0.0 { return 0.0; }
+    let depth = raw + bitcast<f32>(shadow_table[SHADOW_DEPTH_SHIFT + entry - 1u]);
     if may_be_itself((depth - place.z) * SUN_DEPTH_RANGE, map.facing, push) { return 0.0; }
     return depth + clip.z - place.z;
 }
 /// Metres by which something is nearer to the sun than a place, 0 or less for nothing. `entry` is what `sun_page` gives for it.
 fn sun_gap_at(map: SunMap, clip: vec3<f32>, entry: u32, push: vec4<f32>) -> f32 {
     if COUNTS_READS { shadow_reads += 1u; }
-    var depth = textureLoad(shadow_atlas, shadow_texel(entry, vec2<u32>(sun_texel(clip))), 0);
+    let raw = textureLoad(shadow_atlas, shadow_texel(entry, vec2<u32>(sun_texel(clip))), 0);
+    var depth = select(0.0, raw + bitcast<f32>(shadow_table[SHADOW_DEPTH_SHIFT + entry - 1u]), raw != 0.0);
     if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(map, clip, entry, push)); }
     return (depth - clip.z) * SUN_DEPTH_RANGE;
 }

@@ -320,9 +320,9 @@ pub static SUN_STRIPS: Switch = Switch::new(
 );
 pub static SUN_CROWNS: Switch = Switch::new(
     "sun_crowns",
-    "Use coarser streamed plant shadows at quarter metre texels and root clusters from half a metre",
-    [0.0, 1.0, 1.0],
-    1.0,
+    "Streamed sun casters. 0 follows texel size, 1 uses whole crowns far away, 2 uses them at every level",
+    [0.0, 2.0, 1.0],
+    2.0,
     "",
 );
 pub static SUN_PAGES: Switch = Switch::new(

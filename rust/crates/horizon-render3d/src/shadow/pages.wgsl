@@ -142,6 +142,20 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
                 fresh = true;
                 atomicStore(&state[S_RETRY + id.x], 0u);
             }
+            if view < SUN_VIEWS && !fresh && pages[page] != 0u {
+                let shift = bitcast<f32>(page_views[view].light);
+                if shift != 0.0 {
+                    let at = DEPTH_SHIFT + id.x;
+                    let offset = bitcast<f32>(pages[at]) + shift;
+                    pages[at] = bitcast<u32>(offset);
+                    // Hidden-caster bounds and mover underlays use raw depth.
+                    // Leave the old atlas visible while a far-travelled page
+                    // is refreshed before reaching the end of its depth range.
+                    is &= ~SLOT_KEPT;
+                    if abs(offset) >= 0.25 { is |= SLOT_STALE | SLOT_FRESH; }
+                    if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(id.x)] = 0u; }
+                }
+            }
             let work = atomicLoad(&state[S_WORK + id.x * 2u]);
             if work != 0u {
                 atomicAdd(&state[S_KIND_WORK + kind_of_page(view, page)], work - 1u);
@@ -391,10 +405,10 @@ fn needs_sun_page(page: u32) -> bool {
     if view >= LEVELS || pages[page] != 0u { return false; }
     // No page can bypass a physical list limit, even at the coarsest level.
     if recovering() { return false; }
-    // Keep the requested texel size on visible surfaces. An intermediate
-    // level may wait if its entire footprint already has a parent. When the
-    // sun turns, the footprint can straddle several pages, so draw it now.
-    if has(M_WANTED, page) || view + 1u == LEVELS || shadows.levels[view].turned != 0u { return true; }
+    // Even a visible page can wait under the cap if its immediate parent
+    // already covers it. Never count a parent that is itself awaiting a draw.
+    // Different sun angles can carry a footprint across the parent's edge.
+    if view + 1u == LEVELS || shadows.levels[view].turned != 0u { return true; }
     let place = vec2<i32>(place_of(view, page).xy) + shadows.levels[view].inside;
     if any(place < vec2<i32>(0)) || any(place >= vec2<i32>(64)) { return true; }
     return pages[page_at(view + 1u, vec2<u32>(place) >> vec2<u32>(1u))] == 0u;
@@ -478,12 +492,21 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if view < SUN_VIEWS && budget == 1u {
         atomicStore(&masks[M_RETRY + view], atomicLoad(&state[S_RETRY + id.x]) & ~LOST_PAIR);
     }
-    let how = way_to_draw(slot, page);
+    // Never mix a new mover with static geometry drawn in an older range.
+    var redraw = slot;
+    if view < SUN_VIEWS && pages[DEPTH_SHIFT + id.x] != 0u { redraw.state |= SLOT_FRESH; }
+    let how = way_to_draw(redraw, page);
     orders[O_DRAWN + atomicAdd(&state[S_DRAWN], 1u)] = id.x | (how.x << 12u);
     if how.x == DRAW_WHOLE || how.x == DRAW_BUILD { atomicStore(&state[S_WORK + id.x * 2u], 1u); }
     atomicStore(&state[S_WORK + id.x * 2u + 1u], 0u);
     slots[id.x].priority = (slot.priority & NOT_UNDER) | (how.y << 8u);
     var is = SLOT_DRAWN;
+    if view < SUN_VIEWS && pages[page] != 0u {
+        is |= REPLACES_SUN;
+        if pages[DEPTH_SHIFT + id.x] != 0u { atomicStore(&state[S_REBASE], 1u); }
+    } else {
+        pages[DEPTH_SHIFT + id.x] = 0u;
+    }
     if how.x != DRAW_WHOLE {
         is |= SLOT_KEPT;
         slots[UNDER_SLOTS + how.y - 1u] = Slot(page + 1u, shadows.frame, id.x + 1u, 0u);

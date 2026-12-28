@@ -33,7 +33,8 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
         let owner = slots[place].page - 1u;
         let page = slots[owner].page;
         let mine = slots[SWAY_OF + owner].page == place + 1u;
-        var keep = mine && page != 0u && slots[SWAY_OF + owner].used == page && (!is_drawn_still(page - 1u) || wants_place(owner));
+        let replacing = page != 0u && (slots[owner].state & SLOT_DRAWN) != 0u && is_drawn_still(page - 1u);
+        var keep = mine && page != 0u && slots[SWAY_OF + owner].used == page && (!replacing || wants_place(owner));
         if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && shadows.frame - slots[owner].used > SWAY_HOLD {
             keep = false;
             pages[page - 1u] = 0u;
@@ -50,7 +51,7 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x == 0u { slots[SWAY_COUNT].page = min(atomicLoad(&state[S_SWAY_PAIRS]), sway_capacity()); }
-    if id.x >= shadows.slots || !wants_place(id.x) { return; }
+    if id.x >= shadows.slots || !wants_place(id.x) || (slots[id.x].state & SLOT_DRAWN) == 0u { return; }
     var place = slots[SWAY_OF + id.x].page;
     if place == 0u {
         let at = atomicAdd(&state[S_SWAY_TAKEN], 1u);
@@ -86,7 +87,7 @@ fn leaning(at: u32, vertex: u32) -> Leaning {
     let pair = pairs[SWAY_PAIRS + at];
     let slot = pair >> PAIR_SLOT;
     let place = slots[SWAY_OF + slot].page;
-    if place == 0u { return nothing; }
+    if place == 0u || (slots[slot].state & SLOT_DRAWN) == 0u { return nothing; }
     let item = visible_clusters[pair & 0x7ffffu];
     if vertex >= vertex_count(item.cluster) { return nothing; }
     let data = cluster_data(item.cluster);

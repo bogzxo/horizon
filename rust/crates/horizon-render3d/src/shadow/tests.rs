@@ -9,8 +9,11 @@ fn coarse_sun_casters_keep_the_root_cut_and_near_detail() {
 
     for level in 0..10 {
         let texel = 0.25 * f64::from(1_u32 << level) / 128.0;
-        assert_eq!(plant_shadow_scale(texel, false), 1.0);
-        let bias = plant_shadow_scale(texel, true);
+        assert_eq!(plant_shadow_scale(texel, 0), 1.0);
+        let root = plant_shadow_scale(texel, 2);
+        assert!(ROOT_ERROR * 0.01 * root / 65536.0 > 1.0);
+        assert!(128.0 * 16.0 * root / (texel as f32 * 0.5) < 1.0);
+        let bias = plant_shadow_scale(texel, 1);
         if level < 7 {
             assert_eq!(bias, 1.0);
         } else if level == 7 {
@@ -277,6 +280,19 @@ fn a_still_forest_recovers_from_a_full_shadow_list() {
         }
         assert_eq!(total, 0, "{name}: a still camera redrew {total} pages in 60 frames");
         println!("{name}: {first} at startup, {retry} on retry, {total} over 60 settled frames");
+
+        // Force a refresh with too little room to replace the wind fields.
+        // The atlas must still answer with the last complete version.
+        let before = resident(&rig);
+        let (_, picture) = rig.picture();
+        rig.shadow.sway_pair_limit = 1;
+        rig.shadow.coarsest = 2.0 * rig.scene.coarser_shadows;
+        rig.draw();
+        assert_eq!(rig.state()[1], 64, "{name}: refresh did not overflow");
+        assert!(before.iter().zip(resident(&rig)).all(|(&slot, now)| slot == 0 || slot == now));
+        let (_, after) = rig.picture();
+        let changes = picture.iter().zip(after).filter(|(a, b)| a.abs_diff(*b) > 8).count();
+        assert!(changes < picture.len() / 1000, "{name}: {changes} colour channels changed on a failed refresh");
     });
 }
 
@@ -502,8 +518,8 @@ fn ten_thousand_movers_leave_far_pages_alone() {
     });
 }
 
-/// Losing the depth anchor clears all levels at once. Even with no spare
-/// draws a new receiver needs a shadow, including on the frame of the reset.
+/// Changing the depth origin must keep the old grid and its shadows,
+/// even when the only draws allowed are for uncovered receivers.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_ride_with_no_spare_draws_keeps_the_shadow_across_a_new_anchor() {
@@ -539,7 +555,7 @@ fn a_ride_with_no_spare_draws_keeps_the_shadow_across_a_new_anchor() {
                     continue;
                 }
                 if x == 127.0 {
-                    assert!(rig.shadow.cameras[0].clip.is_anew() && rig.drawn() > 0, "{name}");
+                    assert!(!rig.shadow.cameras[0].clip.is_anew(), "{name}");
                 }
                 // Checks every waiting slot for a resident chain up to the root.
                 rig.hidden();
@@ -555,6 +571,50 @@ fn a_ride_with_no_spare_draws_keeps_the_shadow_across_a_new_anchor() {
                     assert!(edge, "{name} at x={x}, pixel {pixel:?} brightened from {old:?} to {new:?}");
                 }
                 if x == 127.0 { assert!(dark > 500, "{name}: the ride missed the shade"); }
+            }
+        }
+    });
+}
+
+/// A metre per frame at 30 Hz. The yard and its lighting stay fixed
+/// while the camera crosses the boundary on Z and on both axes together.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ride_across_z_and_diagonally_keeps_its_light() {
+    each("a_ride_across_z_and_diagonally_keeps_its_light", |name, gpu| {
+        for direction in [Vec3::Z, (Vec3::X + Vec3::Z).normalize()] {
+            let mut world = yard([384, 216], POOL);
+            world.environment.sun_direction = Vec3::new(0.46, -0.615, 0.64).normalize().into();
+            let view = &mut world.views[0];
+            let border = Vec3::new(128.0, view.camera.position.y, 128.0);
+            let shift = border - view.camera.position;
+            for instance in &mut world.instances {
+                instance.world[0][3] += shift.x;
+                instance.world[2][3] += shift.z;
+            }
+            view.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+            view.settings.foliage = 1.0;
+            view.cut = false;
+            view.camera.position = border + 200.0 * direction;
+            view.previous = view.camera;
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.draw();
+            let mut previous = None;
+            for step in -3..=3 {
+                let view = &mut rig.world.views[0];
+                view.previous = view.camera;
+                view.camera.position = border - direction * step as f32;
+                rig.draw();
+                rig.hidden();
+                assert_eq!(rig.state()[1], 0, "{name}: overflow at {step}");
+                assert!(!rig.shadow.cameras[0].clip.is_anew(), "{name} at {step}");
+                let (_, picture) = rig.picture();
+                let y = picture.chunks_exact(4).map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])).sum::<f64>()
+                    / (picture.len() / 4) as f64;
+                if let Some(last) = previous {
+                    assert!((0.9..=1.1).contains(&(y / last)), "{name} at {step}: {last} to {y}");
+                }
+                previous = Some(y);
             }
         }
     });

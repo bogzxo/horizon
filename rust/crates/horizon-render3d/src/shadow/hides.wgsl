@@ -10,7 +10,7 @@ fn cs_hides(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if at >= atomicLoad(&state[S_DRAWN]) { return; }
     let slot = orders[O_DRAWN + at] & 4095u;
     // A mover is gone soon, a plant leans aside, and coarse stand-ins for geometry may be wider than what comes.
-    if has_bit(S_MIXED, slot) || has_bit(S_ROUGH, slot) || has_bit(S_SWAYS, slot) { return; }
+    if (slots[slot].state & SLOT_DRAWN) == 0u || has_bit(S_MIXED, slot) || has_bit(S_ROUGH, slot) || has_bit(S_SWAYS, slot) { return; }
     let corner = (vec2<u32>(slot % shadows.columns, slot / shadows.columns) * HIDE_CELLS + vec2<u32>(cell % HIDE_CELLS, cell / HIDE_CELLS)) * 8u;
     // Depth is reversed, so the farthest is the least.
     var farthest = 1.0;
