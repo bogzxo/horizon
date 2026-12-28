@@ -10,6 +10,8 @@ pub mod dap_session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod debug_session;
 pub mod framing;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod joined_sessions;
 pub mod json_numbers;
 pub mod jsonrpc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,6 +111,8 @@ pub use lsp_sync::{DocumentSync, LineSplice, file_uri, path_from_uri};
 pub use dap::DapConnection;
 #[cfg(not(target_arch = "wasm32"))]
 pub use debug_session::{DebugSession, PORT as ADAPTER_PORT, PendingDebugRequest};
+#[cfg(not(target_arch = "wasm32"))]
+pub use joined_sessions::SERVES as ADAPTER_SERVES;
 #[cfg(not(target_arch = "wasm32"))]
 pub use jsonrpc::JsonRpcConnection;
 #[cfg(not(target_arch = "wasm32"))]

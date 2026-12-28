@@ -847,6 +847,9 @@ pub trait Widget: std::any::Any {
     }
     /// How large the children are together, before [`child_offset`](Self::child_offset), set after every layout.
     fn set_content_size(&mut self, _size: glam::Vec2) {}
+    /// The pointer is about to be taken away while the widget drags something. What it has reached stays as it is, as if the button
+    /// had been let go there. Without this the [`Phase::Cancel`](horizon_input::Phase::Cancel) that follows takes it back.
+    fn keep_drag(&mut self) {}
     /// What the widget is, what it is called and what it holds, for a screen reader or a test, with the parts of it that can be used by
     /// themselves. The widgets in it say it for themselves. `None` for one that is only there for how the others stand.
     fn access_node(&self, _bounds: Rect) -> Option<crate::accessibility::AccessNode> {

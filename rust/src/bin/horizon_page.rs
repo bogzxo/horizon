@@ -78,7 +78,7 @@ mod page {
             use horizon::sound::{AudioConfig, GameEngineAudioExt};
             engine.install_audio(AudioConfig::auto());
         }
-        let (scene, progress) = game.begin(true);
+        let (scene, progress) = game.begin(true, true);
         GAME.with(|game| _ = game.set(progress));
         Ok(engine.run(scene)?)
     }

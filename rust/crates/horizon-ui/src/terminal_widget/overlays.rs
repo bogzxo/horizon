@@ -12,7 +12,8 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Key, Modifiers};
 
 use super::{BLINK, CommandBlock, EventCtx, LinkSpan, TerminalPalette, TerminalWidget};
-use crate::theme::{composite, towards};
+use crate::look::{Icon, height, icon, line, parts, space, text, width};
+use crate::theme::{READABLE_CONTRAST, Theme, Tone, ensure_contrast, towards};
 
 /// Most completions the list shows at once.
 const VISIBLE_COMPLETION_ROWS: usize = 10;
@@ -529,9 +530,13 @@ impl TerminalWidget {
     /// stepped to. How many there are.
     pub fn find(&mut self, text: &str) -> usize {
         self.overlays.find_text = text.to_owned();
+        let had_one = self.overlays.find_at.is_some();
         self.run_find();
-        if let Some(last) = self.overlays.find_matches.len().checked_sub(1) {
-            self.step_find_to(last);
+        match self.overlays.find_matches.len().checked_sub(1) {
+            Some(last) => self.step_find_to(last),
+            // The match of the letters before is selected, and it isn't one any more.
+            None if had_one => self.clear_selection(),
+            None => {}
         }
         self.overlays.dirty = true;
         self.overlays.find_matches.len()
@@ -1317,10 +1322,10 @@ impl TerminalWidget {
         self.overlays.ended.is_some() && self.overlays.show_ended
     }
 
-    /// How tall the bar is, a line and room round it, nothing while it isn't shown.
+    /// How high the line about a program that is gone is, nothing while it isn't shown.
     pub(super) fn ended_height(&self) -> f32 {
         if self.ended_shown() {
-            (self.cell_size().y + 12.0).round()
+            height::STRIP
         } else {
             0.0
         }
@@ -1473,36 +1478,11 @@ impl TerminalWidget {
 
     /* Painting */
 
-    /// The gutter's marks and the matches of a find, over the rows painted.
+    /// The matches of a find, over the rows painted.
     pub(super) fn paint_marks(&self, canvas: &mut Canvas, bounds: Rect, palette: &TerminalPalette) {
         let cell = self.cell_size();
         let origin = self.origin(bounds);
         let rows = self.source.rows();
-
-        if !self.source.modes().alternate_screen
-            && (self.source.marks_seen() || self.overlays.jumped_to.is_some())
-        {
-            let left = bounds.x + self.padding.max(2.0) * 0.5 + 1.0;
-            // The blocks the pane kept at its last refresh: painting asks the source for none, so a pane that is
-            // painted again with nothing said does no scan of the marks
-            for block in &self.features.blocks {
-                // The row of the view it is on, none for one scrolled away or folded into a block's summary
-                let Some(row) = self.display_row_of(block.prompt_row).filter(|r| *r < rows) else {
-                    continue;
-                };
-                let mut ink = match block.exit {
-                    None => palette.foreground.with_alpha(0.3),
-                    Some(0) => palette.ansi[2],
-                    Some(_) => palette.ansi[1],
-                };
-                if self.overlays.jumped_to == Some(block.prompt_row) {
-                    ink = palette.cursor;
-                }
-                let top = origin.y + row as f32 * cell.y;
-                canvas.fill_rect(Rect::new(left, top, 2.0, cell.y), ink);
-            }
-        }
-
         let matches = &self.overlays.find_matches;
         let first = matches.partition_point(|m| m.row < self.view_top());
         for (i, found) in matches.iter().enumerate().skip(first) {
@@ -1550,13 +1530,14 @@ impl TerminalWidget {
         &self,
         canvas: &mut Canvas,
         bounds: Rect,
+        theme: &Theme,
         palette: &TerminalPalette,
         scale: f32,
     ) {
         self.paint_ghost(canvas, bounds, palette, scale);
-        self.paint_completion(canvas, bounds, palette, scale);
-        self.paint_ended(canvas, bounds, palette, scale);
-        self.paint_find_bar(canvas, bounds, palette, scale);
+        self.paint_completion(canvas, bounds, theme, palette, scale);
+        self.paint_ended(canvas, bounds, theme);
+        self.paint_find_bar(canvas, bounds, theme);
     }
 
     fn paint_ghost(
@@ -1585,7 +1566,7 @@ impl TerminalWidget {
             return;
         }
         let shown: String = text.chars().take(room).collect();
-        let dim = towards(palette.foreground, palette.background, 0.55);
+        let dim = ensure_contrast(towards(palette.foreground, palette.background, 0.55), palette.background, READABLE_CONTRAST);
         let at = Vec2::new(
             origin.x + column as f32 * cell.x,
             origin.y + row as f32 * cell.y,
@@ -1597,6 +1578,7 @@ impl TerminalWidget {
         &self,
         canvas: &mut Canvas,
         bounds: Rect,
+        theme: &Theme,
         palette: &TerminalPalette,
         scale: f32,
     ) {
@@ -1679,16 +1661,12 @@ impl TerminalWidget {
         };
         let box_rect = Rect::new(x, box_top, width, box_height);
 
-        let surface = composite(palette.foreground.with_alpha(0.08), palette.background);
-        canvas.rounded_rect(box_rect, 6.0, surface);
-        canvas.stroke_rect(box_rect, 6.0, 1.0, palette.foreground.with_alpha(0.24));
+        parts::popup(canvas, theme, box_rect);
 
         let max_text_cells = (((width - text_start - right_pad) / cell.x.max(1.0)) as usize).max(4);
         let max_note_cells = ((box_rect.right() - right_pad - (box_rect.x + note_start))
             / cell.x.max(1.0))
         .max(0.0) as usize;
-        let match_accent = palette.ansi[14];
-        let dim = towards(palette.foreground, palette.background, 0.42);
 
         for r in 0..visible {
             let index = start + r;
@@ -1698,16 +1676,8 @@ impl TerminalWidget {
             let text_y = row_top + (row_height - cell.y) * 0.5;
 
             if index == o.chosen {
-                canvas.rounded_rect(
-                    Rect::new(
-                        box_rect.x + 3.0,
-                        row_top + 1.0,
-                        box_rect.width - 6.0,
-                        row_height - 2.0,
-                    ),
-                    4.0,
-                    composite(palette.selection, palette.background),
-                );
+                let row = Rect::new(box_rect.x + 3.0, row_top + 1.0, box_rect.width - 6.0, row_height - 2.0);
+                parts::row(canvas, theme, row, true, 0.0);
             }
 
             let kind_color = completion_kind_color(kind, palette);
@@ -1752,7 +1722,7 @@ impl TerminalWidget {
                     canvas,
                     &slice,
                     Vec2::new(text_x + run as f32 * cell.x, text_y),
-                    if is_match { match_accent } else { kind_color },
+                    if is_match { theme.chosen_ink() } else { theme.ink() },
                     is_match,
                     false,
                     scale,
@@ -1774,7 +1744,7 @@ impl TerminalWidget {
                     canvas,
                     &shown_note,
                     Vec2::new(box_rect.x + note_start, text_y),
-                    dim,
+                    theme.quiet(),
                     false,
                     false,
                     scale,
@@ -1791,160 +1761,81 @@ impl TerminalWidget {
             canvas.rounded_rect(
                 Rect::new(box_rect.right() - 4.0, top, 2.0, thumb),
                 1.0,
-                palette.foreground.with_alpha(0.35),
+                theme.ink().with_alpha(0.35),
             );
         }
     }
 
-    fn paint_ended(
-        &self,
-        canvas: &mut Canvas,
-        bounds: Rect,
-        palette: &TerminalPalette,
-        scale: f32,
-    ) {
-        if !self.ended_shown() {
-            return;
-        }
-        let Some((code, said)) = self.overlays.ended.as_ref() else {
+    /// The line at the end of a pane whose program is gone, with what it ended with and how it starts again.
+    fn paint_ended(&self, canvas: &mut Canvas, bounds: Rect, theme: &Theme) {
+        let Some((code, said)) = self.overlays.ended.as_ref().filter(|_| self.ended_shown()) else {
             return;
         };
-        let cell = self.cell_size();
-        let height = self.ended_height();
-        let pad = self.padding.max(2.0);
-        let bar = Rect::new(
-            bounds.x + pad,
-            bounds.bottom() - pad * 0.5 - height,
-            bounds.width - pad * 2.0,
-            height,
-        );
-        if bar.width <= cell.y * 2.0 {
-            return;
-        }
-        let outcome = if *code == 0 {
-            palette.ansi[2]
-        } else {
-            palette.ansi[1]
-        };
-        let card = towards(palette.background, palette.foreground, 0.07).with_alpha(1.0);
-        let dim = towards(palette.foreground, palette.background, 0.4);
-        canvas.rounded_rect(bar, (height * 0.3).min(8.0), card);
-        canvas.fill_rect(
-            Rect::new(bar.x, bar.y + 4.0, 3.0, bar.height - 4.0 * 2.0),
-            outcome,
-        );
-
-        let side = cell.y.round();
-        let mut x = bar.x + 12.0;
-        self.icon_at(
-            canvas,
-            if *code == 0 { '\u{eba4}' } else { '\u{ea87}' },
-            Vec2::new(x, bar.y + (bar.height - side) * 0.5),
-            side * 0.8,
-            outcome,
-            scale,
-        );
-        x += side + 8.0;
-        let y = bar.y + (bar.height - cell.y) * 0.5;
-        self.text_at(
-            canvas,
-            said,
-            Vec2::new(x, y),
-            palette.foreground,
-            false,
-            false,
-            scale,
-        );
+        let high = self.ended_height();
+        let bar = Rect::new(bounds.x, bounds.bottom() - high, bounds.width, high);
+        canvas.fill_rect(bar, theme.panel());
+        parts::rule(canvas, theme, bar.x, bar.y, bar.width);
+        let tone = if *code == 0 { Tone::Success } else { Tone::Danger };
+        let dot = Rect::new(bar.x + space::EDGE, bar.center().y - 3.5, 7.0, 7.0);
+        canvas.rounded_rect(dot, 3.5, theme.ink_of(tone));
+        let font = Font::ui();
+        let from = dot.right() + space::GAP;
+        let room = Rect::new(from, bar.y, (bar.right() - space::EDGE - from).max(0.0), bar.height);
+        let end = parts::word(canvas, &font, room, said, text::NAME, theme.ink());
         let hint = &self.overlays.restart_hint;
         if self.overlays.on_restart.is_some() && !hint.is_empty() {
-            x += said.chars().count() as f32 * cell.x + cell.x * 2.0;
-            if x + hint.chars().count() as f32 * cell.x <= bar.right() - 8.0 {
-                self.text_at(canvas, hint, Vec2::new(x, y), dim, false, false, scale);
-            }
+            let from = end + space::GAP;
+            let rest = Rect::new(from, bar.y, (room.right() - from).max(0.0), bar.height);
+            parts::word(canvas, &font, rest, hint, text::SIDE, theme.quiet());
         }
     }
 
-    fn paint_find_bar(
-        &self,
-        canvas: &mut Canvas,
-        bounds: Rect,
-        palette: &TerminalPalette,
-        scale: f32,
-    ) {
+    /// Where somebody types what is looked for, above the text at the right.
+    fn paint_find_bar(&self, canvas: &mut Canvas, bounds: Rect, theme: &Theme) {
         if !self.overlays.find_open {
             return;
         }
-        let cell = self.cell_size();
-        let width = (cell.x * 38.0).min(bounds.width - 16.0);
-        if width < cell.x * 12.0 {
+        let wide = width::WORDS.min(bounds.width - space::EDGE * 2.0);
+        if wide < 120.0 {
             return;
         }
-        let height = cell.y + 10.0;
-        let bar = Rect::new(bounds.right() - width - 14.0, bounds.y + 6.0, width, height);
-        let surface =
-            composite(palette.foreground.with_alpha(0.1), palette.background).with_alpha(1.0);
-        canvas.rounded_rect(bar, 6.0, surface);
-        canvas.stroke_rect(bar, 6.0, 1.0, palette.foreground.with_alpha(0.28));
-
+        let bar = Rect::new(bounds.right() - wide - space::EDGE, bounds.y + space::INNER, wide, height::STRIP);
+        parts::popup(canvas, theme, bar);
+        let font = Font::ui();
+        let looked_for = self.overlays.find_text.as_str();
         let (count, at) = self.found();
-        let label = if self.overlays.find_text.is_empty() {
+        let label = if looked_for.is_empty() {
             String::new()
         } else if count == 0 {
-            "No results".to_owned()
+            "none".to_owned()
         } else if self.overlays.find_limited {
-            format!("{}+", MOST_MATCHES)
+            format!("{MOST_MATCHES}+")
         } else {
-            format!("{} of {count}", at.map_or(0, |i| i + 1))
+            format!("{} of {count}", at.map_or(0, |at| at + 1))
         };
-        let label_width = label.chars().count() as f32 * cell.x;
-        let y = bar.y + 5.0;
-        let room = ((bar.width - 20.0 - label_width - cell.x) / cell.x).max(1.0) as usize;
-        let chars: Vec<char> = self.overlays.find_text.chars().collect();
-        let shown: String = chars[chars.len().saturating_sub(room)..].iter().collect();
-        if shown.is_empty() {
-            let hint = "Find in terminal";
-            let hint: String = hint.chars().take(room).collect();
-            self.text_at(
-                canvas,
-                &hint,
-                Vec2::new(bar.x + 10.0, y),
-                towards(palette.foreground, palette.background, 0.55),
-                false,
-                false,
-                scale,
-            );
-        } else {
-            self.text_at(
-                canvas,
-                &shown,
-                Vec2::new(bar.x + 10.0, y),
-                palette.foreground,
-                false,
-                false,
-                scale,
-            );
+        let sign = Rect::new(bar.x + space::GAP, bar.y, icon::USUAL, bar.height);
+        parts::sign(canvas, sign, Icon::SEARCH, icon::USUAL, theme.quiet());
+        let from = sign.right() + space::INNER;
+        let inside = Rect::new(from, bar.y, (bar.right() - space::EDGE - from).max(0.0), bar.height);
+        let is_missing = count == 0 && !looked_for.is_empty();
+        let ink = if is_missing { theme.wrong() } else { theme.quiet() };
+        let end = parts::word_at_end(canvas, &font, inside, &label, text::SIDE, ink);
+        let room = Rect::new(inside.x, inside.y, (end - space::GAP - inside.x).max(0.0), inside.height);
+        if looked_for.is_empty() {
+            parts::word(canvas, &font, room, "Find in this terminal", text::NAME, theme.quiet());
         }
-        let caret_x = bar.x + 10.0 + shown.chars().count() as f32 * cell.x;
+        // The end of what is typed stays in sight, where the caret is.
+        let used = font.offset_of(looked_for, looked_for.len(), text::NAME);
+        let from = room.x - (used + line::MARK - room.width).max(0.0);
+        let shown = Rect::new(from, room.y, used + line::MARK, room.height);
+        canvas.clipped(room, |canvas| {
+            parts::word(canvas, &font, shown, looked_for, text::NAME, theme.ink());
+        });
         if self.blink < BLINK {
-            canvas.fill_rect(
-                Rect::new(caret_x, y + 1.0, 1.5, cell.y - 2.0),
-                palette.cursor,
-            );
+            let high = font.line_height(text::NAME);
+            let caret = Rect::new(from + used, (bar.center().y - high * 0.5).round(), line::CARET, high);
+            canvas.fill_rect(caret, theme.accent.with_alpha(1.0));
         }
-        let label_ink = if count == 0 && !self.overlays.find_text.is_empty() {
-            palette.ansi[1]
-        } else {
-            towards(palette.foreground, palette.background, 0.4)
-        };
-        self.text_at(
-            canvas,
-            &label,
-            Vec2::new(bar.right() - 10.0 - label_width, y),
-            label_ink,
-            false,
-            false,
-            scale,
-        );
     }
 }
 

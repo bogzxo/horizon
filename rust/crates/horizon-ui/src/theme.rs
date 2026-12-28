@@ -1388,16 +1388,15 @@ pub fn ensure_contrast(color: Color, background: Color, target: f32) -> Color {
         Color::WHITE
     };
     let mut t = 0.05f32;
-    let mut best = color;
-    while t <= 0.95 {
+    while t < 1.0 {
         let candidate = towards(color.with_alpha(1.0), away, t).with_alpha(color.a);
         if contrast_ratio(composite(candidate, background), bg) >= target {
             return candidate;
         }
-        best = candidate;
         t += 0.05;
     }
-    best
+    // On a ground in the middle nothing less than black or white itself can be read.
+    away.with_alpha(color.a)
 }
 
 #[cfg(test)]

@@ -197,6 +197,17 @@ impl ThumbnailScene {
         self.triangles.len()
     }
 
+    /// The corners of the box around everything that has a surface. `None` when nothing has one.
+    pub fn span(&self) -> Option<[Vec3; 2]> {
+        let corners = self.triangles.iter().flatten();
+        let used = corners.filter_map(|at| self.positions.get(*at as usize));
+        let used = used.map(|at| Vec3::from(*at)).filter(|at| at.is_finite());
+        used.fold(None, |span, at| {
+            let [low, high] = span.unwrap_or([at; 2]);
+            Some([low.min(at), high.max(at)])
+        })
+    }
+
     /// Something in one color.
     pub fn add(
         &mut self,

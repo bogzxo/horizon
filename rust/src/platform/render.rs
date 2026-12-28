@@ -56,7 +56,7 @@ const WRITERS: usize = 4;
 
 impl Presenter {
     /// One that draws into a texture and never shows it.
-    fn without_window(size: [u32; 2]) -> Result<Self, RunError> {
+    pub(super) fn without_window(size: [u32; 2]) -> Result<Self, RunError> {
         let (instance, gpu) = match early::take() {
             Some(found) => found,
             // Says what is wrong if there is none.
@@ -76,7 +76,7 @@ impl Presenter {
     }
 
     /// Waits until the GPU has drawn everything. What it says about a frame is then there for the next one.
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         crate::graphics::poll(&self.gpu.device, wgpu::PollType::wait_indefinitely());
     }
 }
@@ -96,7 +96,7 @@ impl GameEngine {
         let step = 1.0 / job.fps;
         self.begin_film(step, job.folder.join("sound.wav"));
 
-        let presenter = Presenter::without_window(job.size)?;
+        let mut presenter = Presenter::without_window(job.size)?;
         self.resize(job.size, job.scale.unwrap_or(job.size[1] as f32 / 1080.0));
         self.resources.insert(presenter.gpu.clone());
         #[cfg(feature = "nanite")]
@@ -106,15 +106,14 @@ impl GameEngine {
         self.start(scene);
 
         let writers = Writers::new(&job.folder);
-        let mut film = Film { engine: self, presenter, step: step as f32, hurries: false };
-        let result = film.take(job, &writers);
+        let result = Film { engine: &mut self, presenter: &mut presenter, step: step as f32, hurries: false }.take(job, &writers);
         // Also what a film that broke off has so far.
-        film.presenter.finish_captures();
-        film.presenter.write_light();
-        film.presenter.gpu.keep_pipelines();
-        film.engine.finish_scenes();
-        crate::sound::shutdown_host(&mut film.engine);
-        drop(film);
+        presenter.finish_captures();
+        presenter.write_light();
+        presenter.gpu.keep_pipelines();
+        self.finish_scenes();
+        crate::sound::shutdown_host(&mut self);
+        drop((self, presenter));
         let written = writers.finish()?;
         let done = result?;
         if written < done.frames {
@@ -124,25 +123,25 @@ impl GameEngine {
     }
 }
 
-struct Film {
-    engine: GameEngine,
-    presenter: Presenter,
+pub(super) struct Film<'a> {
+    pub engine: &'a mut GameEngine,
+    pub presenter: &'a mut Presenter,
     /// Seconds from one frame to the next.
-    step: f32,
+    pub step: f32,
     /// Something never came, so nobody waits long for it a second time.
-    hurries: bool,
+    pub hurries: bool,
 }
 
 /// What a scene is waited for.
 #[derive(Clone, Copy, PartialEq)]
-enum Until {
+pub(super) enum Until {
     /// Everything that belongs in the frame, the light of the probes too.
     Whole,
     /// Models, textures and geometry. The light comes softly by itself.
     Sharp,
 }
 
-impl Film {
+impl Film<'_> {
     fn take(&mut self, job: &RenderJob, writers: &Writers) -> Result<Rendered, RunError> {
         let before = (job.after * job.fps).round() as u32;
         let (mut done, mut said) = (Rendered::default(), Instant::now());
@@ -177,10 +176,10 @@ impl Film {
         Ok(done)
     }
 
-    fn present(&mut self, file: &mut Vec<Sink>) -> Result<(), RunError> {
+    pub fn present(&mut self, file: &mut Vec<Sink>) -> Result<(), RunError> {
         // Whatever the game asked for itself, as with `capture_screenshot`.
         file.append(&mut self.engine.scenes.commands.captures);
-        self.presenter.present_engine(&mut self.engine, file)?;
+        self.presenter.present_engine(self.engine, file)?;
         self.presenter.gpu.picture_shown();
         self.presenter.wait();
         self.presenter.readbacks.poll(&self.presenter.gpu);
@@ -188,7 +187,7 @@ impl Film {
     }
 
     /// Whether the frame that comes next has nothing to do with the last one, or its scene is still held.
-    fn is_new(&self) -> bool {
+    pub fn is_new(&self) -> bool {
         #[cfg(feature = "nanite")]
         let cuts = self.engine.frame().world3d.as_ref().is_some_and(|world| world.views.iter().any(|view| view.cut));
         #[cfg(not(feature = "nanite"))]
@@ -197,7 +196,7 @@ impl Film {
     }
 
     /// What a scene in 3D still lacks, smaller the further it is.
-    fn lacks(&mut self, until: Until) -> Option<Lack> {
+    pub fn lacks(&mut self, until: Until) -> Option<Lack> {
         #[cfg(not(feature = "nanite"))]
         {
             _ = until;
@@ -220,7 +219,7 @@ impl Film {
     }
 
     /// Draws the same moment again until it lacks nothing.
-    fn settle(&mut self, until: Until) -> Result<(), RunError> {
+    pub fn settle(&mut self, until: Until) -> Result<(), RunError> {
         let mut least: Option<(Lack, Instant)> = None;
         if until == Until::Whole {
             // What it lacks is only known once it was drawn.
@@ -267,7 +266,7 @@ impl Film {
 
     /// Begins anew with a scene that is whole now: the exposure goes by its final light, and antialiasing gets some frames of the
     /// same moment. The last of them goes into the file.
-    fn smooth(&mut self, file: &mut Vec<Sink>) -> Result<(), RunError> {
+    pub fn smooth(&mut self, file: &mut Vec<Sink>) -> Result<(), RunError> {
         #[cfg(feature = "nanite")]
         self.engine.scenes.commands.cut_3d();
         for left in (0..SMOOTH).rev() {
@@ -283,7 +282,7 @@ impl Film {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Lack {
+pub(super) struct Lack {
     /// The scene has never been whole, or something of it is still being made.
     held: bool,
     /// Meshes and textures.

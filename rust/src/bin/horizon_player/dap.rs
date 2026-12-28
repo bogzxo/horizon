@@ -94,6 +94,11 @@ pub fn warn(text: &str) {
 
 /// The last words of a game that ends, with what went wrong.
 pub fn end(why: Option<&str>) {
+    end_with(i32::from(why.is_some()), why);
+}
+
+/// The same with the code that the program ends with.
+pub fn end_with(code: i32, why: Option<&str>) {
     if let Some(here) = HERE.get() {
         // The answers that are still on their way come first.
         let answers = here.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -104,7 +109,6 @@ pub fn end(why: Option<&str>) {
         if let Some(why) = why {
             warn(why);
         }
-        let code = i32::from(why.is_some());
         tell(
             &json!({ "type": "event", "seq": 0, "event": "exited", "body": { "exitCode": code } }),
         );

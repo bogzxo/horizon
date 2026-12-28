@@ -319,14 +319,16 @@ fn the_header_of_a_long_command_stays_over_its_output_and_goes_at_the_bottom() {
 /* The minimap */
 
 #[test]
-fn the_minimap_comes_up_after_two_screens_and_takes_its_columns_from_the_cells() {
+fn the_minimap_takes_its_columns_at_once_and_is_drawn_after_two_screens() {
     let (mut widget, mut ctx) = pane_with_commands(2);
     assert!(!widget.minimap());
     let wide = widget.source().columns();
     widget.set_minimap(true);
     widget.tick(&mut ctx, 0.016);
     assert!(!widget.minimap_up(), "nothing has gone off the top yet");
-    assert_eq!(widget.source().columns(), wide);
+    assert_eq!(widget.minimap_bounds(ctx.bounds), Rect::default());
+    let beside = widget.source().columns();
+    assert!(beside < wide);
 
     for index in 2..80 {
         widget.feed(&command(index, 2, 0));
@@ -335,7 +337,8 @@ fn the_minimap_comes_up_after_two_screens_and_takes_its_columns_from_the_cells()
     let rows = widget.source().rows();
     assert!(widget.source().scrollback_len() > rows * minimap::AFTER_SCREENS);
     assert!(widget.minimap_up());
-    assert!(widget.source().columns() < wide);
+    // A program that runs doesn't get another size because of it, and Git Bash can lose a letter after that.
+    assert_eq!(widget.source().columns(), beside);
 
     let map = widget.minimap_bounds(ctx.bounds);
     assert!(map.width > 0. && map.height > 0.);

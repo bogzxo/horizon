@@ -220,6 +220,20 @@ impl ViewCamera {
         self.position = about - self.ahead() * self.distance;
     }
 
+    /// Looks from an end of an axis (0 is X, 1 is Y, 2 is Z) at the point it turned about before. `is_ahead` is the end that the axis
+    /// points to. From above and below it isn't quite straight, so that the view still has an upper side.
+    pub fn look_from(&mut self, axis: usize, is_ahead: bool) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        self.look_along(match (axis, is_ahead) {
+            (0, true) => vec2(FRAC_PI_2, 0.0),
+            (0, false) => vec2(-FRAC_PI_2, 0.0),
+            (1, true) => vec2(0.0, -STEEPEST),
+            (1, false) => vec2(0.0, STEEPEST),
+            (_, true) => Vec2::ZERO,
+            (_, false) => vec2(PI, 0.0),
+        });
+    }
+
     /// One frame of flying and gliding. Whether it still moves.
     pub fn step(&mut self, keys: FlyKeys, dt: f32) -> bool {
         let dt = dt.clamp(0.0, 0.1);

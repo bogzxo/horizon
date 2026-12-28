@@ -179,7 +179,11 @@ pub struct SceneView {
     pub culls: [bool; 2],
     /// Counts what is culled and why.
     pub counts: bool,
-    /// Goes before the quality that the world asks for.
+    /// The quality of this view, which goes before the one that the world asks for. `Auto` leaves it to the world.
+    pub quality: Quality3D,
+    /// What the card is good for, for a world that asks for nothing. `Auto` before the first frame.
+    pub for_card: Quality3D,
+    /// Goes before any quality.
     pub detail: Option<Detail3D>,
     /// What is still on its way.
     loading: Option<Loading>,
@@ -246,6 +250,8 @@ impl SceneView {
             frozen: false,
             culls: [true; 2],
             counts: false,
+            quality: Quality3D::Auto,
+            for_card: Quality3D::Auto,
             detail: None,
             loading: None,
             asked: None,
@@ -283,6 +289,7 @@ impl SceneView {
     pub fn take_over(&mut self, before: &mut Self) {
         std::mem::swap(&mut self.wind, &mut before.wind);
         (self.debug, self.frozen, self.detail) = (before.debug, before.frozen, before.detail);
+        (self.quality, self.for_card) = (before.quality, before.for_card);
         (self.culls, self.counts) = (before.culls, before.counts);
         before.let_go();
         self.let_go();
@@ -306,11 +313,13 @@ impl SceneView {
         let scale = frame.scale_factor;
         let extent = |area: Rect| (area.size() * scale).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent(area);
+        self.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
         let own = ViewRequest3D {
             layer: self.layer(),
             extent: self.extent,
             camera: Some(self.camera.render_camera()),
-            for_card: card.map_or(Quality3D::Auto, Quality3D::for_card),
+            quality: self.quality,
+            for_card: self.for_card,
             mesh_room: card.map_or(0, Quality3D::mesh_room),
             detail: self.detail,
             debug: self.debug,
@@ -325,7 +334,7 @@ impl SceneView {
             layer: other.layer,
             extent: extent(other.area),
             camera: Some(other.camera),
-            quality: other.quality,
+            quality: if other.quality == Quality3D::Auto { self.quality } else { other.quality },
             debug: DebugView::Lit,
             freeze_culling: false,
             count_culling: false,
@@ -533,15 +542,15 @@ impl SceneView {
     fn key(&mut self, key: Key, size: Vec2, about: impl FnOnce(&Self) -> Option<Vec3>) -> bool {
         let by = match key {
             Key::Keypad1 => {
-                self.camera.look_along(Vec2::ZERO);
+                self.camera.look_from(2, true);
                 return true;
             }
             Key::Keypad3 => {
-                self.camera.look_along(Vec2::new(std::f32::consts::FRAC_PI_2, 0.0));
+                self.camera.look_from(0, true);
                 return true;
             }
             Key::Keypad7 => {
-                self.camera.look_along(Vec2::new(0.0, -1.55));
+                self.camera.look_from(1, true);
                 return true;
             }
             Key::Keypad5 => {

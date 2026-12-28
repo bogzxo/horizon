@@ -1178,6 +1178,14 @@ pub trait Scene: Any {
     fn interpolates(&self) -> bool {
         false
     }
+    /// Where the part of a layout over the scene is that has this name or says this, for somebody who plays from outside.
+    fn part_of_a_layout(&self, _viewport: Rect, _says: &str) -> Option<Rect> {
+        None
+    }
+    /// What can be clicked in the layouts over the scene, by name and by what it shows. None while no layout is there.
+    fn parts_to_click(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 struct Layer {
@@ -1340,7 +1348,7 @@ pub struct GameEngine {
     scale_factor: f32,
     interface_scale: f32,
     /// The window's size in physical pixels.
-    physical: [u32; 2],
+    pub(crate) physical: [u32; 2],
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
@@ -1634,6 +1642,14 @@ impl GameEngine {
     }
     pub fn viewport(&self) -> Rect {
         self.viewport
+    }
+    /// Where the part of a layout is that has this name or says this, in the scene on top.
+    pub fn part_of_a_layout(&self, says: &str) -> Option<Rect> {
+        self.scenes.layers.last()?.scene.part_of_a_layout(self.viewport, says)
+    }
+    /// What can be clicked in the layouts of the scene on top. None while it shows none.
+    pub fn parts_to_click(&self) -> Option<Vec<String>> {
+        self.scenes.layers.last()?.scene.parts_to_click()
     }
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
@@ -2333,6 +2349,27 @@ impl GameEngine {
         Some(&self.scenes.layers[layer].scene3d)
     }
 
+    /// Lets the 3D scene that comes next in a frame be drawn until it is whole, if the renderer hasn't shown it yet. `false` for one
+    /// that it knows, or for a game without any.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn awaits_first_3d(&mut self) -> bool {
+        let is_new = self.layer_in_3d().is_some_and(|layer| !self.scenes.layers[layer].scene3d.is_in_renderer());
+        if is_new {
+            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
+        }
+        is_new
+    }
+
+    /// Nobody sees the game from now on, so none of its scenes waits for its first frame.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub(crate) fn is_seen_no_more(&mut self) {
+        #[cfg(feature = "nanite")]
+        {
+            self.resources.remove::<crate::scene3d::StartWithRenderer3D>();
+            self.scenes.starts_with_3d = false;
+        }
+    }
+
     /// Doesn't hold the game any longer because its 3D scene lacks something.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     pub(crate) fn show_as_it_is(&mut self) {
@@ -2701,9 +2738,11 @@ impl GameEngine {
                 layer.scene3d.cut();
             }
         }
+        let is_seen_from_outside = self.resources.contains::<crate::scene3d::LookFrom3D>();
         let layers = self.scenes.layers.iter_mut().enumerate().rev();
-        layers.filter(|(_, layer)| layer.below.draws())
-            .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
+        let own = layers.filter(|(_, layer)| layer.below.draws())
+            .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i));
+        own.or_else(|| is_seen_from_outside.then(|| self.scenes.layers.iter().rposition(|layer| layer.below.draws())).flatten())
     }
 
     /// The next scene waits for its picture as the first one did, unless the renderer has shown it already: as the one below a
@@ -2839,7 +2878,7 @@ impl GameEngine {
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
-            camera: None,
+            camera: self.resources.get::<crate::scene3d::LookFrom3D>().map(|look| look.0),
             settings,
             quality,
             by_hand: pipeline.by_hand,

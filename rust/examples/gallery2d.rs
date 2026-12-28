@@ -51,6 +51,9 @@ mod catalog;
 mod check_skins;
 #[path = "gallery2d/checks/ui_text.rs"]
 mod check_text;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/documents.rs"]
+mod documents;
 #[path = "gallery2d/dungeon.rs"]
 mod dungeon;
 #[path = "gallery2d/examples2d.rs"]
@@ -79,6 +82,9 @@ mod selector;
 mod sprites;
 #[path = "gallery2d/surface.rs"]
 mod surface;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/terminals.rs"]
+mod terminals;
 #[path = "gallery2d/town.rs"]
 mod town;
 #[cfg(feature = "nanite")]
@@ -529,6 +535,15 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::Touch => Box::new(workbench::Panel::new(false)),
         SceneKind::Skins => Box::new(workbench::Panel::new(true)),
         SceneKind::Shell => Box::new(workbench::Shell::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Terminals => Box::new(terminals::Terminals::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Documents => Box::new(documents::Documents::new()),
+        #[cfg(not(feature = "tool-controls"))]
+        SceneKind::Terminals | SceneKind::Documents => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
+        )),
         SceneKind::CheckSkins => Box::new(check_skins::scene()),
         SceneKind::CheckText => Box::new(check_text::scene()),
         SceneKind::CheckPhysics => Box::new(physics::Physics::new()),
@@ -1416,12 +1431,8 @@ fn print_list(tests: &[TestDef]) {
             .unsupported
             .map(|why| format!(" [not here: {why}]"))
             .unwrap_or_default();
-        println!(
-            "{} ({}, {}{aliases}){unsupported}",
-            test.id,
-            test.level.name(),
-            test.cs_ref
-        );
+        let file = if test.cs_ref.is_empty() { test.source } else { test.cs_ref };
+        println!("{} ({}, {file}{aliases}){unsupported}", test.id, test.level.name());
     }
 }
 

@@ -54,8 +54,12 @@ pub mod motion;
 pub mod palette;
 pub mod pane;
 pub mod panels;
+#[cfg(feature = "tool-controls")]
+pub mod terminal_tabs;
 pub mod terminal_widget;
 pub mod tree_widget;
+#[cfg(feature = "tool-controls")]
+pub mod workbench;
 
 pub mod containers;
 pub mod design;
@@ -101,6 +105,8 @@ pub mod overlay;
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
 pub mod view;
+#[cfg(feature = "tool-controls")]
+pub mod view_axes;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

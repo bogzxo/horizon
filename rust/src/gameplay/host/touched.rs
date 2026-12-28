@@ -295,7 +295,7 @@ impl GameplayHost {
     }
 
     /// The entities whose views may have changed, in the order of the world.
-    pub(super) fn find_touched(&mut self) -> Vec<EntityId> {
+    pub(super) fn find_touched(&mut self, _world: &World) -> Vec<EntityId> {
         let heap = self.vm.heap_mut();
         let touched = &mut self.touched;
         if touched.timeline == Some(heap.timeline()) {
@@ -326,17 +326,18 @@ impl GameplayHost {
         }
         touched.marked = marked;
         #[cfg(debug_assertions)]
-        self.nothing_is_missed(&found);
+        self.nothing_is_missed(_world, &found);
         found
     }
 
     /// Compares every view as if nobody had told what changed.
     #[cfg(debug_assertions)]
-    fn nothing_is_missed(&mut self, found: &[EntityId]) {
+    fn nothing_is_missed(&mut self, world: &World, found: &[EntityId]) {
         let mut found = found.iter().peekable();
         let heap = self.vm.heap_mut();
         for id in &self.state.order {
-            if found.next_if_eq(&id).is_some() {
+            // Where several are destroyed in one tick, the views of the first are still there when the next one goes.
+            if found.next_if_eq(&id).is_some() || !world.contains(*id) {
                 continue;
             }
             let Some(view) = self.state.views.get(id) else { continue };

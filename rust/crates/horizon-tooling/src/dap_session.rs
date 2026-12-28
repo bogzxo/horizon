@@ -43,6 +43,10 @@ pub use native::{
 pub const CORECLR: &str = "coreclr";
 pub const PYTHON: &str = "debugpy";
 pub const LLDB_DAP: &str = "lldb-dap";
+/// vscode-js-debug, for programs that run in Node.
+pub const NODE: &str = "pwa-node";
+/// Delve, for Go.
+pub const DELVE: &str = "go";
 /// CodeLLDB, for Rust, C and C++, which knows the types of Rust.
 pub const CODELLDB: &str = "lldb";
 
@@ -380,6 +384,9 @@ pub struct LaunchOptions {
     pub just_my_code: bool,
     /// For [`CODELLDB`], a program written in Rust, whose texts, lists and enums it then shows as such.
     pub rust: bool,
+    /// What only this kind of debugger takes, such as the `runtimeArgs` of [`NODE`] or the `mode` of [`DELVE`]. It goes into the
+    /// launch as it is, over anything of the same name, and `null` takes that out.
+    pub more: Vec<(String, Value)>,
 }
 
 impl LaunchOptions {
@@ -395,6 +402,7 @@ impl LaunchOptions {
             module: None,
             just_my_code: true,
             rust: false,
+            more: Vec::new(),
         }
     }
 }
@@ -1049,7 +1057,7 @@ impl DebugClient {
         }
         // The others take variables as an object, lldb-dap as NAME=value lines
         if !options.environment.is_empty() {
-            launch["env"] = if kind == CORECLR || kind == PYTHON || kind == CODELLDB {
+            launch["env"] = if [CORECLR, PYTHON, CODELLDB, NODE, DELVE].contains(&kind.as_str()) {
                 Value::Object(
                     options
                         .environment
@@ -1067,9 +1075,21 @@ impl DebugClient {
                 )
             };
         }
+        if kind == NODE {
+            launch["console"] = json!("internalConsole");
+            // Everything it writes, not only what goes through `console`.
+            launch["outputCapture"] = json!("std");
+            launch["skipFiles"] = json!(["<node_internals>/**"]);
+        }
         // What it writes into a file, stdin left as it is and stdout and stderr both there
         if let Some(output) = &options.output {
             launch["stdio"] = json!([null, output, output]);
+        }
+        for (name, value) in options.more {
+            match value {
+                Value::Null => _ = launch.as_object_mut().and_then(|launch| launch.remove(&name)),
+                value => launch[name] = value,
+            }
         }
         self.request = Some(("launch".to_owned(), launch));
         self.initial_breakpoints = breakpoints;

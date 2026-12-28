@@ -20,7 +20,8 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
 
@@ -31,10 +32,13 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
 
-use crate::look::{State, parts};
-use crate::theme::{Theme, towards};
-use crate::{Action, EventCtx, Paint, Widget};
+use crate::accessibility::{AccessNode, Role};
+use crate::look::{Ink, State, parts};
+use crate::theme::{READABLE_CONTRAST, Theme, ensure_contrast, towards};
+use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
+mod blocks;
+mod boxes;
 mod completer;
 mod emulator;
 mod features;
@@ -47,9 +51,11 @@ mod line;
 mod overlays;
 #[cfg(test)]
 mod program_tests;
+mod results;
 mod splits;
 mod transport;
 
+pub use blocks::{CommandState, duration_in_words, running_in_words};
 pub use completer::ShellCompleter;
 pub use emulator::EmulatorSource;
 pub use features::{ACTION_BLOCK_PREFIX, FeatureSettings};
@@ -80,12 +86,16 @@ pub const ACTION_TITLE: &str = "terminal.title";
 pub const ACTION_REQUEST_PREFIX: &str = "terminal.request:";
 
 const BLINK: f32 = 0.53;
+/// What words that a program wrote faint need against their ground.
+const DIM_CONTRAST: f32 = 3.0;
+/// How many inks are kept that were made readable.
+const MOST_INKS: usize = 4096;
+/// An ink, its ground and the contrast they need, as bits.
+type InkKey = [u32; 8];
 const CLICK_SECONDS: f64 = 0.35;
 const SCROLL_BAR_WIDTH: f32 = 6.0;
 const MIN_COLUMNS: usize = 2;
 const MIN_ROWS: usize = 1;
-/// Width of the gutter the shell's command marks are drawn in, on the left of the cells.
-const GUTTER: f32 = 6.0;
 /// How long the pane flashes when the program rings the bell.
 const BELL_FLASH: f32 = 0.18;
 /// A frame the program asked to have shown whole (mode 2026) is held for this long at the most.
@@ -494,8 +504,7 @@ impl TermCell {
 /// Private-use icon glyphs and box drawing sit outside the cell-by-cell text run and are drawn a
 /// cell at a time so the grid holds whatever the font's advances are.
 fn is_symbol(ch: char) -> bool {
-    let c = u32::from(ch);
-    (0xE000..=0xF8FF).contains(&c)
+    matches!(ch, '\u{e000}'..='\u{f8ff}') || boxes::is_drawn(ch)
 }
 
 /// One row of cells.
@@ -711,6 +720,11 @@ pub trait TerminalSource: Any {
     /// Whether the shell has said any of its marks, which is when the blocks are the shell's.
     fn marks_seen(&self) -> bool {
         false
+    }
+    /// The last row of the whole that something is written on, at least that of the cursor. What a command that runs has written
+    /// goes down to there.
+    fn last_used_row(&self) -> usize {
+        self.scrollback_len() + self.cursor().y
     }
     /// Whether the shell is at its prompt waiting for a line, as its marks have it.
     fn at_prompt(&self) -> bool {
@@ -1335,24 +1349,17 @@ impl Default for TerminalPalette {
 }
 
 impl TerminalPalette {
-    /// The colours a theme gives a terminal: the surface is the ground and the text the ink, the
-    /// accent the cursor and the selection the theme's own. The sixteen come from the theme's tones
-    /// (danger red, success green, warning yellow, link blue), the bright eight a step towards the text.
+    /// The colors a theme gives a terminal. It has the ground and the ink of the window, the accent for the cursor and the selection
+    /// of the theme. The sixteen are those that the rest of the window says the same with: red for what is wrong, green for what
+    /// passed, yellow for what waits, and the blue of links. Magenta and cyan are colors of its code, and the bright eight are a
+    /// step closer to the ink.
     #[must_use]
     pub fn from_theme(theme: &Theme) -> Self {
-        let ground = theme.panel().with_alpha(1.0);
+        let ground = theme.window().with_alpha(1.0);
         let ink = theme.ink().with_alpha(1.0);
         let dark = theme.is_dark();
-        let magenta = if dark {
-            Color::rgb8(198, 120, 221)
-        } else {
-            Color::rgb8(136, 57, 168)
-        };
-        let cyan = if dark {
-            Color::rgb8(86, 182, 194)
-        } else {
-            Color::rgb8(0, 128, 144)
-        };
+        let magenta = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Keyword)).with_alpha(1.0);
+        let cyan = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Type)).with_alpha(1.0);
         let black = if dark {
             towards(ground, ink, 0.1)
         } else {
@@ -1361,13 +1368,13 @@ impl TerminalPalette {
         let white = if dark {
             towards(ink, ground, 0.18)
         } else {
-            towards(ground, ink, 0.3)
+            towards(ink, ground, 0.25)
         };
         let base = [
             black,
-            theme.danger.with_alpha(1.0),
-            theme.success.with_alpha(1.0),
-            theme.warning().with_alpha(1.0),
+            theme.wrong().with_alpha(1.0),
+            theme.go().with_alpha(1.0),
+            theme.held().with_alpha(1.0),
             theme.link().with_alpha(1.0),
             magenta,
             cyan,
@@ -1377,7 +1384,7 @@ impl TerminalPalette {
         for (i, color) in base.iter().enumerate() {
             ansi[i] = *color;
             ansi[i + 8] = match i {
-                0 => towards(ground, ink, 0.45),
+                0 => ensure_contrast(towards(ground, ink, 0.45), ground, READABLE_CONTRAST),
                 7 => ink,
                 _ => towards(*color, ink, 0.3),
             };
@@ -1460,6 +1467,11 @@ pub struct TerminalWidget {
     font: Font,
     font_size: f32,
     padding: f32,
+    /// See [`readable`](Self::readable): what was worked out for an ink on a ground, and the last of them.
+    inks: RefCell<HashMap<InkKey, Color>>,
+    last_ink: StdCell<Option<(InkKey, Color)>>,
+    /// How high a row is, in lines of the font.
+    line_spacing: f32,
     palette: Option<TerminalPalette>,
     preferred: (usize, usize),
     metrics: StdCell<Option<Vec2>>,
@@ -1540,6 +1552,9 @@ impl TerminalWidget {
             font: Font::mono(),
             font_size: 14.0,
             padding: 4.0,
+            inks: RefCell::default(),
+            last_ink: StdCell::new(None),
+            line_spacing: 1.0,
             palette: None,
             preferred,
             metrics: StdCell::new(None),
@@ -1758,6 +1773,21 @@ impl TerminalWidget {
         self.font_size
     }
 
+    /// How far the rows are apart: 1 for as close as the font has them, 1.2 for a fifth more. The text is in the middle of its
+    /// row. Between 1 and 3.
+    pub fn set_line_spacing(&mut self, spacing: f32) {
+        let spacing = if spacing.is_finite() { spacing.clamp(1.0, 3.0) } else { 1.0 };
+        if self.line_spacing != spacing {
+            self.line_spacing = spacing;
+            self.metrics.set(None);
+        }
+    }
+
+    #[must_use]
+    pub fn line_spacing(&self) -> f32 {
+        self.line_spacing
+    }
+
     pub fn set_padding(&mut self, padding: f32) {
         self.padding = padding.clamp(0.0, 64.0);
     }
@@ -1799,7 +1829,7 @@ impl TerminalWidget {
         // The advance of a long run of M so that rounding in the layout doesn't skew a single one
         const PROBE: usize = 16;
         let width = self.font.measure(&"M".repeat(PROBE), self.font_size).x / PROBE as f32;
-        let height = self.font.line_height(self.font_size).round();
+        let height = (self.font.line_height(self.font_size) * self.line_spacing).round();
         let size = Vec2::new(
             if width.is_finite() && width > 0.0 {
                 width
@@ -1809,18 +1839,24 @@ impl TerminalWidget {
             if height.is_finite() && height > 0.0 {
                 height
             } else {
-                self.font_size * 1.2
+                self.font_size * 1.2 * self.line_spacing
             },
         );
         self.metrics.set(Some(size));
         size
     }
 
+    /// How far below the top of its row a line of text begins, so that it is in the middle of it.
+    fn text_top(&self) -> f32 {
+        let line = self.font.line_height(self.font_size).round();
+        if self.line_spacing > 1.0 && line.is_finite() { ((self.cell_size().y - line) * 0.5).floor().max(0.0) } else { 0.0 }
+    }
+
     /// Distance from the top of a cell to the baseline of the text in it, from the font.
     fn baseline(&self) -> f32 {
         let ascent = self.font.ascent(self.font_size);
         if ascent.is_finite() && ascent > 0.0 {
-            ascent.min(self.cell_size().y)
+            (self.text_top() + ascent).min(self.cell_size().y)
         } else {
             self.cell_size().y * 0.8
         }
@@ -1850,7 +1886,7 @@ impl TerminalWidget {
         let usable = Vec2::new(
             (bounds.width - self.left_inset() - self.padding - self.minimap_width(bounds.width))
                 .max(0.0),
-            (bounds.height - 2.0 * self.padding - self.ended_height()).max(0.0),
+            (bounds.height - self.above() - self.padding - self.ended_height()).max(0.0),
         );
         (
             ((usable.x / cell.x).floor() as usize).max(MIN_COLUMNS),
@@ -2080,18 +2116,20 @@ impl TerminalWidget {
 
     /* Geometry */
 
-    /// The space left of the cells: the padding, and the gutter once the shell has said its marks.
+    /// The space left of the cells: the padding, and room for the lines of the blocks. A pane that has a shell keeps it
+    /// from the start, since the cells would get another size when the first prompt comes.
     fn left_inset(&self) -> f32 {
-        self.padding
-            + if self.source.marks_seen() {
-                GUTTER
-            } else {
-                0.0
-            }
+        let has_lines = self.features.smart_blocks && (self.has_shell() || self.source.marks_seen());
+        self.padding + if has_lines { blocks::GUTTER } else { 0.0 }
     }
 
     fn origin(&self, bounds: Rect) -> Vec2 {
-        bounds.min() + Vec2::new(self.left_inset(), self.padding)
+        bounds.min() + Vec2::new(self.left_inset(), self.above())
+    }
+
+    /// The room above the first row. It is larger than that at the sides, since there is often a line or a row of tabs right above.
+    fn above(&self) -> f32 {
+        2.0 * self.padding
     }
 
     /// The cell under a point, clamped to the grid, as (column, row in the view).
@@ -2377,7 +2415,7 @@ impl TerminalWidget {
                         }
                     }
                     let cell_h = self.cell_size().y;
-                    let top = bounds.y + self.padding;
+                    let top = bounds.y + self.above();
                     let bottom = bounds.bottom() - self.padding;
                     self.edge_scroll = if pos.y < top {
                         (top - pos.y) / cell_h
@@ -2392,6 +2430,9 @@ impl TerminalWidget {
                 }
                 if reporting_mouse && mode.mouse == MouseMode::Motion && bounds.contains(pos) {
                     self.report(3, cell, mods, true, true);
+                }
+                if self.point_at_blocks(bounds, Some(pos).filter(|pos| bounds.contains(*pos))) {
+                    ctx.redraw();
                 }
                 let hover = if mods.primary() && bounds.contains(pos) {
                     self.link_target_at(cell.0, self.abs_row(cell.1))
@@ -2587,9 +2628,9 @@ impl Widget for TerminalWidget {
         let cell = self.cell_size();
         let width = self.preferred.0 as f32 * cell.x + self.left_inset() + self.padding;
         Vec2::new(
-            // The minimap takes its width from the cells when it is up, the pane asking for it on top of them
-            width + self.minimap_reserve_if_up(),
-            self.preferred.1 as f32 * cell.y + 2.0 * self.padding + self.ended_height(),
+            // The minimap takes its width from the cells, so the pane asks for it on top of them
+            width + self.minimap_reserve_if_on(),
+            self.preferred.1 as f32 * cell.y + self.above() + self.padding + self.ended_height(),
         )
     }
 
@@ -2605,6 +2646,21 @@ impl Widget for TerminalWidget {
     /// Tab is the shell's, for its completion, and Shift+Tab goes to it as the back tab.
     fn wants_tab(&self) -> bool {
         true
+    }
+
+    /// The screen is its value, so that what a program writes can be read out.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let screen = self.emulator().map(|emulator| emulator.terminal().text()).unwrap_or_default();
+        let name = Some(self.title().trim()).filter(|title| !title.is_empty()).unwrap_or("Terminal");
+        let node = AccessNode::new(Role::Terminal, name, bounds).with_value(screen.trim_end());
+        Some(match self.ended_with() {
+            Some(code) => node.describing(format!("ended with {code}")),
+            None => node,
+        })
+    }
+
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        self.is_on_blocks(bounds, point).then_some(Cursor::Pointer)
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -2785,6 +2841,25 @@ impl TerminalWidget {
         }
     }
 
+    /// An ink that can be read on a ground. A program chooses its colors for the ground it knows, which is black for most, so its
+    /// gray would be lost on paper.
+    fn readable(&self, ink: Color, ground: Color, least: f32) -> Color {
+        let key = [ink.r, ink.g, ink.b, ink.a, ground.r, ground.g, ground.b, least].map(f32::to_bits);
+        if let Some((last, found)) = self.last_ink.get()
+            && last == key
+        {
+            return found;
+        }
+        let mut inks = self.inks.borrow_mut();
+        // A picture made of colored characters has very many.
+        if inks.len() >= MOST_INKS {
+            inks.clear();
+        }
+        let found = *inks.entry(key).or_insert_with(|| ensure_contrast(ink, ground, least));
+        self.last_ink.set(Some((key, found)));
+        found
+    }
+
     /// The ink and ground of a cell after inverse, reverse video and dim.
     fn colors(
         &self,
@@ -2810,12 +2885,15 @@ impl TerminalWidget {
         reverse: bool,
         blink_lit: bool,
     ) -> Face {
-        let (ink, ground) = self.colors(&cell.style, palette, reverse);
+        let (mut ink, ground) = self.colors(&cell.style, palette, reverse);
+        if !boxes::is_drawn(cell.ch) {
+            let is_dim = cell.style.has(TermAttrs::DIM);
+            ink = self.readable(ink, ground, if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST });
+        }
         let underline_color = match cell.style.underline_color {
             TermColor::Default => ink,
             other => palette.resolve(other, true),
         };
-        let _ = ground;
         Face {
             ink,
             bold: cell.style.has(TermAttrs::BOLD),
@@ -2850,13 +2928,20 @@ impl TerminalWidget {
             if let Some(&code) = codes.get(column)
                 && code != 0
             {
-                Self::apply_output_code(&mut face, code, cell, palette);
+                let (_, ground) = self.colors(&cell.style, palette, reverse);
+                self.apply_output_code(&mut face, code, cell, ground, palette);
             }
             return face;
         }
         let plain =
             matches!(cell.style.fg, TermColor::Default) && !cell.style.has(TermAttrs::INVERSE);
-        face.ink = Self::line_ink(kind, plain, face.ink, palette);
+        let is_dim = matches!(kind, LineKind::Comment | LineKind::OpenString);
+        let (_, ground) = self.colors(&cell.style, palette, reverse);
+        face.ink = self.readable(
+            Self::line_ink(kind, plain, face.ink, palette),
+            ground,
+            if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST },
+        );
         if matches!(kind, LineKind::Path | LineKind::Folder) {
             face.underline = UnderlineKind::Single;
             face.underline_color = if kind == LineKind::Folder {
@@ -2986,6 +3071,7 @@ impl TerminalWidget {
         let layout = font.layout_at_caret(text, self.font_size, &TextOptions::default(), caret);
         // The slanted glyphs take the places of the upright ones, which the ligatures were cut for.
         let font = if italic { font.slanted() } else { font };
+        let at = at + Vec2::new(0.0, self.text_top());
         let draw = |canvas: &mut Canvas, shift: f32| {
             canvas.draw_text(
                 &font,
@@ -3036,7 +3122,8 @@ impl TerminalWidget {
         }
         if face.strike {
             // Through the middle of the lower-case letters, a third of the ascent over the baseline
-            line(canvas, top + self.baseline() * 0.68 - t * 0.5, face.ink);
+            let above = self.text_top();
+            line(canvas, top + above + (self.baseline() - above) * 0.68 - t * 0.5, face.ink);
         }
         if face.overline {
             line(canvas, top, face.ink);
@@ -3147,6 +3234,10 @@ impl TerminalWidget {
                             &face,
                             scale,
                         );
+                        let place = Rect::new(origin_x + col as f32 * cell.x, top, cell.x, cell.y);
+                        if boxes::paint(canvas, c.ch, place, face.ink, scale) {
+                            continue;
+                        }
                         if !c.is_continuation() && (c.ch != ' ' || !c.combining.is_empty()) {
                             // Nothing is in the buffer, what was has just been drawn.
                             buffer.push(c.ch);
@@ -3244,6 +3335,7 @@ impl TerminalWidget {
         let reverse = modes.reverse_video;
         let cell = self.cell_size();
         canvas.fill_rect(bounds, self.pane_background(palette, reverse));
+        self.paint_lit_block(canvas, theme, bounds);
 
         let origin = self.origin(bounds);
         let offset = self.offset();
@@ -3282,6 +3374,7 @@ impl TerminalWidget {
         }
 
         self.paint_graphics(canvas, bounds, origin, cell, offset, scale, true);
+        self.paint_block_lines(canvas, theme, bounds);
         self.paint_marks(canvas, bounds, palette);
 
         // The cursor, gliding to its cell: a block that blinks when the pane has the focus and an
@@ -3319,7 +3412,10 @@ impl TerminalWidget {
                         // The character under a block cursor in the ground's colour, so it reads
                         if let Some(row) = row {
                             let c = row.cell(cursor.x);
-                            if c.ch != ' ' && !c.is_continuation() {
+                            let ground = self.pane_background(palette, reverse);
+                            if boxes::paint(canvas, c.ch, box_, ground, scale) {
+                                // It fills its cell, so it is drawn and not written.
+                            } else if c.ch != ' ' && !c.is_continuation() {
                                 let mut text = self.run_text.take();
                                 text.clear();
                                 text.push(c.ch);
@@ -3328,7 +3424,7 @@ impl TerminalWidget {
                                     canvas,
                                     &text,
                                     box_.min(),
-                                    self.pane_background(palette, reverse),
+                                    ground,
                                     false,
                                     false,
                                     scale,
@@ -3360,8 +3456,8 @@ impl TerminalWidget {
             parts::scroll(canvas, theme, thumb, state);
         }
 
-        self.paint_features(canvas, bounds, palette, reverse, scale);
-        self.paint_popups(canvas, bounds, palette, scale);
+        self.paint_features(canvas, bounds, palette, theme, reverse, scale);
+        self.paint_popups(canvas, bounds, theme, palette, scale);
     }
 }
 
@@ -3398,7 +3494,7 @@ mod tests {
             10.0,
             20.0,
             columns as f32 * cell.x + 2.0 * w.padding,
-            rows as f32 * cell.y + 2.0 * w.padding,
+            rows as f32 * cell.y + w.above() + w.padding,
         )
     }
 
@@ -3640,7 +3736,8 @@ mod tests {
         );
         let dark = TerminalPalette::from_theme(&Theme::dark());
         let light = TerminalPalette::from_theme(&Theme::light());
-        assert_eq!(dark.background, Theme::dark().surface.with_alpha(1.0));
+        // The ground is that of the window, where the text of a file stands too.
+        assert_eq!(dark.background, Theme::dark().window().with_alpha(1.0));
         assert_ne!(dark.ansi[1], light.ansi[1]);
         assert_eq!(dark.ansi[15], Theme::dark().text.with_alpha(1.0));
     }
@@ -3776,9 +3873,10 @@ mod tests {
         let mut w = TerminalWidget::test_grid(80, 24);
         let cell = w.cell_size();
         let size = w.measure(&Font::inter(), Vec2::ZERO);
-        assert_eq!(size, Vec2::new(80.0 * cell.x + 8.0, 24.0 * cell.y + 8.0));
+        // There is twice as much room above the first row as at the other sides.
+        assert_eq!(size, Vec2::new(80.0 * cell.x + 8.0, 24.0 * cell.y + 12.0));
         w.set_preferred_size(10, 3);
-        assert_eq!(w.measure(&Font::inter(), Vec2::ZERO).y, 3.0 * cell.y + 8.0);
+        assert_eq!(w.measure(&Font::inter(), Vec2::ZERO).y, 3.0 * cell.y + 12.0);
         assert!(w.focusable());
     }
 
@@ -3896,7 +3994,7 @@ mod tests {
         let cell = w.cell_size();
         Vec2::new(
             b.x + w.padding + (column as f32 + 0.5) * cell.x,
-            b.y + w.padding + (row as f32 + 0.5) * cell.y,
+            b.y + w.above() + (row as f32 + 0.5) * cell.y,
         )
     }
 

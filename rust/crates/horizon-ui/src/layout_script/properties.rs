@@ -162,6 +162,7 @@ impl LayoutHost<'_, '_, '_> {
                     "placeholder" => field.set_placeholder(to_text(v, k)?),
                     "style" => field.set_style(to_text(v, k)?),
                     "max_length" => field.set_max_length(to_f32(v, k)? as usize),
+                    "secret" => field.set_secret(to_bool(v, k)?),
                     "text_scale" => field.set_text_scale(rel_14),
                     "button" => field.set_button(to_text(v, k)?),
                     "button_side" => {
@@ -354,6 +355,7 @@ impl LayoutHost<'_, '_, '_> {
                 "placeholder" => Value::String(t.placeholder.clone()),
                 "style" => Value::String(t.style().to_owned()),
                 "max_length" => Value::Number(t.max_length() as f64),
+                "secret" => Value::Bool(t.is_secret()),
                 "button" => Value::String(t.button_label().to_owned()),
                 "button_side" => {
                     Value::String(if t.button_on_right() { "right" } else { "left" }.to_owned())

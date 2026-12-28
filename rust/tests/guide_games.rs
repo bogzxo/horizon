@@ -183,7 +183,7 @@ fn walk(x: f32, jump: bool) -> TickInput {
 
 /// The first button of the menu.
 fn play() -> TickInput {
-    TickInput { said: vec![Said { name: "play".into(), value: None }], ..Default::default() }
+    TickInput { said: vec![Said { name: "play".into(), value: None, is_secret: false }], ..Default::default() }
 }
 
 fn purse(game: &Game, field: &str) -> f64 {
