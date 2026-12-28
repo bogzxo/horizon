@@ -259,6 +259,17 @@ impl Environment3D {
         look.sky.intensity = day.sky;
         look.gi.mode = Gi3D::Sky;
         look.gi.intensity = day.indirect;
+        if matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic) && look.fog == EnvironmentFog3D::default() {
+            // The planet atmosphere covers long paths. A shallow layer of
+            // damp air in the valleys also sees shadows from trees and clouds.
+            look.fog = EnvironmentFog3D {
+                density: 0.000012,
+                height: 0.0,
+                falloff: 1.0 / 175.0,
+                anisotropy: 0.58,
+                color: Color { r: 0.87, g: 0.93, b: 1.0, a: 1.0 },
+            };
+        }
         if let Some(light) = sun.and_then(|sun| world.get_mut::<DirectionalLight3D>(sun))
             && *light == DirectionalLight3D::default()
         {
@@ -288,9 +299,24 @@ fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
         Environment3D::streamed_daylight(&mut world);
         let look = world.get::<Environment3D>(id).unwrap();
         assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.85));
+        assert_eq!(look.fog.density, 0.000012);
+        assert_eq!(look.fog.falloff, 1.0 / 175.0);
         assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
         let expected = if quality == Quality3D::Cinematic { 0.7 } else { 0.28 };
         assert_eq!(world.get::<Weather>(id).unwrap().clouds, expected);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn streamed_daylight_keeps_custom_fog_and_the_lower_presets() {
+    let fog = EnvironmentFog3D { density: 0.02, height: 75.0, ..Default::default() };
+    for (quality, fog) in [(Quality3D::Quality, fog), (Quality3D::Balanced, EnvironmentFog3D::default())] {
+        let mut world = crate::scene::World::new();
+        let id = world.spawn("Sky");
+        world.add(id, Environment3D { quality, fog, ..Default::default() });
+        Environment3D::streamed_daylight(&mut world);
+        assert_eq!(world.get::<Environment3D>(id).unwrap().fog, fog);
     }
 }
 

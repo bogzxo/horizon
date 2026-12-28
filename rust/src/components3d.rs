@@ -593,7 +593,14 @@ impl Quality3D {
             Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
             Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, lod_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
+                Settings3D {
+                    threshold_px: 0.5,
+                    triangle_budget: 0,
+                    lod_distance: 0.0,
+                    foliage: 2.5,
+                    landscape_light: crate::render3d::LandscapeLight::Cinematic,
+                    ..Settings3D::high()
+                }
             }
         })
     }
@@ -607,6 +614,7 @@ impl Quality3D {
         self.textures(settings);
         self.foliage(settings);
         self.fog(settings);
+        settings.landscape_light = own.landscape_light;
         settings.render_scale = own.render_scale;
         settings.gi = own.gi;
         settings.glass_layers = own.glass_layers;

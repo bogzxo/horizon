@@ -62,6 +62,7 @@ struct GpuVisibleCluster { instance: u32, cluster: u32 }       // 8 bytes
 const NONE = 0xffffffffu;
 const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; const VIEW_COARSER_LEAVES = 8u; const VIEW_OF_PROBE = 16u;
 const VIEW_CANOPY_LIGHT = 32u;
+const VIEW_STREAMED_AIR = 64u; const VIEW_FINE_AIR = 128u;
 // Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
 // For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
 // leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.

@@ -226,6 +226,10 @@ pub const VIEW_COARSER_LEAVES: u32 = 8;
 pub const VIEW_OF_PROBE: u32 = 16;
 /// The sky reaches the ground and plants through the same stand of trees.
 pub const VIEW_CANOPY_LIGHT: u32 = 32;
+/// Terrain can run below the datum of the atmosphere.
+pub const VIEW_STREAMED_AIR: u32 = 64;
+/// The finer cloud and scattering samples of a cinematic view.
+pub const VIEW_FINE_AIR: u32 = 128;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 
