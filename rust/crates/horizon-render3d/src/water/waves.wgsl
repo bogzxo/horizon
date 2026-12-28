@@ -20,7 +20,8 @@ struct Water {
     lengths: vec2<f32>, strengths: vec2<f32>,      // of the two layers of ripples: metres after which they repeat
     drifts: vec4<f32>,                   // how far each of them has gone, in its own lengths. Of a river see `turns` in river.rs
     table: u32, flags: u32, highest: f32, slope: f32,       // the layer, and what is usual for a slope in it
-    first: u32, cuts: u32, passed: f32, turbulence: f32,    // of a river its cuts in `river_cuts`, the seconds since the last frame, and how wild it is
+    first: u32, cuts: u32, passed: f32, turbulence: f32,
+    blend: f32, inlet: u32, outlet: u32, pad: u32,    // of a river its cuts in `river_cuts`, the seconds since the last frame, and how wild it is
 }
 /// `below` is 1 more than the number of the water that the eye may be in, or 0, and `over` how high its surface at rest is over the eye.
 /// `rings_middle` is the middle of the square with the rings from the camera, and `rings_eye` where the camera is in their texture.
@@ -28,9 +29,9 @@ struct Waters {
     count: u32, below: u32, over: f32, has_rings: u32,
     rings_middle: vec2<f32>, rings_eye: vec2<f32>,
     has_rivers: u32, clock: f32, pad_1: u32, pad_2: u32,
-    all: array<Water, 8>,
+    all: array<Water>,
 }
-@group(0) @binding(27) var<uniform> waters: Waters;
+@group(0) @binding(27) var<storage, read> waters: Waters;
 /// Two layers for each table: how far a point is moved, with the height in y, and then its slope along x and z, the mean square of
 /// both together and how the surface bends. The smaller levels of the second hold how much the slopes differ below a texel.
 @group(0) @binding(28) var wave_tables: texture_2d_array<f32>;
@@ -67,7 +68,7 @@ fn moved_from(w: Water, q: vec2<f32>, level: f32) -> vec3<f32> {
     if w.table == NO_WAVES { return vec3<f32>(0.0); }
     let by = textureSampleLevel(wave_tables, around_and_around, wave_place(w, q), w.table, level).xyz;
     let free = free_at(w, q);
-    return vec3<f32>(by.x * free, by.y, by.z * free);
+    return vec3<f32>(by.x * free, by.y, by.z * free) * w.blend;
 }
 /// The place at rest of a point of the moved surface. The processor cuts the sideways part so that it changes by less than 0.7 m
 /// over a metre, so each round takes away at least a third of what is missing, and most of it in all but the sharpest crests.

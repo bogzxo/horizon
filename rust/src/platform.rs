@@ -3479,6 +3479,8 @@ impl<S: Scene> Host<S> {
             happened.overflow = stats.overflow;
             happened.clusters = stats.clusters_hardware + stats.clusters_software;
             happened.brick_triangles = stats.triangles_of_cubes;
+            let water = stats.water;
+            happened.water = [water.visible, water.omitted, water.wave_layers, water.unsimulated, water.ring_limit];
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
             self.frame_log.note_passes(&stats.gpu_ms);
