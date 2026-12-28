@@ -21,6 +21,9 @@ const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_MEADOW_COVER = 1u;
+const TRIAL_TURF_LAYER = 1u;
+const TRIAL_LAYER_BOUNDS = 1u;
+const TRIAL_TUFT_WINDOWS = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
 
@@ -116,6 +119,7 @@ fn tuft_grain(place: vec2<f32>) -> vec3<f32> {
         let cell = base + vec2<i32>(i32(i & 1u), i32(i >> 1u));
         let r = p - vec2<f32>(cell);
         let circle = max(0.0, 1.0 - 1.5 * dot(r, r));
+        if TRIAL_TUFT_WINDOWS != 0u && circle == 0.0 { continue; }
         let weight = circle * circle;
         let seed = tuft_seed(cell);
         let turn = 6.2831853 * seed.y;
@@ -142,57 +146,69 @@ fn meadow_grain(place: vec2<f32>, pixel: f32, wind: vec2<f32>) -> vec3<f32> {
     return mix(fine, blades, 0.42 * strands) * (1.0 - smoothstep(0.18, 0.54, pixel));
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    let found = find(group, local.xy, GROUND);
-    if !found.there { return; }
-    let material = materials[found.material];
-    let s = surface_of(found.hit);
-    let word = instances[s.instance].tint;
-    let tint = select(unpack4x8unorm(word).rgb, vec3<f32>(1.0), word == 0u);
-    var share = mask_at(material, s, tint);
-    let numbers = material.reserved;
-    // What is painted with a layer that isn't there shows the base.
-    let missing = numbers < vec4<f32>(0.0);
-    share.x += dot(select(vec3<f32>(0.0), share.yzw, missing.yzw), vec3<f32>(1.0));
-    share = select(share, vec4<f32>(0.0), vec4<bool>(false, missing.yzw));
-    share = steep_ground(share, numbers, s.normal.y);
+// Even a white texel in the other patch cannot reach the start of the blend.
+fn below_patch(much: f32, height: f32, first: f32) -> bool {
+    return height >= 0.0 && much + 0.25 * min(height, 1.0) * (1.0 - first) < 0.39999;
+}
 
-    let at = drift_at(s.position + view.camera_pos);
-    let covers = max(length(s.position_dx), length(s.position_dy));
+struct GroundLayers { g: GBuffer, lost: f32, soaked: f32, meadow: f32, stone: f32 }
 
-    // Bit 11 is set only on generated terrain. A part of an ordinary model
-    // can have the same number as an index into its whole.
-    let flags = instances[s.instance].flags;
-    let user = instances[s.instance].user;
-    let streamed = (user & 0xfffffffeu) == 2048u || (user & 0xffff0800u) == 0x53540800u;
-    let terrain = streamed && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
-    let place = s.position.xz + view.camera_pos.xz;
-    if terrain && share.x > TRACE && share.z > TRACE && covers < 1.2 {
-        // Break the outline of paths and exposed banks without moving
-        // anything under water or changing the other two material shares.
-        let fray = hills(aslant(place) * 1.72) - 0.5;
-        let edge = min(share.x, share.z) * (1.0 - smoothstep(0.17, 1.2, covers));
-        let shift = 1.8 * fray * edge;
-        share.x += shift;
-        share.z -= shift;
+// A meadow with only the upward projection needs no layer ranking or
+// indexed arrays. Keep the same shifts, derivatives and height blend.
+fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers: f32, trim: bool) -> GroundLayers {
+    let scale = layer.uv_scale;
+    let dx = s.position_dx.xz * scale;
+    let dy = s.position_dy.xz * scale;
+    let way = moves_of(layer, at);
+    let first = (s.position.xz + way.first.xz + view.camera_pos.xz) * scale;
+    let second = (s.position.xz + way.second.xz + view.camera_pos.xz) * scale;
+    let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
+    var orm = sample_map(DATA_MAP, layer.orm_map, first, dx, dy, plain);
+    var much = 0.0;
+    if way.much > 0.0 && !(TRIAL_LAYER_BOUNDS != 0u && below_patch(way.much, layer.reserved.x, orm.a)) {
+        let other = sample_map(DATA_MAP, layer.orm_map, second, dx, dy, plain);
+        let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - orm.a);
+        much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
+        orm = mix(orm, other, much);
     }
+    let repeat = pixel * min(abs(scale.x), abs(scale.y));
+    let detail = select(1.0, 1.0 - smoothstep(0.052, 0.18, repeat), trim);
+    var g: GBuffer;
+    for (var k = 0u; k < 2u; k++) {
+        let weight = select(1.0 - much, much, k == 1u);
+        if weight <= 0.01 { continue; }
+        let uv = select(first, second, k == 1u);
+        g.color += weight * sample_map(COLOR_MAP, layer.base_color_map, uv, dx, dy, vec4<f32>(1.0)).rgb;
+        var facing = s.normal;
+        if detail > 0.0 && has_map(layer.normal_map) {
+            let t = tilt(sample_map(NORMAL_MAP, layer.normal_map, uv, dx, dy, FLAT), layer.normal_scale);
+            facing = mix(s.normal, normalize(s.normal + vec3<f32>(t.x, 0.0, -t.y)), detail);
+        }
+        g.normal += weight * facing;
+    }
+    let bumps = layer.reserved.y;
+    let rough = layer.roughness * select(orm.g, 1.0, bumps == 2.0);
+    let kept = select(select(1.0, orm.a, bumps == 1.0), orm.g, bumps == 2.0);
+    g.color = layer.base_color.rgb * g.color * max(1.0 + layer.reserved.z * drift(at, covers), vec3<f32>(0.0));
+    g.metallic = layer.metallic * orm.b;
+    g.occlusion = orm.r;
+    g.roughness = widened(rough, kept, layer.normal_scale);
+    return GroundLayers(g, lost_bumps(kept, layer.normal_scale), soaks(layer, rough), 1.0, 0.0);
+}
 
+fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f32>, stand: f32,
+                 terrain: bool, pixel: f32, covers: f32, trace: f32, trim: bool) -> GroundLayers {
+    let numbers = material.reserved;
+    if TRIAL_TURF_LAYER != 0u && terrain && numbers.x >= 0.0 && share.x > trace && all(share.yzw <= vec3<f32>(trace)) {
+        let layer = materials[u32(numbers.x)];
+        let m = mapping_of(layer, s);
+        if m.triplanar && m.weights.y == 1.0 { return turf_layer(layer, s, at, pixel, covers, trim); }
+    }
     var orm: array<vec4<f32>, 4>;
     var moves: array<Moves, 4>;
-    let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
-    // A painted height can still bring a thin layer to the surface
-    // nearby. At a distance its mask dominates the filtered height.
-    // Up to four layers read two ORM samples each. Only the two
-    // winners read colour and normals, on at most three axes per map.
-    let trim = terrain && TRIAL_LAYER_READS != 0u;
-    let far_layer = select(0.0, smoothstep(0.027, 0.24, pixel), trim);
-    let trace = TRACE + 0.026 * far_layer;
-    var stand = vec3<f32>(0.0);
-    let grass = terrain && TRIAL_DISTANT_GRASS != 0u;
-    if grass && share.x > trace {
-        stand = meadow_relief(place, pixel);
-    }
+    // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.
+    let band = mix(mix(0.6, 0.04, saturate(material.metallic)), 0.6, smoothstep(0.02, 0.25, covers));
+    let raised = 0.46 * stand * s.color.a;
     var score = vec4<f32>(-8.0);
     for (var i = 0u; i < 4u; i++) {
         if share[i] <= trace { continue; }
@@ -202,11 +218,20 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             continue;
         }
         let layer = materials[u32(numbers[i])];
+        // A normalized height map cannot lift this layer any higher. A layer
+        // below the blend band of the base also lies below the final winner.
+        if TRIAL_LAYER_BOUNDS != 0u && terrain && i > 0u {
+            let highest = share[i] + 0.5 + 0.5 * abs(layer.reserved.x);
+            if highest + 0.00001 < score.x + raised - band { continue; }
+        }
         let m = mapping_of(layer, s);
         // Until its map has arrived nothing is lost of its bumps.
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         var way = moves_of(layer, at);
         var found_orm = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.first), plain);
+        if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
+            way.much = 0.0;
+        }
         if way.much > 0.0 {
             // Between two patches the higher one wins, as between two layers.
             let other = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.second), plain);
@@ -220,9 +245,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     // The same patches that grow taller blades project above nearby
     // soil and stone. Keep the physical surface in the terrain grid.
-    if grass { score.x += 0.46 * stand.x * s.color.a; }
-    // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.
-    let band = mix(mix(0.6, 0.04, saturate(material.metallic)), 0.6, smoothstep(0.02, 0.25, covers));
+    score.x += raised;
     let top = max(max(score.x, score.y), max(score.z, score.w));
     var part = max(score - (top - band), vec4<f32>(0.0)) * share;
 
@@ -291,9 +314,69 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         soaked += a * soaks(layer, rough);
         g.metallic += a * layer.metallic * orm[part_of].b;
     }
-    g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     let meadow = select(0.0, amount[0], first == 0u) + select(0.0, amount[1], second == 0u);
     let stone = select(0.0, amount[0], first == 3u) + select(0.0, amount[1], second == 3u);
+    g.normal = normal;
+    return GroundLayers(g, lost, soaked, meadow, stone);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let found = find(group, local.xy, GROUND);
+    if !found.there { return; }
+    let material = materials[found.material];
+    let s = surface_of(found.hit);
+    let word = instances[s.instance].tint;
+    let tint = select(unpack4x8unorm(word).rgb, vec3<f32>(1.0), word == 0u);
+    var share = mask_at(material, s, tint);
+    let numbers = material.reserved;
+    // What is painted with a layer that isn't there shows the base.
+    let missing = numbers < vec4<f32>(0.0);
+    share.x += dot(select(vec3<f32>(0.0), share.yzw, missing.yzw), vec3<f32>(1.0));
+    share = select(share, vec4<f32>(0.0), vec4<bool>(false, missing.yzw));
+    share = steep_ground(share, numbers, s.normal.y);
+
+    let at = drift_at(s.position + view.camera_pos);
+    let covers = max(length(s.position_dx), length(s.position_dy));
+
+    // Bit 11 is set only on generated terrain. A part of an ordinary model
+    // can have the same number as an index into its whole.
+    let flags = instances[s.instance].flags;
+    let user = instances[s.instance].user;
+    let streamed = (user & 0xfffffffeu) == 2048u || (user & 0xffff0800u) == 0x53540800u;
+    let terrain = streamed && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+    let place = s.position.xz + view.camera_pos.xz;
+    if terrain && share.x > TRACE && share.z > TRACE && covers < 1.2 {
+        // Break the outline of paths and exposed banks without moving
+        // anything under water or changing the other two material shares.
+        let fray = hills(aslant(place) * 1.72) - 0.5;
+        let edge = min(share.x, share.z) * (1.0 - smoothstep(0.17, 1.2, covers));
+        let shift = 1.8 * fray * edge;
+        share.x += shift;
+        share.z -= shift;
+    }
+
+    let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
+    // A painted height can still bring a thin layer to the surface
+    // nearby. At a distance its mask dominates the filtered height.
+    // Up to four layers read two ORM samples each. Only the two
+    // winners read colour and normals, on at most three axes per map.
+    let trim = terrain && TRIAL_LAYER_READS != 0u;
+    let far_layer = select(0.0, smoothstep(0.027, 0.24, pixel), trim);
+    let trace = TRACE + 0.026 * far_layer;
+    var stand = vec3<f32>(0.0);
+    let grass = terrain && TRIAL_DISTANT_GRASS != 0u;
+    if grass && share.x > trace {
+        stand = meadow_relief(place, pixel);
+    }
+    let layers = ground_layers(material, s, at, share, stand.x, terrain, pixel, covers, trace, trim);
+    var g = layers.g;
+    var normal = g.normal;
+    let lost = layers.lost;
+    let soaked = layers.soaked;
+    let meadow = layers.meadow;
+    let stone = layers.stone;
+    g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     if grass && meadow > 0.01 {
         // The fourth channel of the terrain mask is density. Low grass
         // shows more of the soil, even beyond the last clump mesh.

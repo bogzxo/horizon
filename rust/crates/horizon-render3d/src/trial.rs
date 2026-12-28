@@ -1134,6 +1134,18 @@ pub static WIND_MOTION: Switch = Switch::new(
     1.0,
     "TRIAL_WIND_MOTION",
 );
+pub static TURF_LAYER: Switch = Switch::new(
+    "turf_layer", "Read a single projected grass layer directly where no other layer enters the blend",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_TURF_LAYER",
+);
+pub static LAYER_BOUNDS: Switch = Switch::new(
+    "layer_bounds", "Skip terrain texture reads when even the highest possible texel cannot enter the blend",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_LAYER_BOUNDS",
+);
+pub static TUFT_WINDOWS: Switch = Switch::new(
+    "tuft_windows", "Skip seeds and wave phases of tufts whose windows have zero weight",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_TUFT_WINDOWS",
+);
 pub static MEADOW_COVER: Switch = Switch::new(
     "meadow_cover",
     "Keep grass cover when the filtered terrain map has traces of metal from compression. 0 requires exactly zero metal",
@@ -1226,7 +1238,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 167] = [
+pub static ALL: [&Switch; 170] = [
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
@@ -1236,7 +1248,7 @@ pub static ALL: [&Switch; 167] = [
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
     &WIND_MOTION,
-    &LAYER_READS, &MEADOW_COVER,
+    &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
@@ -1573,7 +1585,7 @@ mod tests {
     #[test]
     fn material_controls_can_be_measured_independently() {
         let usual = with_defaults("", false, true, true).unwrap();
-        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &MEADOW_COVER, &GRASS_PIXELS] {
+        for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &MEADOW_COVER, &GRASS_PIXELS, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             let mut control = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
             assert_eq!(control[index], 0.0);

@@ -1250,14 +1250,20 @@ fn distant_grass_keeps_cover_through_compression_noise() {
     Rig::each(module_path!(), "distant_grass_keeps_cover_through_compression_noise", |mut rig| {
         let orm = map_handle(512, MapKind::Data, 0);
         let metal = map_handle(512, MapKind::Data, 1);
+        let four = map_handle(512, MapKind::Data, 2);
+        let five = map_handle(512, MapKind::Data, 3);
         give(&mut rig, vec![
             (orm, painted(512, |_, _, _| [255, 255, 6, 128])),
             (metal, painted(512, |_, _, _| [255, 255, 128, 128])),
+            (four, painted(512, |_, _, _| [255, 255, 4, 128])),
+            (five, painted(512, |_, _, _| [255, 255, 5, 128])),
         ]);
         let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
         let mut view = flat_view(2.0, [64; 2]);
         view.camera.rotation = down;
         for (tag, map, class, alpha) in [
+            (2048, four, CLASS_GROUND | 8, 1.0),
+            (2048, five, CLASS_GROUND | 8, 1.0),
             (2048, orm, CLASS_GROUND | 8, 1.0),
             (0, orm, CLASS_GROUND, 6.0 / 255.0),
             (2048, metal, CLASS_GROUND, 128.0 / 255.0),
@@ -1293,6 +1299,72 @@ fn distant_grass_keeps_cover_through_compression_noise() {
             let pixel = image.at(32, 32);
             assert_eq!(image.class[pixel], class, "{} tag {tag} map {map}", rig.name);
             assert!((image.color[pixel].w - alpha).abs() < 0.01, "{}", image.color[pixel]);
+        }
+    });
+}
+
+/// The same grass with and without a second layer too low to contribute. A small red share
+/// takes the general blend path. The field, the shifted patches and the wind stay in place.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn turf_layer_matches_the_height_blend() {
+    Rig::each(module_path!(), "turf_layer_matches_the_height_blend", |mut rig| {
+        let orm = map_handle(512, MapKind::Data, 0);
+        let tint = map_handle(512, MapKind::Color, 0);
+        let bump = map_handle(512, MapKind::Normal, 0);
+        give(&mut rig, vec![
+            (orm, painted(512, |_, x, y| [180 + (x % 64) as u8, 210, 0, 100 + (y % 64) as u8])),
+            (tint, painted(512, |_, x, y| [x as u8, y as u8, 90, 255])),
+            (bump, painted(512, |_, x, y| [112 + (x % 32) as u8, 112 + (y % 32) as u8, 255, 255])),
+        ]);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut draw = |red, height| {
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            shape.uvs = vec![Vec2::new(0.0, 4.0); 4];
+            shape.colors = vec![[red, 0, 0, 255]; 4];
+            let mut scene = Scene::new(&[shape]);
+            scene.materials = vec![
+                GpuMaterial {
+                    flags: MATERIAL_VERTEX_MASK,
+                    shader_class: CLASS_GROUND,
+                    metallic: 1.0,
+                    reserved: [1.0, 2.0, -1.0, -1.0],
+                    ..Default::default()
+                },
+                GpuMaterial {
+                    base_color: [1.0; 4],
+                    roughness: 1.0,
+                    normal_scale: 1.0,
+                    uv_scale: [0.5; 2],
+                    orm_map: orm.into(),
+                    normal_map: bump.into(),
+                    base_color_map: tint.into(),
+                    flags: MATERIAL_TRIPLANAR,
+                    reserved: [0.25, 0.0, 0.65, 1.0],
+                    ..Default::default()
+                },
+                GpuMaterial { base_color: [1.0, 0.0, 0.0, 1.0], ..Default::default() },
+            ];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 20.0, down, Vec3::splat(64.0));
+            scene.instances[0].user = 2048;
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(height, [128; 2]);
+            view.camera.rotation = down;
+            shade(&mut rig, &mut loaded, &view)
+        };
+        for height in [4.0, 64.0] {
+            let single = draw(0, height);
+            let blended = draw(8, height);
+            assert_eq!(single.covered(), 128 * 128);
+            assert_eq!(single.class, blended.class);
+            for i in 0..single.color.len() {
+                assert!((single.color[i] - blended.color[i]).abs().max_element() < 0.01);
+                assert!((single.normal[i] - blended.normal[i]).length() < 0.001);
+                assert!((single.params[i] - blended.params[i]).abs().max_element() < 0.005);
+            }
         }
     });
 }
