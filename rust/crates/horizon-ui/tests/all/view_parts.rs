@@ -320,6 +320,38 @@ impl ViewModel for Planner {
     }
 }
 
+/// The last line of a card was cut by its lower edge.
+#[test]
+fn a_card_over_the_rest_ends_below_a_whole_line() {
+    struct Look(usize, Asks);
+    impl ViewModel for Look {
+        type Pick = ();
+        fn build(&self, parts: &mut Parts) {
+            parts.stands_over_the_rest();
+            parts.head("head", "Main.hor", Vec::new());
+            let line = |at: usize| ListLine { name: at.to_string(), ..ListLine::default() };
+            parts.list(LINES, Rows::new(Rc::new((0..self.0).map(line).collect::<Vec<_>>())));
+        }
+        fn heard(&mut self, _part: &'static str, _said: Said, _ctx: &mut EventCtx) {}
+        fn asks(&mut self) -> &mut Asks {
+            &mut self.1
+        }
+    }
+    let place = |lines: usize, high: f32| {
+        let view = View::of(Look(lines, Asks::default()));
+        let bounds = Rect::new(0.0, 0.0, 360.0, high);
+        (view.place_of(bounds, Spot::List(LINES)).unwrap(), view.height_with(360.0, 1) - view.height_with(360.0, 0))
+    };
+    for high in [300.0, 311.0, 320.0] {
+        let (list, line) = place(90, high);
+        let lines = list.height / line;
+        assert!((lines - lines.round()).abs() < 0.001, "{lines} lines in {high}");
+        assert!((8.0..8.0 + line).contains(&(high - list.bottom())), "{list:?} in {high}");
+        // A few lines have all of the room.
+        assert_eq!(place(3, high).0.bottom(), high);
+    }
+}
+
 /// A long button left a few letters of the field beside it.
 #[test]
 fn the_lines_of_a_text_stand_closer_than_those_of_a_list() {
