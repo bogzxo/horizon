@@ -29,6 +29,8 @@ fn fog_below(height: f32) -> f32 {
 }
 /// The share of light that is lost between two camera-relative points.
 fn fog_between(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    // Glass also samples the volume when the comparison skips the fog pass.
+    if (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_STREAMED_AIR)) == VIEW_LANDSCAPE_SKY { return 0.0; }
     let rise = b.y - a.y;
     let low = view.camera_pos.y + a.y;
     var mean = exp(-max(environment.fog_falloff, 0.0) * max(low + rise * 0.5 - environment.fog_height, 0.0));
