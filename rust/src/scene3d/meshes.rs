@@ -585,8 +585,9 @@ impl MeshTable {
     }
 
     /// How much work the meshes of the scene are that aren't there yet, and all of them.
-    pub fn work(&mut self) -> [f32; 2] {
-        let Some(library) = &self.library else { return [0.0; 2] };
+    pub fn work(&mut self) -> ([f32; 2], bool) {
+        let Some(library) = &self.library else { return ([0.0; 2], false) };
+        let mut building = false;
         let library = library.lock();
         // Whoever draws a model in parts asks for each of them, and all come from the same file.
         let mut parts: HashMap<String, f32> = HashMap::new();
@@ -602,10 +603,13 @@ impl MeshTable {
             let effort = entry.effort.unwrap_or(1.0) / shared;
             all += effort;
             if entry.is_awaited() {
-                left += effort * (1.0 - entry.ticket.map_or(0.0, |ticket| library.progress(ticket)));
+                let progress = entry.ticket.map_or(0.0, |ticket| library.progress(ticket));
+                // A record served straight from the cache never reports an import.
+                building |= matches!(&entry.key, Key::File(..)) && progress > 0.0;
+                left += effort * (1.0 - progress);
             }
         }
-        [left, all]
+        ([left, all], building)
     }
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.

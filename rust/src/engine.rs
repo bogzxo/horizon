@@ -2837,7 +2837,7 @@ impl GameEngine {
             return [false; 2];
         };
         let scene = &mut self.scenes.layers[i].scene3d;
-        let work = scene.work_to_load();
+        let (work, building) = scene.preparing_models();
         let (drawn, mut left, whole, light) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole(), scene.lit());
         let ((models, textures), compiled) = (left, crate::graphics::pipeline_store::compiled());
         let title = &self.config.window.title;
@@ -2850,7 +2850,7 @@ impl GameEngine {
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
         let progress = start.progress.get_or_insert_with(|| Box::new(crate::loading::progress::Progress::new(title, compiled)));
-        progress.next(crate::loading::progress::Seen { models, work, cooks, shapes, textures, compiled, drawn, pages: pages_of, light }, elapsed);
+        progress.next(crate::loading::progress::Seen { models, work, cooks, building, shapes, textures, compiled, drawn, pages: pages_of, light }, elapsed);
         if !waits && drawn && whole && start.begun.is_none() && !self.scenes.paused && !self.stands_still {
             start.begins();
             scene.looks_again();
@@ -2868,8 +2868,8 @@ impl GameEngine {
                 crate::core::log_info!("[Startup] 3D scene fully loaded after {held:.1} s.{begun}");
             } else {
                 crate::core::log_warning!(
-                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes} meshes, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}.{begun}",
-                    if drawn { "has drawn a frame" } else { "hasn't drawn a frame" },
+                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes} meshes, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}. Waiting for {}.{begun}",
+                    if drawn { "has drawn a frame" } else { "hasn't drawn a frame" }, scene.waiting_for(),
                 );
             }
             let is_whole = drawn && whole;
