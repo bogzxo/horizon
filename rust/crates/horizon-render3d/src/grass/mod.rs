@@ -1238,6 +1238,7 @@ impl Grass {
         patches.resize_with(fields.len(), || None);
         let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
         let far_ground = crate::trial::FAR_GROUND.get();
+        let distant = crate::trial::DISTANT_GRASS.on();
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
@@ -1248,7 +1249,13 @@ impl Grass {
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
             let tints = field.ground_reach(far_ground);
             let away = field.away(eye) - 8.0 * field.blade_height;
-            let end = if field.has_diagonals() { meadow.ends[2] } else { tints * reach };
+            let end = if !field.has_diagonals() {
+                tints * reach
+            } else if distant {
+                meadow.ends[2]
+            } else {
+                reach
+            };
             if amount <= 0.0 {
                 patches[at] = None;
             } else if away < end {
@@ -1465,6 +1472,9 @@ impl Grass {
                 pass.set_pipeline(pipeline);
                 pass.draw_indexed_indirect(&patch.draws, detail * DRAW_SIZE);
             }
+        }
+        if !distant {
+            return;
         }
         pass.set_pipeline(&brushes.tufts);
         for (_, groups, field) in drawn.iter().filter(|(.., field)| field.has_diagonals()) {

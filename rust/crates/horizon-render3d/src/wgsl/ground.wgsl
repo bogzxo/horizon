@@ -18,6 +18,7 @@ const GROUND = 6u;
 const MATERIAL_VERTEX_MASK = 8u;
 /// A layer with less of the mask than this isn't there.
 const TRACE = 0.004;
+const TRIAL_DISTANT_GRASS = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
 
@@ -179,7 +180,8 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     var moves: array<Moves, 4>;
     let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
     var stand = vec3<f32>(0.0);
-    if terrain && share.x > TRACE {
+    let grass = terrain && TRIAL_DISTANT_GRASS != 0u;
+    if grass && share.x > TRACE {
         stand = meadow_relief(place, pixel);
     }
     var score = vec4<f32>(-8.0);
@@ -209,7 +211,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     // The same patches that grow taller blades project above nearby
     // soil and stone. Keep the physical surface in the terrain grid.
-    if terrain { score.x += 0.46 * stand.x * s.color.a; }
+    if grass { score.x += 0.46 * stand.x * s.color.a; }
     // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.
     let band = mix(mix(0.6, 0.04, saturate(material.metallic)), 0.6, smoothstep(0.02, 0.25, covers));
     let top = max(max(score.x, score.y), max(score.z, score.w));
@@ -264,7 +266,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     let meadow = select(0.0, amount[0], first == 0u) + select(0.0, amount[1], second == 0u);
     let stone = select(0.0, amount[0], first == 3u) + select(0.0, amount[1], second == 3u);
-    if terrain && meadow > 0.01 {
+    if grass && meadow > 0.01 {
         // The fourth channel of the terrain mask is density. Low grass
         // shows more of the soil, even beyond the last clump mesh.
         let density = clamp(s.color.a, 0.0, 1.0);
