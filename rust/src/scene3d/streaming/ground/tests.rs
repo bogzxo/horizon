@@ -36,6 +36,10 @@ fn collision_and_ground_queries_follow_the_published_cell() {
     scene.fixed_update(1.0 / 60.0);
     let (y, _) = world.surface(p, Detail::Trees);
     assert_eq!(active.surface(p), tile.part.surface_at(p));
+    for edge in [Vec2::new(0.0, 12.0), Vec2::new(-47.0, CELL), Vec2::new(0.0, CELL)] {
+        assert_eq!(active.surface(edge), tile.part.surface_at(edge));
+    }
+    assert!(active.surface(Vec2::new(0.01, 12.0)).is_none());
     let from = Vec3::new(p.x, y + 12.0, p.y);
     let physics = scene.resources.get::<Physics3D>().unwrap();
     let hit = physics.raycast(from, Vec3::NEG_Y, 24.0, Filter::default()).unwrap();
