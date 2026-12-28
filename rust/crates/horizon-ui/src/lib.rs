@@ -106,6 +106,8 @@ pub mod overlay;
 #[cfg(feature = "tool-controls")]
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
+pub mod start_page;
+#[cfg(feature = "tool-controls")]
 pub mod view;
 #[cfg(feature = "tool-controls")]
 pub mod view_axes;

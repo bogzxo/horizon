@@ -781,7 +781,7 @@ impl Widget for ShortcutsPage {
         if !ctx.hovered {
             self.pointer = None;
         }
-        ctx.forward(places.field, |child| self.field.tick(child, dt));
+        ctx.forward_to(places.field, self.taking.is_none(), |child| self.field.tick(child, dt));
         let most = self.most(places.list);
         let was = self.scroll;
         self.scroll = was.clamp(0.0, most);

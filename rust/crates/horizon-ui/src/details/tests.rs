@@ -176,10 +176,6 @@ fn few_names_stand_beside_each_other_and_many_are_in_a_list() {
 
 #[test]
 fn a_color_is_picked_in_a_card_beside_its_row() {
-    let ink = |code: &str| {
-        let color = crate::dialogs::color_from_hex(code).expect("a color");
-        DetailsEvent::Colored("ink".to_owned(), color)
-    };
     let mut rig = Rig::new(USUAL);
     let field = rig.details.access_node(USUAL).unwrap();
     assert_eq!(field.find(Role::ComboBox, "Ink").unwrap().value, "#5AA9E6");
@@ -192,7 +188,8 @@ fn a_color_is_picked_in_a_card_beside_its_row() {
     assert!(rig.details.accepts_text());
     rig.send(InputEvent::Text("#102030".to_owned()), Modifiers::default(), Vec2::ZERO);
     let events = rig.details.take_events();
-    assert_eq!(events.last(), Some(&ink("#102030")), "{events:?}");
+    let Some(DetailsEvent::Colored(name, color)) = events.last() else { panic!("{events:?}") };
+    assert_eq!((name.as_str(), crate::dialogs::color_to_hex(*color).as_str()), ("ink", "#102030"));
     rig.key(Key::Enter, Modifiers::default());
     assert_eq!(rig.details.take_events(), [DetailsEvent::Picked("ink".to_owned())]);
     assert!(!rig.details.has_menu());
@@ -202,7 +199,9 @@ fn a_color_is_picked_in_a_card_beside_its_row() {
     rig.key(Key::Right, Modifiers::default());
     assert!(matches!(&rig.details.take_events()[..], [DetailsEvent::Colored(..)]));
     rig.key(Key::Escape, Modifiers::default());
-    assert_eq!(rig.details.take_events(), [ink("#5AA9E6"), DetailsEvent::Picked("ink".to_owned())]);
+    let events = rig.details.take_events();
+    let [DetailsEvent::Colored(name, color), DetailsEvent::Picked(_)] = &events[..] else { panic!("{events:?}") };
+    assert_eq!((name.as_str(), crate::dialogs::color_to_hex(*color).as_str()), ("ink", "#5AA9E6"));
 }
 
 #[test]

@@ -523,6 +523,15 @@ impl EventCtx {
         (result, consumed)
     }
 
+    /// The same for a part of a control that is several in one. It has the keyboard only while the whole has it and it is the one
+    /// that was reached.
+    pub fn forward_to<R>(&mut self, bounds: Rect, is_reached: bool, f: impl FnOnce(&mut EventCtx) -> R) -> (R, bool) {
+        self.forward(bounds, |child| {
+            child.focused &= is_reached;
+            f(child)
+        })
+    }
+
     /// What a hosted child asked for so far, taken out of its context before [`absorb`](EventCtx::absorb), for a widget that
     /// answers to some of it itself. What should go out of this widget is said again with [`emit`](EventCtx::emit).
     pub fn take_actions(&mut self) -> Vec<Action> {

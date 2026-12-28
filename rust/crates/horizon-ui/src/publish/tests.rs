@@ -183,8 +183,10 @@ fn what_came_out_can_be_opened_at_once() {
 /// A click at a place that the form only gets with its first frame would go beside it.
 #[test]
 fn nothing_has_a_place_before_the_form_was_there_for_a_frame() {
+    let mut form = PublishForm::new();
+    form.set_places(vec![place("browser", "Browser", false)]);
+    assert_eq!(form.place_of("browser"), None);
     let mut rig = Rig::new();
-    assert_eq!(rig.form.place_of("browser"), None);
     rig.click(Part::Place(0));
     assert!(rig.form.place_of("browser").is_some_and(|at| rig.bounds.contains(at)));
 }
@@ -246,4 +248,16 @@ fn it_says_what_it_is_to_somebody_who_does_not_see_it() {
     assert_eq!(of(Role::ComboBox)[0].value, "Machine Code");
     assert!(of(Role::Button).iter().all(|node| !node.name.is_empty()));
     assert_eq!(of(Role::Group)[0].children.len(), 3);
+}
+
+#[test]
+fn the_folder_is_only_lit_while_it_has_the_keyboard() {
+    let mut rig = Rig::new();
+    let is_lit = |rig: &mut Rig| {
+        (0..60).for_each(|_| rig.tick());
+        rig.form.folder.ring() > 0.5
+    };
+    assert!(!is_lit(&mut rig), "the place has it");
+    rig.click(Part::Folder);
+    assert!(is_lit(&mut rig));
 }

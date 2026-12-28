@@ -5,7 +5,7 @@ use std::rc::Rc;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
-use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
+use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Breadcrumbs;
 use horizon_ui::lists::{LineGraph, LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
@@ -157,6 +157,24 @@ fn a_line_is_chosen_with_the_pointer_or_the_keys() {
         shown.press(Vec2::new(40.0, 195.0)).is_empty(),
         "there is no line"
     );
+}
+
+#[test]
+fn a_heading_among_the_lines_is_never_the_chosen_one() {
+    let mut list = LineList::new("Nothing here");
+    let mut all = lines(5);
+    for heading in [0, 2] {
+        all[heading].is_label = true;
+    }
+    list.set_lines(all);
+    let high = list.whole() / 5.0;
+    let mut shown = Shown::new(list, 300.0, 200.0);
+    assert!(shown.press(Vec2::new(40.0, high * 0.5)).is_empty());
+    shown.ui.set_focus(Some(shown.id));
+    for (key, chosen) in [(Key::Down, 1), (Key::Down, 3), (Key::Up, 1), (Key::Up, 1), (Key::End, 4), (Key::Home, 1)] {
+        shown.key(key);
+        assert_eq!(shown.key(Key::Enter), [Action::Selected(chosen)], "after {key:?}");
+    }
 }
 
 #[test]

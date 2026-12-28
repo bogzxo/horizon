@@ -97,6 +97,8 @@ pub struct UiSetting {
     pub shown_times: f32,
     /// The value `depends_on` has to have for the row to do anything, for one that isn't a switch.
     pub depends_value: String,
+    /// It isn't shown at all while `depends_on` says that it does nothing. A search still finds it.
+    pub goes_away: bool,
     /// It is only right on this computer or only for whoever uses it, so [`SettingsPage::values_to_take_along`] leaves it out.
     ///
     /// [`SettingsPage::values_to_take_along`]: super::page::SettingsPage::values_to_take_along
@@ -158,6 +160,11 @@ impl UiSetting {
     pub fn depends_on_value(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.depends_value = value.into();
         self.depends_on(key)
+    }
+    /// The row is only there while the choice `key` is `value`, for one that means nothing to anybody else. A search still finds it.
+    pub fn only_with(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.goes_away = true;
+        self.depends_on_value(key, value)
     }
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
@@ -679,7 +686,7 @@ impl Default for SettingsTexts {
             clear_tooltip: s("Clear the search"),
             close_tooltip: s("Close the settings"),
             nothing_found: s("No settings match \"{query}\""),
-            clear_search: s("Clear search (Esc)"),
+            clear_search: s("Clear the Search"),
             found_one: s("{count} setting found"),
             found_many: s("{count} settings found"),
             reset_setting: s("Reset setting"),

@@ -1,8 +1,10 @@
 //! Questions as they are asked: something isn't saved, something can't be undone, a command that runs, more text than there is
-//! room for, and buttons that don't fit beside each other. The first one is answered with the keyboard, the second with Escape.
+//! room for, buttons that don't fit beside each other, and one that names who asks. The first one is answered with the keyboard,
+//! the second with Escape.
 use horizon::prelude::*;
 use horizon_ui::compositor::{ModuleId, UiCompositor};
 use horizon_ui::dialogs::{Dialog, DialogChoice, DialogOutcome};
+use horizon_ui::look::Icon;
 use horizon_ui::prelude::*;
 
 use crate::GalleryScene;
@@ -78,6 +80,8 @@ fn questions() -> Vec<(Dialog, Rect)> {
     )
     .with_card_width(280.0);
     let known = Dialog::info("Hex is up to date", "5.0 is the newest there is.");
+    let asked_for = Dialog::new("Which format?", "The file has 1,204 lines.", vec![DialogChoice::new("CSV"), DialogChoice::new("Cancel")])
+        .asked_by(Icon::EXTENSIONS, "Tidy Tables", "an extension");
     vec![
         (save, Rect::new(20.0, 90.0, 500.0, 240.0)),
         (delete, Rect::new(550.0, 90.0, 500.0, 240.0)),
@@ -85,6 +89,7 @@ fn questions() -> Vec<(Dialog, Rect)> {
         (long, Rect::new(20.0, 400.0, 500.0, 320.0)),
         (narrow, Rect::new(620.0, 400.0, 320.0, 340.0)),
         (known, Rect::new(1080.0, 400.0, 500.0, 200.0)),
+        (asked_for, Rect::new(1080.0, 610.0, 500.0, 220.0)),
     ]
 }
 

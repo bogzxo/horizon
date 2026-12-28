@@ -67,7 +67,7 @@ impl ViewModel for Tools {
         }
         if let Some(side) = self.open {
             parts.over("open", side, 200.0);
-            parts.head("names", "Names", vec![Tool::new("again", "Again")]);
+            parts.head("opened", "Names", vec![Tool::new("again", "Again")]);
         }
         parts.status("foot", "One comma is missing", Tone::Danger, vec![Tool::new("go", "Go There")]);
     }
@@ -197,10 +197,10 @@ fn a_list_opens_over_the_rest_which_keeps_its_place() {
     for (side, x) in [(Side::Left, 0.0), (Side::Right, 400.0)] {
         let mut shown = narrow(side);
         assert_eq!(shown.place(Spot::Own("ground")).width, 600.0);
-        let button = shown.button("names", 0);
+        let button = shown.button("opened", 0);
         assert!(button.x > x && button.right() < x + 200.0, "{side:?}");
         let said = shown.press(button.center(), MouseButton::Left);
-        assert_eq!(said, [("names", Said::Pressed("again".into()))], "the canvas below has nothing of it");
+        assert_eq!(said, [("opened", Said::Pressed("again".into()))], "the canvas below has nothing of it");
     }
 }
 
