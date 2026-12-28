@@ -350,9 +350,12 @@ impl PublishForm {
         std::mem::take(&mut self.events)
     }
 
-    /// The middle of the row or button with this id, as long as it can be seen.
+    /// The middle of the row or button with this id, as long as it can be seen. None before the first frame that has the form.
     #[must_use]
     pub fn place_of(&self, id: &str) -> Option<Vec2> {
+        if self.bounds.is_empty() {
+            return None;
+        }
         let is_it = |part: &Part| match part {
             Part::Place(at) => self.places[*at].id == id,
             Part::Check(at) => self.checks[*at].id == id,

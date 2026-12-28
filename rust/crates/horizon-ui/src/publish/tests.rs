@@ -180,6 +180,15 @@ fn what_came_out_can_be_opened_at_once() {
     assert_eq!(*rig.form.run(), PublishRun::Ready);
 }
 
+/// A click at a place that the form only gets with its first frame would go beside it.
+#[test]
+fn nothing_has_a_place_before_the_form_was_there_for_a_frame() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.form.place_of("browser"), None);
+    rig.click(Part::Place(0));
+    assert!(rig.form.place_of("browser").is_some_and(|at| rig.bounds.contains(at)));
+}
+
 #[test]
 fn a_failure_says_what_the_tools_said_last() {
     let mut rig = Rig::new();
