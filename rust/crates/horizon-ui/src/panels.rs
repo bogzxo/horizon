@@ -5735,9 +5735,10 @@ mod navigation_scroll {
 mod bar_under_the_pointer {
     use super::*;
     use crate::at_rest::leave_alone;
-    use crate::{Label, Style};
+    use crate::controls::Label;
     use horizon_graphics::Canvas;
     use horizon_input::InputState;
+    use horizon_layout::Style;
 
     const VIEW: Rect = Rect::new(0., 0., 400., 300.);
     const AWAY: Vec2 = Vec2::new(390., 290.);
