@@ -2005,11 +2005,14 @@ impl GameplayHost {
                 water.and_then(|()| self.tell_breaks(world, 0, 0))
             }
             4 => self.deliver_figures(world),
-            5 => self.deliver_tasks(world),
+            5 => {
+                let tasks = self.deliver_tasks(world);
+                self.or_later(tasks, || Todo::Outside).and_then(|()| self.deliver_outside(world, true)).map(drop)
+            }
             6 => {
                 let ready = self.resume_ready(world);
                 // A stop among the timers still leaves the started calls to do.
-                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
+                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started(world))
             }
             7 => self.run_enable_changes(world, 0),
             8 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
@@ -4303,14 +4306,38 @@ impl GameplayHost {
 
     /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
     /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
-    /// which its time ends was in time.
-    fn deliver_started(&mut self) -> Result<(), Halt> {
-        while self.vm.deliver_started() {
+    /// which its time ends was in time. Who asks the network for more meanwhile gets what is there already.
+    fn deliver_started(&mut self, world: &World) -> Result<(), Halt> {
+        loop {
+            let came = self.deliver_outside(world, false);
+            let came = self.or_later(came, || Todo::Started)?;
+            if !self.vm.deliver_started() && !came {
+                return Ok(());
+            }
             let ran = self.resume_tasks();
             self.or_later(ran, || Todo::Started)?;
             self.forget_ended();
         }
-        Ok(())
+    }
+
+    /// Goes on with the scripts for which something came over the network, and gives whether there was one. With `begins` at the
+    /// start of a tick. What comes later waits for the next one, so nothing changes in the middle of a tick, and a tick that is
+    /// played again hears the same.
+    fn deliver_outside(&mut self, world: &World, mut begins: bool) -> Result<bool, Halt> {
+        let mut any = false;
+        while let Some(came) = self.vm.next_from_outside(std::mem::take(&mut begins)) {
+            any = true;
+            let handle = came.0;
+            let position = self.state.suspended.iter().position(|(waiting, _)| *waiting == handle);
+            let owner = position.map(|position| self.state.suspended.remove(position).1);
+            if owner.is_some_and(|owner| self.owner_index(world, owner).is_none()) {
+                let _ = self.vm.cancel_suspension(handle);
+                continue;
+            }
+            // What is left is asked for once more where a tick looks after its started calls.
+            self.resume_one(owner, handle, |vm| vm.give(came))?;
+        }
+        Ok(any)
     }
 
     /// Takes out what waits for nothing more, as it lost in a `race` or was late.
