@@ -13,10 +13,12 @@ use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Widget};
 
 mod breadcrumbs;
 mod button;
+mod rail;
 mod toolbar;
 
 pub use breadcrumbs::{Breadcrumbs, Crumb, crumbs, paint_crumbs};
 pub use button::{Button, Shape};
+pub use rail::{Rail, RailEntry};
 pub use toolbar::{Tool, ToolShape, Toolbar};
 
 fn clamp01(v: f32) -> f32 {
