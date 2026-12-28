@@ -1491,6 +1491,8 @@ impl Ui {
         for (id, is_over) in [(left, false), (area, true)] {
             if id.and_then(|id| self.node_mut(id)).is_some_and(|node| node.widget.scroll_area_hovered(is_over)) {
                 self.invalidate();
+                // The widgets had their tick before the pointer moved, so the bar comes or goes in the frame after this one.
+                self.redraw_after = Some(0.0);
             }
         }
     }

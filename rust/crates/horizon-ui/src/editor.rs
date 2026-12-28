@@ -2104,7 +2104,7 @@ impl CodeEditor {
     fn read_fold_lines(&self, cache: &mut EditorCache, most: usize) -> bool {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
-        let fresh = fresh.0.map(|lines| lines.start.min(count)..lines.end.min(count));
+        let mut fresh = fresh.0.map(|lines| lines.start.min(count)..lines.end.min(count));
         let known = cache.fold_lines.len();
         let kept = cache.folds_language == Some((self.language, self.folds_by));
         let edit = if cache.folds_version == self.doc.version() {
@@ -2139,11 +2139,15 @@ impl CodeEditor {
                 cache.fold_lines.resize(count, FoldLine::default());
                 cache.folds_read = 0;
                 changed = true;
+                // All of them are read again from the top, a part in each frame.
+                fresh = Default::default();
                 0..0
             }
         };
         let unread = cache.folds_read..cache.folds_read.saturating_add(most).min(count);
         cache.folds_read = unread.end;
+        // The folds are those of the lines that count as read, also when what is in the next ones was known before.
+        changed |= !unread.is_empty();
         let syntax = self.syntax();
         for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
             let read = FoldLine::read(self.doc.line_at(line), syntax.line(line), self.folds_by);
@@ -6183,6 +6187,8 @@ mod tests {
         for (what, step, peek) in steps {
             step(&mut ed);
             ed.ensure_highlight();
+            // The second quote changes every line below. Those that nobody sees follow a part at a time.
+            ed.ensure_highlight_through(90);
             let mut fresh = CodeEditor::new("");
             fresh.set_text(ed.doc.text());
             fresh.ensure_highlight_through(90);

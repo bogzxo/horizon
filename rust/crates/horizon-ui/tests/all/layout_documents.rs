@@ -111,13 +111,13 @@ fn a_layout_shows_the_values_of_the_game() {
     view.update(&mut ui, document(HUD).evaluate(&game).unwrap()).unwrap();
     assert_eq!((view.get("coins"), says(&ui, coins).as_str()), (Some(coins), "COINS 13"));
 
-    // Another part is there now, so the widgets are new ones.
+    // Another part is there now. The others keep their widgets, so whoever types in one goes on typing.
     game.stats.borrow_mut().insert("hp", Reading::Int(2));
     let tree = document(HUD).evaluate(&game).unwrap();
     assert_eq!(left(&tree), [true, false]);
     view.update(&mut ui, tree).unwrap();
     screen(&mut ui);
-    assert!(!ui.is_alive(coins) && view.get("fine").is_none());
+    assert!(ui.is_alive(coins) && view.get("coins") == Some(coins) && view.get("fine").is_none());
     assert_eq!(says(&ui, view.get("low").unwrap()), "Careful!");
 }
 
@@ -198,7 +198,7 @@ fn mistakes_are_named_with_their_place() {
     for (part, says) in [
         ("labl a { }", "2:1: Unknown layout element 'labl'. Did you mean 'label'?"),
         ("label a { txt: \"a\" }", "2:11: 'label' has no property 'txt'. Did you mean 'text'?"),
-        ("label a { anchor: \"top\" }", "2:19: Remove the quotes around top"),
+        ("label a { anchor: \"top\" }", "2:19: Write top without quotes"),
         ("label a { anchor: topp }", "Did you mean 'top'?"),
         ("label a { text: hello }", "2:17: Expected text in quotes: \"hello\""),
         ("label a { color: (1, 1, 1) }", "2:18: 'color' must be a color, 0xRRGGBB, or 0xRRGGBBAA with opacity"),

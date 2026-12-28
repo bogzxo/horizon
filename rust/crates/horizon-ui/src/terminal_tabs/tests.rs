@@ -212,7 +212,7 @@ fn a_tab_says_how_its_last_command_stands() {
     );
     now.set(100.0 + 14.0 * 60.0);
     tick(&mut terminal);
-    assert_eq!(standing(&terminal), (Tone::Info, "runs 14 min".to_owned()));
+    assert_eq!(standing(&terminal), (Tone::Info, "running for 14 min".to_owned()));
     assert_eq!(terminal.status().running_tabs, 1);
     prints(&mut terminal, &format!("\u{1b}]133;D;101\u{7}{PROMPT}"));
     tick(&mut terminal);

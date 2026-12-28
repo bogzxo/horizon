@@ -205,7 +205,7 @@ mod tests {
         let bounds = Rect::new(0.0, 0.0, 400.0, 200.0);
         let node = list.access_node(bounds).expect("a list");
         let said = node.children[0].description.as_str();
-        assert_eq!(said, "Kind SpawnPoint, Tags night");
+        assert_eq!(said, "Type SpawnPoint, Tags night");
         let place = list.place(bounds, 0);
         let kind = list.cells(place).next().expect("a column");
         assert_eq!(list.tooltip_at(bounds, kind.center()).as_deref(), Some("A place to start"));

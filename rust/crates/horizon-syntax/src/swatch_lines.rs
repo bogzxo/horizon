@@ -197,7 +197,8 @@ mod tests {
                     most = most.max(read.found().len());
                 }
             }
-            assert!(most > 20, "{notation:?} {most}");
+            // Many of the pieces open a comment, in HIDL one inside another, so only a few of the 300 lines show a color.
+            assert!(most > 10, "{notation:?} {most}");
         }
     }
 

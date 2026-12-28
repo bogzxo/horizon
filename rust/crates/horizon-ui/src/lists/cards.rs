@@ -1340,7 +1340,7 @@ mod tests {
             }
         }
         // A card that is too narrow for its words has none, and its button stays on it.
-        let narrow = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let narrow = Rect::new(0.0, 0.0, 200.0, 120.0);
         assert!(poster.words(&font, narrow)[0].width < 40.0);
         assert!(poster.button(&font, narrow).x > 0.0);
     }

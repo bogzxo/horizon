@@ -162,7 +162,7 @@ fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
     let states: Vec<_> = widget.blocks().iter().map(|block| widget.state_of(block)).collect();
     assert_eq!(states, [CommandState::Passed, CommandState::Failed(101), CommandState::Runs]);
     let said = words_at_the_right(&widget, bounds);
-    assert_eq!(said, ["10:31, 1.9 s", "10:31, 1.9 s, exit code 101", "runs 14 min"]);
+    assert_eq!(said, ["10:31, 1.9 s", "10:31, 1.9 s, exit code 101", "running for 14 min"]);
     // Less room leaves the time of day out first, then how long it took, and in the end nothing is said over the command.
     let mut seen = Vec::new();
     for width in (100..900).rev().step_by(20) {

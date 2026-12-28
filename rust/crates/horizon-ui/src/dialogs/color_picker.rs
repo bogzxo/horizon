@@ -1008,6 +1008,6 @@ mod tests {
         assert!(picker.nameless().is_empty(), "{:?}", picker.nameless());
         assert_eq!(picker.value, "#D97F35");
         assert_eq!(picker.find(Role::Slider, "Hue").map(|node| node.value.as_str()), Some("27\u{b0}"));
-        assert_eq!(picker.find(Role::Button, "As It Was Before").map(|node| node.keys.as_str()), Some("Esc"));
+        assert_eq!(picker.find(Role::Button, "Restore Previous Color").map(|node| node.keys.as_str()), Some("Esc"));
     }
 }

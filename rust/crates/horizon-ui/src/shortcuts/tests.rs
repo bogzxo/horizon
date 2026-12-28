@@ -155,7 +155,7 @@ fn keys_that_are_pressed_show_all_that_is_on_them() {
     shown.keys("Ctrl+Enter");
     assert_eq!(shown.names(), ["Insert Line Below", "Open Beside"]);
     let (says, tone, _) = shown.page.plate_says().expect("two commands have the same keys");
-    assert!(says.starts_with("2 commands have") && tone == Tone::Info, "{says}");
+    assert!(says.starts_with("2 commands use Ctrl+Enter") && tone == Tone::Info, "{says}");
     // The first keys of two show what goes on with others, and those two go together.
     shown.keys("Ctrl+K");
     assert_eq!(shown.names(), ["Shortcuts"]);

@@ -407,7 +407,7 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
     assert_eq!(
         shown.heads(),
         [
-            "Both sides modified weather.change in line 3",
+            "Both sides changed weather.change in line 3",
             "1 resolved automatically  \u{b7}  1 unresolved"
         ]
     );
@@ -418,7 +418,7 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
     let text = all.find(Role::MultilineTextInput, "Result");
     let standing = &text.expect("the result").description;
     assert_eq!(standing, "1 resolved automatically  \u{b7}  1 unresolved");
-    let card = all.find(Role::Group, "Both sides modified weather.change in line 3");
+    let card = all.find(Role::Group, "Both sides changed weather.change in line 3");
     let card = card.expect("the card");
     let count = |role| card.walk().filter(|node| node.role == role).count();
     assert_eq!((count(Role::Row), count(Role::Button)), (3, 3));
