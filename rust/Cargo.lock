@@ -2705,6 +2705,7 @@ dependencies = [
 name = "horizon-ui"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "glam 0.34.3",
  "hidl-syntax",
  "horizon-atlas",
