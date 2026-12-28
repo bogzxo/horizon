@@ -14,21 +14,11 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 | Hack 3.003 | Source Foundry Authors | MIT, and the Bitstream Vera License for what comes from Bitstream Vera |
 | Inter 4.1 | Rasmus Andersson | SIL Open Font License 1.1 |
 
-Copyright notices and licences are in the folder of each of these fonts. The bitmap fonts `klaxon_mono` and `vcr_mono`: used under a licence held by the author of this repository, not covered by MIT.
+Copyright notices and licences are in the folder of each of these fonts.
 
-## Skins, in `Horizon/Assets/uix`
+## Skins
 
-| Skin | Made from | By | Licence |
-|---|---|---|---|
-| `adventure` | [UI Pack - Pixel Adventure](https://kenney.nl/assets/ui-pack-pixel-adventure) | Kenney | CC0 1.0 |
-| `dead_revolver`, and the icons that other skins take from it | [Pixel UI & HUD](https://deadrevolver.itch.io/pixel-ui-hud-pack) | Dead Revolver | Used under a licence held by the author of this repository, not covered by MIT |
-| `dead_revolver`, the three `gdb-` files | [Gamepad UI](https://greatdocbrown.itch.io/gamepad-ui) | greatdocbrown | CC0 1.0 |
-| `dragon` | [Tiny RPG - Dragon Regalia GUI](https://opengameart.org/content/tiny-rpg-dragon-regalia-gui) | tiopalada | CC0 1.0 |
-| `ink` | [Generic Dark Pixel UI](https://flatus.itch.io/generic-dark-pixel-ui) | Flatus | CC0 1.0 |
-| `ink` | [Fantasy UI Borders](https://opengameart.org/content/fantasy-ui-borders) | Kenney | CC0 1.0 |
-| `kenney` | [UI Pack](https://kenney.nl/assets/ui-pack) | Kenney | CC0 1.0 |
-| `retro_windows` | [Retro Windows GUI](https://comp3interactive.itch.io/retro-windows-gui) | Comp-3 Interactive | No licence file. The author writes "Just use it however you like, credit isn't required but always appreciated." |
-| `scifi` | [UI Pack - Sci-Fi](https://kenney.nl/assets/ui-pack-sci-fi), [Input Prompts](https://kenney.nl/assets/input-prompts), [Game Icons](https://kenney.nl/assets/game-icons), [Board Game Icons](https://kenney.nl/assets/board-game-icons) | Kenney | CC0 1.0 |
+The flat skin in `Horizon/Assets/uix` has no art. The three small skins for the tests and the gallery in `Horizon.Testing/Assets/examples/skins`, and the bitmap font in `Horizon.Testing/Assets/examples/fonts`, were drawn for Horizon and are under its licence.
 
 ## Images
 

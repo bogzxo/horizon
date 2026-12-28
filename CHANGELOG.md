@@ -28,6 +28,8 @@ What a game or a program has to change when it takes a new version of the engine
 - **`ImageView` and `ImageFit` are in `horizon_ui::image_view`,** and the zoom of an image is a value of its own. `interactive`, `min_zoom`, `max_zoom` and `pan` are gone. `ImageView::with_zoom()` makes an image one to look at closely, and `set_image` takes the place of the field `image`.
 - **`icon_frame` is in `horizon::graphics`** and no longer in `horizon::desktop`.
 - **`LoadingScreen::color` and `image` are `None` unless a game sets them,** and then the screen shows the mark of Horizon. `color` is an `Option<Color>`. `show_progress`, `ScreenProgress` and `DEFAULT_IMAGE` are gone, the progress is always there.
+- **The engine ships one skin, Flat, in eight themes.** The skins with art and their two bitmap fonts are gone. A game that wants a skin with art brings its own. `Horizon.Testing/Assets/examples/skins/blocks` is a small one to look at, and its `sprites.hor` explains everything a sheet can say.
+- For programs in Rust, `SkinPicker::with_default_presets` offers Flat alone. Give `SkinPicker::new` the skins of your game.
 
 ### New
 

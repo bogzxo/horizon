@@ -26,8 +26,9 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon/Assets/uix")
 }
 
-fn folder(skin: &str) -> PathBuf {
-    root().join(skin)
+/// The folder of the small skins with art that only the tests and the gallery use.
+fn drawn() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon.Testing/Assets/examples/skins")
 }
 
 fn load_shipped(skin: &str, theme: Option<&str>) -> SkinPack {
@@ -310,106 +311,68 @@ fn visual_studio_terminal_has_all_sixteen_named_colors_and_campbell_magenta() {
 }
 
 #[test]
-fn kenney_and_dead_revolver_layers_render_distinct_pixel_data() {
-    let kenney_sheet = SpriteSheetDefinition::load(folder("kenney").join("sprites.hor")).unwrap();
-    let blue = kenney_sheet.resolve("button", Some("blue")).unwrap();
-    let red = kenney_sheet.resolve("button", Some("red")).unwrap();
-    assert_eq!(
-        (blue.x, blue.y, blue.width, blue.height),
-        (red.x, red.y, red.width, red.height)
-    );
-    let kenney_ase = AsepriteFile::open(&blue.image_path).unwrap();
-    let blue_px = kenney_ase
-        .render_frame_layer(0, "blue")
-        .unwrap()
-        .crop(
-            blue.x as u32,
-            blue.y as u32,
-            blue.width as u32,
-            blue.height as u32,
-        )
-        .unwrap();
-    let red_px = kenney_ase
-        .render_frame_layer(0, "red")
-        .unwrap()
-        .crop(
-            red.x as u32,
-            red.y as u32,
-            red.width as u32,
-            red.height as u32,
-        )
-        .unwrap();
-    assert_ne!(
-        blue_px.pixels, red_px.pixels,
-        "kenney blue and red button pixels must differ"
-    );
-
-    let dr_sheet =
-        SpriteSheetDefinition::load(folder("dead_revolver").join("sprites.hor")).unwrap();
-    let sakura = dr_sheet.resolve("button", Some("sakura")).unwrap();
-    let purple = dr_sheet.resolve("button", Some("purple")).unwrap();
-    assert_eq!(sakura.layer.as_deref(), Some("sakura"));
-    assert_eq!(purple.layer.as_deref(), Some("purple"));
-    let dr_ase = AsepriteFile::open(&sakura.image_path).unwrap();
-    let sakura_px = dr_ase
-        .render_frame_layer(0, "sakura")
-        .unwrap()
-        .crop(
-            sakura.x as u32,
-            sakura.y as u32,
-            sakura.width as u32,
-            sakura.height as u32,
-        )
-        .unwrap();
-    let purple_px = dr_ase
-        .render_frame_layer(0, "purple")
-        .unwrap()
-        .crop(
-            purple.x as u32,
-            purple.y as u32,
-            purple.width as u32,
-            purple.height as u32,
-        )
-        .unwrap();
-    assert_ne!(
-        sakura_px.pixels, purple_px.pixels,
-        "dead_revolver sakura and purple button pixels must differ"
-    );
+fn the_layers_of_two_themes_render_distinct_pixel_data() {
+    // One skin with an image for each kind of piece, and one with everything in a single image.
+    for (skin, one, other) in [("blocks", "blue", "red"), ("patches", "wood", "moss")] {
+        let sheet = SpriteSheetDefinition::load(drawn().join(skin).join("sprites.hor")).unwrap();
+        let pixels = |theme: &str| {
+            let button = sheet.resolve("button", Some(theme)).unwrap();
+            assert_eq!(button.layer.as_deref(), Some(theme));
+            let place = (button.x, button.y, button.width, button.height);
+            let image = AsepriteFile::open(&button.image_path)
+                .unwrap()
+                .render_frame_layer(0, theme)
+                .unwrap()
+                .crop(
+                    button.x as u32,
+                    button.y as u32,
+                    button.width as u32,
+                    button.height as u32,
+                )
+                .unwrap();
+            (place, image.pixels)
+        };
+        // The second layer is switched off in the file and is read all the same.
+        let (one, other) = (pixels(one), pixels(other));
+        assert_eq!(one.0, other.0, "{skin}");
+        assert_ne!(one.1, other.1, "{skin}: the two buttons must differ");
+        assert!(other.1.iter().any(|&byte| byte != 0), "{skin}");
+    }
 }
 
 #[test]
-fn scifi_smooth_flag_uses_linear_filtering_while_pixel_skins_stay_nearest() {
-    let resolver = FsResolver::new(root());
-    let scifi = Skin::load("scifi/skin.hor", &resolver).unwrap();
-    let scifi_btn = scifi
+fn smooth_flag_uses_linear_filtering_while_pixel_skins_stay_nearest() {
+    let resolver = FsResolver::new(drawn());
+    let glass = Skin::load("glass/skin.hor", &resolver).unwrap();
+    let button = glass
         .renderer()
         .resolve("button", SkinState::Normal)
         .unwrap();
-    assert_eq!(scifi_btn.image.filter(), Filter::Linear);
+    assert_eq!(button.image.filter(), Filter::Linear);
 
-    let dr = Skin::load("dead_revolver/skin.hor", &resolver).unwrap();
-    let dr_btn = dr.renderer().resolve("button", SkinState::Normal).unwrap();
-    assert_eq!(dr_btn.image.filter(), Filter::Nearest);
+    let blocks = Skin::load("blocks/skin.hor", &resolver).unwrap();
+    let button = blocks
+        .renderer()
+        .resolve("button", SkinState::Normal)
+        .unwrap();
+    assert_eq!(button.image.filter(), Filter::Nearest);
 }
 
 #[test]
-fn shipped_skin_art_reuses_one_decoded_image_buffer_per_sheet_and_layer() {
-    let resolver = FsResolver::new(root());
-    let kenney = Skin::load_themed("kenney/skin.hor", &resolver, Some("blue")).unwrap();
-    let btn = kenney
+fn skin_art_reuses_one_decoded_image_buffer_per_sheet_and_layer() {
+    let resolver = FsResolver::new(drawn());
+    let blue = Skin::load_themed("glass/skin.hor", &resolver, Some("blue")).unwrap();
+    let btn = blue
         .renderer()
         .resolve("button", SkinState::Normal)
         .unwrap();
-    let panel = kenney
-        .renderer()
-        .resolve("panel", SkinState::Normal)
-        .unwrap();
+    let panel = blue.renderer().resolve("panel", SkinState::Normal).unwrap();
     assert_eq!(
         image_identity(&btn.image),
         image_identity(&panel.image),
-        "sprites from the same kenney art.aseprite layer share one decoded Image"
+        "sprites from the same layer of the same file share one decoded Image"
     );
-    let red = Skin::load_themed("kenney/skin.hor", &resolver, Some("red")).unwrap();
+    let red = Skin::load_themed("glass/skin.hor", &resolver, Some("red")).unwrap();
     let red_btn = red.renderer().resolve("button", SkinState::Normal).unwrap();
     assert_ne!(
         image_identity(&btn.image),
@@ -743,9 +706,9 @@ fn nine_slice_clamps_oversized_and_negative_borders_and_accepts_extra_sprite_met
 
 #[test]
 fn skinned_button_presents_through_production_theme_and_switches_themes_cleanly() {
-    let resolver = FsResolver::new(root());
-    let blue = Skin::load_themed("kenney/skin.hor", &resolver, Some("blue")).unwrap();
-    let yellow = Skin::load_themed("kenney/skin.hor", &resolver, Some("yellow")).unwrap();
+    let resolver = FsResolver::new(drawn());
+    let blue = Skin::load_themed("blocks/skin.hor", &resolver, Some("blue")).unwrap();
+    let yellow = Skin::load_themed("blocks/skin.hor", &resolver, Some("yellow")).unwrap();
 
     let mut ui = Ui::new();
     let original_theme = ui.theme;
@@ -767,7 +730,7 @@ fn skinned_button_presents_through_production_theme_and_switches_themes_cleanly(
             Color::rgba(1.0, 1.0, 1.0, 1.0),
             1e-3
         ),
-        "kenney blue solid button uses white ink"
+        "the solid blue button is written on in white"
     );
 
     yellow.apply(&mut ui);
@@ -784,7 +747,7 @@ fn skinned_button_presents_through_production_theme_and_switches_themes_cleanly(
             .unwrap()
             .r
             < 0.3,
-        "kenney yellow button overrides ink to dark slate"
+        "the yellow button is written on in dark ink"
     );
     assert_ne!(ui.theme.accent, blue.theme().accent);
 

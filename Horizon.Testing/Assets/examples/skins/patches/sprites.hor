@@ -1,0 +1,24 @@
+// The sprites of the Patches skin. It has a few pieces of its own, painted by Art/make_test_skins.py, and borrows
+// everything else from Blocks at three times its size, whatever this skin draws its own art at.
+
+let on_color = (1.0, 1.0, 1.0, 1.0);
+
+let art = {
+    file: "art.aseprite",
+    themes: "layers",
+    fallback: "wood",
+    sprites: {
+        button:          { x: 1, y: 1, w: 16, h: 12, border: (3, 3, 3, 5), content: (4, 3, 4, 5), text_color: on_color },
+        button_hover:    { x: 18, y: 1, w: 16, h: 12, border: (3, 3, 3, 5), content: (4, 3, 4, 5), text_color: on_color },
+        button_pressed:  { x: 35, y: 1, w: 16, h: 12, border: (3, 5, 3, 3), content: (4, 5, 4, 3), text_color: on_color },
+        button_selected: { x: 52, y: 1, w: 16, h: 12, border: (3, 3, 3, 5), content: (4, 3, 4, 5) },
+        panel:           { x: 1, y: 14, w: 16, h: 16, border: 5 },
+        frame:           { x: 18, y: 14, w: 16, h: 16, border: 4 },
+        header:          { x: 35, y: 14, w: 16, h: 9, border: 3, text_color: on_color }
+    }
+};
+
+let sheet = {
+    images: { art: art },
+    inherit: { sheet: "../blocks/sprites.hor", scale: 3 }
+};

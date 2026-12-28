@@ -1,8 +1,7 @@
 //! BMFont (`.fnt` text descriptor + callback-loaded atlas pages) importer, text layout,
 //! kerning, metrics, and WebGPU [`Canvas`] glyph drawing.
 //!
-//! Mirrors C# `Horizon.Rendering.Text.BMFontImporter` and `CharDefinition`, compatible with
-//! bundled repo bitmap fonts such as `klaxon_mono.fnt` and `vcr_mono.fnt` while keeping
+//! Mirrors C# `Horizon.Rendering.Text.BMFontImporter` and `CharDefinition`, while keeping
 //! page image loading callback-driven for both native and `wasm32-unknown-unknown`.
 
 use std::collections::HashMap;

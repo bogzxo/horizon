@@ -254,14 +254,14 @@ mod tests {
 
     fn asset(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../Horizon/Assets/uix")
+            .join("../../../Horizon.Testing/Assets/examples/skins")
             .join(path)
     }
 
     #[test]
     fn parses_real_aseprite_and_renders_frames() {
-        let path = asset("dead_revolver/buttons.aseprite");
-        let ase = AsepriteFile::open(&path).expect("dead_revolver/buttons.aseprite should parse");
+        let path = asset("blocks/buttons.aseprite");
+        let ase = AsepriteFile::open(&path).expect("blocks/buttons.aseprite should parse");
         assert!(ase.width() > 0);
         assert!(ase.height() > 0);
         assert!(ase.frame_count() > 0);
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn renders_named_layer_from_real_asset() {
-        let path = asset("dead_revolver/buttons.aseprite");
+        let path = asset("blocks/buttons.aseprite");
         let ase = AsepriteFile::open(&path).expect("parse");
         let layer = ase
             .top_level_layers()
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn builds_sprite_sheet_and_atlas_from_real_asset() {
-        let path = asset("dead_revolver/panels.aseprite");
+        let path = asset("blocks/panels.aseprite");
         let ase = AsepriteFile::open(&path).expect("parse panels");
         let sheet = SpriteSheet::from_aseprite("panels", &ase).expect("sprite sheet");
         assert!(!sheet.sprites.is_empty());
@@ -398,20 +398,14 @@ mod tests {
     }
 
     #[test]
-    fn parses_multiple_real_uix_assets() {
-        let files = [
-            "dead_revolver/cursors.aseprite",
-            "adventure/art.aseprite",
-            "kenney/art.aseprite",
-            "scifi/art.aseprite",
-        ];
-        let mut found = 0;
-        for rel in files {
+    fn parses_every_file_of_the_test_skins() {
+        for rel in [
+            "blocks/form.aseprite",
+            "blocks/icons.aseprite",
+            "patches/art.aseprite",
+            "glass/art.aseprite",
+        ] {
             let path = asset(rel);
-            if !path.exists() {
-                continue;
-            }
-            found += 1;
             let ase = AsepriteFile::open(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
             let img = ase
                 .render_frame(0)
@@ -421,12 +415,11 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{rel} sheet: {e}"));
             assert!(!sheet.page.placements.is_empty());
         }
-        assert!(found > 0, "no fixture files found; checked uix assets path");
     }
 
     #[test]
     fn real_asset_exposes_layers_and_palette() {
-        let ase = AsepriteFile::open(asset("dead_revolver/buttons.aseprite")).expect("parse");
+        let ase = AsepriteFile::open(asset("blocks/buttons.aseprite")).expect("parse");
         let layers: Vec<_> = ase.top_level_layers().map(|l| l.name.clone()).collect();
         assert!(!layers.is_empty(), "expected top-level layers");
         // Layer render should differ from or equal full render but be valid.

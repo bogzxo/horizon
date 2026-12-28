@@ -1,0 +1,160 @@
+// The sprites of the Blocks skin, by name. Art/make_test_skins.py paints the images, so a place that changes there
+// changes here too.
+//
+// The images are Aseprite files. Every color the art comes in (a theme) is a layer of its own, all of them in the same
+// place, so a sprite is written down once and found on whichever layer the theme it is asked for in says. Only one
+// layer is switched on in every file so there is something to look at, the game reads them all whatever their eyes
+// say. A new theme is a new layer with the name of the theme. An image says
+//   file      the picture, an Aseprite file or a PNG, next to this file
+//   themes    "layers", for an image with its themes on its layers, or a table that says which block is which theme,
+//             { white: 0, dark: 1 }, for a PNG with the themes side by side
+//   block     how wide one copy of the art is, in pixels, for an image that has other states (below). Also a
+//             (right, down), for copies that go down
+//   fallback  the theme that is used when a sprite is asked for in a theme the image doesn't come in (the bottom layer
+//             if it doesn't say)
+//   states    the other states the art is followed by on every layer, and how many blocks along each of them is. With
+//             states { hover: 1 } every sprite of the image is there a second time as "name_hover"
+//   size      how big the sprites of the image are, for images that are a grid of them, a number or (width, height).
+//             A sprite can still say otherwise with a w and an h of its own
+//   cell      how big a cell of its grid is, a number or a (width, height), so that sprites can be written by cell
+//   origin    where that grid starts, a (x, y)
+// A sprite says where it is inside of its copy, in pixels from the top left
+//   x, y, w, h  the rectangle of the sprite (of its first frame, if it has several)
+//   cell        where it is as a cell of the grid of its image, (column, row), instead of x and y
+//   block       how many blocks further along it is, for images that follow every theme with its other states
+//   border      how much of every edge keeps its size when the sprite is stretched as a nine-slice, a number for all
+//               four sides, (horizontal, vertical) or (left, top, right, bottom)
+//   content     how far in from every edge whatever is put on top of the sprite goes, written like a border. The label
+//               of a button sits on its face, not on the lip under it
+//   text_color  what is written on it in, for a face that isn't the color of the rest
+//   frames      how many frames it has, they follow each other to the right ("name#2" is the third on its own), or a
+//               list of where every frame after the first is, (x, y) each, for frames scattered about the image
+//   step        how far the next frame is from the one before, a (right, down), for frames that aren't side by side
+//   time        how long every frame of an animation is shown for, in seconds
+// A sprite can also be asked for in a theme of its own, whatever the skin's theme is, as "round_check@red".
+//
+// This file is a program. Anything written down over and over is better written as a loop, see the keys below.
+
+let on_color = (1.0, 1.0, 1.0, 1.0);
+
+// Every layer has the art followed by its other states, so every sprite here is there four times over, "button",
+// "button_hover", "button_pressed" and "button_selected".
+let buttons = {
+    file: "buttons.aseprite",
+    block: 128,
+    themes: "layers",
+    fallback: "blue",
+    states: { hover: 1, pressed: 2, selected: 3 },
+    sprites: {
+        button:         { x: 1, y: 1, w: 24, h: 18, border: (4, 4, 4, 6), content: (6, 4, 6, 6), text_color: on_color },
+        button_pill:    { x: 27, y: 1, w: 24, h: 18, border: (8, 5, 8, 7), content: (9, 4, 9, 6), text_color: on_color },
+        button_flat:    { x: 53, y: 1, w: 24, h: 16, border: 4, content: (6, 4, 6, 4) },
+        button_outline: { x: 79, y: 1, w: 24, h: 16, border: 4, content: (6, 4, 6, 4) },
+        key:            { x: 105, y: 1, w: 18, h: 18, border: (4, 4, 4, 6), content: (4, 3, 4, 6), text_color: (0.11, 0.11, 0.17, 1.0) },
+        tab_left:       { x: 1, y: 21, w: 20, h: 14, border: (6, 5, 3, 3) },
+        tab_right:      { x: 23, y: 21, w: 20, h: 14, border: (3, 5, 6, 3) },
+        dropdown:       { x: 45, y: 21, w: 28, h: 16, border: (4, 4, 14, 4) },
+        close:          { x: 75, y: 21, w: 7, h: 7 }
+    }
+};
+
+let panels = {
+    file: "panels.aseprite",
+    themes: "layers",
+    fallback: "blue",
+    sprites: {
+        panel:        { x: 1, y: 1, w: 24, h: 24, border: 4 },
+        panel_window: { x: 27, y: 1, w: 32, h: 24, border: (5, 6, 5, 5) },
+        panel_card:   { x: 61, y: 1, w: 24, h: 24, border: (4, 4, 4, 8) },
+        frame:        { x: 87, y: 1, w: 24, h: 24, border: 4 },
+        header:       { x: 1, y: 27, w: 32, h: 11, border: (3, 3, 3, 3), text_color: on_color },
+        slot:         { x: 35, y: 27, w: 16, h: 16, border: 4 },
+        slot_empty:   { x: 53, y: 27, w: 16, h: 16, border: 4 },
+        slot_filled:  { x: 71, y: 27, w: 16, h: 16, border: 4 }
+    }
+};
+
+// Check boxes, radio buttons, sliders, bars and the small round signs. There is no yellow and no grey one, the white
+// one stands in for them.
+let form = {
+    file: "form.aseprite",
+    themes: "layers",
+    fallback: "white",
+    sprites: {
+        check_off:    { x: 1, y: 1, w: 10, h: 10, border: 3 },
+        check_hover:  { x: 13, y: 1, w: 10, h: 10, border: 3 },
+        check_on:     { x: 25, y: 1, w: 10, h: 10 },
+        check_mixed:  { x: 37, y: 1, w: 10, h: 10 },
+        radio_off:    { x: 49, y: 1, w: 10, h: 10 },
+        radio_hover:  { x: 61, y: 1, w: 10, h: 10 },
+        radio_on:     { x: 73, y: 1, w: 10, h: 10 },
+        round_check:  { x: 1, y: 13, w: 12, h: 12 },
+        round_cross:  { x: 14, y: 13, w: 12, h: 12 },
+        round_plus:   { x: 27, y: 13, w: 12, h: 12 },
+        round_minus:  { x: 40, y: 13, w: 12, h: 12 },
+        slider_track: { x: 53, y: 13, w: 32, h: 8, border: (4, 3, 4, 3) },
+        slider_knob:  { x: 87, y: 13, w: 10, h: 10 },
+        bar_frame:    { x: 1, y: 27, w: 32, h: 10, border: 3 },
+        bar_fill:     { x: 35, y: 27, w: 12, h: 6, border: 2 },
+        arrow_up:     { x: 49, y: 27, w: 9, h: 6 },
+        arrow_down:   { x: 60, y: 27, w: 9, h: 6 },
+        arrow_left:   { x: 71, y: 27, w: 6, h: 9 },
+        arrow_right:  { x: 79, y: 27, w: 6, h: 9 },
+        focus:        { x: 87, y: 27, w: 16, h: 16, border: 4 }
+    }
+};
+
+// The icons come in their own colors rather than in themes, on a grid of sixteen by sixteen.
+let icons = {
+    file: "icons.aseprite",
+    cell: 16,
+    size: 16,
+    sprites: {
+        heart:       { cell: (0, 0) },
+        heart_blue:  { cell: (1, 0) },
+        heart_empty: { cell: (2, 0) },
+        gem:         { cell: (3, 0) },
+        gem_green:   { cell: (4, 0) },
+        icon_lock:   { cell: (5, 0) },
+        icon_sword:  { cell: (6, 0) },
+        icon_shield: { cell: (7, 0) },
+        star_flat:   { cell: (8, 0) },
+        star_empty:  { cell: (9, 0) },
+        star_blue:   { cell: (10, 0) },
+        star:        { cell: (0, 1), frames: 4, time: 0.12 },
+        coin:        { cell: (4, 1), frames: 4, time: 0.12 },
+        cursor_wait: { cell: (8, 1), frames: 4, time: 0.15 },
+        click_star:  { cell: (12, 1), frames: 4, time: 0.05 },
+
+        pad_dpad:        { cell: (12, 2) },
+        pad_dpad_up:     { cell: (13, 2) },
+        pad_stick_up:    { x: 227, y: 37, w: 9, h: 6 },
+        pad_stick_right: { x: 245, y: 35, w: 6, h: 9 },
+        pad_stick_down:  { x: 227, y: 53, w: 9, h: 6 },
+        pad_stick_left:  { x: 245, y: 51, w: 6, h: 9 },
+
+        mouse:       { x: 194, y: 64, w: 12, h: 16 },
+        mouse_left:  { x: 210, y: 64, w: 12, h: 16 },
+        mouse_right: { x: 226, y: 64, w: 12, h: 16 },
+
+        // White, so that it takes a tint
+        selector: { x: 96, y: 80, w: 22, h: 22, border: 8 }
+    }
+};
+
+// A button that is pressed now and then, as it sits first and then where every other frame of it is.
+// "name_pressed" is the button held down.
+func pressable(name, x, y, w, frames) {
+    let others = frames.map(i => (x + i * w, y));
+    icons.sprites[name] = { x: x, y: y, w: w, h: 16, frames: others, time: 0.12 };
+    icons.sprites[name + "_pressed"] = { x: x + w, y: y, w: w, h: 16 };
+}
+for (i, name in ["pad_a", "pad_b", "pad_x", "pad_y"]) pressable(name, i * 48, 32, 16, [1, 2, 1]);
+for (i, name in ["pad_cross", "pad_circle", "pad_square", "pad_triangle"]) pressable(name, i * 48, 48, 16, [1, 2, 1]);
+for (i, name in ["w", "a", "s", "d", "e", "q"]) pressable("key_" + name, i * 32, 64, 16, [1]);
+pressable("key_space", 0, 80, 48, [1]);
+
+// Everything above, by the name sprites are asked for.
+let sheet = {
+    images: { buttons: buttons, panels: panels, form: form, icons: icons }
+};
