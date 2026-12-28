@@ -1061,7 +1061,7 @@ fn rings_leave_no_group_out() {
 /// The words that the card counts in, and the ones beside them.
 #[test]
 fn nothing_is_counted_before_the_first_bundle() {
-    let parts = blade_strips(&mut vec![], BENDS, 1);
+    let parts = blade_strips(&mut vec![], BENDS, [1; 3]);
     let all = nothing(&parts);
     assert!(all.iter().all(|args| args[1] == 0));
     assert_eq!(all[..3], all[6..9]);
@@ -1099,9 +1099,9 @@ fn squares_go_outwards() {
 #[test]
 fn a_blade_shares_its_corners() {
     let mut corners = vec![];
-    for (detail, shoots) in [(BENDS, 1), (MEADOW_BENDS, SHOOTS)] {
+    for (detail, shoots) in [(BENDS, [1; 3]), (MEADOW_BENDS, SHOOTS)] {
         let parts = blade_strips(&mut corners, detail, shoots);
-        for (bends, part) in detail.into_iter().zip(parts) {
+        for ((bends, shoots), part) in detail.into_iter().zip(shoots).zip(parts) {
             let each = bends * 2 + 3;
             let own = &corners[part];
             assert_eq!(own.len() as u32, shoots * BUNDLE * (bends * 2 + 1) * 3);

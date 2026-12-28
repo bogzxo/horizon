@@ -67,7 +67,7 @@ struct Standing { material: u32, tint: u32, gives: u32 }
 /// How many blades are kept.
 @group(0) @binding(16) var<storage, read_write> taken: atomic<u32>;
 
-/// 0 for four bends, 1 for two, 2 for straight blades and 3 for fans of distant grass.
+/// 0 and 1 for bent strips, 2 for straight blades and 3 for distant grass fans.
 override DETAIL: u32 = 0u;
 const BUNDLE = 32u;
 /// What of the ground under grass is drawn: 0 mixes its colour in, and 1 says what it is made of, which is either the one
@@ -408,7 +408,10 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     let root = length(max(abs(below + field.eye.xyz) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
     let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
-    let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
+    // The two low shoots only occur in the closest draw. The CPU
+    // reserves a full four metres for this strip in either case.
+    let full = select(BENDS.x, 2.6, field.patches.w > 0.0);
+    let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < full);
     let place = atomicAdd(&draws[detail * 5u + 1u], count);
     if place + count > field.rooms[detail + 1u] - field.rooms[detail] {
         atomicSub(&draws[detail * 5u + 1u], count);
@@ -634,7 +637,8 @@ const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0
 /// Of a blade: how many times it bends, and how many corners it has.
 fn bends_of() -> u32 {
     let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
-    return select(bends, bends / 2u, field.patches.w > 0.0);
+    let meadow = select(select(0u, 1u, DETAIL == 1u), 5u, DETAIL == 0u);
+    return select(bends, meadow, field.patches.w > 0.0);
 }
 
 // The projected area of a standing blade increases at grazing angles.
@@ -646,7 +650,7 @@ fn projected_width(distance: f32, steep: f32) -> f32 {
     return mix(1.0, 0.4 * steep / projected, above);
 }
 
-// The same four shoots are present at every bend count. A turn relative
+// The same four tall shoots are present at every bend count. A turn relative
 // to the root keeps the fan irregular and fixed to the world in motion.
 fn shoot_of(root: Grown, blade: u32) -> Grown {
     if field.patches.w == 0.0 || blade == 0u { return root; }
@@ -668,6 +672,40 @@ fn shoot_of(root: Grown, blade: u32) -> Grown {
     it.blown *= size;
     it.blown_before *= size;
     return it;
+}
+
+// See SHOOTS in mod.rs. The short growth disappears before the
+// nearest strip ends. Its foot rests on the tangent plane of the root.
+fn shoots_at_root() -> u32 {
+    return select(1u, select(4u, 6u, DETAIL == 0u), field.patches.w > 0.0);
+}
+
+fn shoot_corner(root: Grown, blade: u32, step: u32) -> Blade {
+    if blade < 4u { return corner_of(shoot_of(root, blade), step); }
+    let distance = away_from(root.foot);
+    if distance >= 2.599 { return NOWHERE; }
+    let growth = 1.0 - smoothstep(1.45, 2.6, distance);
+    let seed = fract(vec3<f32>(13.7, 47.9, 5.3) * root.turn + f32(blade) * vec3<f32>(0.47, 0.31, 0.61));
+    let offset = (seed.xy - 0.5) * 0.21;
+    var it = root;
+    it.foot += vec3<f32>(offset.x, -dot(root.normal.xz, offset) / max(root.normal.y, 0.1), offset.y);
+    it.turn = seed.z;
+    it.blown *= 0.09 * growth;
+    it.blown_before *= 0.09 * growth;
+    it.kind = BLADE;
+    it.high = root.tall * (0.11 + 0.23 * seed.y) * growth;
+    it.long = it.high * (0.32 + 0.63 * seed.x);
+    it.wide = (0.004 + 0.004 * seed.z) * growth;
+    it.light = mix(root.low, root.light, 0.58);
+    if seed.x < 0.28 {
+        it.kind = LYING;
+        it.long = (0.09 + 0.14 * seed.z) * growth;
+        it.high = (0.009 + 0.018 * seed.y) * growth;
+        it.wide = (0.008 + 0.008 * seed.z) * growth;
+        it.light = vec3<f32>(0.16, 0.093, 0.032) * (0.7 + 0.5 * seed.y);
+        it.low = it.light * 0.68;
+    }
+    return corner_of(it, step);
 }
 
 // Two diverging fans stand for a clump. At each step they cover a wider
@@ -747,12 +785,12 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let detail = min(DETAIL, 2u);
     let at = select(field.rooms[detail] + instance, field.rooms[detail + 1u] - 1u - instance, is_left);
     let blade = vertex / corners;
-    let shoots = select(1u, 4u, field.patches.w > 0.0);
+    let shoots = shoots_at_root();
     var it = blade_of(bundles[at], blade / shoots);
     if it.kind == GONE { return NOWHERE; }
     // A bundle may find room in one frame and none in the next, and nobody may see that.
     if is_left { it = unpacked(packed(it)); }
-    return corner_of(shoot_of(it, blade % shoots), vertex % corners);
+    return shoot_corner(it, blade % shoots, vertex % corners);
 }
 /// A corner of a blade that is kept.
 @vertex
@@ -760,10 +798,10 @@ fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
     let corners = bends_of() * 2u + 3u;
     let found = bundles[field.rooms[DETAIL] + instance];
     let blade = vertex / corners;
-    let shoots = select(1u, 4u, field.patches.w > 0.0);
+    let shoots = shoots_at_root();
     let number = blade / shoots;
     if number >= found.y { return NOWHERE; }
-    return corner_of(shoot_of(unpacked(kept_blades[found.x + number]), blade % shoots), vertex % corners);
+    return shoot_corner(unpacked(kept_blades[found.x + number]), blade % shoots, vertex % corners);
 }
 
 fn corner_of(it: Grown, step: u32) -> Blade {

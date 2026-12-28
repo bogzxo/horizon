@@ -220,10 +220,10 @@ const MOST_KEPT: u32 = 1 << 19;
 /// What lies between two uniforms in a buffer.
 const APART: u64 = 256;
 const BENDS: [u32; 3] = [4, 2, 0];
-// Streamed fields grow four blades from one sampled root. The draw and
-// the compute pass count roots, and share their ground, shade and wind.
-const SHOOTS: u32 = 4;
-const MEADOW_BENDS: [u32; 3] = [2, 1, 0];
+// Four full shoots share the same root, shade and wind. Only the
+// closest strip also has two short shoots or fallen leaves at its foot.
+const SHOOTS: [u32; 3] = [6, 4, 4];
+const MEADOW_BENDS: [u32; 3] = [5, 1, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
 /// Where the rings begin and end in which `cs_grass` looks for bundles, the nearest one first, in groups of 8 squares. The squares
@@ -1032,7 +1032,7 @@ impl Kit {
         let computes = || array_at_once(|at| compute_of(gpu, &module, &PASSES[[PICK, EARTHS][at]], &layouts[at]));
         let ([pick, earths], dry) = join(computes, || Brushes::new(gpu, &module, DRY));
         let mut corners = vec![];
-        let blades = blade_strips(&mut corners, BENDS, 1);
+        let blades = blade_strips(&mut corners, BENDS, [1; 3]);
         let shoots = blade_strips(&mut corners, MEADOW_BENDS, SHOOTS);
         let args = [nothing(&blades), nothing(&shoots)];
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
@@ -1169,8 +1169,10 @@ fn nothing(parts: &[std::ops::Range<usize>; 3]) -> [[u32; 5]; 12] {
 
 /// The corners of the triangles of a bundle, and which of them belong to each detail. A blade is a strip, so most of its corners
 /// are in three triangles, and with these each is worked out once.
-fn blade_strips(corners: &mut Vec<u16>, bends: [u32; 3], shoots: u32) -> [std::ops::Range<usize>; 3] {
-    bends.map(|bends| {
+fn blade_strips(corners: &mut Vec<u16>, bends: [u32; 3], shoots: [u32; 3]) -> [std::ops::Range<usize>; 3] {
+    std::array::from_fn(|tier| {
+        let bends = bends[tier];
+        let shoots = shoots[tier];
         let from = corners.len();
         let triangles = bends * 2 + 1;
         for blade in 0..BUNDLE * shoots {
