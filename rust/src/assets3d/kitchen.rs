@@ -725,8 +725,10 @@ impl Kitchen {
         let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         // What somebody changed about its rig.
         let rig = part.is_none().then(|| rig3d::file_of(&name)).filter(|file| reader.content(file).is_some());
+        let plant_sky = crate::render3d::trial::PLANT_SKY.on();
         let record_file_of = |content: CookId| {
             let key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(name.as_bytes()).part(&content.0);
+            let key = if plant_sky { key.part(b"plant sky 1") } else { key };
             let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
             let key = if rig.is_some() { key.part(b"rig").number(rig3d::RIGGED) } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes()));
@@ -813,7 +815,7 @@ impl Kitchen {
         }
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
-        let mesh = match cutting {
+        let mut mesh = match cutting {
             None => mesh,
             Some(cutting) => {
                 let pieces = pieces::broken_up(&mesh, cutting)?;
@@ -828,6 +830,11 @@ impl Kitchen {
 
         let source = name.rsplit('/').next().unwrap_or_default();
         let seen_through = SeenThrough::of(&materials, &textures);
+        if plant_sky && (has_bricks(&mesh, options, &seen_through)
+            || (mesh.colors.is_some() && mesh.rig.is_none() && !seen_through.glass))
+        {
+            crate::scene3d::streaming::visibility::bake(&mut mesh);
+        }
         let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
         // How large its bones are is only known now, and one without a size has no collider.
         if let (Some(file), Some(rig)) = (&rig, cooked.rig()) {

@@ -6,6 +6,7 @@ use glam::{Affine3, Mat3, Vec2, Vec3};
 use serde::Deserialize;
 
 mod plants;
+pub(crate) mod visibility;
 #[cfg(test)]
 mod tests;
 pub use plants::{Biome, Member, Patch, PlantGroup};

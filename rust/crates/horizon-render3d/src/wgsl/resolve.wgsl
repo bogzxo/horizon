@@ -195,6 +195,24 @@ fn sight(at: vec3<f32>) -> vec3<f32> {
     let along = -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
     return normalize(select(at, along, (view.flags & VIEW_ORTHO) != 0u));
 }
+const TRIAL_PLANT_SKY = 0.0;
+
+// Only streamed plants reserve bit 10. During a cell exchange the high
+// half names the transition. Ordinary parts use the word as an index.
+fn has_plant_sky(instance: u32) -> bool {
+    let user = instances[instance].user;
+    return (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u &&
+        ((user & 0xfffffffeu) == 1024u || (user & 0xffff0400u) == 0x53540400u);
+}
+
+fn plant_visibility(h: Hit, s: Surface) -> f32 {
+    if TRIAL_PLANT_SKY == 0.0 || !has_plant_sky(h.instance) { return 1.0; }
+    let open = clamp(s.color.a, 0.0, 1.0);
+    let density = f32(instances[h.instance].tint >> 24u) / 254.0;
+    let side = 1.0 - 0.85 * density * (1.0 - open);
+    return mix(1.0, open * side, TRIAL_PLANT_SKY);
+}
+
 fn surface_of(h: Hit) -> Surface {
     var s: Surface;
     let l = h.lambda;
@@ -260,6 +278,7 @@ fn surface_of(h: Hit) -> Surface {
     // one for the wind or two for bones.
     let tint = instances[h.instance].tint;
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
+    if TRIAL_PLANT_SKY != 0.0 && has_plant_sky(h.instance) { s.color.a = 1.0; }
     let words = attribute_words(h.cluster);
     let bits = headers[h.cluster].layout_bits;
     if !PLAIN_ONLY && words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
