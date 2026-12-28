@@ -184,6 +184,19 @@ fn alt_with_letters_goes_into_a_menu_inside_and_gives_the_keyboard_back() {
     assert!(rig.is_shut());
 }
 
+/// The first Escape once only let go of the pointer, which the menu held although no button was down.
+#[test]
+fn one_escape_closes_a_menu_that_a_letter_opened() {
+    let mut rig = Rig::new(vec![menu("File", &["New", "Exit"]), git()], 900.0, 600.0);
+    rig.key(Key::AltLeft, true);
+    rig.press(Key::G);
+    rig.key(Key::AltLeft, false);
+    assert!(rig.popup().is_some());
+    rig.press(Key::Escape);
+    assert!(rig.is_shut());
+    assert!(rig.picked().is_empty());
+}
+
 #[test]
 fn a_letter_nobody_has_seen_only_goes_to_its_row() {
     let mut rig = Rig::new(vec![menu("File", &["New", "Delete", "Duplicate"])], 900.0, 600.0);

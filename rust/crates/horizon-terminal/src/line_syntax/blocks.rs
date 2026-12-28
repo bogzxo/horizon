@@ -756,7 +756,8 @@ fn row_blank(terminal: &Terminal, row: u64) -> bool {
 }
 
 /// The last row (of the whole) that has anything on it, at least the cursor's.
-fn last_used_row(terminal: &Terminal) -> usize {
+#[must_use]
+pub fn last_used_row(terminal: &Terminal) -> usize {
     let history = terminal.scrollback_len();
     let cursor = terminal.cursor_y();
     let mut last = history + cursor;

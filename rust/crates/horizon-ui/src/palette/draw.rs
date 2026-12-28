@@ -204,6 +204,7 @@ impl CommandPalette {
             }
             Some(LineSign::File(kind)) => kind.paint(canvas, place, icon::USUAL, kind.color(theme)),
             Some(LineSign::Disc(sign, [red, green, blue])) => parts::disc(canvas, place, sign, Color::rgb8(red, green, blue)),
+            Some(LineSign::Dot(tone, is_filled)) => parts::point(canvas, place.center(), theme.ink_of(tone), is_filled),
             None => {}
         }
     }

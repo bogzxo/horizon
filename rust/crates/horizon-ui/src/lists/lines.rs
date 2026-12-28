@@ -1,5 +1,6 @@
 //! A list of single lines, each with an icon, a name and what is said of it at the right. Lines can open to others below them,
-//! have a value that is changed where it stands, and icons that do something with them.
+//! have a value that is changed where it stands, and icons that do something with them. A line can also have a second row for what
+//! it does or did.
 
 mod below;
 mod carried;
@@ -22,7 +23,7 @@ use crate::accessibility::{AccessNode, Role};
 use crate::controls::TextBox;
 use crate::look::files::Kind;
 use crate::look::{
-    Density, FAINT, Face, Icon, Ink, OFF, Variant, height, icon, line, parts, space, text,
+    Density, FAINT, Face, Icon, Ink, OFF, Variant, control, height, icon, line, parts, space, text,
 };
 use crate::motion::ScrollEase;
 use crate::theme::Tone;
@@ -44,6 +45,8 @@ const NAME_KEEPS: f32 = 0.4;
 const APART: f32 = space::INNER * 2.0;
 /// The name of a line gets at least this much before it has labels.
 const LABELS_LEAVE: f32 = 72.0;
+/// How much higher a line is with a second row.
+const SECOND: f32 = 20.0;
 /// The least room of the numbers of lines, so that the text doesn't move from one file to the next.
 const NUMBERS: f32 = 28.0;
 /// How much of the width the steps to the right of a deep line take at most, so that its name keeps some room.
@@ -60,6 +63,18 @@ pub enum LineSign {
     File(Kind),
     /// An icon on a disc in a color that somebody gave it, in red, green and blue.
     Disc(Icon, [u8; 3]),
+    /// A dot that says how something stands, filled or only a ring. Unlike [`ListLine::point`] it does nothing.
+    Dot(Tone, bool),
+}
+
+impl LineSign {
+    /// How wide it is with the gap behind it.
+    const fn room(self) -> f32 {
+        match self {
+            Self::Icon(..) | Self::File(_) | Self::Disc(..) => icon::USUAL + space::INNER,
+            Self::Dot(..) => control::POINT * 2.0 + space::INNER + line::THIN,
+        }
+    }
 }
 
 /// What a line of a [`LineList`] holds, in the font of code at its right end.
@@ -244,8 +259,10 @@ pub struct ListLine {
     pub name: String,
     /// At the right, as it is read. Left out where there is no room for it beside the name.
     pub says: Vec<(String, Tone)>,
-    /// How far in it stands.
+    /// How far in it stands, in steps of [`LineList::with_step`].
     pub depth: usize,
+    /// Some more room at its left.
+    pub inset: f32,
     /// The part of a graph that is beside it, at its left.
     pub graph: Option<Rc<LineGraph>>,
     /// Before everything else.
@@ -255,6 +272,11 @@ pub struct ListLine {
     pub opens: Option<bool>,
     /// The name of a group, that opens wherever it is pressed and has a line above it.
     pub is_head: bool,
+    /// It only stands for the lines below it, such as `3 files`: it opens wherever it is pressed, as a head does, but has no line
+    /// above it.
+    pub is_summary: bool,
+    /// It lies on a ground of its own that says that it belongs to the line above, in a list [`LineList::with_wide_grounds`].
+    pub is_inner: bool,
     /// Quiet words above the lines of a group. They can't be chosen, the arrow keys go on past them.
     pub is_label: bool,
     /// The name stands out, such as the one of a file above what was found in it.
@@ -274,6 +296,12 @@ pub struct ListLine {
     pub point: Option<(Tone, bool)>,
     /// Quiet, right behind the name. It is the first to give way.
     pub note: String,
+    /// The color of the note, for one that wants to be seen. `Neutral` is quiet.
+    pub note_tone: Tone,
+    /// A second row below the name, quiet. The line is higher with it.
+    pub second: Option<String>,
+    /// How high it is, where that is to be something else than its rows need.
+    pub high: Option<f32>,
     pub value: Option<LineValue>,
     /// The name is quiet, such as the one of what is switched off.
     pub is_quiet: bool,
@@ -296,6 +324,26 @@ pub struct ListLine {
 }
 
 impl ListLine {
+    /// Whether it stands for others, and isn't something to choose by itself.
+    const fn stands_for_others(&self) -> bool {
+        self.is_head || self.is_summary
+    }
+
+    /// How high it is in a list whose lines usually have this height.
+    fn height(&self, usual: f32) -> f32 {
+        let second = self.second.as_ref().map_or(0.0, |_| SECOND);
+        self.high.unwrap_or(usual + second)
+    }
+
+    /// The row with the name, which is all of the line unless it has a second one.
+    fn first_row(&self, place: Rect) -> Rect {
+        if self.second.is_none() {
+            return place;
+        }
+        let high = place.height * 0.5 - space::TIGHT;
+        Rect::new(place.x, place.y + space::TIGHT, place.width, high)
+    }
+
     fn access_node(&self, place: Rect, is_tree: bool, columns: &[LineColumn]) -> AccessNode {
         let role = match (is_tree, self.is_head || self.is_label) {
             (_, true) if self.is_label => Role::Heading,
@@ -307,8 +355,9 @@ impl ListLine {
         let says = self.says.iter().map(|(says, _)| says.as_str());
         let dots = self.dots.iter().map(|(_, name)| *name);
         let mark = self.mark.map_or("", |(_, what)| what);
+        let second = self.second.as_deref().unwrap_or_default();
         let rest: Vec<_> = labels
-            .chain([self.note.as_str()])
+            .chain([self.note.as_str(), second])
             .chain(dots)
             .chain(says)
             .chain([mark])
@@ -326,14 +375,6 @@ impl ListLine {
         node
     }
 
-    /// Where its text begins without the arrow and the icon.
-    fn from(&self, place: Rect) -> f32 {
-        let number = self.number.map_or(0.0, |number| number.room() + space::GAP);
-        let graph = self.graph.as_ref().map_or(0.0, |graph| graph.width());
-        let steps = (self.depth as f32 * space::STEP).min(place.width * DEEPEST);
-        place.x + space::INNER + graph + steps + number
-    }
-
     /// The font of its name when it isn't code.
     fn font<'a>(&self, usual: &'a Font) -> &'a Font {
         if self.is_bold { parts::bold() } else { usual }
@@ -342,16 +383,6 @@ impl ListLine {
     /// Whether something stands before the icon and the name, or its room is kept.
     const fn has_room(&self) -> bool {
         self.opens.is_some() || self.point.is_some() || self.keeps_room
-    }
-
-    /// Whether a press at `x` is on what opens it, or on its point.
-    fn is_opened_at(&self, place: Rect, x: f32) -> bool {
-        let is_before = x < self.from(place) + icon::ARROW + space::TIGHT;
-        (self.opens.is_some() && self.is_head) || (is_before && self.is_switched())
-    }
-
-    const fn has_sign(&self) -> bool {
-        self.sign.is_some() || self.picture.is_some()
     }
 
     const fn is_switched(&self) -> bool {
@@ -378,6 +409,10 @@ pub struct LineList {
     /// What the line under the pointer has a button for.
     offers: Option<String>,
     chosen: Option<usize>,
+    /// How far in the lines stand that belong to another.
+    step: f32,
+    /// The ground of a line goes from one edge of the list to the other.
+    is_wide: bool,
     pointer: Option<Vec2>,
     scroll_y: f32,
     scroll_ease: ScrollEase,
@@ -388,7 +423,10 @@ pub struct LineList {
     high: f32,
     /// How high a line is that isn't one of a text.
     row: f32,
-    /// How far down each line begins, and where the last one ends. `None` where one follows the other without a gap.
+    /// Whether all lines are as high as each other.
+    is_even: bool,
+    /// How far down each line begins, and where the last one ends. `None` where one follows the other without a gap and all are
+    /// as high as each other.
     tops: Option<Vec<f32>>,
     /// Whether the heads stand apart from what is above them.
     is_airy: bool,
@@ -424,6 +462,8 @@ impl LineList {
             empty: empty.into(),
             offers: None,
             chosen: None,
+            step: space::STEP,
+            is_wide: false,
             pointer: None,
             scroll_y: 0.0,
             scroll_ease: ScrollEase::new(),
@@ -431,6 +471,7 @@ impl LineList {
             is_amid: false,
             high: Density::default().row() - line::THIN,
             row: Density::default().row() - line::THIN,
+            is_even: true,
             tops: None,
             is_airy: false,
             is_ruled: true,
@@ -546,6 +587,20 @@ impl LineList {
         self
     }
 
+    /// The ground of a chosen line goes from edge to edge, for a list that fills a panel by itself.
+    #[must_use]
+    pub const fn with_wide_grounds(mut self) -> Self {
+        self.is_wide = true;
+        self
+    }
+
+    /// How far in a line stands for each line that it belongs to.
+    #[must_use]
+    pub const fn with_step(mut self, step: f32) -> Self {
+        self.step = step;
+        self
+    }
+
     /// Whether the heads stand apart from what is above them, and whether each has a line above it. One whose heads are lines like
     /// the others has neither.
     pub fn set_heads(&mut self, stand_apart: bool, have_lines: bool) {
@@ -600,7 +655,7 @@ impl LineList {
     /// The last line that begins above `y`.
     fn above(&self, y: f32) -> Option<usize> {
         let y = self.below.as_ref().map_or(y, |below| {
-            let from = self.top(below.at) + self.high;
+            let from = self.top(below.at) + self.high_of(below.at);
             if y < from {
                 y
             } else {
@@ -616,6 +671,29 @@ impl LineList {
         (at < self.many).then_some(at)
     }
 
+    /// Where the text of a line begins without the arrow and the icon.
+    fn from(&self, line: &ListLine, place: Rect) -> f32 {
+        let number = line.number.map_or(0.0, |number| number.room() + space::GAP);
+        let graph = line.graph.as_ref().map_or(0.0, |graph| graph.width());
+        let steps = (line.depth as f32 * self.step).min(place.width * DEEPEST);
+        place.x + space::INNER + line.inset + graph + steps + number
+    }
+
+    /// Whether a press at `x` is on what opens a line, or on its point.
+    fn is_opened_at(&self, line: &ListLine, place: Rect, x: f32) -> bool {
+        let is_before = x < self.from(line, place) + icon::ARROW + space::TIGHT;
+        (line.opens.is_some() && line.stands_for_others()) || (is_before && line.is_switched())
+    }
+
+    /// How high a line is.
+    fn high_of(&self, at: usize) -> f32 {
+        if self.is_even || at >= self.many {
+            self.high
+        } else {
+            self.lines.height(at, self.high)
+        }
+    }
+
     /// The room above a line that isn't its own.
     fn gap(&self, at: usize) -> f32 {
         if self.is_airy && at > 0 && self.lines.is_head(at) {
@@ -627,7 +705,7 @@ impl LineList {
 
     /// Works out where the lines are.
     fn lay(&mut self) {
-        if !self.is_airy {
+        if !self.is_airy && self.is_even {
             self.tops = None;
             return;
         }
@@ -636,7 +714,7 @@ impl LineList {
         for at in 0..self.many {
             end += self.gap(at);
             tops.push(end);
-            end += self.high;
+            end += self.high_of(at);
         }
         tops.push(end);
         self.tops = Some(tops);
@@ -714,7 +792,7 @@ impl LineList {
         if Rc::ptr_eq(&self.lines, &lines) {
             return;
         }
-        self.many = lines.count();
+        (self.many, self.is_even) = (lines.count(), lines.is_even());
         self.lines = lines;
         self.made.borrow_mut().clear();
         self.measure();
@@ -853,7 +931,7 @@ impl LineList {
         let bounds = self.below_titles(bounds);
         let y = point.y - bounds.y + self.scroll_y;
         let at = self.above(y)?;
-        (bounds.contains(point) && y < self.top(at) + self.high).then_some(at)
+        (bounds.contains(point) && y < self.top(at) + self.high_of(at)).then_some(at)
     }
 
     /// The line at a place, or the one whose texts and buttons are there.
@@ -874,7 +952,7 @@ impl LineList {
             bounds.x + space::NEAR,
             (bounds.y + top - self.scroll_y).round(),
             (bounds.width - space::NEAR * 2.0).max(0.0),
-            self.high,
+            self.high_of(at),
         )
     }
 
@@ -884,7 +962,7 @@ impl LineList {
         let first = if self.scroll_y < self.end() {
             let first = self.above(self.scroll_y).unwrap_or(0);
             // That one may be above, where the room before the next head is.
-            first + usize::from(self.top(first) + self.high <= self.scroll_y)
+            first + usize::from(self.top(first) + self.high_of(first) <= self.scroll_y)
         } else {
             self.many
         };
@@ -914,7 +992,7 @@ impl LineList {
         let many = self.line(at).tools.len();
         let side = height::CHIP;
         let left = self.named(place).right() - line::MARK - many as f32 * side;
-        let y = place.center().y - side * 0.5;
+        let y = self.line(at).first_row(place).center().y - side * 0.5;
         (0..many).map(move |which| Rect::new(left + which as f32 * side, y, side, side))
     }
 
@@ -964,16 +1042,24 @@ impl LineList {
         Rect::new(room.x + labels, room.y, room.width - labels, room.height)
     }
 
+    /// Where the name of a line begins if it has no labels.
+    fn name_at(&self, line: &ListLine, place: Rect) -> f32 {
+        let arrow = if line.has_room() { icon::ARROW + space::NEAR } else { 0.0 };
+        let sign = if line.picture.is_some() { icon::USUAL + space::INNER } else { line.sign.map_or(0.0, LineSign::room) };
+        self.from(line, place) + arrow + sign
+    }
+
+    /// Where the second row of a line is.
+    fn second_row(&self, line: &ListLine, place: Rect) -> Rect {
+        let (first, x) = (line.first_row(place), self.name_at(line, place));
+        let wide = (self.named(place).right() - space::INNER - x).max(0.0);
+        Rect::new(x, first.bottom(), wide, first.height)
+    }
+
     /// The same with the labels in it.
     fn behind_sign(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
         let line = self.line(at);
-        let mut x = line.from(place);
-        if line.has_room() {
-            x += icon::ARROW + space::NEAR;
-        }
-        if line.has_sign() {
-            x += icon::USUAL + space::INNER;
-        }
+        let x = self.name_at(&line, place);
         let mut end = self.named(place).right() - space::INNER;
         let mut tools = line.tools.iter().zip(self.tools(place, at));
         if let Some((_, first)) = tools.find(|(tool, _)| is_lit || tool.stays()) {
@@ -981,7 +1067,8 @@ impl LineList {
         } else if is_lit && let Some(offer) = self.offer(place) {
             end = offer.x - space::INNER;
         }
-        Rect::new(x, place.y, (end - x).max(0.0), place.height)
+        let row = line.first_row(place);
+        Rect::new(x, row.y, (end - x).max(0.0), row.height)
     }
 
     /// How wide the name and the value of a line may be. The value gives way first, down to what the name leaves.
@@ -1210,7 +1297,7 @@ impl Widget for LineList {
             let top = self.top(at);
             // With as much of what stands below it as there is room for.
             let is_more = self.below.as_ref().is_some_and(|below| below.at == at);
-            let high = self.high + if is_more { self.below_high() } else { 0.0 };
+            let high = self.high_of(at) + if is_more { self.below_high() } else { 0.0 };
             let view = self.view.get().y;
             let lowest = (top + high - view).max(0.0);
             let mut shown = self.scroll_y.clamp(lowest.min(top), top);
@@ -1283,6 +1370,11 @@ impl Widget for LineList {
         let Some(value) = &line.value else {
             // Code shows the part that counts, and the file has the rest of it.
             let is_cut = !line.is_code && name + 0.5 < whole;
+            let second = line.second.as_deref().unwrap_or_default();
+            let room = self.second_row(line, self.place(bounds, at)).width;
+            if room + 0.5 < font.measure(second, text::SIDE).x {
+                return Some(format!("{}\n{second}", line.name));
+            }
             return is_cut.then(|| line.name.clone());
         };
         let is_cut =
@@ -1353,8 +1445,11 @@ impl Widget for LineList {
                 let offer = self.offer(place);
                 if let Some((_, which)) = self.tool_at(ctx.bounds, pointer.position) {
                     ctx.emit(Action::Custom(format!("{at}.{which}")));
-                } else if self.line(at).is_opened_at(place, pointer.position.x) {
-                    self.chosen = Some(at);
+                } else if self.is_opened_at(&self.line(at), place, pointer.position.x) {
+                    // What is read stays chosen when what stands below it folds.
+                    if !self.line(at).is_summary {
+                        self.chosen = Some(at);
+                    }
                     ctx.emit(Action::Command(at as u64));
                 } else if offer.is_some_and(|offer| offer.contains(pointer.position)) {
                     ctx.emit(Action::Custom(at.to_string()));
@@ -1407,7 +1502,7 @@ impl Widget for LineList {
                 ..
             } if ctx.focused => {
                 if let Some(at) = self.chosen {
-                    if self.line(at).is_head {
+                    if self.line(at).stands_for_others() {
                         ctx.emit(Action::Command(at as u64));
                     } else {
                         let is_beside = event.modifiers.primary();

@@ -181,6 +181,11 @@ impl StartWithRenderer3D {
     }
 }
 
+/// A camera of somebody who looks at a game from outside. While it is among `GameEngine::resources`, a 3D scene is seen from there and
+/// not from its own camera, which nothing in the game notices. A scene without a camera can be seen that way too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookFrom3D(pub crate::render3d::Camera);
+
 /// How an engine draws its 3D scenes. Among `GameEngine::resources`, and the default without it.
 ///
 /// The host also fills a [`Stats3D`](crate::render3d::Stats3D) that is among them after every frame, so a scene can

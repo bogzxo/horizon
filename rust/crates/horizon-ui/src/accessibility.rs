@@ -67,7 +67,16 @@ impl Role {
     pub const fn is_for_use(self) -> bool {
         !matches!(
             self,
-            Self::Group | Self::Canvas | Self::Cell | Self::Document | Self::Label | Self::Log | Self::Row | Self::Status | Self::Window
+            Self::Group
+                | Self::Canvas
+                | Self::Cell
+                | Self::Document
+                | Self::Label
+                | Self::Log
+                | Self::Row
+                | Self::Status
+                | Self::Toolbar
+                | Self::Window
         )
     }
 }

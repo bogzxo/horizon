@@ -3881,8 +3881,10 @@ impl Widget for Collapsible {
 // ---------------------------------------------------------------------------
 
 mod drag;
+mod frame;
 pub(crate) use drag::TabDrag;
 pub use drag::{TabEvent, TabTearEvent};
+pub use frame::{FrameLook, WindowFrame};
 /// A row of tab titles over pages, one page showing at a time. Click a tab (or Left/Right,
 /// Ctrl+Tab, Ctrl+PageUp/PageDown while focused) to show its page; every change emits
 /// [`Action::Selected`] with the tab's index. The selected tab has an accent underline.

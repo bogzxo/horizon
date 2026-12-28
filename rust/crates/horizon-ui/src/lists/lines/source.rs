@@ -22,6 +22,16 @@ pub trait LineSource {
         self.line(at).is_head
     }
 
+    /// Whether all lines have the usual height. If not, the list asks each of them, also the ones that aren't in sight.
+    fn is_even(&self) -> bool {
+        true
+    }
+
+    /// How high a line is in a list whose lines usually have the height `usual`.
+    fn height(&self, at: usize, usual: f32) -> f32 {
+        self.line(at).height(usual)
+    }
+
     /// Whether these are the lines of a text, which stand as close to each other as in an editor.
     fn is_text(&self) -> bool {
         false
@@ -54,6 +64,14 @@ impl LineSource for Vec<ListLine> {
 
     fn is_head(&self, at: usize) -> bool {
         self.get(at).is_some_and(|line| line.is_head)
+    }
+
+    fn is_even(&self) -> bool {
+        self.iter().all(|line| line.high.is_none() && line.second.is_none())
+    }
+
+    fn height(&self, at: usize, usual: f32) -> f32 {
+        self.get(at).map_or(usual, |line| line.height(usual))
     }
 
     fn parent(&self, at: usize) -> Option<usize> {

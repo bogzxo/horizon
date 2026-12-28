@@ -66,7 +66,7 @@ impl LineList {
     fn between(&self, bounds: Rect, at: usize, is_below: bool) -> Rect {
         let place = self.place(bounds, at);
         let y = if is_below { place.bottom() } else { place.y };
-        let x = self.line(at).from(place);
+        let x = self.from(&self.line(at), place);
         // Above the first line and below the last one that is seen it is still whole.
         let lowest = (bounds.bottom() - line::MARK).max(bounds.y);
         let y = (y - line::MARK * 0.5).clamp(bounds.y, lowest);

@@ -13,7 +13,7 @@
 //! [`DebugSession::take_event`], the way a language server's diagnostics are.
 //!
 //! ```ignore
-//! let session = DebugSession::start("netcoredbg", &["--interpreter=vscode".into()], true)?;
+//! let session = DebugSession::start("netcoredbg", &["--interpreter=vscode".into()], None, true)?;
 //! session.launch(LaunchOptions::new(dll, folder), breakpoints);
 //! while let Some(happened) = session.take_event() { /* ... */ }
 //! ```
@@ -21,7 +21,8 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::process::{Child, Stdio};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -38,6 +39,7 @@ use crate::dap_session::{
     DebugState, ExceptionFilter, FileBreakpointStatus, LaunchOptions, RunInTerminalOutcome,
 };
 use crate::framing::{ContentLengthReader, ContentLengthWriter};
+use crate::joined_sessions::SERVES;
 
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
 pub const MAILBOX_LIMIT: usize = 4096;
@@ -257,18 +259,28 @@ pub struct DebugSession {
 
 impl DebugSession {
     /// Starts a debug adapter. An error when it cannot be started (not there, not a program).
+    /// It runs in `folder`, or without one in that of this program. Most adapters start what they debug in the folder that
+    /// [`LaunchOptions`](crate::LaunchOptions) names, but one that runs the program itself, as that of HIDL does, has to be in it.
     /// `terminate_debuggee_on_stop` is false for an externally started process that is left running
     /// when debugging ends. With [`PORT`] in an argument the adapter connects to that port of this machine and talks
-    /// over it. What comes out of its pipes is what the program writes, which has them from the adapter.
+    /// over it. What comes out of its pipes is what the program writes, which has them from the adapter. With [`SERVES`] the
+    /// adapter is a server.
     pub fn start(
         command: &str,
         arguments: &[String],
+        folder: Option<&Path>,
         terminate_debuggee_on_stop: bool,
     ) -> io::Result<Self> {
-        if arguments.iter().any(|argument| argument.contains(PORT)) {
-            return Self::start_connecting(command, arguments, terminate_debuggee_on_stop);
-        }
         let mut process = crate::process::hidden(command);
+        if let Some(folder) = folder {
+            process.current_dir(folder);
+        }
+        if arguments.iter().any(|argument| argument.contains(SERVES)) {
+            return Self::start_server(process, arguments, terminate_debuggee_on_stop);
+        }
+        if arguments.iter().any(|argument| argument.contains(PORT)) {
+            return Self::start_connecting(process, arguments, terminate_debuggee_on_stop);
+        }
         process
             .args(arguments)
             .stdin(Stdio::piped())
@@ -300,10 +312,9 @@ impl DebugSession {
         ))
     }
 
-    fn start_connecting(command: &str, arguments: &[String], terminate: bool) -> io::Result<Self> {
+    fn start_connecting(mut process: Command, arguments: &[String], terminate: bool) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port().to_string();
-        let mut process = crate::process::hidden(command);
         process
             .args(arguments.iter().map(|argument| argument.replace(PORT, &port)))
             .stdin(Stdio::null())
@@ -970,6 +981,23 @@ mod tests {
         let mut answer = [0; 3];
         input.read_exact(&mut answer).unwrap();
         assert_eq!((&answer, &adapter.join().unwrap()), (b"yes", b"ok?"));
+    }
+
+    #[test]
+    fn an_adapter_runs_in_the_folder_it_is_given() {
+        let folder = std::env::temp_dir().join(format!("adapter-in-its-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (shell, line) = if cfg!(windows) { ("cmd", ["/d", "/c", "echo it> here.txt"].as_slice()) } else { ("sh", ["-c", "echo it > here.txt"].as_slice()) };
+        let arguments: Vec<String> = line.iter().map(|&word| word.to_owned()).collect();
+        let session = DebugSession::start(shell, &arguments, Some(&folder), true).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !folder.join("here.txt").is_file() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let wrote = folder.join("here.txt").is_file();
+        drop(session);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(wrote);
     }
 
     #[test]

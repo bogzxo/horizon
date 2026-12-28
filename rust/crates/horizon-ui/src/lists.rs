@@ -1,3 +1,4 @@
+use crate::accessibility::{AccessNode, Role};
 use crate::choices::{
     CellStyle, Dropdown, DropdownOutcome, ListBox, ListOutcome, Modifiers, SortDirection,
     TabOutcome, TabStrip, Table, TableOutcome, cell_ordering,
@@ -1386,6 +1387,7 @@ pub struct TabShown<'a> {
     pub label: &'a str,
     pub note: &'a str,
     pub note_tone: Tone,
+    pub dot: Option<Tone>,
     /// What the program wrote into the tab as its icon.
     pub icon: &'a str,
     pub is_active: bool,
@@ -1450,6 +1452,7 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
             label: &tab.label,
             note: &tab.note,
             note_tone: tab.note_tone,
+            dot: tab.dot,
             icon: &tab.icon,
             is_active: self.active() == Some(index),
             is_closable: tab.closable,
@@ -1665,6 +1668,20 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
 }
 
 impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let (font, count) = (Font::ui(), self.len());
+        let tabs = self.tabs().iter().zip(self.tab_rects(bounds, &font)).enumerate();
+        let tabs = tabs.map(|(at, (tab, area))| {
+            AccessNode::new(Role::Tab, tab.label.clone(), area)
+                .with_value(tab.note.clone())
+                .describing(if tab.unsaved { "unsaved" } else { "" })
+                .selected(self.active() == Some(at))
+                .disabled(tab.disabled)
+                .placed(at, count)
+        });
+        Some(AccessNode::new(Role::TabList, "", bounds).with_children(tabs))
+    }
+
     fn theme_changed(&mut self, theme: &crate::Theme) {
         self.apply_theme(theme.text_ratio(crate::look::text::NAME, TextRole::Body));
     }
@@ -1779,7 +1796,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     }
                     if tab.closable && point_in(self.close_rect(r), p.position) {
                         if self.close_tab(i).is_some() {
-                            ctx.emit(Action::Changed);
+                            ctx.emit(Action::Custom(format!("tab-closed:{i}")));
                             ctx.consume();
                             ctx.redraw();
                         }
@@ -1993,6 +2010,10 @@ impl Widget for TabStripView {
 
     fn accepts_scroll(&self) -> bool {
         <TabStrip<String> as Widget>::accepts_scroll(&self.strip)
+    }
+
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        <TabStrip<String> as Widget>::access_node(&self.strip, bounds)
     }
 
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {

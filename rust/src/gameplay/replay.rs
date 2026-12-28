@@ -120,7 +120,7 @@ impl GameplayHost {
         if let Some(start) = unknown.next() {
             let end = unknown.next_back().unwrap_or(start);
             let mut found = Vec::new();
-            let mut see = |tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
+            let mut see = |_: &Self, tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
             // What was found before something went wrong is right.
             let _ = self.aside(world, |host, world| {
                 host.play_ticks(world, start, end, &mut see)?;
@@ -223,7 +223,7 @@ impl GameplayHost {
 
     /// Does `run`, which may go anywhere in the history, and puts the world, the scripts and the history
     /// back exactly as they were, whatever happened.
-    fn aside<T>(
+    pub(super) fn aside<T>(
         &mut self,
         world: &mut World,
         run: impl FnOnce(&mut Self, &mut World) -> Result<T, GameplayError>,
@@ -231,6 +231,11 @@ impl GameplayHost {
         self.ring_mut().note_arrivals(world);
         self.note_end(world);
         let input = self.last_input().clone();
+        if self.fault().is_some() {
+            // A machine whose last call has failed can't be kept. What failed is known here, and is there again afterwards.
+            self.vm_mut().forget_fault();
+            self.vm_mut().finish_tick()?;
+        }
         let saved = self.capture(world)?;
         let sources = self.sources().to_vec();
         let newest = self.newest();
@@ -339,7 +344,7 @@ impl GameplayHost {
         let given = self.ring().get(tick).map(|entry| entry.given.clone());
         let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} was not recorded")))? };
         let lines = self.aside(world, |host, world| {
-            host.play_ticks(world, from, from, &mut |_, _| ())?;
+            host.play_ticks(world, from, from, &mut |_, _, _| ())?;
             host.enable_counters();
             // A tick that faults moved it before that.
             let _ = host.play_tick(world, &given);

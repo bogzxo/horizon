@@ -369,6 +369,9 @@ impl TerminalWidget {
             self.show_program_output(&mut out);
             return true;
         }
+        if bytes.contains(&b'\r') {
+            self.note_enter();
+        }
         let to_lose = self.key_to_lose();
         let Some(transport) = &mut self.link.transport else {
             return false;

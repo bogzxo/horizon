@@ -276,6 +276,20 @@ fn the_keypad_looks_along_the_axes() {
 }
 
 #[test]
+fn the_camera_looks_from_either_end_of_an_axis() {
+    let mut view = viewport(Steering::EDIT);
+    let camera = &mut view.camera;
+    let about = camera.position + camera.ahead() * camera.distance;
+    for (axis, along) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        for (is_ahead, end) in [(true, along), (false, -along)] {
+            camera.look_from(axis, is_ahead);
+            assert!(camera.ahead().distance(-end) < 0.03, "{end} {}", camera.ahead());
+            assert!((camera.position + camera.ahead() * camera.distance).distance(about) < 1e-3);
+        }
+    }
+}
+
+#[test]
 fn a_window_that_loses_the_keyboard_lets_the_camera_go() {
     let mut view = viewport(Steering::EDIT);
     offer(&mut view, button(MouseButton::Right, true), MIDDLE);
@@ -291,11 +305,12 @@ fn another_one_on_the_same_layer_goes_on_with_what_was_chosen() {
     assert_eq!(first.layer(), second.layer());
     (first.debug, first.frozen, first.wind.on) = (DebugView::Normals, true, false);
     (first.culls, first.counts) = ([false, true], true);
+    first.quality = Quality3D::Quality;
     first.hold();
     second.camera.position = Vec3::splat(9.0);
     second.take_over(&mut first);
     assert!(second.debug == DebugView::Normals && second.frozen && !second.wind.on);
-    assert!(second.culls == [false, true] && second.counts);
+    assert!(second.culls == [false, true] && second.counts && second.quality == Quality3D::Quality);
     assert_eq!(second.camera.position, Vec3::splat(9.0), "where one stands belongs to what is seen");
     assert!(!first.is_held());
 }

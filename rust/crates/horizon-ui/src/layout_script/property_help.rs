@@ -534,6 +534,10 @@ const HELP: &[(&str, &str)] = &[
         "the most characters it takes, typing past it does nothing",
     ),
     (
+        "secret",
+        "whether a dot is shown for each letter, as for a password, and nothing of it is copied or kept",
+    ),
+    (
         "button",
         "the words on a button inside the box at one end, nothing for no button",
     ),

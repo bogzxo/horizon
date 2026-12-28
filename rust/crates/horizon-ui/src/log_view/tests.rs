@@ -178,6 +178,20 @@ fn the_oldest_lines_go_and_the_numbers_stay_right() {
 }
 
 #[test]
+fn a_line_that_goes_on_grows_where_it_is() {
+    let mut view = LogView::new("");
+    view.grow("nothing to add to");
+    assert!(view.is_empty());
+    view.set_lines(lines(2));
+    view.mark_all();
+    let marked = view.marked();
+    view.grow(" and more");
+    assert_eq!((view.len(), view.rows()), (2, 2));
+    assert_eq!(view.text(), "line number 0\nline number 1 and more");
+    assert_eq!(view.marked(), marked, "what was marked stays as it was");
+}
+
+#[test]
 fn the_prompt_answers_and_remembers() {
     let mut view = LogView::new("").with_prompt("An expression");
     view.set_lines(lines(2));

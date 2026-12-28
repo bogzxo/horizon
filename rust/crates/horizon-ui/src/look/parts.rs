@@ -44,6 +44,64 @@ pub fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
     }
 }
 
+/// `said` in lines of at most `width`, one without words for no text. A break in it stays one, and a word that is wider than a
+/// line goes on in the next.
+#[must_use]
+pub fn wrap(font: &Font, said: &str, px: f32, width: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in said.lines() {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let longer = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || font.measure(&longer, px).x <= width {
+                line = longer;
+            } else {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+            }
+            while font.measure(&line, px).x > width {
+                let ends = line.char_indices().map(|(at, letter)| at + letter.len_utf8());
+                let fits = ends.take_while(|&end| font.measure(&line[..end], px).x <= width);
+                let first = line.chars().next().map_or(0, char::len_utf8);
+                let cut = fits.last().unwrap_or(first);
+                if cut >= line.len() {
+                    break;
+                }
+                let rest = line.split_off(cut);
+                lines.push(std::mem::replace(&mut line, rest));
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// The same with at most `most` lines, of which the last ends with dots where there is more.
+#[must_use]
+pub fn wrap_some(font: &Font, said: &str, px: f32, width: f32, most: usize) -> Vec<String> {
+    // Nobody reads the end of a long text in a few lines, so it isn't measured either.
+    let letters = (width / px * 5.0) as usize * (most + 1);
+    let short: String = said.chars().take(letters.max(1)).collect();
+    let mut lines = wrap(font, &short, px, width);
+    if lines.len() > most {
+        let mut last = lines.split_off(most.saturating_sub(1)).join(" ");
+        // It never fits, not even if what is left of it were short enough.
+        last.push('\u{2026}');
+        if font.measure(&last, px).x > width {
+            last = fit(font, &last, px, width);
+        }
+        lines.push(last);
+        lines.truncate(most);
+    }
+    lines
+}
+
 /// Where a line of text begins that stands in the middle of an area.
 fn top(font: &Font, area: Rect, px: f32) -> f32 {
     area.center().y - font.line_height(px) * 0.5
@@ -1408,6 +1466,16 @@ pub fn round_off(canvas: &mut Canvas, area: Rect, radius: f32, ground: Color) {
     // So wide that it reaches into the corner from the round line on.
     let wide = (radius * 0.5).ceil();
     canvas.stroke_rect(area.expand(wide), radius + wide, wide, ground);
+}
+
+/// The round mark of how something stands, filled or only a ring.
+pub fn point(canvas: &mut Canvas, at: Vec2, ink: Color, is_filled: bool) {
+    if is_filled {
+        canvas.circle(at, control::POINT, ink);
+    } else {
+        let ring = Rect::from_center_size(at, Vec2::splat(control::POINT * 2.0));
+        canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
+    }
 }
 
 /// Dots that say somebody has set this and it isn't what holds by itself.

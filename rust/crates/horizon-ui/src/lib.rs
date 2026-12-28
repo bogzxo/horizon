@@ -8,7 +8,7 @@
 //!
 //! - **Runtime**: [`runtime`] (the tree, focus, capture), [`widget`] (the widget contract), [`navigation`] (keyboard
 //!   and gamepad focus), [`compositor`] (modules and windows over a `Ui`), [`layout_script`] (`.hor` layout files).
-//! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`menus`], [`dialogs`],
+//! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`chat`], [`menus`], [`dialogs`],
 //!   [`pickers`], [`forms`], [`settings`], [`display`], [`log_view`], [`time_graph`], [`motion`], [`notices`] and [`code_preview`].
 //! - **Containers**: [`panels`] (panels, windows, tab panels, scrolling), [`containers`], [`dock_widget`].
 //! - **Editors**: [`editor`] and its services ([`editor_services`], [`snippets`], [`multibuffer`], [`rich_text`]),
@@ -21,6 +21,8 @@
 
 pub mod accessibility;
 pub mod app_icon;
+#[cfg(feature = "tool-controls")]
+pub mod chat;
 pub mod choices;
 pub mod code_preview;
 pub mod commands;
@@ -54,8 +56,12 @@ pub mod motion;
 pub mod palette;
 pub mod pane;
 pub mod panels;
+#[cfg(feature = "tool-controls")]
+pub mod terminal_tabs;
 pub mod terminal_widget;
 pub mod tree_widget;
+#[cfg(feature = "tool-controls")]
+pub mod workbench;
 
 pub mod containers;
 pub mod design;
@@ -105,6 +111,8 @@ pub mod time_lanes;
 pub mod value_tip;
 #[cfg(feature = "tool-controls")]
 pub mod view;
+#[cfg(feature = "tool-controls")]
+pub mod view_axes;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

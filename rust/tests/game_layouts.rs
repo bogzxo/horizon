@@ -529,7 +529,7 @@ fn what_was_pressed_is_pressed_again_when_a_tick_is_played_again() {
     let (mut host, mut world) = project.boot();
     host.record_history(60);
     step(&mut host, &mut world);
-    let said = vec![Said { name: "play".into(), value: None }, Said { name: "volume".into(), value: Some(Value::Number(0.5)) }];
+    let said = vec![Said { name: "play".into(), value: None, is_secret: false }, Said { name: "volume".into(), value: Some(Value::Number(0.5)), is_secret: false }];
     host.step(&mut world, DT, &TickInput { said, ..Default::default() }).unwrap();
     for _ in 0..5 {
         step(&mut host, &mut world);

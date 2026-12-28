@@ -27,6 +27,8 @@ pub struct Said {
     pub name: String,
     /// What the part says now. Nothing for one that was only pressed.
     pub value: Option<Value>,
+    /// The part hides what it says from whoever looks at the screen, so nobody may write it down either.
+    pub is_secret: bool,
 }
 
 impl LayoutView {
@@ -72,7 +74,8 @@ impl LayoutView {
         said.filter_map(|handler| {
             let HandlerRef::Name(name) = &handler.handler else { return None };
             let value = (handler.event != LayoutEvent::Pressed).then(|| scripted::changed_value(ui, widget));
-            Some(Said { name: name.clone(), value })
+            let is_secret = read::<TextBox>(ui, widget).is_some_and(TextBox::is_secret);
+            Some(Said { name: name.clone(), value, is_secret })
         })
         .collect()
     }

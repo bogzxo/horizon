@@ -1,0 +1,173 @@
+//! Shapes that are given in metres: a hill so high, a floor at a level, a slope from here to there. A brush is for a hand that
+//! sees what it does, and this is for whoever knows the numbers, such as a tool or a generator.
+
+use glam::{Vec2, Vec3};
+
+use crate::brush::round;
+use crate::{Area, BLOCK, Brush, Falloff, Heights, Patch, Stroke, Tool};
+
+/// What happens to the land along a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// It goes up by so many metres, or down by less than nothing.
+    Raise(f32),
+    /// It goes to the height that the line has there.
+    Reach,
+    /// It loses what stands out from the ground around it, a little at 0 and almost everything at 1.
+    Smooth(f32),
+}
+
+/// How far from the line it goes, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    /// Up to here all of it happens.
+    pub full: f32,
+    /// From there on less and less, until nothing happens after so many metres more.
+    pub fade: f32,
+}
+
+impl Reach {
+    fn weight(&self, away: f32) -> f32 {
+        if away <= self.full { 1.0 } else { Falloff::Soft.weight((away - self.full) / self.fade.max(1e-6)) }
+    }
+}
+
+/// How often a brush goes over a place for a Smooth of 1.
+const PASSES: f32 = 12.0;
+/// The seconds that it rests at each step.
+const REST: f32 = 0.1;
+
+impl Heights {
+    /// Shapes the land along a `line`, or around the one place in it, and gives what undoes it. Only corners in `within` are
+    /// changed. `None` if nothing is another height.
+    pub fn shape(&mut self, shape: Shape, line: &[Vec3], reach: Reach, within: Area) -> Option<Patch> {
+        let numbers = [reach.full, reach.fade].into_iter().chain(line.iter().flat_map(|at| at.to_array()));
+        if line.is_empty() || !numbers.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let far = (reach.full + reach.fade).max(1.5 * self.cell());
+        if let Shape::Smooth(amount) = shape {
+            return self.smooth(line, far, amount.clamp(0.0, 1.0), within);
+        }
+        let before = self.clone();
+        let cell = self.cell();
+        let around = |at: &Vec3| Area::around(Vec2::new(at.x, at.z) / cell, far / cell);
+        let touched = line.iter().map(around).fold(Area::EMPTY, |all, one| all.join(&one)).overlap(&within);
+        let mut heights = Vec::new();
+        for block in touched.squares(BLOCK) {
+            let area = Area::new(block * BLOCK, (block + 1) * BLOCK).overlap(&touched);
+            // Most of the blocks around a long line are far away from it.
+            let (low, high) = (area.min.as_vec2() * cell, (area.max - 1).as_vec2() * cell);
+            let middle = (low + high) * 0.5;
+            if area.is_empty() || nearest(line, middle).0 > far + low.distance(high) * 0.5 {
+                continue;
+            }
+            self.read(area, &mut heights);
+            let wide = area.size().x as usize;
+            for (number, height) in heights.iter_mut().enumerate() {
+                let corner = area.min + glam::IVec2::new((number % wide) as i32, (number / wide) as i32);
+                let (away, level) = nearest(line, corner.as_vec2() * cell);
+                let weight = reach.weight(away);
+                let new = match shape {
+                    Shape::Raise(by) => *height + by * weight,
+                    _ => *height + (level - *height) * weight,
+                };
+                if weight > 0.0 && new != *height {
+                    *height = round(new);
+                }
+            }
+            self.write(area, &heights);
+        }
+        self.tidy(touched);
+        self.patch(&before, touched)
+    }
+
+    fn smooth(&mut self, line: &[Vec3], radius: f32, amount: f32, within: Area) -> Option<Patch> {
+        let flat: Vec<Vec2> = line.iter().map(|at| Vec2::new(at.x, at.z)).collect();
+        let brush = Brush { tool: Tool::Smooth, radius, strength: 1.0, ..Default::default() };
+        let mut stroke = Stroke::begin(self, brush, within, flat[0], 0);
+        for _ in 0..(amount * PASSES).ceil().max(1.0) as u32 {
+            stroke.go(self, flat[0], REST);
+            for ends in flat.windows(2) {
+                let steps = (ends[0].distance(ends[1]) / (radius * 0.25)).ceil().clamp(1.0, 4096.0);
+                for step in 1..=steps as i32 {
+                    stroke.go(self, ends[0].lerp(ends[1], step as f32 / steps), REST);
+                }
+            }
+        }
+        stroke.end(self)
+    }
+}
+
+/// How far a place is from a line, and how high the line is there.
+fn nearest(line: &[Vec3], place: Vec2) -> (f32, f32) {
+    let flat = |at: Vec3| Vec2::new(at.x, at.z);
+    let mut best = (flat(line[0]).distance(place), line[0].y);
+    for ends in line.windows(2) {
+        let (from, along) = (flat(ends[0]), flat(ends[1]) - flat(ends[0]));
+        let share = ((place - from).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let away = (from + along * share).distance(place);
+        if away < best.0 {
+            best = (away, ends[0].y + (ends[1].y - ends[0].y) * share);
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Area = Area { min: glam::IVec2::new(-256, -256), max: glam::IVec2::new(257, 257) };
+
+    fn at(heights: &Heights, x: f32, z: f32) -> f32 {
+        heights.height_at(Vec2::new(x, z))
+    }
+
+    #[test]
+    fn a_hill_is_as_high_as_it_was_asked_for_and_undone_in_one() {
+        let mut heights = Heights::new(0.5);
+        let reach = Reach { full: 0.0, fade: 20.0 };
+        let mut patch = heights.shape(Shape::Raise(4.0), &[Vec3::new(10.0, 0.0, -5.0)], reach, ALL).expect("a hill");
+        assert_eq!(at(&heights, 10.0, -5.0), 4.0);
+        assert!(at(&heights, 20.0, -5.0) > 1.0 && at(&heights, 20.0, -5.0) < 4.0);
+        assert_eq!((at(&heights, 31.0, -5.0), at(&heights, 10.0, 16.0)), (0.0, 0.0));
+        heights.swap(&mut patch);
+        assert_eq!(heights.range(ALL), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_slope_goes_evenly_from_one_height_to_the_other() {
+        let mut heights = Heights::new(1.0);
+        let line = [Vec3::new(0.0, 2.0, 0.0), Vec3::new(40.0, 10.0, 0.0)];
+        heights.shape(Shape::Reach, &line, Reach { full: 3.0, fade: 4.0 }, ALL).expect("a slope");
+        for (x, height) in [(0.0, 2.0), (10.0, 4.0), (20.0, 6.0), (40.0, 10.0)] {
+            assert!((at(&heights, x, 0.0) - height).abs() < 0.01, "{x}: {}", at(&heights, x, 0.0));
+            assert!((at(&heights, x, 3.0) - height).abs() < 0.01, "beside {x}: {}", at(&heights, x, 3.0));
+        }
+        assert_eq!(at(&heights, 20.0, 8.0), 0.0);
+        // The same once more changes nothing.
+        assert!(heights.shape(Shape::Reach, &line, Reach { full: 3.0, fade: 0.0 }, ALL).is_none());
+    }
+
+    #[test]
+    fn what_stands_out_goes_away_and_the_rest_stays() {
+        let mut heights = Heights::new(1.0);
+        heights.shape(Shape::Raise(5.0), &[Vec3::ZERO], Reach { full: 0.0, fade: 3.0 }, ALL);
+        heights.shape(Shape::Raise(5.0), &[Vec3::new(60.0, 0.0, 0.0)], Reach { full: 0.0, fade: 3.0 }, ALL);
+        let whole = Reach { full: 0.0, fade: 20.0 };
+        heights.shape(Shape::Smooth(1.0), &[Vec3::ZERO], whole, ALL).expect("something smoother");
+        assert!(at(&heights, 0.0, 0.0) < 1.5, "{}", at(&heights, 0.0, 0.0));
+        assert_eq!(at(&heights, 60.0, 0.0), 5.0);
+    }
+
+    #[test]
+    fn nothing_beyond_the_terrain_and_nothing_that_is_no_number() {
+        let mut heights = Heights::new(1.0);
+        let small = Area::new(glam::IVec2::splat(-4), glam::IVec2::splat(5));
+        heights.shape(Shape::Raise(1.0), &[Vec3::ZERO], Reach { full: 50.0, fade: 1.0 }, small).expect("all of it");
+        assert_eq!((at(&heights, 4.0, 4.0), at(&heights, 6.0, 0.0)), (1.0, 0.0));
+        assert!(heights.shape(Shape::Raise(1.0), &[], Reach { full: 1.0, fade: 1.0 }, small).is_none());
+        assert!(heights.shape(Shape::Raise(1.0), &[Vec3::NAN], Reach { full: 1.0, fade: 1.0 }, small).is_none());
+    }
+}

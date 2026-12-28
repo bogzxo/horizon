@@ -677,6 +677,31 @@ impl Toolbar {
         }
     }
 
+    /// Where the button with this id is while the bar has `bounds`, such as for the menu that it opens.
+    #[must_use]
+    pub fn place(&self, font: &Font, bounds: Rect, id: &str) -> Option<Rect> {
+        let at = self.tools.iter().position(|tool| tool.id == id)?;
+        Some(self.places(font, bounds.width).0[at].translate(bounds.min()))
+    }
+
+    /// Whether the arrow keys have no button left to go to on this side, so that a bar of several parts goes on in the next.
+    #[must_use]
+    pub fn is_at_end(&self, forward: bool) -> bool {
+        let further = if forward {
+            self.tools.get(self.at + 1..)
+        } else {
+            self.tools.get(..self.at)
+        };
+        further.is_none_or(|further| further.iter().all(Tool::is_dead))
+    }
+
+    /// The arrow keys begin at this side of the bar.
+    pub fn go_to_end(&mut self, last: bool) {
+        let mut live = (0..self.tools.len()).filter(|&at| !self.tools[at].is_dead());
+        let end = if last { live.next_back() } else { live.next() };
+        self.at = end.unwrap_or(0);
+    }
+
     /// The next button that can be pressed, `by` places on.
     fn go_on(&mut self, by: isize) {
         let mut at = self.at;
