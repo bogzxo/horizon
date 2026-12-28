@@ -82,7 +82,20 @@ fn error_scale(instance: u32) -> f32 {
         let world = instances[instance].world;
         let delta = vec3<f32>(world[0].w, world[1].w, world[2].w) - view.camera_pos;
         let depth = (view.view_proj * vec4<f32>(delta, 1.0)).w;
-        scale *= clamp(length(delta) / max(view.near, depth), 1.0, 1.6);
+        let distance = length(delta);
+        // List pressure can raise both the geometric error and the brick
+        // threshold. Keep the first row of plants sharp independently of
+        // their height. A cell grows by 1.15 in the rasteriser and the
+        // coarser level can stay during the fade. Neither side of a cut
+        // may use a different scale, including the node bound above it.
+        if distance < 48.0 && view.detail.y > 0.0 {
+            let up = vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y);
+            let focal = length(up) * view.viewport.y * 0.5;
+            let limit = 2.0 / (1.15 * (1.0 + fade()));
+            let close = instances[instance].max_scale * focal / limit;
+            scale = max(scale, close * (1.0 - smoothstep(24.0, 48.0, distance)));
+        }
+        scale *= clamp(distance / max(view.near, depth), 1.0, 1.6);
     }
     return scale;
 }

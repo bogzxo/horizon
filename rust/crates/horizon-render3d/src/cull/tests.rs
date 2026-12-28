@@ -328,6 +328,34 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
     }
 }
 
+/// A crowded view may raise the triangle error and the brick limit together.
+/// A bush at eye level must still have its triangular leaves, even at the side.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_streamed_bush_five_metres_away_keeps_its_leaves() {
+    let bush = crate::raster::software::tests::bush();
+    let finest = bush.clusters.iter().filter(|c| c.layout_bits & CLUSTER_BRICKS != 0).map(|c| c.self_error).reduce(f32::min).unwrap();
+    let camera = camera(Vec3::ZERO, 0., 0.);
+    let focal = crate::view::lod_scale(&camera, 1080, 1.0);
+    assert!(finest * focal / 5.0 > 2.0);
+    for device in no_features() {
+        let mut rig = Rig::new(device, vec![(bush.clone(), EVERYTHING)], vec![]);
+        rig.software = 16.0;
+        for (ring, x) in [(0, 0.0), (1, 0.0), (1, 2.5), (2, -2.5)] {
+            let mut placed = instance(0, Vec3::new(x, 0., -5.), Quat::IDENTITY, Vec3::ONE);
+            placed.user = ring << 12;
+            placed.flags |= INSTANCE_NO_CONE;
+            rig.world.instances = vec![placed];
+            let settings = Settings3D { threshold_px: 64., lod_distance: 0., occlusion_culling: false, ..Default::default() };
+            rig.draw(0, View3D { extent: [1920, 1080], settings, ..view(camera) });
+            let counts = rig.counters();
+            assert_eq!(counts[C_OVERFLOW as usize], 0);
+            assert!(counts[C_TRIANGLES as usize] > 0);
+            assert_eq!(counts[C_CUBES as usize] > 0, ring == 0, "ring {ring}, x {x}");
+        }
+    }
+}
+
 /// Cubes that may be larger than the error, or have to be smaller: the shader draws the cut of a mesh whose cubes have other errors, with
 /// no hole and nothing twice. Where they may be larger they begin where they do without it. While one level goes over into the next both
 /// are drawn, and that ends before the triangles begin.
