@@ -49,19 +49,6 @@ fn place_of(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
 }
 fn turned(q: vec2<f32>, by: vec2<f32>) -> vec2<f32> { return vec2<f32>(by.x * q.x - by.y * q.y, by.y * q.x + by.x * q.y); }
 
-/// The lake that a point of the surface belongs to. A river marks its own pixels.
-fn water_at(p: vec3<f32>) -> u32 {
-    var best = 0u;
-    var least = 1.0e30;
-    for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {
-        if RIVERS && (waters.all[i].flags & IS_RIVER) != 0u { continue; }
-        let local = into_water(waters.all[i], p - waters.all[i].place);
-        // Beside one of them it still is the water of that one if there is no other.
-        let away = abs(local.y) + 100.0 * distance(inside(waters.all[i], local.xz), local.xz);
-        if away < least { least = away; best = i; }
-    }
-    return best;
-}
 
 /// See rings.wgsl: height, speed and slope of the rings.
 @group(0) @binding(32) var rings_map: texture_2d<f32>;
@@ -100,7 +87,10 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
     // A smaller copy bends by so much more.
     s.bend = waves.w + first.w * w.strengths.x * w.metres / w.lengths.x + second.w * w.strengths.y * w.metres / w.lengths.y;
     // Two of the slopes lie about evenly on both sides of 0, and nobody sees that a pattern of foam is made of them.
-    s.foam = (first.x + second.y + 0.7 * waves.x) / max(w.slope, 1.0e-4);
+    s.foam = (first.x + second.y + 0.7 * waves.x) / max(w.slope, 1.0e-4) * w.blend;
+    s.by = mix(rings, s.by, w.blend);
+    s.spread *= w.blend * w.blend;
+    s.bend *= w.blend;
     return s;
 }
 
@@ -507,15 +497,12 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var w: Water;
     var cut = NO_CUT;
     var reach: Reach;
-    if RIVERS && waters.has_rivers != 0u {
-        let mark = textureLoad(river_map, min(pixel, textureDimensions(river_map) - 1u), 0).x;
-        if mark != 0u {
-            w = waters.all[(mark - 1u) >> 13u];
-            cut = (mark - 1u) & 8191u;
-            reach = reach_of(w, cut, p);
-        }
+    let mark = textureLoad(river_map, pixel, 0).x;
+    w = waters.all[(max(mark, 1u) - 1u) >> 13u];
+    if RIVERS && (w.flags & IS_RIVER) != 0u {
+        cut = (mark - 1u) & 8191u;
+        reach = reach_of(w, cut, p);
     }
-    if cut == NO_CUT { w = waters.all[water_at(p)]; }
     // Where it goes down steeply its front is seen from below as well.
     let faces = normalize(vec3<f32>(-reach.along.x * reach.slope, 1.0, -reach.along.y * reach.slope));
 
@@ -540,7 +527,8 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         }
         // It becomes the lake that it flows into, before its surface ends there.
         var other = w;
-        if reach.own < 1.0 { other = waters.all[water_at(p)]; }
+        let end = select(w.inlet, w.outlet, 2u * cut + 2u >= w.cuts);
+        if reach.own < 1.0 && end < waters.count { other = waters.all[end]; }
         if (other.flags & IS_RIVER) == 0u {
             let its = slope_at(other, into_water(other, p - other.place).xz, wide);
             slope.by = mix(out_of_water(other, vec3<f32>(its.by.x, 0.0, its.by.y)).xz, slope.by, reach.own);

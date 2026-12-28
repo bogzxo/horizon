@@ -131,6 +131,24 @@ impl Network {
                 out.add(river(land, &basin, path, seed));
             }
         }
+        if let Some(path) = std::env::var_os("HORIZON_STREAM_WATER")
+            && let Ok(file) = std::fs::File::create(path)
+        {
+            use std::io::Write;
+            let mut log = std::io::BufWriter::new(file);
+            let _ = writeln!(log, "body,kind,x,y,z,half,metres");
+            for (i, body) in out.water.iter().enumerate() {
+                if let Some(cuts) = &body.river {
+                    for cut in cuts.iter() {
+                        let [x, y, z] = cut.middle.to_array();
+                        let _ = writeln!(log, "{i},river,{x},{y},{z},{},{}", cut.half, cut.gone);
+                    }
+                } else {
+                    let [x, y, z] = body.position.to_array();
+                    let _ = writeln!(log, "{i},lake,{x},{y},{z},{},0", body.size.x * 0.5);
+                }
+            }
+        }
         out
     }
 

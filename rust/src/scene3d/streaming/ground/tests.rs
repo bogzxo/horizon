@@ -36,6 +36,10 @@ fn collision_and_ground_queries_follow_the_published_cell() {
     scene.fixed_update(1.0 / 60.0);
     let (y, _) = world.surface(p, Detail::Trees);
     assert_eq!(active.surface(p), tile.part.surface_at(p));
+    for edge in [Vec2::new(0.0, 12.0), Vec2::new(-47.0, CELL), Vec2::new(0.0, CELL)] {
+        assert_eq!(active.surface(edge), tile.part.surface_at(edge));
+    }
+    assert!(active.surface(Vec2::new(0.01, 12.0)).is_none());
     let from = Vec3::new(p.x, y + 12.0, p.y);
     let physics = scene.resources.get::<Physics3D>().unwrap();
     let hit = physics.raycast(from, Vec3::NEG_Y, 24.0, Filter::default()).unwrap();
@@ -110,6 +114,35 @@ fn light_and_materials_agree_across_fine_and_coarse_edges() {
             for (a, b) in tile.shares(p).unwrap().into_iter().zip(other.shares(p).unwrap()) {
                 assert!((a - b).abs() <= 3.0 / 255.0);
             }
+        }
+    }
+}
+
+#[test]
+fn worker_count_does_not_change_the_terrain_or_cover() {
+    use rayon::prelude::*;
+
+    let cover = Cover { flowers: vec![1, 2], grass: Some(3), fern: Some(4), deadwood: Some(5), rocks: vec![6], ..Default::default() };
+    for seed in [73, 4831] {
+        let world = World::new(12, seed);
+        let build = |threads| {
+            rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
+                (-4..4)
+                    .into_par_iter()
+                    .map(|x| {
+                        let key = Node { x, z: -1, level: 0 };
+                        let tile = Tile::new(key, Detail::Trees, 0, &world);
+                        let mut plants = Vec::new();
+                        tile.scatter(&cover, &world, &mut plants);
+                        (tile, plants)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let single = build(1);
+        let parallel = build(8);
+        for ((tile, plants), (other, batch)) in single.iter().zip(&parallel) {
+            assert!(tile == other && plants == batch, "different results at {:?} for seed {seed}", tile.key);
         }
     }
 }

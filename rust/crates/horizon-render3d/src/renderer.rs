@@ -217,6 +217,7 @@ impl Render3D {
             timing.receive(&gpu.queue, &mut self.stats);
         }
         passes.light.receive_counts(&mut self.stats.light_counts);
+        self.stats.water = passes.water.stats;
 
         // Every view uses the shared lists from the start, so the fullest view counts.
         if self.pressure.needs_free(passes.stream.stats().pages_missing) {

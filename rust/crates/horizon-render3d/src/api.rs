@@ -723,6 +723,7 @@ pub struct Stats3D {
     pub error_px: f32,
     /// Some view has more triangles than its budget, and nothing in it may get coarser.
     pub over_budget: bool,
+    pub water: crate::water::WaterStats,
     pub pages_resident: u32,
     pub pages_missing: u32,
     /// Those that are missing can't come: the geometry heap is as large as it may get and full of what is in use, or none of them is
@@ -790,6 +791,7 @@ impl Default for Stats3D {
             triangles_of_cubes: 0,
             error_px: 0.0,
             over_budget: false,
+            water: Default::default(),
             pages_resident: 0,
             pages_missing: 0,
             pages_stuck: false,

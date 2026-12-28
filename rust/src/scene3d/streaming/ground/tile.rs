@@ -13,6 +13,7 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub struct Tile {
     pub template: usize,
+    pub detail: Detail,
     pub key: Node,
     pub part: Part,
     pub grass: Option<GrassField>,
@@ -26,6 +27,7 @@ impl PartialEq for Tile {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
             && self.template == other.template
+            && self.detail == other.detail
             && self.part == other.part
             && self.paint == other.paint
             && self.habitat == other.habitat
@@ -155,7 +157,7 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, key, part, grass, shape, paint, habitat, edge_normals }
+        Self { template, detail, key, part, grass, shape, paint, habitat, edge_normals }
     }
 
     /// Tree density and biome, sampled at 17 by 17 points on every level.
