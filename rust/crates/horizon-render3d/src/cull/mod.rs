@@ -120,7 +120,7 @@ pub const PASSES: &[PassDesc] = &[
     },
     PassDesc {
         entry: "cs_winners",
-        also: &["cs_known"],
+        also: &["cs_known", "cs_grove_age"],
         kind: PassKind::Compute,
         max_storage: 5,
         shader: &[COMMON, include_str!("winners.wgsl")],
@@ -241,6 +241,7 @@ pub struct Cull {
     /// In the order of [`PASSES`].
     stages: Vec<Stage>,
     known: Stage,
+    grove_age: Stage,
     /// `cs_cluster_cull` for the faces of a cube.
     both_sides: Late<Stage>,
     /// Made when somebody first wants to see what isn't drawn.
@@ -345,6 +346,7 @@ impl Cull {
         Self {
             stages,
             known: Stage::of(gpu, &PASSES[WINNERS], "cs_known", &winners),
+            grove_age: Stage::of(gpu, &PASSES[WINNERS], "cs_grove_age", &winners),
             both_sides: Late::default(),
             left_out: Late::default(),
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
@@ -613,8 +615,8 @@ impl Cull {
             let [x, y] = ctx.targets.size.map(|n| n.div_ceil(8));
             let records = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
             if ctx.scene.raster_list.size() > records {
-                ctx.encoder.clear_buffer(&ctx.scene.raster_list, records, None);
-                if crate::trial::BRICK_RETRY.on() {
+                ctx.encoder.clear_buffer(&ctx.scene.raster_list, records, Some(u64::from(VISIBLE_CAP) * 16));
+                if crate::trial::BRICK_RETRY.on() || crate::trial::BRICK_FIRST.on() || crate::trial::GROVE_PERIOD.on() {
                     let compute = ctx.encoder.compute("seen brick clusters");
                     compute.set_pipeline(&self.known.pipeline);
                     compute.set_bind_group(0, &view.winners, &[]);
@@ -622,10 +624,19 @@ impl Cull {
                     compute.dispatch_workgroups(VISIBLE_CAP.div_ceil(64), 1, 1);
                 }
             }
-            let compute = self.begin(ctx, WINNERS);
-            compute.set_bind_group(0, &view.winners, &[]);
-            compute.set_bind_group(1, &scene.winners, &[]);
-            compute.dispatch_workgroups(x, y, 1);
+            {
+                let compute = self.begin(ctx, WINNERS);
+                compute.set_bind_group(0, &view.winners, &[]);
+                compute.set_bind_group(1, &scene.winners, &[]);
+                compute.dispatch_workgroups(x, y, 1);
+            }
+            if crate::trial::GROVE_PERIOD.on() && ctx.scene.raster_list.size() >= records + u64::from(VISIBLE_CAP) * 32 {
+                let compute = ctx.encoder.compute("consecutive grove losses");
+                compute.set_pipeline(&self.grove_age.pipeline);
+                compute.set_bind_group(0, &view.winners, &[]);
+                compute.set_bind_group(1, &scene.winners, &[]);
+                compute.dispatch_workgroups((4 * VISIBLE_CAP).div_ceil(64), 1, 1);
+            }
         }
         if pass == Occlusion::Second {
             let view = self.views[ctx.view_index].as_mut().expect("refresh has made them");

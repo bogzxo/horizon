@@ -123,18 +123,23 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     // Rows of 128 groups, and the last row is seldom full.
     let latched = counters[C_RASTER_P1 + BIN_SOFTWARE];
     let second = raster.second_pass == 1u;
-    let entry = select(0u, latched, second) + group.y * 128u + group.x;
+    let entry = select(0u, latched, second && counters[C_BRICK_SPLIT] == 0u) + group.y * 128u + group.x;
     if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
     let visible = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
     let item = visible_clusters[visible];
     if has_bricks(item.cluster) {
-        if (view.flags & VIEW_BRICK_RETRY) != 0u || (second && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
+        if (view.flags & VIEW_BRICK_FIRST) != 0u {
+            let halves = listed_cluster(BRICK_MASKS + visible);
+            let index = (local >> 3u) + select(16u, 0u, second);
+            if (halves & (1u << index)) == 0u { return; }
+        } else if (view.flags & VIEW_BRICK_RETRY) != 0u || (second && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
             let keep = listed_cluster(BRICK_MASKS + visible);
             if (keep & (1u << (local >> 2u))) == 0u { return; }
         }
         draw_bricks(visible, item, local);
         return;
     }
+    if second && entry < latched { return; }
     let data = cluster_data(item.cluster);
     let flags = instances[item.instance].flags;
     let both_sides = (headers[item.cluster].layout_bits & CLUSTER_MASKED) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;

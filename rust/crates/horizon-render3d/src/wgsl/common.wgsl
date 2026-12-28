@@ -70,6 +70,9 @@ const VIEW_TIGHT_SWAY = 65536u;
 const VIEW_PARENT_SWAY = 131072u;
 const VIEW_GROVE_FIRST = 262144u;
 const VIEW_BRICK_EARLY = 524288u;
+const VIEW_BRICK_FIRST = 1048576u;
+const VIEW_GROVE_TWO = 2097152u;
+const VIEW_GROVE_FOUR = 4194304u;
 // Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
 // For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
 // leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.
@@ -122,6 +125,7 @@ const C_VISIBLE = 35u; const C_RASTER = 36u;                   // + bin (opaque,
 const C_RASTER_P1 = 39u;                                       // + bin, latched after pass 1
 const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u; const C_CUBES = 45u;
 const C_CAMERA_REQUESTS = 47u;
+const C_BRICK_SPLIT = 63u;
 const C_VEGETATION = 60u;                                    // + streamed vegetation level
 const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;
 

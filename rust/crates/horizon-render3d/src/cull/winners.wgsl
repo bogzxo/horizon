@@ -21,6 +21,25 @@ fn cs_known(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicMax(&bins[key.x], key.y);
 }
 
+// The age table follows the tagged masks. Two successive draws without
+// a winning pixel qualify a cluster. Expire history after three absences
+// even when a previously visible cell is removed from the world.
+@compute @workgroup_size(64)
+fn cs_grove_age(@builtin(global_invocation_id) id: vec3<u32>) {
+    let slot = BRICK_RECORDS + id.x;
+    let prior = slot + 4u * VISIBLE_CAP;
+    let record = atomicLoad(&bins[slot]);
+    let tag = record & 0xffff0000u;
+    let old = atomicLoad(&bins[prior]);
+    var age = 0u;
+    if record == 0u {
+        if (old & 3u) == 2u && (old & 12u) < 12u { age = old + 4u; }
+    } else if record == tag {
+        age = tag | select(1u, 2u, (old & 0xffff0000u) == tag);
+    }
+    atomicStore(&bins[prior], age);
+}
+
 const TRIAL_WINNER_QUADS = 0u;
 
 @compute @workgroup_size(8, 8)

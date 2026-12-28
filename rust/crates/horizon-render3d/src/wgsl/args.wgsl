@@ -48,7 +48,8 @@ fn cs_make_args() {
             counters[C_CAMERA_REQUESTS] = counters[C_REQUESTS];
             frame_args.draws[2] = draw(BIN_OPAQUE, counters[C_RASTER_P1 + BIN_OPAQUE]);
             frame_args.draws[3] = draw(BIN_MASKED, counters[C_RASTER_P1 + BIN_MASKED]);
-            frame_args.software = rows(listed(BIN_SOFTWARE, counters[C_RASTER_P1 + BIN_SOFTWARE]));
+            let begin = select(counters[C_RASTER_P1 + BIN_SOFTWARE], 0u, counters[C_BRICK_SPLIT] != 0u);
+            frame_args.software = rows(listed(BIN_SOFTWARE, begin));
         }
     }
 }

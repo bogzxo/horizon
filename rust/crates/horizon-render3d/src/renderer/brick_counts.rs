@@ -86,13 +86,20 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         kept = atomicLoad(&wins[VISIBLE_CAP + at]);
     }
     let summary = 257u * 40u + 16u * 8u;
-    let pass_base = summary + 16u + 8u * u32(at >= first_count);
-    atomicAdd(&totals[pass_base], 1u);
-    atomicAdd(&totals[pass_base + 1u], u32(mask != 0u));
+    let split = (view.flags & VIEW_BRICK_FIRST) != 0u;
+    if split { kept = atomicLoad(&wins[VISIBLE_CAP + at]); }
+    let slot_base = summary + 16u + 8u * u32(at >= first_count);
+    atomicAdd(&totals[slot_base], 1u);
+    atomicAdd(&totals[slot_base + 1u], u32(mask != 0u));
     for (var i = 0u; i < min(n / 6u, 16u); i++) {
         let words = lattice + 4u + i * BRICK_WORDS;
         let occupied = u32(geometry_heap[words] != 0u) | (u32(geometry_heap[words + 1u] != 0u) << 1u);
-        let halves = occupied & (kept >> (2u * i));
+        // Clusters count their one allocated slot. Bricks and their cells
+        // count the pass in which each brick was tested.
+        let early = select(at < first_count, (kept & (65536u << i)) != 0u, split);
+        let pass_base = summary + 16u + 8u * u32(!early);
+        let drawn = early || (kept & (1u << i)) != 0u;
+        let halves = select(occupied & (kept >> (2u * i)), select(0u, occupied, drawn), split);
         let touched = select(0u, countOneBits(geometry_heap[words]), (halves & 1u) != 0u)
                     + select(0u, countOneBits(geometry_heap[words + 1u]), (halves & 2u) != 0u);
         atomicAdd(&totals[pass_base + 2u], 1u);
@@ -100,7 +107,7 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&totals[pass_base + 4u], touched);
         atomicAdd(&totals[pass_base + 5u], u32((mask & (1u << i)) != 0u));
         atomicAdd(&totals[summary], 1u);
-        atomicAdd(&totals[summary + 1u], u32(at < first_count));
+        atomicAdd(&totals[summary + 1u], u32(early));
         atomicAdd(&totals[summary + 6u], countOneBits(occupied));
         if halves == 0u {
             if (view.flags & (VIEW_BRICK_RETRY | VIEW_BRICK_DEPTH)) == VIEW_BRICK_RETRY {

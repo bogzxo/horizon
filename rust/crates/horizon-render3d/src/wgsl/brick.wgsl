@@ -146,10 +146,12 @@ var<workgroup> half_mask: atomic<u32>;
 // or eight raster lanes. Empty groups skip the cell and pixel loops.
 @compute @workgroup_size(32)
 fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let entry = counters[C_RASTER_P1 + BIN_SOFTWARE] + group.y * 128u + group.x;
+    let split = (view.flags & VIEW_BRICK_FIRST) != 0u;
+    let entry = select(counters[C_RASTER_P1 + BIN_SOFTWARE], 0u, counters[C_BRICK_SPLIT] != 0u) + group.y * 128u + group.x;
     if local == 0u { atomicStore(&half_mask, 0u); }
     workgroupBarrier();
     var visible = NONE;
+    var prior = 0u;
     if entry < counters[C_RASTER + BIN_SOFTWARE] {
         let at = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
         let item = visible_clusters[at];
@@ -158,7 +160,12 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
             let flags = instances[item.instance].flags;
             let ring = (instances[item.instance].user >> 12u) & 3u;
             let plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
-            if (view.flags & VIEW_BRICK_EARLY) != 0u {
+            if split {
+                prior = listed_cluster(BRICK_MASKS + visible);
+                if local < 16u && (prior & (1u << local)) != 0u && (ring != 2u || !plant || !hidden_cells(item, local)) {
+                    atomicOr(&half_mask, 1u << local);
+                }
+            } else if (view.flags & VIEW_BRICK_EARLY) != 0u {
                 // Sixteen lanes cover the cluster. Keep both halves when
                 // any projected sample could be closer than current depth.
                 if local < 16u && (ring != 2u || !plant || !hidden_cells(item, local)) {
@@ -170,9 +177,11 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
         }
     }
     workgroupBarrier();
+    storageBarrier();
     if local == 0u && visible != NONE {
         var keep = atomicLoad(&half_mask);
         if (view.flags & VIEW_BRICK_RETRY) != 0u { keep &= listed_cluster(BRICK_MASKS + visible); }
+        if split { keep |= prior & 0xffff0000u; }
         save_mask(BRICK_MASKS + visible, keep);
     }
 }

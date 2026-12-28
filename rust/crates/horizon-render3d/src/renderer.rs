@@ -47,6 +47,16 @@ fn preset_leaf_scale(focal: f32, pixels: f32, cubes: f32) -> f32 {
     focal / (pixels.max(0.5) * cubes.max(1.0))
 }
 
+// Allow the one metre steps of a 30 m/s drive at 30 Hz. The projected
+// edge guard in culling also protects objects entering the screen.
+fn may_rest_groves(view: &View3D) -> bool {
+    let a = &view.camera;
+    let b = &view.previous;
+    !view.cut && !view.freeze_culling && a.projection == b.projection && a.near == b.near
+        && a.position.distance_squared(b.position) <= 1.05 * 1.05
+        && a.rotation.dot(b.rotation).abs() > 0.99999
+}
+
 fn may_retry_bricks(view: &View3D) -> bool {
     let a = &view.camera;
     let b = &view.previous;
@@ -400,12 +410,14 @@ impl Render3D {
         }
         // Allocate the retry table only for its trial. A cut starts with
         // fresh evidence even when the frame clock also starts over.
+        let split = crate::trial::GROVE_FIRST.on() && crate::trial::BRICK_FIRST.on();
+        let period = if crate::trial::GROVE_FIRST.on() { crate::trial::GROVE_PERIOD.get() as u32 } else { 0 };
         let retry = world.views.len() == 1 && world.views[0].settings.vegetation.is_some()
             && world.views[0].settings.occlusion_culling && !world.views[0].freeze_culling
-            && crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on();
+            && (split || period >= 2 || (crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on()));
         if retry {
             let start = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
-            let bytes = start + u64::from(VISIBLE_CAP) * 16;
+            let bytes = start + u64::from(VISIBLE_CAP) * if period >= 2 { 32 } else { 16 };
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
                 scene.changed();
@@ -515,7 +527,7 @@ impl Render3D {
                     inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
                     brick_limit, near, state.budget.coarser, if bounded { self.forest.code(manual) } else { 0 });
             }
-            if retry && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
+            if retry && !crate::trial::GROVE_FIRST.on() && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
                 uniform.flags |= VIEW_BRICK_RETRY;
             }
             uniform.weather = weather;
@@ -535,6 +547,19 @@ impl Render3D {
                     uniform.weather.reserved[2] = Pressure::default().near_scale(focal, uniform.detail[1], uniform.glow[1], true) / near;
                 } else if crate::trial::NEAR_DETAIL.on() {
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, tier.brick_px, uniform.glow[1]);
+                }
+            }
+            if retry && uniform.flags & VIEW_GROVE_FIRST != 0 {
+                if split { uniform.flags |= VIEW_BRICK_FIRST; }
+                let last = &state.last;
+                let stable = (last.flags ^ uniform.flags) & (15 << VIEW_FOREST_SHIFT) == 0
+                    && last.glow[1] == uniform.glow[1] && last.lod_scale == uniform.lod_scale
+                    && last.weather.reserved == uniform.weather.reserved && last.frame.wrapping_add(1) == uniform.frame;
+                if period >= 2 && stable && may_rest_groves(view) {
+                    uniform.flags |= if period >= 4 { VIEW_GROVE_FOUR } else { VIEW_GROVE_TWO };
+                } else if period >= 2 {
+                    let start = u64::from(BRICK_RECORDS + VISIBLE_CAP * 4) * 4;
+                    encoder.clear_buffer(&scene.raster_list, start, None);
                 }
             }
             let targets = &mut state.resources;
@@ -1810,6 +1835,25 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plant_history_limits_rests_to_a_slow_camera() {
+        let mut v = View3D { cut: false, ..Default::default() };
+        v.previous = v.camera;
+        v.camera.position.x += 1.0;
+        assert!(may_rest_groves(&v));
+        v.camera.position.x += 0.1;
+        assert!(!may_rest_groves(&v));
+        v.camera = v.previous;
+        v.camera.rotation *= glam::Quat::from_rotation_y(0.13);
+        assert!(!may_rest_groves(&v));
+        v.camera = v.previous;
+        v.cut = true;
+        assert!(!may_rest_groves(&v));
+        v.cut = false;
+        v.freeze_culling = true;
+        assert!(!may_rest_groves(&v));
+    }
 
     #[test]
     fn plant_history_restarts_after_camera_changes() {

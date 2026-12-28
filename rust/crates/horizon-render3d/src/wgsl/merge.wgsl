@@ -13,7 +13,7 @@ struct MergeOut { @location(0) visibility: vec2<u32>, @builtin(frag_depth) depth
 fn vs_fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     // Nothing was drawn in this pass: three equal corners, and no pixel is looked at.
     let latched = counters[C_RASTER_P1 + BIN_SOFTWARE];
-    let first = select(0u, latched, raster.second_pass == 1u);
+    let first = select(0u, latched, raster.second_pass == 1u && counters[C_BRICK_SPLIT] == 0u);
     let end = select(latched, counters[C_RASTER + BIN_SOFTWARE], raster.second_pass == 1u);
     if first >= end { return vec4<f32>(2.0, 2.0, 0.0, 1.0); }
     return vec4<f32>(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
