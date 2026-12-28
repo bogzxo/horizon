@@ -229,6 +229,70 @@ impl Default for Environment3D {
     }
 }
 
+impl Environment3D {
+    /// Daylight for a streamed world. Give an unconfigured sun, atmosphere
+    /// and wind their outdoor defaults once, before the first simulation tick.
+    /// Authored lighting, weather and time-of-day cycles remain in charge.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn streamed_daylight(world: &mut crate::scene::World) {
+        use super::DirectionalLight3D;
+        use crate::nature::Weather;
+        let mut sky = None;
+        let mut sun = None;
+        let mut weather = false;
+        for (id, entity) in world.iter() {
+            if sky.is_none() && entity.get::<Self>().is_some() {
+                sky = Some(id);
+            }
+            if sun.is_none() && entity.get::<DirectionalLight3D>().is_some() {
+                sun = Some(id);
+            }
+            weather |= entity.get::<Weather>().is_some();
+        }
+        let Some(id) = sky else { return };
+        let Some(look) = world.get_mut::<Self>(id) else { return };
+        if look.time_of_day.is_some() || look.sky != EnvironmentSky3D::default() || look.gi != EnvironmentGi3D::default() {
+            return;
+        }
+        let day = crate::render3d::Settings3D::STREAMED_DAY;
+        look.sky.intensity = day.sky;
+        look.gi.mode = Gi3D::Sky;
+        look.gi.intensity = day.indirect;
+        if let Some(light) = sun.and_then(|sun| world.get_mut::<DirectionalLight3D>(sun))
+            && *light == DirectionalLight3D::default()
+        {
+            let [r, g, b] = day.sun;
+            light.illuminance = day.lux;
+            light.color = Color { r, g, b, a: 1.0 };
+        }
+        if !weather {
+            world.add(id, Weather { clouds: day.clouds, wind: day.wind, ..Default::default() });
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
+    use super::DirectionalLight3D;
+    use crate::nature::Weather;
+    for quality in [Quality3D::Quality, Quality3D::Cinematic] {
+        let mut world = crate::scene::World::new();
+        let id = world.spawn("Sky");
+        world.add(id, Environment3D { quality, ..Default::default() });
+        world.add(id, DirectionalLight3D::default());
+        if quality == Quality3D::Cinematic {
+            world.add(id, Weather { clouds: 0.7, ..Default::default() });
+        }
+        Environment3D::streamed_daylight(&mut world);
+        let look = world.get::<Environment3D>(id).unwrap();
+        assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.85));
+        assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
+        let expected = if quality == Quality3D::Cinematic { 0.7 } else { 0.28 };
+        assert_eq!(world.get::<Weather>(id).unwrap().clouds, expected);
+    }
+}
+
 impl Component for Environment3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);

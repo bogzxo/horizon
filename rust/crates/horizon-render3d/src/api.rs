@@ -505,7 +505,36 @@ impl Default for Settings3D {
     }
 }
 
+/// One physical sky and sun for streamed worlds, independent of the sample
+/// budgets of the four presets. Cooking needs the same values before the
+/// renderer has seen the first camera.
+pub struct StreamedDaylight {
+    pub sun: [f32; 3],
+    pub lux: f32,
+    pub sky: f32,
+    pub indirect: f32,
+    pub clouds: f32,
+    pub wind: f32,
+    pub aerosol: f32,
+    pub cloud_edge: f32,
+    pub plant_sky: f32,
+    pub distant_sun: f32,
+}
+
 impl Settings3D {
+    pub const STREAMED_DAY: StreamedDaylight = StreamedDaylight {
+        sun: [1.0, 0.99, 0.97],
+        lux: 80_000.0,
+        sky: 0.85,
+        indirect: 0.8,
+        clouds: 0.28,
+        wind: 0.16,
+        aerosol: 0.35,
+        cloud_edge: 0.55,
+        plant_sky: 1.0,
+        distant_sun: 1.0,
+    };
+
     pub fn low() -> Self {
         Self {
             // One and a half of the pixels that are shown. With twice that, cloth sank below the rods that hold it up.

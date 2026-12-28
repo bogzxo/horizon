@@ -465,6 +465,10 @@ impl Scene2DApp for Player {
         #[cfg(not(feature = "scripting"))]
         let registry = &self.registry;
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if ctx.world.resources.contains::<horizon::scene3d::streaming::Streaming3D>() {
+            horizon::components3d::Environment3D::streamed_daylight(ctx.world);
+        }
         #[cfg(feature = "gameplay")]
         if let Some(Value::Vector(xy)) = setting(&self.scene, "gravity")
             && let [x, y] = xy.as_slice()
