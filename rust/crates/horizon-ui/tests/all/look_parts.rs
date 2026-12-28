@@ -148,14 +148,16 @@ fn a_line_of_code_is_written_in_its_colors_and_ends_where_its_letters_do() {
     assert!(end <= short.right() + 0.5, "it goes on past its room");
 }
 
-/// Where the letters of a drawing stand, from the left.
+/// Where the letters of a drawing stand. In what order they are drawn depends on how many texts they are, so they are sorted.
 fn letters(canvas: &Canvas) -> Vec<String> {
-    Canvas::render_snapshots([canvas])[0]
+    let mut places: Vec<String> = Canvas::render_snapshots([canvas])[0]
         .iter()
         .filter(|line| line.starts_with("quads Quad "))
         .filter_map(|line| line.split_once("origin: [")?.1.split_once(']'))
         .map(|(origin, _)| origin.to_owned())
-        .collect()
+        .collect();
+    places.sort_unstable();
+    places
 }
 
 #[test]

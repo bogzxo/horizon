@@ -2,6 +2,7 @@
 //! search in.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -255,8 +256,8 @@ impl ChatList {
 
     /// The lines as they stand in the list, for what is drawn or opened beside them.
     #[must_use]
-    pub fn lines(&self) -> &[ListLine] {
-        self.list.lines()
+    pub fn lines(&self) -> Vec<Rc<ListLine>> {
+        (0..self.entries.len()).map(|at| self.list.line(at)).collect()
     }
 
     /// Where a line is while the whole list has `bounds`.
@@ -441,7 +442,7 @@ impl ChatList {
             high: Some(ROW[usize::from(depth > 0)]),
             depth: depth * 2,
             is_inner: depth > 0,
-            is_new: row.is_new,
+            is_bold: row.is_new,
             tools: vec![LineTool::new(Icon::CLOSE, &self.words.close)],
             ..ListLine::default()
         });

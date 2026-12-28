@@ -2706,6 +2706,7 @@ dependencies = [
  "horizon-text",
  "horizon-tooling",
  "horizon-tween",
+ "horizon-ui",
  "mundy",
  "nucleo-matcher",
  "raw-window-handle",

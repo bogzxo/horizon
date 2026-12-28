@@ -18,10 +18,12 @@ What a game or a program has to change when it takes a new version of the engine
 - **`ArtPicker` shows `lists::Card`s** in place of `ArtEntry`. `set_entries`, `entries` and `filtered_indices` are `set_cards`, `cards` and `shown`, and `selected_entry` is `chosen`. The arrow keys choose as they go, said with `Action::Changed`.
 - **`TextBox::search(hint)`** is a field to search in, in place of `with_clear_on_escape`.
 - **`PtyTerminalProcess::spawn`, `TerminalWidget::spawn_process` and `LanguageServer::start` return at once** and give no `Result` any more, since a thread of their own starts the program. A terminal whose program can't be started says so on its screen, with `ACTION_TRANSPORT_ERROR`, and ends with `host::NOT_STARTED`. A language server says it with `failure()`.
+- `SettingsTexts` lost the words of the two filters above the list, which are gone. `differs_one`, `differs_many`, `section_one` and `section_many` are what the head of a section says.
 - The ink on the accent is the one the theme writes where it reads, else white or nearly black, whichever reads better. On a middle blue that is now the dark one.
 
 ### New
 
+- **Controls say what they are, as data.** `Ui::access_tree` gives the role, the name and the value of each control that can be seen, for tests now and for screen readers later. A widget of your own says it with `Widget::access_node`, and `Ui::set_access_name` names one that can't know what it is called.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.
@@ -46,17 +48,30 @@ What a game or a program has to change when it takes a new version of the engine
 - For editors, `components3d::field_measure` says what a field of a 3D component counts and how far a slider for it goes, next to `field_help`.
 - For editors, **thumbnails of models** are in `assets3d::thumbnails`. `ModelThumbnails` makes those of a project in the background from the files as they are, keeps them in a folder of the program and makes one anew when a file of the model changes. It needs no renderer.
 - `EmptyState` says what a panel is for while there is nothing in it, with one button to begin. `look::files` says what a file is by its name and draws its icon.
+- **A view of a tool is one widget.** Behind the feature `tool-controls`, `view::View` shows a `ViewModel`, which names its parts from top to bottom: a head with buttons, fields to type in, words, a question, lists. The view places and draws them, leads the keyboard, the pointer and the menus to the right part, and tells the model what somebody did. The page `tool-views` of the gallery has two of them.
+- **The parts of a window for chats,** behind the same feature, in `horizon_ui::chat`. `ChatList` is a list of chats in groups, where a chat can belong to another one, stands below it and folds away when nothing goes on there, with a search and names that can be typed over. `ChatTitle` is the line above a chat with the way back to those it belongs to, and `ChatWork` shows as cards what others do for it. They get plain rows and words and say what the person wants. The page `chat-views` of the gallery shows them.
+- **A line of a `LineList` can have a second row** (`below`), a height of its own (`high`) and a dot as its sign, and with `with_many` several lines can be chosen with Control and Shift.
+- **A list can have any number of lines.** A `LineList` takes a `LineSource` in place of its lines and asks it for those in sight, so a hundred thousand of them are as quick as ten. A line can also have a number, a bold name, a double click, colors in its code and what comes in place of the marked part. `line` gives one of the lines, and `lines` is gone.
 - For programs in Rust, **a window icon can have a drawing for each size.** `WindowIconSource::Ico` takes a Windows icon file, and each window shows the drawing that fits the scale of its display. Second windows have the icon of the first one. `WindowIconSource::load` is told the width in pixels.
 - **The tabs of a `TabStrip` can look another way.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. `look::tabs` has one for files, one for words and the usual one. A `TabItem` can say that something in it isn't saved.
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
 - **A program for a terminal can be worked out on the thread that starts it.** `spawn_by` and `spawn_process_by` take a function in place of a `TerminalProcessConfig`, which may look for the program and write files.
+- **`settings::SettingsPage` can be a window of its own.** It has a head with whom the settings are for (`set_scopes`), a foot that says whether they are kept (`set_foot`, `say_in_foot`), and links below its sections. Each section says how many of its settings differ from the default. A row can have buttons and a mark behind its name, and `order_parts` says which part stands first.
+- **`shortcuts::ShortcutsPage`** shows which keys a program's commands have, where they count and whose they are. It finds a command by its keys, takes new ones as they are pressed, and asks before they are taken from another command. What is wanted comes out of `take_events`, and the program keeps it.
+- `FloatingWindow::with_own_head` leaves the whole card to its contents, for a page that has a head of its own.
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.
+- **Git Bash loses a letter less often after its terminal got another size.** It lost the first key after that nearly every time in our tests, so that `true` ran as `rue`. A `TerminalWidget` now gives it one to lose at its prompt, as soon as it knows from `set_shell_command` that it is such a shell. It still happens now and then.
+- **Ctrl+click in a text leads to a definition or an address also right after another click there.** Within 0.4 s it was taken for a double click, which chose the word.
 - **One scroll bar everywhere,** only a thumb that gets stronger under the pointer: lists, trees, text, the editor, the terminal and what a layout scrolls.
 - Trees, tables, forms, docked panels, floating windows and the keyboard on the screen take their colors, corners and icons from the same table as the buttons. A tree shows the names of Horizon's own icons as well.
 - `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.
 - `assets3d::flatten` puts the parts of an imported model together into one mesh, as the cook does it, for a tool that wants to show a model without cooking it.
+
+### Known faults
+
+- Git Bash can still lose the first key after its terminal got another size, at its prompt and in a program such as vim that runs in it. It happens in a console of Windows without Horizon too.
 
 ## Release 17
 

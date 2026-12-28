@@ -4,6 +4,7 @@
 //! A test that sets something for the whole program (the speed of animations, reduced motion, the text smoothing, how fast a held arrow key
 //! goes) belongs into a file beside this folder, which is a program of its own.
 
+mod access_tree;
 mod button_icons;
 mod chat_list;
 mod chat_parts;
@@ -45,6 +46,7 @@ mod reference_windows;
 mod rich_text_contracts;
 mod script_screen_contracts;
 mod scripted_assets;
+mod settings_around;
 mod settings_localization;
 mod skin_pack;
 mod skin_pack_reference;
@@ -71,5 +73,6 @@ mod tree_geometry_regression;
 mod tree_key_routing;
 mod ui_selection_refresh;
 mod ui_window_scope;
+mod views;
 mod whole_lines;
 mod window_contracts;

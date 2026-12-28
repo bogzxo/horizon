@@ -616,7 +616,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "markdown",
-        "reads the text as markdown, **bold**, *italic*, `code`, # headings, - lists, > quotes, --- rules and [links](somewhere). The [b], [i], [color:#ff8040] and [size:1.5] tags work whether it is on or not",
+        "reads the text as markdown, **bold**, *italic*, `code`, # headings, - lists, > quotes, --- rules and [links](https://example.com). The [b], [i], [color:#ff8040] and [size:1.5] tags work whether it is on or not",
     ),
     (
         "code_language",

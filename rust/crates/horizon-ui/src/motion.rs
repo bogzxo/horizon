@@ -535,6 +535,47 @@ impl Presence {
     }
 }
 
+/// Carries a place to where a wheel sends it. What sets the place otherwise meanwhile, such as a key or the thumb of a scroll
+/// bar, has the last word.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Glide {
+    ease: ScrollEase,
+    /// Where it left the place.
+    at: f32,
+}
+
+impl Glide {
+    /// The wheel was turned `by` this much. False if the place is at that end already.
+    pub fn wheel(&mut self, now: f32, by: f32, most: f32) -> bool {
+        if self.at != now {
+            self.ease.stop();
+            self.at = now;
+        }
+        if by == 0.0 || (now + by).clamp(0.0, most.max(0.0)) == now {
+            return false;
+        }
+        self.ease.wheel(now, by, most);
+        true
+    }
+
+    /// Moves the place on for a frame, in one step with less motion. Whether it wants another one.
+    pub fn step(&mut self, now: &mut f32, most: f32, dt: f32) -> bool {
+        if !self.ease.needs_frame() {
+            return false;
+        }
+        if *now != self.at {
+            self.ease.stop();
+            return false;
+        }
+        self.ease.clamp(most);
+        self.ease.take_needs_frame();
+        let next = self.ease.step(*now, dt, Appearance::motion_speed());
+        *now = next.clamp(0.0, most.max(0.0));
+        self.at = *now;
+        self.ease.needs_frame()
+    }
+}
+
 /// Spring-driven scroll easing with freewheel momentum detection (ports C# `Win32WheelFling`
 /// and `UIScrollEase`), deterministic and platform-independent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -81,6 +81,12 @@ mod sprites;
 mod surface;
 #[path = "gallery2d/town.rs"]
 mod town;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/chat_views.rs"]
+mod chat_views;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_views.rs"]
+mod tool_views;
 #[path = "gallery2d/ui_controls.rs"]
 mod ui_controls;
 #[path = "gallery2d/ui_layouts.rs"]
@@ -526,6 +532,15 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
             ui_controls::UiControlsScene::new(opts.sprite_count),
             test.name,
         ),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolViews => Box::new(tool_views::ToolViews::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ChatViews => Box::new(chat_views::ChatViews::new()),
+        #[cfg(not(feature = "tool-controls"))]
+        SceneKind::ToolViews | SceneKind::ChatViews => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
+        )),
         SceneKind::Pacing => Box::new(pacing::PacingScene::new(opts.seed, opts.sprite_count)),
         SceneKind::CheckParts => Box::new(check_ui_parts::scene()),
         SceneKind::CheckApple => Box::new(check_apple::scene()),

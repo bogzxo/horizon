@@ -975,6 +975,28 @@ pub fn segments(
     chosen: Option<usize>,
     pointer: Option<Vec2>,
 ) {
+    let wide = area.width / names.len().max(1) as f32;
+    let pointed = pointer
+        .filter(|point| area.contains(*point))
+        .map(|point| ((point.x - area.x) / wide) as usize);
+    // As large as there is room for all of them.
+    let has_room = names
+        .iter()
+        .all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide);
+    let px = if has_room { text::NAME } else { text::SIDE };
+    segments_at(canvas, font, t, area, names, [chosen, pointed], px);
+}
+
+/// The same in a size of the caller's, with the place that is chosen and the one the pointer is over.
+pub fn segments_at(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    names: &[&str],
+    [chosen, pointed]: [Option<usize>; 2],
+    px: f32,
+) {
     canvas.rounded_rect(area, t.radius(corner::BUTTON), t.field());
     let wide = area.width / names.len().max(1) as f32;
     let one = |at: usize| Rect::new(area.x + at as f32 * wide, area.y, wide, area.height);
@@ -987,20 +1009,10 @@ pub fn segments(
     }
     for (index, name) in names.iter().enumerate() {
         let place = one(index);
-        let is_chosen = chosen == Some(index);
-        let ink = if is_chosen || pointer.is_some_and(|point| place.contains(point)) {
+        let ink = if [chosen, pointed].contains(&Some(index)) {
             t.ink()
         } else {
             t.quiet()
-        };
-        // As large as there is room for all of them.
-        let px = if names
-            .iter()
-            .all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide)
-        {
-            text::NAME
-        } else {
-            text::SIDE
         };
         word_in_middle(canvas, font, place, name, px, ink);
     }

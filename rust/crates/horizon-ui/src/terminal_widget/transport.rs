@@ -29,6 +29,22 @@ pub const ACTION_TRANSPORT_ERROR: &str = "terminal.transport_error";
 /// hold the frame; the rest waits for the next tick.
 const OUTPUT_BUDGET: usize = 256 * 1024;
 
+/// How long a new size can take to its program in seconds. It goes another way than what is typed, which can be there first.
+const SIZE_ARRIVES: f32 = 0.25;
+
+/// What is lost in place of a letter. To a shell at its prompt it is Ctrl+Space, which sets a mark that nobody sees.
+const TO_LOSE: &[u8] = b"\0";
+
+/// Whether this is a shell of Git for Windows, MSYS2 or Cygwin. The library below them often loses the first key after their
+/// console got another size, however long after it that is pressed, so that `true` ran as `rue`. The bash in the folder of
+/// Windows belongs to Linux and loses nothing.
+pub(super) fn loses_a_letter(command: &str) -> bool {
+    let command = command.to_lowercase().replace('/', "\\");
+    let program = command.split(".exe").next().unwrap_or_default();
+    let name = program.rsplit('\\').next().unwrap_or_default();
+    cfg!(windows) && matches!(name, "bash" | "zsh") && !program.contains("\\system32\\")
+}
+
 pub(super) struct Link {
     transport: Option<Box<dyn TerminalTransport>>,
     bridge: Option<InMemoryTerminalBridge>,
@@ -47,6 +63,8 @@ pub(super) struct Link {
     sync_prefix: usize,
     held_bytes: usize,
     held_for: f32,
+    /// How long ago the program got a new size, until something was typed at its prompt after that.
+    sized: Option<f32>,
 }
 
 impl Default for Link {
@@ -66,6 +84,7 @@ impl Default for Link {
             sync_prefix: 0,
             held_bytes: 0,
             held_for: 0.0,
+            sized: None,
         }
     }
 }
@@ -318,10 +337,24 @@ impl TerminalWidget {
         let Some(transport) = &mut self.link.transport else {
             return;
         };
+        self.link.sized = Some(0.0);
         let cols = u16::try_from(columns).unwrap_or(u16::MAX);
         let rows = u16::try_from(rows).unwrap_or(u16::MAX);
         if let Err(error) = transport.resize(cols, rows) {
             self.fail(format!("resize: {error}"));
+        }
+    }
+
+    /// What goes in front of the first key after a new size, and of all that are typed while the size can still be on its way.
+    /// Only a shell at its prompt gets it, since an editor could do something else with that key.
+    fn key_to_lose(&mut self) -> &'static [u8] {
+        let is_wanted = self.loses_a_letter() && self.source.marks_seen() && self.source.at_prompt();
+        match self.link.sized {
+            Some(ago) if is_wanted => {
+                self.link.sized = Some(ago).filter(|ago| *ago < SIZE_ARRIVES);
+                TO_LOSE
+            }
+            _ => &[],
         }
     }
 
@@ -336,10 +369,11 @@ impl TerminalWidget {
             self.show_program_output(&mut out);
             return true;
         }
+        let to_lose = self.key_to_lose();
         let Some(transport) = &mut self.link.transport else {
             return false;
         };
-        match transport.send_input(bytes) {
+        match transport.send_input(&[to_lose, bytes].concat()) {
             Ok(()) => self.link.error = None,
             // The program has ended. The window says so already.
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
@@ -350,6 +384,7 @@ impl TerminalWidget {
 
     /// Reads what the program wrote and what happened to it, once a tick, `dt` seconds after the last.
     pub(super) fn pump_transport(&mut self, ctx: &mut EventCtx, dt: f32) {
+        self.link.sized = self.link.sized.map(|ago| ago + dt);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let polled = self.link.process.as_ref().map(PtyTerminalProcess::poll);

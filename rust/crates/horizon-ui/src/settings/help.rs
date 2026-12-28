@@ -2,7 +2,7 @@
 //! a help overlay. The C# page has none; it is the keys of `SettingsPage.Keys.cs` and `SettingsPage.Nav.cs` written
 //! down, in English, not through `SettingsTexts` (a program that translates the page has its own strings for them).
 use super::model::SettingKind;
-use super::page::{Focus, SettingsPage};
+use super::page::{Chrome, Focus, SettingsPage};
 use super::said::localized;
 
 /// A key and what it does.
@@ -122,7 +122,11 @@ impl SettingsPage {
                             out.push(help("row.flag.set", "Left, Right", "Turn it off or on"));
                         }
                         SettingKind::Choice | SettingKind::Cards => {
-                            out.push(help("row.choice.open", "Enter, Space", "Open the choices"));
+                            if self.segments(setting).is_some() {
+                                out.push(help("row.choice.next", "Enter, Space", "Go to the next choice"));
+                            } else {
+                                out.push(help("row.choice.open", "Enter, Space", "Open the choices"));
+                            }
                             out.push(help(
                                 "row.choice.step",
                                 "Left, Right",
@@ -203,6 +207,15 @@ impl SettingsPage {
                     &format!("{PRIMARY}+Left"),
                     "Go to the sections",
                 ));
+            }
+            Focus::Around(Chrome::Scope(_)) => {
+                out.push(help("scope.choose", "Left, Right", "Choose whom the settings are for"));
+                out.push(help("scope.tab", "Tab", "Go to the search"));
+            }
+            Focus::Around(here) => {
+                let along = if matches!(here, Chrome::Link(_)) { "Up, Down" } else { "Left, Right" };
+                out.push(help("around.move", along, "Go to the one before or after"));
+                out.push(help("around.press", "Enter, Space", "Press it"));
             }
             Focus::None => {
                 out.push(help("none.enter", "Tab, Down", "Go into the page"));

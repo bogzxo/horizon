@@ -4,6 +4,7 @@ use horizon_graphics::{Canvas, Font, WrapArea};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::commands::CaretReach;
 use crate::look::{Face, Icon, OFF, State, Variant, control, corner, height, icon, ink_on, line, parts, space, text, width};
 use crate::theme::{TextRole, Theme, Tone};
@@ -144,7 +145,7 @@ fn byte_to_grapheme_idx(bounds: &[usize], byte: usize) -> usize {
         Err(i) => i.saturating_sub(1),
     }
 }
-fn grapheme_len(text: &str) -> usize {
+pub(crate) fn grapheme_len(text: &str) -> usize {
     UnicodeSegmentation::graphemes(text, true).count()
 }
 fn byte_at_grapheme(text: &str, g: usize) -> usize {
@@ -1163,6 +1164,8 @@ pub struct TextBox {
     room_at_end: f32,
     /// Without a ground and a frame, for one in a line of something else.
     is_bare: bool,
+    /// What is in it can't be used, such as a regular expression with a mistake. Its frame says so.
+    is_wrong: bool,
 }
 
 impl std::fmt::Debug for TextBox {
@@ -1218,6 +1221,7 @@ impl Clone for TextBox {
             tab_to: None,
             room_at_end: self.room_at_end,
             is_bare: self.is_bare,
+            is_wrong: self.is_wrong,
         }
     }
 }
@@ -1289,7 +1293,15 @@ impl TextBox {
             tab_to: None,
             room_at_end: 0.0,
             is_bare: false,
+            is_wrong: false,
         }
+    }
+    /// Says with the frame of the field that what is in it can't be used, or that it can again.
+    pub const fn set_wrong(&mut self, is_wrong: bool) {
+        self.is_wrong = is_wrong;
+    }
+    pub const fn is_wrong(&self) -> bool {
+        self.is_wrong
     }
     /// Only the text and the caret, for a line of something that has a ground of its own, such as the prompt of a console.
     #[must_use]
@@ -1820,7 +1832,8 @@ impl TextBox {
         let target = 0;
         self.move_caret(target, self.mods.shift);
     }
-    fn move_end(&mut self) {
+    /// The caret stands behind the text, with nothing selected.
+    pub(crate) fn move_end(&mut self) {
         let target = self.len();
         self.move_caret(target, self.mods.shift);
     }
@@ -1945,6 +1958,19 @@ impl TextBox {
     }
 }
 impl Widget for TextBox {
+    /// Its name is what it says while it is empty. A form gives it a better one.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let role = match (self.secret, self.searches) {
+            (true, _) => Role::PasswordInput,
+            (_, true) => Role::SearchInput,
+            _ => Role::TextInput,
+        };
+        // Nobody else in the room has to hear a password.
+        let value = if self.secret { "" } else { self.text.as_str() };
+        let node = AccessNode::new(role, &*self.placeholder, bounds).with_value(value).disabled(!self.enabled);
+        Some(if self.read_only { node.describing("read-only") } else { node })
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.body_px = theme.text_size(BASE_TEXT_PX, TextRole::Body);
     }
@@ -2067,6 +2093,9 @@ impl Widget for TextBox {
             };
             if ring > 0.004 {
                 ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, with_alpha(ctx.theme.accent, ring));
+            }
+            if self.is_wrong {
+                ctx.canvas.stroke_rect(ctx.bounds, radius, line::THIN, ctx.theme.wrong());
             }
         }
 

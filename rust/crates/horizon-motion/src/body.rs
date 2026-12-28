@@ -464,6 +464,11 @@ pub(crate) fn carries_nothing(name: &str) -> bool {
     words_of(name).iter().any(|word| HELPERS.contains(&word.as_str()) && !["end", "tip", "leaf", "nub"].contains(&word.as_str()))
 }
 
+/// Whether a name says that the joint is the end of another one.
+pub(crate) fn says_end(name: &str) -> bool {
+    words_of(name).iter().any(|word| ["end", "leaf", "nub"].contains(&word.as_str()))
+}
+
 /// Left or right, for a name that says nothing else.
 pub(crate) fn side_of(name: &str) -> Option<Side> {
     words_of(name).iter().find_map(|word| match word.as_str() {

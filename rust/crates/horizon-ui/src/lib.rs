@@ -15,8 +15,11 @@
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
 //! - **Platform and tooling**: [`platform`] (the system's appearance and native or browser dialogs) and [`tooling`]
 //!   (language servers and debuggers behind the editor).
+//! - **For screen readers and tests**: [`accessibility`] (what each control is, is called and holds).
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
+pub mod accessibility;
+#[cfg(feature = "tool-controls")]
 pub mod chat;
 pub mod choices;
 pub mod code_preview;
@@ -68,10 +71,13 @@ pub mod prelude;
 pub mod recalled;
 pub mod rich_text;
 pub mod settings;
+pub mod shortcuts;
 pub mod skin;
 pub mod snippets;
 pub mod time_graph;
 pub mod tooling;
+#[cfg(feature = "tool-controls")]
+pub mod view;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

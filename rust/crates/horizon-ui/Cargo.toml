@@ -51,10 +51,14 @@ web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "
 # The tests of the code editor read more than the languages of Horizon.
 [dev-dependencies]
 horizon-syntax = { workspace = true, features = ["bundled-grammars"] }
+# The tests need all controls, also those that a finished game doesn't have.
+horizon-ui = { path = ".", features = ["tool-controls"] }
 
 [features]
 # The terminal's settings, keys and sessions read from and written as HIDL files.
 terminal-hidl = ["horizon-terminal/hidl"]
+# The views of a tool, with heads, fields, buttons and long lists in one widget. A finished game has none of them.
+tool-controls = []
 
 [lints]
 workspace = true

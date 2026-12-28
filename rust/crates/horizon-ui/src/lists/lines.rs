@@ -3,21 +3,28 @@
 //! it does or did, and several of them can be chosen at once.
 
 mod paint;
+mod source;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::rc::Rc;
 
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_syntax::SyntaxSpan;
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::TextBox;
 use crate::look::files::Kind;
 use crate::look::{Density, Face, Icon, Ink, Variant, control, height, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+pub use source::LineSource;
+use source::Made;
 
 /// The longest text that can be typed into a line.
 const LONGEST: usize = 4096;
@@ -29,6 +36,10 @@ const APART: f32 = space::INNER * 2.0;
 const LABELS_LEAVE: f32 = 72.0;
 /// How much higher a line is with a second row.
 const SECOND: f32 = 20.0;
+/// The least room of the numbers of lines, so that the text doesn't move from one file to the next.
+const NUMBERS: f32 = 28.0;
+/// How soon a second press on a line has to follow the first, in seconds.
+const TWICE: f64 = 0.5;
 
 /// What stands before the name of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +121,34 @@ impl LineTool {
     }
 }
 
+/// The number that a line has in its file, in a column of its own at the left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineNumber {
+    pub now: usize,
+    /// The largest one of the column, which makes it as wide as it is.
+    pub most: usize,
+}
+
+impl LineNumber {
+    fn room(self) -> f32 {
+        let most = self.most.max(self.now).to_string();
+        Font::ui().measure(&most, text::SIDE).x.ceil().max(NUMBERS)
+    }
+}
+
+/// How the line was taken that [`Action::Selected`] is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Taken {
+    #[default]
+    Pressed,
+    /// With a second press right after the first.
+    Twice,
+    /// With Enter.
+    Entered,
+    /// With Enter and Control, or Command on a Mac, for beside what is there.
+    Beside,
+}
+
 /// The part of a line that is changed where it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinePart {
@@ -139,6 +178,8 @@ pub struct ListLine {
     pub depth: usize,
     /// A room at its left that stays free, for what is drawn there over the list. [`LineList::in_sight`] has the places.
     pub inset: f32,
+    /// Before everything else.
+    pub number: Option<LineNumber>,
     /// Whether it opens to the lines below it, and whether it is open. Its arrow, or Left and Right on the keyboard, say
     /// [`Action::Command`] with its number, and whoever owns the list changes the lines.
     pub opens: Option<bool>,
@@ -149,10 +190,16 @@ pub struct ListLine {
     pub is_summary: bool,
     /// It lies on a ground of its own that says that it belongs to the line above.
     pub is_inner: bool,
+    /// The name stands out, such as the one of a file above what was found in it, or of what nobody has looked at yet.
+    pub is_bold: bool,
     /// The name is code. It gives way to what stands at the right, and starts where the marked part can be seen.
     pub is_code: bool,
-    /// The part of the name with the accent behind it, in bytes.
+    /// The colors of the code.
+    pub spans: Vec<SyntaxSpan>,
+    /// The part of the code that the line is about, in bytes, with a ground behind it.
     pub marked: Range<usize>,
+    /// What comes in place of the marked part. That is struck through then, and this stands behind it.
+    pub becomes: Option<String>,
     /// A point where the arrow would be, and whether it is filled or only a ring. A press on it, or the space bar, says
     /// [`Action::Command`] with the number of the line, for one that is switched on and off.
     pub point: Option<(Tone, bool)>,
@@ -162,8 +209,6 @@ pub struct ListLine {
     pub note_tone: Tone,
     /// The color of the name. `Neutral` is the ink of the names.
     pub tone: Tone,
-    /// The name is bold, for what nobody has looked at yet.
-    pub is_new: bool,
     /// A second row below the name, quiet. The line is higher with it.
     pub below: Option<String>,
     /// How high it is, where that is to be something else than its rows need.
@@ -182,6 +227,12 @@ impl ListLine {
         self.is_head || self.is_summary
     }
 
+    /// How high it is in a list whose lines usually have this height.
+    fn height(&self, usual: f32) -> f32 {
+        let below = self.below.as_ref().map_or(0.0, |_| SECOND);
+        self.high.unwrap_or(usual + below)
+    }
+
     /// The row with the name, which is all of the line unless it has a second one.
     fn first_row(&self, place: Rect) -> Rect {
         if self.below.is_none() {
@@ -195,11 +246,39 @@ impl ListLine {
         )
     }
 
+    fn access_node(&self, place: Rect, is_tree: bool) -> AccessNode {
+        let role = match (is_tree, self.is_head) {
+            (true, _) => Role::TreeItem,
+            (false, true) => Role::Heading,
+            _ => Role::ListBoxOption,
+        };
+        let labels = self.labels.iter().map(|(label, _)| label.as_str());
+        let says = self.says.iter().map(|(says, _)| says.as_str());
+        let below = self.below.as_deref().unwrap_or_default();
+        let rest: Vec<_> = labels
+            .chain([self.note.as_str(), below])
+            .chain(says)
+            .filter(|words| !words.is_empty())
+            .collect();
+        let value = self.value.as_ref().map_or("", |value| &value.now);
+        let mut node = AccessNode::new(role, &*self.name, place)
+            .with_value(value)
+            .describing(rest.join(", "))
+            .expanded(self.opens)
+            .at_level(self.depth);
+        node.is_checked = self.point.map(|(_, is_on)| is_on);
+        node
+    }
+
+    /// The font of its name when it isn't code.
+    fn font<'a>(&self, usual: &'a Font) -> &'a Font {
+        if self.is_bold { parts::bold() } else { usual }
+    }
+
     /// Whether something stands before the icon and the name, or its room is kept.
     const fn has_room(&self) -> bool {
         self.opens.is_some() || self.point.is_some() || self.keeps_room
     }
-
 
     const fn is_switched(&self) -> bool {
         self.opens.is_some() || self.point.is_some()
@@ -208,13 +287,17 @@ impl ListLine {
 
 /// Lines to choose from, such as the names in a file or what was done last. [`Action::Selected`] has the number of the one
 /// that was pressed, and with the keyboard the arrow keys choose and Enter takes one. [`Self::tool`] says which icon of a line
-/// was pressed, and what was typed into a line after [`Self::edit`] comes as [`Action::Submitted`].
+/// was pressed, [`Self::taken`] how, and what was typed into a line after [`Self::edit`] comes as [`Action::Submitted`].
 ///
 /// With [`Self::with_many`] a press with Control takes a line along or leaves it out, and one with Shift, or the arrow keys with
 /// Shift, take all lines up to there. [`Self::all_chosen`] has them for a menu, and nothing is said of it.
+///
+/// A list that is long gets a [`LineSource`], which makes the lines that are in sight.
 pub struct LineList {
     code: Font,
-    lines: Vec<ListLine>,
+    lines: Rc<dyn LineSource>,
+    many: usize,
+    made: RefCell<Made>,
     /// What it says without a line.
     empty: String,
     /// What the line under the pointer has a button for.
@@ -222,9 +305,9 @@ pub struct LineList {
     chosen: Option<usize>,
     takes_many: bool,
     /// All that are chosen, as long as they are more than one.
-    many: BTreeSet<usize>,
+    all: BTreeSet<usize>,
     /// Where the lines begin that Shift takes.
-    many_from: Option<usize>,
+    all_from: Option<usize>,
     /// How far in the lines stand that belong to another.
     step: f32,
     /// The ground of a line goes from one edge of the list to the other.
@@ -235,10 +318,18 @@ pub struct LineList {
     /// Another line is chosen and comes into view with the next tick.
     follows: bool,
     high: f32,
-    /// How far down each line begins, and where the last one ends.
-    tops: Vec<f32>,
+    /// Whether all lines are that high.
+    is_even: bool,
+    /// How far down each line begins, and where the last one ends. `None` where one follows the other without a gap and all are
+    /// as high as each other.
+    tops: Option<Vec<f32>>,
     /// Whether the heads stand apart from what is above them.
     is_airy: bool,
+    /// Whether a head has a line above it.
+    is_ruled: bool,
+    taken: Taken,
+    /// The line that was pressed last, and when.
+    pressed: Option<(usize, f64)>,
     typed: Option<Typed>,
     typed_last: Option<usize>,
 }
@@ -248,13 +339,15 @@ impl LineList {
     pub fn new(empty: impl Into<String>) -> Self {
         Self {
             code: Font::mono(),
-            lines: Vec::new(),
+            lines: Rc::new(Vec::new()),
+            many: 0,
+            made: RefCell::default(),
             empty: empty.into(),
             offers: None,
             chosen: None,
             takes_many: false,
-            many: BTreeSet::new(),
-            many_from: None,
+            all: BTreeSet::new(),
+            all_from: None,
             step: space::STEP,
             is_wide: false,
             pointer: None,
@@ -262,8 +355,12 @@ impl LineList {
             scroll_ease: ScrollEase::new(),
             follows: false,
             high: Density::default().row() - line::THIN,
-            tops: vec![0.0],
+            is_even: true,
+            tops: None,
             is_airy: false,
+            is_ruled: true,
+            taken: Taken::Pressed,
+            pressed: None,
             typed: None,
             typed_last: None,
         }
@@ -282,7 +379,7 @@ impl LineList {
     /// Lets somebody type over the name or the value of a line, which begins with `text` chosen. Enter says
     /// [`Action::Submitted`], Escape and a press elsewhere leave it as it was.
     pub fn edit(&mut self, at: usize, part: LinePart, text: &str, hint: &str) {
-        if at >= self.lines.len() {
+        if at >= self.many {
             return;
         }
         let mut field = TextBox::new(text);
@@ -349,6 +446,21 @@ impl LineList {
         self
     }
 
+    /// Whether the heads stand apart from what is above them, and whether each has a line above it. One whose heads are lines like
+    /// the others has neither.
+    pub fn set_heads(&mut self, stand_apart: bool, have_lines: bool) {
+        self.is_ruled = have_lines;
+        if self.is_airy != stand_apart {
+            self.is_airy = stand_apart;
+            self.lay();
+        }
+    }
+
+    /// How the line was taken that the last [`Action::Selected`] was about.
+    pub const fn taken(&self) -> Taken {
+        self.taken
+    }
+
     /// What it says without a line.
     pub fn set_empty(&mut self, empty: impl Into<String>) {
         self.empty = empty.into();
@@ -361,12 +473,35 @@ impl LineList {
 
     /// How high it is with all its lines.
     pub fn whole(&self) -> f32 {
-        self.tops.last().map_or(0.0, |&end| end.max(self.high)) + space::NEAR
+        self.end().max(self.high) + space::NEAR
+    }
+
+    /// How far down a line begins.
+    fn top(&self, at: usize) -> f32 {
+        match &self.tops {
+            Some(tops) => tops.get(at).copied().unwrap_or_default(),
+            None => at as f32 * self.high,
+        }
+    }
+
+    fn end(&self) -> f32 {
+        self.top(self.many)
+    }
+
+    /// The last line that begins above `y`.
+    fn above(&self, y: f32) -> Option<usize> {
+        let at = match &self.tops {
+            Some(tops) => tops.partition_point(|&top| top <= y).checked_sub(1)?,
+            None if y < 0.0 => return None,
+            None => (y / self.high) as usize,
+        };
+        (at < self.many).then_some(at)
     }
 
     /// Where the text of a line begins without the arrow and the icon.
     fn from(&self, line: &ListLine, place: Rect) -> f32 {
-        place.x + space::INNER + line.inset + line.depth as f32 * self.step
+        let number = line.number.map_or(0.0, |number| number.room() + space::GAP);
+        place.x + space::INNER + line.inset + line.depth as f32 * self.step + number
     }
 
     /// Whether a press at `x` is on what opens a line, or on its point.
@@ -377,14 +512,16 @@ impl LineList {
 
     /// How high a line is.
     fn high_of(&self, at: usize) -> f32 {
-        let line = self.lines.get(at);
-        let rows = |line: &ListLine| self.high + line.below.as_ref().map_or(0.0, |_| SECOND);
-        line.map_or(self.high, |line| line.high.unwrap_or_else(|| rows(line)))
+        if self.is_even || at >= self.many {
+            self.high
+        } else {
+            self.lines.height(at, self.high)
+        }
     }
 
     /// The room above a line that isn't its own.
     fn gap(&self, at: usize) -> f32 {
-        if self.is_airy && at > 0 && self.lines[at].is_head {
+        if self.is_airy && at > 0 && self.lines.is_head(at) {
             APART
         } else {
             0.0
@@ -393,23 +530,36 @@ impl LineList {
 
     /// Works out where the lines are.
     fn lay(&mut self) {
+        if !self.is_airy && self.is_even {
+            self.tops = None;
+            return;
+        }
         let mut end = 0.0;
-        let mut tops = Vec::with_capacity(self.lines.len() + 1);
-        for at in 0..self.lines.len() {
+        let mut tops = Vec::with_capacity(self.many + 1);
+        for at in 0..self.many {
             end += self.gap(at);
             tops.push(end);
             end += self.high_of(at);
         }
         tops.push(end);
-        self.tops = tops;
+        self.tops = Some(tops);
     }
 
     fn max_scroll(&self, view: f32) -> f32 {
         (self.whole() - view).max(0.0)
     }
 
-    pub fn lines(&self) -> &[ListLine] {
-        &self.lines
+    /// How many lines there are.
+    pub const fn count(&self) -> usize {
+        self.many
+    }
+
+    /// The line at `at`, an empty one where there is none.
+    pub fn line(&self, at: usize) -> Rc<ListLine> {
+        if at >= self.many {
+            return Rc::default();
+        }
+        self.made.borrow_mut().line(&*self.lines, at)
     }
 
     /// Takes other lines. What is chosen and typed into stays where it is.
@@ -419,23 +569,38 @@ impl LineList {
 
     /// Takes other lines where `now` says at which place a line of before is, so that what is chosen and what is typed into
     /// moves along with it. Typing ends where the line is gone.
-    pub fn change_lines(
+    pub fn change_lines(&mut self, lines: Vec<ListLine>, now: impl FnMut(usize) -> Option<usize>) {
+        self.change_source(Rc::new(lines), now);
+    }
+
+    /// Takes its lines from somewhere else. With the source it has already nothing is done.
+    pub fn set_source(&mut self, lines: Rc<dyn LineSource>) {
+        self.change_source(lines, Some);
+    }
+
+    /// The same for a source whose lines `now` finds again, see [`Self::change_lines`].
+    pub fn change_source(
         &mut self,
-        lines: Vec<ListLine>,
+        lines: Rc<dyn LineSource>,
         mut now: impl FnMut(usize) -> Option<usize>,
     ) {
-        let many = lines.len();
+        if Rc::ptr_eq(&self.lines, &lines) {
+            return;
+        }
+        (self.many, self.is_even) = (lines.count(), lines.is_even());
         self.lines = lines;
+        self.made.borrow_mut().clear();
         self.lay();
+        let many = self.many;
         let mut kept = |at: usize| now(at).filter(|&at| at < many);
         self.chosen = self.chosen.and_then(&mut kept);
-        self.many_from = self.many_from.and_then(&mut kept);
-        self.many = std::mem::take(&mut self.many)
+        self.all_from = self.all_from.and_then(&mut kept);
+        self.all = std::mem::take(&mut self.all)
             .into_iter()
             .filter_map(&mut kept)
             .collect();
-        if self.many.len() < 2 {
-            self.many.clear();
+        if self.all.len() < 2 {
+            self.all.clear();
         }
         let typed = self.typed.take().and_then(|typed| {
             let at = kept(typed.at)?;
@@ -449,15 +614,15 @@ impl LineList {
 
     /// Chooses a line without bringing it into view, for one that is chosen by itself.
     pub fn mark(&mut self, at: Option<usize>) {
-        let at = at.filter(|&at| at < self.lines.len());
+        let at = at.filter(|&at| at < self.many);
         if at != self.chosen {
-            self.many.clear();
+            self.all.clear();
         }
         self.chosen = at;
     }
 
     pub fn choose(&mut self, at: Option<usize>) {
-        let at = at.filter(|&at| at < self.lines.len());
+        let at = at.filter(|&at| at < self.many);
         self.follows |= at.is_some() && self.chosen != at;
         self.mark(at);
     }
@@ -465,100 +630,102 @@ impl LineList {
     /// All chosen lines from the top down, which is one or none unless the list was made [`Self::with_many`].
     #[must_use]
     pub fn all_chosen(&self) -> Vec<usize> {
-        if self.many.is_empty() {
+        if self.all.is_empty() {
             self.chosen.into_iter().collect()
         } else {
-            self.many.iter().copied().collect()
+            self.all.iter().copied().collect()
         }
     }
 
     fn is_chosen(&self, at: usize) -> bool {
-        if self.many.is_empty() {
+        if self.all.is_empty() {
             self.chosen == Some(at)
         } else {
-            self.many.contains(&at)
+            self.all.contains(&at)
         }
     }
 
     /// Takes a line along with the ones that are chosen, or leaves it out.
     fn take_along(&mut self, at: usize) {
-        if self.lines[at].stands_for_others() {
+        if self.line(at).stands_for_others() {
             return;
         }
-        let first = self.chosen.filter(|&first| !self.lines[first].stands_for_others());
-        if self.many.is_empty() {
-            self.many.extend(first);
+        let first = self.chosen.filter(|&first| !self.line(first).stands_for_others());
+        if self.all.is_empty() {
+            self.all.extend(first);
         }
-        if !self.many.remove(&at) {
-            self.many.insert(at);
+        if !self.all.remove(&at) {
+            self.all.insert(at);
         }
-        self.many_from = Some(at);
-        if self.many.len() < 2 {
+        self.all_from = Some(at);
+        if self.all.len() < 2 {
             // The one that is left is chosen by itself.
-            self.chosen = self.many.pop_first().or(self.chosen);
+            self.chosen = self.all.pop_first().or(self.chosen);
         }
     }
 
     /// Chooses all lines from where Shift was first held to `to`.
     fn take_up_to(&mut self, to: usize) {
-        let from = self.many_from.or(self.chosen).unwrap_or(to);
-        let lines = &self.lines;
-        let is_line = |at: &usize| !lines[*at].stands_for_others();
-        self.many = (from.min(to)..=from.max(to)).filter(is_line).collect();
-        self.many_from = Some(from);
-        if self.many.len() < 2 {
-            self.many.clear();
-        }
+        let from = self.all_from.or(self.chosen).unwrap_or(to);
+        let is_line = |at: &usize| !self.line(*at).stands_for_others();
+        let all: BTreeSet<_> = (from.min(to)..=from.max(to)).filter(is_line).collect();
+        self.all = if all.len() < 2 { BTreeSet::new() } else { all };
+        self.all_from = Some(from);
     }
 
     /// Only one line is chosen again. `false` if it was only one.
     fn leave_many(&mut self) -> bool {
-        self.many_from = None;
-        !std::mem::take(&mut self.many).is_empty()
+        self.all_from = None;
+        !std::mem::take(&mut self.all).is_empty()
+    }
+
+    /// Brings the chosen line into view.
+    pub const fn reveal(&mut self) {
+        self.follows = self.chosen.is_some();
+    }
+
+    /// Goes to the beginning, for a list with other lines than before.
+    pub fn scroll_to_top(&mut self) {
+        self.scroll_ease.stop();
+        self.scroll_y = 0.0;
+        self.follows = false;
     }
 
     pub const fn chosen(&self) -> Option<usize> {
         self.chosen
     }
 
-    /// The line that the one at `at` belongs to.
-    fn parent(&self, at: usize) -> Option<usize> {
-        let depth = self.lines.get(at)?.depth;
-        (0..at).rev().find(|&above| {
-            let above = &self.lines[above];
-            above.opens.is_some() && above.depth < depth
-        })
-    }
-
     fn choose_only(&mut self, at: usize) {
         self.leave_many();
         self.chosen = Some(at);
-        self.many_from = Some(at);
+        self.all_from = Some(at);
     }
 
     /// Chooses the line below or above.
     pub fn step(&mut self, down: bool) {
+        self.go(down, 1);
+    }
+
+    /// Chooses the line so many places on.
+    fn go(&mut self, down: bool, by: usize) {
+        let last = self.many.saturating_sub(1);
         self.choose(Some(match self.chosen {
             None => 0,
-            Some(at) if down => (at + 1).min(self.lines.len().saturating_sub(1)),
-            Some(at) => at.saturating_sub(1),
+            Some(at) if down => at.saturating_add(by).min(last),
+            Some(at) => at.saturating_sub(by),
         }));
     }
 
     /// The line at a place, for what a program shows about it.
     pub fn at(&self, bounds: Rect, point: Vec2) -> Option<usize> {
         let y = point.y - bounds.y + self.scroll_y;
-        let at = self
-            .tops
-            .partition_point(|&top| top <= y)
-            .checked_sub(1)
-            .filter(|&at| at < self.lines.len())?;
-        (bounds.contains(point) && y < self.tops[at] + self.high_of(at)).then_some(at)
+        let at = self.above(y)?;
+        (bounds.contains(point) && y < self.top(at) + self.high_of(at)).then_some(at)
     }
 
     /// Where a line is, for what opens beside it.
     pub fn place(&self, bounds: Rect, at: usize) -> Rect {
-        let top = self.tops.get(at).copied().unwrap_or_default();
+        let top = self.top(at.min(self.many));
         Rect::new(
             bounds.x + space::NEAR,
             (bounds.y + top - self.scroll_y).round(),
@@ -569,17 +736,17 @@ impl LineList {
 
     /// The lines in sight, and where each of them is.
     pub fn in_sight(&self, bounds: Rect) -> impl Iterator<Item = (usize, Rect)> + '_ {
-        let lowest = self.scroll_y + bounds.height;
-        let last_above = self
-            .tops
-            .partition_point(|&top| top <= self.scroll_y)
-            .saturating_sub(1);
-        let is_gone = |at: usize| {
-            self.tops.get(at).is_some_and(|top| top + self.high_of(at) <= self.scroll_y)
+        let first = if self.scroll_y < self.end() {
+            let first = self.above(self.scroll_y).unwrap_or(0);
+            // That one may be above, where the room before the next head is.
+            first + usize::from(self.top(first) + self.high_of(first) <= self.scroll_y)
+        } else {
+            self.many
         };
-        let first = last_above + usize::from(is_gone(last_above));
-        let after = self.tops.partition_point(|&top| top < lowest);
-        (first..after.min(self.lines.len())).map(move |at| (at, self.place(bounds, at)))
+        let lowest = self.scroll_y + bounds.height;
+        (first..self.many)
+            .take_while(move |&at| self.top(at) < lowest)
+            .map(move |at| (at, self.place(bounds, at)))
     }
 
     /// Where the button of a line is.
@@ -599,10 +766,10 @@ impl LineList {
 
     /// Where the icons of a line are, from the left.
     fn tools(&self, place: Rect, at: usize) -> impl Iterator<Item = Rect> {
-        let many = self.lines[at].tools.len();
+        let many = self.line(at).tools.len();
         let side = height::CHIP;
         let left = place.right() - line::MARK - many as f32 * side;
-        let y = self.lines[at].first_row(place).center().y - side * 0.5;
+        let y = self.line(at).first_row(place).center().y - side * 0.5;
         (0..many).map(move |which| Rect::new(left + which as f32 * side, y, side, side))
     }
 
@@ -614,16 +781,22 @@ impl LineList {
             .map(|which| (at, which))
     }
 
+    /// What the icon at a point does.
+    pub(crate) fn tool_tip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        let (at, which) = self.tool_at(bounds, point)?;
+        Some(self.line(at).tools.get(which)?.tip.clone())
+    }
+
     /// Whether the icons and the button of a line are there.
     fn is_lit(&self, at: usize, over: Option<usize>, has_keyboard: bool) -> bool {
         over == Some(at) || (has_keyboard && self.chosen == Some(at))
     }
 
     /// The labels of a line that have room, from `x` on, each with its width.
-    fn labels(&self, at: usize, room: f32) -> impl Iterator<Item = f32> {
+    fn labels(line: &ListLine, room: f32) -> impl Iterator<Item = f32> {
         let font = Font::ui();
         let mut left = room - LABELS_LEAVE;
-        self.lines[at].labels.iter().map_while(move |(said, _)| {
+        line.labels.iter().map_while(move |(said, _)| {
             let wide = font.measure(said, text::SMALL).x + space::NEAR * 2.0;
             left -= wide + space::NEAR;
             (left >= 0.0).then_some(wide)
@@ -633,8 +806,7 @@ impl LineList {
     /// Where the text of a line begins behind its arrow, its point, its icon and its labels, and where it has to end.
     fn words(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
         let room = self.behind_sign(place, at, is_lit);
-        let labels: f32 = self
-            .labels(at, room.width)
+        let labels: f32 = Self::labels(&self.line(at), room.width)
             .map(|wide| wide + space::NEAR)
             .sum();
         Rect::new(room.x + labels, room.y, room.width - labels, room.height)
@@ -648,8 +820,8 @@ impl LineList {
 
     /// The same with the labels in it.
     fn behind_sign(&self, place: Rect, at: usize, is_lit: bool) -> Rect {
-        let line = &self.lines[at];
-        let x = self.name_at(line, place);
+        let line = self.line(at);
+        let x = self.name_at(&line, place);
         let mut end = place.right() - space::INNER;
         if is_lit && !line.tools.is_empty() {
             end = self
@@ -674,14 +846,9 @@ impl LineList {
         )
     }
 
-    /// The font of a name.
-    fn font_of<'a>(line: &ListLine, usual: &'a Font) -> &'a Font {
-        if line.is_new { parts::bold() } else { usual }
-    }
-
     /// How wide the name and the value of a line may be. The value gives way first, down to what the name leaves.
     fn shares(&self, font: &Font, line: &ListLine, room: f32) -> [f32; 2] {
-        let name = font.measure(&line.name, text::NAME).x;
+        let name = line.font(font).measure(&line.name, text::NAME).x;
         let Some(value) = &line.value else {
             return [name.min(room), 0.0];
         };
@@ -697,7 +864,7 @@ impl LineList {
     fn typed_place(&self, bounds: Rect) -> Option<Rect> {
         let typed = self.typed.as_ref()?;
         let place = self.place(bounds, typed.at);
-        let line = &self.lines[typed.at];
+        let line = self.line(typed.at);
         let words = self.words(place, typed.at, false);
         let x = match typed.part {
             LinePart::Name => words.x - space::NEAR,
@@ -712,6 +879,21 @@ impl LineList {
             (place.right() - x).max(0.0),
             place.height,
         ))
+    }
+
+    /// The line under the pointer, and which icon of it or whether its button.
+    fn under(&self, bounds: Rect) -> Option<(usize, Option<usize>, bool)> {
+        let point = self.pointer?;
+        let at = self.at(bounds, point)?;
+        let tool = self.tool_at(bounds, point).map(|(_, which)| which);
+        let offer = self.offer(self.place(bounds, at));
+        Some((at, tool, offer.is_some_and(|offer| offer.contains(point))))
+    }
+
+    fn take(&mut self, ctx: &mut EventCtx, at: usize, how: Taken) {
+        self.choose_only(at);
+        self.taken = how;
+        ctx.emit(Action::Selected(at));
     }
 
     /// Gives the field in a line what happened. True when it took it.
@@ -757,6 +939,29 @@ impl LineList {
 }
 
 impl Widget for LineList {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        // Of a list with very many lines only those in sight are made.
+        let seen: Vec<_> = self
+            .in_sight(bounds)
+            .map(|(at, place)| (at, place, self.line(at)))
+            .collect();
+        let is_tree = seen
+            .iter()
+            .any(|(.., line)| line.opens.is_some() || line.depth > 0);
+        let role = if is_tree { Role::Tree } else { Role::ListBox };
+        let lines = seen.iter().map(|(at, place, line)| {
+            let (at, place) = (*at, *place);
+            let tools = self.tools(place, at).zip(&line.tools);
+            let tools = tools.map(|(place, tool)| AccessNode::new(Role::Button, &*tool.tip, place));
+            line.access_node(place, is_tree)
+                .selected(self.is_chosen(at))
+                .placed(at, self.many)
+                .with_children(tools)
+        });
+        let name = if self.many == 0 { &*self.empty } else { "" };
+        Some(AccessNode::new(role, name, bounds).with_children(lines))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.high = theme.rows().list;
         self.lay();
@@ -794,7 +999,7 @@ impl Widget for LineList {
         if std::mem::take(&mut self.follows)
             && let Some(at) = self.chosen
         {
-            let top = self.tops[at];
+            let top = self.top(at);
             let lowest = (top + self.high_of(at) - ctx.bounds.height).max(0.0);
             let shown = self.scroll_y.clamp(lowest.min(top), top);
             if shown != self.scroll_y {
@@ -845,26 +1050,27 @@ impl Widget for LineList {
 
     /// What an icon does, or the whole of a name and a value that are cut.
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        if let Some((at, which)) = self.tool_at(bounds, point) {
-            return Some(self.lines[at].tools[which].tip.clone());
+        if let Some(says) = self.tool_tip_at(bounds, point) {
+            return Some(says);
         }
         let at = self.at(bounds, point)?;
-        let line = &self.lines[at];
-        let font = Self::font_of(line, &Font::ui()).clone();
+        let line = &*self.line(at);
+        let font = Font::ui();
+        let whole = line.font(&font).measure(&line.name, text::NAME).x;
         let room = self.words(self.place(bounds, at), at, true);
         let [name, wide] = self.shares(&font, line, room.width);
         let Some(value) = &line.value else {
             // Code shows the part that counts, and the file has the rest of it.
-            let is_cut = !line.is_code && name + 0.5 < font.measure(&line.name, text::NAME).x;
+            let is_cut = !line.is_code && name + 0.5 < whole;
             let below = line.below.as_deref().unwrap_or_default();
             let second = self.second_row(line, self.place(bounds, at)).width;
-            if second + 0.5 < Font::ui().measure(below, text::SIDE).x {
+            if second + 0.5 < font.measure(below, text::SIDE).x {
                 return Some(format!("{}\n{below}", line.name));
             }
             return is_cut.then(|| line.name.clone());
         };
-        let is_cut = name + 0.5 < font.measure(&line.name, text::NAME).x
-            || wide + 0.5 < self.code.measure(&value.said(), text::SIDE).x;
+        let is_cut =
+            name + 0.5 < whole || wide + 0.5 < self.code.measure(&value.said(), text::SIDE).x;
         is_cut.then(|| format!("{}\n{}", line.name, value.said()))
     }
 
@@ -887,8 +1093,10 @@ impl Widget for LineList {
         }
         match &event.event {
             InputEvent::MouseMotion(point) => {
-                if self.pointer != Some(*point) {
-                    self.pointer = Some(*point);
+                // It is drawn again only when something else is under the pointer.
+                let before = self.under(ctx.bounds);
+                self.pointer = Some(*point);
+                if self.under(ctx.bounds) != before {
                     ctx.redraw();
                 }
             }
@@ -916,9 +1124,9 @@ impl Widget for LineList {
                 let offer = self.offer(place);
                 if let Some((_, which)) = self.tool_at(ctx.bounds, pointer.position) {
                     ctx.emit(Action::Custom(format!("{at}.{which}")));
-                } else if self.is_opened_at(&self.lines[at], place, pointer.position.x) {
+                } else if self.is_opened_at(&self.line(at), place, pointer.position.x) {
                     // One that stands for others isn't chosen by being opened.
-                    if !self.lines[at].is_summary {
+                    if !self.line(at).is_summary {
                         self.choose_only(at);
                     }
                     ctx.emit(Action::Command(at as u64));
@@ -929,8 +1137,18 @@ impl Widget for LineList {
                 } else if self.takes_many && event.modifiers.shift {
                     self.take_up_to(at);
                 } else {
-                    self.choose_only(at);
-                    ctx.emit(Action::Selected(at));
+                    let before = self.pressed.replace((at, event.time));
+                    let is_second =
+                        before.is_some_and(|(line, when)| line == at && event.time - when < TWICE);
+                    self.take(
+                        ctx,
+                        at,
+                        if is_second {
+                            Taken::Twice
+                        } else {
+                            Taken::Pressed
+                        },
+                    );
                 }
                 ctx.consume();
                 ctx.redraw();
@@ -940,11 +1158,11 @@ impl Widget for LineList {
                 down: true,
                 ..
             } if ctx.focused => {
-                let from = self.many_from.or(self.chosen);
+                let from = self.all_from.or(self.chosen);
                 self.step(*key == Key::Down);
                 self.leave_many();
                 if let Some(to) = self.chosen.filter(|_| self.takes_many && event.modifiers.shift) {
-                    self.many_from = from;
+                    self.all_from = from;
                     self.take_up_to(to);
                 }
                 ctx.consume();
@@ -962,12 +1180,18 @@ impl Widget for LineList {
                 key: key @ (Key::Home | Key::End),
                 down: true,
                 ..
-            } if ctx.focused && !self.lines.is_empty() => {
-                self.choose(Some(if *key == Key::Home {
-                    0
-                } else {
-                    self.lines.len() - 1
-                }));
+            } if ctx.focused && self.many > 0 => {
+                self.choose(Some(if *key == Key::Home { 0 } else { self.many - 1 }));
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Key {
+                key: key @ (Key::PageUp | Key::PageDown),
+                down: true,
+                ..
+            } if ctx.focused && self.many > 0 => {
+                let page = (ctx.bounds.height / self.high) as usize;
+                self.go(*key == Key::PageDown, page.saturating_sub(1).max(1));
                 ctx.consume();
                 ctx.redraw();
             }
@@ -977,11 +1201,20 @@ impl Widget for LineList {
                 ..
             } if ctx.focused => {
                 if let Some(at) = self.chosen {
-                    ctx.emit(if self.lines[at].stands_for_others() {
-                        Action::Command(at as u64)
+                    if self.line(at).stands_for_others() {
+                        ctx.emit(Action::Command(at as u64));
                     } else {
-                        Action::Selected(at)
-                    });
+                        let is_beside = event.modifiers.primary();
+                        self.take(
+                            ctx,
+                            at,
+                            if is_beside {
+                                Taken::Beside
+                            } else {
+                                Taken::Entered
+                            },
+                        );
+                    }
                     ctx.consume();
                 }
             }
@@ -990,7 +1223,7 @@ impl Widget for LineList {
                 down: true,
                 ..
             } if ctx.focused => {
-                let chosen = self.chosen.filter(|&at| self.lines[at].is_switched());
+                let chosen = self.chosen.filter(|&at| self.line(at).is_switched());
                 if let Some(at) = chosen {
                     ctx.emit(Action::Command(at as u64));
                     ctx.consume();
@@ -1002,12 +1235,15 @@ impl Widget for LineList {
                 ..
             } if ctx.focused => {
                 let Some(at) = self.chosen else { return };
-                match (self.lines[at].opens, *key == Key::Right) {
+                match (self.line(at).opens, *key == Key::Right) {
                     (Some(is_open), wanted) if is_open != wanted => {
                         ctx.emit(Action::Command(at as u64));
                     }
                     (Some(_), true) => self.step(true),
-                    (_, false) if self.parent(at).is_some() => self.choose(self.parent(at)),
+                    (_, false) => match self.lines.parent(at) {
+                        Some(parent) => self.choose(Some(parent)),
+                        None => return,
+                    },
                     _ => return,
                 }
                 ctx.consume();

@@ -8,6 +8,7 @@
 //!   (`SettingsSections`, `PreferenceFile`), `MemorySource` over nothing but the program.
 //! - `SettingsPage` is the widget: add sources, put it in a `Ui`, read its `SettingsEvent`s with `take_events`.
 //! - `SettingsWindow` sizes the page for the screen it opens on.
+mod around;
 pub mod draw;
 pub mod edit;
 pub mod help;
@@ -23,6 +24,7 @@ pub mod state;
 pub mod terminal_features;
 pub mod window;
 
+pub use around::PageButton;
 pub use edit::LineEdit;
 pub use help::KeyHelp;
 pub use menus::{SettingsMenu, first_sentence};

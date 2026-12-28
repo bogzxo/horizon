@@ -406,7 +406,7 @@ impl PtyTerminalProcess {
     }
 
     pub fn poll(&self) -> std::io::Result<()> {
-        // Forward bridge input/resizes to PTY.
+        // What was typed goes before a new size, as Git Bash often loses the first key that comes after one.
         let input = self.bridge.drain_input();
         // Keys pressed in the window of a program that has ended have nowhere to go, which is no fault.
         if !input.is_empty() && self.is_running() {
