@@ -69,7 +69,15 @@ pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, 
         if p.cmplt(lo).any() || p.cmpgt(hi).any() {
             return vertex(p, detail, &|q| world.height(q));
         }
-        let (site, rock) = world.sample_rock(p);
+        let (mut site, mut rock) = world.sample_rock(p);
+        if rock.strength > 0.0 && cell > 8.0 {
+            // Filter the step and its shading together as a grid interval
+            // grows from one fifth of a formation to half of one.
+            let keep = 1.0 - super::smooth(38.4, 96.0, cell * site.slope.length());
+            site.height = rock.bed + keep * (site.height - rock.bed);
+            rock.strength *= keep;
+            rock.talus *= keep;
+        }
         sites.push((site, rock));
         vertex(p, detail, &|q| if p == q { site.height } else { world.height(q) })
     });

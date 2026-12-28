@@ -22,6 +22,20 @@ fn cliff(world: &World) -> Node {
 }
 
 #[test]
+fn beds_run_along_the_wall_without_short_vertical_joints() {
+    let land = super::Land::new(12, 4831);
+    for h in 400..592 {
+        let (offset, debris) = land.profile(Vec2::ZERO, h as f32);
+        // A 400 m traverse along strike crosses many cells but stays
+        // within the same layer of rock.
+        let (other, fan) = land.profile(Vec2::new(320.0, 240.0), h as f32);
+        assert!((offset - other).abs() < 0.001 && (debris - fan).abs() < 0.001);
+        let (next, _) = land.profile(Vec2::ZERO, h as f32 + 192.0);
+        assert!((offset - next).abs() < 0.001);
+    }
+}
+
+#[test]
 fn rock_ledges_follow_the_same_bed_on_both_sides_of_a_cell() {
     let mut world = World::new(12, 4831);
     world.land.ledges = true;
