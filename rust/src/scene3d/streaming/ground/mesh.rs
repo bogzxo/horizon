@@ -1,14 +1,13 @@
-use super::super::{CELL, Detail, Node, Placement};
+use super::super::{CELL, Detail, Node};
 use super::Land;
-use glam::{Affine3, Mat3, Vec2, Vec3};
+use glam::Vec2;
 
 use crate::terrain::{Area, Part, on_cell};
 
 fn step(detail: Detail) -> f32 {
     match detail {
         Detail::Trees => 2.0,
-        Detail::Groups => 8.0,
-        Detail::Canopy => CELL,
+        Detail::Groups | Detail::Canopy => CELL / 16.0,
     }
 }
 
@@ -39,45 +38,15 @@ pub(super) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> P
     Part::sample(area, cell, |p| vertex(p, detail, &height))
 }
 
-// The shared right triangle has a 128 m leg. Keep its vertical axis for
-// skirts and for the trunks of canopy instances on the same plane.
-fn triangle(origin: Vec2, width: f32, y: f32, east: f32, south: f32) -> Affine3 {
-    let x = Vec3::new(width, east - y, 0.0) / CELL;
-    let z = Vec3::new(0.0, south - y, width) / CELL;
-    Affine3 { matrix3: Mat3::from_cols(x, Vec3::Y, z), translation: Vec3::new(origin.x, y, origin.y) }
-}
-
 impl Land {
-    pub fn plane(&self, key: Node, flip: bool, height: impl Fn(Vec2) -> f32) -> Affine3 {
-        let size = key.size();
-        let origin = if flip { key.min() + Vec2::splat(size) } else { key.min() };
-        let width = if flip { -size } else { size };
-        triangle(origin, width, height(origin), height(origin + width * Vec2::X), height(origin + width * Vec2::Y))
-    }
-
     /// Height and gradient on the rendered triangle in a 128 m leaf cell.
     pub fn surface(&self, p: Vec2, detail: Detail, height: impl Fn(Vec2) -> f32) -> (f32, Vec2) {
         let step = step(detail);
         let base = (p / step).floor() * step;
         let f = (p - base) / step;
-        let mut corners = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|offset| vertex(base + offset * step, detail, &height));
-        // The shared canopy template has a fixed diagonal.
-        if detail == Detail::Canopy {
-            if f.element_sum() <= 1.0 {
-                corners[3] = corners[1] + corners[2] - corners[0];
-            } else {
-                corners[0] = corners[1] + corners[2] - corners[3];
-            }
-        }
+        let corners = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|offset| vertex(base + offset * step, detail, &height));
         let (y, slope) = on_cell(corners, f);
         (y, slope / step)
-    }
-
-    pub fn triangulate(&self, key: Node, detail: Detail, template: usize, height: impl Fn(Vec2) -> f32, out: &mut Vec<Placement>) {
-        assert_eq!(detail, Detail::Canopy);
-        for flip in [false, true] {
-            out.push(Placement { template, transform: self.plane(key, flip, &height), tint: u32::MAX });
-        }
     }
 }
 
@@ -90,7 +59,7 @@ mod tests {
         let land = Land::new(112, 4831);
         let height = |p: Vec2| land.height(p) - 5.0 * (1.0 - p.x.abs() / 30.0).max(0.0);
         let key = Node { x: -1, z: -2, level: 0 };
-        for detail in [Detail::Trees, Detail::Groups] {
+        for detail in [Detail::Trees, Detail::Groups, Detail::Canopy] {
             let part = grid(key, detail, height);
             let surface = part.surface();
             for triangle in surface.triangles {
@@ -102,11 +71,34 @@ mod tests {
                 assert_eq!(part.surface_at(p), Some((y, grad)));
             }
         }
-        for flip in [false, true] {
-            let m = land.plane(key, flip, height);
-            let p = m.transform_point3(Vec3::new(13.0, 0.0, 45.0));
-            let y = land.surface(Vec2::new(p.x, p.z), Detail::Canopy, height).0;
-            assert!((y - p.y).abs() < 0.0001);
+    }
+
+    #[test]
+    fn canopy_edges_share_the_group_grid_and_skirts_bridge_larger_nodes() {
+        let land = Land::new(112, 4831);
+        let height = |p| land.height(p);
+        for level in [0, 1] {
+            let key = Node { x: 0, z: -2, level };
+            let canopy = grid(key, Detail::Canopy, height);
+            let mesh = crate::assets3d::ground::mesh_of(&canopy);
+            let side = canopy.area().size().x as usize;
+            assert_eq!(side, 17);
+            for z in 0..1 << level {
+                let group = grid(Node { x: -1, z: key.z + z, level: 0 }, Detail::Groups, height);
+                for i in 0..=16 {
+                    let p = key.min() + Vec2::Y * (CELL * z as f32 + i as f32 * group.cell());
+                    let a = group.surface_at(p).unwrap().0;
+                    let b = canopy.surface_at(p).unwrap().0;
+                    if level == 0 || i % 2 == 0 {
+                        assert!((a - b).abs() < 0.0001);
+                    } else {
+                        let row = (z as usize * 16 + i) / 2;
+                        let top = mesh.positions[row * side];
+                        let bottom = mesh.positions[side * side + row];
+                        assert!(top.y - bottom.y > (a - b).abs());
+                    }
+                }
+            }
         }
     }
 
