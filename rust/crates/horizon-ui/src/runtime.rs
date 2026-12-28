@@ -774,8 +774,7 @@ impl Ui {
     }
 
     /// Take a widget and everything inside it out of the tree. The actions it already emitted stay queued.
-    /// Puts a popup away the way C# does: a [`CommandPalette`](crate::menus::CommandPalette) is closed so it plays
-    /// its leave animation, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is
+    /// Puts a popup away: a [`CommandPalette`](crate::palette::CommandPalette) is closed and fades, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is
     /// removed once it has gone. Anything else, or with motion off, is removed now.
     pub fn dismiss(&mut self, id: WidgetId) {
         if !self.is_alive(id) {
@@ -783,7 +782,7 @@ impl Ui {
         }
         let mut wait = 0.0;
         if Appearance::motion_speed() > 0.0
-            && let Some(palette) = self.get_mut::<crate::menus::CommandPalette>(id)
+            && let Some(palette) = self.get_mut::<crate::palette::CommandPalette>(id)
         {
             palette.close();
             wait = 0.14;
@@ -800,6 +799,12 @@ impl Ui {
             self.leaving.push((id, wait));
         }
         self.invalidate();
+    }
+
+    /// Whether something that was [dismissed](Self::dismiss) can still be seen.
+    #[must_use]
+    pub fn is_dismissing(&self) -> bool {
+        !self.leaving.is_empty()
     }
 
     pub fn remove(&mut self, id: WidgetId) -> bool {

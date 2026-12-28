@@ -82,6 +82,12 @@ mod surface;
 #[path = "gallery2d/town.rs"]
 mod town;
 #[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_run.rs"]
+mod tool_run;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_texts.rs"]
+mod tool_texts;
+#[cfg(feature = "tool-controls")]
 #[path = "gallery2d/tool_views.rs"]
 mod tool_views;
 #[path = "gallery2d/ui_controls.rs"]
@@ -537,8 +543,12 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         ),
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolViews => Box::new(tool_views::ToolViews::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolTexts => Box::new(tool_texts::ToolTexts::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolRun => Box::new(tool_run::ToolRun::new()),
         #[cfg(not(feature = "tool-controls"))]
-        SceneKind::ToolViews => Box::new(unsupported::UnsupportedScene::new(
+        SceneKind::ToolViews | SceneKind::ToolTexts | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
             test.name,
             "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
         )),
