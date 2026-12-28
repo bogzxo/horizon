@@ -266,10 +266,12 @@ entity Room {
         let flame = world.find("Flame").unwrap();
         let camera = Some(Camera { position: glam::Vec3::Y, ..Default::default() });
         let view = ViewRequest3D { extent: [320, 180], camera, quality: Quality3D::Balanced, ..Default::default() };
-        let (mut faces, mut drawn, start) = (0, 0, Instant::now());
+        let (mut faces, mut drawn, mut shown, start) = (0, 0, 0_u32, Instant::now());
         while drawn < frames {
             assert!(start.elapsed() < Duration::from_secs(120));
-            let phase = drawn as f32 * 0.7 + 1.0;
+            // It also flickers while the scene loads. One that stands still for 30 frames counts as another lamp, however long a mesh takes.
+            let phase = shown as f32 * 0.7 + 1.0;
+            shown += 1;
             world.get_mut::<OmniLight3D>(flame).unwrap().intensity = 200.0 * (1.0 + 0.2 * phase.sin());
             let frame = extractor.extract(&world, 1.0, std::slice::from_ref(&view));
             let mut encoder = device.encoder("a game");
