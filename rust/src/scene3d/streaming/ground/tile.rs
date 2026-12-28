@@ -38,9 +38,29 @@ impl PartialEq for Tile {
     }
 }
 
-fn material(p: Vec2, site: Site, seed: u32) -> [u8; 4] {
+fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
+    let grade = site.slope.length();
+    let exposure = smooth(-65.0, 230.0, site.height);
+    let fracture = noise(p, 76.0, world.seed ^ 0x2019);
+    let weathered = 0.27 * (stone - 0.5) + 0.23 * (fracture - 0.5) + 0.12 * (exposure - 0.5);
+    let face = smooth(0.48, 0.85, grade + weathered);
+    // Loose stone accumulates below a ledge. Look uphill in world metres,
+    // including across tile boundaries, irrespective of the current grid.
+    if !(0.17..0.77).contains(&grade) || site.bank < 3.0 || stone < 0.18 {
+        return face;
+    }
+    let run = 11.0 + 14.0 * fracture;
+    let rise = world.height(p + site.slope * (run / grade)) - site.height;
+    let ledge = smooth(0.09, 0.43, rise / run - grade);
+    let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
+    let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.54 + 0.33 * exposure);
+    face + (1.0 - face) * scree
+}
+
+fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
+    let seed = world.seed;
     let stone = noise(p, 21.0, seed ^ 0x2001);
-    let rock = smooth(0.43, 0.83, site.slope.length() + (stone - 0.5) * 0.37);
+    let rock = rock_share(p, site, stone, world);
     let shore = 1.0 - smooth(0.0, 2.2 + stone * 2.8, site.bank);
     // Narrow worn strips split and fade on the flatter parts of open slopes.
     let trail = (noise(p, 38.0, seed ^ 0x20a7) + 0.09 * (stone - 0.5) - 0.5).abs();
@@ -76,7 +96,7 @@ fn stand_at(habitat: &[Vec2], stride: usize, x: usize, z: usize) -> u32 {
 }
 
 impl Tile {
-    /// A shore has 16 intervals per side even when its node covers several cells.
+    /// Large shore nodes retain extra intervals to resolve the waterline.
     pub fn shore(key: Node, template: usize, world: &World) -> Self {
         Self::new(key, Detail::Canopy, template, world)
     }
@@ -130,7 +150,7 @@ impl Tile {
                 // A coarse triangle spans several gullies. The normal and rock
                 // mask both come from the fine carved slope at its corners.
                 normals.push(Vec3::new(-site.slope.x, 1.0, -site.slope.y).normalize());
-                let color = material(p, site, world.seed);
+                let color = material(p, site, world);
                 paint.push(color);
                 if let Some(field) = &grass {
                     let growth = f32::from(color[3]) / 255.0;

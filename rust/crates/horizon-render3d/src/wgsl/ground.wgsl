@@ -287,23 +287,31 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
     if terrain && stone > 0.01 {
-        // Tilt the beds into the hill and interrupt them with cross joints.
-        // Both scales use world metres, so they continue across changes of LOD.
+        // Two oblique fracture planes meet in broken facets. Project both
+        // through the hill so that even a vertical wall has detail. Keep
+        // their spacing in metres as the height grid changes resolution.
         let p = s.position + view.camera_pos;
-        let strike = vec3<f32>(0.8, 0.0, 0.6);
-        let dip = vec3<f32>(-0.17, 1.0, 0.09);
-        let across = vec3<f32>(-0.6, 0.0, 0.8);
-        let warp = hills(aslant(p.xz) / 39.0) - 0.5;
-        let beds = patch_relief(vec2<f32>(dot(p, strike) / 18.0, (dot(p, dip) + 7.0 * warp) / 4.5));
-        let joints = patch_relief(vec2<f32>(dot(p, across) / 2.6, dot(p, dip) / 9.0) + 1.7 * warp);
-        let broad = 1.0 - smoothstep(1.4, 6.0, covers);
-        let narrow = 1.0 - smoothstep(0.65, 2.5, covers);
-        let ledge = broad * (0.25 * beds.y * strike + beds.z * dip);
-        let chips = narrow * (joints.y * across + 0.29 * joints.z * dip);
-        let slope = 0.36 * ledge + 0.21 * chips;
+        let a = vec3<f32>(0.79, 0.37, 0.49);
+        let b = vec3<f32>(-0.57, 0.08, 0.82);
+        let c = cross(b, a);
+        let q = vec3<f32>(dot(a, p), dot(b, p), dot(c, p));
+        let weather = patch_relief((q.xy + q.z * vec2<f32>(0.31, -0.27)) / 38.0);
+        let bent = q + vec3<f32>(5.6, -4.7, 3.3) * weather.x;
+        let face = patch_relief(bent.xz / vec2<f32>(10.7, 8.3));
+        let flank = patch_relief((bent.yz + vec2<f32>(1.6, -2.3) * face.x) / vec2<f32>(6.1, 5.7));
+        let broad = 1.0 - smoothstep(2.1, 8.0, covers);
+        let fine = 1.0 - smoothstep(0.32, 1.8, covers);
+        let joint = face.x - flank.x;
+        let edge = 1.0 - smoothstep(0.0, 0.064 + 0.09 * covers, abs(joint));
+        let side = smoothstep(-0.07, 0.07, joint);
+        let planes = mix(b * flank.y + c * flank.z, a * face.y + c * face.z, side);
+        let apron = smoothstep(0.68, 0.91, s.normal.y);
+        let chips = patch_relief((q.xy + q.z * vec2<f32>(-0.74, 0.41)) / mix(1.75, 0.48, apron));
+        let chip = fine * (1.0 - apron * smoothstep(0.12, 0.55, covers));
+        let slope = 0.41 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z);
         normal -= stone * (slope - s.normal * dot(slope, s.normal));
-        let relief = 0.52 * broad * beds.x + 0.34 * narrow * joints.x;
-        let mineral = vec3<f32>(0.9, 0.94, 0.99) + warp * vec3<f32>(0.22, 0.14, 0.06);
+        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.19 * edge) + 0.32 * chip * chips.x;
+        let mineral = vec3<f32>(0.94, 0.96, 0.99) + weather.x * vec3<f32>(0.32, 0.2, 0.11);
         g.color *= mix(vec3<f32>(1.0), mineral * (1.0 + relief), stone);
         g.occlusion *= 1.0 + stone * min(relief, 0.0);
     }
