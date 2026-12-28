@@ -73,13 +73,29 @@ fn owned_message_dialog() -> MessageDialog {
     dialog
 }
 
+/// The folder a dialog opens in, `None` for the one the system picks.
+fn start_folder(directory: &str) -> Option<&Path> {
+    let folder = Path::new(directory);
+    #[cfg(target_os = "linux")]
+    return nearest_folder(folder);
+    #[cfg(not(target_os = "linux"))]
+    (!directory.is_empty()).then_some(folder)
+}
+
+/// The folder itself or the closest one above it that exists. zenity is started in the folder it shows, so with one that isn't
+/// there yet, such as the folder for new projects, no dialog would open at all.
+#[cfg(any(target_os = "linux", test))]
+fn nearest_folder(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|folder| folder.is_dir())
+}
+
 fn build_file_dialog(req: &FileDialogRequest, is_save: bool) -> FileDialog {
     let mut dialog = owned_file_dialog();
     if !req.title.is_empty() {
         dialog = dialog.set_title(&req.title);
     }
-    if !req.directory.is_empty() {
-        dialog = dialog.set_directory(Path::new(&req.directory));
+    if let Some(folder) = start_folder(&req.directory) {
+        dialog = dialog.set_directory(folder);
     }
     if is_save && !req.name.is_empty() {
         dialog = dialog.set_file_name(&req.name);
@@ -96,8 +112,8 @@ fn build_folder_dialog(req: &FileDialogRequest) -> FileDialog {
     if !req.title.is_empty() {
         dialog = dialog.set_title(&req.title);
     }
-    if !req.directory.is_empty() {
-        dialog = dialog.set_directory(Path::new(&req.directory));
+    if let Some(folder) = start_folder(&req.directory) {
+        dialog = dialog.set_directory(folder);
     }
     dialog
 }
@@ -346,6 +362,18 @@ mod tests {
 
     use super::*;
     use crate::platform::PlatformDialogs;
+
+    #[test]
+    fn a_dialog_for_a_folder_that_is_not_there_opens_in_the_one_above_it() {
+        let there = std::env::temp_dir();
+        assert_eq!(nearest_folder(&there), Some(&*there));
+        assert_eq!(nearest_folder(&there.join("not_there_1b7e/nor_this")), Some(&*there));
+        assert_eq!(nearest_folder(Path::new("")), None);
+        let missing = there.join("not_there_1b7e");
+        let started = start_folder(missing.to_str().unwrap());
+        assert_eq!(started, Some(if cfg!(target_os = "linux") { &*there } else { &*missing }));
+        assert_eq!(start_folder(""), None);
+    }
 
     /// Counts who asks for its handle and has none to give.
     #[derive(Default)]
