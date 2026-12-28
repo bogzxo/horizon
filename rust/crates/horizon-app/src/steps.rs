@@ -31,7 +31,8 @@ pub struct Steps {
     /// What is pressed in the next frames, one after the other.
     hands: VecDeque<InputEvent>,
     since: Instant,
-    frames: u32,
+    /// The frame of the window in which the last step or press was done.
+    frame: u32,
     until: Option<Instant>,
 }
 
@@ -44,28 +45,28 @@ impl Steps {
             std::process::exit(1);
         });
         let lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
-        Some(Self { left: lines.map(str::to_owned).collect(), hands: VecDeque::new(), since: Instant::now(), frames: 0, until: None })
+        Some(Self { left: lines.map(str::to_owned).collect(), hands: VecDeque::new(), since: Instant::now(), frame: 0, until: None })
     }
 
     /// Goes on by a frame. Gives how long the window may rest until the next one.
     pub fn go_on(&mut self, window: &mut Opened<App>) -> Duration {
         const FRAME: Duration = Duration::from_millis(8);
-        self.frames += 1;
         window.redraw();
         let engine = window.engine();
+        let app = engine.top_scene_mut::<App>();
+        let (frame, is_busy) = app.map_or((self.frame, true), |app| (app.frames(), app.is_busy()));
         if let Some(event) = self.hands.pop_front() {
             engine.push_input(event);
-            (self.frames, self.since) = (0, Instant::now());
+            (self.frame, self.since) = (frame, Instant::now());
             return FRAME;
         }
-        let is_busy = engine.top_scene_mut::<App>().is_none_or(|app| app.is_busy());
-        let rests = self.frames >= FRAMES && (!is_busy || self.since.elapsed() > MOST);
+        let rests = frame.wrapping_sub(self.frame) >= FRAMES && (!is_busy || self.since.elapsed() > MOST);
         if !rests || self.until.is_some_and(|until| Instant::now() < until) {
             return FRAME;
         }
         self.until = None;
         let Some(line) = self.left.pop_front() else { return Duration::MAX };
-        (self.frames, self.since) = (0, Instant::now());
+        (self.frame, self.since) = (frame, Instant::now());
         if let Err(why) = self.step(engine, &line) {
             eprintln!("HORIZON_STEPS: `{line}` failed: {why}");
             std::process::exit(1);

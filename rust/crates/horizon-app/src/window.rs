@@ -45,6 +45,7 @@ pub struct App {
     /// The calls of the script that aren't through yet, or haven't been asked what became of them, and the button of each that
     /// was pressed for it.
     begun: Vec<(TaskId, Option<WidgetId>)>,
+    frames: u32,
     look: Look,
     asks: Asks,
     /// What went wrong, in a corner of the window.
@@ -66,6 +67,7 @@ impl App {
             view: None,
             calls: vec![],
             begun: vec![],
+            frames: 0,
             look: Look::default(),
             asks: Asks::default(),
             wrong: None,
@@ -146,6 +148,11 @@ impl App {
         }
     }
 
+    /// How many frames there were.
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
     /// Whether something still moves, or is to be drawn.
     pub fn is_busy(&self) -> bool {
         self.ui.needs_redraw()
@@ -196,6 +203,7 @@ impl App {
         let is_meant = !said.is_empty();
         // A button whose function still waits, for an answer or a download, takes no press.
         let button = self.ui.get::<Button>(widget).map(|_| widget);
+        let mut wrong = vec![];
         for said in said {
             if button.is_some() && self.begun.iter().any(|(_, of)| *of == button) {
                 continue;
@@ -206,12 +214,13 @@ impl App {
                 }
                 let args = call.args(&said);
                 let (name, function) = (name(&said, call), call.function.handle());
-                match self.lent.with(|vm| vm.start(name, function, &args)) {
+                match self.lent.with(|vm| hidl_cli::begin(vm, name, function, &args)) {
                     Ok(task) => self.begun.push((task, button)),
-                    Err(why) => eprintln!("{why}"),
+                    Err(why) => wrong.push(why),
                 }
             }
         }
+        wrong.iter().for_each(|why| self.tell(why));
         is_meant
     }
 
@@ -288,6 +297,7 @@ impl Scene for App {
     }
 
     fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        self.frames = self.frames.wrapping_add(1);
         PlatformAppearance::poll();
         self.look.dress(&mut self.ui);
         self.follow();
