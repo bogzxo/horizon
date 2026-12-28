@@ -86,6 +86,20 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let step_z = (view.view_proj * vec4<f32>(world[0].z, world[1].z, world[2].z, 0.0)) * start.w;
     let plant = (instances[item.instance].user >> 12u) & 3u;
     let crown = (plant == 1u || plant == 2u) && (instances[item.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+    // Away from the optical axis the centres spread horizontally or
+    // vertically as their depth changes. Project the three lattice steps
+    // through the perspective divide once per row. Grow only the axis
+    // where adjacent full cells would otherwise leave a gap. Partial
+    // cells keep the same share of that footprint.
+    var stretch = vec2<f32>(1.0);
+    if crown && first.w > 0.0 && (view.flags & VIEW_ORTHO) == 0u {
+        let ndc = first.xy / first.w;
+        let dx = abs(step_x.xy - ndc * step_x.w);
+        let dy = abs(step_y.xy - ndc * step_y.w);
+        let dz = abs(step_z.xy - ndc * step_z.w);
+        let span = max(dx, max(dy, dz)) * (0.25 * view.viewport.xy);
+        stretch = max(stretch, span * (1.025 / max(half_cell, 1.0e-6)));
+    }
     for (var bit = 0u; bit < 8u; bit++) {
         if ((cells >> bit) & 1u) == 0u { continue; }
         var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
@@ -97,7 +111,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         }
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
-        let reach = min(radius / clip.w, MOST_CELL_PX);
+        let reach = min(stretch * (radius / clip.w), vec2<f32>(MOST_CELL_PX));
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));

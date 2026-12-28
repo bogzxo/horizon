@@ -585,6 +585,48 @@ fn bricks_cover_what_the_leaves_cover() {
     });
 }
 
+/// When a lattice axis points towards the camera, its columns line up
+/// throughout the bush. At the sides of a wide view the projected step
+/// exceeds the width of a front-facing square. No column through the
+/// centre of a dense bush should be nearly empty.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn crown_bricks_keep_their_columns_at_the_edges_of_a_wide_view() {
+    let cooked = bush();
+    let cell = cooked.clusters.iter()
+        .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0)
+        .map(|c| c.self_error)
+        .min_by(|a, b| (a - 0.075).abs().total_cmp(&(b - 0.075).abs()))
+        .unwrap();
+    let bricks: Vec<_> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error == cell).map(|(i, _)| i).collect();
+    let camera = Camera { projection: Projection3D::Perspective { fov: 70.0 }, ..Default::default() };
+    let view = View3D { extent: [1280, 720], camera, ..Default::default() };
+    let focal = uniform_of(&view).view_proj[1][1].abs() * 360.0;
+    let away = cell * focal / 2.0;
+    let half = (0.42 * focal / away) as usize;
+    assert!(half >= 4);
+    crate::trial::FADE.set(0.0);
+    Bench::each("crown_bricks_keep_their_columns_at_the_edges_of_a_wide_view", |mut bench| {
+        for side in [-1.0f32, 1.0] {
+            let mut scene = Scene::of(&cooked);
+            let position = Vec3::new(side * away, 0.0, -away);
+            let id = scene.place(position, Quat::from_rotation_y(-side.atan()), Vec3::ONE);
+            scene.instances[id as usize].user = 1 << 12;
+            bricks.iter().for_each(|cluster| _ = scene.show(BIN_OPAQUE, id, *cluster));
+            let mut loaded = bench.load(&Lists::hardware(scene).pick(|_, _| true), HardwareRaster::VertexPulling);
+            let centre = (640.0 + side * focal).round() as usize;
+            for tier in bench.tiers() {
+                let image = bench.draw(&mut loaded, &view, tier);
+                for x in centre - half..centre + half {
+                    let occupied = (360 - half..360 + half).filter(|&y| image.ids[y * 1280 + x][0] != 0).count();
+                    assert!(occupied >= half, "column {x} has just {occupied} pixels out of {}", 2 * half);
+                }
+            }
+        }
+    });
+    crate::trial::FADE.set(crate::trial::FADE.usual);
+}
+
 /// Two levels of bricks that share the pixels between them leave no more holes than one of them alone, and near the ends
 /// of the change nearly all pixels are of the level that goes on alone.
 #[test]
