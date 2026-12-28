@@ -27,6 +27,8 @@ mod shine;
 mod ring;
 mod roofs;
 mod textures;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod streaming;
 mod uses;
 #[cfg(test)]
 mod tests;

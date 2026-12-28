@@ -1,0 +1,190 @@
+//! Streaming static geometry. The source owns the world index. Only the worker expands it into placements.
+//! A tile retains its parent until one change can replace it with all four children.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, mpsc};
+use glam::{Affine3, Mat3, Vec2, Vec3};
+use serde::Deserialize;
+
+mod plants;
+#[cfg(test)]
+mod tests;
+pub use plants::{Biome, Member, Patch, PlantGroup};
+
+pub(super) const CELL: f32 = 128.0;
+const DETAIL: f32 = 256.0;
+const GROUPS: f32 = 2048.0;
+const MARGIN: f32 = 32.0;
+
+/// Optional world resource. Mesh names refer to the scene's static mesh templates.
+/// A source can read cooked sections from disk instead of generating them.
+pub struct Streaming3D {
+    pub names: Vec<String>,
+    pub source: Arc<dyn CellSource>,
+}
+
+/// Coordinates of a node's first cell and the exponent of its side in cells.
+#[derive(Debug, Copy, Clone, Eq, Hash, PartialEq, Ord, PartialOrd)]
+pub struct Node {
+    pub x: i32,
+    pub z: i32,
+    pub level: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail { Trees, Groups, Canopy }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub template: usize,
+    pub transform: Affine3,
+    pub tint: u32,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Cell {
+    pub terrain: Vec<Placement>,
+    pub plants: Vec<Placement>,
+    pub trees: u64,
+    pub bushes: u64,
+}
+
+pub trait CellSource: Send + Sync {
+    fn roots(&self) -> Vec<Node>;
+    fn count(&self) -> u64;
+    fn bushes(&self) -> u64 { 0 }
+    fn load(&self, key: Node, detail: Detail) -> Cell;
+}
+
+impl Node {
+    fn children(self) -> [Self; 4] {
+        let level = self.level - 1;
+        let step = 1 << level;
+        [(0,0),(step,0),(0,step),(step,step)].map(|(x,z)| Self { x: self.x + x, z: self.z + z, level })
+    }
+    fn min(self) -> Vec2 { Vec2::new(self.x as f32, self.z as f32) * CELL }
+    fn size(self) -> f32 { CELL * (1 << self.level) as f32 }
+    pub(super) fn distance(self, eye: Vec2) -> f32 {
+        eye.distance(eye.clamp(self.min(), self.min() + Vec2::splat(self.size())))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct View {
+    pub eye: Vec2,
+    pub ahead: Vec2,
+}
+
+type Cut = HashMap<Node, Detail>;
+
+fn select(node: Node, view: View, active: &Cut, next: &mut Cut) {
+    let d = node.distance(view.eye).min(node.distance(view.ahead));
+    if node.level > 0 {
+        let margin = if active.contains_key(&node) { 0.0 } else { MARGIN };
+        if d < (node.size() * 8.0).max(3072.0) + margin {
+            for child in node.children() { select(child, view, active, next); }
+            return;
+        }
+    }
+    let was = active.get(&node);
+    let detail = if node.level != 0 { Detail::Canopy }
+        else if d < DETAIL + if was == Some(&Detail::Trees) { MARGIN } else { 0.0 } { Detail::Trees }
+        else if d < GROUPS + if was.is_some_and(|d| *d != Detail::Canopy) { MARGIN } else { 0.0 } { Detail::Groups }
+        else { Detail::Canopy };
+    next.insert(node, detail);
+}
+
+#[derive(Default)]
+pub(super) struct Change {
+    pub remove: Vec<Node>,
+    pub add: Vec<(Node, Detail, Cell)>,
+}
+
+#[derive(Default)]
+struct Plan {
+    remove: Vec<Node>,
+    add: Vec<(Node, Detail)>,
+}
+
+fn leaves(node: Node, cut: &Cut, out: &mut Vec<(Node, Detail)>) {
+    if let Some(&kind) = cut.get(&node) { out.push((node, kind)); }
+    else if node.level > 0 { for child in node.children() { leaves(child, cut, out); } }
+}
+
+fn changes(node: Node, active: &Cut, next: &Cut, plans: &mut Vec<Plan>) {
+    if active.is_empty() {
+        plans.push(Plan { remove: vec![], add: vec![(node, next[&node])] });
+    } else if active.contains_key(&node) || next.contains_key(&node) {
+        if active.get(&node) == next.get(&node) { return; }
+        let mut add = vec![];
+        let mut old = vec![];
+        leaves(node, next, &mut add);
+        leaves(node, active, &mut old);
+        plans.push(Plan { remove: old.into_iter().map(|(node,_)| node).collect(), add });
+    } else {
+        for child in node.children() { changes(child, active, next, plans); }
+    }
+}
+
+fn plan(roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
+    let mut next = Cut::new();
+    for &root in roots { select(root, view, active, &mut next); }
+    let mut plans = vec![];
+    if active.is_empty() {
+        for &node in next.keys() { changes(node, active, &next, &mut plans); }
+    } else {
+        for &root in roots { changes(root, active, &next, &mut plans); }
+    }
+    plans.sort_unstable_by_key(|p| {
+        let n = p.add[0].0;
+        ((n.distance(view.eye).min(n.distance(view.ahead) + 64.0) * 16.0) as u32, n)
+    });
+    plans
+}
+
+/// The worker sees only the latest request. A bounded result queue caps memory when rendering stalls.
+pub(super) struct Loader {
+    request: Arc<Mutex<Option<View>>>,
+    wake: mpsc::SyncSender<()>,
+    pub ready: Mutex<mpsc::Receiver<Vec<Change>>>,
+}
+
+impl Loader {
+    pub fn start(source: Arc<dyn CellSource>) -> Self {
+        let (wake, requests) = mpsc::sync_channel(1);
+        let request = Arc::new(Mutex::new(None));
+        let latest = Arc::clone(&request);
+        let (send, ready) = mpsc::sync_channel(8);
+        std::thread::Builder::new().name("world streaming".into()).spawn(move || {
+            let roots = source.roots();
+            let mut active = Cut::new();
+            while requests.recv().is_ok() {
+                let Some(view) = latest.lock().unwrap().take() else { continue };
+                let first = active.is_empty();
+                let mut batch = Vec::new();
+                let mut size = 0;
+                for change in plan(&roots, view, &active) {
+                    let mut loaded = Change { remove: change.remove, ..Change::default() };
+                    for key in &loaded.remove { active.remove(key); }
+                    for (key, detail) in change.add {
+                        let data = source.load(key, detail);
+                        size += data.plants.len() + data.terrain.len();
+                        active.insert(key, detail);
+                        loaded.add.push((key, detail, data));
+                    }
+                    batch.push(loaded);
+                    if size >= 768 || batch.len() == 64 {
+                        if send.send(std::mem::take(&mut batch)).is_err() { return; }
+                        size = 0;
+                        if !first && latest.lock().unwrap().is_some() { break; }
+                    }
+                }
+                if !batch.is_empty() && send.send(batch).is_err() { return; }
+            }
+        }).expect("world streaming thread");
+        Self { request, wake, ready: Mutex::new(ready) }
+    }
+    pub fn update(&self, view: View) {
+        *self.request.lock().unwrap() = Some(view);
+        let _ = self.wake.try_send(());
+    }
+}
