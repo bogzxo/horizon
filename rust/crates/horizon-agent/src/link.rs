@@ -101,11 +101,12 @@ pub fn random_word() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A new address for [`Link::open`]. On Windows a name, elsewhere a file in `folder`, which should belong to the user.
+/// A new address for [`Link::open`]. On Windows a name, elsewhere a file in a folder of its own in `folder`. Its path is short,
+/// because that of a socket has little room.
 #[must_use]
 pub fn new_address(folder: &Path) -> String {
-    let name = format!("hex-tools-{}", random_word());
-    if cfg!(windows) { name } else { folder.join(name).to_string_lossy().into_owned() }
+    let word = random_word();
+    if cfg!(windows) { format!("hex-tools-{word}") } else { folder.join(format!("hex-{}", &word[..16])).join("tools").to_string_lossy().into_owned() }
 }
 
 #[cfg(windows)]
@@ -127,10 +128,28 @@ fn only_for_me(options: ListenerOptions<'_>) -> io::Result<ListenerOptions<'_>> 
     Ok(options.security_descriptor(SecurityDescriptor::deserialize(&rights)?))
 }
 
+/// The folder of a socket is what nobody else can enter, because not every system has rights for the socket itself.
 #[cfg(not(windows))]
 fn only_for_me(options: ListenerOptions<'_>) -> io::Result<ListenerOptions<'_>> {
-    use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
-    Ok(options.mode(0o600))
+    Ok(options)
+}
+
+/// Makes the folder for the file of a socket. One that is there already is somebody else's.
+fn make_room(address: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(folder) = Path::new(address).parent() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(folder)?;
+    }
+    let _ = address;
+    Ok(())
+}
+
+fn clear_room(address: &str) {
+    if cfg!(unix) && let Some(folder) = Path::new(address).parent() {
+        let _ = fs::remove_file(address);
+        let _ = fs::remove_dir(folder);
+    }
 }
 
 /// The end of the pipe where the project is open. It closes when this is dropped.
@@ -142,6 +161,7 @@ pub struct Link {
 
 impl Link {
     pub fn open(address: String, answers: Arc<dyn Answers>) -> io::Result<Self> {
+        make_room(&address)?;
         let listener = only_for_me(ListenerOptions::new().name(name_of(&address)?))?.create_sync()?;
         let closed = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&closed);
@@ -176,6 +196,7 @@ impl Drop for Link {
         if let Ok(name) = name_of(&self.address) {
             let _ = Stream::connect(name);
         }
+        clear_room(&self.address);
     }
 }
 

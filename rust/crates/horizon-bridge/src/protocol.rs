@@ -10,6 +10,14 @@ pub const PROTOCOL_VERSION: i32 = 1;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const FRAME_HEADER_LEN: usize = 4;
 pub const ENVIRONMENT_VARIABLE: &str = "HORIZON_EDITOR_BRIDGE";
+/// The variable with the word that a game says with its hello, by which the editor knows the program it has started.
+pub const WORD_VARIABLE: &str = "HORIZON_EDITOR_WORD";
+
+/// The word that the editor gave to this program.
+#[must_use]
+pub fn editor_word() -> Option<String> {
+    std::env::var(WORD_VARIABLE).ok().filter(|word| !word.is_empty())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +126,9 @@ pub struct HelloMessage {
     pub hdr: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debugger: Option<String>,
+    /// What [`editor_word`] says. An editor listens to nobody who doesn't know it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -691,6 +702,7 @@ impl BridgeMessage {
                 external_memory_kind: get_str(obj, "externalMemoryKind").map(str::to_owned),
                 hdr: obj.get("hdr").and_then(Value::as_bool),
                 debugger: get_str(obj, "debugger").map(str::to_owned),
+                word: get_str(obj, "word").map(str::to_owned),
             }),
             "hello_ack" => Self::HelloAck(HelloAck {
                 protocol_version: get_i32(obj, "protocolVersion").unwrap_or(PROTOCOL_VERSION),
@@ -870,6 +882,9 @@ impl BridgeMessage {
                 }
                 if let Some(v) = &m.debugger {
                     obj.insert("debugger".into(), Value::String(v.clone()));
+                }
+                if let Some(v) = &m.word {
+                    obj.insert("word".into(), Value::String(v.clone()));
                 }
                 o
             }

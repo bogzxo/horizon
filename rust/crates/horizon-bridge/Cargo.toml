@@ -8,6 +8,8 @@ license.workspace = true
 [features]
 default = []
 native-transport = []
+# The end of an editor that starts games, with the pipe they get in touch over.
+editor = ["dep:getrandom", "dep:interprocess", "dep:widestring", "tokio/rt-multi-thread", "tokio/macros", "tokio/time"]
 
 [dependencies]
 glam.workspace = true
@@ -16,11 +18,18 @@ horizon-input.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Only for the editor's end: a pipe of the system that no other user can open, and words that nobody guesses.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { version = "0.4.4", optional = true }
+interprocess = { version = "2.4.11", features = ["tokio"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync"], optional = true }
+
 # Overlapped named pipes for the Windows transport only (`src/windows_pipe.rs`). `tokio` has the
 # one safe client for them. Only its IO driver and a current-thread runtime are used, on a
 # thread of their own; sockets, the portable link and wasm do not see it.
 [target.'cfg(windows)'.dependencies]
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync"] }
+widestring = { version = "1", optional = true }
 
 # The pipe server and the bounded waits of `tests/windows_pipe.rs`, never in the library.
 [target.'cfg(windows)'.dev-dependencies]

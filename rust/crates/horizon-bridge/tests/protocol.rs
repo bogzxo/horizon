@@ -139,6 +139,7 @@ fn every_typed_message_survives_to_json_and_back() {
             external_memory_kind: Some("none".into()),
             hdr: Some(true),
             debugger: Some("skyline".into()),
+            word: None,
         }),
         BridgeMessage::HelloAck(HelloAck {
             protocol_version: PROTOCOL_VERSION,
@@ -230,6 +231,7 @@ fn optional_hello_fields_are_left_out_not_written_as_null() {
         external_memory_kind: None,
         hdr: None,
         debugger: None,
+        word: None,
     })
     .to_json();
     let object = hello.as_object().unwrap();
