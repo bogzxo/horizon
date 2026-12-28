@@ -11,6 +11,7 @@ use horizon_core::{Color, Insets, Origin, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, NOTCH_POINTS, Phase, Scroll, ScrollUnit};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::display::{disabled_color, place_rect};
 use crate::look::{line, space};
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
@@ -563,6 +564,14 @@ impl Widget for ImageView {
 
     fn focusable(&self) -> bool {
         self.zoom.is_some() && self.image.is_some()
+    }
+
+    /// One that only stands in a layout says nothing, as it may be there for its looks.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        self.zoom?;
+        let size = self.content_size().as_uvec2();
+        let value = self.image.as_ref().map(|_| format!("{} × {}, {} %", size.x, size.y, self.percent(bounds)));
+        Some(AccessNode::new(Role::Image, "Image", bounds).with_value(value.unwrap_or_default()))
     }
 
     fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {

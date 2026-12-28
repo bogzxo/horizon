@@ -19,6 +19,7 @@
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
 pub mod accessibility;
+pub mod app_icon;
 pub mod choices;
 pub mod code_preview;
 pub mod commands;
@@ -81,6 +82,8 @@ pub mod time_graph;
 pub mod tooling;
 #[cfg(feature = "tool-controls")]
 pub mod compare;
+#[cfg(feature = "tool-controls")]
+pub mod image_tools;
 #[cfg(feature = "tool-controls")]
 pub mod merge;
 #[cfg(feature = "tool-controls")]
