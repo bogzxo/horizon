@@ -147,7 +147,7 @@ impl Layer<'_> {
     /// One line in the middle of an area, cut where it doesn't fit. Answers with where it ends.
     fn word(&mut self, said: &str, area: Rect, (px, letters, tone): (f32, Letters, Option<Tone>)) -> f32 {
         let font = self.of(letters);
-        let said = parts::fit(&font, said, px, area.width);
+        let said = parts::fit(&font, said, px, area.width).into_owned();
         let end = area.x + font.measure(&said, px).x;
         let at = Vec2::new(area.x, area.center().y - font.line_height(px) * 0.5);
         self.laid.items.push(Item::Words { said, at, px, letters, tone });
