@@ -274,6 +274,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 # Makes BC7 and BC5 textures, see src/assets3d/blocks.rs.
 intel_tex_2 = { version = "0.5", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Under Wayland the clipboard is asked for directly. Where the compositor doesn't let it, X11 is the way as before.
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dev-dependencies]
 # Reads what intel_tex_2 made, in a test.
 bcdec_rs = "0.2.1"

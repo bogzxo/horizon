@@ -1468,6 +1468,10 @@ impl SecondaryWindowRegistry {
             .with_window_level(crate::platform::test_level().unwrap_or_default())
             // Without a title bar it is maximised below, so that the way back is known.
             .with_maximized(request.maximized && request.decorations);
+        #[cfg(target_os = "linux")]
+        {
+            attrs = crate::platform::known_to_desktop(attrs);
+        }
         if let Some([x, y]) = request.position {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
         }
