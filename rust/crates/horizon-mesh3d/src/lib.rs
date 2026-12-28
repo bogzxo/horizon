@@ -61,15 +61,15 @@ pub struct TriMesh {
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum MeshError {
-    #[error("the mesh has {positions} positions but {count} {what}")]
+    #[error("the mesh has {positions} positions, but {count} {what}")]
     AttributeCount { what: &'static str, positions: usize, count: usize },
-    #[error("the mesh has {triangles} triangles but {slots} triangle slots")]
+    #[error("the mesh has {triangles} triangles, but {slots} material indices")]
     SlotCount { triangles: usize, slots: usize },
-    #[error("triangle {triangle} uses vertex {vertex} of {count}")]
+    #[error("triangle {triangle} uses vertex {vertex}, but the mesh has {count}")]
     Index { triangle: usize, vertex: u32, count: usize },
-    #[error("triangle {triangle} uses material slot {slot} of {count}")]
+    #[error("triangle {triangle} uses material slot {slot}, but the mesh has {count}")]
     Slot { triangle: usize, slot: u8, count: usize },
-    #[error("vertex {vertex} has a position that is not a finite number")]
+    #[error("the position of vertex {vertex} isn't a finite number")]
     NotFinite { vertex: usize },
 }
 

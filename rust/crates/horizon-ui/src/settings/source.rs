@@ -237,7 +237,7 @@ impl SettingsSections {
     const ORDER: [&'static str; 3] = [Self::TERMINAL, Self::EDITOR, Self::EXTENSIONS];
 
     /// What's said when a file declares no settings at all.
-    pub const MISSING: &'static str = "it has to declare settings with an editor section, like let settings = { editor: { tab_size: 4 } };";
+    pub const MISSING: &'static str = "the file must declare settings with an editor section: let settings = { editor: { tab_size: 4 } };";
 
     /// The settings object a file declares, `None` for a file that isn't there or doesn't read.
     pub fn read(storage: &dyn SettingsStorage, path: &Path) -> Option<Properties> {
@@ -372,9 +372,9 @@ impl SettingsSections {
 
     fn about(section: &str) -> Option<&'static str> {
         match section {
-            Self::TERMINAL => Some("Terminal settings, for Dusk and Dawn's terminal page."),
-            Self::EDITOR => Some("Editor settings, for Dawn."),
-            Self::EXTENSIONS => Some("Extension settings, by extension id."),
+            Self::TERMINAL => Some("Terminal settings"),
+            Self::EDITOR => Some("Editor settings"),
+            Self::EXTENSIONS => Some("Extension settings by extension ID"),
             _ => None,
         }
     }
@@ -407,7 +407,7 @@ impl SettingsSections {
         names.extend(sections.iter().map(|(name, _)| (*name).to_owned()));
 
         let mut out = String::new();
-        out.push_str("// Hex's settings for the editor (Dawn) and the terminal (Dusk), one section each. Hex writes this file when a\n");
+        out.push_str("// Settings of Hex: one section for the editor, one for the terminal. Hex writes this file when a\n");
         out.push_str("// setting changes in the Settings window and reloads it when it is saved. You can edit it by hand. A missing key\n");
         out.push_str("// uses its default value.\n");
         out.push_str("#define dusk\n#define hex_settings\n");
@@ -520,7 +520,7 @@ impl SettingsSections {
             Err(error) => match on_malformed {
                 OnMalformed::Refuse => Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("{error}; the file is left as it is"),
+                    format!("{error}. The file was not changed"),
                 )),
                 OnMalformed::Replace => Ok(Vec::new()),
                 OnMalformed::BackUp => {
@@ -777,7 +777,7 @@ impl FileSectionSource {
             Err(error) => {
                 let template = super::said::localized(
                     "@settings.save_failed",
-                    "couldn't keep the settings for next time: {error}",
+                    "Can't save the settings: {error}",
                 );
                 let notice = if template.contains("{error}") {
                     template.replace("{error}", &error.to_string())

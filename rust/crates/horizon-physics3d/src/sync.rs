@@ -311,8 +311,7 @@ impl State {
         let cause = world.entity(cause).map_or("", |e| e.name.as_str());
         let name = &entity.name;
         let message = format!(
-            "The {what} '{name}' lies below '{cause}', which is scaled unevenly. It gets stuck when it turns, \
-             because no pose of its own can say where it is then. Scale '{cause}' evenly, or move '{name}' out of it."
+            "The {what} '{name}' is a child of '{cause}', which has a non-uniform scale. Rotation will fail. Scale '{cause}' uniformly, or move '{name}' out of it."
         );
         self.problems.push(crate::Problem3D { entity: id, message });
     }

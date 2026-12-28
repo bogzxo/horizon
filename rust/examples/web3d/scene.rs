@@ -538,7 +538,7 @@ entity F { position: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D blo
         }
         documents.sort();
         let mut service = CookService::new(project, WorkScheduler::new(4));
-        let game = cook_game(&documents, &mut service, &mut |_, _| true).ok_or("it was stopped")?;
+        let game = cook_game(&documents, &mut service, &mut |_, _| true).ok_or("stopped")?;
         if !game.problems.is_empty() {
             return Err(game.problems.join("\n").into());
         }

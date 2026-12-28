@@ -793,7 +793,7 @@ impl Next {
         let opened = match self.coming {
             Coming::Read(opened) => opened,
             #[cfg(not(target_arch = "wasm32"))]
-            Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("reading it went wrong".into())),
+            Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("read error".into())),
         };
         (self.change, opened)
     }

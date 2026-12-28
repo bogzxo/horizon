@@ -173,7 +173,7 @@ impl Lexer {
                         Some(_) => {}
                         None => {
                             return Err(Error::new(
-                                "The comment is never closed.",
+                                "Unterminated comment.",
                                 pos.line,
                                 pos.column,
                             ));
@@ -278,7 +278,7 @@ impl Lexer {
             text.insert(0, '0');
         }
         text.parse::<f64>()
-            .map_err(|_| Error::new(format!("'{text}' is not a number."), pos.line, pos.column))
+            .map_err(|_| Error::new(format!("'{text}' isn't a number."), pos.line, pos.column))
     }
 
     /// A quoted text, `"..."` as the language has it and `'...'` which is an extension (see the crate docs).
@@ -301,7 +301,7 @@ impl Lexer {
         }
         Err(Error::new(
             format!(
-                "The string starting at line {}, column {} is never closed.",
+                "Unterminated string (starts at line {}, column {}).",
                 pos.line, pos.column
             ),
             pos.line,
@@ -325,7 +325,7 @@ impl Lexer {
                 None => {
                     return Err(Error::new(
                         format!(
-                            "The template starting at line {}, column {} is never closed.",
+                            "Unterminated template (starts at line {}, column {}).",
                             pos.line, pos.column
                         ),
                         pos.line,

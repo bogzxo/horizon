@@ -98,7 +98,7 @@ impl Parser<'_> {
             Some(b'n') => self.word("null", Json::Null),
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(_) => Err(self.error("Expected a JSON value.")),
-            None => Err(self.error("Expected a JSON value, the data ended.")),
+            None => Err(self.error("Expected a JSON value, got the end of the data.")),
         }
     }
 
@@ -243,11 +243,7 @@ impl Parser<'_> {
                     return Err(self.error("Invalid JSON string data: a control character."));
                 }
                 None => {
-                    return Err(self.error_at(
-                        "The JSON string is never closed.",
-                        start,
-                        self.at - start,
-                    ));
+                    return Err(self.error_at("Unterminated JSON string.", start, self.at - start));
                 }
             }
         }
@@ -257,7 +253,7 @@ impl Parser<'_> {
         let escape_at = self.at;
         self.at += 1;
         let Some(&escape) = self.bytes.get(self.at) else {
-            return Err(self.error_at("The JSON string is never closed.", start, self.at - start));
+            return Err(self.error_at("Unterminated JSON string.", start, self.at - start));
         };
         self.at += 1;
         match escape {

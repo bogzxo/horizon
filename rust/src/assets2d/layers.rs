@@ -90,13 +90,13 @@ fn is_word(c: char) -> bool {
 pub(crate) fn number_of(names: Option<&[String]>, name: &str) -> Result<u32, String> {
     let Some(names) = names.filter(|names| !names.is_empty()) else {
         return Err(format!(
-            "the project has no layer names yet, so '{name}' must be a number from 1 to {LAYERS}"
+            "the project has no layer names. '{name}' must be a number from 1 to {LAYERS}"
         ));
     };
     match names.iter().position(|known| known == name) {
         Some(index) if index < LAYERS => Ok(index as u32 + 1),
-        Some(_) => Err(format!("'{name}' is not among the first {LAYERS} layers, and there are no more")),
-        None => Err(format!("project.hor has no layer '{name}', it has {}", names.join(", "))),
+        Some(_) => Err(format!("'{name}' isn't one of the first {LAYERS} layers, the maximum")),
+        None => Err(format!("project.hor has no layer '{name}'. Available: {}", names.join(", "))),
     }
 }
 
@@ -134,8 +134,8 @@ pub(crate) fn resolve<'a>(
     for layer in list {
         match layer {
             Value::Number(n) if n.fract() == 0.0 && (1.0..=LAYERS as f64).contains(&n) => bits |= 1 << (n as u32 - 1),
-            Value::Number(n) => return Err(format!("there is no layer {n}, they go from 1 to {LAYERS}")),
-            _ => return Err("a layer is a name or a number".into()),
+            Value::Number(n) => return Err(format!("layer {n} doesn't exist. Use 1 to {LAYERS}")),
+            _ => return Err("a layer must be a name or a number".into()),
         }
     }
     Ok(Cow::Owned(Value::Number(bits.into())))
@@ -179,9 +179,9 @@ mod tests {
         for used in [LayerUse::Number, LayerUse::Bits, LayerUse::List] {
             let error = read(used, &text("actor")).unwrap_err();
             assert!(error.contains("'actor'") && error.contains("world, actors, camera_blockers"), "{error}");
-            assert!(resolve(None, used, &text("actors")).unwrap_err().contains("no layer names yet"));
+            assert!(resolve(None, used, &text("actors")).unwrap_err().contains("no layer names"));
         }
-        assert!(read(LayerUse::Bits, &list(&[Value::Number(33.0)])).unwrap_err().contains("no layer 33"));
+        assert!(read(LayerUse::Bits, &list(&[Value::Number(33.0)])).unwrap_err().contains("layer 33 doesn't exist"));
         let many: Vec<String> = (0..40).map(|n| format!("l{n}")).collect();
         assert_eq!(number_of(Some(&many), "l31"), Ok(32));
         assert!(number_of(Some(&many), "l32").is_err());

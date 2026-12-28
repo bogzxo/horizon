@@ -143,7 +143,7 @@ impl Pattern {
         };
         let root = parser.alternation()?;
         if parser.at < chars.len() {
-            return Err(parser.error("unbalanced )"));
+            return Err(parser.error("unmatched )"));
         }
         let anchored = match &root {
             Node::Concat(items) => matches!(items.first(), Some(Node::Start)),
@@ -621,7 +621,7 @@ impl Parser<'_> {
             }
             let name: String = self.chars[from..self.at].iter().collect();
             if !self.eat(close) || name.is_empty() {
-                return Err(self.error("a group name must end with its closing mark"));
+                return Err(self.error("missing closing delimiter of the group name"));
             }
             let index = self.names.len();
             self.names.push(Some(name));
@@ -685,11 +685,11 @@ impl Parser<'_> {
     fn hex(&mut self, digits: usize) -> Result<char, PatternError> {
         let mut value = 0u32;
         for _ in 0..digits {
-            let digit = self.peek().and_then(|c| c.to_digit(16)).ok_or_else(|| self.error("a hexadecimal digit was expected"))?;
+            let digit = self.peek().and_then(|c| c.to_digit(16)).ok_or_else(|| self.error("expected a hexadecimal digit"))?;
             self.at += 1;
             value = value * 16 + digit;
         }
-        char::from_u32(value).ok_or_else(|| self.error("not a character"))
+        char::from_u32(value).ok_or_else(|| self.error("invalid character"))
     }
 
     fn class(&mut self) -> Result<Class, PatternError> {
@@ -734,7 +734,7 @@ impl Parser<'_> {
                 self.at += 1;
                 let high = if n == '\\' { self.escaped_char()? } else { n };
                 if high < low {
-                    return Err(self.error("a range goes backwards"));
+                    return Err(self.error("invalid range: start is greater than end"));
                 }
                 items.push(ClassItem::Range(low, high));
             } else {

@@ -36,7 +36,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<FloatImage, ImageError> {
         return Err(unsupported(format!("version {version}")));
     }
     if version_field & FLAG_TILED != 0 {
-        return Err(unsupported("tiled images; only scanline EXR is supported"));
+        return Err(unsupported("tiled images. Only scanline EXR is supported"));
     }
     if version_field & FLAG_NON_IMAGE != 0 {
         return Err(unsupported("deep images"));

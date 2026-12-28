@@ -2126,7 +2126,7 @@ mod tests {
         let mut tv = TreeView::new();
         tv.set_columns(vec![
             TreeColumn::new("Name", 200.0),
-            TreeColumn::new("Kind", 100.0),
+            TreeColumn::new("Type", 100.0),
         ]);
         assert_eq!(tv.columns().len(), 2);
         assert_eq!(tv.sort_column(), None);

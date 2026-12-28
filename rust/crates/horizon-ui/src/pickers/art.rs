@@ -37,9 +37,9 @@ impl Default for ArtPicker {
 
 impl ArtPicker {
     pub fn new(cards: Vec<Card>) -> Self {
-        let mut field = TextBox::search("Part of a name");
+        let mut field = TextBox::search("Filter by name");
         field.set_max_length(LONGEST_FILTER);
-        let grid = CardGrid::new("Nothing has that name").with_cards(cards);
+        let grid = CardGrid::new("No matches").with_cards(cards);
         Self {
             field,
             grid,

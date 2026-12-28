@@ -36,7 +36,7 @@ impl FolderFiles {
         let path = inside("", path).map_err(refuse)?;
         let file = self.limit.join(&path).canonicalize()?;
         if !file.starts_with(&self.limit) {
-            return Err(refuse(format!("{path} leads out of the folder")));
+            return Err(refuse(format!("{path} is outside the folder")));
         }
         Ok(file)
     }
@@ -52,7 +52,7 @@ impl ImportFiles for FolderFiles {
         let file = std::fs::File::open(self.resolve(path)?)?;
         let about = file.metadata()?;
         if !about.is_file() || about.len() > MAX_FILE {
-            return Err(refuse(format!("{path} is not a file of at most 4 GiB")));
+            return Err(refuse(format!("{path} isn't a file or exceeds 4 GiB")));
         }
         let mut bytes = Vec::with_capacity(about.len() as usize);
         // The limit holds as well when the file grows in the meantime.
@@ -82,26 +82,26 @@ fn is_device(part: &str) -> bool {
 pub fn inside(folder: &str, path: &str) -> Result<String, String> {
     let path = path.replace('\\', "/");
     if path.starts_with('/') || path.contains(':') {
-        return Err(format!("{path} is not a path relative to the model"));
+        return Err(format!("{path} isn't a path relative to the model"));
     }
     if path.chars().any(char::is_control) {
-        return Err(format!("{path:?} has control characters in it"));
+        return Err(format!("{path:?} contains control characters"));
     }
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
     for part in path.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                parts.pop().ok_or_else(|| format!("{path} leads out of the folder it has to stay in"))?;
+                parts.pop().ok_or_else(|| format!("{path} is outside the allowed folder"))?;
             }
             // Windows drops dots and spaces at the end, so ".. " would be a way out.
             _ if part.trim_end_matches(['.', ' ']).len() != part.len() || is_device(part) => {
-                return Err(format!("{path} is not the name of a file on every system"));
+                return Err(format!("{path} isn't a valid file name on all systems"));
             }
             _ => parts.push(part),
         }
     }
-    if parts.is_empty() { Err("an empty path".into()) } else { Ok(parts.join("/")) }
+    if parts.is_empty() { Err("empty path".into()) } else { Ok(parts.join("/")) }
 }
 
 /// Undoes `%20` and its like.
@@ -119,10 +119,10 @@ pub fn percent_decoded(uri: &str) -> Result<String, String> {
             .and_then(|d| std::str::from_utf8(d).ok())
             .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
         let code = code.and_then(|digits| u8::from_str_radix(digits, 16).ok());
-        bytes.push(code.ok_or_else(|| format!("{uri} has a % that stands for nothing"))?);
+        bytes.push(code.ok_or_else(|| format!("{uri} contains an invalid % escape"))?);
         rest = &after[2..];
     }
-    String::from_utf8(bytes).map_err(|_| format!("{uri} is not UTF-8"))
+    String::from_utf8(bytes).map_err(|_| format!("{uri} isn't UTF-8"))
 }
 
 #[cfg(test)]

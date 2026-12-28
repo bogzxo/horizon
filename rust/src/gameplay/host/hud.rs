@@ -75,8 +75,8 @@ impl LayoutScope for Game<'_> {
         };
         match found {
             Some(Some(value)) => Ok(self.reading(value)),
-            Some(None) => Err(format!("There is no '{name}'")),
-            None => Err(format!("What had '{name}' is gone")),
+            Some(None) => Err(format!("'{name}' not found")),
+            None => Err(format!("The target of '{name}' no longer exists")),
         }
     }
 

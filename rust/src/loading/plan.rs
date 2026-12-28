@@ -271,7 +271,7 @@ impl<T: Send + 'static> Load<T> {
         let erased: BackgroundFn = Box::new(move |payload, cx| {
             let Ok(value) = payload.downcast::<T>() else {
                 return Err(WorkError::Message(
-                    "a stage was given something else than the stage before made".into(),
+                    "a load stage received an unexpected input type".into(),
                 ));
             };
             work(*value, cx).map(|made| Box::new(made) as Payload)
@@ -303,23 +303,23 @@ impl<T: Send + 'static> Load<T> {
         let erased: StepFn = Box::new(move |payload, cx| {
             if state.is_none() {
                 let (Some(init), Some(payload)) = (init.take(), payload) else {
-                    return Err(LoadError::work("a step stage was started twice"));
+                    return Err(LoadError::work("a load step was started twice"));
                 };
                 let Ok(value) = payload.downcast::<T>() else {
                     return Err(LoadError::work(
-                        "a stage was given something else than the stage before made",
+                        "a load stage received an unexpected input type",
                     ));
                 };
                 state = Some(init(*value));
             }
             let Some(current) = state.as_mut() else {
-                return Err(LoadError::work("a step stage ran after it was done"));
+                return Err(LoadError::work("a load step ran after it was finished"));
             };
             match step(current, cx)? {
                 Step::More(fraction) => Ok(StepResult::More(fraction)),
                 Step::Done => {
                     let (Some(done), Some(finish)) = (state.take(), finish.take()) else {
-                        return Err(LoadError::work("a step stage ended twice"));
+                        return Err(LoadError::work("a load step finished twice"));
                     };
                     Ok(StepResult::Done(Box::new(finish(done)) as Payload))
                 }
@@ -358,7 +358,7 @@ impl<T: Send + 'static> Load<T> {
         let erased: BuildFn = Box::new(move |payload, cx| {
             let Some(Ok(value)) = payload.map(|p| p.downcast::<T>()) else {
                 return Err(LoadError::build(
-                    "the build was given something else than the last stage made",
+                    "the scene build received an unexpected input type",
                 ));
             };
             let scene = build(*value, cx)?;
@@ -376,7 +376,7 @@ impl<T: Send + 'static> Load<T> {
         let erased: BuildFn = Box::new(move |payload, cx| {
             let Some(Ok(value)) = payload.map(|p| p.downcast::<T>()) else {
                 return Err(LoadError::build(
-                    "the load was given something else than the last stage made",
+                    "the load received an unexpected input type",
                 ));
             };
             done(*value, cx)?;

@@ -214,7 +214,7 @@ impl<M: TimeModel> TimePanel<M> {
     /// What a part of the head does, in the words of its tooltip.
     fn does(face: &TimeFace, part: Part) -> Option<String> {
         Some(match part {
-            Part::Pin(index) => format!("Take {} out of the graph", face.pins.get(index)?.name),
+            Part::Pin(index) => format!("Unpin {}", face.pins.get(index)?.name),
             Part::Before => format!("Previous {}", face.step),
             Part::After => format!("Next {}", face.step),
             Part::Close => format!("Close. {}", face.comes_back),
@@ -535,7 +535,7 @@ mod tests {
                 pins: self.pins.iter().map(pin).collect(),
                 counts: vec!["breakpoints 2".to_owned()],
                 step: "tick".to_owned(),
-                comes_back: "Run > Time Travel shows it again.".to_owned(),
+                comes_back: "Reopen with Run > Time Travel".to_owned(),
             }
         }
 
@@ -600,7 +600,7 @@ mod tests {
         let head = said.find(Role::Heading, "Time Travel").expect("the head");
         assert_eq!(head.description, "tick 300, breakpoints 2");
         let pin = said.find(Role::Button, "vy pinned").expect("a pin");
-        assert_eq!(pin.description, "Take vy out of the graph");
+        assert_eq!(pin.description, "Unpin vy");
         assert!(said.find(Role::Button, "Next tick").is_some());
         let hand = said.find(Role::Slider, "Time").expect("the graph");
         assert_eq!(hand.value, "tick 300, 5.0 s");

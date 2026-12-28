@@ -585,7 +585,7 @@ impl GameplayHost {
         let from = self.ring().exact_from;
         if tick < from && !self.is_quiet() {
             self.say(format!(
-                "a model was loaded while the game ran, and the ticks before {from} can't be played again without it. Of those only whole states can be shown, about one a second"
+                "a model was loaded while the game was running. Ticks before {from} can't be replayed exactly. Only full snapshots are available there, about one per second"
             ));
         }
     }
@@ -600,7 +600,7 @@ impl GameplayHost {
                 return Ok(());
             }
         }
-        Err(GameplayError::Snapshot(format!("nobody knows exactly what tick {tick} was, and this is tick {}", self.tick())))
+        Err(GameplayError::Snapshot(format!("tick {tick} can't be restored exactly. This is tick {}", self.tick())))
     }
 
     /// Goes to `tick`, by playing even if that is known to lead elsewhere. That is good enough to run a tick once more that
@@ -637,7 +637,7 @@ impl GameplayHost {
         let left = self.ring().end_at(tick).filter(|_| !self.ring().is_exact(tick)).map(|whole| (tick, whole.clone()));
         let last = || self.ring().last_whole(tick).and_then(|entry| Some((entry.tick, entry.whole.clone()?)));
         let Some((from, whole)) = left.or_else(last) else {
-            return Err(GameplayError::Snapshot(format!("nothing leads to tick {tick}")));
+            return Err(GameplayError::Snapshot(format!("tick {tick} can't be reached")));
         };
         if from == tick {
             self.ring_mut().asked = whole.sounds.clone();
@@ -660,7 +660,7 @@ impl GameplayHost {
     pub(super) fn reachable(&self, tick: u64) -> Result<(), GameplayError> {
         match self.ring().range() {
             Some((first, last)) if (first..=last).contains(&tick) => Ok(()),
-            range => Err(GameplayError::Snapshot(format!("tick {tick} is not in the history {range:?}"))),
+            range => Err(GameplayError::Snapshot(format!("tick {tick} isn't in the history {range:?}"))),
         }
     }
 
@@ -673,7 +673,7 @@ impl GameplayHost {
         to: u64,
         seen: &mut dyn FnMut(&Self, u64, &World),
     ) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Snapshot(format!("nothing leads to tick {from}"));
+        let missing = || GameplayError::Snapshot(format!("tick {from} can't be reached"));
         let first = self.ring().last_whole(from).ok_or_else(missing)?.tick;
         for tick in first..=to {
             if tick == first {
@@ -701,7 +701,7 @@ impl GameplayHost {
     }
 
     fn try_play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Snapshot(format!("nothing leads to tick {tick}"));
+        let missing = || GameplayError::Snapshot(format!("tick {tick} can't be reached"));
         let entry = self.ring().get(tick).ok_or_else(missing)?;
         let (given, whole, is_new) = (entry.given.clone(), entry.whole.clone(), entry.is_new);
         let Some(whole) = whole else { return self.play_tick(world, &given) };
@@ -805,7 +805,7 @@ impl GameplayHost {
     pub(super) fn tell_difference(&mut self) {
         if let Some(tick) = self.ring().differs.filter(|_| !self.is_quiet()) {
             self.say(format!(
-                "tick {tick} was another one when it was played again, so nobody knows what the ticks before it really were. From now on only whole states can be shown, about one a second"
+                "replay of tick {tick} differs from the original. Earlier ticks can't be restored exactly. Only full snapshots are available, about one per second"
             ));
         }
     }
@@ -906,7 +906,7 @@ impl GameplayHost {
         let fault = self
             .fault()
             .cloned()
-            .ok_or_else(|| GameplayError::Reload("no script has faulted".into()))?;
+            .ok_or_else(|| GameplayError::Reload("no script error".into()))?;
         self.reloadable()?;
         let target = fault.tick.saturating_sub(1);
         self.reachable(target)?;

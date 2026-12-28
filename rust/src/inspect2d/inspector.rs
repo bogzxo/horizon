@@ -117,7 +117,7 @@ impl<T: Component> ComponentInspect for Typed<T> {
     ) -> Result<Snapshot, String> {
         let component = world
             .component::<T>(id)
-            .ok_or_else(|| "The component is gone.".to_owned())?;
+            .ok_or_else(|| "The component no longer exists.".to_owned())?;
         self.0.snapshot_at(component, path)
     }
     fn write(
@@ -129,7 +129,7 @@ impl<T: Component> ComponentInspect for Typed<T> {
     ) -> Result<(), String> {
         let component = world
             .component_mut::<T>(id)
-            .ok_or_else(|| "The component is gone.".to_owned())?;
+            .ok_or_else(|| "The component no longer exists.".to_owned())?;
         self.0.write(component, path, value)
     }
 }
@@ -378,7 +378,7 @@ impl Inspector {
         match target {
             Target::World => {
                 if !path.is_empty() {
-                    return Err("The world has nothing inside of it to open.".to_owned());
+                    return Err("The world has no members.".to_owned());
                 }
                 let read_only = |name: &str, value: usize| MemberSnapshot {
                     info: MemberInfo {
@@ -405,7 +405,7 @@ impl Inspector {
             Target::Entity(id) => {
                 let entity = world
                     .entity(id)
-                    .ok_or_else(|| "The entity is gone.".to_owned())?;
+                    .ok_or_else(|| "The entity no longer exists.".to_owned())?;
                 self.entity.snapshot_at(entity, path)
             }
             Target::Component(id) => match self.component_inspector(world, id) {
@@ -418,7 +418,7 @@ impl Inspector {
                     is_list: false,
                     len: 0,
                 }),
-                None => Err("The component is gone.".to_owned()),
+                None => Err("The component no longer exists.".to_owned()),
             },
         }
     }
@@ -432,16 +432,16 @@ impl Inspector {
         value: Value,
     ) -> Result<(), String> {
         match target {
-            Target::World => Err("The world has no members to change.".to_owned()),
+            Target::World => Err("The world has no editable members.".to_owned()),
             Target::Entity(id) => {
                 let entity = world
                     .entity_mut(id)
-                    .ok_or_else(|| "The entity is gone.".to_owned())?;
+                    .ok_or_else(|| "The entity no longer exists.".to_owned())?;
                 self.entity.write(entity, path, value)
             }
             Target::Component(id) => {
                 let Some(info) = world.component_info(id) else {
-                    return Err("The component is gone.".to_owned());
+                    return Err("The component no longer exists.".to_owned());
                 };
                 let Some(index) = self
                     .components
@@ -449,7 +449,7 @@ impl Inspector {
                     .position(|c| c.type_id() == info.type_id)
                 else {
                     return Err(format!(
-                        "{} has no registered description to write through.",
+                        "{} has no registered description and can't be edited.",
                         short_type_name(info.type_name)
                     ));
                 };

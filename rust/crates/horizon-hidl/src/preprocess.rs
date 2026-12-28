@@ -61,10 +61,7 @@ pub(crate) fn process(
     }
     if let Some(open) = blocks.last() {
         return Err(Error::new(
-            format!(
-                "The #if on line {} is never closed with an #endif.",
-                open.line
-            ),
+            format!("#if in line {} has no #endif.", open.line),
             open.line,
             1,
         ));
@@ -110,7 +107,7 @@ fn directive(
         "elif" => {
             let block = blocks
                 .last_mut()
-                .ok_or_else(|| Error::new("An #elif with no #if before it.", line, column))?;
+                .ok_or_else(|| Error::new("#elif without #if.", line, column))?;
             let wanted = !block.taken && condition(rest, defines, line, column, false)?;
             block.keeping = block.outer && wanted;
             block.taken = block.taken || wanted;
@@ -119,7 +116,7 @@ fn directive(
         "else" => {
             let block = blocks
                 .last_mut()
-                .ok_or_else(|| Error::new("An #else with no #if before it.", line, column))?;
+                .ok_or_else(|| Error::new("#else without #if.", line, column))?;
             block.keeping = block.outer && !block.taken;
             block.taken = true;
             *keeping = block.keeping;
@@ -127,13 +124,13 @@ fn directive(
         "endif" => {
             let block = blocks
                 .pop()
-                .ok_or_else(|| Error::new("An #endif with no #if before it.", line, column))?;
+                .ok_or_else(|| Error::new("#endif without #if.", line, column))?;
             *keeping = block.outer;
         }
         _ => {
             return Err(Error::new(
                 format!(
-                    "There is no #{name}, a directive is #define, #undef, #if, #ifdef, #ifndef, #elif, #else or #endif."
+                    "Unknown directive #{name}. Use #define, #undef, #if, #ifdef, #ifndef, #elif, #else or #endif."
                 ),
                 line,
                 column,
@@ -156,7 +153,7 @@ fn name_and_value(
         .map_or(text.len(), |(at, _)| at);
     if length == 0 {
         return Err(Error::new(
-            format!("{directive} wants a name after it."),
+            format!("{directive} requires a name."),
             line,
             column,
         ));

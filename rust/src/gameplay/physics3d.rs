@@ -59,14 +59,14 @@ pub(super) fn see<R>(world: &World, scripts: impl FnOnce() -> R) -> R {
 
 fn ask_world(question: impl FnOnce(&World) -> Result<Value, Error>) -> Result<Value, Error> {
     if !SEEN.is_set() {
-        return Err(Error::Failed("there is no world to ask outside of a tick".into()));
+        return Err(Error::Failed("physics queries are only available during a tick".into()));
     }
     SEEN.with(question)
 }
 
 fn ask(question: impl FnOnce(&mut Shared) -> Result<Value, Error>) -> Result<Value, Error> {
     let hands = LENT.with_borrow(Clone::clone);
-    let hands = hands.ok_or_else(|| Error::Failed("there is no world to ask outside of a tick".into()))?;
+    let hands = hands.ok_or_else(|| Error::Failed("physics queries are only available during a tick".into()))?;
     question(&mut hands.borrow_mut())
 }
 

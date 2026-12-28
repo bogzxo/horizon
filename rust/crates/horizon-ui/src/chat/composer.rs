@@ -612,7 +612,7 @@ impl Widget for ChatComposer {
                 Spot::Choice(at) => (Role::ComboBox, &self.has.choices[at]),
                 Spot::Send(at) => (Role::Button, &self.has.sends[at]),
                 Spot::TakeBack(at) => {
-                    let node = AccessNode::new(Role::Button, "Take Back", place);
+                    let node = AccessNode::new(Role::Button, "Remove from Queue", place);
                     inside.push(node.describing(&*self.has.waiting[at]));
                     continue;
                 }
@@ -669,7 +669,7 @@ impl Widget for ChatComposer {
         let tip = match self.own_spot_at(&Font::ui(), bounds, point)? {
             Spot::Choice(at) => self.has.choices[at].tip.clone(),
             Spot::Send(at) => self.has.sends[at].tip.clone(),
-            Spot::TakeBack(_) => "Take Back".to_owned(),
+            Spot::TakeBack(_) => "Remove from Queue".to_owned(),
             _ => return None,
         };
         (!tip.is_empty()).then_some(tip)

@@ -133,7 +133,7 @@ pub(crate) fn pipe_path(name: &str) -> io::Result<String> {
     if name.is_empty() || name.contains(['/', '\\']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a pipe name has no path separators",
+            "a pipe name can't contain path separators",
         ));
     }
     Ok(format!(r"\\.\pipe\{name}"))
@@ -493,13 +493,13 @@ mod imp {
             Admission::PathLimit => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "too many closed bridge pipes of this name are waiting for an editor that does not read",
+                    "too many closed bridge pipes with this name are waiting for an editor to read them",
                 ));
             }
             Admission::TotalLimit => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "too many closed bridge pipes are waiting for editors that do not read",
+                    "too many closed bridge pipes are waiting for editors to read them",
                 ));
             }
         }
@@ -533,7 +533,7 @@ mod imp {
             Err(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "the bridge pipe did not open",
+                    "can't open the bridge pipe",
                 ));
             }
         }

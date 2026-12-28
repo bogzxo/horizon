@@ -452,7 +452,7 @@ fn a_snapshot_has_no_triangles_and_names_what_is_missing() {
         let mut old = bytes.clone();
         old[7] -= 1;
         let error = other.physics.decode(&old, scene.physics.shapes()).expect_err("it has the number of the version before");
-        assert!(matches!(&error, SnapshotError::CorruptData(why) if why.contains("another version")), "{error:?}");
+        assert!(matches!(&error, SnapshotError::CorruptData(why) if why.contains("different version")), "{error:?}");
         assert!(other.digest() == before, "a failed restore changes nothing");
         assert_eq!(other.physics.shapes().len(), 1);
         bytes.len()

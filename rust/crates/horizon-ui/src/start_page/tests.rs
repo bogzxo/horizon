@@ -15,7 +15,7 @@ fn card(name: &str) -> StartCard<String> {
         name: name.to_owned(),
         says: "2 h ago".to_owned(),
         says_large: "Main.scene.hor is open, 2 h ago".to_owned(),
-        button: "Go On".to_owned(),
+        button: "Continue".to_owned(),
         art: StartArt::Sign(Icon::FOLDER, Family::Other),
         tip: format!("C:/games/{name}"),
         does: name.to_owned(),
@@ -25,13 +25,13 @@ fn card(name: &str) -> StartCard<String> {
 
 fn page() -> StartPage<String> {
     let steps = StartSteps {
-        title: "First steps".to_owned(),
+        title: "Getting Started".to_owned(),
         done: 1,
         of: 5,
-        next: "Run a first program".to_owned(),
+        next: "Run a program".to_owned(),
         tip: "Three lines".to_owned(),
         does: "run".to_owned(),
-        hide: Some(("Hide First Steps".to_owned(), "hide".to_owned())),
+        hide: Some(("Hide Getting Started".to_owned(), "hide".to_owned())),
     };
     StartPage {
         brand: StartBrand { icon: None, name: "Har".to_owned(), name_end: "bor".to_owned(), version: "5.0".to_owned() },
@@ -174,7 +174,7 @@ fn a_card_can_be_taken_away_and_the_steps_can_be_hidden() {
         entries.into_iter().map(|entry| entry.label).collect::<Vec<_>>()
     };
     assert_eq!(menu(&shown, Spot::Card(0)), ["Remove from Recent"]);
-    assert_eq!(menu(&shown, Spot::Step), ["Hide First Steps"]);
+    assert_eq!(menu(&shown, Spot::Step), ["Hide Getting Started"]);
     assert!(menu(&shown, Spot::Thing(0)).is_empty());
 
     // A thing to begin with isn't in any list.
@@ -236,6 +236,6 @@ fn every_part_can_be_read() {
     let node = shown.view().access_node(ROOM).expect("the page");
     assert_eq!(node.name, "Harbor");
     let names: Vec<_> = node.children.iter().map(|part| part.name.as_str()).collect();
-    assert_eq!(names, ["New File", "New Project...", "Run a first program", "Settings", "yard", "racer", "notes", "tiles", "14 projects in all"]);
+    assert_eq!(names, ["New File", "New Project...", "Run a program", "Settings", "yard", "racer", "notes", "tiles", "14 projects in all"]);
     assert_eq!(node.children.iter().filter(|part| part.is_focused).map(|part| part.name.as_str()).collect::<Vec<_>>(), ["yard"]);
 }

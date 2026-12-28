@@ -220,7 +220,7 @@ pub fn linked(defaults: Option<Vec<(&str, Value)>>) -> (SettingsPage, Handle) {
             .choice_labels(["Merge", "Fast-forward only"]),
         UiSetting::new(
             "picture",
-            "Picture",
+            "Texture",
             SettingKind::Text,
             "The picture's file",
         )

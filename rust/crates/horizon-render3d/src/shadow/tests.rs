@@ -1672,7 +1672,7 @@ fn the_log_says_what_waits() {
     (state[3], state[5], state[8], state[292]) = (2, 4, 1 << 2, 1);
     let slots = [[0; 4], [8, 70, 70 << 20, 1], [9, 70, 66 << 20, 0], [10, 69, 0, 1], [11, 70, 0, 0]];
     let line = super::what_waits(&state, &slots, "lamps late");
-    for part in ["In frame 70 3 pages", "4 new ones", "4 of 5 places", "2 pages drawn, 1 waited, 1 came", "lamps late", ": 1 7 0x1 70, 2 8 0x0 66"] {
+    for part in ["Frame 70: 3 pages", "4 new", "4 of 5 slots", "2 pages rendered, 1 pending, 1 from", "lamps late", ": 1 7 0x1 70, 2 8 0x0 66"] {
         assert!(line.contains(part), "{part} is missing in: {line}");
     }
 }

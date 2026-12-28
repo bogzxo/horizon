@@ -84,18 +84,18 @@ impl Prop {
     pub fn read(&self) -> Res<Value> {
         match self.get.try_borrow_mut() {
             Ok(mut get) => get().or_else(|e| fail(format!("{}: {e}", self.name))),
-            Err(_) => fail(format!("'{}' is being read from inside itself.", self.name)),
+            Err(_) => fail(format!("'{}' can't read itself recursively.", self.name)),
         }
     }
 
     pub fn write(&self, value: &Value) -> Res<()> {
         let Some(set) = &self.set else {
-            return fail(format!("'{}' can be read but not changed.", self.name));
+            return fail(format!("'{}' is read-only.", self.name));
         };
         match set.try_borrow_mut() {
             Ok(mut set) => set(value).or_else(|e| fail(format!("{}: {e}", self.name))),
             Err(_) => fail(format!(
-                "'{}' is being changed from inside itself.",
+                "'{}' can't change itself recursively.",
                 self.name
             )),
         }
@@ -395,7 +395,7 @@ pub(crate) fn declare(env: &Env, name: &str, value: V, constant: bool) -> Res<()
     let mut vars = env.vars.borrow_mut();
     if vars.contains_key(name) {
         return fail(format!(
-            "There is a '{name}' already, use another name or assign to it."
+            "'{name}' is already declared. Use a different name, or assign to it."
         ));
     }
     vars.insert(name, Slot { value, constant });
@@ -405,16 +405,16 @@ pub(crate) fn declare(env: &Env, name: &str, value: V, constant: bool) -> Res<()
 pub(crate) fn assign(env: &Env, name: &str, value: V) -> Res<V> {
     let Some(owner) = resolve(env, name) else {
         return fail(format!(
-            "There is no '{name}' to assign to, declare it with let first.{}",
+            "'{name}' isn't declared. Declare it with let.{}",
             crate::suggest::nearest(name, visible_names(env).iter().map(String::as_str))
         ));
     };
     let mut vars = owner.vars.borrow_mut();
     let Some(slot) = vars.get_mut(name) else {
-        return fail(format!("There is no '{name}' to assign to."));
+        return fail(format!("'{name}' isn't declared."));
     };
     if slot.constant {
-        return fail(format!("'{name}' is a constant, it can't be changed."));
+        return fail(format!("'{name}' is a constant and can't be changed."));
     }
     if let V::Prop(prop) = &slot.value {
         prop.write(&to_public(&value, None))?;

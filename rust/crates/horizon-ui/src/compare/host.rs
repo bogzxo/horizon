@@ -430,8 +430,8 @@ impl<M: CompareModel> CompareView<M> {
         // The line it is folded under stays, and people count from one.
         let first = if pane == 0 { same.old } else { same.new } + 2;
         match same.lines {
-            1 => format!("line {first} is the same"),
-            lines => format!("lines {first} to {} are the same", first + lines - 1),
+            1 => format!("line {first} unchanged"),
+            lines => format!("lines {first} to {} unchanged", first + lines - 1),
         }
     }
 
@@ -506,7 +506,7 @@ impl<M: CompareModel> CompareView<M> {
             let hidden = self.hidden_rows(pane, view, code).into_iter();
             let hidden = hidden.map(|(at, place)| {
                 AccessNode::new(Role::Button, self.says_hidden(at, pane), place)
-                    .describing("Show these lines")
+                    .describing("Show unchanged lines")
             });
             parts.push(text_aloud(code, &name, &says, view).with_children(hidden));
         }
@@ -601,7 +601,7 @@ impl<M: CompareModel> Widget for CompareView<M> {
             return Some(button.tip.to_owned());
         }
         self.hidden_at(&places, point)
-            .map(|_| "Show these lines".to_owned())
+            .map(|_| "Show unchanged lines".to_owned())
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {

@@ -127,29 +127,29 @@ impl Mapping {
     pub fn says(&self, role: Role) -> String {
         let needed = Role::NEEDED.contains(&role);
         match (self.doubts.get(&role), self.by.get(&role)) {
-            (Some(Doubt::ByPosition), _) => "Mapped by position and hierarchy, because the name of the bone is unknown.".into(),
+            (Some(Doubt::ByPosition), _) => "Mapped by position and hierarchy. The bone name is unknown.".into(),
             (Some(Doubt::Uneven(times)), _) => {
-                format!("It is {times:.1} times as long as the one on the other side. One of the two is probably another bone.")
+                format!("{times:.1} times as long as its counterpart on the other side. One of them is probably mapped to the wrong bone.")
             }
-            (Some(Doubt::TooHigh), _) => "It is higher than the bone that it hangs on. Legs go down from the hips in the bind pose.".into(),
-            (Some(Doubt::Folded), _) => "It is no further from the shoulder than the elbow is.".into(),
+            (Some(Doubt::TooHigh), _) => "Above its parent bone. In the bind pose, legs must point down from the hips.".into(),
+            (Some(Doubt::Folded), _) => "Not farther from the shoulder than the elbow.".into(),
             // Two bones that don't fit together are one doubt, at the one that somebody chose. That can be the upper one.
             (Some(Doubt::Beside(other)), _) if is_above(role, *other) => {
-                format!("The {} isn't below this bone in the hierarchy. It is moved there when the model is imported again.", other.says())
+                format!("The {} isn't below this bone in the hierarchy. It is reparented on the next import.", other.says())
             }
             (Some(Doubt::Beside(above)), _) => {
-                format!("The bone isn't below the {} in the hierarchy. It is moved there when the model is imported again.", above.says())
+                format!("This bone isn't below the {} in the hierarchy. It is reparented on the next import.", above.says())
             }
-            (Some(Doubt::Unknown), _) => "The rig file names a bone that the model doesn't have.".into(),
+            (Some(Doubt::Unknown), _) => "The bone in the rig file doesn't exist in the model.".into(),
             (Some(Doubt::Reversed(other)), _) if is_above(role, *other) => {
-                format!("The bone is below the {} in the hierarchy, so it can't be used here.", other.says())
+                format!("Below the {} in the hierarchy. Can't be used here.", other.says())
             }
-            (Some(Doubt::Reversed(above)), _) => format!("The bone is above the {} in the hierarchy, so it can't be used here.", above.says()),
-            (None, Some(MappedBy::Hand)) => "Mapped by you.".into(),
+            (Some(Doubt::Reversed(above)), _) => format!("Above the {} in the hierarchy. Can't be used here.", above.says()),
+            (None, Some(MappedBy::Hand)) => "Mapped manually.".into(),
             (None, Some(MappedBy::Name)) => "Mapped by name.".into(),
             (None, Some(MappedBy::Position)) => "Mapped by position.".into(),
-            (None, None) if needed => "Missing. Retargeting needs it.".into(),
-            (None, None) => "Optional. The model has none, so its motion goes to the parent bone.".into(),
+            (None, None) if needed => "Missing. Required for retargeting.".into(),
+            (None, None) => "Optional. Not in the model. Its motion is applied to the parent bone.".into(),
         }
     }
 

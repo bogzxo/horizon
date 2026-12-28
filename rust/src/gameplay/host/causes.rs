@@ -144,7 +144,7 @@ impl GameplayHost {
     /// if it was the same as far back as the history goes.
     pub fn last_change(&mut self, world: &mut World, question: Question, until: u64) -> Result<Option<Change>, GameplayError> {
         self.between_ticks()?;
-        let (first, newest) = self.ring().range().ok_or_else(|| history("the game keeps no history"))?;
+        let (first, newest) = self.ring().range().ok_or_else(|| history("the game doesn't record a history"))?;
         let until = until.min(newest);
         let question = Rc::new(question);
         self.aside(world, |host, world| {
@@ -168,7 +168,7 @@ impl GameplayHost {
                 to = from;
             };
             host.play_ticks(world, tick - 1, tick - 1, &mut |_, _, _| ())?;
-            let given = host.ring().get(tick).map(|entry| entry.given.clone()).ok_or_else(|| history(format!("tick {tick} was not recorded")))?;
+            let given = host.ring().get(tick).map(|entry| entry.given.clone()).ok_or_else(|| history(format!("tick {tick} wasn't recorded")))?;
             let began = Arc::new(AtomicU64::new(u64::MAX));
             let watcher = Watcher {
                 names: host.names_begin(),
@@ -221,7 +221,7 @@ impl GameplayHost {
     /// once more for it, by the scripts of that time.
     pub fn look_at_crash(&mut self, world: &mut World) -> Result<Vec<Stood>, GameplayError> {
         self.between_ticks()?;
-        let crash = self.crash.clone().ok_or_else(|| history("no script has failed"))?;
+        let crash = self.crash.clone().ok_or_else(|| history("no script error"))?;
         let before = crash.fault.tick.saturating_sub(1);
         self.reachable(before)?;
         self.aside(world, |host, world| {
@@ -240,8 +240,8 @@ impl GameplayHost {
             let stood = match host.is_stopped() {
                 true => host.stood(),
                 false => Err(history(match ran {
-                    Ok(()) => "the tick failed, but not when it was played again".to_owned(),
-                    Err(fault) => format!("nobody could look at it: {fault}"),
+                    Ok(()) => "the tick failed, but not when replayed".to_owned(),
+                    Err(fault) => format!("the state can't be read: {fault}"),
                 })),
             };
             host.give_up_tick();
@@ -255,14 +255,14 @@ impl GameplayHost {
     /// The calls of the script that stands still.
     fn stood(&mut self) -> Result<Vec<Stood>, GameplayError> {
         let mut ask = |command: &str, arguments: Json| -> Result<Json, GameplayError> {
-            let guest = self.stops.guest.as_mut().ok_or_else(|| history("nobody looks"))?;
+            let guest = self.stops.guest.as_mut().ok_or_else(|| history("no debugger connected"))?;
             guest.take_messages();
             guest.receive(&mut self.vm, &json!({ "command": command, "arguments": arguments }));
             let answer = guest.take_messages().into_iter().find(|message| message["type"] == "response");
-            let mut answer = answer.ok_or_else(|| history("no answer"))?;
+            let mut answer = answer.ok_or_else(|| history("no response"))?;
             match answer["success"] == true {
                 true => Ok(answer["body"].take()),
-                false => Err(history(answer["message"].as_str().unwrap_or("it was refused"))),
+                false => Err(history(answer["message"].as_str().unwrap_or("rejected"))),
             }
         };
         let stack = ask("stackTrace", json!({ "threadId": 1, "levels": DEEPEST }))?;
@@ -290,10 +290,10 @@ impl GameplayHost {
     /// now on, otherwise nothing in it changes.
     pub fn try_again(&mut self, world: &mut World, from: u64, after: u32, scripts: &[ScriptSource], keeps: bool) -> Result<Again, GameplayError> {
         self.between_ticks()?;
-        let crash = self.crash.clone().ok_or_else(|| history("no script has failed"))?;
+        let crash = self.crash.clone().ok_or_else(|| history("no script error"))?;
         let crashed = crash.fault.tick;
         let from = from.min(crashed.saturating_sub(1));
-        let recorded = |tick| self.ring().get(tick).map(|entry| entry.given.clone()).ok_or_else(|| history(format!("tick {tick} was not recorded")));
+        let recorded = |tick| self.ring().get(tick).map(|entry| entry.given.clone()).ok_or_else(|| history(format!("tick {tick} wasn't recorded")));
         let mut ticks: Vec<Given> = (from + 1..crashed).map(recorded).collect::<Result<_, _>>()?;
         let still = Given { input: Rc::default(), updates: Vec::new(), ends: Vec::new(), dt: crash.given.dt };
         ticks.push(crash.given);

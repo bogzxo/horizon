@@ -312,10 +312,10 @@ fn two_commands_on_one_key_the_first_registered_wins() {
 #[test]
 fn names_are_ids_compared_without_regard_to_case_and_registering_again_replaces_in_the_order() {
     let mut commands = pc();
-    commands.register("New_Tab", "New tab", || {}, "Ctrl+Shift+T", None);
+    commands.register("New_Tab", "New Tab", || {}, "Ctrl+Shift+T", None);
     commands.register("quit", "Quit", || {}, "", None);
     assert!(commands.contains("new_tab"));
-    assert_eq!(commands.find("NEW_TAB").map(|c| c.title()), Some("New tab"));
+    assert_eq!(commands.find("NEW_TAB").map(|c| c.title()), Some("New Tab"));
     assert_eq!(commands.key_of("new_tab"), "Ctrl+Shift+T");
     assert_eq!(commands.key_of("missing"), "");
 
@@ -358,7 +358,7 @@ fn a_bad_key_is_said_and_leaves_the_command_on_none_or_where_it_was() {
     assert_eq!(commands.key_of("y"), "");
     assert_eq!(
         commands.take_problems(),
-        ["y: no key called Nonsense, they're written like Ctrl+Shift+K"]
+        ["y: unknown key 'Nonsense'. Example: Ctrl+Shift+K"]
     );
     assert!(commands.take_problems().is_empty());
 }
@@ -422,15 +422,15 @@ mod keys_files {
     #[test]
     fn a_keys_file_wins_over_the_key_a_command_asks_for_whenever_it_is_registered() {
         let mut commands = pc();
-        commands.register("split_right", "Split right", || {}, "Ctrl+Shift+D", None);
+        commands.register("split_right", "Split Right", || {}, "Ctrl+Shift+D", None);
         commands.load_keys_texts([("keys.hor", Some(NEW_TAB_AND_NO_SPLIT))]);
-        commands.register("new_tab", "New tab", || {}, "Ctrl+Shift+T", None);
+        commands.register("new_tab", "New Tab", || {}, "Ctrl+Shift+T", None);
 
         assert_eq!(commands.key_of("new_tab"), "Ctrl+T");
         assert_eq!(commands.key_of("split_right"), "");
         assert!(commands.take_problems().is_empty());
         // A name is found in a file without regard to case, whatever case the command is registered with
-        commands.register("NEW_TAB", "New tab", || {}, "F9", None);
+        commands.register("NEW_TAB", "New Tab", || {}, "F9", None);
         assert_eq!(commands.key_of("new_tab"), "Ctrl+T");
         // And the key it asked for is only what no file said
         commands.register("quit", "Quit", || {}, "Ctrl+Q", None);
@@ -493,17 +493,17 @@ mod keys_files {
         assert_eq!(commands.key_of("b"), "F2", "a key that is none stays where it was");
         let problems = commands.take_problems();
         assert_eq!(problems.len(), 4, "{problems:?}");
-        assert!(problems[0].starts_with("broken.hor didn't read, "), "{}", problems[0]);
+        assert!(problems[0].starts_with("Can't read broken.hor: "), "{}", problems[0]);
         assert_eq!(
             problems[1],
-            "none.hor didn't read, it has to declare an object called 'keys'"
+            "Can't read none.hor: the file must declare an object named 'keys'"
         );
         assert!(
-            problems[2].starts_with("list.hor didn't read, ") && problems[2].ends_with("(line 1, column 12)"),
+            problems[2].starts_with("Can't read list.hor: ") && problems[2].ends_with("(line 1, column 12)"),
             "{}",
             problems[2]
         );
-        assert_eq!(problems[3], "last.hor: no key called Ctrl+Nonsense for b");
+        assert_eq!(problems[3], "last.hor: unknown key 'Ctrl+Nonsense' for b");
         // A key said for a command that comes later is still waiting for it, and so is one that isn't a key
         assert_eq!(commands.bound_key("d"), Some("F9"));
         assert_eq!(commands.bound_key("c"), None, "a number is not a key");
@@ -605,7 +605,7 @@ mod keys_files {
     #[test]
     fn every_command_exports_and_reads_back_to_where_it_is() {
         let mut commands = pc();
-        commands.register("new_tab", "New tab", || {}, "ctrl+shift+t", None);
+        commands.register("new_tab", "New Tab", || {}, "ctrl+shift+t", None);
         commands.register("quit", "Quit", || {}, "", None);
         commands.register("zoom_in", "Zoom in", || {}, "Ctrl+Shift++", None);
         commands.register("close", "Close", || {}, "Ctrl+W", None);
@@ -649,7 +649,7 @@ mod keys_files {
         commands.set_on_problem(move |message| sink.borrow_mut().push(message.to_owned()));
         commands.load_keys_texts([("bad.hor", Some("let keys = ;"))]);
         assert_eq!(heard.borrow().len(), 1);
-        assert!(heard.borrow()[0].starts_with("bad.hor didn't read, "));
+        assert!(heard.borrow()[0].starts_with("Can't read bad.hor: "));
         assert_eq!(commands.take_problems().len(), 1);
     }
 
@@ -680,7 +680,7 @@ mod keys_files {
         assert_eq!(commands.key_of("palette"), "Ctrl+Shift+P");
         assert_eq!(
             commands.take_problems(),
-            ["binary.hor didn't read, it is not UTF-8 text"]
+            ["Can't read binary.hor: not UTF-8"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -698,7 +698,7 @@ mod without_hidl {
         assert_eq!(commands.key_of("a"), "F1");
         let problems = commands.take_problems();
         assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("k.hor didn't read, keys files are HIDL"));
+        assert!(problems[0].starts_with("Can't read k.hor: key bindings are HIDL files"));
         assert!(TerminalCommands::write_keys([("a", "F1")], "x").is_err());
         assert!(commands.export_keys("x").is_err());
     }

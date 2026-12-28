@@ -14,7 +14,7 @@ impl Scene2DApp for AssetScene {
     fn init(&mut self, ctx: &mut Scene2DContext<'_>) {
         let Some(assets) = SceneAssets::of(ctx.world).cloned() else {
             ctx.commands
-                .reject_preparation("scene requires Assets2D in engine resources");
+                .reject_preparation("the scene requires Assets2D in the engine resources");
             return;
         };
         if self.reload {

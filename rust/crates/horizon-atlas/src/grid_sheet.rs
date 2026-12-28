@@ -114,7 +114,7 @@ pub struct MissingAnimation(pub String);
 
 impl std::fmt::Display for MissingAnimation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "There is no animation '{}'.", self.0)
+        write!(f, "Animation '{}' not found.", self.0)
     }
 }
 
@@ -393,19 +393,19 @@ fn size_property(
 ) -> Result<Vec2, Error> {
     let at = format!("{name}: sprite.{key}");
     match property(object, key) {
-        None => Err(Error::Io(format!("{at} is missing, it needs {example}"))),
+        None => Err(Error::Io(format!("{at} is missing. Expected {example}"))),
         Some(Value::Object(size)) => {
             let side = |side: &str| match property(size, side) {
                 None => Err(Error::Io(format!(
-                    "{at}.{side} is missing, it needs a number"
+                    "{at}.{side} is missing. Expected a number"
                 ))),
                 Some(Value::Number(n)) => Ok(*n as f32),
-                Some(_) => Err(Error::Io(format!("{at}.{side} is not a number"))),
+                Some(_) => Err(Error::Io(format!("{at}.{side} isn't a number"))),
             };
             Ok(Vec2::new(side("w")?, side("h")?))
         }
         Some(_) => Err(Error::Io(format!(
-            "{at} is not an object, it needs {example}"
+            "{at} isn't an object. Expected {example}"
         ))),
     }
 }
@@ -432,10 +432,10 @@ impl GridSheetDefinition {
     pub(crate) fn parse_named(source: &str, name: &str) -> Result<Self, Error> {
         let globals = horizon_hidl::run_with_host_and_resolver(
             source,
-            |_name, _args| Err("host calls are not supported in a sprite definition".to_string()),
+            |_name, _args| Err("host calls aren't supported in a sprite definition".to_string()),
             |path| {
                 Err(format!(
-                    "{path}: includes are not supported in a sprite definition"
+                    "{path}: includes aren't supported in a sprite definition"
                 ))
             },
         )
@@ -443,11 +443,11 @@ impl GridSheetDefinition {
         let sprite = match globals.into_iter().find(|(k, _)| k == "sprite") {
             Some((_, Value::Object(sprite))) => sprite,
             Some(_) => {
-                return Err(Error::Io(format!("{name}: 'sprite' is not an object")));
+                return Err(Error::Io(format!("{name}: 'sprite' isn't an object")));
             }
             None => {
                 return Err(Error::Io(format!(
-                    "{name}: there is no 'sprite' object (let sprite = {{ ... }})"
+                    "{name}: 'sprite' object missing (let sprite = {{ ... }})"
                 )));
             }
         };
@@ -464,7 +464,7 @@ impl GridSheetDefinition {
             Some(Value::Object(list)) => list,
             Some(_) => {
                 return Err(Error::Io(format!(
-                    "{name}: sprite.animations is not an object, it needs {{ name: {{ x, y, length }}, .. }} (or {{}} for none)"
+                    "{name}: sprite.animations isn't an object. Expected {{ name: {{ x, y, length }}, .. }} (or {{}} for none)"
                 )));
             }
             None => {
@@ -479,17 +479,17 @@ impl GridSheetDefinition {
             let at = format!("{name}: sprite.animations.{anim_name}");
             let offset = |key: &str| match property(anim, key) {
                 None => Err(Error::Io(format!(
-                    "{at}.{key} is missing, it needs a number"
+                    "{at}.{key} is missing. Expected a number"
                 ))),
                 Some(Value::Number(n)) => Ok(*n as f32),
-                Some(_) => Err(Error::Io(format!("{at}.{key} is not a number"))),
+                Some(_) => Err(Error::Io(format!("{at}.{key} isn't a number"))),
             };
             let x = offset("x")?;
             let y = offset("y")?;
             let length = match property(anim, "length") {
                 None => 1,
                 Some(Value::Number(n)) => *n as u32,
-                Some(_) => return Err(Error::Io(format!("{at}.length is not a number"))),
+                Some(_) => return Err(Error::Io(format!("{at}.length isn't a number"))),
             };
             animations.push(GridAnimationDefinition {
                 name: anim_name.clone(),

@@ -162,7 +162,7 @@ impl Write for DiskWrite {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match &mut self.file {
             Some(f) => f.write(buf),
-            None => Err(io::Error::other("save already committed")),
+            None => Err(io::Error::other("already saved")),
         }
     }
 
@@ -178,7 +178,7 @@ impl Write for DiskWrite {
 impl StorageWrite for DiskWrite {
     fn commit(mut self: Box<Self>) -> Result<(), PlatformError> {
         let Some(file) = self.file.take() else {
-            return Err(PlatformError::invalid("save", "it was already committed"));
+            return Err(PlatformError::invalid("save", "already committed"));
         };
         if self.flushed {
             file.sync_all()
@@ -350,7 +350,7 @@ mod web {
                     .ok()
                     .and_then(|m| m.as_string())
             })
-            .unwrap_or_else(|| "the browser refused".to_owned())
+            .unwrap_or_else(|| "the browser denied access".to_owned())
     }
 
     pub(super) fn local_storage() -> Result<JsValue, PlatformError> {
@@ -359,7 +359,7 @@ mod web {
         if storage.is_undefined() || storage.is_null() {
             return Err(PlatformError::Unsupported {
                 feature: "browser storage",
-                reason: "localStorage is not available in this context (worker, or blocked)",
+                reason: "localStorage isn't available in this context (worker, or blocked)",
             });
         }
         Ok(storage)
@@ -371,7 +371,7 @@ mod web {
             .dyn_into()
             .map_err(|_| PlatformError::Unsupported {
                 feature: "browser storage",
-                reason: "localStorage lacks the Storage methods",
+                reason: "localStorage has no Storage methods",
             })?;
         let result = match args {
             [a] => function.call1(storage, &JsValue::from_str(a)),
@@ -482,9 +482,8 @@ impl StorageBackend for BrowserStorage {
     fn read(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         let text = web::get(path)?
             .ok_or_else(|| PlatformError::io("read", path, &io::ErrorKind::NotFound.into()))?;
-        base64_decode(&text).ok_or_else(|| {
-            PlatformError::invalid("browser storage value", "it is not a Horizon save")
-        })
+        base64_decode(&text)
+            .ok_or_else(|| PlatformError::invalid("browser storage value", "not a Horizon save"))
     }
 
     fn begin_write(&self, path: &Path) -> Result<Box<dyn StorageWrite>, PlatformError> {
@@ -644,7 +643,7 @@ fn decode_text(bytes: &[u8]) -> Result<String, PlatformError> {
         });
         char::decode_utf16(units)
             .collect::<Result<String, _>>()
-            .map_err(|_| PlatformError::invalid("text", "bad UTF-16"))
+            .map_err(|_| PlatformError::invalid("text", "invalid UTF-16"))
     };
     match bytes {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()),

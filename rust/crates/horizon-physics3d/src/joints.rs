@@ -200,7 +200,7 @@ impl State {
             // Asked again in every tick, since the other one may come later. It is said once.
             if self.unheld.insert(id) {
                 let name = world.entity(id).map_or("", |entity| entity.name.as_str());
-                let message = format!("The joint of '{name}' is held to '{}', and nothing has that name.", wanted.to);
+                let message = format!("Joint of '{name}': connected entity '{}' not found.", wanted.to);
                 self.problems.push(crate::Problem3D { entity: id, message });
             }
             return None;

@@ -49,7 +49,7 @@ impl BiquadFilter {
             || self.resonance <= 0.0
         {
             return Err(AudioError::InvalidFormat(
-                "a filter needs a cutoff and a resonance above 0.".into(),
+                "a filter requires a cutoff and a resonance greater than 0.".into(),
             ));
         }
         Ok(())
@@ -86,7 +86,7 @@ impl EchoEffect {
             || self.wet < 0.0
         {
             return Err(AudioError::InvalidFormat(
-                "an echo needs a delay, a feedback and a wet level of 0 or more.".into(),
+                "an echo requires a delay, a feedback and a wet level of at least 0.".into(),
             ));
         }
         Ok(())
@@ -133,7 +133,7 @@ impl LimiterEffect {
             || self.release_ms <= 0.0
         {
             return Err(AudioError::InvalidFormat(
-                "a limiter needs a threshold and a release above 0.".into(),
+                "a limiter requires a threshold and a release greater than 0.".into(),
             ));
         }
         Ok(())

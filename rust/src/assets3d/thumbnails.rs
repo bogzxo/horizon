@@ -167,7 +167,7 @@ impl ModelThumbnails {
 
     fn look_for(&mut self, file: PathBuf) {
         let (side, store) = (self.side, &self.store);
-        self.looks.ask("kept thumbnails", file, || {
+        self.looks.ask("cached thumbnails", file, || {
             let store = store.clone();
             move |file: &Path| known(side, &store, file)
         });
@@ -210,7 +210,7 @@ impl ModelThumbnails {
                 move |file: &Path| {
                     // A damaged file must not take the thread with it.
                     let made = catch_unwind(AssertUnwindSafe(|| made(side, &store, &root, file)));
-                    made.unwrap_or_else(|_| ModelThumbnail::Broken("it could not be drawn".into()))
+                    made.unwrap_or_else(|_| ModelThumbnail::Broken("rendering failed".into()))
                 }
             });
         }

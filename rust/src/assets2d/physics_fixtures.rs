@@ -26,7 +26,7 @@ fn decode(value: &Value) -> Result<Fixture, String> {
         if n > 0. {
             Ok(n)
         } else {
-            Err(format!("{name} must be positive"))
+            Err(format!("{name} must be greater than 0"))
         }
     };
     let offset = vector("Offset")?.unwrap_or_default();
@@ -43,12 +43,12 @@ fn decode(value: &Value) -> Result<Fixture, String> {
             .map(|v| read_vec2(v).map(|p| p + offset))
             .collect()
     };
-    let name = read_text(get("Shape").ok_or("missing Shape")?)?;
+    let name = read_text(get("Shape").ok_or("Shape missing")?)?;
     let shape = match name.to_ascii_lowercase().as_str() {
         "rectangle" | "box" => {
-            let size = vector("Size")?.ok_or("missing Size")?;
+            let size = vector("Size")?.ok_or("Size missing")?;
             if size.min_element() <= 0. {
-                return Err("Size must be positive".into());
+                return Err("Size must be greater than 0".into());
             }
             let min = match vector("Position")? {
                 Some(p) => p + offset,
@@ -62,7 +62,7 @@ fn decode(value: &Value) -> Result<Fixture, String> {
             (None, None) => {
                 Shape::capsule_vertical(center, positive("Width")?, positive("Height")?)
             }
-            _ => return Err("capsule requires both A and B".into()),
+            _ => return Err("a capsule requires both A and B".into()),
         },
         "polygon" => Shape::polygon(points(3)?).ok_or("invalid polygon")?,
         "edge" => Shape::edge(

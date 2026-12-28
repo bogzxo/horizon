@@ -189,7 +189,7 @@ pub trait InspectValue: Sized {
 }
 
 fn wrong<T: InspectValue>(value: &Value) -> String {
-    format!("{} cannot take {value:?}", T::type_name())
+    format!("{} can't be set to {value:?}", T::type_name())
 }
 
 macro_rules! numbers {

@@ -483,7 +483,7 @@ fn a_skin_inherits_and_its_own_themes_replace_the_ones_it_inherits() {
         .err()
         .unwrap();
     assert!(
-        error.message.contains("no theme called 'old'"),
+        error.message.contains("no theme 'old'"),
         "{}",
         error.message
     );
@@ -525,11 +525,7 @@ fn the_themes_next_to_a_skin_file_are_read_and_based_on_each_other() {
         round.message
     );
     let font = SkinPack::load("skin3/skin.hor", &files).err().unwrap();
-    assert!(
-        font.message.contains("belongs in the skin"),
-        "{}",
-        font.message
-    );
+    assert!(font.message.contains("to the skin"), "{}", font.message);
 }
 
 #[test]

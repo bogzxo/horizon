@@ -87,7 +87,7 @@ impl ViewModel for Changes {
         let area = Area { text: &self.message, of: "yard", hint: "Message", is_code: true, recalls: true, ..Area::default() };
         parts.area("message", area);
         let commit = Tool::new("commit", "Commit All").with_variant(Variant::Primary).with_keys("Ctrl+Enter");
-        let ways = Tool::arrow("ways").with_variant(Variant::Primary).with_tip("Other Ways to Commit");
+        let ways = Tool::arrow("ways").with_variant(Variant::Primary).with_tip("More Commit Actions");
         let discard = Tool::new("discard", "Discard").with_variant(Variant::Secondary);
         parts.actions("commit", vec![commit, ways, discard]);
         parts.rule("rule");
@@ -145,7 +145,7 @@ impl ViewModel for Changes {
                 }
             }
             "commit" => {
-                for (at, says) in ["Commit and Push", "Amend the Last Commit"].into_iter().enumerate() {
+                for (at, says) in ["Commit and Push", "Amend Last Commit"].into_iter().enumerate() {
                     menu.add(says, ("commit", at));
                 }
             }

@@ -115,7 +115,7 @@ fn languages() -> Vec<ProjectLanguage> {
     vec![
         language("rs", "Rust", "Programs, libraries, workspaces", "1.92", 0xf0a070, plain()),
         language("ts", "TypeScript", "React, Next.js, Vue, 2 more", "Node 26", 0x6fb3ff, stacks.to_vec()),
-        language("hor", "HIDL", "Games, apps and programs", "comes with Hex", 0xb794f6, games.to_vec()),
+        language("hor", "HIDL", "Games, apps and programs", "included with Hex", 0xb794f6, games.to_vec()),
         language("c", "C", "Programs and libraries", "clang 23", 0x7cc4ff, plain()),
         language("cpp", "C++", "Programs and libraries", "clang 23", 0x7cc4ff, plain()),
         language("go", "Go", "Programs and modules", "not installed", 0x5ad1c8, plain()),

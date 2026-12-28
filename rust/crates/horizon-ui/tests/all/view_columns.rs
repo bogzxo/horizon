@@ -57,7 +57,7 @@ impl ViewModel for Tools {
         parts.tools("bar", vec![Tool::new("add", "Add"), Tool::new("more", "More").at_end()]);
         parts.below();
         if !self.is_narrow {
-            parts.head("names", "Names", Vec::new());
+            parts.head("names", "Symbols", Vec::new());
             parts.beside(200.0);
         }
         parts.own("ground", None, Ground::default, |_| {});
@@ -67,7 +67,7 @@ impl ViewModel for Tools {
         }
         if let Some(side) = self.open {
             parts.over("open", side, 200.0);
-            parts.head("opened", "Names", vec![Tool::new("again", "Again")]);
+            parts.head("opened", "Symbols", vec![Tool::new("again", "Again")]);
         }
         parts.status("foot", "One comma is missing", Tone::Danger, vec![Tool::new("go", "Go There")]);
     }

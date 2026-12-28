@@ -330,7 +330,7 @@ impl PerformanceFace {
         };
         let root = layout
             .get("card")
-            .ok_or_else(|| "performance_card.layout.hor has no part named `card`".to_owned())?;
+            .ok_or_else(|| "performance_card.layout.hor has no element named `card`".to_owned())?;
         let thread = |find: &mut Finder<'_>, name: &str| ThreadRow {
             row: find.part(&format!("{name}_row")),
             dot: find.part(&format!("{name}_dot")),
@@ -606,7 +606,7 @@ impl PerformanceFace {
         card.frame_ms.readout(ui, |r| {
             r.value.clear();
             let decimals = if s.frame_ms < 99.95 { 2 } else { 1 };
-            let _ = write!(r.value, "{:.decimals$} ms a frame", finite(s.frame_ms));
+            let _ = write!(r.value, "{:.decimals$} ms per frame", finite(s.frame_ms));
         });
         // Never more than all of a frame, whatever two numbers that are each smoothed their own way come to.
         let render = s.render.map_or(0.0, |render| render.load.min(1.0));
@@ -727,7 +727,7 @@ impl PerformanceFace {
                 });
             });
             // Nobody counts the turns a loop has taken in all, so there is no number to put after "tick".
-            card.tick.readout(ui, |r| text(r, "tick n/a"));
+            card.tick.readout(ui, |r| text(r, "tick: no data"));
         }
 
         card.logic.row.show(ui, s.logic.is_some());
@@ -758,7 +758,7 @@ impl PerformanceFace {
         card.gpu_note.readout(ui, |r| {
             r.value.clear();
             if whole > 0.0 {
-                let _ = write!(r.value, "{whole:.2} ms a frame");
+                let _ = write!(r.value, "{whole:.2} ms per frame");
             }
         });
 
@@ -1093,7 +1093,7 @@ fn doing(state: LoopState) -> &'static str {
     match state {
         LoopState::Working => "working",
         LoopState::Sleeping => "sleeping",
-        LoopState::Blocked => "held up",
+        LoopState::Blocked => "blocked",
         LoopState::Stopped => "stopped",
     }
 }

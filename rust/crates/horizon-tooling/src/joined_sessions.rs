@@ -483,7 +483,7 @@ impl Joined {
         // Nobody else answers what it was asked.
         for (_, purpose) in old.waits {
             match purpose {
-                For::Client(asked) => self.tell(json!({ "type": "response", "request_seq": asked, "success": false, "message": "the process has ended" }), out),
+                For::Client(asked) => self.tell(json!({ "type": "response", "request_seq": asked, "success": false, "message": "the process exited" }), out),
                 For::Round(round) | For::Stops(_, Some(round)) => self.round_goes_on(round, |_| {}, out),
                 For::Stops(_, None) | For::Nobody | For::Hello => {}
             }
@@ -576,8 +576,8 @@ fn port_of(pipe: ChildStdout) -> io::Result<u16> {
     })?;
     said.recv_timeout(LISTENS_WITHIN).map_err(|why| {
         io::Error::other(match why {
-            RecvTimeoutError::Timeout => "the debugger doesn't listen",
-            RecvTimeoutError::Disconnected => "the debugger ended before it listened",
+            RecvTimeoutError::Timeout => "the debugger doesn't accept connections",
+            RecvTimeoutError::Disconnected => "the debugger exited before it accepted a connection",
         })
     })
 }

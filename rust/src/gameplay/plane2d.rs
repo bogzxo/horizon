@@ -232,7 +232,7 @@ pub(super) fn lend<R>(hands: &Hands, scripts: impl FnOnce() -> R) -> R {
 
 fn ask(question: impl FnOnce(&mut Shared) -> Result<Value, Error>) -> Result<Value, Error> {
     let hands = LENT.with_borrow(Clone::clone);
-    let hands = hands.ok_or_else(|| Error::Failed("there is no world to ask outside of a tick".into()))?;
+    let hands = hands.ok_or_else(|| Error::Failed("physics queries are only available during a tick".into()))?;
     question(&mut hands.borrow_mut())
 }
 
@@ -321,12 +321,12 @@ pub(super) fn layers_of(names: &[String], heap: &Heap, value: &Value) -> Result<
         Value::Int(number) if (1..=layers::LAYERS as i64).contains(number) => Ok(1 << (number - 1)),
         Value::List(list) | Value::Tuple(list) => {
             let mut bits = 0;
-            for layer in heap.list(*list).map_err(|_| Error::Failed("the list of layers is gone".into()))? {
+            for layer in heap.list(*list).map_err(|_| Error::Failed("the list of layers no longer exists".into()))? {
                 bits |= layers_of(names, heap, layer)?;
             }
             Ok(bits)
         }
-        _ => Err(Error::Failed("a layer is one of the project's names, or a number from 1 to 32".into())),
+        _ => Err(Error::Failed("a layer must be a layer name of the project or a number from 1 to 32".into())),
     }
 }
 

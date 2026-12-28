@@ -37,15 +37,15 @@ pub enum RunError {
     Window(#[from] winit::error::OsError),
     #[error(transparent)]
     EventLoop(#[from] winit::error::EventLoopError),
-    #[error("display does not support presentation on this adapter")]
+    #[error("the display doesn't support presentation with this GPU")]
     UnsupportedDisplay,
-    #[error("WebGPU surface validation failure")]
+    #[error("WebGPU surface validation failed")]
     Validation,
     #[error("HTML canvas not found: {0}")]
     Canvas(String),
-    #[error("the graphics device was lost: {0}")]
+    #[error("the GPU device was lost: {0}")]
     DeviceLost(String),
-    #[error("stock player: {0}")]
+    #[error("player: {0}")]
     StockPlayer(String),
     /// Frames that were asked for in files can't be made, see [`GameEngine::render`].
     #[error("{0}")]
@@ -565,7 +565,7 @@ impl Presenter {
                 #[cfg(not(target_arch = "wasm32"))]
                 let message = message + &crate::graphics::vulkan_refusals(&adapter);
                 let reason = format!("{reason:?}: {message}");
-                crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
+                crate::core::log_warning!("Graphics device lost. Creating a new one. {reason}");
                 *slot = Some(reason);
                 drop(slot);
                 // A shared secondary may detect the loss while the primary
@@ -882,7 +882,7 @@ impl Presenter {
 
     fn command(&mut self, request: SurfaceCommand) -> Result<(), String> {
         let Some(window) = &self.window else {
-            return Err("the frames go into files and have no window".into());
+            return Err("no window in offline rendering".into());
         };
         match request {
             SurfaceCommand::Detach => {
@@ -1234,7 +1234,7 @@ impl Presenter {
                 Status::Lost => {
                     let why = crate::graphics::vulkan_refusals(&self.gpu.adapter);
                     if !why.is_empty() {
-                        crate::core::log_warning!("The window's picture was lost and is made anew.{why}");
+                        crate::core::log_warning!("Window surface lost. Creating a new one.{why}");
                     }
                     self.surface = None;
                     self.configured = false;
@@ -1530,7 +1530,7 @@ impl StartWatch {
             self.noticed += 1;
             if StartupTrace::is_on() {
                 crate::core::log_info!(
-                    "[Startup] the window didn't answer for {} ms, {} ms after it opened.",
+                    "[Startup] The window didn't respond for {} ms, {} ms after it opened.",
                     busy.as_millis(),
                     at.as_millis()
                 );
@@ -1545,7 +1545,7 @@ impl StartWatch {
             return;
         }
         crate::core::log_info!(
-            "[Startup] the longest time the window didn't answer was {} ms, {} ms after it opened. {} were longer than {} ms.",
+            "[Startup] Longest time without a response: {} ms, {} ms after the window opened. {} periods exceeded {} ms.",
             self.longest.0.as_millis(),
             self.longest.1.as_millis(),
             self.noticed,
@@ -3021,14 +3021,14 @@ impl<S: Scene> Host<S> {
             if self.next_device.accepts(card_of(&presenter.gpu)) {
                 return Ok(presenter);
             }
-            Err(RunError::DeviceLost("its card isn't back yet".into()))
+            Err(RunError::DeviceLost("the graphics device isn't available yet".into()))
         });
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
                 let tries = self.next_device.found();
                 if tries > 0 {
-                    crate::core::log_info!("The graphics device is back after {} tries.", tries + 1);
+                    crate::core::log_info!("Graphics device restored after {} attempts.", tries + 1);
                 }
                 presenter.set_diagnostics(Some(Arc::clone(&self.engine.diagnostics)));
                 if let Some(window) = self.window.clone() {
@@ -3087,7 +3087,7 @@ impl<S: Scene> Host<S> {
             // Without a scene to start the program was running already, and goes on as soon as there is a device.
             Err(error) if self.scene.is_none() => {
                 if self.next_device.tries == 0 {
-                    crate::core::log_warning!("There is no graphics device for now, asking again: {error}");
+                    crate::core::log_warning!("No graphics device available. Retrying: {error}");
                 }
                 self.next_device.failed(Instant::now());
             }
@@ -3204,7 +3204,7 @@ impl<S: Scene> Host<S> {
         self.last = None;
         if self.next_device.trial.failing > 0 {
             self.next_device.trial.failing -= 1;
-            self.ready(events, Err(RunError::DeviceLost("HORIZON_LOSE_DEVICE wants it so".into())));
+            self.ready(events, Err(RunError::DeviceLost("requested by HORIZON_LOSE_DEVICE".into())));
             return;
         }
         if let Some(window) = self.window.clone() {
@@ -3340,7 +3340,7 @@ impl<S: Scene> Host<S> {
         #[cfg(feature = "nanite")]
         p.tell_time(self.pacer.held_every(now).filter(|_| waits), raw_elapsed);
         if self.next_device.trial.is_due(event_clock()) {
-            crate::core::log_warning!("HORIZON_LOSE_DEVICE destroys the graphics device");
+            crate::core::log_warning!("Destroying the graphics device (HORIZON_LOSE_DEVICE)");
             p.gpu.device.destroy();
         }
         p.publish_color(&mut self.engine, &self.pacer);
@@ -3437,7 +3437,7 @@ impl<S: Scene> Host<S> {
             // Whoever is named here has to wake the window itself, or ask for a frame at its time.
             let named: Vec<String> = askers.iter().filter(|asker| asker.soonest <= 0.).map(|asker| asker.place.to_string()).collect();
             if !named.is_empty() {
-                crate::core::log_warning!("A window at rest found something that nobody woke it for. The frame was asked for by {}", named.join(", "));
+                crate::core::log_warning!("An idle window found pending work without being woken up. Frame requested by {}", named.join(", "));
             }
         }
         let commands = &mut self.engine.scenes.commands;
@@ -3882,7 +3882,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             && let Some(turns) = self.rest.turn(Instant::now())
         {
             capture::log(&format!(
-                "[Engine] No rest, the event loop turned {turns} times in a second without a frame"
+                "[Engine] The event loop ran {turns} times in 1 s without a frame"
             ));
         }
         if !self.suspended
@@ -4203,7 +4203,7 @@ mod web {
                             wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
                         else {
                             web_sys::console::warn_1(
-                                &"Horizon could not read a dropped file".into(),
+                                &"Horizon can't read a dropped file".into(),
                             );
                             continue;
                         };

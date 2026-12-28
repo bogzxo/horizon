@@ -925,10 +925,10 @@ fn env_preview(name: &str, value: &str) -> String {
         .iter()
         .any(|marker| upper.contains(marker))
     {
-        return "Env var (<hidden>)".to_string();
+        return "Environment variable (<hidden>)".to_string();
     }
     if value.is_empty() {
-        return "Env var (empty)".to_string();
+        return "Environment variable (empty)".to_string();
     }
     if value.chars().count() <= 40 {
         value.to_string()
@@ -1433,7 +1433,7 @@ mod tests {
         let (found, start) = complete(&Fake, "echo $A", 7, &IntelliSenseContext::default(), 8);
         assert_eq!(start, 5);
         assert_eq!(found[0].text, "$API_TOKEN");
-        assert_eq!(found[0].description.as_deref(), Some("Env var (<hidden>)"));
+        assert_eq!(found[0].description.as_deref(), Some("Environment variable (<hidden>)"));
     }
 
     #[test]

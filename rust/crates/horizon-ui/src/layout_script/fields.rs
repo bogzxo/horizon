@@ -9,8 +9,8 @@ use super::document::TreePart;
 /// The parts that take a value and don't say themselves what it is.
 const FIELDS: [&str; 7] = ["textbox", "text_area", "number_box", "dropdown", "selector", "slider", "code_editor"];
 
-pub(super) const LABEL: &str = "the words over it that say what goes in it";
-pub(super) const ERROR: &str = "what is wrong with what is in it, in red below it, nothing while it is right";
+pub(super) const LABEL: &str = "Label above the field";
+pub(super) const ERROR: &str = "Error message below the field, in red. Empty: no error";
 
 pub(super) fn is_one(kind: &str) -> bool {
     FIELDS.contains(&kind)

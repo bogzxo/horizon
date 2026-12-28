@@ -322,7 +322,7 @@ impl DebugClient {
     pub fn timeline(&mut self, start: u32, count: u32) -> DebugRequestId {
         if self.state == DebugState::Ended || !self.is_hidl() {
             return self.answered_now(DebugAnswer::Failed(
-                "The debugger has no timeline.".to_owned(),
+                "The debugger doesn't record a timeline.".to_owned(),
             ));
         }
         let count = count.clamp(1, MOST_TIMELINE_PAGE);
@@ -339,7 +339,7 @@ impl DebugClient {
     pub fn jump_to_tick(&mut self, tick: u64) -> DebugRequestId {
         if self.state == DebugState::Ended || !self.is_hidl() {
             return self.answered_now(DebugAnswer::Failed(
-                "The debugger cannot go to a tick.".to_owned(),
+                "The debugger can't go to a tick.".to_owned(),
             ));
         }
         self.send(
@@ -358,7 +358,7 @@ impl DebugClient {
     pub fn fix_and_resume(&mut self, path: &str, source: &str) -> DebugRequestId {
         if self.state == DebugState::Ended || !self.is_hidl() {
             return self.answered_now(DebugAnswer::Failed(
-                "The debugger cannot fix and resume.".to_owned(),
+                "The debugger doesn't support Fix and Resume.".to_owned(),
             ));
         }
         self.send(
@@ -375,7 +375,7 @@ impl DebugClient {
     pub fn patch_fault(&mut self, expression: &str) -> DebugRequestId {
         if self.state != DebugState::Stopped || !self.is_hidl() {
             return self.answered_now(DebugAnswer::Failed(
-                "The debugger is not stopped on a fault.".to_owned(),
+                "The debugger isn't paused at an error.".to_owned(),
             ));
         }
         self.send(
@@ -391,7 +391,7 @@ impl DebugClient {
     pub fn abandon_entry(&mut self) -> DebugRequestId {
         if self.state != DebugState::Stopped || !self.is_hidl() {
             return self.answered_now(DebugAnswer::Failed(
-                "The debugger is not stopped.".to_owned(),
+                "The debugger isn't paused.".to_owned(),
             ));
         }
         self.send(
@@ -409,7 +409,7 @@ impl DebugClient {
     pub fn extension_request(&mut self, command: &str, arguments: Value) -> DebugRequestId {
         if self.state == DebugState::Ended || !command.starts_with("hidl/") {
             return self.answered_now(DebugAnswer::Failed(format!(
-                "'{command}' is not an extension request."
+                "'{command}' isn't an extension request."
             )));
         }
         self.send(

@@ -772,7 +772,7 @@ mod tests {
             let known = Known {
                 root: Some(holds(1, "me")),
                 rows,
-                tools: vec![Tool::new("watch", "Watch").with_tip("Watch it")],
+                tools: vec![Tool::new("watch", "Watch").with_tip("Add to Watch")],
                 asked: Vec::new(),
             };
             let mut ui = Ui::new();

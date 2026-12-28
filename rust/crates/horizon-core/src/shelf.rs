@@ -140,7 +140,7 @@ pub fn get<T: Any + Send + Sync>(number: u32) -> Option<Arc<T>> {
 /// [`get`] of the number that `from` has next.
 pub fn take<'de, T: Any + Send + Sync, D: Deserializer<'de>>(from: D) -> Result<Arc<T>, D::Error> {
     let number = u32::deserialize(from)?;
-    get(number).ok_or_else(|| D::Error::custom(format!("nothing of this kind has the number {number} on the shelf")))
+    get(number).ok_or_else(|| D::Error::custom(format!("no shelf entry with number {number}")))
 }
 
 /// For a field that is an [`Arc`], as `#[serde(with = "horizon_core::shelf::shared")]`.

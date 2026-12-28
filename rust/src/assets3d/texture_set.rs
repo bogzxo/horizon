@@ -384,7 +384,7 @@ impl TextureSet {
             let Some((size, place)) = size.and_then(|size| Some((size, self.reserve(kind, size)?))) else {
                 return false;
             };
-            let name = "a painted picture".into();
+            let name = "painted texture".into();
             let file = TextureFile { id, name, file: Default::default(), size: picture.size, kind, mender: Mender::default() };
             let entry = Entry {
                 file,

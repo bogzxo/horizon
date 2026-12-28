@@ -46,17 +46,17 @@ impl<'a> Words<'a> {
         format!("line {}: {message}", self.line)
     }
     fn number(&mut self, of: &str) -> Result<f32, String> {
-        let word = self.next().ok_or_else(|| format!("it ends where {of} should be"))?;
+        let word = self.next().ok_or_else(|| format!("unexpected end of file, expected {of}"))?;
         // Some programs write a comma.
         let value = word.parse::<f32>().or_else(|_| word.replacen(',', ".", 1).parse());
-        let value = value.map_err(|_| self.wrong(&format!("{} is no number, and {of} should be one", short(word))))?;
-        if value.is_finite() { Ok(value) } else { Err(self.wrong(&format!("{of} is not finite"))) }
+        let value = value.map_err(|_| self.wrong(&format!("{} isn't a number, expected {of}", short(word))))?;
+        if value.is_finite() { Ok(value) } else { Err(self.wrong(&format!("{of} isn't finite"))) }
     }
     fn expect(&mut self, wanted: &str) -> Result<(), String> {
         match self.next() {
             Some(word) if word.eq_ignore_ascii_case(wanted) => Ok(()),
-            Some(word) => Err(self.wrong(&format!("{} stands where {wanted} should be", short(word)))),
-            None => Err(format!("it ends where {wanted} should be")),
+            Some(word) => Err(self.wrong(&format!("unexpected '{}', expected {wanted}", short(word)))),
+            None => Err(format!("unexpected end of file, expected {wanted}")),
         }
     }
 }
@@ -74,13 +74,13 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes));
     let mut words = Words { lines: text.lines().enumerate(), line: 1, words: "".split_whitespace() };
     if !words.next().is_some_and(|word| word.eq_ignore_ascii_case("HIERARCHY")) {
-        return Err("it doesn't begin with HIERARCHY, so it is no .bvh".into());
+        return Err("not a .bvh file: HIERARCHY missing at the start".into());
     }
     let (joints, moved) = skeleton(&mut words)?;
     let stance = at_rest(&joints);
     let clip = frames(&mut words, &joints, &moved)?;
     let sized = moved.iter().any(|moved| moved.channels.contains(&Channel::Size));
-    let warnings = if sized { vec!["It changes the size of joints, which is left out.".into()] } else { vec![] };
+    let warnings = if sized { vec!["Joint scaling isn't supported and was skipped.".into()] } else { vec![] };
     Ok(Motion { rig: Rig { joints, bones: vec![], clips: vec![clip], beside: Default::default() }, stance, has_mesh: false, warnings })
 }
 
@@ -90,15 +90,15 @@ fn skeleton(words: &mut Words<'_>) -> Result<(Vec<Joint>, Vec<Moved>), String> {
     // The joints that are open, without the depth of the text on the stack of the program.
     let mut open: Vec<u32> = vec![];
     loop {
-        let Some(word) = words.next() else { return Err("it ends within its skeleton".into()) };
+        let Some(word) = words.next() else { return Err("unexpected end of the skeleton".into()) };
         let parent = open.last().copied();
         match word.to_ascii_uppercase().as_str() {
             kind @ ("ROOT" | "JOINT" | "END") => {
                 if (kind == "ROOT") != parent.is_none() {
-                    return Err(words.wrong(&format!("{kind} is in the wrong place")));
+                    return Err(words.wrong(&format!("unexpected {kind}")));
                 }
                 if joints.len() == MOST_JOINTS {
-                    return Err(words.wrong(&format!("there are more than {MOST_JOINTS} joints")));
+                    return Err(words.wrong(&format!("more than {MOST_JOINTS} joints")));
                 }
                 let said = words.rest_of_line();
                 let mut said = said.trim();
@@ -117,7 +117,7 @@ fn skeleton(words: &mut Words<'_>) -> Result<(Vec<Joint>, Vec<Moved>), String> {
                 joints.push(Joint { name, parent, rest: placed(Vec3::ZERO) });
             }
             "OFFSET" => {
-                let Some(joint) = parent else { return Err(words.wrong("OFFSET stands outside of a joint")) };
+                let Some(joint) = parent else { return Err(words.wrong("OFFSET outside a joint")) };
                 let mut at = Vec3::ZERO;
                 for axis in 0..3 {
                     at[axis] = words.number("an offset")?;
@@ -125,24 +125,24 @@ fn skeleton(words: &mut Words<'_>) -> Result<(Vec<Joint>, Vec<Moved>), String> {
                 joints[joint as usize].rest = placed(at);
             }
             "CHANNELS" => {
-                let Some(joint) = parent else { return Err(words.wrong("CHANNELS stands outside of a joint")) };
+                let Some(joint) = parent else { return Err(words.wrong("CHANNELS outside a joint")) };
                 if moved.iter().any(|moved| moved.joint == joint) {
-                    return Err(words.wrong("the joint has CHANNELS twice"));
+                    return Err(words.wrong("duplicate CHANNELS in a joint"));
                 }
                 let count = words.number("the number of channels")?;
                 if !(0.0..=9.0).contains(&count) || count.fract() != 0.0 {
-                    return Err(words.wrong("a joint has 0 to 9 channels"));
+                    return Err(words.wrong("a joint must have 0 to 9 channels"));
                 }
                 let mut channels = vec![];
                 for _ in 0..count as usize {
-                    let name = words.next().ok_or("it ends within its channels")?;
+                    let name = words.next().ok_or("unexpected end of the channels")?;
                     let lower = name.to_ascii_lowercase();
                     let axis = lower.bytes().next().and_then(|first| b"xyz".iter().position(|axis| *axis == first));
                     let channel = match (axis, lower.get(1..)) {
                         (Some(axis), Some("position")) => Channel::Move(axis),
                         (Some(axis), Some("rotation")) => Channel::Turn(axis),
                         (Some(_), Some("scale")) => Channel::Size,
-                        _ => return Err(words.wrong(&format!("{} is no channel", short(name)))),
+                        _ => return Err(words.wrong(&format!("{} isn't a valid channel", short(name)))),
                     };
                     channels.push(channel);
                 }
@@ -150,12 +150,12 @@ fn skeleton(words: &mut Words<'_>) -> Result<(Vec<Joint>, Vec<Moved>), String> {
             }
             "}" => {
                 if open.pop().is_none() {
-                    return Err(words.wrong("a bracket is closed that was never opened"));
+                    return Err(words.wrong("unmatched closing bracket"));
                 }
             }
             "MOTION" if open.is_empty() && !joints.is_empty() => return Ok((joints, moved)),
-            "MOTION" => return Err(words.wrong("MOTION comes before the skeleton is finished")),
-            _ => return Err(words.wrong(&format!("{} doesn't belong into a skeleton", short(word)))),
+            "MOTION" => return Err(words.wrong("MOTION before the end of the skeleton")),
+            _ => return Err(words.wrong(&format!("unexpected {} in the skeleton", short(word)))),
         }
     }
 }
@@ -165,12 +165,12 @@ fn frames(words: &mut Words<'_>, joints: &[Joint], moved: &[Moved]) -> Result<Cl
     let count = words.number("the number of frames")?;
     words.expect("Frame")?;
     words.expect("Time:")?;
-    let apart = words.number("the time of a frame")?;
+    let apart = words.number("the frame time")?;
     if !(1.0..=16_000_000.0).contains(&count) || count.fract() != 0.0 {
-        return Err(words.wrong("the number of frames makes no sense"));
+        return Err(words.wrong("invalid number of frames"));
     }
     if !(1.0e-4..=10.0).contains(&apart) {
-        return Err(words.wrong("the time of a frame makes no sense"));
+        return Err(words.wrong("invalid frame time"));
     }
     let count = count as usize;
     let mut room = Room::new();
@@ -209,7 +209,7 @@ fn frames(words: &mut Words<'_>, joints: &[Joint], moved: &[Moved]) -> Result<Cl
         }
     }
     if tracks.is_empty() {
-        return Err("none of its joints moves".into());
+        return Err("no joint is animated".into());
     }
     Ok(Clip { name: String::new(), seconds: seconds_of(&tracks), tracks })
 }

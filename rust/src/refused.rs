@@ -33,8 +33,8 @@ impl ReportedErrors {
             *newest = reason(&error);
         }
         let before = self.seen.fetch_add(1, Ordering::Relaxed);
-        let more = if before + 1 == Self::MOST { " More of them are not logged." } else { "" };
-        (before < Self::MOST).then(|| format!("The graphics device refused something: {error}{more}"))
+        let more = if before + 1 == Self::MOST { " Further errors are not logged." } else { "" };
+        (before < Self::MOST).then(|| format!("Graphics device error: {error}{more}"))
     }
 
     /// How many there have been.
@@ -81,9 +81,9 @@ impl RefusedFrames {
 
     pub(crate) fn says(&self, place: Option<&TellsReasons>) -> Option<String> {
         (self.in_a_row >= Self::NOTICED).then(|| match place {
-            Some(TellsReasons::OnTheScreen) => format!("The GPU refused this frame.\n{}", self.reason),
-            Some(TellsReasons::InTheLog(path)) => format!("The GPU could not draw this frame. The log says why.\n{}", path.display()),
-            None => "The GPU could not draw this frame. The log says why.".into(),
+            Some(TellsReasons::OnTheScreen) => format!("The GPU rejected this frame.\n{}", self.reason),
+            Some(TellsReasons::InTheLog(path)) => format!("Can't render this frame. See the log for details.\n{}", path.display()),
+            None => "Can't render this frame. See the log for details.".into(),
         })
     }
 }
@@ -152,7 +152,7 @@ mod tests {
             assert!(refused.count(&errors, before));
         }
         let screen = refused.says(Some(&TellsReasons::OnTheScreen)).unwrap();
-        assert!(screen.starts_with("The GPU refused this frame.") && !screen.contains("Caused by"), "{screen}");
+        assert!(screen.starts_with("The GPU rejected this frame.") && !screen.contains("Caused by"), "{screen}");
         let player = refused.says(Some(&TellsReasons::InTheLog("logs/Dash.log".into()))).unwrap();
         assert!(player.contains("Dash.log") && !player.contains("follows"), "{player}");
         assert!(refused.count(&errors, errors.count()), "a frame that is drawn ends it");
@@ -170,7 +170,7 @@ mod tests {
     fn a_long_reason_stays_in_a_small_window() {
         let (font, mut canvas) = (Font::default(), Canvas::default());
         let viewport = Rect::new(0.0, 0.0, 320.0, 200.0);
-        let text = format!("The GPU refused this frame.\n{}", "the texture has the wrong kind ".repeat(4));
+        let text = format!("The GPU rejected this frame.\n{}", "the texture has the wrong kind ".repeat(4));
         let plate = draw(&mut canvas, viewport, &font, &text);
         assert!(plate.left() >= 0.0 && plate.right() <= 320.0 && plate.size().y > 80.0, "{plate:?}");
     }

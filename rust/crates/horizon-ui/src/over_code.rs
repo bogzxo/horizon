@@ -25,7 +25,7 @@ const ROW: f32 = height::BADGE + space::NEAR;
 const MOST_LINES: usize = 4;
 /// The card begins a little before what was pressed.
 const BEFORE: f32 = 40.0;
-const CLOSE: &str = "Close (Escape)";
+const CLOSE: &str = "Close (Esc)";
 
 /// A place over the code that can be pressed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -416,7 +416,7 @@ impl<M: OverCode> Widget for CodeLayer<M> {
         let spots = self.spots().iter();
         let spots = spots.map(|spot| AccessNode::new(Role::Button, &*spot.tip, spot.area));
         Some(
-            AccessNode::new(Role::Group, "Beside the code", bounds)
+            AccessNode::new(Role::Group, "Next to the code", bounds)
                 .with_children(spots)
                 .with_children(self.card_aloud(bounds)),
         )

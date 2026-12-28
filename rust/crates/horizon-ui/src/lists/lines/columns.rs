@@ -180,7 +180,7 @@ mod tests {
     fn list() -> LineList {
         let mut list = LineList::new("");
         list.set_source(Rc::new(Many));
-        list.set_columns("Name", &[LineColumn::new("Kind", 0.25), LineColumn::new("Tags", 0.25)]);
+        list.set_columns("Name", &[LineColumn::new("Type", 0.25), LineColumn::new("Tags", 0.25)]);
         list
     }
 

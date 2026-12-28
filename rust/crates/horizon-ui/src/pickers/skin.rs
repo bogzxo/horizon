@@ -8,7 +8,7 @@ use super::selector::{Selector, SelectorOutcome};
 use crate::skin::{AssetResolver, SkinLoadError, SkinPack};
 use crate::{Action, Cursor, EventCtx, Paint, Ui, Widget};
 
-const NO_THEMES: &str = "one look";
+const NO_THEMES: &str = "1 variant";
 const SKIN_WIDTH: f32 = 260.0;
 const THEME_WIDTH: f32 = 200.0;
 const SPACING: f32 = 10.0;

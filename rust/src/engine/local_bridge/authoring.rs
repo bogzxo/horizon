@@ -110,20 +110,20 @@ fn set_entity(
             ("enabled" | "visible", Hidl::Bool(on)) => _ = world.set_entity_enabled(id, *on),
             ("tags", Hidl::Array(tags)) => {
                 let tags = tags.iter().map(|tag| tag.as_str().map(str::to_owned)).collect::<Option<_>>();
-                world.entity_mut(id).ok_or("unknown entity")?.tags = tags.ok_or("a tag is a name")?;
+                world.entity_mut(id).ok_or("unknown entity")?.tags = tags.ok_or("a tag must be a name")?;
             }
             ("layer", layer) => {
                 let layer = match layer {
                     Hidl::Number(number) => *number as i32,
                     Hidl::String(name) => registry.layer_number(name)? as i32,
-                    _ => return Err("a layer is one of the project's names or a number".into()),
+                    _ => return Err("a layer must be a layer name of the project or a number".into()),
                 };
                 match world.get_mut::<crate::assets2d::EntityLayer>(id) {
                     Some(kept) => kept.0 = layer,
                     None => _ = world.add(id, crate::assets2d::EntityLayer(layer)),
                 }
             }
-            _ => return Err(format!("an entity has no {key} that can be set to this")),
+            _ => return Err(format!("an entity has no property {key} that accepts this value")),
         }
     }
     Ok(())
@@ -170,7 +170,7 @@ fn set_component(
     let mut report = SpawnReport::default();
     match type_name.split_once('#') {
         Some((type_name, nth)) => {
-            let nth = nth.parse().map_err(|_| format!("{type_name} has a number that is none"))?;
+            let nth = nth.parse().map_err(|_| format!("{type_name} contains a value that isn't a number"))?;
             if nth < registry.count_components(world, id, type_name) {
                 return fields
                     .iter()
@@ -481,7 +481,7 @@ impl Authoring {
                 let id = at_path(world, &entity)
                     .ok_or_else(|| format!("unknown entity {}", entity.join("/")))?;
                 let (kind, nth) = component.split_once('#').unwrap_or((&component, "0"));
-                let nth = nth.parse().map_err(|_| format!("{component} has a number that is none"))?;
+                let nth = nth.parse().map_err(|_| format!("{component} contains a value that isn't a number"))?;
                 let found = self.with_registry(|registry| registry.components_of(world, id, kind).nth(nth))?;
                 world.remove(found.ok_or_else(|| format!("{} has no {component}", entity.join("/")))?);
                 if let (Some(registry), Some(was)) = (&self.registry, self.baseline.get_mut(&id)) {
@@ -537,7 +537,7 @@ impl Authoring {
                     let pose = world
                         .world_matrix(id)
                         .and_then(|matrix| world.local_pose_under(new_parent, matrix))
-                        .ok_or("cannot preserve world pose under a flat or sheared parent")?;
+                        .ok_or("can't preserve the world pose: the parent has a scale of 0 or is sheared")?;
                     world.set_parent(id, new_parent).map_err(|error| format!("{error:?}"))?;
                     world.set_spatial(id, Spatial::D3(pose));
                     engine.scenes.commands.request_frame();
@@ -548,7 +548,7 @@ impl Authoring {
                     let mut pose = world.transform(id).unwrap();
                     if let Some(parent) = new_parent.and_then(|id| world.transform(id)) {
                         if parent.scale.abs().min_element() <= 1e-6 {
-                            return Err("cannot preserve world pose under a singular parent".into());
+                            return Err("can't preserve the world pose: the parent transform isn't invertible".into());
                         }
                         pose.position = parent.inverse_transform_point(pose.position);
                         pose.rotation -= parent.rotation;

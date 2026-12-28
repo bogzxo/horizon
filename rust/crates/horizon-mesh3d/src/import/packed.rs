@@ -25,7 +25,7 @@ pub(super) fn is_stand_in(buffer: &json::Buffer) -> bool {
 pub(super) fn unpack(root: &json::Root, _: &[Arc<[u8]>]) -> Result<Unpacked> {
     let packed = |view: &json::buffer::View| view.extensions.as_ref().is_some_and(|e| NAMES.iter().any(|n| e.others.contains_key(*n)));
     if root.buffer_views.iter().any(packed) {
-        return Err("it is packed with meshoptimizer, which a browser can't unpack".into());
+        return Err("meshoptimizer compression isn't supported in the browser".into());
     }
     Ok(vec![])
 }
@@ -83,21 +83,21 @@ mod native {
         let mut of = |(number, view): (usize, &json::buffer::View)| {
             let others = view.extensions.as_ref().map(|e| &e.others);
             let Some(said) = NAMES.iter().find_map(|name| others?.get(*name)) else { return Ok(None) };
-            let wrong = |message: &str| format!("the packed buffer view {number} {message}");
+            let wrong = |message: &str| format!("compressed buffer view {number} {message}");
             let packed = View::deserialize(said).map_err(|e| wrong(&format!("is described wrongly: {e}")))?;
             let bytes = packed
                 .byte_offset
                 .checked_add(packed.byte_length)
                 .and_then(|end| buffers.get(packed.buffer)?.get(packed.byte_offset..end))
-                .ok_or_else(|| wrong("reaches past the end of its buffer"))?;
+                .ok_or_else(|| wrong("exceeds its buffer"))?;
             let length = packed.count.checked_mul(packed.byte_stride).filter(|length| *length <= room);
             let length = length.ok_or_else(|| wrong("is too large"))?;
             if length > bytes.len().saturating_mul(LONGEST) {
-                return Err(wrong("promises more than its bytes can hold"));
+                return Err(wrong("declares more data than its size allows"));
             }
             // What the accessors were made for.
             if length as u64 != view.byte_length.0 {
-                return Err(wrong("has another length unpacked than the file says"));
+                return Err(wrong("has a decompressed size different from the declared one"));
             }
             room -= length;
             read(&packed, bytes).map(|bytes| Some(bytes.into())).map_err(|message| wrong(&message))
@@ -109,10 +109,10 @@ mod native {
         let damaged = |_| "is damaged".to_string();
         let count = view.count;
         if view.mode != Mode::Attributes && view.filter != Filter::None {
-            return Err("has a filter for whole numbers".into());
+            return Err("has a filter for integers".into());
         }
         if view.mode == Mode::Triangles && !count.is_multiple_of(3) {
-            return Err("has triangles with less than three corners".into());
+            return Err("has triangles with fewer than 3 corners".into());
         }
         // The two sizes that whole numbers of triangles can have.
         macro_rules! numbers {
@@ -129,7 +129,7 @@ mod native {
         match (view.mode, view.byte_stride) {
             (Mode::Triangles | Mode::Indices, 2) => return numbers!(u16),
             (Mode::Triangles | Mode::Indices, 4) => return numbers!(u32),
-            (Mode::Triangles | Mode::Indices, _) => return Err("has whole numbers that don't have 2 or 4 bytes".into()),
+            (Mode::Triangles | Mode::Indices, _) => return Err("has integers of an unsupported size. Use 2 or 4 bytes".into()),
             _ => (),
         }
         let bytes_4 = |rows: Vec<[i8; 4]>| rows.into_iter().flatten().map(|v| v as u8).collect();
@@ -154,7 +154,7 @@ mod native {
                 Ok(bytes_8(rows))
             }
             (Filter::Octahedral | Filter::Quaternion | Filter::Color, _) => {
-                Err("has a filter that doesn't go with the size of its rows".into())
+                Err("has a filter that doesn't match its stride".into())
             }
             (Filter::None | Filter::Exponential, stride) => rows(bytes, count, stride, view.filter)?.map_err(damaged),
         }
@@ -176,7 +176,7 @@ mod native {
             ($($words:literal)*) => {
                 match stride {
                     $(size if size == $words * 4 => Ok(of::<$words>(bytes, count, filter)),)*
-                    _ => Err(format!("has rows of {stride} bytes. They have to be a multiple of 4, and at most 128")),
+                    _ => Err(format!("has a stride of {stride} bytes. It must be a multiple of 4 and at most 128")),
                 }
             };
         }

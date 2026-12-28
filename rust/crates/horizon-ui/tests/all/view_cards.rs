@@ -72,7 +72,7 @@ impl ViewModel for Dock {
         parts.slider(SIZE, self.size, "How large the cards are");
         parts.below();
         if self.is_log {
-            parts.own(LOG, None, || LogView::new("Nothing was said yet").with_signs().that_clears(), |log| log.show(&self.log));
+            parts.own(LOG, None, || LogView::new("No output yet").with_signs().that_clears(), |log| log.show(&self.log));
         } else {
             parts.cards(FILES, Cards::new(Rc::clone(&self.files) as Rc<dyn CardSource>).chosen(self.chosen).sized(self.size));
         }

@@ -236,17 +236,17 @@ pub struct ColorTable {
 /// Why a file is no table.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TableError {
-    #[error("line {0} isn't three numbers and no word that a .cube file has")]
+    #[error("line {0}: expected three numbers or a keyword of the .cube format")]
     Line(usize),
-    #[error("line {0}: a table has from 2 to 65 steps each way, and a line of them up to 65536")]
+    #[error("line {0}: invalid size. A 3D table has 2 to 65 steps per axis, a 1D table 2 to 65536")]
     Size(usize),
-    #[error("line {0}: the range has to go upwards")]
+    #[error("line {0}: the maximum must be greater than the minimum")]
     Range(usize),
-    #[error("there is neither LUT_3D_SIZE nor LUT_1D_SIZE")]
+    #[error("LUT_3D_SIZE or LUT_1D_SIZE not found")]
     NoSize,
-    #[error("a table with a line of steps before it isn't read. Save it as a 3D table alone")]
+    #[error("3D tables with a 1D shaper aren't supported. Export the 3D table alone")]
     Both,
-    #[error("{found} colours where there should be {wanted}")]
+    #[error("{found} colors, expected {wanted}")]
     Count { found: usize, wanted: usize },
 }
 

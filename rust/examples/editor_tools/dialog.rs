@@ -87,7 +87,7 @@ impl LaunchDialog {
             if running { "Restart" } else { "Launch" },
             &[
                 ("command", "Adapter", &launch.command_line),
-                ("kind", "Kind", &launch.kind),
+                ("kind", "Type", &launch.kind),
                 ("program", "Program", &launch.program),
                 ("arguments", "Arguments", &launch.program_arguments),
                 ("folder", "Working folder", &launch.working_directory),

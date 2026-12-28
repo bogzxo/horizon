@@ -42,7 +42,7 @@ impl Rig {
         form.set_choices(vec![PublishChoice {
             id: "scripts".to_owned(),
             name: "Scripts".to_owned(),
-            names: ["Machine Code", "Interpreted"].map(str::to_owned).to_vec(),
+            names: ["Native Code", "Interpreted"].map(str::to_owned).to_vec(),
             chosen: 0,
             says: "Runs fastest".to_owned(),
         }]);
@@ -198,7 +198,7 @@ fn a_failure_says_what_the_tools_said_last() {
     for at in 0..MOST_LINES + 5 {
         rig.form.say(format!("line {at}"));
     }
-    rig.form.set_run(PublishRun::Failed { title: "The package wasn't made".to_owned(), says: "The disk is full.".to_owned() });
+    rig.form.set_run(PublishRun::Failed { title: "The package wasn't made".to_owned(), says: "Disk full.".to_owned() });
     assert_eq!((rig.form.said().len(), rig.form.said()[0].as_str()), (MOST_LINES, "line 5"));
     let node = rig.form.node(rig.bounds);
     assert!(node.children.iter().any(|node| node.role == Role::Alert && node.name == "The package wasn't made"));
@@ -245,7 +245,7 @@ fn it_says_what_it_is_to_somebody_who_does_not_see_it() {
     let places = of(Role::RadioButton);
     assert_eq!(places.iter().map(|node| node.is_checked).collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
     assert_eq!(places[2].value, "needs a Mac");
-    assert_eq!(of(Role::ComboBox)[0].value, "Machine Code");
+    assert_eq!(of(Role::ComboBox)[0].value, "Native Code");
     assert!(of(Role::Button).iter().all(|node| !node.name.is_empty()));
     assert_eq!(of(Role::Group)[0].children.len(), 3);
 }

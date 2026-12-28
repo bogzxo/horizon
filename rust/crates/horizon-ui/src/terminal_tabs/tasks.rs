@@ -345,7 +345,7 @@ impl TerminalTabs {
                     tab.keep_on_exit = true;
                     tab.last_exit_code = Some(exit_code);
                     if let Some(pane) = tab.active_pane_mut() {
-                        pane.feed_str(&format!("\r\n\x1b[2mTask ended with {exit_code}\x1b[0m\r\n"));
+                        pane.feed_str(&format!("\r\n\u{1b}[2mTask exited with code {exit_code}\u{1b}[0m\r\n"));
                         pane.set_show_ended(false);
                     }
                 }
@@ -371,10 +371,10 @@ impl TerminalTabs {
     pub fn run_text(&mut self, text: &str) -> Result<(), &'static str> {
         let text = text.trim_end_matches(['\r', '\n']);
         let (Some(tab), Some(pane)) = (self.active_tab, self.active_pane_mut()) else {
-            return Err("No terminal is open");
+            return Err("No terminal open");
         };
         if line_at(pane) == PromptLine::Begun {
-            return Err("Something is already written in the terminal. Run it or delete it first");
+            return Err("The prompt already contains text. Run or delete it first.");
         }
         if is_silent(pane) {
             self.waiting_texts.push(WaitingText {

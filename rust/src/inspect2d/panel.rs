@@ -175,7 +175,7 @@ impl InspectorPanel {
         form.set_fields(vec![
             FormField::new(KEY_TITLE, "Nothing selected", FormKind::Text)
                 .read_only(true)
-                .help("pick something in the scene tree"),
+                .help("select an entity in the scene tree"),
         ]);
         form.set_values(Default::default());
         self.dirty = false;
@@ -196,7 +196,7 @@ impl InspectorPanel {
             fields.push(
                 FormField::new(KEY_BACK, format!("< {parent}"), FormKind::Flag)
                     .group("Target")
-                    .help("tick to go back out of what is open"),
+                    .help("click to go back"),
             );
             values.insert(KEY_BACK.to_owned(), FormValue::Bool(false));
         }
@@ -231,7 +231,7 @@ impl InspectorPanel {
                 "{} {}{}",
                 info.type_name,
                 info.name,
-                if info.writable { "" } else { ", read only" }
+                if info.writable { "" } else { ", read-only" }
             );
             match &member.value {
                 Err(problem) => {
@@ -269,7 +269,7 @@ impl InspectorPanel {
                                 FormKind::Flag,
                             )
                             .group(&info.declared_by)
-                            .help("tick to open it into its own rows"),
+                            .help("click to expand"),
                         );
                         values.insert(open_key, FormValue::Bool(false));
                     }
@@ -366,7 +366,7 @@ impl InspectorPanel {
             Err(problem) => {
                 form.set_error(key, problem.clone());
                 self.status = Some(Status {
-                    message: format!("{} wouldn't take that, {problem}", row.info.name),
+                    message: format!("can't set {}: {problem}", row.info.name),
                     error: true,
                 });
                 self.dirty = true;
@@ -484,8 +484,8 @@ fn value_of(info: &MemberInfo, form: &FormValue, colour: bool) -> Result<Value, 
             .iter()
             .position(|n| n == v)
             .map(Value::Choice)
-            .ok_or_else(|| format!("'{v}' is not one of {}", names.join(", "))),
-        _ => Err(format!("{} cannot take that", info.type_name)),
+            .ok_or_else(|| format!("'{v}' must be one of {}", names.join(", "))),
+        _ => Err(format!("can't set {}", info.type_name)),
     }
 }
 

@@ -231,7 +231,7 @@ impl GameplayHost {
         if !can_show(world, to) {
             self.end_all(task, false);
             if let Some(entity) = world.entity(to) {
-                self.say(format!("`show`: the camera of `{}` is switched off, so nothing can be seen through it.", entity.name));
+                self.say(format!("`show`: the camera of `{}` is disabled.", entity.name));
             }
             return;
         }

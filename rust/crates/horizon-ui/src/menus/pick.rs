@@ -339,9 +339,9 @@ impl PickList {
     #[must_use]
     pub fn said_of_rest(&self, count: usize) -> String {
         if self.has_field {
-            format!("{count} more, type a part of the name")
+            format!("{count} more. Type to filter")
         } else {
-            format!("{count} more that have no room")
+            format!("{count} more")
         }
     }
 }
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(places.rows.len() + count, 500);
         assert!(plate.contains(rest.center()) && WINDOW.contains(plate.max()));
         assert!(places.field.is_some_and(|field| field.bottom() < places.rows[0].y));
-        assert_eq!(long.said_of_rest(count), format!("{count} more, type a part of the name"));
+        assert_eq!(long.said_of_rest(count), format!("{count} more. Type to filter"));
     }
 
     #[test]

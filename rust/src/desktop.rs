@@ -906,13 +906,13 @@ impl DesktopServices {
             }
             DesktopCommand::CopyPng(png) => {
                 let result = self.clipboard.write_png(&png);
-                self.report("copy picture", result);
+                self.report("copy image", result);
             }
             DesktopCommand::CopyImage(image) => {
                 let result = image
                     .encode_png()
                     .and_then(|png| self.clipboard.write_png(&png));
-                self.report("copy picture", result);
+                self.report("copy image", result);
             }
             DesktopCommand::CopyFiles(paths) => {
                 let result = self.clipboard.write_files(&paths);
@@ -1031,7 +1031,7 @@ impl DesktopServices {
                     "save window bounds",
                     PlatformError::invalid(
                         "window bounds",
-                        "DesktopConfig::persist_bounds names no program",
+                        "DesktopConfig::persist_bounds has no program name",
                     ),
                 ),
                 Err(error) => self.fail("save window bounds", error),

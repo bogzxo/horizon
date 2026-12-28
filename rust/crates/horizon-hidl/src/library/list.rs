@@ -113,7 +113,7 @@ pub(super) fn call(it: &mut Interp, list: &List, name: &str, args: &Args) -> Res
             }
             if at < 0 || at >= items.len() as i64 {
                 return Err(args.wrong(format!(
-                    "there is no item {} in a list of {}.",
+                    "Index {} is out of range. The list has {} items.",
                     args.integer(0)?,
                     items.len()
                 )));
@@ -263,9 +263,10 @@ pub(super) fn call(it: &mut Interp, list: &List, name: &str, args: &Args) -> Res
                 match value {
                     V::Num(n) => total += n,
                     other => {
-                        return Err(
-                            args.wrong(format!("only numbers add up, not {}.", type_name(&other)))
-                        );
+                        return Err(args.wrong(format!(
+                            "only numbers can be summed, got {}.",
+                            type_name(&other)
+                        )));
                     }
                 }
             }
@@ -292,6 +293,6 @@ pub(super) fn call(it: &mut Interp, list: &List, name: &str, args: &Args) -> Res
             }
             Ok(V::list(flat))
         }
-        other => Err(args.wrong(format!("a list has no '{other}'."))),
+        other => Err(args.wrong(format!("a list has no member '{other}'."))),
     }
 }

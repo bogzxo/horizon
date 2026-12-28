@@ -143,12 +143,12 @@ impl FetchSource {
         if is_rooted(path) {
             return Err(ContentError::invalid_path(
                 path,
-                "A fetched path must be relative.",
+                "The path must be relative.",
             ));
         }
         let key = normalize_relative(path)?;
         if key.is_empty() {
-            return Err(ContentError::invalid_path(path, "A fetched path is empty."));
+            return Err(ContentError::invalid_path(path, "The path is empty."));
         }
         self.primed.mark_pending(&key)?;
         Ok(key)
@@ -310,7 +310,7 @@ impl FetchSource {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() > limit {
-            return Err(format!("larger than the {limit} byte file limit"));
+            return Err(format!("exceeds the file size limit of {limit} bytes"));
         }
         Ok(bytes)
     }
@@ -380,7 +380,7 @@ impl FetchSource {
                                 .unwrap_or_else(|| "fetch failed".to_owned()),
                         )),
                     },
-                    None => Err(ContentError::io(key, "the batch of requests failed")),
+                    None => Err(ContentError::io(key, "request batch failed")),
                 };
                 (key.clone(), result)
             })
@@ -427,12 +427,12 @@ mod web {
         } else if let Some(worker) = global.dyn_ref::<web_sys::WorkerGlobalScope>() {
             worker.fetch_with_request(request)
         } else {
-            return Err("this environment has no fetch".to_owned());
+            return Err("fetch isn't available in this environment".to_owned());
         };
         let response = JsFuture::from(answer).await.map_err(describe)?;
         let response: web_sys::Response = response
             .dyn_into()
-            .map_err(|_| "fetch did not answer with a Response".to_owned())?;
+            .map_err(|_| "fetch didn't return a Response".to_owned())?;
         if !response.ok() {
             return Err(format!(
                 "HTTP {} {}",
@@ -457,7 +457,7 @@ mod web {
         anew: bool,
     ) -> Result<super::Part, String> {
         if size == 0 {
-            return Err("no bytes were asked for".to_owned());
+            return Err("no byte range requested".to_owned());
         }
         let headers = web_sys::Headers::new().map_err(describe)?;
         let range = format!("bytes={from}-{}", from + size as u64 - 1);
@@ -477,7 +477,7 @@ mod web {
             // "bytes 0-99/1234". A server on another origin may keep it to itself.
             let whole = response.headers().get("content-range").ok().flatten();
             let whole = whole.and_then(|range| range.rsplit('/').next()?.trim().parse().ok());
-            let whole = whole.ok_or("the server does not say how long the file is")?;
+            let whole = whole.ok_or("the server didn't report the file size")?;
             let bytes = body(&response).await?.to_vec();
             return Ok(super::Part { bytes, whole });
         }
@@ -494,12 +494,12 @@ mod web {
         let response = answer(&request).await?;
         if let Ok(Some(length)) = response.headers().get("content-length") {
             if length.trim().parse::<usize>().is_ok_and(|n| n > max_bytes) {
-                return Err(format!("larger than the {max_bytes} byte file limit"));
+                return Err(format!("exceeds the file size limit of {max_bytes} bytes"));
             }
         }
         let array = body(&response).await?;
         if array.length() as usize > max_bytes {
-            return Err(format!("larger than the {max_bytes} byte file limit"));
+            return Err(format!("exceeds the file size limit of {max_bytes} bytes"));
         }
         Ok(array.to_vec())
     }

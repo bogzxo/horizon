@@ -216,12 +216,12 @@ fn a_tab_says_how_its_last_command_stands() {
     assert_eq!(terminal.status().running_tabs, 1);
     prints(&mut terminal, &format!("\u{1b}]133;D;101\u{7}{PROMPT}"));
     tick(&mut terminal);
-    assert_eq!(standing(&terminal), (Tone::Danger, "ended with 101".to_owned()));
+    assert_eq!(standing(&terminal), (Tone::Danger, "exit code 101".to_owned()));
     assert_eq!(terminal.status().running_tabs, 0);
 
     // The row says the same.
     let row = terminal.access_node(BOUNDS).expect("it says what it is");
-    assert_eq!(row.find(Role::Tab, "shell").expect("its tab").value, "ended with 101");
+    assert_eq!(row.find(Role::Tab, "shell").expect("its tab").value, "exit code 101");
     assert!(row.nameless().is_empty(), "{row:?}");
 }
 
@@ -270,7 +270,7 @@ fn a_command_runs_again_at_every_save_but_never_into_a_line_that_is_written() {
     assert_eq!(terminal.toggle_on_save(tabs[0]), Some(true));
     assert_eq!(terminal.on_save_in(tabs[0]), Some("cargo test"));
     let (_, says) = terminal.standing_of(terminal.tab(tabs[0]).expect("a tab"));
-    assert_eq!(says, "runs at every save");
+    assert_eq!(says, "runs on save");
 
     assert_eq!(terminal.run_on_save(), (1, 0));
     assert_eq!(given(&mut terminal), "cargo test\r");

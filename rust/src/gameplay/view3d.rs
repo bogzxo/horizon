@@ -191,7 +191,7 @@ impl View3D {
         if !(now.local.matrix().is_finite() && now.world_position.is_finite()) {
             // What the entity has is shown again, under every name.
             let _ = self.show(heap, was, Changed::ALL);
-            return Err("a script gave it a pose that is not a number".into());
+            return Err("a script set a pose that isn't finite".into());
         }
         let parent = world.parent_of(id).flatten();
         if changed.world_position {

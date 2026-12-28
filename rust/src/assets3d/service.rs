@@ -164,7 +164,7 @@ impl CookService {
             }
             Ok(())
         };
-        work.start(job_key(), "Cleaning the cache of cooked meshes", clean, None, false);
+        work.start(job_key(), "Cleaning the mesh cache", clean, None, false);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             workers: work.most_at_once(),
@@ -286,10 +286,10 @@ impl CookService {
         let key = request_key(&source, &options, keep);
         let title = match &source {
             MeshSource::File(path) => path.as_str().to_owned(),
-            MeshSource::Block(_) => "a block".into(),
-            MeshSource::Cut(_) => "a cut block".into(),
+            MeshSource::Block(_) => "block".into(),
+            MeshSource::Cut(_) => "cut block".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
-            MeshSource::Terrain(_) => "a piece of a terrain".into(),
+            MeshSource::Terrain(_) => "terrain section".into(),
         };
         self.collected = None;
         let source_file = match &source {
@@ -524,7 +524,7 @@ impl CookService {
                 pieces.work_out(scale);
                 Ok(())
             };
-            self.queue.work.start(job_key(), "Shapes of what can break", make, None, false);
+            self.queue.work.start(job_key(), "Building shapes of breakable objects", make, None, false);
         }
         let uncut = all.uncut();
         world.resources.insert(all);

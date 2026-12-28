@@ -140,7 +140,7 @@ impl Keeper {
         self.left = self.left.saturating_sub(text.len());
         let written = file.write_all(&text);
         if let Err(why) = &written {
-            eprintln!("horizon-player: the inputs aren't kept any more: {why}");
+            eprintln!("horizon-player: input recording stopped: {why}");
         }
         if is_full || written.is_err() {
             self.file = None;
@@ -160,7 +160,7 @@ pub struct Kept {
 impl Kept {
     pub fn read(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|why| format!("{}: {why}", path.display()))?;
-        Self::of(&text).ok_or_else(|| format!("{} isn't a file of inputs", path.display()))
+        Self::of(&text).ok_or_else(|| format!("{} isn't an input recording", path.display()))
     }
 
     fn of(text: &str) -> Option<Self> {

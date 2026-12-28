@@ -318,7 +318,7 @@ impl LayoutHost<'_, '_, '_> {
             return Ok(false);
         }
         let path = format!("{above}/{}", now.key);
-        let handle = made.handles.get(&path).cloned().ok_or("no such part")?;
+        let handle = made.handles.get(&path).cloned().ok_or("component not found")?;
         for (name, value) in &now.properties {
             if was.property(name) != Some(value) && self.property(&[handle.clone(), Value::String(name.clone()), value.clone()]).is_err() {
                 return Ok(false);

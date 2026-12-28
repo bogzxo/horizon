@@ -48,7 +48,7 @@ fn a_control_says_what_it_is_and_an_icon_is_called_what_its_help_says() {
 #[test]
 fn a_list_says_its_lines_and_what_is_hidden_says_nothing() {
     let ui = drawn(|ui, root| {
-        let mut list = LineList::new("Nothing is changed");
+        let mut list = LineList::new("Close without changes");
         let head = ListLine { name: "Changes".to_owned(), is_head: true, opens: Some(true), ..ListLine::default() };
         let file = ListLine {
             name: "Gate.hor".to_owned(),
@@ -122,12 +122,12 @@ fn a_menu_says_its_rows_with_their_keys_and_why_one_is_off() {
 
 #[test]
 fn a_question_says_what_it_is_about_and_which_answer_enter_gives() {
-    let answers = vec![DialogChoice::new("Delete").risky(true), DialogChoice::new("Keep")];
+    let answers = vec![DialogChoice::new("Delete").risky(true), DialogChoice::new("Keep Changes")];
     let dialog = Dialog::new("Delete the folder?", "It can't be brought back.", answers).with_code("D:/projects/yard");
     let node = dialog.access_node(WINDOW).expect("the question");
     assert_eq!((node.role, node.name.as_str()), (Role::AlertDialog, "Delete the folder?"));
     assert_eq!((node.value.as_str(), node.description.as_str()), ("D:/projects/yard", "It can't be brought back."));
-    assert_eq!(node.find(Role::Button, "Keep").expect("an answer").keys, "Enter", "the careful one");
+    assert_eq!(node.find(Role::Button, "Keep Changes").expect("an answer").keys, "Enter", "the careful one");
     assert_eq!(node.find(Role::Button, "Delete").expect("an answer").keys, "");
     let unnamed = Dialog::new("", "It works.", Vec::new()).access_node(WINDOW).expect("the message");
     assert_eq!((unnamed.name.as_str(), unnamed.nameless().len()), ("It works.", 0));

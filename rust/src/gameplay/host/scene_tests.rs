@@ -53,10 +53,10 @@ impl GameplayHost {
     pub fn run_test(&mut self, sentence: &str) -> Result<(), GameplayError> {
         let is_it = |behaviour: &&BehaviourDef| behaviour.def.test.is_some() && tests::sentence(&behaviour.name) == Some(sentence);
         let Some(name) = self.catalog.behaviours.iter().find(is_it).map(|behaviour| behaviour.name.clone()) else {
-            return Err(GameplayError::Script(format!("there is no test in a scene that is called \"{sentence}\"")));
+            return Err(GameplayError::Script(format!("scene test \"{sentence}\" not found")));
         };
         let is_over = prelude_globals(self.vm.program()).get("test_is_over").copied();
-        let is_over = is_over.ok_or_else(|| GameplayError::Script("prelude lacks test_is_over".into()))?;
+        let is_over = is_over.ok_or_else(|| GameplayError::Script("the prelude has no test_is_over".into()))?;
         self.test = Some(SceneTest { name, is_over, entity: None, is_called: false, left: BTreeSet::new(), unheard: Vec::new() });
         Ok(())
     }
@@ -138,7 +138,7 @@ impl GameplayHost {
             Some(why) => failed(why),
             None if is_over => Some(TestEnd::Passed),
             None if entity.is_none_or(|entity| world.contains(entity)) => None,
-            None => failed("the game went to another scene before the test was over, and a test ends with its scene".into()),
+            None => failed("the scene changed before the test finished. A test ends when its scene ends".into()),
         }
     }
 

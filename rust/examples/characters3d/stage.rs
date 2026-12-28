@@ -74,7 +74,7 @@ pub fn run() -> Outcome<()> {
     };
     for arg in rest {
         let two =
-            |text: &str, by: char| text.split_once(by).map(|(a, b)| (a.to_owned(), b.to_owned())).ok_or("two values");
+            |text: &str, by: char| text.split_once(by).map(|(a, b)| (a.to_owned(), b.to_owned())).ok_or("Duplicate property");
         match arg.split_once('=') {
             None if arg == "vulkan" => options.vulkan = true,
             None if arg == "turned" => options.turned = true,

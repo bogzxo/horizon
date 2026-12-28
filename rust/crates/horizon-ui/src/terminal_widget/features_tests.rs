@@ -162,7 +162,7 @@ fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
     let states: Vec<_> = widget.blocks().iter().map(|block| widget.state_of(block)).collect();
     assert_eq!(states, [CommandState::Passed, CommandState::Failed(101), CommandState::Runs]);
     let said = words_at_the_right(&widget, bounds);
-    assert_eq!(said, ["10:31, 1.9 s", "10:31, 1.9 s, ended with 101", "runs 14 min"]);
+    assert_eq!(said, ["10:31, 1.9 s", "10:31, 1.9 s, exit code 101", "runs 14 min"]);
     // Less room leaves the time of day out first, then how long it took, and in the end nothing is said over the command.
     let mut seen = Vec::new();
     for width in (100..900).rev().step_by(20) {
@@ -173,7 +173,7 @@ fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
             seen.push(said);
         }
     }
-    assert_eq!(seen, ["10:31, 1.9 s, ended with 101", "1.9 s, ended with 101", "ended with 101", ""]);
+    assert_eq!(seen, ["10:31, 1.9 s, exit code 101", "1.9 s, exit code 101", "exit code 101", ""]);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn a_command_that_ran_tests_says_how_many_passed() {
     let commands = [("hidl test", ran, Some(0)), ("cargo test", failed, Some(101)), ("cat log.txt", ran, Some(0)), ("cargo test", "error\r\n", Some(101))];
     let (widget, ctx) = pane_with(&commands);
     let said = words_at_the_right(&widget, ctx.bounds);
-    assert_eq!(said, ["10:31, 1.9 s, 2 passed", "10:31, 1.9 s, 1 failed, 4 passed", "10:31, 1.9 s", "10:31, 1.9 s, ended with 101"]);
+    assert_eq!(said, ["10:31, 1.9 s, 2 passed", "10:31, 1.9 s, 1 failed, 4 passed", "10:31, 1.9 s", "10:31, 1.9 s, exit code 101"]);
 }
 
 /// The line at the left of the last block: from which row of the view to which, both in it.
@@ -281,13 +281,13 @@ fn the_plate_is_on_what_failed_last_until_somebody_points_at_another_command() {
     let (mut widget, mut ctx) = pane_with(&[("ls", "one\r\ntwo\r\n", Some(0)), ("make", "error\r\n", Some(2))]);
     let bounds = ctx.bounds;
     let blocks = widget.blocks();
-    let failed = ["Ask Agent", "Run Again", "Copy Output"].to_vec();
+    let failed = ["Ask Agent", "Rerun", "Copy Output"].to_vec();
     assert_eq!(plate_of(&widget, bounds), Some((blocks[1].prompt_row, failed.clone())));
 
     let over = |widget: &TerminalWidget, row: usize| cell_point(widget, bounds, row, 1);
     let at = over(&widget, blocks[0].prompt_row + 1);
     widget.event(&mut ctx, &moved(at));
-    assert_eq!(plate_of(&widget, bounds), Some((blocks[0].prompt_row, vec!["Run Again", "Copy Output"])));
+    assert_eq!(plate_of(&widget, bounds), Some((blocks[0].prompt_row, vec!["Rerun", "Copy Output"])));
 
     // On its way to the plate the pointer may leave the rows of the command, and a press there is the plate's.
     let copy = widget.with_blocks(bounds, |layout| layout.plate.as_ref().map(|plate| plate.buttons[1].0.center())).expect("a plate");

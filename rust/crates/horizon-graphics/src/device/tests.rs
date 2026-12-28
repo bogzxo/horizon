@@ -1217,7 +1217,7 @@ mod device_3d {
                 assert_eq!(caps.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
                 // Flat games go on without it, and one in 3D says which file it is.
                 let why = gpu.can_draw_3d().unwrap_err().to_string();
-                assert!(why.starts_with("Can't draw 3D. dxcompiler.dll is missing or damaged. It belongs in "), "{why}");
+                assert!(why.starts_with("Can't draw 3D: dxcompiler.dll is missing or damaged. Expected in "), "{why}");
                 assert!(!gpu.device.features().intersects(wgpu::Features::all_experimental_mask()));
                 draws(&gpu).await;
             });

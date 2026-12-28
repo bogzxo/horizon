@@ -21,7 +21,7 @@ use crate::presentation::{
 use super::model::{Fact, Kind, Preset, Setting, Settings, Tone};
 
 pub const DISPLAY: &str = "Display";
-pub const SCENE: &str = "Render scale";
+pub const SCENE: &str = "Render Scale";
 
 pub const MONITOR: &str = "monitor";
 pub const MODE: &str = "mode";
@@ -39,9 +39,9 @@ pub const COMPOSITION: &str = "composition";
 
 pub(super) const MODES: [&str; 3] = ["Windowed", "Borderless", "Exclusive"];
 pub(super) const POLICIES: [&str; 5] =
-    ["Native", "Automatic", "Manual", "By density", "Adaptive"];
+    ["Native", "Automatic", "Manual", "By display density", "Adaptive"];
 pub(super) const SCALERS: [&str; 5] = ["Bilinear", "Nearest", "CAS", "GSR 1", "FSR 1"];
-pub(super) const COMPOSITIONS: [&str; 2] = ["UI at full size", "Whole frame"];
+pub(super) const COMPOSITIONS: [&str; 2] = ["UI at native resolution", "Whole frame"];
 const SHORT_EDGES: [u32; 8] = [360, 480, 540, 720, 900, 1080, 1440, 2160];
 const FPS_CAPS: [u32; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
 const STANDARD_SIZES: [[u32; 2]; 9] = [
@@ -255,20 +255,20 @@ pub fn build(
             .unwrap_or(0);
         items.push(
             Setting::choice(MONITOR, "Monitor", DISPLAY, names, at)
-                .describe("The monitor a fullscreen mode goes to."),
+                .describe("Monitor for fullscreen modes."),
         );
         let mut mode = Setting::choice(
             MODE,
-            "Window mode",
+            "Window Mode",
             DISPLAY,
             MODES,
             mode_index(&state.display.fullscreen),
         )
         .describe(
-            "A window, a borderless window the size of the monitor, or exclusive fullscreen.",
+            "Window, borderless window in monitor size, or exclusive fullscreen.",
         );
         if !options.exclusive {
-            mode = mode.choice_unavailable_because(2, "This display offers no video modes.");
+            mode = mode.choice_unavailable_because(2, "No video modes available on this display.");
         }
         items.push(mode);
         let monitor = monitor_at(monitors, state.monitor);
@@ -281,15 +281,15 @@ pub fn build(
             .unwrap_or(0);
         items.push(
             Setting::choice(RESOLUTION, "Resolution", DISPLAY, names, at)
-                .describe("The size of the window, or the video mode of exclusive fullscreen."),
+                .describe("Window size, or the video mode in exclusive fullscreen."),
         );
         items.push(
-            Setting::choice(REFRESH, "Refresh rate", DISPLAY, ["Highest"], 0)
-                .describe("The refresh rate of an exclusive video mode."),
+            Setting::choice(REFRESH, "Refresh Rate", DISPLAY, ["Highest"], 0)
+                .describe("Refresh rate in exclusive fullscreen."),
         );
         items.push(
-            Setting::toggle(VSYNC, "Vertical sync", DISPLAY, state.display.vsync)
-                .describe("Waits for the display, which stops tearing and caps the frame rate."),
+            Setting::toggle(VSYNC, "VSync", DISPLAY, state.display.vsync)
+                .describe("Synchronizes frames with the display. Prevents tearing and limits the frame rate to the refresh rate."),
         );
         let caps: Vec<String> = FPS_CAPS
             .iter()
@@ -304,19 +304,19 @@ pub fn build(
         items.push(
             Setting::choice(
                 FPS_CAP,
-                "Frame rate cap",
+                "Frame Rate Limit",
                 DISPLAY,
                 caps,
                 fps_index(state.display.frames_per_second),
             )
-            .describe("The most frames a second the game draws."),
+            .describe("Maximum frames per second."),
         );
     }
 
     let scale = &state.render_scale;
     items.push(
-        Setting::choice(POLICY, "Render scale", SCENE, POLICIES, policy_index(scale.policy))
-            .describe("How big the scene is drawn before it is scaled up to the window; the UI is not scaled."),
+        Setting::choice(POLICY, "Render Scale", SCENE, POLICIES, policy_index(scale.policy))
+            .describe("Resolution of the scene before upscaling. The UI isn't scaled."),
     );
     items.push(
         Setting::range(
@@ -330,27 +330,27 @@ pub fn build(
         )
         .with_unit("%", 0)
         .with_default(100.0)
-        .describe("A fraction of the window, for Manual."),
+        .describe("Fraction of the window size. Only for Manual."),
     );
     items.push(
         Setting::choice(
             SHORT_EDGE,
-            "Short edge",
+            "Short Edge",
             SCENE,
             SHORT_EDGES.iter().map(|edge| format!("{edge}p")),
             short_edge_index(scale.short_edge),
         )
-        .describe("The lines on the short side of the scene, for Automatic."),
+        .describe("Pixels on the short edge of the scene. Only for Automatic."),
     );
     items.push(
         Setting::choice(
             SCALER,
-            "Scaler",
+            "Upscaler",
             SCENE,
             SCALERS,
             scaler_index(scale.scaler_mode),
         )
-        .describe("How the scene is stretched to the window: smooth, crisp pixels, or sharpened."),
+        .describe("Algorithm for scaling the scene to the window size."),
     );
     items.push(
         Setting::range(
@@ -362,32 +362,32 @@ pub fn build(
             0.05,
             scale.sharpness,
         )
-        .describe("Sharpening strength for CAS, GSR 1 and FSR 1."),
+        .describe("Sharpening strength of CAS, GSR 1 and FSR 1."),
     );
     items.push(
-        Setting::toggle(FXAA, "Edge smoothing (FXAA)", SCENE, scale.fxaa)
-            .describe("Smooths the edges of the scene before it is scaled."),
+        Setting::toggle(FXAA, "Antialiasing (FXAA)", SCENE, scale.fxaa)
+            .describe("Smooths edges before upscaling."),
     );
     items.push(
         Setting::choice(
             COMPOSITION,
-            "Scaling applies to",
+            "Scaling Applies To",
             SCENE,
             COMPOSITIONS,
             usize::from(state.composition == CompositionMode2D::WholeFrameOffscreen),
         )
-        .describe("The scene alone, with the UI drawn crisp over it, or the whole frame."),
+        .describe("Scene only, with the UI at native resolution, or the entire frame."),
     );
 
     let presets = vec![
-        Preset::new("Native", "Draw at the window's size")
+        Preset::new("Native", "Native resolution")
             .with(POLICY, &[0.0])
             .with(FXAA, &[0.0]),
-        Preset::new("Balanced", "720 lines, sharpened")
+        Preset::new("Balanced", "720p, sharpened")
             .with(POLICY, &[1.0])
             .with(SHORT_EDGE, &[3.0])
             .with(SCALER, &[2.0]),
-        Preset::new("Fast", "540 lines, sharpened")
+        Preset::new("Performance", "540p, sharpened")
             .with(POLICY, &[1.0])
             .with(SHORT_EDGE, &[2.0])
             .with(SCALER, &[2.0]),
@@ -455,33 +455,33 @@ pub fn reconcile(settings: &mut Settings, monitors: &[MonitorInfo], running: &Gr
         let exclusive = mode == 2;
         settings.set_unavailable(
             MONITOR,
-            windowed.then_some("The window stays where it is; pick a fullscreen mode to move it."),
+            windowed.then_some("Only available in fullscreen modes."),
         );
         settings.set_unavailable(
             RESOLUTION,
-            (mode == 1).then_some("A borderless window is the size of the monitor."),
+            (mode == 1).then_some("Borderless windows always use the monitor resolution."),
         );
         settings.set_unavailable(
             REFRESH,
-            (!exclusive).then_some("Only exclusive fullscreen sets a refresh rate."),
+            (!exclusive).then_some("Only available in exclusive fullscreen."),
         );
     }
 
     let policy = settings.get(POLICY).map_or(0, |s| s.requested_index());
     let scaler = settings.get(SCALER).map_or(0, |s| s.requested_index());
-    settings.set_unavailable(SCALE, (policy != 2).then_some("Used by Manual."));
-    settings.set_unavailable(SHORT_EDGE, (policy != 1).then_some("Used by Automatic."));
+    settings.set_unavailable(SCALE, (policy != 2).then_some("Only for render scale Manual."));
+    settings.set_unavailable(SHORT_EDGE, (policy != 1).then_some("Only for render scale Automatic."));
     settings.set_unavailable(
         SCALER,
-        (policy == 0).then_some("Native draws at the window's size, nothing to scale."),
+        (policy == 0).then_some("Not available at native resolution."),
     );
     settings.set_unavailable(
         SHARPNESS,
-        (policy == 0 || scaler < 2).then_some("Choose CAS, GSR 1 or FSR 1 for sharpening."),
+        (policy == 0 || scaler < 2).then_some("Requires CAS, GSR 1 or FSR 1."),
     );
     settings.set_unavailable(
         COMPOSITION,
-        (policy == 0).then_some("Native draws at the window's size, nothing to scale."),
+        (policy == 0).then_some("Not available at native resolution."),
     );
 }
 
@@ -656,7 +656,7 @@ pub fn refresh_capabilities(
         settings.set_choice_unavailable(
             MODE,
             2,
-            (!can_exclusive).then_some("This display offers no video modes."),
+            (!can_exclusive).then_some("No video modes available on this display."),
         );
     }
     sync_running(settings, running, monitors);
@@ -704,11 +704,11 @@ pub fn facts(
         }
     }
     facts.push(Fact::new(
-        "Frame rate",
+        "Frame Rate",
         if state.display.frames_per_second > 0.0 {
-            format!("capped at {:.0} fps", state.display.frames_per_second)
+            format!("limited to {:.0} fps", state.display.frames_per_second)
         } else {
-            "not capped".to_owned()
+            "unlimited".to_owned()
         },
         Tone::Neutral,
     ));

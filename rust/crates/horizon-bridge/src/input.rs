@@ -120,7 +120,7 @@ impl ScrollPhase {
     pub fn wire_name(self) -> &'static str {
         match self {
             Self::None => "None",
-            Self::Begin => "Begin",
+            Self::Begin => "Create",
             Self::Update => "Update",
             Self::End => "End",
         }

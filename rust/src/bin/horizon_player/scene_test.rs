@@ -64,13 +64,13 @@ pub fn run(engine: &mut GameEngine, host: &Rc<RefCell<GameplayHost>>, limit: Dur
         }
         let failed = |why: String, at| TestEnd::Failed { why, at };
         if engine.exiting() {
-            break failed("the game ended before the test was over".into(), None);
+            break failed("the game ended before the test finished".into(), None);
         }
         if time >= limit.as_secs_f64() {
-            break failed(late(limit, "it waits"), host.borrow().test_waits_at());
+            break failed(late(limit, "waiting"), host.borrow().test_waits_at());
         }
         if !is_debugged && began.elapsed() >= limit {
-            break failed(late(limit, &format!("and {time:.1} s of the game went by in that time")), host.borrow().test_waits_at());
+            break failed(late(limit, &format!("simulating {time:.1} s of game time")), host.borrow().test_waits_at());
         }
         #[cfg(feature = "nanite")]
         if std::mem::replace(&mut scene, engine.scenes.generation) != engine.scenes.generation {
@@ -81,7 +81,7 @@ pub fn run(engine: &mut GameEngine, host: &Rc<RefCell<GameplayHost>>, limit: Dur
     let (result, reason, at) = match end {
         TestEnd::Passed => ("passed", Value::Null, Value::Null),
         TestEnd::Failed { why, at } => ("failed", why.into(), place(at)),
-        TestEnd::Stopped { at } => ("failed", late(limit, "it runs").into(), place(at)),
+        TestEnd::Stopped { at } => ("failed", late(limit, "running").into(), place(at)),
     };
     if is_debugged {
         let place = at["file"].as_str().map(|file| format!(" at {file}:{}", at["line"])).unwrap_or_default();
@@ -98,7 +98,7 @@ pub fn run(engine: &mut GameEngine, host: &Rc<RefCell<GameplayHost>>, limit: Dur
 }
 
 fn late(limit: Duration, does: &str) -> String {
-    format!("not done after {} s, {does}", limit.as_secs_f64())
+    format!("timed out after {} s while {does}", limit.as_secs_f64())
 }
 
 fn say(line: &Value) -> std::io::Result<()> {

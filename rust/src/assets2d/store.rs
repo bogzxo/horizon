@@ -473,7 +473,7 @@ impl Assets2D {
             let Some(width) = width.filter(|_| h <= MAX_STRIP_SIZE && w > 0 && h > 0) else {
                 return Err(AssetError::limit(
                     &found.path,
-                    format!("{n} frames of {w}x{h} do not fit a {MAX_STRIP_SIZE} pixel strip"),
+                    format!("{n} frames of {w}x{h} don't fit into a strip of {MAX_STRIP_SIZE} pixels"),
                 ));
             };
             let mut pixels = vec![0u8; width as usize * h as usize * 4];
@@ -656,7 +656,7 @@ impl Assets2D {
             // Also of a broken one it has to be known when it is another one.
             dependencies.push(found.path.clone());
             let doc = super::DocumentV2::parse(&text);
-            let doc = doc.map_err(|error| format!("its prefab '{}' can't be read, {error}", found.path))?;
+            let doc = doc.map_err(|error| format!("can't read prefab '{}': {error}", found.path))?;
             Ok((found.path, doc))
         };
         let output = super::DocumentV2::parse(text)
@@ -673,7 +673,7 @@ impl Assets2D {
             Some(own) => format!("prefabs/{own}.prefab.hor"),
             None => {
                 let last = name.rsplit('.').next().unwrap_or(name);
-                return Err(format!("A prefab is called by its file alone, as in `prefabs.{last}`"));
+                return Err(format!("Refer to a prefab by its file name only: `prefabs.{last}`"));
             }
         };
         let beside = owner.rsplit_once('/').map(|(folder, _)| self.store().find(&format!("{folder}/{relative}")));
@@ -731,7 +731,7 @@ impl Assets2D {
         if bytes.len() as u64 > MAX_ASSET_BYTES {
             return Err(AssetError::limit(
                 &found.path,
-                format!("more than {MAX_ASSET_BYTES} bytes"),
+                format!("exceeds {MAX_ASSET_BYTES} bytes"),
             ));
         }
         Ok(bytes)

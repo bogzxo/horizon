@@ -95,16 +95,16 @@ impl Default for RenderScaleChoice {
 }
 
 /// Why CAS is used when a custom upscaler was asked for.
-pub const CUSTOM_UNAVAILABLE: &str = "no custom upscaler is set, CAS does it instead";
+pub const CUSTOM_UNAVAILABLE: &str = "No custom upscaler set. Using CAS";
 /// Why bilinear is used when a custom upscaler was asked for and CAS exceeds its 4x area reach.
 pub const CUSTOM_UNAVAILABLE_BEYOND_LIMIT: &str =
-    "no custom upscaler is set, CAS does it instead; CAS exceeds 4x area limit; using bilinear fallback";
+    "No custom upscaler set. CAS exceeds the 4x area limit. Using bilinear";
 /// Why CAS is used when the registered custom upscaler declines the requested sizes.
 pub const CUSTOM_UNSUPPORTED: &str =
-    "custom upscaler does not support these sizes, CAS does it instead";
+    "The custom upscaler doesn't support these sizes. Using CAS";
 /// Why bilinear is used when the registered custom upscaler declines the requested sizes and CAS exceeds its 4x area reach.
 pub const CUSTOM_UNSUPPORTED_BEYOND_LIMIT: &str =
-    "custom upscaler does not support these sizes, CAS does it instead; CAS exceeds 4x area limit; using bilinear fallback";
+    "The custom upscaler doesn't support these sizes. CAS exceeds the 4x area limit. Using bilinear";
 
 /// The names and functions of C# `RenderScaleEnvironment`.
 pub struct RenderScaleEnvironment;
@@ -167,7 +167,7 @@ impl RenderScaleEnvironment {
                     settings.scale.adaptive = adaptive;
                 }
                 None => problems.push(format!(
-                    "{}={scale} isn't a scale (a number from {SMALLEST_RENDER_SCALE} to 1, a percentage, native, auto, 720p and the like, density, or adaptive), it's left out.",
+                    "{}={scale} ignored: not a valid scale. Use {SMALLEST_RENDER_SCALE} to 1, a percentage, native, auto, density, adaptive or a height such as 720p.",
                     Self::SCALE
                 )),
             }
@@ -191,7 +191,7 @@ impl RenderScaleEnvironment {
                     settings.custom_upscaler = custom;
                 }
                 None => problems.push(format!(
-                    "{}={upscaler} isn't an upscaler (cas, gsr1, fsr1, bilinear, nearest or custom), it's left out.",
+                    "{}={upscaler} ignored: not a valid upscaler. Use cas, gsr1, fsr1, bilinear, nearest or custom.",
                     Self::UPSCALER
                 )),
             }
@@ -201,7 +201,7 @@ impl RenderScaleEnvironment {
             match parse_float(&sharpness) {
                 Some(sharp) => settings.scale.sharpness = sharp.clamp(0.0, 1.0),
                 None => problems.push(format!(
-                    "{}={sharpness} isn't a number from 0 to 1, it's left out.",
+                    "{}={sharpness} ignored: must be a number from 0 to 1.",
                     Self::SHARPNESS
                 )),
             }
@@ -220,7 +220,7 @@ impl RenderScaleEnvironment {
             match picked {
                 Some(mode) => settings.composition = mode,
                 None => problems.push(format!(
-                    "{}={composition} isn't a composition (native or whole), it's left out.",
+                    "{}={composition} ignored: must be native or whole.",
                     Self::COMPOSITION
                 )),
             }

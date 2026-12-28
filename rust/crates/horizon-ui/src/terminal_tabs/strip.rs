@@ -161,7 +161,7 @@ impl TerminalTabs {
         if let Some(code) = tab.last_exit_code.or_else(|| pane.ended_with()) {
             return match code {
                 0 => (Tone::Success, "done".to_owned()),
-                code => (Tone::Danger, format!("ended with {code}")),
+                code => (Tone::Danger, format!("exit code {code}")),
             };
         }
         let shell = || {
@@ -177,9 +177,9 @@ impl TerminalTabs {
             Some(CommandState::Runs) => (Tone::Info, runs(ago).unwrap_or_else(shell)),
             state if self.on_save_in(tab.id).is_some() => (
                 state.map_or(Tone::Success, CommandState::tone),
-                "runs at every save".to_owned(),
+                "runs on save".to_owned(),
             ),
-            Some(state @ CommandState::Failed(code)) => (state.tone(), format!("ended with {code}")),
+            Some(state @ CommandState::Failed(code)) => (state.tone(), format!("exit code {code}")),
             Some(CommandState::Passed) => (Tone::Success, shell()),
             _ if pane.emulator().is_some_and(|emulator| emulator.tracker().at_prompt()) => (Tone::Success, shell()),
             _ => (Tone::Neutral, shell()),
@@ -202,7 +202,7 @@ impl TerminalTabs {
         let mut tools = Vec::new();
         let is_scrolled_up = |pane: &TerminalWidget| pane.scroll_position().0 > 0 && !pane.source().modes().alternate_screen;
         if self.active_pane().is_some_and(is_scrolled_up) {
-            let end = tool("scroll_bottom", Icon::DOWN, "Go to the End, Where the Shell Is");
+            let end = tool("scroll_bottom", Icon::DOWN, "Scroll to Bottom");
             tools.push(Tool {
                 text: "Latest".to_owned(),
                 ..end
@@ -210,13 +210,13 @@ impl TerminalTabs {
         }
         tools.push(tool("new_tab", Icon::ADD, "New Terminal"));
         if !self.tabs.is_empty() {
-            let find = tool("find", Icon::SEARCH, "Find in This Terminal");
+            let find = tool("find", Icon::SEARCH, "Find in Terminal");
             tools.push(Tool {
                 is_chosen: self.is_finding(),
                 ..find
             });
-            tools.push(tool("split_right", Icon::SPLIT, "Split the Terminal"));
-            tools.push(tool("menu", Icon::MORE, "More for This Terminal"));
+            tools.push(tool("split_right", Icon::SPLIT, "Split Terminal"));
+            tools.push(tool("menu", Icon::MORE, "More Terminal Actions"));
         }
         tools
     }

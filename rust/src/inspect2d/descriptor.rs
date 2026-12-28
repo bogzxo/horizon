@@ -139,7 +139,7 @@ impl<T: 'static> InspectType<T> {
             Box::new(move |t| Ok(get(t).to_value())),
             Some(Box::new(move |t, rest, value| {
                 if !rest.is_empty() {
-                    return Err(format!("{label} has nothing inside of it"));
+                    return Err(format!("{label} has no members"));
                 }
                 set(t, V::from_value(&value)?);
                 Ok(())
@@ -205,14 +205,14 @@ impl<T: 'static> InspectType<T> {
             set.map(|set| -> Write<T> {
                 Box::new(move |t, rest, value| {
                     if !rest.is_empty() {
-                        return Err(format!("{label} has nothing inside of it"));
+                        return Err(format!("{label} has no members"));
                     }
                     match value {
                         Value::Choice(i) if i < count => {
                             set(t, i);
                             Ok(())
                         }
-                        other => Err(format!("{label} cannot take {other:?}")),
+                        other => Err(format!("{label} can't be set to {other:?}")),
                     }
                 })
             }),
@@ -352,14 +352,14 @@ impl<T: 'static> InspectType<T> {
                 let ty = Arc::clone(&ty);
                 Box::new(move |t, rest, value| {
                     let Some((first, rest)) = rest.split_first() else {
-                        return Err("a list is changed through its items".to_owned());
+                        return Err("a list can only be changed by its items".to_owned());
                     };
                     let index = parse_index(first)?;
                     let items = get_mut(t);
                     let len = items.len();
-                    let item = items
-                        .get_mut(index)
-                        .ok_or_else(|| format!("Index {index} out of range, there are {len}."))?;
+                    let item = items.get_mut(index).ok_or_else(|| {
+                        format!("Index {index} is out of range. Number of items: {len}.")
+                    })?;
                     ty.write(item, rest, value)
                 })
             }),
@@ -370,7 +370,10 @@ impl<T: 'static> InspectType<T> {
                     Some((first, rest)) => {
                         let index = parse_index(first)?;
                         let item = items.get(index).ok_or_else(|| {
-                            format!("Index {index} out of range, there are {}.", items.len())
+                            format!(
+                                "Index {index} is out of range. Number of items: {}.",
+                                items.len()
+                            )
                         })?;
                         open_ty.snapshot_at(item, rest)
                     }
@@ -470,7 +473,7 @@ impl<T: 'static> InspectType<T> {
             .ok_or_else(|| format!("Member '{first}' not found on {}.", self.name))?;
         match &member.open {
             Some(open) => open(value, rest),
-            None => Err(format!("{first} has nothing inside of it.")),
+            None => Err(format!("{first} has no members.")),
         }
     }
 
@@ -479,7 +482,7 @@ impl<T: 'static> InspectType<T> {
     /// be written, or a value the member won't take, says why and changes nothing.
     pub fn write(&self, target: &mut T, path: &[String], value: Value) -> Result<(), String> {
         let Some((first, rest)) = path.split_first() else {
-            return Err("Member name is required.".to_owned());
+            return Err("Member name required.".to_owned());
         };
         let member = self
             .members
@@ -498,7 +501,7 @@ fn parse_index(segment: &str) -> Result<usize, String> {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| format!("'{segment}' is not an item of a list, expected [index]."))
+        .ok_or_else(|| format!("'{segment}' isn't a list index. Expected [index]."))
 }
 
 fn list_snapshot<N: 'static>(ty: &InspectType<N>, list_name: &str, items: &[N]) -> Snapshot {
@@ -649,7 +652,7 @@ mod tests {
             &path(&["Hits", "[3]", "Stun"]),
             Value::Number(Number::Float(1.0)),
         );
-        assert!(out.unwrap_err().contains("out of range"));
+        assert!(out.unwrap_err().contains("must be between"));
     }
 
     #[test]

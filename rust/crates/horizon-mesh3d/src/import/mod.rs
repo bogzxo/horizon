@@ -35,7 +35,7 @@ pub trait ImportFiles {
 pub struct NoFiles;
 impl ImportFiles for NoFiles {
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no file {path}")))
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("file {path} not found")))
     }
 }
 
@@ -187,14 +187,14 @@ pub struct ImportedImage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("{name}: cannot import this kind of file")]
+    #[error("{name}: unsupported file format")]
     UnknownFormat { name: String },
     #[error("{name}: {message}")]
     Damaged { name: String, message: String },
-    #[error("{name}: cannot read {file}: {source}")]
+    #[error("{name}: can't read {file}: {source}")]
     File { name: String, file: String, source: std::io::Error },
     /// No importer gives this any more.
-    #[error("{name}: the importer is not built yet")]
+    #[error("{name}: no importer for this format yet")]
     NotBuilt { name: String },
 }
 
@@ -218,7 +218,7 @@ pub fn import_part(
     match ModelFormat::of(name) {
         Some(ModelFormat::Gltf) => gltf_reader::read(name, bytes, files, Some(part)).map(with_few_warnings),
         Some(ModelFormat::Obj) => {
-            Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+            Err(ImportError::Damaged { name: name.into(), message: "an .obj file is a single mesh and has no parts".into() })
         }
         None => Err(ImportError::UnknownFormat { name: name.into() }),
     }
@@ -236,7 +236,7 @@ impl OpenModel {
         match ModelFormat::of(name) {
             Some(ModelFormat::Gltf) => gltf_reader::Package::open(name, bytes, files).map(Self),
             Some(ModelFormat::Obj) => {
-                Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+                Err(ImportError::Damaged { name: name.into(), message: "an .obj file is a single mesh and has no parts".into() })
             }
             None => Err(ImportError::UnknownFormat { name: name.into() }),
         }
@@ -290,7 +290,7 @@ fn with_few_warnings(mut model: ImportedModel) -> ImportedModel {
     let more = model.warnings.len().saturating_sub(MAX_WARNINGS);
     if more > 0 {
         model.warnings.truncate(MAX_WARNINGS);
-        model.warnings.push(format!("And {more} more warnings."));
+        model.warnings.push(format!("{more} more warnings."));
     }
     model
 }

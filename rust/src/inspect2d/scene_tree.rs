@@ -149,7 +149,9 @@ impl SceneTree {
             let more = match self.more {
                 Some(m) if self.tree.node(m).is_some() => m,
                 _ => {
-                    let m = self.tree.create_node("... and more, fold something away");
+                    let m = self
+                        .tree
+                        .create_node("... and more. Collapse an entity to see them");
                     self.more = Some(m);
                     m
                 }
@@ -241,7 +243,7 @@ impl SceneTree {
             detail = if detail.is_empty() {
                 "off".to_owned()
             } else {
-                format!("{detail}, off")
+                format!("{detail}, disabled")
             };
         }
         let mut kids = Vec::new();

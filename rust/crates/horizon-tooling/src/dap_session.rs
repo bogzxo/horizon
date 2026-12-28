@@ -874,7 +874,7 @@ impl DebugClient {
                 Some(json!({"requestId":id})),
             ));
         }
-        self.reply(id, DebugAnswer::Failed("Request cancelled".to_owned()));
+        self.reply(id, DebugAnswer::Failed("Request canceled".to_owned()));
         true
     }
 
@@ -909,7 +909,7 @@ impl DebugClient {
                 self.pending.remove(&oldest);
                 self.reply(
                     oldest,
-                    DebugAnswer::Failed("The adapter did not answer in time.".to_owned()),
+                    DebugAnswer::Failed("The debug adapter timed out.".to_owned()),
                 );
             }
         }
@@ -1175,7 +1175,7 @@ impl DebugClient {
             return Ok(());
         }
         if !self.can("supportsFunctionBreakpoints") {
-            return Err("The debugger does not support function breakpoints.".to_owned());
+            return Err("The debugger doesn't support function breakpoints.".to_owned());
         }
         if self.state == DebugState::Ended {
             return Ok(());
@@ -1264,7 +1264,7 @@ impl DebugClient {
             self.exception_filters().into_iter().map(|f| f.id).collect();
         if let Some(unknown) = filters.iter().find(|filter| !available.contains(*filter)) {
             return Err(format!(
-                "The debugger does not offer the exception filter {unknown}."
+                "The debugger has no exception filter {unknown}."
             ));
         }
         self.send_exception_filters(filters.to_vec());
@@ -1666,7 +1666,7 @@ impl DebugClient {
         if self.state == DebugState::Ended {
             return self.answered_now(DebugAnswer::Evaluated(DebugEvaluation {
                 value: None,
-                error: Some("The debugger has gone.".to_owned()),
+                error: Some("The debugger exited.".to_owned()),
             }));
         }
         self.send(
@@ -1699,7 +1699,7 @@ impl DebugClient {
         value: &str,
     ) -> Result<DebugRequestId, String> {
         if !self.can_set_variable() || self.state != DebugState::Stopped {
-            return Err("The debugger cannot edit variables now.".to_owned());
+            return Err("Variables can't be edited in the current state.".to_owned());
         }
         Ok(self.send(
             Kind::Change,
@@ -1716,7 +1716,7 @@ impl DebugClient {
         frame_id: i32,
     ) -> Result<DebugRequestId, String> {
         if !self.can_set_expression() || self.state != DebugState::Stopped {
-            return Err("The debugger cannot edit expressions now.".to_owned());
+            return Err("Expressions can't be edited in the current state.".to_owned());
         }
         Ok(self.send(
             Kind::Change,
@@ -1728,7 +1728,7 @@ impl DebugClient {
     /// The content of a source the adapter holds (a positive reference).
     pub fn read_source(&mut self, source: &DebugSource) -> Result<DebugRequestId, String> {
         if source.reference <= 0 {
-            return Err("The source has no adapter reference.".to_owned());
+            return Err("The source isn't available from the debug adapter.".to_owned());
         }
         if self.state == DebugState::Ended {
             return Err("The debug session has ended.".to_owned());
@@ -1750,7 +1750,7 @@ impl DebugClient {
                 .configure_deadline
                 .is_some_and(|deadline| self.now_ms > deadline)
         {
-            self.fail_start("Timed out waiting for the debugger to initialize.");
+            self.fail_start("The debugger timed out during initialization.");
         }
         if self.state != DebugState::Ended
             && self
@@ -1763,7 +1763,7 @@ impl DebugClient {
 
     /// The connection to the adapter ended.
     pub fn closed(&mut self, reason: Option<&str>) {
-        self.end(-1, reason.unwrap_or("the debugger went away"));
+        self.end(-1, reason.unwrap_or("the debugger exited"));
     }
 
     fn fail_start(&mut self, message: &str) {
@@ -1815,7 +1815,7 @@ impl DebugClient {
                 let outcome = if message.success.unwrap_or(false) {
                     Ok(message.body)
                 } else {
-                    Err(message.message.unwrap_or_else(|| "it didn't go".to_owned()))
+                    Err(message.message.unwrap_or_else(|| "failed".to_owned()))
                 };
                 self.answered(seq, pending, outcome);
             }
@@ -2023,7 +2023,7 @@ impl DebugClient {
                     // with disabled step controls
                     if self.state == DebugState::Running && self.epoch == epoch && !ended {
                         let message = if error.trim().is_empty() {
-                            "the debugger refused the request".to_owned()
+                            "the debugger rejected the request".to_owned()
                         } else {
                             error
                         };
@@ -2172,7 +2172,7 @@ impl DebugClient {
                         })
                     }
                     Ok(_) => {
-                        DebugAnswer::Failed("The debugger did not return source text.".to_owned())
+                        DebugAnswer::Failed("The debugger returned no source text.".to_owned())
                     }
                     Err(message) => DebugAnswer::Failed(message),
                 };
@@ -2209,7 +2209,7 @@ impl DebugClient {
             self.pausing = false;
             self.output(
                 "stderr",
-                "Could not pause: No running thread is available to pause.\n",
+                "Can't pause: no thread is running.\n",
             );
             return;
         }
@@ -2449,7 +2449,7 @@ fn ended_answer(kind: &Kind) -> Option<DebugAnswer> {
         Kind::Variables => Some(DebugAnswer::Variables(Vec::new())),
         Kind::Evaluate { .. } => Some(DebugAnswer::Evaluated(DebugEvaluation {
             value: None,
-            error: Some("The debugger has gone.".to_owned()),
+            error: Some("The debugger exited.".to_owned()),
         })),
         Kind::EvaluateConsole => Some(DebugAnswer::Console(String::new())),
         Kind::SelectThread { .. } => Some(DebugAnswer::ThreadSelected(None)),

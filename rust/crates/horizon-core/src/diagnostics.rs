@@ -119,7 +119,7 @@ impl SlowRender {
         logging::write(
             LogLevel::Info,
             "horizon::slow",
-            format_args!("[Slow] {what} took {ms:.1} ms to {doing}."),
+            format_args!("[Slow] {what}: {ms:.1} ms to {doing}"),
         );
     }
 
@@ -251,7 +251,7 @@ impl StartupTrace {
         logging::write(
             LogLevel::Info,
             "horizon::startup",
-            format_args!("[Startup] {step} at {at_ms:.0} ms."),
+            format_args!("[Startup] {step} after {at_ms:.0} ms"),
         );
     }
 }
@@ -797,7 +797,7 @@ impl FrameProfiler {
         if report.interval_ms > 0.0 {
             let _ = write!(
                 line,
-                " It came {:.1} ms after the last one, where {usual:.1} is usual, and waited for {:.1}.",
+                " Interval since the previous frame: {:.1} ms (usual: {usual:.1}), wait time: {:.1}.",
                 report.interval_ms, report.wait_ms
             );
         }
@@ -949,7 +949,7 @@ impl AllocationLog {
             })
             .collect();
         threads.sort_by_key(|(_, total, _)| std::cmp::Reverse(*total));
-        let mut text = String::from("Allocating (recorded, to the byte):");
+        let mut text = String::from("Allocations (recorded, exact):");
         for (thread, total, mut owners) in threads {
             owners.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
             let _ = write!(

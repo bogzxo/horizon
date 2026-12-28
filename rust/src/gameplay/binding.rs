@@ -78,7 +78,7 @@ pub fn register_script_types<'a>(
             world.component::<ScriptBinding>(id).is_some_and(|binding| binding.type_name == type_name)
         };
         let set = |world: &mut World, id, props: &[(String, Value)]| {
-            world.component_mut::<ScriptBinding>(id).ok_or("the script is gone")?.give(props);
+            world.component_mut::<ScriptBinding>(id).ok_or("the script no longer exists")?.give(props);
             Ok(())
         };
         registry.component_with_update(name, fields, add, RawUpdate { is: Box::new(is), set: Box::new(set) });

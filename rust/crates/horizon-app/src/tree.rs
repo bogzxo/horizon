@@ -222,7 +222,7 @@ fn plain(value: &Shown) -> Value {
 
 fn what(ty: &str) -> &str {
     match ty {
-        "text" => "a text",
+        "text" => "text",
         "number" => "a number",
         "bool" => "true or false",
         ty => ty,
@@ -234,7 +234,7 @@ fn kind(value: &Shown) -> &'static str {
         Shown::Null => "null",
         Shown::Bool(_) => "true or false",
         Shown::Int(_) | Shown::F32(_) | Shown::F64(_) => "a number",
-        Shown::Text(_) => "a text",
+        Shown::Text(_) => "text",
         Shown::Word(_) => "an enum value",
         Shown::Vector(_) => "a vector",
         Shown::List(_) => "a list",
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn a_value_of_another_type_is_told_with_its_line() {
         let made = part(field("progress_bar", &[("progress", Shown::Text("half".into()))]), &mut []);
-        assert_eq!(made.unwrap_err(), "Line 3: 'progress' expects a number, got a text");
+        assert_eq!(made.unwrap_err(), "Line 3: 'progress' expects a number, got text");
         let made = part(field("label", &[("text", Shown::Null), ("color", Shown::Text("#ff000080".into()))]), &mut []).unwrap();
         assert_eq!(made.property("text"), None);
         assert_eq!(made.property("color"), Some(&color(0xff00_0080)));

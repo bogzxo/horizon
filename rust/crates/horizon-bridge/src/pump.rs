@@ -120,7 +120,7 @@ pub fn spawn_pump(connection: BridgeConnection) -> io::Result<(MemoryLink, PumpH
     let parts = connection.into_parts().map_err(|_| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            "the bridge connection cannot be split into a reader and a writer",
+            "can't split the bridge connection into reader and writer",
         )
     })?;
     let (mut reader, mut writer) = (parts.reader, parts.writer);

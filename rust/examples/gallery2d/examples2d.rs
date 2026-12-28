@@ -776,7 +776,7 @@ impl GalleryScene for Shapes {
             &font,
             design.at(Vec2::new(-776.0, 426.0)),
             k,
-            "Shapes",
+            "Editing",
             "Every shape on screen is one canvas of flat shapes.\nThe star is a Mesh2D, uploaded once and\nspun by its transform.",
             None,
         );

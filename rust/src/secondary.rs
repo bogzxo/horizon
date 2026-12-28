@@ -68,13 +68,13 @@ pub enum SecondaryError {
     Surface(#[from] wgpu::CreateSurfaceError),
     #[error(transparent)]
     Window(#[from] winit::error::OsError),
-    #[error("display does not support presentation on this adapter")]
+    #[error("the display doesn't support presentation with this GPU")]
     UnsupportedDisplay,
-    #[error("WebGPU surface validation failure")]
+    #[error("WebGPU surface validation failed")]
     Validation,
-    #[error("secondary desktop windows are unsupported on this platform")]
+    #[error("secondary windows aren't supported on this platform")]
     UnsupportedPlatform,
-    #[error("secondary window limit reached ({0})")]
+    #[error("the limit of {0} secondary windows is reached")]
     LimitReached(usize),
     #[error("secondary window host has no attached GraphicsDevice")]
     MissingGraphics,
@@ -728,7 +728,7 @@ impl SecondaryWindowQueue {
                     reply,
                     SecondaryWindowEvent::OpenFailed {
                         tag,
-                        error: "host shut down before opening window".into(),
+                        error: "the host exited before the window opened".into(),
                         ui: Some(ui),
                     },
                 );

@@ -122,7 +122,7 @@ fn dismissed() -> Action {
 fn rows() -> Vec<PaletteRow> {
     vec![
         PaletteRow::head("Commands"),
-        PaletteRow::new("stop", "Stop Debugging").saying("nothing runs").off(true),
+        PaletteRow::new("stop", "Stop Debugging").saying("no agent running").off(true),
         PaletteRow::new("run", "Run").with_keys("Ctrl+F5"),
         PaletteRow::new("tests", "Run Tests in This File")
             .saying("Test")
@@ -187,7 +187,7 @@ fn it_looks_through_rows_of_its_own() {
     let names = |palette: &CommandPalette| -> Vec<_> { palette.rows().iter().map(|row| row.name.clone()).collect() };
     assert_eq!(names(&palette), ["Save", "Save As", "Find"]);
     palette.set_recent_items([rows[2].to_owned()]);
-    assert_eq!(names(&palette), ["Last used", "Find", "Everything else", "Save", "Save As"]);
+    assert_eq!(names(&palette), ["Recently used", "Find", "Other", "Save", "Save As"]);
     assert_eq!(palette.chosen().map(|row| &*row.name), Some("Find"));
 
     palette.set_query("file sa");

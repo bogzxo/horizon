@@ -147,7 +147,7 @@ impl GameplayHost {
                 self.ring()
                     .get(tick)
                     .map(|entry| entry.given.clone())
-                    .ok_or_else(|| history(format!("tick {tick} was not recorded")))
+                    .ok_or_else(|| history(format!("tick {tick} wasn't recorded")))
             })
             .collect()
     }
@@ -342,7 +342,7 @@ impl GameplayHost {
         }
         let from = tick.saturating_sub(1);
         let given = self.ring().get(tick).map(|entry| entry.given.clone());
-        let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} was not recorded")))? };
+        let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} wasn't recorded")))? };
         let lines = self.aside(world, |host, world| {
             host.play_ticks(world, from, from, &mut |_, _, _| ())?;
             host.enable_counters();

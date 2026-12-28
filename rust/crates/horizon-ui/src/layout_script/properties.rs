@@ -19,7 +19,7 @@ fn index(i: Option<usize>) -> Value {
 }
 fn texts(v: &Value, k: &str) -> Result<Vec<String>, String> {
     v.as_array()
-        .ok_or_else(|| format!("{k} needs an array"))?
+        .ok_or_else(|| format!("{k} expects an array"))?
         .iter()
         .map(|x| to_text(x, k))
         .collect()
@@ -34,7 +34,7 @@ fn choose(items: &[String], k: &str, v: &Value) -> Result<usize, String> {
             .map(|i| i as usize)
     };
     ix.filter(|i| *i < items.len())
-        .ok_or_else(|| format!("Invalid choice for {k}"))
+        .ok_or_else(|| format!("invalid option for {k}"))
 }
 
 pub(super) fn set_bar(b: &mut ProgressBar, k: &str, v: &Value) -> Result<bool, String> {
@@ -59,7 +59,7 @@ pub(super) fn set_bar(b: &mut ProgressBar, k: &str, v: &Value) -> Result<bool, S
 }
 pub(super) fn set_number(n: &mut NumericBox, k: &str, v: &Value) -> Result<bool, String> {
     match k {
-        "value" => n.set_value(v.as_f64().ok_or("Expected number")?),
+        "value" => n.set_value(v.as_f64().ok_or("expected a number")?),
         "step" => n.step = f64::from(to_f32(v, k)?.max(0.0)),
         "drag_step" => n.drag_step = f64::from(to_f32(v, k)?),
         "allow_decimals" => n.set_allow_decimals(to_bool(v, k)?),
@@ -74,7 +74,7 @@ pub(super) fn set_number(n: &mut NumericBox, k: &str, v: &Value) -> Result<bool,
             } else if k == "max" && limit >= n.min {
                 n.max = limit;
             } else {
-                return Err("Invalid numeric limits".into());
+                return Err("invalid number limits".into());
             }
             n.set_value(n.value);
         }
@@ -114,7 +114,7 @@ impl LayoutHost<'_, '_, '_> {
             (0.0, 0.0)
         };
         let ui = &mut *self.ui;
-        let bad = || format!("Cannot set widget property '{k}'");
+        let bad = || format!("Can't set widget property '{k}'");
         match k {
             "pos" | "size" | "max_size" | "min_size" | "padding" | "fill" | "anchor" | "pivot" => {
                 let style = ui.style_mut(id).ok_or_else(bad)?;
@@ -269,7 +269,7 @@ impl LayoutHost<'_, '_, '_> {
 
     pub(super) fn get_control_property(&self, id: WidgetId, k: &str) -> Result<Value, String> {
         let ui = &*self.ui;
-        let bad = || format!("Cannot read widget property '{k}'");
+        let bad = || format!("Can't read widget property '{k}'");
         let style = ui.style(id).ok_or_else(bad)?;
         let number = |v: f32| Value::Number(f64::from(v));
         Ok(match k {

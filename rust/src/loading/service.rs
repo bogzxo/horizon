@@ -614,7 +614,7 @@ impl LoadingService {
                     return Err(LoadError::work("a background stage was started twice"));
                 };
                 let Some(payload) = job.payload.take() else {
-                    return Err(LoadError::work("a background stage was given nothing"));
+                    return Err(LoadError::work("a background stage received no input"));
                 };
                 let slot: Arc<Mutex<Option<Payload>>> = Arc::new(Mutex::new(None));
                 let out = slot.clone();
@@ -659,7 +659,7 @@ impl LoadingService {
             Run::Content(preload) => {
                 let Some(assets) = self.assets_in(resources) else {
                     return Poll::Failed(LoadError::work(
-                        "waiting for files needs an Assets2D, in the service or in the resources",
+                        "waiting for files requires Assets2D in the service or the resources",
                     ));
                 };
                 let progress = preload.poll(&assets);
@@ -694,13 +694,13 @@ impl LoadingService {
                 match item.state() {
                     WorkState::Succeeded => match lock(slot).take() {
                         Some(made) => Poll::Ready(Some(made)),
-                        None => Poll::Failed(LoadError::work("a background stage made nothing")),
+                        None => Poll::Failed(LoadError::work("a background stage returned nothing")),
                     },
                     WorkState::Cancelled => {
                         Poll::Failed(handle.stop_reason().unwrap_or(LoadError::Cancelled))
                     }
                     WorkState::Failed => Poll::Failed(LoadError::Work(
-                        item.error().unwrap_or_else(|| "it failed".to_owned()),
+                        item.error().unwrap_or_else(|| "failed".to_owned()),
                     )),
                     WorkState::Waiting | WorkState::Running => Poll::Pending {
                         fraction: item.progress(),
@@ -719,7 +719,7 @@ impl LoadingService {
                         Ok(result) => result,
                         Err(panic) => {
                             return Poll::Failed(LoadError::work(format!(
-                                "a step panicked: {}",
+                                "a load step panicked: {}",
                                 panic_message(panic)
                             )));
                         }
@@ -752,7 +752,7 @@ impl LoadingService {
         let handle = job.handle.clone();
         handle.set_state(LoadState::Building);
         let Some(build) = job.build.take() else {
-            return Err(LoadError::build("the load was built twice"));
+            return Err(LoadError::build("the scene was built twice"));
         };
         let payload = job.payload.take();
         let built = {
@@ -768,7 +768,7 @@ impl LoadingService {
             Ok(result) => result?,
             Err(panic) => {
                 return Err(LoadError::Build(format!(
-                    "the build panicked: {}",
+                    "the scene build panicked: {}",
                     panic_message(panic)
                 )));
             }

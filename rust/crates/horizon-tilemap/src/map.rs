@@ -625,7 +625,7 @@ impl TileMap {
         let orientation = root.attribute("orientation").unwrap_or("orthogonal");
         if orientation != "orthogonal" {
             return Err(TileMapError::Unsupported(format!(
-                "orientation '{orientation}' is not supported"
+                "orientation '{orientation}' isn't supported"
             )));
         }
         let tile_width = attr_f32(root, "tilewidth", 0.0);

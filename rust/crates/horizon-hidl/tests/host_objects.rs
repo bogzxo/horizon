@@ -81,11 +81,7 @@ fn a_property_without_a_setter_can_be_read_but_not_changed() {
         Value::Number(13.0)
     );
     let error = runtime.run("clock.ticks = 3", host).unwrap_err();
-    assert!(
-        error.message.contains("can be read but not changed"),
-        "{}",
-        error.message
-    );
+    assert!(error.message.contains("is read-only"), "{}", error.message);
 }
 
 #[test]

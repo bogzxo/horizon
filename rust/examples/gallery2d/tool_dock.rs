@@ -238,7 +238,7 @@ impl ViewModel for Dock {
             }
             Page::Sheet => parts.own("sheet", None, SpriteSheetView::new, |view| view.show(self.sheet.as_ref(), self.clip, false)),
             Page::Log => {
-                parts.own("log", None, || LogView::new("Nothing was said yet").with_signs().that_clears(), |log| log.show(&self.log));
+                parts.own("log", None, || LogView::new("No output yet").with_signs().that_clears(), |log| log.show(&self.log));
             }
             Page::Frame => {
                 let limit = Limit { at: 1000.0 / 60.0, says: "16.7 ms, 60 FPS".into() };

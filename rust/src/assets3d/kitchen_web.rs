@@ -107,7 +107,7 @@ impl Light {
                 }
             }
         }
-        log_warning!("The finished light in {} is damaged.", file.display());
+        log_warning!("The baked light in {} is damaged.", file.display());
         KeptLight::Missing
     }
 }
@@ -174,10 +174,10 @@ impl Kitchen {
     ) -> Answer<CookedMesh> {
         let what = match source {
             MeshSource::File(path) => path.as_str().to_owned(),
-            MeshSource::Block(spec) => format!("a block of {:?} metres", spec.size.to_array()),
-            MeshSource::Cut(_) => "a block with this cut".into(),
+            MeshSource::Block(spec) => format!("block of {:?} m", spec.size.to_array()),
+            MeshSource::Cut(_) => "block with this cut".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
-            MeshSource::Terrain(_) => "a piece of this terrain".into(),
+            MeshSource::Terrain(_) => "terrain section".into(),
         };
         let Some(packed) = self.packed.mesh(source, options.plant).cloned() else {
             return Box::pin(async { Err(CookFailure::NotPacked { what }) });
@@ -274,7 +274,7 @@ async fn ask(file: &Path, from: u64, size: usize, anew: bool) -> Result<Part, St
     let part = fetch_part(&file.to_string_lossy(), from, size, anew).await?;
     let expected = part.whole.saturating_sub(from).min(size as u64);
     if part.bytes.len() as u64 != expected {
-        return Err(format!("only {} of {expected} bytes came", part.bytes.len()));
+        return Err(format!("received only {} of {expected} bytes", part.bytes.len()));
     }
     Ok(part)
 }

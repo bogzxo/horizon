@@ -413,14 +413,14 @@ impl FormPanel {
                 Some(value) => {
                     self.errors.insert(
                         field.key.clone(),
-                        format!("'{value}' is not one of the choices"),
+                        format!("'{value}' isn't a valid option"),
                     );
                 }
                 None => {
                     if self
                         .errors
                         .get(&field.key)
-                        .is_some_and(|e| e.ends_with("is not one of the choices"))
+                        .is_some_and(|e| e.ends_with("isn't a valid option"))
                     {
                         self.errors.remove(&field.key);
                     }
@@ -505,13 +505,13 @@ impl FormPanel {
             if let Some(min) = field.min
                 && *n < min
             {
-                self.errors.insert(field.key.clone(), format!("Min {min}"));
+                self.errors.insert(field.key.clone(), format!("Minimum: {min}"));
                 continue;
             }
             if let Some(max) = field.max
                 && *n > max
             {
-                self.errors.insert(field.key.clone(), format!("Max {max}"));
+                self.errors.insert(field.key.clone(), format!("Maximum: {max}"));
                 continue;
             }
             self.errors.remove(&field.key);

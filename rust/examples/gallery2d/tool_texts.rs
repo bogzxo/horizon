@@ -52,7 +52,7 @@ impl CompareModel for Versions {
 
     fn buttons(&self, is_editable: bool) -> Vec<(PutBack, ChangeButton)> {
         let button = ChangeButton {
-            label: "Put Back",
+            label: "Restore",
             tip: "What was there before comes back",
         };
         if is_editable {
@@ -114,7 +114,7 @@ impl ToolTexts {
         let mut compare =
             CompareView::of(Versions, "Yard.hor", COMMON, mine.as_str()).with_sides([
                 CompareSide::new("HEAD", "a day ago"),
-                CompareSide::new("Now", "as it is on disk"),
+                CompareSide::new("Current", "as it is on disk"),
             ]);
         compare.set_editable(true);
         if compare.shows_values() {
@@ -124,7 +124,7 @@ impl ToolTexts {
         let sides = [
             CompareSide::new("main", "your branch"),
             CompareSide::new("lamps", "what comes in"),
-            CompareSide::new("Before", "what both began with"),
+            CompareSide::new("Before", "common ancestor"),
         ];
         merge.open("Yard.hor", MergeTexts::of(COMMON, &mine, &theirs), sides);
 
