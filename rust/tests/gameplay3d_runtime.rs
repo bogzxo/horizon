@@ -1276,7 +1276,7 @@ fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
 #[test]
 fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     let script = include_str!("../examples/storm/scripts/Storm.hor").replace("namespace Storm;", "");
-    let of_a_second = "calm: 1, gusts: 1, first_drops: 1, full_rain: 1, easing_off: 1, sun: 1, share: 0.5";
+    let of_a_second = "calm: 1s, gusts: 1s, first_drops: 1s, full_rain: 1s, easing_off: 1s, sun: 1s, share: 0.5";
     let scene = |weather: &str, storm: &str| format!("entity Sky {{ Environment3D environment {{ {weather} }}, Storm probe {{ {storm} }} }}");
     let told = |game: &Game| {
         let now = game.world.resources.get::<WeatherNow>().unwrap();
@@ -1330,7 +1330,7 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
     assert_eq!(game.host.take_output(), "");
 
     // One that begins in the rain has it from its first tick on, on ground that is wet already.
-    let mut game = Game::new(&script, &scene("weather: { rain: 1 }", &format!("begins: full_rain, easing_off: 0, {}", "full_rain: 1, sun: 1, share: 0.5")));
+    let mut game = Game::new(&script, &scene("weather: { rain: 1 }", &format!("begins: full_rain, easing_off: 0s, {}", "full_rain: 1s, sun: 1s, share: 0.5")));
     (0..2).for_each(|_| game.step());
     let there = game.world.resources.get::<WeatherNow>().unwrap().outside();
     assert_eq!((there.rain, there.wetness, there.puddles), (1.0, 1.0, 1.0));

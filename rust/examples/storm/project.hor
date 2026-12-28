@@ -1,4 +1,4 @@
-// The storm of the films, on a bare piece of ground.
+// A storm over a plain piece of ground.
 project {
     name: "storm",
     namespace: Storm,
