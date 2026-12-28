@@ -156,7 +156,8 @@ mod tests {
     #[allow(unsafe_code)]
     fn ask(class: &AnyClass, app: &NSObject) -> (usize, &'static str) {
         use objc2::{msg_send, rc::Retained};
-        let name = "/a folder/größe 1.rs";
+        // The system takes a letter with its dots apart, whatever way the name came in.
+        let name = "/a folder/gro\u{308}ße 1.rs";
         let urls = NSArray::from_retained_slice(&[NSURL::fileURLWithPath(&NSString::from_str(name))]);
         // SAFETY: Both selectors were added with these arguments and results.
         unsafe {

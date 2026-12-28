@@ -547,7 +547,8 @@ fn the_program_hears_when_somebody_saves() {
     let mut shown = Window::new(view());
     shown.view().accept_open(MergeChoice::Mine);
     let held = Modifiers {
-        control: true,
+        control: !crate::display::PRIMARY_IS_COMMAND,
+        super_key: crate::display::PRIMARY_IS_COMMAND,
         ..Modifiers::default()
     };
     shown.input.push(InputEvent::Modifiers(held));

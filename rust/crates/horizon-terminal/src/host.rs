@@ -931,8 +931,13 @@ mod tests {
 
     /// Waits until the program has written that.
     fn says(process: &PtyTerminalProcess, wanted: &str) {
+        says_all(process, &[wanted]);
+    }
+
+    /// Waits until the program has written all of it. It can come at once, and what was taken doesn't come again.
+    fn says_all(process: &PtyTerminalProcess, wanted: &[&str]) {
         let (mut said, end) = (Vec::new(), Instant::now() + Duration::from_secs(40));
-        while !String::from_utf8_lossy(&said).contains(wanted) {
+        while !wanted.iter().all(|wanted| String::from_utf8_lossy(&said).contains(wanted)) {
             assert!(Instant::now() < end, "{}", String::from_utf8_lossy(&said));
             said.extend(process.bridge().drain_output().concat());
             thread::sleep(Duration::from_millis(5));
@@ -970,8 +975,7 @@ mod tests {
         process.poll().expect("it is kept");
         assert_eq!(process.bridge().output_pending(), 0);
         go.send(()).expect("the thread waits");
-        says(&process, "173");
-        says(&process, "typed");
+        says_all(&process, &["173", "typed"]);
     }
 
     #[test]

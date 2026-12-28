@@ -143,7 +143,8 @@ const NOTHING: [BoardEvent; 0] = [];
 
 const SHIFT: Modifiers = Modifiers { shift: true, control: false, alt: false, super_key: false };
 const ALT: Modifiers = Modifiers { alt: true, shift: false, control: false, super_key: false };
-const CONTROL: Modifiers = Modifiers { control: true, shift: false, alt: false, super_key: false };
+/// Command on macOS.
+const CONTROL: Modifiers = Modifiers { control: !crate::display::PRIMARY_IS_COMMAND, shift: false, alt: false, super_key: crate::display::PRIMARY_IS_COMMAND };
 const NONE: Modifiers = Modifiers { control: false, shift: false, alt: false, super_key: false };
 
 #[test]
