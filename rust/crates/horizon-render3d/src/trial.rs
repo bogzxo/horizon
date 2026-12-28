@@ -295,14 +295,14 @@ pub static SUN_PAGES: Switch = Switch::new(
     "sun_pages",
     "Steady shadow page limit in streamed views up to quality. 0 keeps the preset budget",
     [0.0, 256.0, 1.0],
-    24.0,
+    0.0,
     "",
 );
 pub static SUN_WORK: Switch = Switch::new(
     "sun_work",
     "Cluster and page pairs per streamed frame up to quality. 0 keeps the preset work estimate",
     [0.0, 12000.0, 100.0],
-    1200.0,
+    0.0,
     "",
 );
 pub static WHOLE_SHADOWS: Switch = Switch::new(

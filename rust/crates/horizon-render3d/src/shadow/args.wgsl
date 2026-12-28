@@ -5,34 +5,6 @@
 
 fn rows(groups: u32) -> vec4<u32> { return vec4<u32>(min(groups, ROW), (groups + ROW - 1u) / ROW, 1u, 0u); }
 
-// The previous contents of a slot predict its cost poorly after a window moves.
-// Before expanding or drawing anything, withdraw the entire batch if it grew too
-// large. A missing entry falls back to the parent. Never publish half a shadow.
-fn within_budget(work: u32) -> bool {
-    if shadows.fixed_budget == 0u || shadows.work_limit > MOST_SHADOW_WORK { return true; }
-    let count = min(atomicLoad(&state[S_DRAWN]), MOST_SLOTS);
-    if count == 0u { return true; }
-    let fits = work <= shadows.work_limit;
-    for (var i = 0u; i < count; i++) {
-        let index = orders[O_DRAWN + i] & 4095u;
-        if fits {
-            if size_of.x == 3u { atomicStore(&state[S_RETRY + index], 0u); }
-        } else {
-            let page = slots[index].page - 1u;
-            pages[page] = 0u;
-            slots[index].state = SLOT_STALE | SLOT_FRESH;
-            slots[index].priority &= NOT_UNDER;
-            let retry = atomicLoad(&state[S_RETRY + index]);
-            atomicStore(&state[S_RETRY + index], select(1u, min(retry + 1u, 6u), count == 1u));
-        }
-    }
-    if !fits {
-        atomicStore(&state[S_DRAWN], 0u);
-        atomicStore(&state[S_CALM], 0u);
-    }
-    return fits;
-}
-
 @compute @workgroup_size(1)
 fn cs_sizes() {
     switch size_of.x {
@@ -55,18 +27,9 @@ fn cs_sizes() {
             atomicStore(&state[S_CALM], select(0u, atomicLoad(&state[S_CALM]) + 1u, calm));
             args[A_GROUPS] = rows((busy * shadows.group_count + 63u) / 64u);
         }
-        case 2u: {
-            let listed = atomicLoad(&counters[C_CLUSTERS + 1u]);
-            let accepted = within_budget((listed + 31u) / 32u);
-            args[A_CLUSTERS] = rows(select(0u, (min(listed, CLUSTER_CAP) + 63u) / 64u, accepted));
-        }
+        case 2u: { args[A_CLUSTERS] = rows((min(atomicLoad(&counters[C_CLUSTERS + 1u]), CLUSTER_CAP) + 63u) / 64u); }
         case 3u: {
-            let visible = atomicLoad(&counters[C_VISIBLE]);
-            let bricks = atomicLoad(&counters[C_CUBES]) / 6u;
-            // Charge both traversal and the geometry that survives. One unit
-            // covers 32 tests, one cluster draw or a group of 16 bricks.
-            let work = (atomicLoad(&counters[C_CLUSTERS + 1u]) + 31u) / 32u + visible + (bricks + 15u) / 16u;
-            let seen = select(0u, min(visible, VISIBLE_CAP), within_budget(work));
+            let seen = min(atomicLoad(&counters[C_VISIBLE]), VISIBLE_CAP);
             atomicStore(&state[S_SEEN], seen);
             args[A_EXPAND] = rows((seen + 63u) / 64u);
         }

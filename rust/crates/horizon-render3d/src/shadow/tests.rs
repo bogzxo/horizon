@@ -426,6 +426,64 @@ fn ten_thousand_movers_leave_far_pages_alone() {
     });
 }
 
+/// Losing the depth anchor clears all levels at once. Even with no spare
+/// draws a new receiver needs a shadow, including on the frame of the reset.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ride_with_no_spare_draws_keeps_the_shadow_across_a_new_anchor() {
+    each("a_ride_with_no_spare_draws_keeps_the_shadow_across_a_new_anchor", |name, gpu| {
+        let mut world = yard([384, 216], POOL);
+        world.environment.sun_direction = Vec3::new(0.64, -0.615, 0.46).normalize().into();
+        // Carry the yard to the boundary of the plane selected at x = 272.
+        for instance in &mut world.instances {
+            instance.world[0][3] += 128.0;
+        }
+        let view = &mut world.views[0];
+        view.settings.foliage = 1.0;
+        view.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        view.settings.shadow_page_limit = 0;
+        view.settings.shadow_work_limit = 0;
+        view.cut = false;
+        let rays = Rays::new(&world);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        let mut reference = Vec::new();
+        // Both rides use the same turns of the pixel mask.
+        for limited in [false, true] {
+            rig.start_again();
+            rig.shadow.no_spare_draws = limited;
+            for (step, x) in [272.0, 134.0, 131.0, 129.0, 128.0, 127.0, 126.0, 124.0].into_iter().enumerate() {
+                let view = &mut rig.world.views[0];
+                view.previous = view.camera;
+                view.camera.position.x = x;
+                if step == 0 { view.previous = view.camera; }
+                rig.draw();
+                let ([width, _], pixels) = rig.picture();
+                if !limited {
+                    reference.push(pixels);
+                    continue;
+                }
+                if x == 127.0 {
+                    assert!(rig.shadow.cameras[0].clip.is_anew() && rig.drawn() > 0, "{name}");
+                }
+                // Checks every waiting slot for a resident chain up to the root.
+                rig.hidden();
+                let mut dark = 0;
+                for (i, (old, new)) in reference[step].chunks_exact(4).zip(pixels.chunks_exact(4)).enumerate() {
+                    if old[0] < 110 { dark += 1; }
+                    if (0..3).all(|c| new[c] <= old[c].saturating_add(32)) { continue; }
+                    let pixel = [i as u32 % width, i as u32 / width];
+                    let (position, normal) = rays.seen(&rig.world, pixel).expect("a receiver changed");
+                    let receiver = Receiver { position, normal, light: NONE };
+                    let toward = -Vec3::from(rig.world.environment.sun_direction) * 1000.0;
+                    let edge = rays.light_at(&receiver, toward, 2.0 * sun_texel(&rig.world, position)).is_none();
+                    assert!(edge, "{name} at x={x}, pixel {pixel:?} brightened from {old:?} to {new:?}");
+                }
+                if x == 127.0 { assert!(dark > 500, "{name}: the ride missed the shade"); }
+            }
+        }
+    });
+}
+
 /// With a limit, pages take turns. One that waits shows what it had before, and at the end all are right.
 #[test]
 #[ignore = "needs a GPU"]

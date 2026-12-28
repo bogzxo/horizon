@@ -102,8 +102,7 @@ const VIRTUAL_PAGES: u32 = 92_160;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
 /// Per sun view, columns and rows for all casters and for static casters alone.
-// One retry exponent per sun view after the strip masks, aligned to vec4.
-const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32 + 12;
+const STRIP_WORDS: u32 = 4 * SUN_VIEWS as u32;
 const DRAW_WORDS: u32 = MASK_WORDS * 3 + STRIP_WORDS;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
 
@@ -156,7 +155,7 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 9216 + 4096;
+const STATE_WORDS: u64 = 9216;
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
 /// First spare word after C_CUBES. Cleared with the view, even on frames when the atlas rests.
@@ -487,6 +486,9 @@ struct Kit {
 }
 
 pub struct Shadow {
+    /// Exercise a frame with no discretionary draws. Zero in a scene means unlimited.
+    #[cfg(test)]
+    no_spare_draws: bool,
     kit: Option<Kit>,
     cameras: Vec<CameraState>,
     locals: LocalViews,
@@ -780,6 +782,8 @@ fn dispatch_rows(invocations: u32) -> [u32; 2] {
 impl Shadow {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
+            #[cfg(test)]
+            no_spare_draws: false,
             kit: None,
             cameras: vec![],
             locals: LocalViews::new(),
@@ -1286,8 +1290,16 @@ impl Shadow {
         let unlimited = whole && !(shifted && streamed && caps != [0; 2]);
         let (limits, fixed) = page_limits(preset, caps, streamed, unlimited);
         [shadows.page_limit, shadows.work_limit] = limits;
-        shadows.fixed_budget = u32::from(fixed);
+        // In a streamed view even the preset budget needs a resident fallback.
+        shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }
+        #[cfg(test)]
+        if self.no_spare_draws && streamed && had_plane {
+            shadows.fixed_budget = 1;
+            shadows.page_limit = 0;
+            shadows.work_limit = u32::MAX;
+            shadows.finish_in = 0;
+        }
         // One pixel in 16, and in four frames each of those that are two apart.
         let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
         (shadows.mark_step, shadows.mark_at) =
@@ -1398,6 +1410,7 @@ impl Shadow {
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
         let mask = u64::from(DRAW_WORDS) * 4;
         encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
+        encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         let requests = u64::from(C_REQUESTS) * 4;
         encoder.copy_buffer_to_buffer(&scene.counters, requests, &pool.counters, requests, 4);
         for args in &scene.node_args {
@@ -1430,7 +1443,6 @@ impl Shadow {
         run.size(4);
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
-        encoder.copy_buffer_to_buffer(&pool.state, S_DRAWN * 4, &scene.counters, u64::from(C_SHADOW_PAGES) * 4, 4);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
         ctx.part("shadow pages: clusters");
