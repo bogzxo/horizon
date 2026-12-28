@@ -59,6 +59,8 @@ pub struct ChatTitle {
     behind: Toolbar,
     at: Option<Spot>,
     held: Option<Spot>,
+    /// It has another content than when it was painted last.
+    is_new: bool,
     events: Vec<ChatTitleEvent>,
 }
 
@@ -77,6 +79,7 @@ impl ChatTitle {
             && (self.above.iter().zip(self.way.parts()))
                 .zip(above)
                 .all(|((id, name), above)| *id == above.0 && *name == above.1);
+        self.is_new |= !is_same || name != self.name || about != self.about || tone != self.tone;
         if !is_same {
             self.above = above.iter().map(|(id, _)| *id).collect();
             self.way.set(above.iter().map(|(_, name)| name.as_str()));
@@ -90,6 +93,7 @@ impl ChatTitle {
     pub fn set_tools(&mut self, before: Vec<Tool>, behind: Vec<Tool>) {
         self.before.set_tools(before);
         self.behind.set_tools(behind);
+        self.is_new = true;
     }
 
     /// What the person wanted since this was asked last.
@@ -286,6 +290,12 @@ impl Widget for ChatTitle {
                 let is_cut = places.name.contains(point) && wide > places.name.width;
                 is_cut.then(|| format!("{}\n{}", self.name, self.about).trim_end().to_owned())
             }
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, _dt: f32) {
+        if std::mem::take(&mut self.is_new) {
+            ctx.redraw();
         }
     }
 

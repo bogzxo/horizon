@@ -173,6 +173,8 @@ pub struct ChatList {
     held: Option<Spot>,
     /// The chat whose name is typed over.
     renames: Option<u64>,
+    /// It has another content than when it was painted last.
+    is_new: bool,
     events: Vec<ChatListEvent>,
 }
 
@@ -207,6 +209,7 @@ impl ChatList {
             at: Spot::List,
             held: None,
             renames: None,
+            is_new: true,
             events: Vec::new(),
         };
         list.lay_tools();
@@ -302,6 +305,10 @@ impl ChatList {
 
     /// Lights the lines of what is chosen, if they aren't.
     fn light(&mut self) {
+        // This is asked in every frame.
+        if self.many.is_empty() && self.lit == self.list.chosen().as_slice() {
+            return;
+        }
         let lit: Vec<usize> = if self.many.is_empty() {
             self.list.chosen().into_iter().collect()
         } else {
@@ -355,6 +362,7 @@ impl ChatList {
         if let (Some(line), Some(name)) = (line, name) {
             self.renames = Some(id);
             self.at = Spot::List;
+            self.is_new = true;
             self.list.edit(line, LinePart::Name, &name, &self.words.name);
         }
     }
@@ -371,6 +379,7 @@ impl ChatList {
     pub fn go_to_search(&mut self) {
         if self.search.is_none() {
             self.search = Some(TextBox::search(&self.words.search_in));
+            self.is_new = true;
         }
         self.at = Spot::Search;
     }
@@ -384,7 +393,7 @@ impl ChatList {
         if self.search.take().is_some_and(|field| !field.text().is_empty()) {
             self.events.push(ChatListEvent::Search(String::new()));
         }
-        self.at = Spot::List;
+        (self.at, self.is_new) = (Spot::List, true);
     }
 
     /// Whether somebody types in it, so that what is typed isn't for something else.
@@ -497,6 +506,7 @@ impl ChatList {
             self.mark_shown();
         }
         self.light();
+        self.is_new = true;
     }
 
     fn lay_row(
@@ -876,6 +886,9 @@ impl Widget for ChatList {
             self.renames = None;
         }
         self.light();
+        if std::mem::take(&mut self.is_new) {
+            ctx.redraw();
+        }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {

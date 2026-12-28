@@ -178,6 +178,25 @@ pub fn markdown_literal(text: &str) -> String {
     out
 }
 
+/// What a text in Markdown says without its marks, for somebody who copies it into something else. Code stays as it is, and the
+/// cells of a table stand apart with a tab.
+#[must_use]
+pub fn markdown_plain(text: &str) -> String {
+    let plain = |said: &str| parse_md_inline(said).into_iter().map(|span| span.text).collect::<String>();
+    let row = |cells: &[String]| cells.iter().map(|cell| plain(cell)).collect::<Vec<_>>().join("\t");
+    let block = |block: MarkdownBlock| match block {
+        MarkdownBlock::Heading { text, .. } | MarkdownBlock::Paragraph(text) | MarkdownBlock::Blockquote(text) => plain(&text),
+        MarkdownBlock::ListItem { ordered: true, index, text, .. } => format!("{index}. {}", plain(&text)),
+        MarkdownBlock::ListItem { text, .. } => format!("\u{2022} {}", plain(&text)),
+        MarkdownBlock::Table { headers, rows } => {
+            std::iter::once(&headers).chain(&rows).map(|cells| row(cells)).collect::<Vec<_>>().join("\n")
+        }
+        MarkdownBlock::CodeBlock { code, .. } => code,
+        MarkdownBlock::Rule => String::new(),
+    };
+    MarkdownDoc::parse(text).blocks.into_iter().map(block).collect::<Vec<_>>().join("\n")
+}
+
 /// Reports whether `text` contains Horizon rich-text tags (`[b]`, `[color:...]`, `[icon:...]`, etc.).
 pub fn has_tags(text: &str) -> bool {
     let mut pos = 0usize;
@@ -2607,15 +2626,15 @@ pub enum MarkdownBlock {
 
 /// Inline span emitted while rendering a markdown paragraph/heading/list/table cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct MdSpan {
-    text: String,
-    bold: bool,
-    italic: bool,
-    code: bool,
-    link: Option<String>,
+pub(crate) struct MdSpan {
+    pub(crate) text: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) code: bool,
+    pub(crate) link: Option<String>,
 }
 
-fn parse_md_inline(input: &str) -> Vec<MdSpan> {
+pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let mut bold = false;

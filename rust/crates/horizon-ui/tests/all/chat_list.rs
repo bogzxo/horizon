@@ -178,6 +178,30 @@ fn the_right_button_asks_for_the_menu_of_what_is_chosen() {
 }
 
 #[test]
+fn shift_takes_all_chats_up_to_another_line() {
+    let mut shown = Shown::new(rows(false), Some(1));
+    shown.list().go_to_list();
+    shown.after(0.1, InputEvent::key(Key::ShiftLeft, true));
+    // The line of what belongs to the first chat is passed over, it is no chat.
+    shown.key(Key::Down);
+    shown.key(Key::Down);
+    assert_eq!(shown.list().chosen(), [1, 2]);
+    shown.key(Key::Up);
+    shown.key(Key::Up);
+    assert_eq!(shown.list().chosen(), [1], "and gives them back");
+    shown.key(Key::Down);
+    shown.key(Key::Down);
+    shown.after(0.1, InputEvent::key(Key::ShiftLeft, false));
+    let at = shown.middle("The lamp");
+    let menu = shown.press(MouseButton::Right, at);
+    assert!(matches!(&menu[..], [ChatListEvent::Menu(chosen, _)] if *chosen == [1, 2]), "{menu:?}");
+    // Without Shift it is one again, past the line that is no chat.
+    shown.key(Key::Up);
+    shown.key(Key::Up);
+    assert_eq!(shown.list().chosen(), [1]);
+}
+
+#[test]
 fn a_chat_gets_another_name_where_it_stands() {
     let mut shown = Shown::new(rows(true), Some(12));
     shown.key(Key::F2);
