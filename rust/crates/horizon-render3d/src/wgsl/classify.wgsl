@@ -11,6 +11,7 @@ const TILE_ROW = 64u;
 /// go to a list and a shorter shader of their own, see trial.rs.
 const TRIAL_PLAIN_TILES = 0u;
 const PLAIN_TILES = 8u;
+const TRIAL_PLANT_TILES = 1u;
 /// In `tile_classes`, a standard pixel that has one of these.
 const NOT_PLAIN = 0x10000u;
 var<workgroup> tile_classes: atomic<u32>;
@@ -38,10 +39,19 @@ fn add_classes(pixel: vec2<u32>, visible: vec2<u32>) {
         bits |= select(NOT_PLAIN, 0u, plain);
     }
     if has_bricks(item.cluster) {
-        // Which of them the pixel shows is found out where it is shaded.
-        let look = brick_look(item.cluster, data, own.vertices.x);
-        for (var i = 0u; i < 4u; i++) {
-            bits |= 1u << (materials[instance_materials[base + slot_in(look, i, own.material_slot)]].shader_class & 15u);
+        // Large slots cannot vary within one brick. For packed slots
+        // avoid fetching the same material through all four corners.
+        if TRIAL_PLANT_TILES == 0u || own.material_slot < 16u {
+            let look = brick_look(item.cluster, data, own.vertices.x);
+            var seen = 1u << (own.material_slot & 15u);
+            for (var i = 0u; i < 4u; i++) {
+                let slot = slot_in(look, i, own.material_slot);
+                let flag = 1u << (slot & 15u);
+                if TRIAL_PLANT_TILES == 0u || (seen & flag) == 0u {
+                    bits |= 1u << (materials[instance_materials[base + slot]].shader_class & 15u);
+                    seen |= flag;
+                }
+            }
         }
     }
     atomicOr(&tile_classes, bits);
@@ -49,6 +59,11 @@ fn add_classes(pixel: vec2<u32>, visible: vec2<u32>) {
 /// Puts the tile on the lists of its classes, one invocation for each, once all its pixels have been looked at.
 fn list_tile(tile: vec2<u32>, local: u32) {
     var classes = atomicLoad(&tile_classes);
+    // Both use the same surface and weather functions. Keep the
+    // per-pixel class in the G-buffer, just share the tile dispatch.
+    if TRIAL_PLANT_TILES != 0u && (classes & (1u << 5u)) != 0u {
+        classes = (classes & ~(1u << 5u)) | 1u | NOT_PLAIN;
+    }
     if TRIAL_PLAIN_TILES != 0u && (classes & (NOT_PLAIN | 1u)) == 1u { classes ^= 1u | (1u << PLAIN_TILES); }
     if local < CLASSES && ((classes >> local) & 1u) != 0u {
         let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
