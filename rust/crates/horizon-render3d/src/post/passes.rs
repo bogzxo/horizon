@@ -373,6 +373,6 @@ pub(super) struct Counted {
     /// Base 2 logarithms of candela a square metre.
     pub mean: f32,
     pub measured: f32,
-    pub known: u32,
+    pub ground_gain: f32,
     pub bins: [u32; 64],
 }
