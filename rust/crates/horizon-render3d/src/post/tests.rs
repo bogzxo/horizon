@@ -456,6 +456,65 @@ fn streamed_daylight_keeps_adaptation_across_a_camera_cut() {
     });
 }
 
+/// Read the final display values, including exposure, the daylight curve
+/// and white balance. The two meshes are the entire scene.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn streamed_daylight_gray_surfaces() {
+    Rig::each(module_path!(), "streamed_daylight_gray_surfaces", |rig| {
+        let day = Settings3D::STREAMED_DAY;
+        let camera = looking(Vec3::new(0.0, 2.0, 6.0), Vec3::new(0.0, 2.0, 0.0));
+        let mut view = gi_view([480, 270], camera, GiMode::Sky);
+        view.settings.landscape_light = crate::LandscapeLight::Quality;
+        view.settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        view.seconds = Some(1.0 / 60.0);
+        let mut stage = Stage::new(&rig, view);
+        let card = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let sphere = stage.cook(&primitives::sphere(0.9, 64));
+        let gray = GpuMaterial { base_color: [0.18, 0.18, 0.18, 1.0], roughness: 1.0, ..Default::default() };
+        let tilt = Quat::from_rotation_x(-38.0f32.to_radians());
+        stage.place(card, Vec3::new(1.1, 2.0, 0.0), tilt, Vec3::new(1.8, 1.8, 0.02), gray);
+        stage.place(sphere, Vec3::new(-1.1, 2.0, 0.0), Quat::IDENTITY, Vec3::ONE, gray);
+        stage.world.clouds.cover = day.clouds;
+        for elevation in [10.0, 38.0, 60.0] {
+            let direction = sun_from(elevation, 0.0);
+            stage.world.environment = GpuEnvironment {
+                sun_color: day.sun.map(|c| c * day.lux),
+                sun_direction: direction,
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sky_intensity: day.sky,
+                gi_mode: GiMode::Sky as u32,
+                gi_intensity: day.indirect,
+                flags: SKY_ATMOSPHERE,
+                tone_map: TONE_ACES,
+                ..Default::default()
+            };
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            let display = layer(&rig, &stage);
+            for (name, right, axis) in [("card", true, tilt * Vec3::Z), ("sphere", false, -Vec3::from(direction))] {
+                let mut sum = Vec3::ZERO;
+                let mut count = 0;
+                for (pixel, &rgb) in display.iter().enumerate() {
+                    if shot.depth[pixel] <= 0.0 || (pixel % 480 >= 240) != right { continue; }
+                    if from_octahedral(shot.normal[pixel]).normalize().dot(axis) < 0.96 { continue; }
+                    sum += rgb;
+                    count += 1;
+                }
+                assert!(count > 50, "{name} at {elevation} degrees has {count} samples");
+                let rgb = sum * (255.0 / count as f32);
+                let (red, blue) = (rgb.x / rgb.y, rgb.z / rgb.y);
+                println!("quality {name} at {elevation} degrees, RGB {rgb:.1}, R/G {red:.3}, B/G {blue:.3}");
+                if elevation == 10.0 {
+                    assert!(red > blue, "the low sun lost its warmth");
+                } else {
+                    assert!((0.97..=1.03).contains(&red) && (0.97..=1.03).contains(&blue), "{name} at {elevation}, {rgb}");
+                }
+            }
+        }
+    });
+}
+
 /// The bins against all of the counted pixels in order.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
