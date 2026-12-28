@@ -1093,9 +1093,15 @@ pub fn segments(
     // As large as there is room for all of them.
     let has_room = names
         .iter()
-        .all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide);
+        .all(|name| font.measure(name, text::NAME).x + space::EDGE * 2.0 <= wide);
     let px = if has_room { text::NAME } else { text::SIDE };
     segments_at(canvas, font, t, area, names, [chosen, pointed], px);
+}
+
+/// Horizontal padding inside each segment of [`segments_at`], matching the pill edges.
+#[must_use]
+pub(crate) fn segment_padding(wide: f32, px: f32) -> f32 {
+    (space::EDGE * (px / text::NAME)).min(wide * 0.2)
 }
 
 /// The same in a size of the caller's, with the place that is chosen and the one the pointer is over.
@@ -1110,6 +1116,7 @@ pub fn segments_at(
 ) {
     canvas.rounded_rect(area, t.radius(corner::BUTTON), t.field());
     let wide = area.width / names.len().max(1) as f32;
+    let pad = segment_padding(wide, px);
     let one = |at: usize| Rect::new(area.x + at as f32 * wide, area.y, wide, area.height);
     if let Some(at) = chosen {
         canvas.rounded_rect(
@@ -1120,12 +1127,13 @@ pub fn segments_at(
     }
     for (index, name) in names.iter().enumerate() {
         let place = one(index);
+        let inner = Rect::new(place.x + pad, place.y, (place.width - pad * 2.0).max(0.0), place.height);
         let ink = if [chosen, pointed].contains(&Some(index)) {
             t.ink()
         } else {
             t.quiet()
         };
-        word_in_middle(canvas, font, place, name, px, ink);
+        word_in_middle(canvas, font, inner, name, px, ink);
     }
 }
 

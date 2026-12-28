@@ -269,13 +269,35 @@ impl SettingsPage {
             .map(Chrome::Link)
     }
 
-    /// What the program explains of its own buttons.
-    pub(super) fn around_tip(&self, chrome: &Chrome) -> String {
+    /// What the program explains of its own buttons, and the full name of a scope whose label is shortened.
+    pub(super) fn around_tip(&self, chrome: &Chrome, font: &Font, page: Rect) -> String {
         let of = |buttons: &[PageButton], at: usize| buttons.get(at).map(|button| button.tip.clone()).unwrap_or_default();
         match chrome {
+            Chrome::Scope(at) => self.scope_tip(*at, font, page),
             Chrome::Link(at) => of(&self.around.links, *at),
             Chrome::Foot(at) => of(&self.around.foot, *at),
             _ => String::new(),
+        }
+    }
+
+    fn scope_tip(&self, at: usize, font: &Font, page: Rect) -> String {
+        let Some(name) = self.around.scopes.get(at) else {
+            return String::new();
+        };
+        let Some(place) = self
+            .head(page)
+            .and_then(|head| head.scopes)
+            .and_then(|scopes| self.scope_rects(scopes).into_iter().nth(at))
+        else {
+            return String::new();
+        };
+        let px = self.body_px();
+        let pad = parts::segment_padding(place.width, px);
+        let room = (place.width - pad * 2.0).max(0.0);
+        if font.measure(name, px).x > room {
+            name.clone()
+        } else {
+            String::new()
         }
     }
 

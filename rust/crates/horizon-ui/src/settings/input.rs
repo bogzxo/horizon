@@ -325,19 +325,19 @@ impl SettingsPage {
         let moved = hover != self.hover || chrome != self.hover_chrome;
         self.hover = hover;
         self.hover_chrome = chrome;
-        self.tip = self.tip_for(self.hover, self.hover_chrome.clone());
+        self.tip = self.tip_for(self.hover, self.hover_chrome.clone(), font, bounds);
         moved
     }
 
     /// What resting on a place explains: what a reset puts back, what a number can be, all of a sentence that is
     /// cut to its first, and the buttons of the page's own.
-    fn tip_for(&self, hover: Option<(usize, Target)>, chrome: Option<Chrome>) -> String {
+    fn tip_for(&self, hover: Option<(usize, Target)>, chrome: Option<Chrome>, font: &Font, bounds: Rect) -> String {
         if let Some(chrome) = chrome {
             return match chrome {
                 Chrome::Close => self.texts.close_tooltip.clone(),
                 Chrome::SearchClear => self.texts.clear_tooltip.clone(),
                 Chrome::Filter => self.texts.filter_tooltip.clone(),
-                chrome => self.around_tip(&chrome),
+                chrome => self.around_tip(&chrome, font, bounds),
             };
         }
         let Some((entry, target)) = hover else {
