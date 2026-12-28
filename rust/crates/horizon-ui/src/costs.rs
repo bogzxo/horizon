@@ -145,6 +145,23 @@ pub fn take_askers() -> Vec<Asker> {
     askers
 }
 
+/// Does something and says who asked for a frame meanwhile, also if this thread doesn't count otherwise.
+pub fn askers_of<R>(does: impl FnOnce() -> R) -> (R, Vec<Asker>) {
+    let was_on = is_on();
+    let earlier = take_askers();
+    set_on(true);
+    let result = does();
+    set_on(was_on);
+    let askers = take_askers();
+    if was_on {
+        put_back(Vec::new(), askers.clone());
+    } else {
+        SUMS.take();
+    }
+    put_back(Vec::new(), earlier);
+    (result, askers)
+}
+
 /// Counts again what was taken, for who counted something of its own in between.
 pub(crate) fn put_back(costs: Vec<Cost>, askers: Vec<Asker>) {
     SUMS.with_borrow_mut(|sums| {

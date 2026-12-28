@@ -2296,6 +2296,12 @@ impl Pacer {
         }
         self.frames = self.frames.max(std::mem::take(&mut c.frames_requested));
     }
+    /// Reads what a look asked for. No frame was drawn, so what was asked for before still stands.
+    fn end_look(&mut self, now: Instant, c: &mut SceneCommands) {
+        let frames = self.frames;
+        self.end_frame(now, c);
+        self.frames = self.frames.max(frames);
+    }
     fn request_at(&mut self, at: Instant) {
         self.deadline = Some(self.deadline.map_or(at, |old| old.min(at)));
     }
@@ -2706,8 +2712,39 @@ fn frame_elapsed(mode: RunMode, slept: bool, waited: Option<f32>, raw: f32) -> f
     }
 }
 
+/// The looks of a window at rest, see [`GameEngine::look`].
+struct Looks {
+    every: Option<Duration>,
+    /// When the last one was, and how long the next one waits after a frame or a look.
+    last: Option<Instant>,
+    waits: Duration,
+}
+impl Looks {
+    /// A look may take a thousandth of the time until the next one, which is 0.1 % of one core.
+    const SHARE: u32 = 1000;
+    const LONGEST: Duration = Duration::from_secs(5);
+
+    /// `HORIZON_LOOKS=0` switches them off, for finding what wakes nobody.
+    fn new(config: &crate::EngineConfig) -> Self {
+        let off = std::env::var("HORIZON_LOOKS").is_ok_and(|value| value.trim() == "0");
+        let every = config.look_every.filter(|_| !off && config.mode == RunMode::Application);
+        Self { every, last: None, waits: every.unwrap_or_default() }
+    }
+    /// When the window looks next if it draws nothing before, after a frame at `drawn`.
+    fn next(&self, drawn: Option<Instant>) -> Option<Instant> {
+        self.every?;
+        // Before the first frame there is nothing to look at.
+        Some(drawn?.max(self.last.unwrap_or(drawn?)) + self.waits)
+    }
+    fn took(&mut self, now: Instant, time: Duration) {
+        self.last = Some(now);
+        self.waits = self.every.unwrap_or_default().max(time * Self::SHARE).min(Self::LONGEST);
+    }
+}
+
 struct Host<S> {
     engine: GameEngine,
+    looks: Looks,
     scene: Option<S>,
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
@@ -2807,6 +2844,7 @@ impl GameEngine {
         }
         let host = Host {
             pacer: Pacer::new(self.config.mode),
+            looks: Looks::new(&self.config),
             engine: self,
             scene: Some(scene),
             window: None,
@@ -3298,6 +3336,41 @@ impl<S: Scene> Host<S> {
             self.secondary.close_all();
             event_loop.exit();
         } else if resized {
+            self.resize();
+        }
+    }
+    /// A window at rest looks whether something came that nobody woke it for. A frame is only drawn if there was.
+    fn look(&mut self, now: Instant) {
+        let elapsed = self.last.replace(now).map_or(0., |last| now.duration_since(last).as_secs_f32());
+        // The computer may have slept in between.
+        let elapsed = elapsed.min(Looks::LONGEST.as_secs_f32());
+        let counts = crate::ui::costs::is_on();
+        let (asks, askers) = if cfg!(debug_assertions) || counts {
+            crate::ui::costs::askers_of(|| self.engine.look(elapsed))
+        } else {
+            (self.engine.look(elapsed), Vec::new())
+        };
+        let took = now.elapsed();
+        self.looks.took(now, took);
+        if counts {
+            eprintln!("[ui looks] {:.3} ms, {}", took.as_secs_f64() * 1e3, if asks { "a frame follows" } else { "nothing came" });
+        }
+        if asks {
+            self.pacer.request_frame();
+            // Whoever is named here has to wake the window itself, or ask for a frame at its time.
+            let named: Vec<String> = askers.iter().filter(|asker| asker.soonest <= 0.).map(|asker| asker.place.to_string()).collect();
+            if !named.is_empty() {
+                crate::core::log_warning!("A window at rest found something that nobody woke it for. The frame was asked for by {}", named.join(", "));
+            }
+        }
+        let commands = &mut self.engine.scenes.commands;
+        let resized = self.window.as_ref().is_some_and(|window| apply_window_commands(window, commands, &mut self.clipboard));
+        self.pacer.end_look(now, commands);
+        self.engine.process_close_request();
+        if self.engine.exiting() {
+            self.pacer.request_frame();
+        }
+        if resized {
             self.resize();
         }
     }
@@ -3829,7 +3902,15 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         let in_use = self.focused || self.secondary.has_keyboard() || test_level() == Some(WindowLevel::AlwaysOnTop);
         #[cfg(target_arch = "wasm32")]
         let in_use = self.focused;
-        let wake = self.pacer.schedule(now, in_use, self.hidden());
+        let mut wake = self.pacer.schedule(now, in_use, self.hidden());
+        let rests = matches!(wake, Wake::Idle | Wake::At(_)) && !self.hidden() && self.presenter.is_some();
+        if let Some(at) = self.looks.next(self.last).filter(|_| rests) {
+            if at <= now {
+                self.look(now);
+                wake = self.pacer.schedule(now, in_use, self.hidden());
+            }
+            due = due.into_iter().chain(self.looks.next(self.last)).min();
+        }
         match wake {
             Wake::Now | Wake::Poll
                 if self.pacer.mode() == RunMode::Game && !self.engine.config.window.visible =>
@@ -4930,6 +5011,21 @@ mod event_clock_tests {
         assert_eq!(frame_elapsed(mode, true, Some(0.53), 0.54), 0.54);
         // The computer slept for an hour in between.
         assert_eq!(frame_elapsed(mode, true, Some(0.53), 3600.0), 0.78);
+    }
+
+    #[test]
+    fn a_window_at_rest_looks_less_often_when_a_look_takes_long() {
+        let config = crate::EngineConfig { look_every: Some(Duration::from_millis(500)), ..crate::EngineConfig::default() };
+        let began = Instant::now();
+        assert_eq!(Looks::new(&config).next(Some(began)), None, "a game draws all the time");
+        let mut looks = Looks::new(&config.application());
+        assert_eq!(looks.next(None), None, "nothing was drawn yet");
+        assert_eq!(looks.next(Some(began)), Some(began + Duration::from_millis(500)));
+        for (took, waits) in [(100, 500), (2_000, 2_000), (40_000, 5_000)] {
+            looks.took(began, Duration::from_micros(took));
+            assert_eq!(looks.next(Some(began)), Some(began + Duration::from_millis(waits)));
+        }
+        assert_eq!(Looks::new(&crate::EngineConfig::default().application()).next(Some(began)), None, "nobody wants it");
     }
 
     #[test]

@@ -75,6 +75,9 @@ pub struct EngineConfig {
     pub physics_hz: u32,
     pub max_catch_up: usize,
     pub max_delta: f32,
+    /// How often the window of an application looks whether something came that nobody woke it for, while it draws nothing, see
+    /// [`GameEngine::look`]. It looks less often if a look takes long. `None`, the usual, trusts everybody to wake it.
+    pub look_every: Option<Duration>,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -85,6 +88,7 @@ impl Default for EngineConfig {
             physics_hz: 60,
             max_catch_up: 8,
             max_delta: 0.25,
+            look_every: None,
         }
     }
 }
@@ -1360,6 +1364,8 @@ pub struct GameEngine {
     stands_still: bool,
     /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
     pub(crate) slept_until_asked: bool,
+    /// The next tick ends where drawing would begin, see [`look`](Self::look).
+    only_looks: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
     /// Seconds of the game that were made behind the cover of a scene and that no frame has shown yet.
@@ -1468,6 +1474,7 @@ impl GameEngine {
             physics,
             stands_still: false,
             slept_until_asked: false,
+            only_looks: false,
             waited: false,
             ahead: 0.,
             unseen: false,
@@ -2332,6 +2339,25 @@ impl GameEngine {
         })
     }
 
+    /// The half of a frame that takes in what came and lets everything follow it. Nothing is drawn. Says whether something in it
+    /// wants a frame at once, which is then still to be drawn, so [`take_next_frame`](Self::take_next_frame) says it too.
+    ///
+    /// It is a net for a window at rest. A thread that has an answer has to wake the window, and one that forgets it would
+    /// otherwise not be heard before somebody moves the mouse.
+    pub fn look(&mut self, elapsed: f32) -> bool {
+        self.only_looks = true;
+        self.slept_until_asked = true;
+        self.tick(elapsed);
+        let commands = &self.scenes.commands;
+        commands.next_frame.is_some_and(|after| after.is_zero())
+            || commands.frames_requested > 0
+            || commands.ui_smooth
+            || commands.exit
+            || commands.presentation.is_some()
+            || commands.pacing.is_some_and(|pacing| pacing != FramePacing::OnDemand)
+            || !(commands.captures.is_empty() && commands.pending.is_empty() && commands.surface_requests.is_empty())
+    }
+
     /// A frame that shows the same moment as the last one. Nothing of the game runs, only what was loaded meanwhile comes in.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     pub(crate) fn tick_still(&mut self) -> &Frame {
@@ -2595,6 +2621,10 @@ impl GameEngine {
             self.input = pressed;
         }
         drop(updating);
+        if std::mem::take(&mut self.only_looks) {
+            self.input.end_frame();
+            return &self.frame;
+        }
         let drawing = stages.stage(FrameStage::Draw);
         let mut frame = std::mem::take(&mut self.frame);
         frame.canvas.clear();
@@ -3203,6 +3233,42 @@ mod transition_tests {
             engine.tick(1.0 / 60.0);
         }
         assert_eq!(step_of(&engine), None);
+    }
+
+    #[test]
+    fn a_look_hears_a_thread_that_wakes_nobody_and_draws_nothing() {
+        struct Hears(std::sync::mpsc::Receiver<u32>, u32, u32);
+        impl Scene for Hears {
+            fn update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+                if let Ok(answer) = self.0.try_recv() {
+                    self.1 = answer;
+                    ctx.commands.request_redraw();
+                } else {
+                    // A time of its own is nothing that was forgotten.
+                    ctx.commands.request_redraw_after(Duration::from_secs(1));
+                }
+            }
+            fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {
+                self.2 += 1;
+            }
+        }
+        fn heard(engine: &mut GameEngine) -> (u32, u32) {
+            engine.top_scene_mut::<Hears>().map(|scene| (scene.1, scene.2)).expect("the scene")
+        }
+        let (sender, answers) = std::sync::mpsc::channel();
+        let mut engine = GameEngine::new(EngineConfig::default().application());
+        engine.start(Hears(answers, 0, 0));
+        engine.tick(0.016);
+        let (_, drawn) = heard(&mut engine);
+        engine.take_next_frame();
+        assert!(!engine.look(0.5));
+        assert_eq!(engine.take_next_frame(), Some(Duration::from_secs(1)));
+        std::thread::spawn(move || sender.send(7)).join().expect("the thread").expect("somebody listens");
+        assert!(engine.look(0.5));
+        assert_eq!(engine.take_next_frame(), Some(Duration::ZERO));
+        assert_eq!(heard(&mut engine), (7, drawn), "heard, and not drawn yet");
+        engine.tick(0.016);
+        assert_eq!(heard(&mut engine), (7, drawn + 1));
     }
 
     #[test]
