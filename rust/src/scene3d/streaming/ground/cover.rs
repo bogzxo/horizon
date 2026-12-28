@@ -11,21 +11,43 @@ pub struct Cover {
     pub grass: Option<usize>,
     pub fern: Option<usize>,
     pub small_fern: Option<usize>,
+    pub scrub: Option<usize>,
+    pub sapling: Option<usize>,
+    pub roots: Option<usize>,
     /// Fallen branches and other woody litter on the forest floor.
     pub litter: Option<usize>,
     pub deadwood: Option<usize>,
     pub rocks: Vec<usize>,
     pub gravel: Option<usize>,
     pub reeds: Option<usize>,
+    pub cattail: Option<usize>,
+    pub sedge: Option<usize>,
 }
 
 impl Cover {
+    /// Keep exposed roots attached to the trunk even if a member of a
+    /// group is across the tile boundary. Do not consume the stand RNG.
+    pub(in crate::scene3d::streaming) fn root(
+        &self, p: Vec3, slope: Vec2, radius: f32, trees: f32, seed: u32,
+    ) -> Option<Placement> {
+        let template = self.roots?;
+        let at = Vec2::new(p.x, p.z);
+        let exposed = smooth(0.85, 3.4, radius) * (0.13 + 0.28 * slope.length().min(1.0));
+        if noise(at, 0.72, seed ^ 0x527) >= exposed {
+            return None;
+        }
+        let scale = (0.58 * radius).clamp(0.76, 2.1);
+        let turn = noise(at, 1.7, seed ^ 0x528);
+        Some(rooted(template, p - Vec3::Y * (0.021 * scale), slope, turn, scale, trees))
+    }
+
     pub fn valid(&self, templates: usize) -> bool {
         self.flowers
             .iter()
             .chain(&self.rocks)
             .copied()
-            .chain([self.grass, self.fern, self.small_fern, self.deadwood, self.litter, self.gravel, self.reeds].into_iter().flatten())
+            .chain([self.grass, self.fern, self.small_fern, self.scrub, self.sapling, self.roots].into_iter().flatten())
+            .chain([self.deadwood, self.litter, self.gravel, self.reeds, self.sedge, self.cattail].into_iter().flatten())
             .all(|i| i < templates)
     }
 }
@@ -96,7 +118,7 @@ impl Tile {
     // A clump can start in a neighbouring cell. Both cells visit the same
     // seed. Each only emits roots inside its half-open rectangle.
     fn clumps(&self, config: &Cover, world: &World, out: &mut Vec<Placement>) {
-        if config.flowers.is_empty() && config.fern.is_none() && config.small_fern.is_none() {
+        if config.flowers.is_empty() && config.fern.is_none() && config.small_fern.is_none() && config.scrub.is_none() && config.sapling.is_none() {
             return;
         }
         let lo = self.key.min();
@@ -108,16 +130,17 @@ impl Tile {
                 let centre = q + Vec2::new(rand(701), rand(702)) * 4.0;
                 let patch = |size, key| noise(centre, size, world.seed ^ key);
                 let bloom = smooth(0.53, 0.88, 0.64 * patch(15.0, 316) + 0.36 * patch(5.0, 317));
-                let ferns = smooth(0.38, 0.84, patch(11.0, 318));
+                let ferns = smooth(0.23, 0.83, 0.63 * patch(11.0, 318) + 0.37 * patch(32.0, 322));
+                let grove = 0.11 + 0.74 * ferns;
                 let roll = rand(703);
-                if roll > (0.035 + 0.81 * bloom).max(0.027 + 0.51 * ferns) {
+                if roll > (0.035 + 0.81 * bloom).max(grove) {
                     continue;
                 }
                 let stand = world.sample(centre);
                 let shade = smooth(0.21, 0.75, stand.trees);
                 let woodland = rand(704) < shade;
                 let strength = if woodland {
-                    (0.027 + 0.51 * ferns) * (0.12 + 0.88 * stand.wetness)
+                    grove * (0.31 + 0.46 * stand.wetness + 0.23 * stand.understory)
                 } else {
                     (0.035 + 0.81 * bloom) * (0.59 + 0.41 * stand.understory) * (1.0 - 0.73 * stand.bushes)
                 };
@@ -149,7 +172,17 @@ impl Tile {
                     let (template, scale) = if woodland {
                         let small = member != 0 && sample(2) < 0.72;
                         let fern = if small { config.small_fern.or(config.fern) } else { config.fern.or(config.small_fern) };
-                        (fern, 0.66 + 0.48 * site.wetness + 0.49 * sample(3))
+                        let gap = smooth(0.05, 0.46, site.understory);
+                        let young = sample(5);
+                        // A few stems rise through each patch of low
+                        // fronds where there is light between crowns.
+                        if member == 0 && young < 0.22 * gap && config.sapling.is_some() {
+                            (config.sapling, 0.83 + 0.95 * sample(3))
+                        } else if young < 0.09 + 0.32 * gap && config.scrub.is_some() {
+                            (config.scrub, 0.93 + 0.53 * site.wetness + 0.72 * sample(3))
+                        } else {
+                            (fern, 0.88 + 0.72 * site.wetness + 0.77 * sample(3))
+                        }
                     } else {
                         let flower = choose(&config.flowers, species);
                         (flower, 0.69 + 0.39 * site.understory + 0.53 * sample(3))
@@ -157,6 +190,61 @@ impl Tile {
                     let Some(template) = template else { continue };
                     let pos = Vec3::new(p.x, y - 0.016 * scale, p.y);
                     out.push(rooted(template, pos, slope * 0.72, sample(4), scale, site.trees));
+                }
+            }
+        }
+    }
+
+    // In sheltered shallows stems form narrow colonies parallel to
+    // the shore. Sample the whole patch on both sides of a tile edge,
+    // but only emit each stem from the tile that owns its foot.
+    fn marsh(&self, config: &Cover, world: &World, out: &mut Vec<Placement>) {
+        if config.reeds.is_none() && config.cattail.is_none() && config.sedge.is_none() {
+            return;
+        }
+        if !self.near_water() {
+            return;
+        }
+        let lo = self.key.min();
+        let hi = lo + Vec2::splat(CELL);
+        for z in -1..=32 {
+            for x in -1..=32 {
+                let q = lo + Vec2::new(x as f32, z as f32) * 4.0;
+                let rand = |salt: u32| noise(q, 4.0, world.seed ^ (0x9321 + salt));
+                let centre = q + Vec2::new(rand(0), rand(1)) * 4.0;
+                let wet = smooth(0.24, 0.76, noise(centre, 17.0, world.seed ^ 0x933));
+                if rand(2) > 0.12 + 0.8 * wet {
+                    continue;
+                }
+                let bank = world.network.bank(centre, world.seed);
+                if !(-2.8..5.2).contains(&bank.distance) {
+                    continue;
+                }
+                let s = world.sample(centre);
+                let across = s.slope.try_normalize().unwrap_or(Vec2::Y);
+                let along = across.perp();
+                let reed = if rand(3) < 0.68 { config.reeds.or(config.cattail) } else { config.cattail.or(config.reeds) };
+                for i in 0..(2 + (wet * 5.0) as u32) {
+                    let pick = |salt: u32| rand(10 + i * 6 + salt);
+                    let p = centre + along * (5.5 * pick(0) - 2.75) + across * (2.2 * pick(1) - 1.1);
+                    if p.cmplt(lo).any() || p.cmpge(hi).any() {
+                        continue;
+                    }
+                    let Some((y, slope)) = self.part.surface_at(p) else { continue };
+                    let site = world.sample(p);
+                    if !(-0.65..3.8).contains(&site.bank) || !(-0.31..0.87).contains(&site.bank_height) || slope.length() > 0.44 {
+                        continue;
+                    }
+                    let dry = smooth(0.02, 0.42, site.bank_height);
+                    let sedge = pick(2) < dry;
+                    let (template, scale) = if sedge {
+                        (config.sedge.or(config.grass), 0.76 + 1.05 * pick(3))
+                    } else {
+                        (reed, 0.42 + 0.29 * wet + 0.32 * pick(3))
+                    };
+                    let Some(template) = template else { continue };
+                    let pos = Vec3::new(p.x, y - 0.037 * scale, p.y);
+                    out.push(rooted(template, pos, slope * dry, pick(4), scale, site.trees));
                 }
             }
         }
@@ -170,6 +258,7 @@ impl Tile {
             return;
         }
         self.clumps(config, world, out);
+        self.marsh(config, world, out);
         if config.rocks.is_empty()
             && config.grass.is_none()
             && config.litter.is_none()
@@ -198,10 +287,13 @@ impl Tile {
                 let (template, scale, depth, tilt) = if site.bank < -0.6 {
                     continue;
                 } else if site.bank < 2.4 {
-                    if roll < 0.24 + 0.55 * site.wetness && grade.length() < 0.25 {
-                        (config.reeds, 0.4 + rand(601) * 0.48, 0.08, 0.0)
+                    let wrack = patch(16.0, 106);
+                    if config.litter.is_some() && site.bank_height > 0.05 && grade.length() < 0.31 && roll < 0.24 * wrack {
+                        (config.litter, 0.83 + rand(601) * 1.35, 0.024, 1.0)
+                    } else if roll < 0.16 + 0.66 * patch(9.0, 315) {
+                        (config.gravel, 0.24 + rand(602) * 0.64, 0.043, 1.0)
                     } else {
-                        (config.gravel, 0.55 + rand(602) * 0.63, 0.06, 1.0)
+                        continue;
                     }
                 } else if roll < stone * (0.36 + 0.48 * patch(12.0, 315)) {
                     // Small fragments gather on aprons below the face.
@@ -214,9 +306,9 @@ impl Tile {
                     continue;
                 } else if site.trees > 0.52 {
                     let fallen = patch(9.0, 320) * site.trees;
-                    if roll < 0.013 * site.trees {
+                    if roll < 0.025 * site.trees {
                         (config.deadwood, 0.6 + rand(605) * 0.65, 0.07, 1.0)
-                    } else if roll < 0.024 + 0.19 * fallen {
+                    } else if roll < 0.061 + 0.30 * fallen {
                         (config.litter, 0.63 + rand(606) * 0.72, 0.036, 1.0)
                     } else {
                         continue;

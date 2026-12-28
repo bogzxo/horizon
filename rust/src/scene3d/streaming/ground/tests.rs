@@ -191,6 +191,60 @@ fn neighbouring_tiles_emit_each_root_once_and_respect_wet_ground() {
 }
 
 #[test]
+fn exposed_roots_share_the_trunk_position_and_the_plane_under_it() {
+    let cover = Cover { roots: Some(3), ..Default::default() };
+    assert!(!cover.valid(3));
+    assert!(cover.valid(4));
+    let slope = Vec2::new(0.2, -0.35);
+    let mut found = 0;
+    for i in -64..64 {
+        let p = Vec3::new(i as f32 + 0.29, 25.0, -3.3);
+        assert!(cover.root(p, slope, 0.5, 0.62, 73).is_none());
+        let Some(root) = cover.root(p, slope, 4.0, 0.62, 73) else { continue };
+        found += 1;
+        assert_eq!(root.template, 3);
+        assert_eq!(root.transform.translation.xz(), p.xz());
+        assert!(root.transform.translation.y < p.y);
+        let basis = root.transform.matrix3;
+        for axis in [basis.x_axis, basis.z_axis] {
+            assert!((axis.y - slope.dot(axis.xz())).abs() < 0.00001);
+        }
+    }
+    assert!(found > 0);
+}
+
+#[test]
+fn marsh_stems_follow_shallow_water_and_belong_to_one_tile() {
+    let world = World::new(80, 4831);
+    let cover = Cover { reeds: Some(1), sedge: Some(2), cattail: Some(3), ..Default::default() };
+    assert!(cover.valid(4));
+    assert!(!cover.valid(3));
+    let waters = world.network.cells(Node { x: -40, z: -40, level: 7 });
+    let lake = waters.iter().find(|w| w.is_disc).unwrap();
+    let shore = lake.position.xz() + Vec2::X * (0.5 * lake.size.x);
+    let cell = (shore / CELL).floor().as_ivec2();
+    let mut seen = std::collections::HashSet::new();
+    for x in cell.x - 1..=cell.x + 1 {
+        let key = Node { x, z: cell.y, level: 0 };
+        let tile = Tile::new(key, Detail::Trees, 0, &world);
+        let mut batch = vec![];
+        tile.scatter(&cover, &world, &mut batch);
+        for plant in batch {
+            let p = plant.transform.translation.xz();
+            assert!(p.cmpge(key.min()).all() && p.cmplt(key.min() + Vec2::splat(CELL)).all());
+            assert!(seen.insert((p.x.to_bits(), p.y.to_bits())));
+            let site = world.sample(p);
+            assert!((-0.65..3.8).contains(&site.bank));
+            assert!((-0.31..0.87).contains(&site.bank_height));
+            if plant.template == 2 {
+                assert!(site.bank_height > 0.0);
+            }
+        }
+    }
+    assert!(!seen.is_empty());
+}
+
+#[test]
 fn light_and_materials_agree_across_fine_and_coarse_edges() {
     let world = World::new(12, 4831);
     let key = Node { x: -2, z: -3, level: 0 };

@@ -359,14 +359,29 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.roughness = mix(g.roughness, min(g.roughness, 0.43), stone * runoff);
         g.occlusion *= 1.0 + stone * clamp(relief, -0.67, 0.0);
     }
+    // Break up the litter between the trunks. The red channel is leaf
+    // cover. In gaps between leaves the same low mat appears in the
+    // terrain and among the real blades, even in nearly closed stands.
+    if terrain && s.stand > 0.16 && share.y > TRACE && pixel < 0.82 {
+        let floor_light = smoothstep(0.16, 0.72, s.stand) * (1.0 - smoothstep(0.36, 0.82, pixel));
+        let spores = patch_relief(aslant(place) * vec2<f32>(1.28, 0.91));
+        let moss = smoothstep(0.07, 0.44, s.color.a + 0.41 * spores.x + 0.34 * share.x);
+        let carpet = mix(vec3<f32>(0.126, 0.084, 0.042), vec3<f32>(0.056, 0.109, 0.023), moss);
+        let raised = 1.0 + 0.54 * spores.x;
+        g.color = mix(g.color, carpet * raised, floor_light * (0.19 + 0.39 * moss));
+        let slope = vec2<f32>(0.8 * spores.y - 0.6 * spores.z, 0.6 * spores.y + 0.8 * spores.z);
+        normal -= vec3<f32>(slope.x, 0.0, slope.y) * (0.18 * floor_light * moss);
+    }
     // Signed metres above the water follow the same triangles as the bed.
     // The shelf of an inside bend therefore exposes more gravel than a cut bank.
     if terrain && s.bank_height < 1.1 {
         let height = s.bank_height;
         let spread = min(0.36, 0.26 * covers);
         let bars = hills(aslant(place) * 0.105);
-        let exposed = 1.0 - smoothstep(0.20 - spread, 0.42 + 0.32 * bars + spread, height);
-        let wet = 1.0 - smoothstep(0.015 - spread, 0.14 + 0.13 * bars + spread, height);
+        let peat = hills(aslant(aslant(place)) * 0.53);
+        let lip = 0.06 + 0.36 * bars + 0.13 * peat;
+        let exposed = 1.0 - smoothstep(0.014 - spread, lip + spread, height);
+        let wet = 1.0 - smoothstep(0.018 - spread, 0.18 + 0.73 * bars * peat + spread, height);
         let bed = 1.0 - smoothstep(-1.5, -0.15, height);
         let gravel = exposed * (1.0 - bed) * smoothstep(0.26, 0.63, bars) * smoothstep(0.63, 0.95, s.normal.y);
         if gravel > TRACE {
@@ -379,7 +394,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             normal -= tilt * (0.23 * gravel * detail);
             g.occlusion *= 1.0 + 0.35 * gravel * min(0.0, stone_height);
         }
-        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.48, 0.43, 0.39), wet);
+        let mud = exposed * (1.0 - gravel) * (0.43 + 0.39 * peat);
+        let loam = mix(vec3<f32>(0.091, 0.062, 0.037), vec3<f32>(0.064, 0.076, 0.034), bars);
+        g.color = mix(g.color, loam, mud);
+        g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.53, 0.51, 0.46), wet);
         g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.31, 0.39, 0.45), bed);
         g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
     }
